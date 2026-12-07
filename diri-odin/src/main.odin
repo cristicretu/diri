@@ -5378,7 +5378,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_WORKSPACE_POPOVER:
-					ws_cwd := active_session_cwd(&g_app)
+					ws_cwd := (g_app.ws_inspect.cwd_len > 0 && !g_app.ws_inspect.pr_only) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
 					fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
 					ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 74, ws_popup_r.w - 16, 28}
 					fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 104, ws_popup_r.w - 16, 28}
@@ -5711,7 +5711,13 @@ app_frame :: proc "c" (
 				toggle_sidebar_open(&g_app)
 			} else if !is_home && rect_contains(ws_btn_r, ev.x, ev.y) {
 				ws_cwd := active_session_cwd(&g_app)
-				trigger_bg_ws_inspect(ws_cwd, force = true)
+				t_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
+				t_n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &t_arts)
+				t_pr := ""
+				for i in 0 ..< t_n {
+					if t_arts[i].kind == .Pull_Request { t_pr = artifact_url(&t_arts[i]); break }
+				}
+				trigger_bg_ws_inspect(ws_cwd, t_pr, force = true)
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_WORKSPACE_POPOVER, kind = .Popover,
 					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
@@ -7612,8 +7618,8 @@ app_frame :: proc "c" (
 			dev_lbl := (g_app.ws_inspect.device_len > 0) ? string(g_app.ws_inspect.device_buf[:g_app.ws_inspect.device_len]) : (g_app.ws_inspect.loading ? "…" : "This Mac")
 			hdr_r := Rect{ws_popup_r.x + 12, ws_popup_r.y + 8, ws_popup_r.w - 24, 24}
 			draw_text_ellipsized(&dl, dev_lbl, hdr_r.x, hdr_r, 170.0, 12.0, th.text_secondary, .Medium)
-			ws_cwd := active_session_cwd(&g_app)
-			if strings.contains(ws_cwd, "/worktrees/") {
+			ws_cwd := (g_app.ws_inspect.cwd_len > 0) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
+			if strings.contains(ws_cwd, "/worktrees/") && !g_app.ws_inspect.pr_only {
 				draw_text_right(&dl, "Worktree", hdr_r, 0, 11.0, th.status_active, .Regular)
 			}
 
@@ -7687,12 +7693,15 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
 				basis_buf: [120]u8
 				basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
+				if wi.pr_only do basis = fmt.bprintf(basis_buf[:], "in PR · vs %s", string(wi.base_buf[:wi.base_len]))
 				if wi.untracked > 0 {
 					ub: [160]u8
 					basis = fmt.bprintf(ub[:], "%s · %d untracked", basis, wi.untracked)
 				}
 				draw_text_ellipsized(&dl, basis, ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0, ch_r, 128, 11.0, th.text_muted, .Regular)
-				if wi.additions + wi.deletions == 0 {
+				if wi.loading && wi.additions + wi.deletions == 0 {
+					draw_text_right(&dl, "…", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+				} else if wi.additions + wi.deletions == 0 {
 					draw_text_right(&dl, "None", ch_r, 6.0, 11.5, th.text_muted, .Regular)
 				} else {
 					dbuf: [24]u8
@@ -8025,6 +8034,10 @@ active_session_cwd :: proc(app: ^App_State) -> string {
 
 g_bg_ws_cwd_buf:   [256]u8
 g_bg_ws_cwd_len:   int
+g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
+g_bg_ws_pr_len:    int
+g_ws_inspect_key:  [512]u8 // cwd + PR the shown values belong to
+g_ws_inspect_key_len: int
 g_bg_ws_result:    Workspace_Inspect_State
 g_bg_ws_in_flight: bool
 
@@ -8034,6 +8047,10 @@ bg_ws_inspect_work :: proc "c" (_: rawptr) {
 	cwd := (g_bg_ws_cwd_len > 0) ? string(g_bg_ws_cwd_buf[:g_bg_ws_cwd_len]) : ""
 	tmp: Workspace_Inspect_State
 	workspace_inspect_cwd_bg(cwd, &tmp)
+	pr := string(g_bg_ws_pr_buf[:g_bg_ws_pr_len])
+	if tmp.is_git_repo && (tmp.is_default || tmp.detached) && len(pr) > 0 {
+		workspace_inspect_thread_pr(pr, &tmp)
+	}
 	g_bg_ws_result = tmp
 }
 
@@ -8047,26 +8064,26 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-trigger_bg_ws_inspect :: proc(cwd: string, force: bool = false) {
+trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {
 	if g_bg_ws_in_flight do return
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	cur := (g_app.ws_inspect.cwd_len > 0) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : ""
-	if !force && clean == cur && (g_app.elapsed_sec - g_app.ws_inspect.scanned_at_sec) < 15.0 {
+	key := fmt.tprintf("%s\x00%s", clean, thread_pr)
+	same := key == string(g_ws_inspect_key[:g_ws_inspect_key_len])
+	if !force && same && (g_app.elapsed_sec - g_app.ws_inspect.scanned_at_sec) < 15.0 {
 		return
 	}
-	if clean != cur {
-		cs: Checkout_State
-		checkout_sync_for_path(&cs, clean)
-		g_app.ws_inspect.is_git_repo = cs.is_git_repo
-		if br := checkout_current_branch(&cs); len(br) > 0 {
-			bn := min(len(br), len(g_app.ws_inspect.branch_buf))
-			copy(g_app.ws_inspect.branch_buf[:bn], br[:bn])
-			g_app.ws_inspect.branch_len = bn
-		}
+	if !same {
+		// Another thread: never show the previous thread's numbers while this one loads.
+		keep := g_app.ws_inspect
+		g_app.ws_inspect = {}
+		g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
+		g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
+		g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
+		g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
+		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
 	}
-	cn := min(len(clean), len(g_bg_ws_cwd_buf))
-	if cn > 0 do copy(g_bg_ws_cwd_buf[:cn], clean[:cn])
-	g_bg_ws_cwd_len = cn
+	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
+	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
 	g_bg_ws_in_flight = true
 	g_app.ws_inspect.loading = true
 	diri_os_dispatch_async_bg(bg_ws_inspect_work, bg_ws_inspect_done, nil)

@@ -349,6 +349,8 @@ Workspace_Inspect_State :: struct {
 	pr_state_buf:     [16]u8, // OPEN / MERGED / CLOSED
 	pr_state_len:     int,
 	untracked:        int,    // untracked files, shown separately from the line counts
+	from_thread_pr:   bool,   // folder sat on the default branch; values come from the thread's own PR
+	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
 	scanned_at_sec:   f32,
 	loading:          bool,
 }
@@ -646,6 +648,61 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	open_pr := out.has_pr && string(out.pr_state_buf[:out.pr_state_len]) == "OPEN"
 	// Create PR only where it can succeed: a named non-default branch, ahead of base, no open PR.
 	out.can_create_pr = !out.detached && len(branch) > 0 && !out.is_default && out.ahead > 0 && !open_pr && out.compare_url_len > 0
+}
+
+// A thread whose folder is the project root on the default branch did its work elsewhere: in a
+// worktree or another checkout, ending in a PR. That folder's uncommitted edits belong to no
+// thread, so show the thread's own PR instead: the local checkout of its branch when one exists
+// (live, uncommitted work included), else GitHub's totals for the PR.
+workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_State) {
+	gh := workspace_find_bin("gh")
+	git := workspace_find_bin("git")
+	if len(gh) == 0 || len(git) == 0 || len(pr_url) == 0 do return
+	root := string(out.cwd_buf[:out.cwd_len])
+	js, ok := ws_run(root, {gh, "pr", "view", pr_url, "--json", "number,title,url,state,headRefName,baseRefName,additions,deletions,changedFiles,statusCheckRollup"})
+	if !ok do return
+	val, jerr := json.parse(transmute([]u8)js)
+	if jerr != .None do return
+	defer json.destroy_value(val)
+	obj, is_o := val.(json.Object)
+	if !is_o do return
+	head := json_obj_str(obj, "headRefName", "")
+	if len(head) == 0 do return
+
+	// Local checkout of the PR branch?
+	if wl, wok := ws_run(root, {git, "worktree", "list", "--porcelain"}); wok {
+		wt := ""
+		rest := wl
+		for line in strings.split_lines_iterator(&rest) {
+			if strings.has_prefix(line, "worktree ") do wt = line[len("worktree "):]
+			if line == fmt.tprintf("branch refs/heads/%s", head) && len(wt) > 0 && os.exists(wt) {
+				keep := out^
+				workspace_inspect_cwd_bg(wt, out)
+				out.device_buf, out.device_len = keep.device_buf, keep.device_len
+				out.from_thread_pr = true
+				if !out.has_pr do workspace_apply_pr_json(obj, out)
+				return
+			}
+		}
+	}
+
+	// No checkout: GitHub's numbers for the PR.
+	out.has_pr, out.pr_checks_failed, out.pr_checks_passed, out.pr_checks_pend = false, 0, 0, 0
+	workspace_apply_pr_json(obj, out)
+	out.from_thread_pr = true
+	out.pr_only = true
+	out.detached = false
+	ws_set(out.branch_buf[:], &out.branch_len, head)
+	ws_set(out.base_buf[:], &out.base_len, json_obj_str(obj, "baseRefName", ""))
+	out.is_default = false
+	out.changes_vs_base = true
+	out.additions = json_obj_int(obj, "additions", 0)
+	out.deletions = json_obj_int(obj, "deletions", 0)
+	out.changed_files = json_obj_int(obj, "changedFiles", 0)
+	out.untracked = 0
+	out.ahead = 0
+	out.can_create_pr = false
+	out.compare_url_len = 0
 }
 
 workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State) {
