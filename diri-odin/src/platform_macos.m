@@ -14,6 +14,7 @@
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #include <unistd.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <malloc/malloc.h>
@@ -2674,22 +2675,39 @@ void diri_os_snapshot_clear(int32_t owner) {
 
 int32_t diri_os_snapshot_owner(void) { return g_snap_tex ? g_snap_owner : -1; }
 
-static void attach_fd_watch_if_ready(void) {
-    if (g_fd_source) {
-        dispatch_source_cancel(g_fd_source);
-        g_fd_source = nil;
+// Daemon socket watch. A GCD read source is level-triggered: while bytes sit unread it re-fires
+// continuously (measured: ~25k handler runs per 15 ms, two cores busy), and the socket is only
+// read inside the next frame. So the handler suspends the source and the frame re-arms it once
+// it has drained the socket (diri_os_fd_watches_rearm).
+static BOOL g_fd_source_suspended = NO;
+
+static void cancel_fd_source(void) {
+    if (!g_fd_source) return;
+    if (g_fd_source_suspended) {
+        dispatch_resume(g_fd_source); // a suspended source must be resumed before it can be released
+        g_fd_source_suspended = NO;
     }
+    dispatch_source_cancel(g_fd_source);
+    g_fd_source = nil;
+}
+
+static void attach_fd_watch_if_ready(void) {
+    cancel_fd_source();
     if (g_watched_fd < 0 || !g_active_view) return;
     int32_t fd = g_watched_fd;
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
     if (!src) return;
     dispatch_source_set_event_handler(src, ^{
         DiriMetalView *v = g_active_view;
-        if (v) {
-            [v requestCoalescedRender];
+        if (!v) return;
+        if (!g_fd_source_suspended && g_fd_source) {
+            g_fd_source_suspended = YES;
+            dispatch_suspend(g_fd_source);
         }
+        [v requestCoalescedRender];
     });
     g_fd_source = src;
+    g_fd_source_suspended = NO;
     dispatch_resume(src);
 }
 
@@ -2698,42 +2716,163 @@ void diri_os_watch_fd(int32_t fd) {
     attach_fd_watch_if_ready();
 }
 
-#define MAX_EXTRA_FD_WATCHES 16
-static int32_t g_extra_fds[MAX_EXTRA_FD_WATCHES] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
-static dispatch_source_t g_extra_sources[MAX_EXTRA_FD_WATCHES];
+// PTY watches. macOS PTYs hold only 1 KiB of unread output, so a writer blocks as soon as the
+// reader falls 1 KiB behind. Draining PTYs only inside frames capped terminal output at ~1 KiB
+// per frame (measured 99 KB/s at 120 Hz, 64 KB/s at the 15 ms coalesce), which throttled Claude
+// Code's fullscreen repaints while scrolling. The source handler now drains the PTY into a
+// per-fd buffer as soon as bytes arrive (one main-thread read per KiB, no spinning) and asks for
+// a frame; the frame parses the buffered bytes via diri_os_fd_take. The buffer is bounded: past
+// PTY_PENDING_CAP the source is suspended, which back-pressures the program until the frame
+// catches up.
+#define MAX_EXTRA_FD_WATCHES 32 // == MAX_TERM_SESSIONS (terminal_emu.odin)
+#define PTY_PENDING_CAP (4u << 20)
+
+typedef struct {
+    int32_t fd;
+    dispatch_source_t src;
+    BOOL suspended;
+    BOOL eof;
+    uint8_t *buf;
+    size_t head, len, cap;
+} DiriFdWatch;
+
+static DiriFdWatch g_extra[MAX_EXTRA_FD_WATCHES];
+static BOOL g_extra_init = NO;
+
+static void extra_init_once(void) {
+    if (g_extra_init) return;
+    g_extra_init = YES;
+    for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) g_extra[i].fd = -1;
+}
+
+static DiriFdWatch *extra_find(int32_t fd) {
+    extra_init_once();
+    if (fd < 0) return NULL;
+    for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) {
+        if (g_extra[i].fd == fd) return &g_extra[i];
+    }
+    return NULL;
+}
+
+static void extra_suspend(DiriFdWatch *w) {
+    if (w->src && !w->suspended) {
+        w->suspended = YES;
+        dispatch_suspend(w->src);
+    }
+}
+
+static void extra_resume(DiriFdWatch *w) {
+    if (w->src && w->suspended) {
+        w->suspended = NO;
+        dispatch_resume(w->src);
+    }
+}
+
+// Reads everything the fd has right now into the watch buffer. Returns bytes appended.
+// Main thread only (the source runs on the main queue).
+static size_t extra_drain(DiriFdWatch *w) {
+    size_t added = 0;
+    while (!w->eof) {
+        size_t live = w->len - w->head;
+        if (live >= PTY_PENDING_CAP) {
+            extra_suspend(w); // back-pressure: resumes once diri_os_fd_take drains below half
+            break;
+        }
+        if (w->head > 0 && (w->head >= w->cap / 2 || w->len + 16384 > w->cap)) {
+            memmove(w->buf, w->buf + w->head, live);
+            w->len = live;
+            w->head = 0;
+        }
+        if (w->len + 16384 > w->cap) {
+            size_t nc = w->cap ? w->cap * 2 : 65536;
+            while (nc < w->len + 16384) nc *= 2;
+            uint8_t *nb = realloc(w->buf, nc);
+            if (!nb) break;
+            w->buf = nb;
+            w->cap = nc;
+        }
+        ssize_t n = read(w->fd, w->buf + w->len, 16384);
+        if (n > 0) {
+            w->len += (size_t)n;
+            added += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
+        // EOF / EIO: the child is gone. Stop watching; the frame reports the exit once the
+        // buffered output is consumed.
+        w->eof = YES;
+        extra_suspend(w);
+        break;
+    }
+    return added;
+}
 
 void diri_os_watch_extra_fd(int32_t fd) {
     if (fd < 0) return;
+    extra_init_once();
     int free_slot = -1;
     for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) {
-        if (g_extra_fds[i] == fd) return;
-        if (g_extra_fds[i] < 0 && free_slot < 0) free_slot = i;
+        if (g_extra[i].fd == fd) return;
+        if (g_extra[i].fd < 0 && free_slot < 0) free_slot = i;
     }
-    if (free_slot < 0) return;
+    if (free_slot < 0) return; // unwatched fds are still read directly by the frame
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
     if (!src) return;
+    DiriFdWatch *w = &g_extra[free_slot];
+    *w = (DiriFdWatch){ .fd = fd, .src = src };
     dispatch_source_set_event_handler(src, ^{
+        DiriFdWatch *ww = extra_find(fd);
+        if (!ww) return;
+        size_t added = extra_drain(ww);
         DiriMetalView *v = g_active_view;
-        if (v) {
-            [v requestCoalescedRender];
-        }
+        if (v && (added > 0 || ww->eof)) [v requestCoalescedRender];
     });
-    g_extra_fds[free_slot] = fd;
-    g_extra_sources[free_slot] = src;
     dispatch_resume(src);
 }
 
 void diri_os_unwatch_extra_fd(int32_t fd) {
-    if (fd < 0) return;
-    for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) {
-        if (g_extra_fds[i] == fd) {
-            if (g_extra_sources[i]) {
-                dispatch_source_cancel(g_extra_sources[i]);
-                g_extra_sources[i] = nil;
-            }
-            g_extra_fds[i] = -1;
-            return;
-        }
+    DiriFdWatch *w = extra_find(fd);
+    if (!w) return;
+    if (w->src) {
+        extra_resume(w);
+        dispatch_source_cancel(w->src);
+        w->src = nil;
+    }
+    free(w->buf);
+    *w = (DiriFdWatch){ .fd = -1 };
+}
+
+// Moves up to `cap` buffered bytes of a watched fd into `out`.
+// Returns n > 0 bytes, 0 when nothing is buffered (or the fd is not watched), -1 at EOF once the
+// buffered output has been consumed.
+int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w || !out || cap <= 0) return 0;
+    size_t live = w->len - w->head;
+    if (live == 0) {
+        w->head = w->len = 0;
+        return w->eof ? -1 : 0;
+    }
+    size_t n = live < (size_t)cap ? live : (size_t)cap;
+    memcpy(out, w->buf + w->head, n);
+    w->head += n;
+    if (w->head == w->len) w->head = w->len = 0;
+    if (!w->eof && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
+    return (int32_t)n;
+}
+
+// Runs the watch's read path synchronously (tests; no main run loop there). Returns bytes read.
+int32_t diri_os_fd_watch_pump(int32_t fd) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w) return -1;
+    return (int32_t)extra_drain(w);
+}
+
+// Called by the frame after it has drained the daemon socket: lets the next byte wake us again.
+void diri_os_fd_watches_rearm(void) {
+    if (g_fd_source && g_fd_source_suspended) {
+        g_fd_source_suspended = NO;
+        dispatch_resume(g_fd_source);
     }
 }
 

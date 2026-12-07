@@ -213,6 +213,9 @@ int32_t diri_format_window_frame_json(
 void diri_os_watch_fd(int32_t fd);
 void diri_os_watch_extra_fd(int32_t fd);
 void diri_os_unwatch_extra_fd(int32_t fd);
+int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap);
+int32_t diri_os_fd_watch_pump(int32_t fd);
+void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
 void diri_os_clipboard_use_private(bool on);

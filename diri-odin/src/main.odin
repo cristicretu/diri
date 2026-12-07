@@ -3728,6 +3728,7 @@ app_frame :: proc "c" (
 	daemon_synced := false
 	if g_app.client.connected {
 		_ = daemon_client_poll(&g_app.client)
+		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 		if g_app.client.roster_version != g_app.daemon_sync_ver {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version

@@ -203,6 +203,9 @@ when ODIN_OS == .Darwin {
 		diri_os_watch_fd               :: proc(fd: i32) ---
 		diri_os_watch_extra_fd   :: proc(fd: i32) ---
 		diri_os_unwatch_extra_fd :: proc(fd: i32) ---
+		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
+		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
+		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_open_url         :: proc(url: cstring) ---
 		diri_os_clipboard_use_private :: proc(on: bool) ---
