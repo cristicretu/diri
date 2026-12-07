@@ -1167,7 +1167,7 @@ draw_ff_input_message :: proc(
 	level := th.dark ? 2 : 3
 	rad: f32 = 22.0
 	if th.dark {
-		draw_shadow(dl, r, rad, 16.0, 4.0, Color{0, 0, 0, 0.24})
+		draw_shadow(dl, r, rad, 10.0, 2.0, Color{0, 0, 0, 0.12})
 	} else {
 		draw_shadow(dl, r, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
 		draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})

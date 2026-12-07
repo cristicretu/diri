@@ -594,8 +594,8 @@ draw_message_scroller_overlay :: proc(
 		}
 		rad := bw * 0.5
 
-		sh_a := (th.dark ? f32(0.45) : f32(0.16)) * jump_a
-		draw_shadow(dl, br, rad, 18.0, 6.0, Color{0, 0, 0, sh_a})
+		sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
+		draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
 		btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)
 		btn_fill[3] = min(1.0, max(btn_fill[3], th.dark ? f32(0.95) : f32(0.98))) * jump_a
 		btn_bdr := th.border_strong

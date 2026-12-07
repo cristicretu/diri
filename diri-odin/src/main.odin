@@ -5415,7 +5415,9 @@ app_frame :: proc "c" (
 					fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
 					ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 74, ws_popup_r.w - 16, 28}
 					fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 104, ws_popup_r.w - 16, 28}
-					if rect_contains(fw_r, ev.x, ev.y) {
+					if rect_contains(ws_btn_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
+					} else if rect_contains(fw_r, ev.x, ev.y) {
 						// Live Notion-style toggle (keep popover open so you watch width glide smoothly!)
 						toggle_full_width(&g_app)
 					} else if rect_contains(ed_r, ev.x, ev.y) {
@@ -6668,6 +6670,7 @@ app_frame :: proc "c" (
 					p_scroll.offset = max(0.0, p_scroll.content_h - p_vp.h)
 					g_app.split_vis.pane_auto_scroll[pi] = false
 				}
+				draw_bottom_fade(&dl, p_vp, surface_color(&th, 1))
 				dl.clip = vp_old
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 
@@ -7104,6 +7107,7 @@ app_frame :: proc "c" (
 					a.has_saved_scroll = true
 					anim = true
 				}
+				draw_bottom_fade(&dl, chat_vp, surface_color(&th, 1))
 				dl.clip = vp_old
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
 				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt)
