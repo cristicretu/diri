@@ -1,10 +1,12 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 MAX_SPLITS      :: 8
-MAX_SPLIT_PANES :: 4
+MAX_SPLIT_PANES :: 6
+MAX_SPLIT_NODES :: MAX_SPLIT_PANES * 2 - 1
 
 Split_Drop_Side :: enum {
 	None,
@@ -12,14 +14,33 @@ Split_Drop_Side :: enum {
 	Right,
 }
 
+// A split tab is a small binary tree. Row puts `a` left of `b`; Column puts `a` above `b`.
+// Leaves index the flat pane arrays, which are kept in visual (in-order) order.
+Split_Dir :: enum u8 {
+	Leaf,
+	Row,
+	Column,
+}
+
+Split_Node :: struct {
+	dir:   Split_Dir,
+	pane:  i8,  // Leaf: index into panes
+	a, b:  i8,  // Row/Column: child node indices (always greater than the parent's)
+	ratio: f32, // Share of `a` along the split axis
+}
+
 Split_Tab :: struct {
-	active:      bool,
-	pane_ids:    [MAX_SPLIT_PANES][64]u8,
-	pane_id_len: [MAX_SPLIT_PANES]int,
-	panes:       [MAX_SPLIT_PANES]int, // Live indices into app.agents
-	weights:     [MAX_SPLIT_PANES]f32, // Normalized horizontal width proportions (sum = 1.0)
-	pane_count:  int,
-	focused:     int,                  // Active pane [0 ..< pane_count]
+	active:       bool,
+	pane_ids:     [MAX_SPLIT_PANES][64]u8,
+	pane_id_len:  [MAX_SPLIT_PANES]int,
+	panes:        [MAX_SPLIT_PANES]int, // Live indices into app.agents; -1 = new-session draft pane
+	weights:      [MAX_SPLIT_PANES]f32, // Seed widths when a flat row tree is built
+	pane_count:   int,
+	focused:      int,                  // Active pane [0 ..< pane_count]
+	nodes:        [MAX_SPLIT_NODES]Split_Node, // Pre-order; nodes[0] is the root
+	node_count:   int,
+	draft_group:  [MAX_SPLIT_PANES]int, // Draft pane's project (-1 = none)
+	draft_serial: [MAX_SPLIT_PANES]u32, // Nonzero marks a draft pane; stable across reorders
 }
 
 Split_Visual_State :: struct {
@@ -37,18 +58,274 @@ Split_Visual_State :: struct {
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
 	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
-	pane_seam_r:     [MAX_SPLIT_PANES]Rect, // Interactive 8pt resize seams between pane i and i+1
+	pane_seam_r:     [MAX_SPLIT_PANES]Rect, // Interactive 8pt resize seam per divider
 	resizing_div:    int,                   // -1 when idle, else divider index [0 ..< pane_count - 1]
 	hover_split_idx: int,                   // Split pill currently hovered in sidebar (-1 = none)
 	hover_split_r:   Rect,
 	hover_card_sp:   Spring,
+	seam_line:       [MAX_SPLIT_PANES]Rect, // 1pt divider line per divider
+	seam_col:        [MAX_SPLIT_PANES]bool, // Divider splits a Column (horizontal line, vertical drag)
 }
 
+// ── Split tree ───────────────────────────────────────────────────────────────
+
+split_is_draft :: proc(sp: ^Split_Tab, pi: int) -> bool {
+	return pi >= 0 && pi < sp.pane_count && sp.panes[pi] < 0 && sp.draft_serial[pi] != 0
+}
+
+// Panes spanned along `dir`: panes stacked across the other axis share one slot.
+split_tree_span :: proc(sp: ^Split_Tab, n: int, dir: Split_Dir) -> int {
+	if n < 0 || n >= sp.node_count do return 1
+	nd := sp.nodes[n]
+	if nd.dir == .Leaf do return 1
+	sa := split_tree_span(sp, int(nd.a), dir)
+	sb := split_tree_span(sp, int(nd.b), dir)
+	return nd.dir == dir ? sa + sb : max(sa, sb)
+}
+
+split_tree_valid :: proc(sp: ^Split_Tab) -> bool {
+	if sp.pane_count <= 0 || sp.node_count != sp.pane_count * 2 - 1 do return false
+	seen: [MAX_SPLIT_PANES]bool
+	refs: [MAX_SPLIT_NODES]int
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		switch nd.dir {
+		case .Leaf:
+			p := int(nd.pane)
+			if p < 0 || p >= sp.pane_count || seen[p] do return false
+			seen[p] = true
+		case .Row, .Column:
+			a, b := int(nd.a), int(nd.b)
+			if a <= i || b <= i || a >= sp.node_count || b >= sp.node_count || a == b do return false
+			refs[a] += 1
+			refs[b] += 1
+		}
+	}
+	for i in 1 ..< sp.node_count {
+		if refs[i] != 1 do return false
+	}
+	return true
+}
+
+// Flat left-to-right row seeded from `weights` (legacy splits and drag-to-split pairs).
+split_tree_build_row :: proc(sp: ^Split_Tab) {
+	n := sp.pane_count
+	sp.node_count = 0
+	if n <= 0 do return
+	split_normalize_weights(sp)
+	rest: f32 = 1
+	for i in 0 ..< n - 1 {
+		w := sp.weights[i]
+		sp.nodes[2 * i] = Split_Node{dir = .Row, a = i8(2 * i + 1), b = i8(2 * i + 2), ratio = rest > 0.001 ? clamp(w / rest, 0.05, 0.95) : 0.5}
+		sp.nodes[2 * i + 1] = Split_Node{dir = .Leaf, pane = i8(i)}
+		rest -= w
+	}
+	sp.nodes[2 * (n - 1)] = Split_Node{dir = .Leaf, pane = i8(n - 1)}
+	sp.node_count = 2 * n - 1
+}
+
+split_tree_ensure :: proc(sp: ^Split_Tab) {
+	if !split_tree_valid(sp) do split_tree_build_row(sp)
+}
+
+@(private = "file")
+split_tree_copy :: proc(src: ^[MAX_SPLIT_NODES]Split_Node, src_count, n: int, dst: ^[MAX_SPLIT_NODES]Split_Node, cnt: ^int) -> int {
+	if n < 0 || n >= src_count || cnt^ >= MAX_SPLIT_NODES do return -1
+	me := cnt^
+	cnt^ += 1
+	nd := src[n]
+	dst[me] = nd
+	if nd.dir != .Leaf {
+		a := split_tree_copy(src, src_count, int(nd.a), dst, cnt)
+		b := split_tree_copy(src, src_count, int(nd.b), dst, cnt)
+		dst[me].a = i8(a)
+		dst[me].b = i8(b)
+	}
+	return me
+}
+
+// Rewrites the reachable tree from `root` into pre-order, dropping orphans.
+split_tree_compact :: proc(sp: ^Split_Tab, root: int = 0) {
+	src := sp.nodes
+	cnt := 0
+	sp.nodes = {}
+	_ = split_tree_copy(&src, MAX_SPLIT_NODES, root, &sp.nodes, &cnt)
+	sp.node_count = cnt
+}
+
+split_tree_find_leaf :: proc(sp: ^Split_Tab, pane: int) -> (node, parent: int) {
+	node, parent = -1, -1
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf && int(sp.nodes[i].pane) == pane {
+			node = i
+			break
+		}
+	}
+	if node < 0 do return
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir != .Leaf && (int(nd.a) == node || int(nd.b) == node) {
+			parent = i
+			break
+		}
+	}
+	return
+}
+
+// Splits the leaf of pane `target` in `dir`, adding leaf `new_pane` after it (or before).
+split_tree_insert :: proc(sp: ^Split_Tab, target, new_pane: int, dir: Split_Dir, before: bool = false) -> bool {
+	if dir == .Leaf || sp.node_count + 2 > MAX_SPLIT_NODES do return false
+	leaf, _ := split_tree_find_leaf(sp, target)
+	if leaf < 0 do return false
+	ia, ib := sp.node_count, sp.node_count + 1
+	sp.nodes[ia] = sp.nodes[leaf]
+	sp.nodes[ib] = Split_Node{dir = .Leaf, pane = i8(new_pane)}
+	if before do ia, ib = ib, ia
+	sp.nodes[leaf] = Split_Node{dir = dir, a = i8(ia), b = i8(ib), ratio = 0.5}
+	sp.node_count += 2
+	split_tree_compact(sp)
+	return true
+}
+
+// Adds leaf `new_pane` beside the whole tree, sized like one more pane along `dir`.
+split_tree_wrap_root :: proc(sp: ^Split_Tab, new_pane: int, dir: Split_Dir, before: bool) -> bool {
+	if dir == .Leaf || sp.node_count <= 0 || sp.node_count + 2 > MAX_SPLIT_NODES do return false
+	old_root := sp.node_count
+	leaf := old_root + 1
+	sp.nodes[old_root] = sp.nodes[0]
+	sp.nodes[leaf] = Split_Node{dir = .Leaf, pane = i8(new_pane)}
+	sp.node_count += 2
+	span := f32(split_tree_span(sp, old_root, dir))
+	a, b := old_root, leaf
+	ratio := span / (span + 1)
+	if before {
+		a, b = leaf, old_root
+		ratio = 1 / (span + 1)
+	}
+	sp.nodes[0] = Split_Node{dir = dir, a = i8(a), b = i8(b), ratio = ratio}
+	split_tree_compact(sp)
+	return true
+}
+
+// Removes pane `pane`'s leaf (its sibling takes the parent's space) and renumbers later panes.
+split_tree_remove_pane :: proc(sp: ^Split_Tab, pane: int) {
+	leaf, parent := split_tree_find_leaf(sp, pane)
+	if leaf < 0 do return
+	if parent < 0 {
+		sp.node_count = 0
+	} else {
+		p := sp.nodes[parent]
+		sib := int(p.a) == leaf ? int(p.b) : int(p.a)
+		sp.nodes[parent] = sp.nodes[sib]
+		split_tree_compact(sp)
+	}
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf && int(sp.nodes[i].pane) > pane do sp.nodes[i].pane -= 1
+	}
+}
+
+split_tree_inorder :: proc(sp: ^Split_Tab, n: int, out: ^[MAX_SPLIT_PANES]int, cnt: ^int) {
+	if n < 0 || n >= sp.node_count do return
+	nd := sp.nodes[n]
+	if nd.dir == .Leaf {
+		if cnt^ < MAX_SPLIT_PANES {
+			out[cnt^] = int(nd.pane)
+			cnt^ += 1
+		}
+		return
+	}
+	split_tree_inorder(sp, int(nd.a), out, cnt)
+	split_tree_inorder(sp, int(nd.b), out, cnt)
+}
+
+// Reorders the pane arrays into visual order (left-to-right, top-to-bottom), so pane cycling,
+// the sidebar pill and persistence all follow what is on screen.
+split_tree_canonicalize :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State) {
+	order: [MAX_SPLIT_PANES]int
+	cnt := 0
+	split_tree_inorder(sp, 0, &order, &cnt)
+	if cnt != sp.pane_count do return
+	identity := true
+	for i in 0 ..< cnt {
+		if order[i] != i do identity = false
+	}
+	if identity do return
+	old := sp^
+	old_scr: [MAX_SPLIT_PANES]Scroll_Area
+	old_auto: [MAX_SPLIT_PANES]bool
+	if vis != nil {
+		old_scr = vis.pane_scrolls
+		old_auto = vis.pane_auto_scroll
+	}
+	new_of: [MAX_SPLIT_PANES]int
+	for k in 0 ..< cnt {
+		o := order[k]
+		new_of[o] = k
+		sp.panes[k] = old.panes[o]
+		sp.pane_ids[k] = old.pane_ids[o]
+		sp.pane_id_len[k] = old.pane_id_len[o]
+		sp.weights[k] = old.weights[o]
+		sp.draft_group[k] = old.draft_group[o]
+		sp.draft_serial[k] = old.draft_serial[o]
+		if vis != nil {
+			vis.pane_scrolls[k] = old_scr[o]
+			vis.pane_auto_scroll[k] = old_auto[o]
+		}
+	}
+	sp.focused = new_of[clamp(old.focused, 0, cnt - 1)]
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf do sp.nodes[i].pane = i8(new_of[int(sp.nodes[i].pane)])
+	}
+}
+
+// Divider `di` is the di-th internal node in pre-order (the node array order).
+split_tree_internal_node :: proc(sp: ^Split_Tab, di: int) -> int {
+	k := 0
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf do continue
+		if k == di do return i
+		k += 1
+	}
+	return -1
+}
+
+split_tree_rects :: proc(sp: ^Split_Tab, sheet: Rect, out: ^[MAX_SPLIT_NODES]Rect) {
+	if sp.node_count <= 0 do return
+	out[0] = sheet
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir == .Leaf do continue
+		r := out[i]
+		t := clamp(nd.ratio, 0.05, 0.95)
+		if nd.dir == .Row {
+			wa := math.round(r.w * t)
+			out[nd.a] = Rect{r.x, r.y, wa, r.h}
+			out[nd.b] = Rect{r.x + wa, r.y, r.w - wa, r.h}
+		} else {
+			ha := math.round(r.h * t)
+			out[nd.a] = Rect{r.x, r.y, r.w, ha}
+			out[nd.b] = Rect{r.x, r.y + ha, r.w, r.h - ha}
+		}
+	}
+}
+
+// Equal shares: every internal node splits by how many panes each side spans along its axis.
 split_reset_weights :: proc(sp: ^Split_Tab) {
 	if sp.pane_count <= 0 do return
 	w := 1.0 / f32(sp.pane_count)
 	for i in 0 ..< sp.pane_count {
 		sp.weights[i] = w
+	}
+	if !split_tree_valid(sp) {
+		split_tree_build_row(sp)
+		return
+	}
+	for i in 0 ..< sp.node_count {
+		nd := &sp.nodes[i]
+		if nd.dir == .Leaf do continue
+		sa := f32(split_tree_span(sp, int(nd.a), nd.dir))
+		sb := f32(split_tree_span(sp, int(nd.b), nd.dir))
+		nd.ratio = sa / (sa + sb)
 	}
 }
 
@@ -57,15 +334,13 @@ split_normalize_weights :: proc(sp: ^Split_Tab) {
 	sum: f32 = 0
 	for i in 0 ..< sp.pane_count {
 		if sp.weights[i] <= 0.01 {
-			split_reset_weights(sp)
+			w := 1.0 / f32(sp.pane_count)
+			for j in 0 ..< sp.pane_count do sp.weights[j] = w
 			return
 		}
 		sum += sp.weights[i]
 	}
-	if sum <= 0.001 {
-		split_reset_weights(sp)
-		return
-	}
+	if sum <= 0.001 do return
 	for i in 0 ..< sp.pane_count {
 		sp.weights[i] /= sum
 	}
@@ -73,46 +348,64 @@ split_normalize_weights :: proc(sp: ^Split_Tab) {
 
 split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32, right_reserve: f32 = -1) {
 	if !sp.active || sp.pane_count <= 0 do return
-	// The last pane's close button steps left of the global sidebar toggle (right-side sidebar).
+	// The top-right pane's close button steps left of the global sidebar toggle (right-side sidebar).
 	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side)
-	split_normalize_weights(sp)
+	split_tree_ensure(sp)
 	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
 
-	cx := sheet.x
-	for pi in 0 ..< sp.pane_count {
-		pw := (pi == sp.pane_count - 1) ? max(120.0, (sheet.x + sheet.w) - cx) : max(120.0, sheet.w * sp.weights[pi])
-		pr := Rect{cx, sheet.y, pw, sheet.h}
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, sheet, &rects)
+	di := 0
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir != .Leaf {
+			if di >= MAX_SPLIT_PANES do continue
+			r, ra := rects[i], rects[nd.a]
+			if nd.dir == .Row {
+				x := ra.x + ra.w
+				vis.pane_seam_r[di] = Rect{x - 4.0, r.y + 8.0, 8.0, max(0, r.h - 16.0)}
+				vis.seam_line[di] = Rect{x, r.y, 1.0, r.h}
+			} else {
+				y := ra.y + ra.h
+				vis.pane_seam_r[di] = Rect{r.x + 8.0, y - 4.0, max(0, r.w - 16.0), 8.0}
+				vis.seam_line[di] = Rect{r.x, y, r.w, 1.0}
+			}
+			vis.seam_col[di] = nd.dir == .Column
+			di += 1
+			continue
+		}
+		pi := int(nd.pane)
+		pr := rects[i]
 		vis.pane_rects[pi] = pr
-		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (pi == sp.pane_count - 1 ? reserve : 0), sheet.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
+		top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
+		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (top_right ? reserve : 0), pr.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
 		col_w := min(max(160.0, pr.w - 36.0), 540.0)
 		col_x := pr.x + (pr.w - col_w) * 0.5
 		pcr := Rect{col_x, pr.y + pr.h - comp_h - 16.0, col_w, comp_h}
 		vis.pane_comp_rects[pi] = pcr
 		vis.pane_vp_rects[pi] = Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pcr.y - (pr.y + hdr_h + 1.0) - 10.0)}
-		if pi < sp.pane_count - 1 {
-			vis.pane_seam_r[pi] = Rect{pr.x + pr.w - 4.0, sheet.y + 8.0, 8.0, max(0, sheet.h - 16.0)}
-		}
-		cx += pw
 	}
 }
 
-// Drag divider `div_idx` between pane `div_idx` and `div_idx + 1` smoothly 1:1 with pointer X!
-split_resize_divider :: proc(sp: ^Split_Tab, sheet: Rect, div_idx: int, mouse_x: f32) {
-	if !sp.active || div_idx < 0 || div_idx >= sp.pane_count - 1 || sheet.w < 100.0 do return
-	split_normalize_weights(sp)
-
-	// Sum of weights before `div_idx`
-	prefix: f32 = 0
-	for i in 0 ..< div_idx {
-		prefix += sp.weights[i]
+// Drags divider `div_idx` 1:1 with the pointer (x for side-by-side, y for stacked panes).
+split_resize_divider :: proc(sp: ^Split_Tab, sheet: Rect, div_idx: int, mouse_x: f32, mouse_y: f32 = -1) {
+	if !sp.active || sheet.w < 100.0 do return
+	split_tree_ensure(sp)
+	node := split_tree_internal_node(sp, div_idx)
+	if node < 0 do return
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, sheet, &rects)
+	r := rects[node]
+	nd := &sp.nodes[node]
+	if nd.dir == .Row {
+		if r.w < 40.0 do return
+		min_frac := min(f32(0.45), max(0.16, 210.0 / r.w))
+		nd.ratio = clamp((mouse_x - r.x) / r.w, min_frac, 1.0 - min_frac)
+	} else {
+		if mouse_y < 0 || r.h < 40.0 do return
+		min_frac := min(f32(0.45), max(0.16, 160.0 / r.h))
+		nd.ratio = clamp((mouse_y - r.y) / r.h, min_frac, 1.0 - min_frac)
 	}
-	pair_sum := sp.weights[div_idx] + sp.weights[div_idx + 1]
-	min_frac := min(pair_sum * 0.45, max(0.16, 210.0 / sheet.w))
-
-	target_frac := (mouse_x - sheet.x) / sheet.w
-	new_left := clamp(target_frac - prefix, min_frac, pair_sum - min_frac)
-	sp.weights[div_idx] = new_left
-	sp.weights[div_idx + 1] = pair_sum - new_left
 }
 
 split_pane_id :: proc(sp: ^Split_Tab, pi: int) -> string {
@@ -129,6 +422,37 @@ split_set_pane_id :: proc(sp: ^Split_Tab, pi: int, id: string) {
 	sp.pane_id_len[pi] = n
 }
 
+split_pane_copy :: proc(sp: ^Split_Tab, dst, src: int) {
+	sp.panes[dst] = sp.panes[src]
+	sp.pane_ids[dst] = sp.pane_ids[src]
+	sp.pane_id_len[dst] = sp.pane_id_len[src]
+	sp.weights[dst] = sp.weights[src]
+	sp.draft_group[dst] = sp.draft_group[src]
+	sp.draft_serial[dst] = sp.draft_serial[src]
+}
+
+// Drops pane `pi` from the tree and the pane arrays. No dissolve and no selection change.
+split_drop_pane :: proc(sp: ^Split_Tab, pi: int, vis: ^Split_Visual_State) {
+	if pi < 0 || pi >= sp.pane_count do return
+	split_tree_ensure(sp)
+	split_tree_remove_pane(sp, pi)
+	for j := pi; j < sp.pane_count - 1; j += 1 {
+		split_pane_copy(sp, j, j + 1)
+		if vis != nil {
+			vis.pane_scrolls[j] = vis.pane_scrolls[j + 1]
+			vis.pane_auto_scroll[j] = vis.pane_auto_scroll[j + 1]
+		}
+	}
+	sp.pane_count -= 1
+	if sp.pane_count >= 0 && sp.pane_count < MAX_SPLIT_PANES {
+		sp.panes[sp.pane_count] = 0
+		sp.pane_id_len[sp.pane_count] = 0
+		sp.draft_serial[sp.pane_count] = 0
+	}
+	if sp.focused > pi do sp.focused -= 1
+	sp.focused = clamp(sp.focused, 0, max(0, sp.pane_count - 1))
+}
+
 find_split_for_agent :: proc(app: ^App_State, agent_idx: int) -> (split_idx: int, pane_pos: int) {
 	if agent_idx < 0 || agent_idx >= app.agent_count do return -1, -1
 	for si in 0 ..< MAX_SPLITS {
@@ -143,9 +467,19 @@ find_split_for_agent :: proc(app: ^App_State, agent_idx: int) -> (split_idx: int
 
 split_primary_group :: proc(app: ^App_State, si: int) -> int {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active || app.splits[si].pane_count == 0 do return 0
-	p0 := app.splits[si].panes[0]
+	p0 := split_first_agent(app, si)
 	if p0 >= 0 && p0 < app.agent_count do return app.agents[p0].group
 	return 0
+}
+
+// First pane that holds a session (draft panes hold none). -1 when every pane is a draft.
+split_first_agent :: proc(app: ^App_State, si: int) -> int {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return -1
+	sp := &app.splits[si]
+	for pi in 0 ..< sp.pane_count {
+		if sp.panes[pi] >= 0 && sp.panes[pi] < app.agent_count do return sp.panes[pi]
+	}
+	return -1
 }
 
 split_sync_ids_from_agents :: proc(app: ^App_State) {
@@ -165,34 +499,24 @@ split_resolve_after_daemon_sync :: proc(app: ^App_State) {
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
-		new_cnt := 0
-		new_focused := 0
-		for pi in 0 ..< sp.pane_count {
+		split_tree_ensure(sp)
+		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
+			if split_is_draft(sp, pi) do continue
 			pid := split_pane_id(sp, pi)
 			found := -1
 			if len(pid) > 0 {
-				for ai in 0 ..< app.agent_count {
-					if agent_id(&app.agents[ai]) == pid {
-						found = ai
-						break
-					}
-				}
+				found = find_agent_idx_by_id(app, pid)
 			} else if sp.panes[pi] >= 0 && sp.panes[pi] < app.agent_count {
 				found = sp.panes[pi]
 			}
 			if found >= 0 {
-				if pi == sp.focused do new_focused = new_cnt
-				sp.panes[new_cnt] = found
-				split_set_pane_id(sp, new_cnt, agent_id(&app.agents[found]))
-				new_cnt += 1
+				sp.panes[pi] = found
+				split_set_pane_id(sp, pi, agent_id(&app.agents[found]))
+			} else {
+				split_drop_pane(sp, pi, nil)
 			}
 		}
-		sp.pane_count = new_cnt
-		if sp.pane_count < 2 {
-			sp^ = Split_Tab{}
-		} else {
-			sp.focused = clamp(new_focused, 0, sp.pane_count - 1)
-		}
+		if sp.pane_count < 2 do sp^ = Split_Tab{}
 	}
 }
 
@@ -200,24 +524,17 @@ split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
-		new_cnt := 0
-		new_focused := 0
-		for pi in 0 ..< sp.pane_count {
+		split_tree_ensure(sp)
+		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
+			if split_is_draft(sp, pi) do continue
 			p := sp.panes[pi]
-			if p == closed_idx do continue
-			if p > closed_idx do p -= 1
-			if pi == sp.focused do new_focused = new_cnt
-			sp.panes[new_cnt] = p
-			sp.pane_ids[new_cnt] = sp.pane_ids[pi]
-			sp.pane_id_len[new_cnt] = sp.pane_id_len[pi]
-			new_cnt += 1
+			if p == closed_idx {
+				split_drop_pane(sp, pi, nil)
+			} else if p > closed_idx {
+				sp.panes[pi] = p - 1
+			}
 		}
-		sp.pane_count = new_cnt
-		if sp.pane_count < 2 {
-			sp^ = Split_Tab{}
-		} else {
-			sp.focused = clamp(new_focused, 0, sp.pane_count - 1)
-		}
+		if sp.pane_count < 2 do sp^ = Split_Tab{}
 	}
 }
 
@@ -227,6 +544,7 @@ split_on_agent_reordered :: proc(app: ^App_State, src_idx, ins_idx: int) {
 		if !sp.active do continue
 		for pi in 0 ..< sp.pane_count {
 			p := sp.panes[pi]
+			if p < 0 do continue
 			if p == src_idx {
 				p = ins_idx
 			} else {
@@ -240,32 +558,28 @@ split_on_agent_reordered :: proc(app: ^App_State, src_idx, ins_idx: int) {
 
 split_remove_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
-	save_current_scroll_positions(app)
 	sp := &app.splits[si]
 	if pi < 0 || pi >= sp.pane_count do return
+	shown := split_active_index(app) == si
+	focus_removed := shown && sp.focused == pi
+	save_current_scroll_positions(app)
 
-	removed_agent := sp.panes[pi]
-	for j := pi; j < sp.pane_count - 1; j += 1 {
-		sp.panes[j] = sp.panes[j + 1]
-		sp.pane_ids[j] = sp.pane_ids[j + 1]
-		sp.pane_id_len[j] = sp.pane_id_len[j + 1]
-		app.split_vis.pane_scrolls[j] = app.split_vis.pane_scrolls[j + 1]
-	}
-	sp.pane_count -= 1
+	split_drop_pane(sp, pi, &app.split_vis)
 
 	if sp.pane_count < 2 {
 		rem := (sp.pane_count == 1) ? sp.panes[0] : -1
+		rem_draft := sp.pane_count == 1 && split_is_draft(sp, 0)
+		rem_group := sp.draft_group[0]
 		sp^ = Split_Tab{}
-		if app.active_agent == removed_agent && rem >= 0 && rem < app.agent_count {
-			select_agent(app, rem)
+		if !shown do return
+		if rem >= 0 && rem < app.agent_count {
+			if focus_removed do select_agent(app, rem)
+		} else if rem_draft {
+			start_new_chat_home(app, rem_group)
 		}
 		return
 	}
-	split_reset_weights(sp)
-	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
-	if app.active_agent == removed_agent {
-		select_agent(app, sp.panes[sp.focused])
-	}
+	if focus_removed do focus_split_pane(app, si, sp.focused)
 }
 
 // Add `dragged_idx` onto the Left or Right side of the current active workspace (forming or extending a Dia Split Tab!)
@@ -288,38 +602,20 @@ split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Si
 
 	if asi >= 0 {
 		sp := &app.splits[asi]
-		// Already in this split -> move to Left (0) or Right (end)
-		if dsi == asi && dpi >= 0 {
-			for j := dpi; j < sp.pane_count - 1; j += 1 {
-				sp.panes[j] = sp.panes[j + 1]
-				sp.pane_ids[j] = sp.pane_ids[j + 1]
-				sp.pane_id_len[j] = sp.pane_id_len[j + 1]
-			}
-			sp.pane_count -= 1
-		}
-		if sp.pane_count >= MAX_SPLIT_PANES do return false
-		if side == .Left {
-			for j := sp.pane_count; j > 0; j -= 1 {
-				sp.panes[j] = sp.panes[j - 1]
-				sp.pane_ids[j] = sp.pane_ids[j - 1]
-				sp.pane_id_len[j] = sp.pane_id_len[j - 1]
-				app.split_vis.pane_scrolls[j] = app.split_vis.pane_scrolls[j - 1]
-			}
-			sp.panes[0] = dragged_idx
-			split_set_pane_id(sp, 0, agent_id(&app.agents[dragged_idx]))
-			app.split_vis.pane_scrolls[0] = {}
-			app.split_vis.pane_auto_scroll[0] = true
-			sp.pane_count += 1
-			sp.focused = 0
-		} else {
-			idx := sp.pane_count
-			sp.panes[idx] = dragged_idx
-			split_set_pane_id(sp, idx, agent_id(&app.agents[dragged_idx]))
-			app.split_vis.pane_scrolls[idx] = {}
-			app.split_vis.pane_auto_scroll[idx] = true
-			sp.pane_count += 1
-			sp.focused = idx
-		}
+		split_tree_ensure(sp)
+		// Already in this split -> move to the far Left or Right edge
+		if dsi == asi && dpi >= 0 do split_drop_pane(sp, dpi, &app.split_vis)
+		if sp.pane_count >= MAX_SPLIT_PANES || sp.pane_count <= 0 do return false
+		ni := sp.pane_count
+		sp.panes[ni] = dragged_idx
+		split_set_pane_id(sp, ni, agent_id(&app.agents[dragged_idx]))
+		sp.draft_serial[ni] = 0
+		app.split_vis.pane_scrolls[ni] = {}
+		app.split_vis.pane_auto_scroll[ni] = true
+		if !split_tree_wrap_root(sp, ni, .Row, side == .Left) do return false
+		sp.pane_count += 1
+		sp.focused = ni
+		split_tree_canonicalize(sp, &app.split_vis)
 		split_reset_weights(sp)
 		select_agent(app, dragged_idx)
 		return true
@@ -400,13 +696,7 @@ draw_sidebar_split_pill :: proc(
 	anim := false
 
 	// Is this split currently active in the workspace?
-	is_active_split := false
-	for pi in 0 ..< sp.pane_count {
-		if sp.panes[pi] == app.active_agent {
-			is_active_split = true
-			break
-		}
-	}
+	is_active_split := split_active_index(app) == si
 	pill_hov := !blocked && !app.sb_drag.active && rect_contains(r, mx, my)
 
 	// Outer unified Dia container pill
@@ -417,6 +707,15 @@ draw_sidebar_split_pill :: proc(
 
 	for pi in 0 ..< sp.pane_count {
 		ai := sp.panes[pi]
+		if split_is_draft(sp, pi) {
+			// New-session pane (⌘D): plus glyph + label, no session behind it yet.
+			seg := split_segment_rect(r, sp.pane_count, pi)
+			if pi > 0 do draw_rect(dl, Rect{seg.x, r.y + 8.0, 1.0, max(4.0, r.h - 16.0)}, th.border)
+			draw_plus_icon(dl, seg.x + 12.0, seg.y + seg.h * 0.5, th.text_muted, 4.0)
+			tmax := max(0, (seg.x + seg.w - 6.0) - (seg.x + 22.0))
+			if tmax > 12.0 do draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), seg.x + 22.0, seg, tmax, sm.cap_pt, th.text_muted, .Regular)
+			continue
+		}
 		if ai < 0 || ai >= app.agent_count do continue
 		a := &app.agents[ai]
 		seg := split_segment_rect(r, sp.pane_count, pi)

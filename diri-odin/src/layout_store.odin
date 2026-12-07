@@ -1,0 +1,552 @@
+package diri
+
+// Window layout across quit / relaunch, app-side in ~/.diri-odin/layout.json (never state.json):
+// every split tree (directions + ratios), what each pane holds, the focused pane, chat pane scroll
+// offsets, the shown split / session / home, and whether the sidebar is collapsed.
+//
+//   {"version":1,"sidebar_open":true,
+//    "splits":[{"focused":1,"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"d":"col","r":0.5,"a":{"p":1},"b":{"p":2}}},
+//               "panes":[{"k":"chat","id":"t-1","scroll":120},{"k":"draft","project":"/repo"},{"k":"term",...}]}],
+//    "active":{"split":0}}            (or {"pane":{...}} for a single session, {"home":"/repo"} for ⌘T)
+//
+// Pane kinds: chat (daemon thread id), note (note agent id), term (agent, cwd, project, title,
+// resume, ts: restored as a lazy terminal that spawns when shown), browser (url), diff (cwd, src
+// thread, scope), draft (new-session pane: project path). Panes whose session is gone are dropped;
+// a split left with < 2 panes dissolves.
+//
+// Cost: one ~200 byte signature hash per frame; on change the file is serialized (< 2 KB) and
+// written off the main thread (tmp + rename), at most every LAYOUT_SAVE_INTERVAL seconds.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+LAYOUT_SAVE_INTERVAL :: f32(0.25)
+
+Layout_Store :: struct {
+	path:        string, // heap; empty = no persistence (tests, perf replay)
+	restored:    bool,   // restore ran (saves start only after it, so a cold boot never wipes the file)
+	last_sig:    u64,
+	saved_hash:  u64,    // hash of the bytes last handed to the writer
+	dirty:       bool,
+	last_write:  f32,
+	writing:     bool,
+	write_again: bool,
+}
+
+layout_default_path :: proc() -> string {
+	return fmt.aprintf("%s/layout.json", diri_ensure_data_dir())
+}
+
+@(private = "file")
+fnv_mix :: #force_inline proc(h: ^u64, v: u64) {
+	x := v
+	for _ in 0 ..< 8 {
+		h^ = (h^ ~ (x & 0xFF)) * 0x100000001b3
+		x >>= 8
+	}
+}
+
+@(private = "file")
+fnv_bytes :: proc(b: []u8) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	for c in b do h = (h ~ u64(c)) * 0x100000001b3
+	return h
+}
+
+// Cheap per-frame fingerprint of everything the file records (no allocation, no strings).
+layout_signature :: proc(app: ^App_State) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	fnv_mix(&h, u64(app.active_agent + 1))
+	fnv_mix(&h, u64(app.agent_count))
+	fnv_mix(&h, u64(app.split_home_draft))
+	fnv_mix(&h, u64(app.new_chat_group + 2))
+	fnv_mix(&h, app.sidebar_open ? 1 : 0)
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		fnv_mix(&h, u64(si + 1) << 32 | u64(sp.pane_count) << 8 | u64(sp.focused))
+		for pi in 0 ..< sp.pane_count {
+			fnv_mix(&h, u64(sp.panes[pi] + 1) << 32 | u64(sp.draft_serial[pi]))
+			ai := sp.panes[pi]
+			if ai >= 0 && ai < app.agent_count do fnv_mix(&h, u64(i64(app.agents[ai].saved_scroll_offset / 32.0)))
+		}
+		for ni in 0 ..< sp.node_count {
+			nd := sp.nodes[ni]
+			fnv_mix(&h, u64(nd.dir) | u64(u8(nd.pane)) << 8 | u64(u8(nd.a)) << 16 | u64(u8(nd.b)) << 24 | u64(transmute(u32)nd.ratio) << 32)
+		}
+	}
+	return h
+}
+
+// Call once per frame. Returns true while a trailing save still needs one more frame.
+layout_store_tick :: proc(app: ^App_State) -> (keep_alive: bool) {
+	ls := &app.layout_store
+	if len(ls.path) == 0 || !ls.restored do return false
+	sig := layout_signature(app)
+	if sig != ls.last_sig {
+		ls.last_sig = sig
+		ls.dirty = true
+	}
+	if !ls.dirty do return false
+	if app.elapsed_sec - ls.last_write < LAYOUT_SAVE_INTERVAL && app.elapsed_sec >= ls.last_write do return true
+	ls.dirty = false
+	ls.last_write = app.elapsed_sec
+	layout_store_save(app)
+	return false
+}
+
+// ── Encode ───────────────────────────────────────────────────────────────────
+
+@(private = "file")
+group_path :: proc(app: ^App_State, g: int) -> string {
+	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
+	return string(app.groups[g].path_buf[:app.groups[g].path_len])
+}
+
+@(private = "file")
+layout_group_by_path :: proc(app: ^App_State, path: string) -> int {
+	want := strings.trim_right(path, "/")
+	if len(want) == 0 do return -1
+	for gi in 0 ..< app.group_count {
+		if strings.trim_right(group_path(app, gi), "/") == want do return gi
+	}
+	return -1
+}
+
+@(private = "file")
+write_kv :: proc(sb: ^strings.Builder, key, val: string) {
+	strings.write_byte(sb, ',')
+	json_write_str(sb, key)
+	strings.write_byte(sb, ':')
+	json_write_str(sb, val)
+}
+
+layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
+	if ai < 0 || ai >= app.agent_count {
+		strings.write_string(sb, `{"k":"none"}`)
+		return
+	}
+	a := &app.agents[ai]
+	id := agent_id(a)
+	switch a.kind {
+	case .Chat:
+		if len(id) == 0 {
+			strings.write_string(sb, `{"k":"none"}`)
+			return
+		}
+		strings.write_string(sb, `{"k":"chat"`)
+		write_kv(sb, "id", id)
+		if a.has_saved_scroll && a.saved_scroll_offset > 0 do fmt.sbprintf(sb, `,"scroll":%d`, int(a.saved_scroll_offset))
+	case .Note:
+		strings.write_string(sb, `{"k":"note"`)
+		write_kv(sb, "id", id)
+	case .Terminal:
+		strings.write_string(sb, `{"k":"term"`)
+		write_kv(sb, "agent", fmt.tprint(a.term_agent))
+		write_kv(sb, "cwd", string(a.term_cwd_buf[:a.term_cwd_len]))
+		write_kv(sb, "project", string(a.term_group_path_buf[:a.term_group_path_len]))
+		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
+		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
+		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
+	case .Browser:
+		url := ""
+		if a.browser_slot >= 0 && a.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[a.browser_slot] {
+			url = browser_tab_url(&app.browsers[a.browser_slot])
+		}
+		strings.write_string(sb, `{"k":"browser"`)
+		write_kv(sb, "url", url)
+		write_kv(sb, "project", group_path(app, a.group))
+	case .Diff:
+		strings.write_string(sb, `{"k":"diff"`)
+		write_kv(sb, "cwd", diff_view_cwd())
+		write_kv(sb, "src", diff_view_tid())
+		fmt.sbprintf(sb, `,"scope":%d`, int(g_dv.scope))
+	}
+	strings.write_byte(sb, '}')
+}
+
+@(private = "file")
+layout_write_node :: proc(sb: ^strings.Builder, sp: ^Split_Tab, n: int) {
+	if n < 0 || n >= sp.node_count {
+		strings.write_string(sb, `{"p":0}`)
+		return
+	}
+	nd := sp.nodes[n]
+	if nd.dir == .Leaf {
+		fmt.sbprintf(sb, `{{"p":%d}}`, nd.pane)
+		return
+	}
+	fmt.sbprintf(sb, `{{"d":"%s","r":%.4f,"a":`, nd.dir == .Row ? "row" : "col", nd.ratio)
+	layout_write_node(sb, sp, int(nd.a))
+	strings.write_string(sb, `,"b":`)
+	layout_write_node(sb, sp, int(nd.b))
+	strings.write_byte(sb, '}')
+}
+
+layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
+	fmt.sbprintf(sb, `{{"version":1,"sidebar_open":%v,"splits":[`, app.sidebar_open)
+	active_si := split_active_index(app)
+	out_k, active_k := 0, -1
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active || sp.pane_count < 2 do continue
+		split_tree_ensure(sp)
+		if out_k > 0 do strings.write_byte(sb, ',')
+		if si == active_si do active_k = out_k
+		fmt.sbprintf(sb, `{{"focused":%d,"panes":[`, sp.focused)
+		for pi in 0 ..< sp.pane_count {
+			if pi > 0 do strings.write_byte(sb, ',')
+			if split_is_draft(sp, pi) {
+				strings.write_string(sb, `{"k":"draft"`)
+				write_kv(sb, "project", group_path(app, sp.draft_group[pi]))
+				strings.write_byte(sb, '}')
+			} else {
+				layout_write_agent(app, sb, sp.panes[pi])
+			}
+		}
+		strings.write_string(sb, `],"tree":`)
+		layout_write_node(sb, sp, 0)
+		strings.write_byte(sb, '}')
+		out_k += 1
+	}
+	strings.write_string(sb, `],"active":`)
+	if active_k >= 0 {
+		fmt.sbprintf(sb, `{{"split":%d}}`, active_k)
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		strings.write_string(sb, `{"pane":`)
+		layout_write_agent(app, sb, app.active_agent)
+		strings.write_byte(sb, '}')
+	} else {
+		strings.write_string(sb, `{"home":`)
+		json_write_str(sb, group_path(app, app.new_chat_group))
+		strings.write_byte(sb, '}')
+	}
+	strings.write_string(sb, "}\n")
+}
+
+// ── Write (off the main thread, never overlapping) ───────────────────────────
+
+Layout_Write_Job :: struct {
+	path:  string,
+	bytes: []u8,
+}
+
+@(private = "file")
+layout_write_work :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	job := (^Layout_Write_Job)(p)
+	tmp := fmt.tprintf("%s.tmp", job.path)
+	if os.write_entire_file(tmp, job.bytes) == nil {
+		_ = os.rename(tmp, job.path)
+	}
+}
+
+@(private = "file")
+layout_write_done :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	job := (^Layout_Write_Job)(p)
+	ha := runtime.heap_allocator()
+	delete(job.path, ha)
+	delete(job.bytes, ha)
+	free(job, ha)
+	g_app.layout_store.writing = false
+	if g_app.layout_store.write_again {
+		g_app.layout_store.write_again = false
+		layout_store_save(&g_app)
+	}
+}
+
+layout_store_save :: proc(app: ^App_State) {
+	ls := &app.layout_store
+	if len(ls.path) == 0 do return
+	if ls.writing {
+		ls.write_again = true
+		return
+	}
+	sb := strings.builder_make(0, 2048, context.temp_allocator)
+	layout_serialize(app, &sb)
+	h := fnv_bytes(sb.buf[:])
+	if h == ls.saved_hash do return
+	ls.saved_hash = h
+	ha := runtime.heap_allocator()
+	job := new(Layout_Write_Job, ha)
+	job.path = strings.clone(ls.path, ha)
+	job.bytes = make([]u8, len(sb.buf), ha)
+	copy(job.bytes, sb.buf[:])
+	ls.writing = true
+	diri_os_dispatch_async_bg(layout_write_work, layout_write_done, job)
+}
+
+// ── Decode / restore ─────────────────────────────────────────────────────────
+
+// Runs once, after the first daemon sync has built the sidebar (so thread ids resolve).
+layout_store_restore_once :: proc(app: ^App_State) {
+	ls := &app.layout_store
+	if ls.restored || !app.prefs_synced_once do return
+	ls.restored = true
+	if len(ls.path) == 0 do return
+	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
+	if err == nil do layout_restore_from_bytes(app, data)
+	ls.last_sig = layout_signature(app)
+	sb := strings.builder_make(0, 2048, context.temp_allocator)
+	layout_serialize(app, &sb)
+	ls.saved_hash = fnv_bytes(sb.buf[:])
+}
+
+@(private = "file")
+Layout_Pending :: struct {
+	src_k:    int,
+	count:    int,
+	focused:  int,
+	ids:      [MAX_SPLIT_PANES]string,
+	draft:    [MAX_SPLIT_PANES]bool,
+	group:    [MAX_SPLIT_PANES]int,
+	scroll:   [MAX_SPLIT_PANES]f32,
+	nodes:    [MAX_SPLIT_NODES]Split_Node,
+	node_cnt: int,
+	tree_ok:  bool,
+}
+
+@(private = "file")
+parse_node :: proc(v: json.Value, p: ^Layout_Pending) -> int {
+	o, ok := v.(json.Object)
+	if !ok || p.node_cnt >= MAX_SPLIT_NODES do return -1
+	me := p.node_cnt
+	p.node_cnt += 1
+	if _, leaf := o["p"]; leaf {
+		pi := json_obj_int(o, "p", -1)
+		if pi < 0 || pi >= p.count do return -1
+		p.nodes[me] = Split_Node{dir = .Leaf, pane = i8(pi)}
+		return me
+	}
+	d := json_obj_str(o, "d", "")
+	dir: Split_Dir = d == "row" ? .Row : (d == "col" ? .Column : .Leaf)
+	if dir == .Leaf do return -1
+	av, has_a := o["a"]
+	bv, has_b := o["b"]
+	if !has_a || !has_b do return -1
+	a := parse_node(av, p)
+	b := parse_node(bv, p)
+	if a < 0 || b < 0 do return -1
+	p.nodes[me] = Split_Node{dir = dir, a = i8(a), b = i8(b), ratio = clamp(json_obj_f32(o, "r", 0.5), 0.05, 0.95)}
+	return me
+}
+
+@(private = "file")
+make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
+	kind_s := json_obj_str(o, "agent", "Shell")
+	agent := Tui_Agent_Kind.Shell
+	for k in Tui_Agent_Kind {
+		if fmt.tprint(k) == kind_s {
+			agent = k
+			break
+		}
+	}
+	idx := alloc_agent_at_front(app)
+	if idx < 0 do return ""
+	project := json_obj_str(o, "project", "")
+	cwd := json_obj_str(o, "cwd", "")
+	title := json_obj_str(o, "title", "")
+	if len(title) == 0 do title = tui_agent_display_name(agent)
+	resume := json_obj_str(o, "resume", "")
+	ts := json_obj_i64(o, "ts", 0)
+	app.next_term_seq += 1
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		kind         = .Terminal,
+		term_slot    = -1, // lazy: the PTY spawns when the pane is shown (ensure_terminal_spawned)
+		browser_slot = -1,
+		note_slot    = -1,
+		term_agent   = agent,
+		group        = layout_group_by_path(app, project),
+		sort_ts      = ts > 0 ? ts : diri_now_unix(),
+	}
+	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
+	a.title_len = copy(a.title_buf[:], title)
+	a.term_resume_len = copy(a.term_resume_buf[:], resume)
+	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
+	a.id_len = len(id_str)
+	return strings.clone(id_str, context.temp_allocator)
+}
+
+@(private = "file")
+make_diff :: proc(app: ^App_State, o: json.Object) -> string {
+	if diff_agent_idx(app) >= 0 do return DIFF_AGENT_ID
+	cwd := json_obj_str(o, "cwd", "")
+	src := json_obj_str(o, "src", "")
+	si := find_agent_idx_by_id(app, src)
+	if len(cwd) == 0 || si < 0 do return ""
+	scope := json_obj_int(o, "scope", int(Diff_Scope.Uncommitted))
+	if scope < 0 || scope > int(max(Diff_Scope)) do scope = int(Diff_Scope.Uncommitted)
+	gidx := app.agents[si].group
+	diff_view_retarget(cwd, src, Diff_Scope(scope))
+	di := alloc_agent_at_front(app)
+	if di < 0 do return ""
+	a := &app.agents[di]
+	a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
+	ws_set(a.title_buf[:], &a.title_len, "Changes")
+	return DIFF_AGENT_ID
+}
+
+// Resolves one pane record to a session id, creating terminal / browser / diff sessions as needed.
+// Empty = the session no longer exists.
+@(private = "file")
+resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string, scroll: f32) {
+	o, ok := v.(json.Object)
+	if !ok do return "", 0
+	switch json_obj_str(o, "k", "") {
+	case "chat", "note":
+		id = json_obj_str(o, "id", "")
+		scroll = json_obj_f32(o, "scroll", 0)
+		if find_agent_idx_by_id(app, id) < 0 do id = ""
+	case "term":
+		id = make_terminal(app, o)
+	case "browser":
+		url := json_obj_str(o, "url", "")
+		if idx := create_browser_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), url); idx >= 0 {
+			id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
+		}
+	case "diff":
+		id = make_diff(app, o)
+	}
+	return
+}
+
+layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
+	v, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, ok := v.(json.Object)
+	if !ok do return
+	hydrate_saved_notes_once(app)
+	prev_active := strings.clone(app.active_agent >= 0 && app.active_agent < app.agent_count ? agent_id(&app.agents[app.active_agent]) : "", context.temp_allocator)
+
+	if sv, has := root["sidebar_open"]; has {
+		if b, is_b := sv.(json.Boolean); is_b && b != app.sidebar_open {
+			app.sidebar_open = b
+			app.sidebar_open_sp = spring_init(b ? 1.0 : 0.0)
+		}
+	}
+
+	ao, _ := root["active"].(json.Object)
+	active_k := json_obj_int(ao, "split", -1)
+
+	// 1. Resolve every pane to a session id first: creating sessions shifts agent indices.
+	pend: [MAX_SPLITS]Layout_Pending
+	npend := 0
+	if arr, is_arr := root["splits"].(json.Array); is_arr {
+		for sv, k in arr {
+			if npend >= MAX_SPLITS do break
+			so, is_obj := sv.(json.Object)
+			if !is_obj do continue
+			panes, has_panes := so["panes"].(json.Array)
+			if !has_panes || len(panes) < 2 || len(panes) > MAX_SPLIT_PANES do continue
+			p := &pend[npend]
+			p.src_k = k
+			p.count = len(panes)
+			p.focused = json_obj_int(so, "focused", 0)
+			for pv, pi in panes {
+				po, _ := pv.(json.Object)
+				if json_obj_str(po, "k", "") == "draft" {
+					p.draft[pi] = true
+					p.group[pi] = layout_group_by_path(app, json_obj_str(po, "project", ""))
+				} else {
+					p.ids[pi], p.scroll[pi] = resolve_pane(app, pv)
+				}
+			}
+			if tv, has_t := so["tree"]; has_t {
+				p.tree_ok = parse_node(tv, p) == 0
+			}
+			npend += 1
+		}
+	}
+
+	// 2. Build the split tabs from ids.
+	active_si := -1
+	for k in 0 ..< npend {
+		p := &pend[k]
+		free_si := -1
+		for s in 0 ..< MAX_SPLITS {
+			if !app.splits[s].active {
+				free_si = s
+				break
+			}
+		}
+		if free_si < 0 do break
+		sp := &app.splits[free_si]
+		sp^ = Split_Tab{active = true, pane_count = p.count}
+		for pi in 0 ..< p.count {
+			sp.panes[pi] = -1
+			if p.draft[pi] {
+				app.split_draft_seq += 1
+				sp.draft_serial[pi] = app.split_draft_seq
+				sp.draft_group[pi] = p.group[pi]
+			} else if idx := find_agent_idx_by_id(app, p.ids[pi]); len(p.ids[pi]) > 0 && idx >= 0 {
+				sp.panes[pi] = idx
+				split_set_pane_id(sp, pi, p.ids[pi])
+				if p.scroll[pi] > 0 && app.agents[idx].kind == .Chat {
+					app.agents[idx].saved_scroll_offset = p.scroll[pi]
+					app.agents[idx].has_saved_scroll = true
+				}
+			}
+		}
+		if p.tree_ok {
+			sp.nodes = p.nodes
+			sp.node_count = p.node_cnt
+		}
+		split_tree_ensure(sp)
+		sp.focused = clamp(p.focused, 0, p.count - 1)
+		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
+			if sp.panes[pi] < 0 && sp.draft_serial[pi] == 0 do split_drop_pane(sp, pi, nil)
+		}
+		live := 0
+		for pi in 0 ..< sp.pane_count {
+			if sp.panes[pi] >= 0 do live += 1
+		}
+		if sp.pane_count < 2 || (live == 0 && p.src_k != active_k) {
+			sp^ = Split_Tab{}
+			continue
+		}
+		if p.src_k == active_k do active_si = free_si
+	}
+
+	// 3. What was on screen.
+	if app.onboarding.active do return
+	if active_si >= 0 {
+		sp := &app.splits[active_si]
+		app.split_vis.pane_scrolls = {}
+		if split_is_draft(sp, sp.focused) {
+			app.active_agent = -1
+			split_focus_draft(app, active_si, sp.focused)
+		} else {
+			select_agent(app, sp.panes[sp.focused])
+		}
+		split_spawn_visible_terms(app, active_si)
+		return
+	}
+	if po, has_pane := ao["pane"]; has_pane {
+		if id, scroll := resolve_pane(app, po); len(id) > 0 {
+			if idx := find_agent_idx_by_id(app, id); idx >= 0 {
+				if scroll > 0 && app.agents[idx].kind == .Chat {
+					app.agents[idx].saved_scroll_offset = scroll
+					app.agents[idx].has_saved_scroll = true
+				}
+				select_agent(app, idx)
+				return
+			}
+		}
+	} else if hv, has_home := ao["home"]; has_home {
+		hp, _ := hv.(json.String)
+		start_new_chat_home(app, layout_group_by_path(app, hp))
+		return
+	}
+	// Nothing recorded (or it is gone): keep what the daemon sync chose.
+	if idx := find_agent_idx_by_id(app, prev_active); len(prev_active) > 0 && idx >= 0 && idx != app.active_agent {
+		select_agent(app, idx)
+	}
+}

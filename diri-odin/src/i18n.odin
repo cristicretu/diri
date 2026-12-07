@@ -241,6 +241,9 @@ Str_Id :: enum {
 	Sbg_Tip_Settle,
 	Sbg_Tip_Wake,
 	Sbg_Tip_Unsettle,
+	Split_New_Session,
+	Split_Sc_Right,
+	Split_Sc_Down,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -478,6 +481,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Settle thread",
 		.Sbg_Tip_Wake = "Wake thread now",
 		.Sbg_Tip_Unsettle = "Un-settle thread",
+		.Split_New_Session = "New session",
+		.Split_Sc_Right = "New session on the right",
+		.Split_Sc_Down = "New session below",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -712,6 +718,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Dar por resuelta",
 		.Sbg_Tip_Wake = "Despertar ahora",
 		.Sbg_Tip_Unsettle = "Reabrir conversación",
+		.Split_New_Session = "Nueva sesión",
+		.Split_Sc_Right = "Nueva sesión a la derecha",
+		.Split_Sc_Down = "Nueva sesión abajo",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -946,6 +955,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "了结会话",
 		.Sbg_Tip_Wake = "立即唤醒会话",
 		.Sbg_Tip_Unsettle = "取消了结会话",
+		.Split_New_Session = "新会话",
+		.Split_Sc_Right = "在右侧新建会话",
+		.Split_Sc_Down = "在下方新建会话",
 	},
 }
 

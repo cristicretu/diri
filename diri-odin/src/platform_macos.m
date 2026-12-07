@@ -736,6 +736,7 @@ void diri_os_set_cursor(int32_t cursor_kind) {
         case 1: [[NSCursor pointingHandCursor] set]; break;
         case 2: [[NSCursor IBeamCursor] set]; break;
         case 3: [[NSCursor resizeLeftRightCursor] set]; break;
+        case 4: [[NSCursor resizeUpDownCursor] set]; break;
         default: [[NSCursor arrowCursor] set]; break;
     }
 }
@@ -1674,6 +1675,7 @@ static int32_t translate_key(unsigned short kc) {
         case 27: case 78: return DIRI_KEY_MINUS;
         case 29: case 82: return DIRI_KEY_0;
         case 35: return DIRI_KEY_P;
+        case 2: return DIRI_KEY_D;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -3853,6 +3855,9 @@ static void setup_menu(NSString *app_name) {
     [bar addItem:file_item];
     NSMenu *file_menu = [[NSMenu alloc] initWithTitle:@"File"];
     add_key_menu_item(file_menu, @"New Tab", @"t", NSEventModifierFlagCommand, DIRI_KEY_T, 8);
+    add_key_menu_item(file_menu, @"Split Right", @"d", NSEventModifierFlagCommand, DIRI_KEY_D, 8);
+    add_key_menu_item(file_menu, @"Split Down", @"d",
+                      NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_D, 8 | 1);
     add_key_menu_item(file_menu, @"New Launchpad", @"n", NSEventModifierFlagCommand, DIRI_KEY_N, 8);
     add_key_menu_item(file_menu, @"New Terminal", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
     [file_menu addItem:[NSMenuItem separatorItem]];

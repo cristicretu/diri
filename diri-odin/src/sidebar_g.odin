@@ -1008,7 +1008,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		if si >= 0 {
 			if emitted[si] do return
 			emitted[si] = true
-			sg.rows[ri] = Sidebar_Hit_Row{.Split, app.splits[si].panes[0], si, rr}
+			sg.rows[ri] = Sidebar_Hit_Row{.Split, split_first_agent(app, si), si, rr}
 		} else {
 			sg.rows[ri] = Sidebar_Hit_Row{.Agent, idx, -1, rr}
 		}

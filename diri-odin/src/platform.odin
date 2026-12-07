@@ -76,6 +76,7 @@ Key_Code :: enum i32 {
 	Minus     = 40,
 	Num_0     = 41,
 	P         = 42,
+	D         = 43,
 }
 
 MOD_SHIFT :: u32(1)
@@ -99,6 +100,7 @@ Cursor_Kind :: enum i32 {
 	Pointer   = 1,
 	IBeam     = 2,
 	EW_Resize = 3,
+	NS_Resize = 4,
 }
 
 Event :: struct {

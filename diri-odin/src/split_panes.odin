@@ -1,0 +1,278 @@
+package diri
+
+// New-session panes inside splits (⌘D right, ⇧⌘D below) and the per-pane drawing that the
+// split tree needs (dividers in both directions, headers on any row).
+//
+// A draft pane holds no session: panes[pi] == -1 with a nonzero draft_serial. While a draft is the
+// focused pane the app is in its ⌘T state (active_agent == -1) and app.split_home_draft names the
+// draft, so the split stays on screen and the home launchpad + composer lay out inside that pane.
+// The first session started from it (send, terminal, browser, note) replaces the draft in place.
+
+// The split shown in the workspace: the active session's, or the one whose draft is focused.
+split_active_index :: proc(app: ^App_State) -> int {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		si, _ := find_split_for_agent(app, app.active_agent)
+		return si
+	}
+	if app.split_home_draft == 0 do return -1
+	si, pi := split_find_draft(app, app.split_home_draft)
+	if si < 0 || app.splits[si].focused != pi do return -1
+	return si
+}
+
+split_find_draft :: proc(app: ^App_State, serial: u32) -> (si, pi: int) {
+	if serial == 0 do return -1, -1
+	for s in 0 ..< MAX_SPLITS {
+		sp := &app.splits[s]
+		if !sp.active do continue
+		for p in 0 ..< sp.pane_count {
+			if split_is_draft(sp, p) && sp.draft_serial[p] == serial do return s, p
+		}
+	}
+	return -1, -1
+}
+
+// Serial of the draft pane the user is typing in, or 0.
+split_focused_draft :: proc(app: ^App_State) -> u32 {
+	if app.active_agent >= 0 do return 0
+	si := split_active_index(app)
+	if si < 0 do return 0
+	sp := &app.splits[si]
+	return split_is_draft(sp, sp.focused) ? sp.draft_serial[sp.focused] : 0
+}
+
+split_pane_group :: proc(app: ^App_State, sp: ^Split_Tab, pi: int) -> int {
+	if split_is_draft(sp, pi) do return sp.draft_group[pi]
+	if pi >= 0 && pi < sp.pane_count {
+		ai := sp.panes[pi]
+		if ai >= 0 && ai < app.agent_count do return app.agents[ai].group
+	}
+	return -1
+}
+
+// Spawns the PTYs of every terminal pane in split `si` (restored terminals are lazy records).
+split_spawn_visible_terms :: proc(app: ^App_State, si: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	for pi in 0 ..< sp.pane_count {
+		ai := sp.panes[pi]
+		if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Terminal do _ = ensure_terminal_spawned(app, ai)
+	}
+}
+
+// Focus a draft pane: the ⌘T view, bound to this pane and its project.
+split_focus_draft :: proc(app: ^App_State, si, pi: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	if !split_is_draft(sp, pi) do return
+	prev_si := split_active_index(app)
+	save_current_scroll_positions(app)
+	if app.active_agent >= 0 && app.active_agent < app.agent_count do app.prev_active_agent = app.active_agent
+	sp.focused = pi
+	g := sp.draft_group[pi]
+	app.new_chat_group = (g >= 0 && g < app.group_count) ? g : -1
+	app.active_agent = -1
+	app_set_active_thread_id(app, "")
+	app.split_home_draft = sp.draft_serial[pi]
+	if prev_si != si {
+		restore_split_scroll_positions(app, si)
+		split_spawn_visible_terms(app, si)
+	}
+	app.chat_scroll.offset = 0
+	app.auto_scroll_chat = false
+	app.words_sel = {}
+	app.sidebar_peeking = false
+	app.peek_sp.target = 0
+	field_clear(&app.composer_field)
+	app.beh.focused_id = ID_COMPOSER_INPUT
+}
+
+// ⌘D (.Row) / ⇧⌘D (.Column): split the focused pane and open a new session beside / below it.
+// Instant: keyboard-initiated layout changes never animate.
+split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
+	if dir == .Leaf do return false
+	si := split_active_index(app)
+	if si >= 0 {
+		sp := &app.splits[si]
+		if sp.pane_count >= MAX_SPLIT_PANES do return false
+		split_tree_ensure(sp)
+		fp := clamp(sp.focused, 0, sp.pane_count - 1)
+		group := split_pane_group(app, sp, fp)
+		save_current_scroll_positions(app)
+		ni := sp.pane_count
+		app.split_draft_seq += 1
+		serial := app.split_draft_seq
+		sp.panes[ni] = -1
+		sp.pane_id_len[ni] = 0
+		sp.draft_group[ni] = group
+		sp.draft_serial[ni] = serial
+		app.split_vis.pane_scrolls[ni] = {}
+		app.split_vis.pane_auto_scroll[ni] = false
+		if !split_tree_insert(sp, fp, ni, dir) {
+			sp.draft_serial[ni] = 0
+			return false
+		}
+		sp.pane_count += 1
+		split_tree_canonicalize(sp, &app.split_vis)
+		_, npi := split_find_draft(app, serial)
+		split_focus_draft(app, si, npi)
+		return true
+	}
+
+	a := app.active_agent
+	if a < 0 || a >= app.agent_count do return false
+	free_si := -1
+	for s in 0 ..< MAX_SPLITS {
+		if !app.splits[s].active {
+			free_si = s
+			break
+		}
+	}
+	if free_si < 0 do return false
+	save_current_scroll_positions(app)
+	app.split_draft_seq += 1
+	sp := &app.splits[free_si]
+	sp^ = Split_Tab{active = true, pane_count = 2}
+	sp.panes[0] = a
+	split_set_pane_id(sp, 0, agent_id(&app.agents[a]))
+	sp.panes[1] = -1
+	sp.draft_group[1] = app.agents[a].group
+	sp.draft_serial[1] = app.split_draft_seq
+	sp.nodes[0] = Split_Node{dir = dir, a = 1, b = 2, ratio = 0.5}
+	sp.nodes[1] = Split_Node{dir = .Leaf, pane = 0}
+	sp.nodes[2] = Split_Node{dir = .Leaf, pane = 1}
+	sp.node_count = 3
+	app.split_vis.pane_scrolls = {}
+	restore_split_scroll_positions(app, free_si)
+	split_focus_draft(app, free_si, 1)
+	return true
+}
+
+// Puts session `idx` into draft pane `serial` and focuses it.
+split_draft_fill :: proc(app: ^App_State, serial: u32, idx: int) -> bool {
+	if serial == 0 || idx < 0 || idx >= app.agent_count do return false
+	if osi, _ := find_split_for_agent(app, idx); osi >= 0 do return false
+	si, pi := split_find_draft(app, serial)
+	if si < 0 do return false
+	sp := &app.splits[si]
+	sp.panes[pi] = idx
+	split_set_pane_id(sp, pi, agent_id(&app.agents[idx]))
+	sp.draft_serial[pi] = 0
+	if app.split_home_draft == serial do app.split_home_draft = 0
+	app.split_vis.pane_scrolls[pi] = {}
+	app.split_vis.pane_auto_scroll[pi] = true
+	focus_split_pane(app, si, pi)
+	return true
+}
+
+// submit_prompt from a draft pane: remember which pane the new thread belongs in.
+split_draft_note_submit :: proc(app: ^App_State) {
+	if serial := split_focused_draft(app); serial != 0 do app.split_draft_pending = serial
+}
+
+// The thread created by a draft-pane send arrived: put it into that pane.
+split_draft_claim :: proc(app: ^App_State, new_idx: int) -> bool {
+	serial := app.split_draft_pending
+	if serial == 0 do return false
+	app.split_draft_pending = 0
+	return split_draft_fill(app, serial, new_idx)
+}
+
+// ⌘W on a focused draft pane closes the pane.
+split_close_focused_draft :: proc(app: ^App_State) -> bool {
+	if split_focused_draft(app) == 0 do return false
+	si := split_active_index(app)
+	split_remove_pane(app, si, app.splits[si].focused)
+	return true
+}
+
+// Launchpad + composer geometry for the focused draft pane (the ⌘T layout, scaled to the pane).
+split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
+	sp := &app.splits[si]
+	pr := app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))]
+	body := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
+	col_x, col_w = chat_column_rect(body, 0, true)
+	comp_h = composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments))
+	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
+	home_top_y = max(body.y + 24.0, body.y + (body.h - home_block_h) * 0.44)
+	comp_r = Rect{col_x, home_top_y + 54.0, col_w, comp_h}
+	lg = compute_launchpad_geom(app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+	return
+}
+
+// ── Drawing ──────────────────────────────────────────────────────────────────
+
+// Header text start: the top-left pane clears the sidebar toggle / traffic lights.
+split_pane_header_x :: proc(pr, sheet, sb_toggle_r: Rect, side: Sidebar_Side) -> f32 {
+	if pr.y > sheet.y + 0.5 do return pr.x + 14.0
+	return header_content_x((pr.x <= sheet.x + 0.5 && side == .Left) ? (sb_toggle_r.x + 34.0) : (pr.x + 14.0))
+}
+
+split_pane_header_right :: proc(pr, sheet, close_r, sb_toggle_r: Rect, side: Sidebar_Side) -> f32 {
+	top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
+	return (top_right && side == .Right) ? min(close_r.x - 8.0, sb_toggle_r.x - 10.0) : (close_r.x - 8.0)
+}
+
+// Header underlines per pane + one crisp 1pt divider per seam (grip pill on hover / drag).
+split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_State, hdr_h: f32, hov_div: int, th: ^Theme) {
+	for pi in 0 ..< sp.pane_count {
+		pr := vis.pane_rects[pi]
+		draw_rect(dl, Rect{pr.x, pr.y + hdr_h, pr.w, 1}, th.border)
+	}
+	for di in 0 ..< sp.pane_count - 1 {
+		act := vis.resizing_div == di
+		hov := hov_div == di
+		ln := vis.seam_line[di]
+		draw_rect(dl, ln, (act || hov) ? th.border_strong : th.border)
+		if !act && !hov do continue
+		gcol := act ? th.text_muted : th.border_strong
+		if vis.seam_col[di] {
+			draw_rect(dl, Rect{ln.x + (ln.w - 44.0) * 0.5, ln.y - 1.0, 44.0, 3.0}, gcol, 1.5)
+		} else {
+			draw_rect(dl, Rect{ln.x - 1.0, ln.y + (ln.h - 44.0) * 0.5, 3.0, 44.0}, gcol, 1.5)
+		}
+	}
+}
+
+// Header (and, unfocused, a quiet label) of a draft pane. The focused draft's body is the home
+// launchpad + composer, drawn by the normal home path at split_draft_home_layout geometry.
+split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, sheet, sb_toggle_r: Rect, hdr_h, hdr_cy_off: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
+	vis := &app.split_vis
+	pr := vis.pane_rects[pi]
+	p_close := vis.pane_close_r[pi]
+	is_foc := pi == sp.focused && app.active_agent < 0
+	g := sp.draft_group[pi]
+	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
+	title := tr(app.locale, .Split_New_Session)
+	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, app.sidebar_side)
+	bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, app.sidebar_side)
+	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_cy_off, is_foc ? th.text : th.text_muted, 4.5)
+	bc_x += 20.0
+	draw_ff_breadcrumb(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, mx, my, blocked, !is_foc)
+
+	pc_hov := !blocked && rect_contains(p_close, mx, my)
+	if pc_hov do draw_rect(dl, p_close, th.hover_fill, 12.0)
+	draw_close_icon(dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
+
+	if !is_foc {
+		body := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+		draw_text_center(dl, title, Rect{body.x, body.y + body.h * 0.5 - 11.0, body.w, 22.0}, sm.body_pt, th.text_muted, .Regular)
+	}
+}
+
+split_resize_cursor :: proc(vis: ^Split_Visual_State, sidebar_resize: bool, hov_div: int) -> Cursor_Kind {
+	if sidebar_resize do return .EW_Resize
+	di := vis.resizing_div >= 0 ? vis.resizing_div : hov_div
+	if di >= 0 && di < MAX_SPLIT_PANES && vis.seam_col[di] do return .NS_Resize
+	return .EW_Resize
+}
+
+// After a launchpad item ran from draft pane `serial`: the new session takes the pane; the Chat
+// chip keeps the pane in its ⌘T state (start_new_chat_home left the split).
+split_draft_after_launch :: proc(app: ^App_State, serial: u32, chat_home: bool) {
+	if chat_home {
+		if si, pi := split_find_draft(app, serial); si >= 0 do split_focus_draft(app, si, pi)
+	} else if app.active_agent >= 0 {
+		_ = split_draft_fill(app, serial, app.active_agent)
+	}
+}

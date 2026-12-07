@@ -453,6 +453,10 @@ App_State :: struct {
 	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
 	ui_view:                Ui_View_Store, // ~/.diri-odin/ui-state.json (last_viewed_at per thread)
 	sbg:                    Sidebar_G_State, // sidebar_g.odin: cached partition, scope, shelves, snooze menu
+	split_home_draft:       u32, // split_panes.odin: draft pane shown while active_agent == -1 (0 = plain home)
+	split_draft_seq:        u32,
+	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
+	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 }
 
 g_app: App_State
@@ -916,7 +920,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			app.pending_select_newest = false
 			newest_idx := find_agent_idx_by_id(app, st.threads[0].id)
 			if newest_idx < 0 do newest_idx = 0
-			if app.pending_split_anc_len > 0 {
+			if split_draft_claim(app, newest_idx) {
+			} else if app.pending_split_anc_len > 0 {
 				anc_id := string(app.pending_split_anc_buf[:app.pending_split_anc_len])
 				app.pending_split_anc_len = 0
 				anc_idx := find_agent_idx_by_id(app, anc_id)
@@ -1039,6 +1044,7 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 
 start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 	save_current_scroll_positions(app)
+	app.split_home_draft = 0
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		app.prev_active_agent = app.active_agent
 		if group == -2 {
@@ -1203,6 +1209,9 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	if item.soon do return
 	launchers_record_use(&app.launchers, item.id)
+	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
+	open_in_split := open_in_split && draft == 0
+	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
 
 	split_anchor := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : app.prev_active_agent
 	anchor_id := ""
@@ -1279,12 +1288,14 @@ select_agent :: proc(app: ^App_State, idx: int) {
 		save_current_scroll_positions(app)
 	}
 	app.active_agent = idx
+	app.split_home_draft = 0
 	if new_si >= 0 {
 		app.splits[new_si].focused = new_pi
 		sp := &app.splits[new_si]
 		for pi in 0 ..< sp.pane_count {
 			mark_agent_seen(app, sp.panes[pi])
 		}
+		split_spawn_visible_terms(app, new_si)
 	} else {
 		mark_agent_seen(app, idx)
 	}
@@ -1339,7 +1350,11 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
 	if pi < 0 || pi >= sp.pane_count do return
-	prev_si, _ := find_split_for_agent(app, app.active_agent)
+	if split_is_draft(sp, pi) {
+		split_focus_draft(app, si, pi)
+		return
+	}
+	prev_si := split_active_index(app)
 	if prev_si != si {
 		save_current_scroll_positions(app)
 	}
@@ -1347,6 +1362,8 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
 	app.active_agent = idx
+	app.split_home_draft = 0
+	if prev_si != si do split_spawn_visible_terms(app, si)
 	mark_agent_seen(app, idx)
 	if app.agents[idx].kind == .Terminal {
 		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
@@ -2182,6 +2199,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Please review the attached files."
 	launchers_record_use(&app.launchers, "gui:chat")
+	split_draft_note_submit(app)
 	if app.client.connected {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
@@ -2299,7 +2317,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		a.title_len = tn
 		agent_push_custom_msg(a, true, prompt)
 		agent_push_i18n_msg(a, false, .New_Reply_Offline)
-		if anc > 0 && anc < app.agent_count {
+		if split_draft_claim(app, 0) {
+		} else if anc > 0 && anc < app.agent_count {
 			app.active_agent = anc
 			_ = split_add_session(app, 0, .Right)
 		} else {
@@ -3752,6 +3771,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
 
@@ -3906,7 +3926,7 @@ app_frame :: proc "c" (
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
 	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
-	active_si, _ := find_split_for_agent(&g_app, g_app.active_agent)
+	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := diri_os_titlebar_center_y()
 	hdr_h := max(32.0, (hdr_cy - sheet.y) * 2.0)
@@ -3937,6 +3957,7 @@ app_frame :: proc "c" (
 		col_x = comp_r.x
 		col_w = comp_r.w
 	}
+	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
 
 	btn_h: f32 = (g_app.size_tier == .Compact) ? 28.0 : 32.0
 	comp_by := comp_r.y + comp_r.h - 10.0 - btn_h
@@ -4190,7 +4211,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if active_si >= 0 && g_app.split_vis.resizing_div >= 0 {
-				split_resize_divider(&g_app.splits[active_si], sheet, g_app.split_vis.resizing_div, ev.x)
+				split_resize_divider(&g_app.splits[active_si], sheet, g_app.split_vis.resizing_div, ev.x, ev.y)
 				split_compute_pane_layout(&g_app.splits[active_si], &g_app.split_vis, sheet, hdr_h, comp_h)
 				continue
 			}
@@ -4929,9 +4950,18 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .D {
+				// ⌘D / ⇧⌘D: new session in a pane right of / below the focused one (split_panes.odin)
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = split_open_draft(&g_app, (ev.mods & MOD_SHIFT) != 0 ? .Column : .Row)
+				continue
+			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .W {
 				if g_app.beh.overlay_count > 0 {
 					behavior_dismiss_top(&g_app.beh)
+				} else if split_close_focused_draft(&g_app) {
 				} else if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
 					close_session_at(&g_app, g_app.active_agent)
 				}
@@ -6053,7 +6083,7 @@ app_frame :: proc "c" (
 	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
 	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
 	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
-	active_si, _ = find_split_for_agent(&g_app, g_app.active_agent)
+	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
 	col_x, col_w = chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
@@ -6107,6 +6137,7 @@ app_frame :: proc "c" (
 			pa.saved_scroll_offset = p_scroll.offset
 			pa.has_saved_scroll = true
 		}
+		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 	} else {
 		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
@@ -6323,7 +6354,7 @@ app_frame :: proc "c" (
 
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
-		cursor = .EW_Resize
+		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if msg_rail_hov {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
@@ -6394,36 +6425,28 @@ app_frame :: proc "c" (
 		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 14.0)
 		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
 
-		if !is_home && active_si >= 0 {
-			// ── Dia Multi-Pane Split Workspace (2..4 side-by-side panes!) ────
+		if active_si >= 0 {
+			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
 			sp := &g_app.splits[active_si]
-			draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
+			split_draw_dividers(&dl, sp, &g_app.split_vis, hdr_h, split_seam_hov, &th)
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
-				if ai < 0 || ai >= g_app.agent_count do continue
+				if ai < 0 {
+					split_draw_draft_pane(&dl, &g_app, sp, pi, sheet, sb_toggle_r, hdr_h, hdr_cy - sheet.y, &th, sm, mx, my, blocked)
+					continue
+				}
+				if ai >= g_app.agent_count do continue
 				pa := &g_app.agents[ai]
 				pr := g_app.split_vis.pane_rects[pi]
 				p_vp := g_app.split_vis.pane_vp_rects[pi]
 				p_comp := g_app.split_vis.pane_comp_rects[pi]
 				p_close := g_app.split_vis.pane_close_r[pi]
 				is_foc := (pi == sp.focused)
+				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
-				if pi > 0 {
-					di := pi - 1
-					d_act := (g_app.split_vis.resizing_div == di)
-					d_hov := (split_seam_hov == di)
-					draw_rect(&dl, Rect{pr.x, pr.y, 1.0, pr.h}, (d_act || d_hov) ? th.border_strong : th.border)
-					if d_act || d_hov {
-						// Crisp vertical resize grip pill centered on split divider!
-						gcol := d_act ? th.text_muted : th.border_strong
-						draw_rect(&dl, Rect{pr.x - 1.0, pr.y + (pr.h - 44.0) * 0.5, 3.0, 44.0}, gcol, 1.5)
-					}
-				}
-
-				// Pane header: centered strictly on traffic-light baseline (sheet.y .. sheet.y + hdr_h)!
 				grp_lbl := (pa.group >= 0 && pa.group < g_app.group_count) ? group_label(&g_app.groups[pa.group], g_app.locale) : tr(g_app.locale, .No_Project)
-				bc_x := header_content_x((pi == 0 && g_app.sidebar_side == .Left) ? (sb_toggle_r.x + 34.0) : (pr.x + 14.0))
-				bc_right := (pi == sp.pane_count - 1 && g_app.sidebar_side == .Right) ? min(p_close.x - 8.0, sb_toggle_r.x - 10.0) : (p_close.x - 8.0)
+				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, g_app.sidebar_side)
+				bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, g_app.sidebar_side)
 				if pa.kind == .Browser {
 					draw_browser_agent_icon(&dl, &g_app, pa, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
 					bc_x += 20.0
@@ -6441,9 +6464,9 @@ app_frame :: proc "c" (
 				} else if pa.kind == .Diff {
 					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, is_foc ? th.text : th.text_muted)
 					bc_x += 20.0
-					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+					bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
 				}
-				draw_ff_breadcrumb(&dl, bc_x, sheet.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, agent_title(pa, g_app.locale), &th, g_app.size_tier, mx, my, blocked, !is_foc)
+				draw_ff_breadcrumb(&dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, agent_title(pa, g_app.locale), &th, g_app.size_tier, mx, my, blocked, !is_foc)
 
 				pc_hov := !blocked && rect_contains(p_close, mx, my)
 				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
@@ -6597,7 +6620,8 @@ app_frame :: proc "c" (
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
 				}
 			}
-		} else {
+		}
+		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				grp_lbl := (a.group >= 0 && a.group < g_app.group_count) ? group_label(&g_app.groups[a.group], g_app.locale) : tr(g_app.locale, .No_Project)
@@ -6650,6 +6674,7 @@ app_frame :: proc "c" (
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 
 			if active_is_browser {
 				bt := app_browser_for_agent(&g_app, g_app.active_agent)
@@ -6720,7 +6745,7 @@ app_frame :: proc "c" (
 					ch := lg.row2[i]
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
 				}
-				if g_app.prev_active_agent >= 0 && g_app.prev_active_agent < g_app.agent_count {
+				if g_app.prev_active_agent >= 0 && g_app.prev_active_agent < g_app.agent_count && active_si < 0 {
 					hcol := th.text_muted; hcol[3] *= 0.65
 					draw_text_center(&dl, tr(g_app.locale, .Launch_Shift_Hint), Rect{col_x, lg.hint_y, col_w, 16.0}, 11.0, hcol, .Regular)
 				}
@@ -7259,6 +7284,8 @@ app_frame :: proc "c" (
 				// Clean About / Keyboard Shortcuts panel
 				shortcuts := [?]struct { l: Str_Id, k: string }{
 					{.Cmd_New_Chat, "⌘T / ⌘N"},
+					{.Split_Sc_Right, "⌘D"},
+					{.Split_Sc_Down, "⌘⇧D"},
 					{.Cmd_Open_Folder, "⌘P"},
 					{.Cmd_New_Terminal, "⌘J"},
 					{.Ctx_Close_Session, "⌘W"},
@@ -7743,6 +7770,7 @@ app_frame :: proc "c" (
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
+	ambient_anim |= layout_store_tick(&g_app) // debounced layout.json save (one more frame for a trailing write)
 	out_quad_count^ = dl.count
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
@@ -8284,6 +8312,7 @@ main :: proc() {
 
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
+	g_app.layout_store.path = layout_default_path()
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)
