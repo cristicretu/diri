@@ -983,6 +983,7 @@ draw_ff_multiline_input :: proc(
 	th: ^Theme,
 	out_ime_rect: ^[4]f32,
 ) {
+	edit_register_text_hit(field, r) // pointer caret placement & selection (edit_commands.odin)
 	txt := field_str(field)
 	marked := field_marked(field)
 	pt := COMPOSER_FONT_PT

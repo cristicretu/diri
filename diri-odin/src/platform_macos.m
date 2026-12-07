@@ -55,6 +55,7 @@ static id<MTLTexture> g_atlas_tex = nil;
 static id<MTLSamplerState> g_sampler = nil;
 static id<MTLTexture> g_img_tex = nil;
 static id<MTLTexture> g_img_placeholder_tex = nil;
+static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overlay covers a WKWebView
 static id<MTLSamplerState> g_img_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
@@ -1696,6 +1697,24 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
     return out;
 }
 
+// Where a ⌘ key equivalent goes before AppKit's menu pass. 1 = the app (keyDown on the Metal view),
+// 0 = let AppKit continue: a focused web view gets its own editing keys, then the menu bar handles
+// the standard shortcuts (Edit items target the first responder, so ⌘C/⌘V/⌘X/⌘A/⌘Z reach whichever
+// surface has focus). Pure so it is unit-tested.
+int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool web_focused) {
+    if (!(mods & 8)) return 0;
+    bool app_global = (key >= DIRI_KEY_1 && key <= DIRI_KEY_9) ||
+                      key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
+                      key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
+                      ch == '+' || ch == '=' || ch == '-' || ch == '_' || ch == '0';
+    if (app_global) return 1;
+    if (web_focused) return 0;
+    bool text_nav = key == DIRI_KEY_ENTER || key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
+                    key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT || key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
+                    key == DIRI_KEY_HOME || key == DIRI_KEY_END;
+    return text_nav ? 1 : 0;
+}
+
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
     CAMetalLayer *_layer;
     DiriEvent _events[MAX_EVENTS];
@@ -1961,8 +1980,25 @@ static void perform_titlebar_double_click(NSWindow *win) {
 - (void)copy:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_C mods:8]; }
 - (void)paste:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_V mods:8]; }
 - (void)selectAll:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_A mods:8]; }
-- (void)undo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:8]; }
-- (void)redo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:(8 | 1)]; }
+// A focused WKWebView sits in front of this view in the responder chain but registers its edits with
+// the window's undo manager instead of implementing undo:/redo:, so route those there.
+- (void)undo:(id)sender {
+    (void)sender;
+    if ([self webHasFocus]) { [self.undoManager undo]; return; }
+    [self dispatchSyntheticKey:DIRI_KEY_Z mods:8];
+}
+- (void)redo:(id)sender {
+    (void)sender;
+    if ([self webHasFocus]) { [self.undoManager redo]; return; }
+    [self dispatchSyntheticKey:DIRI_KEY_Z mods:(8 | 1)];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if ([self webHasFocus] && (item.action == @selector(undo:) || item.action == @selector(redo:))) {
+        return item.action == @selector(undo:) ? self.undoManager.canUndo : self.undoManager.canRedo;
+    }
+    return YES;
+}
 
 - (void)mouseDown:(NSEvent *)e {
     double t0 = now_ms();
@@ -2039,31 +2075,22 @@ static void perform_titlebar_double_click(NSWindow *win) {
     [self requestFrame];
 }
 
+// YES when keyboard focus is inside a native subview (a WKWebView browser pane).
+- (BOOL)webHasFocus {
+    NSResponder *fr = self.window.firstResponder;
+    return fr != self && [fr isKindOfClass:[NSView class]] && [(NSView *)fr isDescendantOf:self];
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
     uint32_t mods = translate_mods(e.modifierFlags);
     int32_t key = translate_key(e.keyCode);
-    // Standard menu shortcuts (⌘A/B/C/J/K/N/T/⇧T/V/W/X/Z/⇧Z/⇧L/,/\/,/) are handled ONCE by NSMenu
-    // (giving authentic macOS menu bar flash + zero double-firing). Catch remaining non-menu Cmd/Option editing shortcuts here!
-    if ((mods & 8) && (key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
-                       key == DIRI_KEY_ENTER ||
-                       key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
-                       key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
-                       key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
-                       key == DIRI_KEY_HOME || key == DIRI_KEY_END ||
-                       key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
-                       (key >= DIRI_KEY_1 && key <= DIRI_KEY_9))) {
+    NSString *ch = e.charactersIgnoringModifiers;
+    uint32_t c = (ch.length == 1) ? (uint32_t)[ch characterAtIndex:0] : 0;
+    // Standard menu shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘K/⌘W/...) are left to NSMenu: the Edit items reach the
+    // first responder (this view, or a focused WKWebView). See diri_key_equivalent_route.
+    if (diri_key_equivalent_route(key, mods, c, [self webHasFocus]) == 1) {
         [self keyDown:e];
         return YES;
-    }
-    if (mods & 8) {
-        NSString *ch = e.charactersIgnoringModifiers;
-        if (ch.length == 1) {
-            unichar c = [ch characterAtIndex:0];
-            if (c == '+' || c == '=' || c == '-' || c == '_' || c == '0') {
-                [self keyDown:e];
-                return YES;
-            }
-        }
     }
     return [super performKeyEquivalent:e];
 }
@@ -2261,6 +2288,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
                 [enc setFragmentTexture:g_atlas_tex atIndex:0];
                 [enc setFragmentSamplerState:g_sampler atIndex:0];
                 [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+                [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
                 [enc setFragmentSamplerState:g_img_sampler atIndex:1];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
                         vertexStart:0
@@ -2392,6 +2420,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
             [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+            [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
             [enc setFragmentSamplerState:g_img_sampler atIndex:1];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
         }
@@ -2505,6 +2534,46 @@ void diri_os_request_render(void) {
     });
 }
 
+// Browser snapshot texture: browser_bridge.m hands over a WKWebView snapshot when an overlay opens
+// over it, Odin draws it as a kind-4 quad where the live view was, and the live view is hidden so
+// Metal overlays stay on top. One texture: the snapshot of the most recently covered browser.
+static int32_t g_snap_owner = -1;
+
+void diri_os_snapshot_upload(int32_t owner, CGImageRef img) {
+    if (!img || !g_device) return;
+    size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    if (w < 1 || h < 1 || w > 16384 || h > 16384) return;
+    uint8_t *rgba = calloc(w * h * 4, 1);
+    if (!rgba) return;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, w, h, 8, w * 4, cs,
+        (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(rgba); return; }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+    CGContextRelease(ctx);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:w height:h mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+    if (tex) {
+        [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
+        g_snap_tex = tex;
+        g_snap_owner = owner;
+    }
+    free(rgba);
+}
+
+void diri_os_snapshot_clear(int32_t owner) {
+    if (owner < 0 || owner == g_snap_owner) {
+        g_snap_tex = nil;
+        g_snap_owner = -1;
+    }
+}
+
+int32_t diri_os_snapshot_owner(void) { return g_snap_tex ? g_snap_owner : -1; }
+
 static void attach_fd_watch_if_ready(void) {
     if (g_fd_source) {
         dispatch_source_cancel(g_fd_source);
@@ -2585,12 +2654,29 @@ void diri_os_open_url(const char *url) {
     }
 }
 
+// Every pasteboard read/write goes through diri_pb(). Tests swap in a private, uniquely named
+// pasteboard so they never touch the user's general pasteboard.
+static NSPasteboard *g_private_pb = nil;
+static NSPasteboard *diri_pb(void) { return g_private_pb ? g_private_pb : [NSPasteboard generalPasteboard]; }
+
+void diri_os_clipboard_use_private(bool on) {
+    @autoreleasepool {
+        if (on) {
+            if (!g_private_pb) g_private_pb = [NSPasteboard pasteboardWithUniqueName];
+            [g_private_pb clearContents];
+        } else if (g_private_pb) {
+            [g_private_pb releaseGlobally];
+            g_private_pb = nil;
+        }
+    }
+}
+
 void diri_os_clipboard_set(const char *utf8, int32_t len) {
     if (!utf8 || len <= 0) return;
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         if (s) {
-            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            NSPasteboard *pb = diri_pb();
             [pb clearContents];
             [pb setString:s forType:NSPasteboardTypeString];
         }
@@ -2600,7 +2686,7 @@ void diri_os_clipboard_set(const char *utf8, int32_t len) {
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     @autoreleasepool {
-        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        NSString *s = [diri_pb() stringForType:NSPasteboardTypeString];
         if (!s || s.length == 0) return 0;
         const char *u = [s UTF8String];
         if (!u) return 0;
@@ -2612,11 +2698,43 @@ int32_t diri_os_clipboard_get(char *out_buf, int32_t cap) {
     }
 }
 
+bool diri_os_clipboard_has_content(void) {
+    @autoreleasepool {
+        NSPasteboard *pb = diri_pb();
+        return [pb availableTypeFromArray:@[NSPasteboardTypeString, NSPasteboardTypeFileURL,
+                                            NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil;
+    }
+}
+
+// Native right-click menu for text surfaces. Items target the Metal view's cut:/copy:/paste:/selectAll:,
+// which feed the same edit-command path as ⌘X/⌘C/⌘V/⌘A. Shown after the current frame returns
+// (menu tracking is modal). flags: 1 = has selection, 2 = editable, 4 = can select all.
+void diri_os_popup_edit_menu(float x, float y, int32_t flags) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DiriMetalView *v = g_active_view;
+        if (!v || !v.window) return;
+        NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+        m.autoenablesItems = NO;
+        BOOL sel = (flags & 1) != 0, editable = (flags & 2) != 0;
+        NSMenuItem *cut = [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@""];
+        cut.enabled = sel && editable;
+        NSMenuItem *cpy = [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@""];
+        cpy.enabled = sel;
+        NSMenuItem *pst = [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@""];
+        pst.enabled = editable && diri_os_clipboard_has_content();
+        [m addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *all = [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@""];
+        all.enabled = (flags & 4) != 0;
+        for (NSMenuItem *it in m.itemArray) it.target = v;
+        [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(x * g_ui_zoom, y * g_ui_zoom) inView:v];
+    });
+}
+
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     @autoreleasepool {
         NSString *dir = (save_dir && save_dir[0]) ? [NSString stringWithUTF8String:save_dir] : default_attachments_dir();
-        NSArray<NSString *> *paths = extract_pasteboard_paths([NSPasteboard generalPasteboard], dir, "clip");
+        NSArray<NSString *> *paths = extract_pasteboard_paths(diri_pb(), dir, "clip");
         if (paths.count == 0) return 0;
         int32_t pos = 0;
         int32_t cnt = 0;
@@ -3861,3 +3979,4 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         [NSApp run];
     }
 }
+

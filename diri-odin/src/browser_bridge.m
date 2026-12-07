@@ -33,6 +33,9 @@ _Static_assert(sizeof(DiriBrowserState) == 936, "DiriBrowserState ABI layout mis
 extern NSView *diri_os_get_metal_view(void);
 extern float diri_os_get_ui_zoom(void);
 extern void diri_os_request_render(void);
+extern void diri_os_snapshot_upload(int32_t owner, CGImageRef img);
+extern void diri_os_snapshot_clear(int32_t owner);
+extern int32_t diri_os_snapshot_owner(void);
 
 // Forward declarations of public C ABI
 int32_t diri_os_browser_create(const char *initial_url);
@@ -51,6 +54,7 @@ void diri_os_browser_hide_all_except(
     int32_t active_slot_d
 );
 bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
+int32_t diri_os_browser_obscure(int32_t slot);
 
 static void *kDiriBrowserKVOContext = &kDiriBrowserKVOContext;
 
@@ -145,6 +149,11 @@ typedef struct {
     DiriBrowserDelegate *delegate;
     DiriBrowserState state;
     char requested_url[512];
+    // Overlay snapshot: 0 = live view, 1 = snapshot pending, 2 = snapshot drawn by Metal, -1 = none
+    int32_t snap_state;
+    uint32_t snap_gen;
+    bool snap_marked;   // diri_os_browser_obscure called since the last hide_all_except pass
+    bool had_focus;     // the page had keyboard focus when the overlay took it
 } BrowserSlot;
 
 static BrowserSlot g_browser_slots[MAX_BROWSER_SESSIONS];
@@ -534,6 +543,74 @@ void diri_os_browser_go_forward(int32_t slot) {
     }
 }
 
+// Drop a slot's overlay snapshot and give the page its keyboard focus back if the overlay took it.
+static void browser_slot_end_obscure(int32_t slot, bool restore_focus) {
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->snap_state == 0) return;
+    bs->snap_state = 0;
+    bs->snap_gen++;
+    diri_os_snapshot_clear(slot);
+    WKWebView *wv = bs->web_view;
+    if (restore_focus && bs->had_focus && wv && !wv.hidden) {
+        NSView *host = diri_os_get_metal_view();
+        if (host && host.window && host.window.firstResponder == host) {
+            [host.window makeFirstResponder:wv];
+        }
+    }
+    bs->had_focus = false;
+}
+
+// Called every frame an overlay (palette, menu, peek, drag) covers a browser pane. The live WKWebView
+// is a native view above the Metal layer, so it must be hidden for overlays to show on top; instead
+// of leaving a blank pane it is replaced by a snapshot that Metal draws in its place.
+// Returns 0 while the snapshot is pending (live view stays up, keep it visible), 1 when the snapshot
+// texture is ready (live view hidden: draw a kind-4 quad), -1 when there is none (view hidden).
+int32_t diri_os_browser_obscure(int32_t slot) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return -1;
+    @autoreleasepool {
+        BrowserSlot *bs = &g_browser_slots[slot];
+        WKWebView *wv = bs->web_view;
+        if (!wv) return -1;
+        bs->snap_marked = true;
+        if (bs->snap_state == 0) {
+            // Keystrokes belong to the overlay from this moment on, not to the page underneath.
+            NSView *host = diri_os_get_metal_view();
+            NSResponder *fr = host.window.firstResponder;
+            bs->had_focus = [fr isKindOfClass:[NSView class]] && [(NSView *)fr isDescendantOf:wv];
+            if (bs->had_focus) [host.window makeFirstResponder:host];
+            if (wv.hidden || wv.bounds.size.width < 2 || wv.bounds.size.height < 2) {
+                bs->snap_state = -1;
+            } else {
+                bs->snap_state = 1;
+                uint32_t gen = ++bs->snap_gen;
+                WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+                cfg.afterScreenUpdates = NO;
+                [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {
+                    (void)err;
+                    BrowserSlot *b = &g_browser_slots[slot];
+                    if (!b->active || b->snap_gen != gen || b->snap_state != 1) return;
+                    CGImageRef cg = img ? [img CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+                    if (cg) diri_os_snapshot_upload(slot, cg);
+                    b->snap_state = (cg && diri_os_snapshot_owner() == slot) ? 2 : -1;
+                    diri_os_request_render();
+                }];
+                // Never keep a covered live view up for long if WebKit cannot snapshot.
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    BrowserSlot *b = &g_browser_slots[slot];
+                    if (b->snap_gen == gen && b->snap_state == 1) {
+                        b->snap_state = -1;
+                        diri_os_request_render();
+                    }
+                });
+            }
+        }
+        if (bs->snap_state == 2 && diri_os_snapshot_owner() != slot) bs->snap_state = -1;
+        if (bs->snap_state == 1) return 0;
+        if (!wv.hidden) wv.hidden = YES;
+        return bs->snap_state == 2 ? 1 : -1;
+    }
+}
+
 void diri_os_browser_hide_all_except(
     int32_t active_slot_a,
     int32_t active_slot_b,
@@ -546,10 +623,14 @@ void diri_os_browser_hide_all_except(
             if (!bs->active || !bs->web_view) continue;
             bool keep = (i == active_slot_a || i == active_slot_b ||
                          i == active_slot_c || i == active_slot_d);
-            if (!keep && !bs->web_view.hidden) {
+            if (!keep && !bs->snap_marked) {
+                browser_slot_end_obscure(i, false);
+            }
+            if (!keep && !bs->snap_marked && !bs->web_view.hidden) {
                 browser_slot_release_focus_if_needed(bs->web_view);
                 bs->web_view.hidden = YES;
             }
+            bs->snap_marked = false;
         }
     }
 }
@@ -602,6 +683,7 @@ void diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h,
         if (wv.hidden) {
             wv.hidden = NO;
         }
+        browser_slot_end_obscure(slot, true);
     }
 }
 

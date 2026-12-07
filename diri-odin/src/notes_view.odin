@@ -2233,3 +2233,9 @@ draw_note_editor :: proc(
 
 	return anim, cursor
 }
+
+// Commits the active field after an edit made outside the editor (undo/redo from edit_commands.odin).
+note_editor_after_external_edit :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+	note_commit_active_field(ed)
+	note_mark_dirty(ed, elapsed_sec)
+}
