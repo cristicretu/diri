@@ -6732,7 +6732,7 @@ app_frame :: proc "c" (
 				if ws_hov || ws_open {
 					draw_rect(&dl, ws_btn_r, th.hover_fill, 7.0)
 				}
-				draw_ui_icon(&dl, .Layout_Right, ws_btn_r.x + ws_btn_r.w * 0.5, ws_btn_r.y + ws_btn_r.h * 0.5, 15.0, (ws_hov || ws_open) ? th.text : th.text_muted)
+				draw_ui_icon(&dl, .Git_Branch_02, ws_btn_r.x + ws_btn_r.w * 0.5, ws_btn_r.y + ws_btn_r.h * 0.5, 15.0, (ws_hov || ws_open) ? th.text : th.text_muted)
 				if ws_art_count > 0 || g_app.ws_inspect.has_pr || g_app.ws_inspect.additions > 0 || g_app.ws_inspect.deletions > 0 {
 					dot_col := (g_app.ws_inspect.pr_checks_failed > 0) ? rgba_hex(0xEF4444) : th.status_active
 					draw_rect(&dl, Rect{ws_btn_r.x + ws_btn_r.w - 7.5, ws_btn_r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
