@@ -595,7 +595,6 @@ app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
 }
 
 app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
-	cat := model_catalog_slice()
 	return Store_Prefs{
 		onboarding_completed = app.onboarding_completed,
 		dark_mode            = app.dark_mode,
@@ -610,7 +609,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
 		followup_mode         = int(app.followup_mode),
-		default_model         = cat[clamp(app.assistant_mode, 0, len(cat) - 1)].id,
+		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
 	}
 }
@@ -661,7 +660,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
-		app.assistant_mode = model_index_by_id(st.prefs.default_model)
+		model_select_id(app, st.prefs.default_model)
 		if app.onboarding_completed {
 			app.onboarding.active = false
 		} else {
@@ -940,12 +939,12 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				} else {
 					app.active_agent = newest_idx
 					app_set_active_thread_id(app, st.threads[0].id)
-					app.assistant_mode = model_index_by_id(st.threads[0].model_id)
+					model_select_id(app, st.threads[0].model_id)
 				}
 			} else {
 				app.active_agent = newest_idx
 				app_set_active_thread_id(app, st.threads[0].id)
-				app.assistant_mode = model_index_by_id(st.threads[0].model_id)
+				model_select_id(app, st.threads[0].model_id)
 			}
 		} else if app.pending_select_tid_len > 0 {
 			want_tid := string(app.pending_select_tid_buf[:app.pending_select_tid_len])
@@ -954,7 +953,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				app.active_agent = idx
 				app_set_active_thread_id(app, want_tid)
 				if sti := store_find_thread(st, want_tid); sti >= 0 {
-					app.assistant_mode = model_index_by_id(st.threads[sti].model_id)
+					model_select_id(app, st.threads[sti].model_id)
 				}
 			}
 		} else if tid := app_active_thread_id(app); len(tid) > 0 {
@@ -995,7 +994,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				app.auto_scroll_chat = true
 				if app.agents[restore_idx].kind == .Chat && restore_idx < chat_cnt {
 					app_set_active_thread_id(app, st.threads[restore_idx].id)
-					app.assistant_mode = model_index_by_id(st.threads[restore_idx].model_id)
+					model_select_id(app, st.threads[restore_idx].model_id)
 					expand_project_if_valid(app, app.agents[restore_idx].group)
 				}
 			}
@@ -1315,7 +1314,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 			prev_tid := app_active_thread_id(app)
 			changed_tid := (prev_tid != dt.id)
 			app_set_active_thread_id(app, dt.id)
-			app.assistant_mode = model_index_by_id(dt.model_id)
+			model_select_id(app, dt.model_id)
 			if changed_tid && app.prefs_synced_once {
 				persist_prefs_to_daemon(app)
 			}
@@ -1375,7 +1374,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 			prev_tid := app_active_thread_id(app)
 			changed_tid := (prev_tid != dt.id)
 			app_set_active_thread_id(app, dt.id)
-			app.assistant_mode = model_index_by_id(dt.model_id)
+			model_select_id(app, dt.model_id)
 			if changed_tid && app.prefs_synced_once {
 				persist_prefs_to_daemon(app)
 			}
@@ -2088,8 +2087,9 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 
 select_model_idx :: proc(app: ^App_State, idx: int) {
 	cat := model_catalog_slice()
+	if len(cat) == 0 do return
 	cidx := clamp(idx, 0, len(cat) - 1)
-	app.assistant_mode = cidx
+	model_select_id(app, cat[cidx].id)
 	if app.client.connected {
 		tid := app_active_thread_id(app)
 		if len(tid) > 0 {
@@ -2184,8 +2184,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if len(prompt) == 0 do prompt = "Please review the attached files."
 	launchers_record_use(&app.launchers, "gui:chat")
 	if app.client.connected {
-		cat := model_catalog_slice()
-		mid := cat[clamp(app.assistant_mode, 0, len(cat) - 1)].id
+		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
 		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
 		is_queueing := false
@@ -4072,7 +4071,7 @@ app_frame :: proc "c" (
 	comp_by := comp_r.y + comp_r.h - 10.0 - btn_h
 	attach_btn_r := Rect{comp_r.x + 12, comp_by, btn_h, btn_h}
 	model_cat := model_catalog_slice()
-	cur_model := model_cat[clamp(g_app.assistant_mode, 0, len(model_cat) - 1)]
+	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	active_running := active_live != nil && active_live.running
 	mode_w := max(108.0, measure_text(cur_model.label, 12.5, .Regular) + 52.0)
@@ -4085,8 +4084,8 @@ app_frame :: proc "c" (
 	}
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
-	mode_popup_h := min(height - 80.0, f32(len(model_cat)) * 32 + 12)
-	mode_popup_r := anchor_popup(mode_btn_r, 224, mode_popup_h, width, height)
+	mode_popup_h := min(height - 80.0, f32(len(model_cat) + models_picker_note_count()) * 32 + 12)
+	mode_popup_r := anchor_popup(mode_btn_r, 248, mode_popup_h, width, height)
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -5777,6 +5776,7 @@ app_frame :: proc "c" (
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
 					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(g_app.assistant_mode),
 				}) {
+					models_refresh_maybe()
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
@@ -6149,7 +6149,7 @@ app_frame :: proc "c" (
 	if is_home {
 		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 	}
-	cur_model = model_cat[clamp(g_app.assistant_mode, 0, len(model_cat) - 1)]
+	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	active_running = active_live != nil && active_live.running
 
@@ -7181,6 +7181,7 @@ app_frame :: proc "c" (
 					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 15.0, th.text_secondary)
 				}
 			}
+			draw_model_picker_notes(&dl, mode_popup_r, len(model_cat), &th, sm.body_pt - 0.5)
 			dl.clip = old
 
 		case ID_CMD_MENU:
@@ -8242,6 +8243,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		trigger_bg_discovery_if_needed()
 	}
 	trigger_bg_usage_scan()
+	models_refresh_maybe()
 	if !g_app.diri1_migrated_once {
 		trigger_bg_diri1_migration()
 	}
