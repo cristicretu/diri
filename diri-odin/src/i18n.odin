@@ -180,6 +180,9 @@ Str_Id :: enum {
 	Activity_Awaiting_Approval,
 	Activity_Needs_Input,
 	Ctx_Mark_Unread,
+	Search_Sec_Threads,
+	Search_Sec_Messages,
+	Search_Sec_Older,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -356,6 +359,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Awaiting_Approval = "Waiting for approval",
 		.Activity_Needs_Input = "Needs your input",
 		.Ctx_Mark_Unread      = "Mark unread",
+		.Search_Sec_Threads   = "Threads",
+		.Search_Sec_Messages  = "Messages",
+		.Search_Sec_Older     = "Older sessions",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -529,6 +535,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Awaiting_Approval = "Esperando aprobación",
 		.Activity_Needs_Input = "Necesita tu respuesta",
 		.Ctx_Mark_Unread      = "Marcar como no leído",
+		.Search_Sec_Threads   = "Hilos",
+		.Search_Sec_Messages  = "Mensajes",
+		.Search_Sec_Older     = "Sesiones anteriores",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -702,6 +711,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Awaiting_Approval = "等待批准",
 		.Activity_Needs_Input = "需要你的输入",
 		.Ctx_Mark_Unread      = "标记为未读",
+		.Search_Sec_Threads   = "对话",
+		.Search_Sec_Messages  = "消息",
+		.Search_Sec_Older     = "更早的会话",
 	},
 }
 

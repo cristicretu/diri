@@ -272,6 +272,8 @@ Cmd_Item_Kind :: enum {
 	Import_Diri1,
 	Toggle_Full_Width,
 	Select_Agent,
+	Open_Message,   // search hit in a Diri thread's messages
+	Resume_Session, // search hit in an older Claude Code / Codex session
 }
 
 Cmd_Entry :: struct {
@@ -280,6 +282,7 @@ Cmd_Entry :: struct {
 	tui_agent: Tui_Agent_Kind,
 	label:     string,
 	shortcut:  string,
+	search_idx: int, // index into g_search.results (Open_Message / Resume_Session)
 }
 
 App_State :: struct {
@@ -2923,14 +2926,15 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	search_room := search_palette_reserved(query)
 	for i in 0 ..< app.agent_count {
 		lbl := agent_title(&app.agents[i], app.locale)
-		if contains_ci(lbl, query) && n < len(out) {
+		if contains_ci(lbl, query) && n < len(out) - search_room {
 			out[n] = Cmd_Entry{kind = .Select_Agent, agent_idx = i, label = lbl}
 			n += 1
 		}
 	}
-	return n
+	return search_palette_append_entries(app, query, out, n)
 }
 
 execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Rect, open_in_split: bool = false) {
@@ -2978,6 +2982,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		toggle_full_width(app)
 	case .Select_Agent:
 		select_agent(app, entry.agent_idx)
+	case .Open_Message:
+		search_open_message(app, entry.search_idx)
+	case .Resume_Session:
+		search_resume_session(app, entry.search_idx)
 	}
 }
 
@@ -3879,6 +3887,8 @@ app_frame :: proc "c" (
 		}
 	}
 
+	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
+
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
 	alerts_tick(&g_app)
@@ -4099,12 +4109,11 @@ app_frame :: proc "c" (
 	cmd_entries: [48]Cmd_Entry
 	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
 	if cmd_count > 0 {
-		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 	}
 
 	cmd_w := min(width - 40, 480.0)
-	vis_cmd := min(max(1, cmd_count), 8)
-	cmd_h := 52.0 + 10.0 + f32(vis_cmd) * 34.0 + 12.0
+	cmd_h := 52.0 + 10.0 + cmd_list_height() + 12.0
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
 	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
 
@@ -4444,9 +4453,9 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
 				switch top.id {
 				case ID_CMD_MENU:
-					for row_i in 0 ..< min(cmd_count, 8) {
-						ir := Rect{cmd_r.x + 8, cmd_r.y + 56 + f32(row_i) * 34, cmd_r.w - 16, 32}
-						if rect_contains(ir, ev.x, ev.y) {
+					for row_i in 0 ..< cmd_count {
+						ir := cmd_row_rect(cmd_r, row_i)
+						if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
 							behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(row_i))
 							break
 						}
@@ -4751,6 +4760,11 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
+				cmd_layout_scroll_by(-ev.dy)
+				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
+				continue
+			}
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
@@ -4900,7 +4914,7 @@ app_frame :: proc "c" (
 							_ = field_append_text(dst_f, string(pbuf[:pn]), dst_f == &g_app.composer_field)
 							if dst_f == &g_app.cmd_field {
 								cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-								behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+								behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 							} else if dst_f == &g_app.composer_field {
 								mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 							}
@@ -4948,7 +4962,7 @@ app_frame :: proc "c" (
 					}
 					if dst_f == &g_app.cmd_field {
 						cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 					}
 				} else {
 					sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
@@ -4991,7 +5005,7 @@ app_frame :: proc "c" (
 					id = ID_CMD_MENU, kind = .Modal,
 					bounds = cmd_r, trigger_id = ID_CMD_TRIG,
 					initial_focus_id = ID_CMD_INPUT,
-					roving_count = i32(min(cmd_count, 8)),
+					roving_count = i32(cmd_count),
 					roving_index = cmd_count > 0 ? 0 : -1,
 				}) {
 					trigger_overlay_entrance(&g_app)
@@ -5146,7 +5160,7 @@ app_frame :: proc "c" (
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
 			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
 				if ev.key == .Enter && g_app.ask_q.other_field.len > 0 {
@@ -5251,7 +5265,7 @@ app_frame :: proc "c" (
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
 			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
 				field_handle_event(&g_app.ask_q.other_field, ev)
@@ -5305,9 +5319,9 @@ app_frame :: proc "c" (
 					if rect_contains(cmd_input_r, ev.x, ev.y) {
 						g_app.beh.focused_id = ID_CMD_INPUT
 					} else {
-						for row_i in 0 ..< min(cmd_count, 8) {
-							ir := Rect{cmd_r.x + 8, cmd_r.y + 56 + f32(row_i) * 34, cmd_r.w - 16, 32}
-							if rect_contains(ir, ev.x, ev.y) {
+						for row_i in 0 ..< cmd_count {
+							ir := cmd_row_rect(cmd_r, row_i)
+							if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
 								entry := cmd_entries[row_i]
 								behavior_dismiss_top(&g_app.beh)
 								execute_command(&g_app, entry, set_g.dlg_r, sg.settings_r, (ev.mods & MOD_SHIFT) != 0)
@@ -5615,7 +5629,7 @@ app_frame :: proc "c" (
 									id = ID_CMD_MENU, kind = .Modal,
 									bounds = cmd_r, trigger_id = ID_CMD_TRIG,
 									initial_focus_id = ID_CMD_INPUT,
-									roving_count = i32(min(cmd_count, 8)),
+									roving_count = i32(cmd_count),
 									roving_index = cmd_count > 0 ? 0 : -1,
 								}) {
 									trigger_overlay_entrance(&g_app)
@@ -6312,11 +6326,12 @@ app_frame :: proc "c" (
 
 	// Fluid Hover: CommandMenu
 	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 	cmd_sel_r: Rect
 	cmd_sel_on := false
-	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < min(cmd_count, 8) {
-		cmd_sel_r = Rect{cmd_r.x + 8, cmd_r.y + 56 + f32(top.roving_index) * 34, cmd_r.w - 16, 32}
+	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
+		cmd_layout_follow(int(top.roving_index))
+		cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
 		cmd_sel_on = true
 	}
 	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
@@ -6804,6 +6819,7 @@ app_frame :: proc "c" (
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					for &m, mi in active_live.messages {
 						msg_y_start := cy
+						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := active_live.running && m_is_last
@@ -7043,6 +7059,7 @@ app_frame :: proc "c" (
 					}
 				}
 				g_app.chat_scroll.content_h = max(0.0, exact_h)
+				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				if g_app.pending_anchor_scroll && last_user_y_doc >= 0.0 {
 					g_app.pending_anchor_scroll = false
@@ -7201,11 +7218,18 @@ app_frame :: proc "c" (
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
 				draw_text_ellipsized(&dl, tr(g_app.locale, .No_Matches), er.x, er, er.w, 13.0, th.text_muted, .Regular)
 			} else {
+				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
+				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
 				draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
-				for row_i in 0 ..< min(cmd_count, 8) {
+				for row_i in 0 ..< cmd_count {
 					e := cmd_entries[row_i]
-					ir := Rect{cmd_r.x + 8, cmd_r.y + 56 + f32(row_i) * 34, cmd_r.w - 16, 32}
+					ir := cmd_row_rect(cmd_r, row_i)
+					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
 					sel := (ov.roving_index == i32(row_i))
+					if e.kind == .Open_Message || e.kind == .Resume_Session {
+						draw_search_cmd_row(&dl, e, ir, sel, &th)
+						continue
+					}
 					if e.kind == .Select_Agent {
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
@@ -7236,6 +7260,7 @@ app_frame :: proc "c" (
 						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, th.text_muted, .Regular)
 					}
 				}
+				dl.clip = list_old
 			}
 			dl.clip = old
 
