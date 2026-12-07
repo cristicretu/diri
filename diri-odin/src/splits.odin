@@ -719,7 +719,7 @@ draw_mini_tab_preview_card :: proc(
 		draw_matrix_loader(dl, bx + 8.0, by + 6.0, app.elapsed_sec, tcol, 1.8, 1.2)
 		anim = true
 		mcol := th.text_muted; mcol[3] *= ca
-		draw_text_ellipsized(dl, tr(app.locale, .Thinking_1), bx + 20.0, Rect{bx + 20.0, by - 2.0, bw - 22.0, 16.0}, bw - 22.0, 9.0, mcol, .Regular)
+		draw_text_ellipsized(dl, agent_activity(app, agent_idx).label, bx + 20.0, Rect{bx + 20.0, by - 2.0, bw - 22.0, 16.0}, bw - 22.0, 9.0, mcol, .Regular)
 	} else {
 		line_c := Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], 0.32 * ca}
 		draw_rect(dl, Rect{bx, by, bw * 0.92, 4.5}, line_c, 2.25)
