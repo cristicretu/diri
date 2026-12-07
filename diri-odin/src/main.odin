@@ -7408,7 +7408,7 @@ app_frame :: proc "c" (
 				anim |= ev_anim
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
-				shortcuts := [9]struct { l: Str_Id, k: string }{
+				shortcuts := [?]struct { l: Str_Id, k: string }{
 					{.Cmd_New_Chat, "⌘T / ⌘N"},
 					{.Cmd_Open_Folder, "⌘P"},
 					{.Cmd_New_Terminal, "⌘J"},
