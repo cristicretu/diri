@@ -6285,7 +6285,7 @@ app_frame :: proc "c" (
 			g_app.tooltip.active = true
 		} else if sb_visible {
 			for grp in 0 ..< active_sg.group_count {
-				if rect_contains(active_sg.group_plus_r[grp], mx, my) {
+				if active_sg.group_plus_r[grp].w > 0 && rect_contains(active_sg.group_plus_r[grp], mx, my) { // zero rect = hidden plus button
 					g_app.tooltip.text = tr(g_app.locale, .Tip_New_In_Group)
 					g_app.tooltip.anchor = active_sg.group_plus_r[grp]
 					g_app.tooltip.active = true

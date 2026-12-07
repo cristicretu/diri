@@ -189,15 +189,64 @@ split_close_focused_draft :: proc(app: ^App_State) -> bool {
 // Launchpad + composer geometry for the focused draft pane (the ⌘T layout, scaled to the pane).
 split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	sp := &app.splits[si]
-	pr := app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))]
+	return split_draft_pane_layout(app, app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))], hdr_h, true)
+}
+
+// The ⌘T layout inside pane rect `pr`. `live_field` sizes the composer from the typed text
+// (only the focused draft owns the composer); unfocused drafts use the empty height.
+split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_field: bool) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	body := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
 	col_x, col_w = chat_column_rect(body, 0, true)
-	comp_h = composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments))
+	comp_h = live_field ? composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments)) : composer_desired_height(nil, col_w, true)
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y = max(body.y + 24.0, body.y + (body.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, home_top_y + 54.0, col_w, comp_h}
 	lg = compute_launchpad_geom(app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 	return
+}
+
+@(private = "file") g_draft_empty_field: Text_Field // static stand-in composer for drafts at rest
+
+// The full ⌘T view of an unfocused draft pane, drawn at rest (no hover, no caret). Clicking
+// anywhere in the pane focuses it (split click handling), which makes it the live ⌘T view.
+@(private = "file")
+split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, hdr_h: f32, th: ^Theme) {
+	pr := app.split_vis.pane_rects[pi]
+	old := clip_push(dl, Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)})
+	defer dl.clip = old
+	// Geometry uses the current ⌘T project so the checkout cache (git HEAD read on path change)
+	// never thrashes between panes; a draft in another project shows its own project pill only.
+	col_x, col_w, home_top_y, _, comp_r, lg := split_draft_pane_layout(app, pr, hdr_h, false)
+	g := sp.draft_group[pi]
+	same_project := g == app.new_chat_group
+	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
+	ppr := lg.project_pill_r
+	if !same_project {
+		w := min(col_w * 0.50, measure_text(grp_lbl, 11.5, .Regular) + 46.0)
+		ppr = Rect{col_x + (col_w - w) * 0.5, ppr.y, w, ppr.h}
+	}
+	draw_rect(dl, ppr, Color{0, 0, 0, 0}, ppr.h * 0.5, th.border, 1.0)
+	draw_files_icon(dl, ppr.x + 13.0, ppr.y + ppr.h * 0.5, th.text_muted, 11.5)
+	draw_text_ellipsized(dl, grp_lbl, ppr.x + 23.0, ppr, max(16.0, ppr.w - 45.0), 11.5, th.text_muted, .Regular)
+	draw_chevron_down(dl, ppr.x + ppr.w - 12.0, ppr.y + ppr.h * 0.5, th.text_muted)
+	if same_project && lg.has_checkout {
+		cr := lg.checkout_pill_r
+		is_wt := app.checkout.mode == .New_Worktree
+		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, is_wt ? th.border_strong : th.border, 1.0)
+		draw_ui_icon(dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, is_wt ? th.status_active : th.text_muted)
+		cbuf: [96]u8
+		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, is_wt ? th.text : th.text_muted, .Regular)
+		draw_chevron_down(dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, th.text_muted)
+	}
+
+	disp := type_spec(.Display, app.size_tier)
+	draw_text_center(dl, tr(app.locale, .Home_Title), Rect{col_x, home_top_y, col_w, disp.line_h}, disp.size_pt, th.text, disp.style)
+	for i in 0 ..< lg.row1_count do draw_launchpad_chip(dl, lg.row1[i], false, app.locale, th)
+	for i in 0 ..< lg.row2_count do draw_launchpad_chip(dl, lg.row2[i], false, app.locale, th)
+
+	ime: [4]f32
+	m := model_current(app)
+	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
@@ -234,7 +283,7 @@ split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_S
 	}
 }
 
-// Header (and, unfocused, a quiet label) of a draft pane. The focused draft's body is the home
+// Header (and, unfocused, the at-rest ⌘T view) of a draft pane. The focused draft's body is the home
 // launchpad + composer, drawn by the normal home path at split_draft_home_layout geometry.
 split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, sheet, sb_toggle_r: Rect, hdr_h, hdr_cy_off: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
 	vis := &app.split_vis
@@ -254,10 +303,7 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	if pc_hov do draw_rect(dl, p_close, th.hover_fill, 12.0)
 	draw_close_icon(dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
 
-	if !is_foc {
-		body := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
-		draw_text_center(dl, title, Rect{body.x, body.y + body.h * 0.5 - 11.0, body.w, 22.0}, sm.body_pt, th.text_muted, .Regular)
-	}
+	if !is_foc do split_draw_draft_body(dl, app, sp, pi, hdr_h, th)
 }
 
 split_resize_cursor :: proc(vis: ^Split_Visual_State, sidebar_resize: bool, hov_div: int) -> Cursor_Kind {
