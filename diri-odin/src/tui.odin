@@ -14,6 +14,14 @@ TUI_State :: struct {
 	quit:         bool,
 }
 
+// The TUI's current model: the picked entry, else the thread's (or default) raw model ID.
+tui_current_model :: proc(t: ^TUI_State) -> Model_Spec {
+	cat := model_catalog_slice()
+	if t.model_idx >= 0 && t.model_idx < len(cat) do return cat[t.model_idx]
+	if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) do return model_spec_by_id(t.client.state.threads[t.active_idx].model_id)
+	return model_spec_by_id(t.client.state.prefs.default_model)
+}
+
 tui_write_stdout :: proc(s: string) {
 	if len(s) == 0 do return
 	bytes := transmute([]u8)s
@@ -59,8 +67,7 @@ tui_render :: proc(t: ^TUI_State) {
 	// Hide cursor & move home
 	strings.write_string(&sb, "\x1b[?25l\x1b[H")
 
-	cat := model_catalog_slice()
-	cur_spec := cat[clamp(t.model_idx, 0, len(cat) - 1)]
+	cur_spec := tui_current_model(t)
 	active_running := false
 	active_title := "New conversation"
 	if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) {
@@ -231,12 +238,13 @@ tui_handle_input_bytes :: proc(t: ^TUI_State, data: []u8) {
 			if len(prompt) > 0 {
 				tid := (t.active_idx >= 0 && t.active_idx < len(t.client.state.threads)) ? t.client.state.threads[t.active_idx].id : ""
 				gidx := (t.active_idx >= 0 && t.active_idx < len(t.client.state.threads)) ? t.client.state.threads[t.active_idx].group_idx : 0
-				mid := cat[clamp(t.model_idx, 0, len(cat) - 1)].id
+				mid := tui_current_model(t).id
 				daemon_client_send_prompt(&t.client, tid, gidx, mid, prompt, "")
 				t.input_len = 0
 				t.scroll_lines = 0
 			}
 		case 9, 20: // Tab or Ctrl+T -> cycle model mid-thread!
+			if len(cat) == 0 do break
 			t.model_idx = (t.model_idx + 1) % len(cat)
 			if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) {
 				daemon_client_set_thread_model(&t.client, t.client.state.threads[t.active_idx].id, cat[t.model_idx].id)
