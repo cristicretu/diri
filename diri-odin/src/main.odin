@@ -275,6 +275,8 @@ Cmd_Item_Kind :: enum {
 	Select_Agent,
 	Open_Message,   // search hit in a Diri thread's messages
 	Resume_Session, // search hit in an older Claude Code / Codex session
+	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
+	Folder_Path,    // a folder on the ⌘P page
 }
 
 Cmd_Entry :: struct {
@@ -2895,13 +2897,15 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [10]struct {
+	actions := [11]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   string,
 	}{
 		{.New_Chat, .Cmd_New_Chat, "⌘T"},
+		{.Open_Folder, .Cmd_Open_Folder, "⌘P"},
 		{.New_Terminal, .Cmd_New_Terminal, "⌘J"},
 		{.New_Browser, .Launch_Browser, "⌘⇧B"},
 		{.New_Note, .Launch_Notes, "⌘⇧N"},
@@ -2997,6 +3001,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		search_open_message(app, entry.search_idx)
 	case .Resume_Session:
 		search_resume_session(app, entry.search_idx)
+	case .Open_Folder:
+		folder_palette_enter(app, false)
+	case .Folder_Path:
+		folder_palette_execute(app, entry)
 	}
 }
 
@@ -4134,6 +4142,7 @@ app_frame :: proc "c" (
 	cmd_h := 52.0 + 10.0 + cmd_list_height() + 12.0
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
 	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
 	set_g := compute_settings_geom(&g_app, width, height)
 	sel_opts: [6]string
@@ -5035,6 +5044,12 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) == 0 && ev.key == .P {
+				folder_palette_toggle(&g_app)
+				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				continue
+			}
 			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .B {
 				for g_app.beh.overlay_count > 0 {
 					behavior_dismiss_top(&g_app.beh)
@@ -5155,6 +5170,11 @@ app_frame :: proc "c" (
 				continue
 			}
 
+			if folder_palette_handle_key(&g_app, ev) {
+				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				continue
+			}
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Confirmed {
@@ -7253,7 +7273,8 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, cr)
 
 			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
-			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, tr(g_app.locale, .Search_Placeholder), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
+			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
+			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, folder_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
@@ -7261,7 +7282,7 @@ app_frame :: proc "c" (
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
-				draw_text_ellipsized(&dl, tr(g_app.locale, .No_Matches), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+				draw_text_ellipsized(&dl, folder_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
 				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
@@ -7273,6 +7294,10 @@ app_frame :: proc "c" (
 					sel := (ov.roving_index == i32(row_i))
 					if e.kind == .Open_Message || e.kind == .Resume_Session {
 						draw_search_cmd_row(&dl, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Folder_Path {
+						draw_folder_cmd_row(&dl, e, ir, sel, &th)
 						continue
 					}
 					if e.kind == .Select_Agent {
@@ -7289,6 +7314,8 @@ app_frame :: proc "c" (
 						}
 					} else if e.kind == .New_Terminal {
 						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
+					} else if e.kind == .Open_Folder {
+						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Launch_Tui {
 						lid := tui_agent_logo_id(e.tui_agent)
 						if lid >= 0 {
@@ -7379,8 +7406,9 @@ app_frame :: proc "c" (
 				anim |= ev_anim
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
-				shortcuts := [8]struct { l: Str_Id, k: string }{
+				shortcuts := [9]struct { l: Str_Id, k: string }{
 					{.Cmd_New_Chat, "⌘T / ⌘N"},
+					{.Cmd_Open_Folder, "⌘P"},
 					{.Cmd_New_Terminal, "⌘J"},
 					{.Ctx_Close_Session, "⌘W"},
 					{.Sc_Reopen_Closed, "⌘⇧T / ⌘Z"},

@@ -432,6 +432,9 @@ Cmd_Section :: enum u8 {
 	Threads,
 	Messages,
 	Older,
+	Folder_Projects,
+	Folder_Recent,
+	Folder_Results,
 }
 
 Cmd_Layout :: struct {
@@ -462,7 +465,7 @@ cmd_layout_build :: proc(entries: []Cmd_Entry) {
 	y: f32 = 0
 	prev := Cmd_Section.Actions
 	for i in 0 ..< L.count {
-		sec := cmd_entry_section(entries[i].kind)
+		sec := entries[i].kind == .Folder_Path ? folder_entry_section(entries[i]) : cmd_entry_section(entries[i].kind)
 		if i == 0 || sec != prev {
 			if L.hdr_count < len(L.hdr_y) {
 				L.hdr_y[L.hdr_count] = y
@@ -546,6 +549,9 @@ cmd_section_label :: proc(sec: Cmd_Section, loc: Locale) -> string {
 	case .Threads:  return tr(loc, .Search_Sec_Threads)
 	case .Messages: return tr(loc, .Search_Sec_Messages)
 	case .Older:    return tr(loc, .Search_Sec_Older)
+	case .Folder_Projects: return tr(loc, .Folder_Sec_Projects)
+	case .Folder_Recent:   return tr(loc, .Folder_Sec_Recent)
+	case .Folder_Results:  return tr(loc, .Folder_Chip)
 	}
 	return ""
 }

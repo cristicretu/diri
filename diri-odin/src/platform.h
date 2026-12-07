@@ -76,6 +76,7 @@ enum {
     DIRI_KEY_EQUAL = 39,
     DIRI_KEY_MINUS = 40,
     DIRI_KEY_0 = 41,
+    DIRI_KEY_P = 42,
 };
 
 typedef struct {

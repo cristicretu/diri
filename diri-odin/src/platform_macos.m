@@ -1636,6 +1636,7 @@ static int32_t translate_key(unsigned short kc) {
         case 24: case 69: return DIRI_KEY_EQUAL;
         case 27: case 78: return DIRI_KEY_MINUS;
         case 29: case 82: return DIRI_KEY_0;
+        case 35: return DIRI_KEY_P;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -3685,6 +3686,7 @@ static void setup_menu(NSString *app_name) {
                       NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_T, 8 | 1);
     [file_menu addItem:[NSMenuItem separatorItem]];
     add_key_menu_item(file_menu, @"Command Palette…", @"k", NSEventModifierFlagCommand, DIRI_KEY_K, 8);
+    add_key_menu_item(file_menu, @"Open Folder…", @"p", NSEventModifierFlagCommand, DIRI_KEY_P, 8);
     [file_item setSubmenu:file_menu];
 
     // 3. Edit Menu (Responder chain: target=nil so NSOpenPanel & native dialogs also work!)

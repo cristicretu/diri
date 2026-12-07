@@ -75,6 +75,7 @@ Key_Code :: enum i32 {
 	Equal     = 39,
 	Minus     = 40,
 	Num_0     = 41,
+	P         = 42,
 }
 
 MOD_SHIFT :: u32(1)

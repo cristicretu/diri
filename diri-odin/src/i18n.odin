@@ -183,6 +183,12 @@ Str_Id :: enum {
 	Search_Sec_Threads,
 	Search_Sec_Messages,
 	Search_Sec_Older,
+	Cmd_Open_Folder,
+	Folder_Chip,
+	Folder_Placeholder,
+	Folder_Sec_Projects,
+	Folder_Sec_Recent,
+	Folder_Indexing,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -362,6 +368,12 @@ STRINGS := [Locale][Str_Id]string{
 		.Search_Sec_Threads   = "Threads",
 		.Search_Sec_Messages  = "Messages",
 		.Search_Sec_Older     = "Older sessions",
+		.Cmd_Open_Folder      = "Open folder…",
+		.Folder_Chip          = "Folders",
+		.Folder_Placeholder   = "Search folders on this Mac...",
+		.Folder_Sec_Projects  = "Projects",
+		.Folder_Sec_Recent    = "Recent",
+		.Folder_Indexing      = "Indexing folders…",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -538,6 +550,12 @@ STRINGS := [Locale][Str_Id]string{
 		.Search_Sec_Threads   = "Hilos",
 		.Search_Sec_Messages  = "Mensajes",
 		.Search_Sec_Older     = "Sesiones anteriores",
+		.Cmd_Open_Folder      = "Abrir carpeta…",
+		.Folder_Chip          = "Carpetas",
+		.Folder_Placeholder   = "Busca carpetas en este Mac...",
+		.Folder_Sec_Projects  = "Proyectos",
+		.Folder_Sec_Recent    = "Recientes",
+		.Folder_Indexing      = "Indexando carpetas…",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -714,6 +732,12 @@ STRINGS := [Locale][Str_Id]string{
 		.Search_Sec_Threads   = "对话",
 		.Search_Sec_Messages  = "消息",
 		.Search_Sec_Older     = "更早的会话",
+		.Cmd_Open_Folder      = "打开文件夹…",
+		.Folder_Chip          = "文件夹",
+		.Folder_Placeholder   = "搜索这台 Mac 上的文件夹...",
+		.Folder_Sec_Projects  = "项目",
+		.Folder_Sec_Recent    = "最近",
+		.Folder_Indexing      = "正在索引文件夹…",
 	},
 }
 
