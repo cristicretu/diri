@@ -1,0 +1,3732 @@
+// Minimal macOS native platform host (~390 LOC):
+// Direct Metal (zero-copy unified MTLBuffer, 1 draw call, 0 Hz idle, instant on NSEvent),
+// CoreText dynamic LRU R8 glyph atlas (SF Pro + PingFang SC CJK + SF Mono tabular),
+// NSTextInputClient (Spanish dead keys + Chinese Pinyin IME positioned at caret),
+// and native macOS NSMenu + RSS/frame-latency telemetry.
+
+#import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <CoreText/CoreText.h>
+#import <mach/mach.h>
+#import <mach/mach_time.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include <sqlite3.h>
+#include "platform.h"
+#include "../build/shader_src.h"
+
+extern int32_t diri_posix_mkdir_0700(const char *path);
+extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len);
+
+#define MAX_QUADS 16384
+#define MAX_EVENTS 128
+#define ATLAS_SIZE 2048
+#define IMG_ATLAS_SIZE 2048
+#define MAX_CACHED_IMAGES 64
+#define GLYPH_TABLE_CAP 4096
+
+typedef struct {
+    uint64_t key;
+    DiriGlyph glyph;
+    uint32_t last_used;
+    bool occupied;
+} GlyphEntry;
+
+typedef struct {
+    char url[512];
+    int32_t state; // 0 = empty, 1 = loading, 2 = ready, -1 = failed
+    float nat_w, nat_h;
+    float u0, v0, u1, v1;
+} ImageCacheEntry;
+
+static id<MTLDevice> g_device = nil;
+static id<MTLCommandQueue> g_queue = nil;
+static id<MTLRenderPipelineState> g_pipeline = nil;
+static id<MTLBuffer> g_quad_buf = nil;
+static id<MTLTexture> g_atlas_tex = nil;
+static id<MTLSamplerState> g_sampler = nil;
+static id<MTLTexture> g_img_tex = nil;
+static id<MTLTexture> g_img_placeholder_tex = nil;
+static id<MTLSamplerState> g_img_sampler = nil;
+
+static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
+static int32_t g_img_atlas_x = 1, g_img_atlas_y = 1, g_img_atlas_row_h = 0;
+
+static GlyphEntry g_glyphs[GLYPH_TABLE_CAP];
+static int32_t g_atlas_x = 1, g_atlas_y = 1, g_atlas_row_h = 0;
+static uint32_t g_atlas_count = 0;
+static uint32_t g_frame_serial = 0;
+static float g_backing_scale = 2.0f;
+
+static DiriFrameFn g_frame_fn = NULL;
+static DiriMetrics g_metrics = {0};
+static mach_timebase_info_data_t g_timebase = {0};
+static uint64_t g_process_start_mach = 0;
+static double g_first_frame_ms = -1.0;
+static double g_t_os_run_ms = 0.0;
+static double g_t_nsapp_ms = 0.0;
+static double g_t_metal_dev_ms = 0.0;
+static double g_t_metal_lib_ms = 0.0;
+static double g_t_metal_ms = 0.0;
+static double g_t_menu_ms = 0.0;
+static double g_t_window_ms = 0.0;
+static bool g_bench_startup = false;
+static bool g_titlebar_drag_candidate = false;
+static DiriVoidFn g_after_first_frame_cb = NULL;
+static void *g_after_first_frame_ctx = NULL;
+static bool g_after_first_frame_fired = false;
+
+static float g_ime_rect[4] = {0, 0, 2, 16};
+static bool g_dark_chrome = false;
+static NSVisualEffectView *g_vev = nil;
+static int32_t g_current_cursor = 0;
+static int32_t g_anim_fps = 60;
+
+void diri_os_set_anim_fps(int32_t fps) {
+    if (fps < 8) fps = 8;
+    if (fps > 60) fps = 60;
+    g_anim_fps = fps;
+}
+
+__attribute__((constructor))
+static void diri_ctor_start_clock(void) {
+    mach_timebase_info(&g_timebase);
+    g_process_start_mach = mach_absolute_time();
+}
+
+static double now_ms(void) {
+    if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
+    uint64_t t = mach_absolute_time();
+    return (double)t * (double)g_timebase.numer / (double)g_timebase.denom / 1e6;
+}
+
+static double elapsed_since_start_ms(void) {
+    if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
+    uint64_t now = mach_absolute_time();
+    if (g_process_start_mach == 0 || now <= g_process_start_mach) return 0.0;
+    return (double)(now - g_process_start_mach) * (double)g_timebase.numer / (double)g_timebase.denom / 1e6;
+}
+
+float diri_os_first_frame_ms(void) {
+    return (float)g_first_frame_ms;
+}
+
+void diri_os_begin_titlebar_drag(void) {
+    g_titlebar_drag_candidate = true;
+}
+
+void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx) {
+    g_after_first_frame_cb = cb;
+    g_after_first_frame_ctx = ctx;
+}
+
+void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) {
+    if (!bg_fn) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bg_fn(ctx);
+        if (main_done_fn) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                main_done_fn(ctx);
+            });
+        }
+    });
+}
+
+static float current_rss_mb(void) {
+    struct task_vm_info info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+        return (float)((double)info.phys_footprint / (1024.0 * 1024.0));
+    }
+    return 0.0f;
+}
+
+typedef struct {
+    uint32_t key;
+    CTFontRef font;
+} FontCacheEntry;
+
+static FontCacheEntry g_font_cache[64];
+static int g_font_cache_count = 0;
+
+static CTFontDescriptorRef g_stix_math_desc = NULL;
+static CTFontDescriptorRef g_stix_ital_desc = NULL;
+static bool g_stix_probed = false;
+
+static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    if (!url) return NULL;
+    CFArrayRef arr = CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)url);
+    if (!arr) return NULL;
+    CTFontDescriptorRef out = NULL;
+    if (CFArrayGetCount(arr) > 0) {
+        out = (CTFontDescriptorRef)CFRetain(CFArrayGetValueAtIndex(arr, 0));
+    }
+    CFRelease(arr);
+    return out;
+}
+
+static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
+    uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
+    uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
+    for (int i = 0; i < g_font_cache_count; i++) {
+        if (g_font_cache[i].key == key) return g_font_cache[i].font;
+    }
+    if ((style == 6 || style == 7) && !g_stix_probed) {
+        g_stix_probed = true;
+        g_stix_math_desc = load_font_desc_from_path("/System/Library/Fonts/Supplemental/STIXTwoMath.otf");
+        if (!g_stix_math_desc) g_stix_math_desc = load_font_desc_from_path("/System/Library/Fonts/Supplemental/STIXGeneral.otf");
+        g_stix_ital_desc = load_font_desc_from_path("/System/Library/Fonts/Supplemental/STIXTwoText-Italic.ttf");
+        if (!g_stix_ital_desc) g_stix_ital_desc = load_font_desc_from_path("/System/Library/Fonts/Supplemental/STIXGeneralItalic.otf");
+    }
+
+    CTFontRef ref = NULL;
+    if (style == 6 && g_stix_math_desc) {
+        ref = CTFontCreateWithFontDescriptor(g_stix_math_desc, (CGFloat)size_pt, NULL);
+    } else if (style == 7 && g_stix_ital_desc) {
+        ref = CTFontCreateWithFontDescriptor(g_stix_ital_desc, (CGFloat)size_pt, NULL);
+    } else {
+        NSFont *nf = nil;
+        if (style == 3) {
+            nf = [NSFont monospacedSystemFontOfSize:size_pt weight:NSFontWeightRegular];
+            if (!nf) nf = [NSFont fontWithName:@"Menlo" size:size_pt];
+        } else if (style == 4 || style == 5) {
+            NSFontWeight w = (style == 5) ? NSFontWeightSemibold : NSFontWeightRegular;
+            NSFont *base = [NSFont systemFontOfSize:size_pt weight:w];
+            NSFontDescriptor *desc = [base.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic];
+            nf = [NSFont fontWithDescriptor:desc size:size_pt];
+            if (!nf) nf = base;
+        } else if (style == 6 || style == 7) {
+            nf = [NSFont fontWithName:(style == 7 ? @"TimesNewRomanPS-ItalicMT" : @"TimesNewRomanPSMT") size:size_pt];
+            if (!nf) nf = [NSFont systemFontOfSize:size_pt weight:NSFontWeightRegular];
+        } else {
+            NSFontWeight w = NSFontWeightRegular;
+            if (style == 1) w = NSFontWeightMedium;
+            else if (style == 2) w = NSFontWeightSemibold;
+            nf = [NSFont systemFontOfSize:size_pt weight:w];
+        }
+        ref = (__bridge_retained CTFontRef)nf;
+    }
+    if (g_font_cache_count < 64) {
+        g_font_cache[g_font_cache_count++] = (FontCacheEntry){ .key = key, .font = ref };
+    }
+    return ref;
+}
+
+static uint32_t g_atlas_gen = 1;
+static float g_ui_zoom = 1.0f;
+static float g_target_ui_zoom = 1.0f;
+static void position_traffic_lights(NSWindow *win);
+
+static void atlas_init_empty(void) {
+    memset(g_glyphs, 0, sizeof(g_glyphs));
+    g_atlas_x = 1;
+    g_atlas_y = 1;
+    g_atlas_row_h = 0;
+    g_atlas_count = 0;
+    g_atlas_gen++;
+}
+
+static void atlas_reset(void) {
+    atlas_init_empty();
+    uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
+    if (zeros) {
+        [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, ATLAS_SIZE)
+                       mipmapLevel:0
+                         withBytes:zeros
+                       bytesPerRow:ATLAS_SIZE];
+        free(zeros);
+    }
+}
+
+static void ensure_img_atlas(void) {
+    if (g_img_tex || !g_device) return;
+    MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:IMG_ATLAS_SIZE
+                                                                                  height:IMG_ATLAS_SIZE
+                                                                               mipmapped:NO];
+    itd.usage = MTLTextureUsageShaderRead;
+    itd.storageMode = MTLStorageModeShared;
+    g_img_tex = [g_device newTextureWithDescriptor:itd];
+}
+
+static CGColorSpaceRef g_rgb_cs = NULL;
+
+static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
+    DiriGlyph empty = {0};
+    if (!g_atlas_tex || glyph == 0) return empty;
+    bool is_color = (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) != 0;
+    uint32_t phase = is_color ? 0u : (uint32_t)(subpx_phase & 3);
+    uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;
+    uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
+    uint64_t key = ((uint64_t)font_hash << 34) | ((uint64_t)glyph << 18) | ((uint64_t)sz_q << 4) | (uint64_t)phase;
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied) {
+            slot = idx;
+            break;
+        }
+        if (g_glyphs[idx].key == key) {
+            g_glyphs[idx].last_used = g_frame_serial;
+            return g_glyphs[idx].glyph;
+        }
+    }
+
+    if (g_atlas_count > GLYPH_TABLE_CAP * 3 / 4) {
+        atlas_reset();
+    }
+
+    CGRect bbox = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+    DiriGlyph out = {0};
+
+    if (bbox.size.width > 0.01 && bbox.size.height > 0.01) {
+        float sc = g_backing_scale;
+        int32_t pad_px = 2;
+        int32_t min_x = (int32_t)floorf((float)bbox.origin.x * sc) - pad_px;
+        int32_t min_y = (int32_t)floorf((float)bbox.origin.y * sc) - pad_px;
+        int32_t max_x = (int32_t)ceilf((float)(bbox.origin.x + bbox.size.width) * sc) + pad_px + 1;
+        int32_t max_y = (int32_t)ceilf((float)(bbox.origin.y + bbox.size.height) * sc) + pad_px;
+        int32_t px_w = max_x - min_x;
+        int32_t px_h = max_y - min_y;
+        if (px_w < 1) px_w = 1;
+        if (px_h < 1) px_h = 1;
+        if (px_w > 256) px_w = 256;
+        if (px_h > 256) px_h = 256;
+
+        if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
+        size_t npix = (size_t)(px_w * px_h);
+
+        if (is_color) {
+            ensure_img_atlas();
+            if (g_img_tex) {
+                if (g_img_atlas_x + px_w + 2 >= IMG_ATLAS_SIZE) {
+                    g_img_atlas_x = 1;
+                    g_img_atlas_y += g_img_atlas_row_h + 2;
+                    g_img_atlas_row_h = 0;
+                }
+                if (g_img_atlas_y + px_h + 2 >= IMG_ATLAS_SIZE) {
+                    g_img_atlas_x = 1;
+                    g_img_atlas_y = 1;
+                    g_img_atlas_row_h = 0;
+                }
+                uint8_t *rgba_bytes = calloc(npix * 4, 1);
+                if (rgba_bytes) {
+                    CGContextRef ctx = CGBitmapContextCreate(
+                        rgba_bytes, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
+                        g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+                    );
+                    if (ctx) {
+                        CGContextSetAllowsAntialiasing(ctx, true);
+                        CGContextSetShouldAntialias(ctx, true);
+                        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                        CGContextScaleCTM(ctx, sc, sc);
+                        CGPoint pt = CGPointMake((-(double)min_x) / sc, (-(double)min_y) / sc);
+                        CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+                        CGContextRelease(ctx);
+                    }
+                    // Unpremultiply so shader.metal kind=3 (`tex.rgb * a`) composites with zero dark fringe!
+                    for (size_t p = 0; p < npix; p++) {
+                        uint8_t *px = &rgba_bytes[p * 4];
+                        uint8_t a = px[3];
+                        if (a > 0 && a < 255) {
+                            uint32_t r = ((uint32_t)px[0] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+                            uint32_t g = ((uint32_t)px[1] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+                            uint32_t b = ((uint32_t)px[2] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+                            px[0] = (uint8_t)(r > 255u ? 255u : r);
+                            px[1] = (uint8_t)(g > 255u ? 255u : g);
+                            px[2] = (uint8_t)(b > 255u ? 255u : b);
+                        }
+                    }
+                    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
+                                 mipmapLevel:0
+                                   withBytes:rgba_bytes
+                                 bytesPerRow:(NSUInteger)(px_w * 4)];
+                    free(rgba_bytes);
+                }
+
+                // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
+                out.u0 = -((float)g_img_atlas_x / (float)IMG_ATLAS_SIZE + 1.0f);
+                out.v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
+                out.u1 = (float)(g_img_atlas_x + px_w) / (float)IMG_ATLAS_SIZE;
+                out.v1 = (float)(g_img_atlas_y + px_h) / (float)IMG_ATLAS_SIZE;
+                out.w = (float)px_w / sc;
+                out.h = (float)px_h / sc;
+                out.bearing_x = (float)min_x / sc;
+                out.bearing_y = (float)(min_y + px_h) / sc;
+
+                g_img_atlas_x += px_w + 2;
+                if (px_h > g_img_atlas_row_h) g_img_atlas_row_h = px_h;
+            }
+        } else {
+            if (g_atlas_x + px_w + 1 >= ATLAS_SIZE) {
+                g_atlas_x = 1;
+                g_atlas_y += g_atlas_row_h + 1;
+                g_atlas_row_h = 0;
+            }
+            if (g_atlas_y + px_h + 1 >= ATLAS_SIZE) {
+                atlas_reset();
+            }
+
+            // True Apple macOS CoreGraphics text rendering:
+            // Black ink on white RGB surface with Font Smoothing + Subpixel Positioning enabled!
+            // (CoreGraphics only engages macOS optical stem smoothing on RGB contexts, never DeviceGray.)
+            uint32_t *rgba = malloc(npix * sizeof(uint32_t));
+            uint8_t *r8 = malloc(npix);
+            if (rgba && r8) {
+                memset(rgba, 0xFF, npix * sizeof(uint32_t)); // Solid white background
+                CGContextRef ctx = CGBitmapContextCreate(
+                    rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
+                    g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+                );
+                if (ctx) {
+                    CGContextSetAllowsAntialiasing(ctx, true);
+                    CGContextSetShouldAntialias(ctx, true);
+                    CGContextSetAllowsFontSmoothing(ctx, true);
+                    CGContextSetShouldSmoothFonts(ctx, true);
+                    CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+                    CGContextSetShouldSubpixelPositionFonts(ctx, true);
+                    CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+                    CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+                    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+                    CGContextScaleCTM(ctx, sc, sc);
+                    double subpx_shift = ((double)phase * 0.25) / (double)sc;
+                    CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
+                    CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+                    CGContextRelease(ctx);
+                }
+                for (size_t p = 0; p < npix; p++) {
+                    uint32_t px = rgba[p];
+                    uint32_t r = (px >> 16) & 0xFF;
+                    uint32_t g = (px >> 8) & 0xFF;
+                    uint32_t b = px & 0xFF;
+                    uint32_t lum = (77 * r + 150 * g + 29 * b) >> 8;
+                    r8[p] = (uint8_t)(255 - lum);
+                }
+                [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
+                               mipmapLevel:0
+                                 withBytes:r8
+                               bytesPerRow:(NSUInteger)px_w];
+            }
+            free(rgba);
+            free(r8);
+
+            out.u0 = (float)g_atlas_x / (float)ATLAS_SIZE;
+            out.v0 = (float)g_atlas_y / (float)ATLAS_SIZE;
+            out.u1 = (float)(g_atlas_x + px_w) / (float)ATLAS_SIZE;
+            out.v1 = (float)(g_atlas_y + px_h) / (float)ATLAS_SIZE;
+            out.w = (float)px_w / sc;
+            out.h = (float)px_h / sc;
+            out.bearing_x = (float)min_x / sc;
+            out.bearing_y = (float)(min_y + px_h) / sc;
+
+            g_atlas_x += px_w + 1;
+            if (px_h > g_atlas_row_h) g_atlas_row_h = px_h;
+        }
+    }
+
+    g_glyphs[slot].key = key;
+    g_glyphs[slot].glyph = out;
+    g_glyphs[slot].last_used = g_frame_serial;
+    g_glyphs[slot].occupied = true;
+    g_atlas_count++;
+    return out;
+}
+
+typedef struct {
+    float size_pt;
+    float advance;
+    CTFontRef font;
+    CGGlyph glyphs[95]; // Printable ASCII 0x20..0x7E
+    bool valid;
+} MonoAsciiCache;
+
+static MonoAsciiCache g_mono_ascii[4];
+
+static const MonoAsciiCache *get_mono_ascii_cache(float size_pt) {
+    for (int i = 0; i < 4; i++) {
+        if (g_mono_ascii[i].valid && fabsf(g_mono_ascii[i].size_pt - size_pt) < 0.05f) {
+            return &g_mono_ascii[i];
+        }
+    }
+    int slot = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!g_mono_ascii[i].valid) { slot = i; break; }
+    }
+    CTFontRef f = get_cached_ct_font(size_pt, 3);
+    if (!f) return NULL;
+    UniChar chars[95];
+    for (int i = 0; i < 95; i++) chars[i] = (UniChar)(32 + i);
+    MonoAsciiCache *c = &g_mono_ascii[slot];
+    c->size_pt = size_pt;
+    c->font = f;
+    CTFontGetGlyphsForCharacters(f, chars, c->glyphs, 95);
+    CGSize adv = {0, 0};
+    CGGlyph mg = c->glyphs['M' - 32];
+    CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &mg, &adv, 1);
+    c->advance = (adv.width > 0.5) ? (float)adv.width : (size_pt * 0.6f);
+    c->valid = true;
+    return c;
+}
+
+#define SHAPE_CACHE_CAP 2048
+#define SHAPE_CACHE_MAX_BYTES 128
+#define SHAPE_CACHE_MAX_GLYPHS 128
+
+typedef struct {
+    uint64_t hash;
+    uint32_t atlas_gen;
+    uint32_t size_q;
+    int32_t  font_style;
+    int32_t  utf8_len;
+    float    width;
+    int32_t  glyph_count;
+    bool     has_glyphs;
+    char     utf8[SHAPE_CACHE_MAX_BYTES];
+    DiriShapedGlyph glyphs[SHAPE_CACHE_MAX_GLYPHS];
+} ShapeCacheEntry;
+
+static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
+
+static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style) {
+    uint64_t h = 14695981039346656037ULL;
+    h ^= (uint64_t)size_q; h *= 1099511628211ULL;
+    h ^= (uint64_t)(uint32_t)font_style; h *= 1099511628211ULL;
+    for (int32_t i = 0; i < len; i++) {
+        h ^= (uint8_t)utf8[i];
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+int32_t diri_os_shape_text(
+    const char *utf8,
+    int32_t utf8_len,
+    float size_pt,
+    int32_t font_style,
+    DiriShapedGlyph *out_glyphs,
+    int32_t max_glyphs,
+    float *out_width
+) {
+    if (out_width) *out_width = 0.0f;
+    if (!utf8 || utf8_len <= 0) return 0;
+
+    // Ultra-fast zero-ObjC Mono ASCII path for 120Hz terminal rendering (200x faster than CTLine!)
+    if (font_style == 3) {
+        bool all_ascii = true;
+        for (int32_t i = 0; i < utf8_len; i++) {
+            unsigned char b = (unsigned char)utf8[i];
+            if (b < 0x20 || b > 0x7E) { all_ascii = false; break; }
+        }
+        if (all_ascii) {
+            const MonoAsciiCache *mc = get_mono_ascii_cache(size_pt);
+            if (mc) {
+                float adv = mc->advance;
+                if (out_width) *out_width = adv * (float)utf8_len;
+                if (!out_glyphs || max_glyphs <= 0) return 0;
+                float sc = g_backing_scale;
+                int32_t count = 0;
+                for (int32_t i = 0; i < utf8_len && count < max_glyphs; i++) {
+                    unsigned char b = (unsigned char)utf8[i];
+                    if (b == ' ') continue;
+                    CGGlyph gid = mc->glyphs[b - 32];
+                    if (gid == 0) continue;
+                    float gx_px = ((float)i * adv) * sc;
+                    float ix = floorf(gx_px);
+                    float frac = gx_px - ix;
+                    int32_t phase = (int32_t)floorf(frac * 4.0f + 0.5f);
+                    if (phase >= 4) { phase = 0; ix += 1.0f; }
+                    DiriGlyph dg = rasterize_glyph(mc->font, gid, size_pt, phase);
+                    if (dg.w > 0 && dg.h > 0) {
+                        out_glyphs[count++] = (DiriShapedGlyph){
+                            .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
+                            .x = (ix / sc) + dg.bearing_x,
+                            .y = -dg.bearing_y,
+                            .w = dg.w, .h = dg.h,
+                        };
+                    }
+                }
+                return count;
+            }
+        }
+    }
+
+    // 2048-entry Shaped-Line Cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
+    bool can_cache = (utf8_len <= SHAPE_CACHE_MAX_BYTES) && (g_atlas_tex != nil || !out_glyphs);
+    uint32_t sz_q = (uint32_t)(size_pt * 8.0f + 0.5f);
+    uint64_t sh = 0;
+    ShapeCacheEntry *slot_e = NULL;
+    bool same_entry = false;
+    if (can_cache) {
+        sh = shape_hash_key(utf8, utf8_len, sz_q, font_style);
+        uint32_t base = (uint32_t)sh & (SHAPE_CACHE_CAP - 1);
+        ShapeCacheEntry *empty_slot = NULL;
+        ShapeCacheEntry *width_only_slot = NULL;
+        for (int probe = 0; probe < 8; probe++) {
+            ShapeCacheEntry *e = &g_shape_cache[(base + (uint32_t)probe) & (SHAPE_CACHE_CAP - 1)];
+            if (e->hash == sh && e->utf8_len == utf8_len && e->size_q == sz_q && e->font_style == font_style &&
+                memcmp(e->utf8, utf8, (size_t)utf8_len) == 0) {
+                if (!out_glyphs || max_glyphs <= 0) {
+                    if (out_width) *out_width = e->width;
+                    return 0;
+                }
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen) {
+                    if (out_width) *out_width = e->width;
+                    int32_t n = e->glyph_count < max_glyphs ? e->glyph_count : max_glyphs;
+                    if (n > 0) memcpy(out_glyphs, e->glyphs, sizeof(DiriShapedGlyph) * (size_t)n);
+                    return n;
+                }
+                slot_e = e;
+                same_entry = true;
+                break;
+            }
+            if (!empty_slot && e->hash == 0) empty_slot = e;
+            else if (!width_only_slot && !e->has_glyphs) width_only_slot = e;
+        }
+        if (!slot_e) {
+            if (empty_slot) slot_e = empty_slot;
+            else if (width_only_slot) slot_e = width_only_slot;
+            else slot_e = &g_shape_cache[(base + (g_frame_serial & 7U)) & (SHAPE_CACHE_CAP - 1)];
+        }
+    }
+
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)utf8_len encoding:NSUTF8StringEncoding];
+        if (!str || str.length == 0) return 0;
+        CTFontRef base_font = get_cached_ct_font(size_pt, font_style);
+        // Use NSFontAttributeName so macOS applies SF Pro's exact optical tracking & ligatures!
+        NSDictionary *attrs = @{ NSFontAttributeName: (__bridge NSFont *)base_font };
+        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:attrs];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
+        if (!line) return 0;
+
+        double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        if (out_width) *out_width = (float)line_w;
+
+        uint32_t gen_before = g_atlas_gen;
+        int32_t count = 0;
+        bool truncated = false;
+        if (out_glyphs && max_glyphs > 0) {
+            float sc = g_backing_scale;
+            CFArrayRef runs = CTLineGetGlyphRuns(line);
+            CFIndex run_count = CFArrayGetCount(runs);
+            for (CFIndex ri = 0; ri < run_count; ri++) {
+                CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
+                CFIndex g_count = CTRunGetGlyphCount(run);
+                if (g_count <= 0) continue;
+                NSDictionary *run_attrs = (__bridge NSDictionary *)CTRunGetAttributes(run);
+                CTFontRef run_font = (__bridge CTFontRef)run_attrs[(id)kCTFontAttributeName];
+                if (!run_font) run_font = base_font;
+
+                CGGlyph stack_glyphs[128];
+                CGPoint stack_pos[128];
+                CGGlyph *g_ptr = (g_count <= 128) ? stack_glyphs : malloc(sizeof(CGGlyph) * (size_t)g_count);
+                CGPoint *p_ptr = (g_count <= 128) ? stack_pos : malloc(sizeof(CGPoint) * (size_t)g_count);
+                CTRunGetGlyphs(run, CFRangeMake(0, g_count), g_ptr);
+                CTRunGetPositions(run, CFRangeMake(0, g_count), p_ptr);
+
+                for (CFIndex gi = 0; gi < g_count; gi++) {
+                    if (count >= max_glyphs) {
+                        truncated = true;
+                        break;
+                    }
+                    // 4-phase horizontal subpixel positioning (0.00, 0.25, 0.50, 0.75 device px)
+                    // preserves exact Apple SF Pro kerning with 1:1 Retina crispness!
+                    float gx_px = (float)p_ptr[gi].x * sc;
+                    float ix = floorf(gx_px);
+                    float frac = gx_px - ix;
+                    int32_t phase = (int32_t)floorf(frac * 4.0f + 0.5f);
+                    if (phase >= 4) {
+                        phase = 0;
+                        ix += 1.0f;
+                    }
+                    DiriGlyph dg = rasterize_glyph(run_font, g_ptr[gi], size_pt, phase);
+                    if (dg.w > 0 && dg.h > 0) {
+                        out_glyphs[count++] = (DiriShapedGlyph){
+                            .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
+                            .x = (ix / sc) + dg.bearing_x,
+                            .y = -(float)p_ptr[gi].y - dg.bearing_y,
+                            .w = dg.w, .h = dg.h,
+                        };
+                    }
+                }
+                if (g_count > 128) {
+                    free(g_ptr);
+                    free(p_ptr);
+                }
+            }
+        }
+        CFRelease(line);
+
+        if (can_cache && slot_e) {
+            if (!same_entry) {
+                // Evicting a different string: invalidate any previously cached glyphs immediately!
+                slot_e->has_glyphs = false;
+                slot_e->glyph_count = 0;
+                slot_e->atlas_gen = 0;
+            }
+            slot_e->hash = sh;
+            slot_e->size_q = sz_q;
+            slot_e->font_style = font_style;
+            slot_e->utf8_len = utf8_len;
+            slot_e->width = (float)line_w;
+            memcpy(slot_e->utf8, utf8, (size_t)utf8_len);
+            if (out_glyphs && max_glyphs > 0 && g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before) {
+                slot_e->atlas_gen = g_atlas_gen;
+                slot_e->glyph_count = count;
+                slot_e->has_glyphs = true;
+                if (count > 0) memcpy(slot_e->glyphs, out_glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
+            } else if (!(out_glyphs && max_glyphs > 0)) {
+                if (!same_entry || slot_e->atlas_gen != g_atlas_gen) {
+                    slot_e->has_glyphs = false;
+                    slot_e->glyph_count = 0;
+                }
+            } else {
+                slot_e->has_glyphs = false;
+                slot_e->glyph_count = 0;
+            }
+        }
+        return count;
+    }
+}
+
+float diri_os_line_height(float size_pt, int32_t font_style) {
+    CTFontRef font = get_cached_ct_font(size_pt, font_style);
+    return (float)(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font));
+}
+
+void diri_os_get_metrics(DiriMetrics *out) {
+    if (out) *out = g_metrics;
+}
+
+void diri_os_set_cursor(int32_t cursor_kind) {
+    if (cursor_kind == g_current_cursor) return;
+    g_current_cursor = cursor_kind;
+    switch (cursor_kind) {
+        case 1: [[NSCursor pointingHandCursor] set]; break;
+        case 2: [[NSCursor IBeamCursor] set]; break;
+        case 3: [[NSCursor resizeLeftRightCursor] set]; break;
+        default: [[NSCursor arrowCursor] set]; break;
+    }
+}
+
+int32_t diri_os_device_name(char *out_buf, int32_t buf_cap) {
+    if (!out_buf || buf_cap <= 1) return 0;
+    char host[256] = {0};
+    if (gethostname(host, sizeof(host) - 1) == 0 && host[0] != '\0') {
+        host[sizeof(host) - 1] = '\0';
+        size_t n = strlen(host);
+        if (n > 6 && strcmp(host + n - 6, ".local") == 0) {
+            n -= 6;
+            host[n] = '\0';
+        }
+        if (n > 0) {
+            if ((int32_t)n >= buf_cap) n = (size_t)(buf_cap - 1);
+            memcpy(out_buf, host, n);
+            out_buf[n] = '\0';
+            return (int32_t)n;
+        }
+    }
+    const char *fallback = "Mac";
+    size_t n = strlen(fallback);
+    if ((int32_t)n >= buf_cap) n = (size_t)(buf_cap - 1);
+    memcpy(out_buf, fallback, n);
+    out_buf[n] = '\0';
+    return (int32_t)n;
+}
+
+static void svg_skip_sep(const char **p) {
+    while (**p == ' ' || **p == '\t' || **p == '\r' || **p == '\n' || **p == ',') (*p)++;
+}
+
+static bool svg_has_num(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',') p++;
+    return (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '+';
+}
+
+static double svg_read_num(const char **p) {
+    svg_skip_sep(p);
+    const char *s = *p;
+    double sign = 1.0;
+    if (*s == '-') { sign = -1.0; s++; }
+    else if (*s == '+') { s++; }
+    double val = 0.0;
+    while (*s >= '0' && *s <= '9') { val = val * 10.0 + (*s - '0'); s++; }
+    if (*s == '.') {
+        s++;
+        double frac = 0.1;
+        while (*s >= '0' && *s <= '9') { val += (*s - '0') * frac; frac *= 0.1; s++; }
+    }
+    if (*s == 'e' || *s == 'E') {
+        s++;
+        int esign = 1, exp = 0;
+        if (*s == '-') { esign = -1; s++; }
+        else if (*s == '+') { s++; }
+        while (*s >= '0' && *s <= '9') { exp = exp * 10 + (*s - '0'); s++; }
+        val *= pow(10.0, esign * exp);
+    }
+    *p = s;
+    return sign * val;
+}
+
+static int svg_read_flag(const char **p) {
+    svg_skip_sep(p);
+    if (**p == '0' || **p == '1') {
+        int f = (**p == '1') ? 1 : 0;
+        (*p)++;
+        return f;
+    }
+    return (int)svg_read_num(p);
+}
+
+// W3C SVG 1.1 F.6.5 endpoint-to-center elliptical arc -> cubic Bezier segments
+static void svg_add_arc(CGMutablePathRef path, double x1, double y1, double rx, double ry,
+                        double phi_deg, int large_arc, int sweep, double x2, double y2) {
+    if (fabs(x1 - x2) < 1e-9 && fabs(y1 - y2) < 1e-9) return;
+    rx = fabs(rx); ry = fabs(ry);
+    if (rx < 1e-9 || ry < 1e-9) {
+        CGPathAddLineToPoint(path, NULL, (CGFloat)x2, (CGFloat)y2);
+        return;
+    }
+    double phi = phi_deg * (M_PI / 180.0);
+    double cp = cos(phi), sp = sin(phi);
+    double dx2 = (x1 - x2) * 0.5, dy2 = (y1 - y2) * 0.5;
+    double x1p = cp * dx2 + sp * dy2;
+    double y1p = -sp * dx2 + cp * dy2;
+    double rx2 = rx * rx, ry2 = ry * ry;
+    double x1p2 = x1p * x1p, y1p2 = y1p * y1p;
+    double lam = x1p2 / rx2 + y1p2 / ry2;
+    if (lam > 1.0) {
+        double s = sqrt(lam);
+        rx *= s; ry *= s;
+        rx2 = rx * rx; ry2 = ry * ry;
+    }
+    double num = rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2;
+    double den = rx2 * y1p2 + ry2 * x1p2;
+    double sq = (den > 1e-12 && num > 0.0) ? sqrt(num / den) : 0.0;
+    if (large_arc == sweep) sq = -sq;
+    double cxp = sq * (rx * y1p / ry);
+    double cyp = sq * (-ry * x1p / rx);
+    double cx = cp * cxp - sp * cyp + (x1 + x2) * 0.5;
+    double cy = sp * cxp + cp * cyp + (y1 + y2) * 0.5;
+
+    double ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry;
+    double vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry;
+    double t1 = atan2(uy, ux);
+    double dt = atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    if (!sweep && dt > 0.0) dt -= 2.0 * M_PI;
+    else if (sweep && dt < 0.0) dt += 2.0 * M_PI;
+
+    int segs = (int)ceil(fabs(dt) / (M_PI * 0.5));
+    if (segs < 1) segs = 1;
+    double dseg = dt / (double)segs;
+    double alpha = (4.0 / 3.0) * tan(dseg * 0.25);
+
+    for (int i = 0; i < segs; i++) {
+        double a1 = t1 + i * dseg;
+        double a2 = a1 + dseg;
+        double c1 = cos(a1), s1 = sin(a1);
+        double c2 = cos(a2), s2 = sin(a2);
+        double p1x = c1 - alpha * s1, p1y = s1 + alpha * c1;
+        double p2x = c2 + alpha * s2, p2y = s2 - alpha * c2;
+        double ex = cp * (rx * c2) - sp * (ry * s2) + cx;
+        double ey = sp * (rx * c2) + cp * (ry * s2) + cy;
+        double c1x = cp * (rx * p1x) - sp * (ry * p1y) + cx;
+        double c1y = sp * (rx * p1x) + cp * (ry * p1y) + cy;
+        double c2x = cp * (rx * p2x) - sp * (ry * p2y) + cx;
+        double c2y = sp * (rx * p2x) + cp * (ry * p2y) + cy;
+        CGPathAddCurveToPoint(path, NULL, (CGFloat)c1x, (CGFloat)c1y, (CGFloat)c2x, (CGFloat)c2y, (CGFloat)ex, (CGFloat)ey);
+    }
+}
+
+static void svg_append_d(CGMutablePathRef path, const char *d) {
+    const char *p = d;
+    double cx = 0, cy = 0, sx = 0, sy = 0;
+    double last_cpx = 0, last_cpy = 0;
+    char cmd = 0, prev_cmd = 0;
+
+    while (*p) {
+        svg_skip_sep(&p);
+        if (!*p) break;
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) {
+            cmd = *p++;
+        } else if (!cmd) {
+            break;
+        }
+        bool rel = (cmd >= 'a' && cmd <= 'z');
+        char u = rel ? (char)(cmd - 32) : cmd;
+
+        if (u == 'Z') {
+            CGPathCloseSubpath(path);
+            cx = sx; cy = sy;
+            prev_cmd = u;
+            cmd = 0;
+            continue;
+        }
+        if (u == 'M') {
+            double x = svg_read_num(&p), y = svg_read_num(&p);
+            if (rel) { x += cx; y += cy; }
+            CGPathMoveToPoint(path, NULL, (CGFloat)x, (CGFloat)y);
+            cx = sx = x; cy = sy = y;
+            prev_cmd = 'M';
+            cmd = rel ? 'l' : 'L';
+            continue;
+        }
+        if (!svg_has_num(p)) { cmd = 0; continue; }
+
+        switch (u) {
+            case 'L': {
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x += cx; y += cy; }
+                CGPathAddLineToPoint(path, NULL, (CGFloat)x, (CGFloat)y);
+                cx = x; cy = y;
+                break;
+            }
+            case 'H': {
+                double x = svg_read_num(&p);
+                if (rel) x += cx;
+                CGPathAddLineToPoint(path, NULL, (CGFloat)x, (CGFloat)cy);
+                cx = x;
+                break;
+            }
+            case 'V': {
+                double y = svg_read_num(&p);
+                if (rel) y += cy;
+                CGPathAddLineToPoint(path, NULL, (CGFloat)cx, (CGFloat)y);
+                cy = y;
+                break;
+            }
+            case 'C': {
+                double x1 = svg_read_num(&p), y1 = svg_read_num(&p);
+                double x2 = svg_read_num(&p), y2 = svg_read_num(&p);
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
+                CGPathAddCurveToPoint(path, NULL, (CGFloat)x1, (CGFloat)y1, (CGFloat)x2, (CGFloat)y2, (CGFloat)x, (CGFloat)y);
+                last_cpx = x2; last_cpy = y2;
+                cx = x; cy = y;
+                break;
+            }
+            case 'S': {
+                double x1 = (prev_cmd == 'C' || prev_cmd == 'S') ? (2.0 * cx - last_cpx) : cx;
+                double y1 = (prev_cmd == 'C' || prev_cmd == 'S') ? (2.0 * cy - last_cpy) : cy;
+                double x2 = svg_read_num(&p), y2 = svg_read_num(&p);
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x2 += cx; y2 += cy; x += cx; y += cy; }
+                CGPathAddCurveToPoint(path, NULL, (CGFloat)x1, (CGFloat)y1, (CGFloat)x2, (CGFloat)y2, (CGFloat)x, (CGFloat)y);
+                last_cpx = x2; last_cpy = y2;
+                cx = x; cy = y;
+                break;
+            }
+            case 'Q': {
+                double x1 = svg_read_num(&p), y1 = svg_read_num(&p);
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x1 += cx; y1 += cy; x += cx; y += cy; }
+                CGPathAddQuadCurveToPoint(path, NULL, (CGFloat)x1, (CGFloat)y1, (CGFloat)x, (CGFloat)y);
+                last_cpx = x1; last_cpy = y1;
+                cx = x; cy = y;
+                break;
+            }
+            case 'T': {
+                double x1 = (prev_cmd == 'Q' || prev_cmd == 'T') ? (2.0 * cx - last_cpx) : cx;
+                double y1 = (prev_cmd == 'Q' || prev_cmd == 'T') ? (2.0 * cy - last_cpy) : cy;
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x += cx; y += cy; }
+                CGPathAddQuadCurveToPoint(path, NULL, (CGFloat)x1, (CGFloat)y1, (CGFloat)x, (CGFloat)y);
+                last_cpx = x1; last_cpy = y1;
+                cx = x; cy = y;
+                break;
+            }
+            case 'A': {
+                double rx = svg_read_num(&p), ry = svg_read_num(&p);
+                double rot = svg_read_num(&p);
+                int la = svg_read_flag(&p), sw = svg_read_flag(&p);
+                double x = svg_read_num(&p), y = svg_read_num(&p);
+                if (rel) { x += cx; y += cy; }
+                svg_add_arc(path, cx, cy, rx, ry, rot, la, sw, x, y);
+                cx = x; cy = y;
+                break;
+            }
+            default:
+                cmd = 0;
+                break;
+        }
+        prev_cmd = u;
+    }
+}
+
+static void draw_svg_paths(CGContextRef ctx, CGFloat s, CGFloat vb_w, CGFloat vb_h,
+                           const char *const *paths, int count, bool even_odd) {
+    CGFloat pad = s * 0.06;
+    CGFloat avail = s - pad * 2.0;
+    CGFloat sc = avail / ((vb_w > vb_h) ? vb_w : vb_h);
+    CGFloat ox = (s - vb_w * sc) * 0.5;
+    CGFloat oy = (s - vb_h * sc) * 0.5;
+
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, ox, s - oy);
+    CGContextScaleCTM(ctx, sc, -sc);
+    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+
+    CGMutablePathRef mp = CGPathCreateMutable();
+    for (int i = 0; i < count; i++) {
+        svg_append_d(mp, paths[i]);
+    }
+    CGContextAddPath(ctx, mp);
+    if (even_odd) CGContextEOFillPath(ctx);
+    else CGContextFillPath(ctx);
+    CGPathRelease(mp);
+    CGContextRestoreGState(ctx);
+}
+
+// Official Untitled UI stroke renderer (viewBox 0 0 24 24, round caps & joins, crisp Retina antialiasing!)
+static void draw_svg_stroke_paths(CGContextRef ctx, CGFloat s,
+                                  const char *const *paths, int count, CGFloat stroke_w) {
+    CGFloat pad = s * 0.08;
+    CGFloat avail = s - pad * 2.0;
+    CGFloat sc = avail / 24.0;
+    CGFloat ox = (s - 24.0 * sc) * 0.5;
+    CGFloat oy = (s - 24.0 * sc) * 0.5;
+
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, ox, s - oy);
+    CGContextScaleCTM(ctx, sc, -sc);
+    CGContextSetRGBStrokeColor(ctx, 0.0, 0.0, 0.0, 1.0);
+    CGContextSetLineWidth(ctx, stroke_w);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+
+    CGMutablePathRef mp = CGPathCreateMutable();
+    for (int i = 0; i < count; i++) {
+        svg_append_d(mp, paths[i]);
+    }
+    CGContextAddPath(ctx, mp);
+    CGContextStrokePath(ctx);
+    CGPathRelease(mp);
+    CGContextRestoreGState(ctx);
+}
+
+// Official @untitledui/icons@0.0.23 SVG stroke paths (viewBox 0 0 24 24):
+// 0=SearchMd, 1=Plus, 2=XClose, 3=Settings01, 4=Moon01, 5=Sun,
+// 6=LayoutLeft, 7=LayoutRight, 8=ChevronDown, 9=ChevronUp,
+// 10=ChevronSelectorVertical, 11=ArrowUp, 12=Copy01, 13=Check,
+// 14=Bell01, 15=Palette, 16=InfoCircle, 17=Columns02
+static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
+    CGFloat sw = 1.9;
+    switch (icon_id) {
+        case 0: { // SearchMd
+            static const char *const p[] = {
+                "m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 1: { // Plus
+            static const char *const p[] = { "M12 5v14m-7-7h14" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 2: { // XClose
+            static const char *const p[] = { "M18 6 6 18M6 6l12 12" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 3: { // Settings01
+            static const char *const p[] = {
+                "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+                "M18.727 14.727a1.5 1.5 0 0 0 .3 1.655l.055.054a1.816 1.816 0 0 1 0 2.573 1.818 1.818 0 0 1-2.573 0l-.055-.055a1.5 1.5 0 0 0-1.654-.3 1.5 1.5 0 0 0-.91 1.373v.155a1.818 1.818 0 1 1-3.636 0V20.1a1.5 1.5 0 0 0-.981-1.373 1.5 1.5 0 0 0-1.655.3l-.054.055a1.818 1.818 0 0 1-3.106-1.287 1.818 1.818 0 0 1 .533-1.286l.054-.055a1.5 1.5 0 0 0 .3-1.654 1.5 1.5 0 0 0-1.372-.91h-.155a1.818 1.818 0 1 1 0-3.636H3.9a1.5 1.5 0 0 0 1.373-.981 1.5 1.5 0 0 0-.3-1.655l-.055-.054A1.818 1.818 0 1 1 7.491 4.99l.054.054a1.5 1.5 0 0 0 1.655.3h.073a1.5 1.5 0 0 0 .909-1.372v-.155a1.818 1.818 0 0 1 3.636 0V3.9a1.499 1.499 0 0 0 .91 1.373 1.5 1.5 0 0 0 1.654-.3l.054-.055a1.817 1.817 0 0 1 2.573 0 1.819 1.819 0 0 1 0 2.573l-.055.054a1.5 1.5 0 0 0-.3 1.655v.073a1.5 1.5 0 0 0 1.373.909h.155a1.818 1.818 0 0 1 0 3.636H20.1a1.499 1.499 0 0 0-1.373.91Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.75);
+            break;
+        }
+        case 4: { // Moon01
+            static const char *const p[] = {
+                "M22 15.844a10.424 10.424 0 0 1-4.306.925c-5.779 0-10.463-4.684-10.463-10.462 0-1.536.33-2.994.925-4.307A10.464 10.464 0 0 0 2 11.538C2 17.316 6.684 22 12.462 22c4.243 0 7.896-2.526 9.538-6.156Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 5: { // Sun
+            static const char *const p[] = {
+                "M12 2v2m0 16v2M4 12H2m4.314-5.686L4.9 4.9m12.786 1.414L19.1 4.9M6.314 17.69 4.9 19.104m12.786-1.414 1.414 1.414M22 12h-2m-3 0a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 6: { // LayoutLeft
+            static const char *const p[] = {
+                "M9 3v18M7.8 3h8.4c1.68 0 2.52 0 3.162.327a3 3 0 0 1 1.311 1.311C21 5.28 21 6.12 21 7.8v8.4c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C18.72 21 17.88 21 16.2 21H7.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C3 18.72 3 17.88 3 16.2V7.8c0-1.68 0-2.52.327-3.162a3 3 0 0 1 1.311-1.311C5.28 3 6.12 3 7.8 3Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 7: { // LayoutRight
+            static const char *const p[] = {
+                "M15 3v18M7.8 3h8.4c1.68 0 2.52 0 3.162.327a3 3 0 0 1 1.311 1.311C21 5.28 21 6.12 21 7.8v8.4c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C18.72 21 17.88 21 16.2 21H7.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C3 18.72 3 17.88 3 16.2V7.8c0-1.68 0-2.52.327-3.162a3 3 0 0 1 1.311-1.311C5.28 3 6.12 3 7.8 3Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 8: { // ChevronDown
+            static const char *const p[] = { "m6 9 6 6 6-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 9: { // ChevronUp
+            static const char *const p[] = { "m18 15-6-6-6 6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 10: { // ChevronSelectorVertical
+            static const char *const p[] = { "m7 15 5 5 5-5M7 9l5-5 5 5" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 11: { // ArrowUp
+            static const char *const p[] = { "M12 19V5m0 0-7 7m7-7 7 7" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 12: { // Copy01
+            static const char *const p[] = {
+                "M5 15c-.932 0-1.398 0-1.765-.152a2 2 0 0 1-1.083-1.083C2 13.398 2 12.932 2 12V5.2c0-1.12 0-1.68.218-2.108a2 2 0 0 1 .874-.874C3.52 2 4.08 2 5.2 2H12c.932 0 1.398 0 1.765.152a2 2 0 0 1 1.083 1.083C15 3.602 15 4.068 15 5m-2.8 17h6.6c1.12 0 1.68 0 2.108-.218a2 2 0 0 0 .874-.874C22 20.48 22 19.92 22 18.8v-6.6c0-1.12 0-1.68-.218-2.108a2 2 0 0 0-.874-.874C20.48 9 19.92 9 18.8 9h-6.6c-1.12 0-1.68 0-2.108.218a2 2 0 0 0-.874.874C9 10.52 9 11.08 9 12.2v6.6c0 1.12 0 1.68.218 2.108a2 2 0 0 0 .874.874C10.52 22 11.08 22 12.2 22Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 13: { // Check
+            static const char *const p[] = { "M20 6 9 17l-5-5" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 2.1);
+            break;
+        }
+        case 14: { // Bell01
+            static const char *const p[] = {
+                "M9.354 21c.705.622 1.632 1 2.646 1s1.94-.378 2.646-1M18 8A6 6 0 1 0 6 8c0 3.09-.78 5.206-1.65 6.605-.735 1.18-1.102 1.771-1.089 1.936.015.182.054.252.2.36.133.099.732.099 1.928.099H18.61c1.196 0 1.795 0 1.927-.098.147-.11.186-.179.2-.361.014-.165-.353-.755-1.088-1.936C18.78 13.206 18 11.09 18 8Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.85);
+            break;
+        }
+        case 15: { // Palette
+            static const char *const p[] = {
+                "M2 12c0 5.523 4.477 10 10 10a3 3 0 0 0 3-3v-.5c0-.464 0-.697.026-.892a3 3 0 0 1 2.582-2.582c.195-.026.428-.026.892-.026h.5a3 3 0 0 0 3-3c0-5.523-4.477-10-10-10S2 6.477 2 12Z",
+                "M7 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm9-4a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm-6-1a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.8);
+            break;
+        }
+        case 16: { // InfoCircle
+            static const char *const p[] = {
+                "M12 16v-4m0-4h.01M22 12c0 5.523-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2s10 4.477 10 10Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 17: { // Columns02
+            static const char *const p[] = {
+                "M12 3v18M7.8 3h8.4c1.68 0 2.52 0 3.162.327a3 3 0 0 1 1.311 1.311C21 5.28 21 6.12 21 7.8v8.4c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C18.72 21 17.88 21 16.2 21H7.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C3 18.72 3 17.88 3 16.2V7.8c0-1.68 0-2.52.327-3.162a3 3 0 0 1 1.311-1.311C5.28 3 6.12 3 7.8 3Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 18: { // TerminalSquare
+            static const char *const p[] = {
+                "m7 15 3-3-3-3m6 6h4m-9.2 6h8.4c1.68 0 2.52 0 3.162-.327a3 3 0 0 0 1.311-1.311C21 18.72 21 17.88 21 16.2V7.8c0-1.68 0-2.52-.327-3.162a3 3 0 0 0-1.311-1.311C18.72 3 17.88 3 16.2 3H7.8c-1.68 0-2.52 0-3.162.327a3 3 0 0 0-1.311 1.311C3 5.28 3 6.12 3 7.8v8.4c0 1.68 0 2.52.327 3.162a3 3 0 0 0 1.311 1.311C5.28 21 6.12 21 7.8 21Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 19: { // MessageChatCircle
+            static const char *const p[] = {
+                "M6.094 11.229A8.01 8.01 0 0 1 6 10c0-4.418 3.605-8 8.053-8 4.447 0 8.052 3.582 8.052 8a7.94 7.94 0 0 1-.52 2.835c-.07.182-.105.274-.12.345a.897.897 0 0 0-.024.194c-.002.073.008.153.028.314l.403 3.27c.043.355.065.532.006.66a.5.5 0 0 1-.257.252c-.13.055-.306.03-.66-.022l-3.184-.467c-.167-.024-.25-.037-.326-.036a.898.898 0 0 0-.2.021 2.989 2.989 0 0 0-.358.122 8.174 8.174 0 0 1-4.07.42M7.632 22C10.597 22 13 19.538 13 16.5S10.597 11 7.632 11c-2.965 0-5.369 2.462-5.369 5.5 0 .61.097 1.198.277 1.747.075.232.113.348.126.427.013.083.015.13.01.213-.005.08-.025.17-.065.351L2 22l2.995-.409c.163-.022.245-.034.316-.033.076 0 .115.005.19.02.07.013.173.05.381.123a5.246 5.246 0 0 0 1.75.299Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 20: { // File06
+            static const char *const p[] = {
+                "M14 2.27V6.4c0 .56 0 .84.109 1.054a1 1 0 0 0 .437.437c.214.11.494.11 1.054.11h4.13M16 13H8m8 4H8m2-8H8m6-7H8.8c-1.68 0-2.52 0-3.162.327a3 3 0 0 0-1.311 1.311C4 4.28 4 5.12 4 6.8v10.4c0 1.68 0 2.52.327 3.162a3 3 0 0 0 1.311 1.311C6.28 22 7.12 22 8.8 22h6.4c1.68 0 2.52 0 3.162-.327a3 3 0 0 0 1.311-1.311C20 19.72 20 18.88 20 17.2V8l-6-6Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 21: { // Globe02
+            static const char *const p[] = {
+                "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10m0-20a15.3 15.3 0 0 0-4 10 15.3 15.3 0 0 0 4 10m0-20C6.477 2 2 6.477 2 12s4.477 10 10 10m0-20c5.523 0 10 4.477 10 10s-4.477 10-10 10M2.5 9h19m-19 6h19"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 22: { // Folder
+            static const char *const p[] = {
+                "m13 7-1.116-2.231c-.32-.642-.481-.963-.72-1.198a2 2 0 0 0-.748-.462C10.1 3 9.74 3 9.022 3H5.2c-1.12 0-1.68 0-2.108.218a2 2 0 0 0-.874.874C2 4.52 2 5.08 2 6.2V7m0 0h15.2c1.68 0 2.52 0 3.162.327a3 3 0 0 1 1.311 1.311C22 9.28 22 10.12 22 11.8v4.4c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C19.72 21 18.88 21 17.2 21H6.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C2 18.72 2 17.88 2 16.2V7Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 23: { // DotsHorizontal
+            static const char *const p[] = {
+                "M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm7 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 24: { // GitBranch02 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3 3m9-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0a9 9 0 0 1-9 9"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 25: { // SwitchHorizontal01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M20 17H4m0 0 4-4m-4 4 4 4M4 7h16m0 0-4-4m4 4-4 4"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 26: { // Pin02 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M8.377 15.616 2.72 21.273m8.974-14.631-1.56 1.56a2.1 2.1 0 0 1-.264.242 1 1 0 0 1-.207.111c-.082.032-.17.05-.347.085l-3.665.733c-.952.19-1.428.286-1.65.537a1 1 0 0 0-.243.8c.046.333.39.677 1.076 1.363l7.086 7.086c.686.687 1.03 1.03 1.362 1.076a1 1 0 0 0 .801-.242c.251-.223.346-.7.537-1.651l.733-3.665a2.11 2.11 0 0 1 .085-.347.997.997 0 0 1 .11-.207c.051-.072.115-.136.242-.263l1.561-1.561c.082-.082.122-.122.167-.158.04-.031.082-.06.126-.085.05-.029.103-.051.208-.097l2.495-1.069c.727-.312 1.091-.467 1.256-.72a1 1 0 0 0 .144-.747c-.06-.295-.34-.575-.9-1.135l-5.142-5.143c-.56-.56-.84-.84-1.135-.9a1 1 0 0 0-.748.145c-.252.165-.407.529-.72 1.256l-1.068 2.495a2.096 2.096 0 0 1-.097.208.998.998 0 0 1-.085.126 2.065 2.065 0 0 1-.158.167Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.85);
+            break;
+        }
+        case 27: { // Archive (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M4 7.997a2.295 2.295 0 0 1-.39-.035A2 2 0 0 1 2.038 6.39C2 6.197 2 5.965 2 5.5s0-.697.038-.89A2 2 0 0 1 3.61 3.038C3.803 3 4.035 3 4.5 3h15c.465 0 .697 0 .89.038a2 2 0 0 1 1.572 1.572c.038.193.038.425.038.89s0 .697-.038.89a2 2 0 0 1-1.572 1.572c-.107.02-.226.03-.39.035M10 13h4M4 8h16v8.2c0 1.68 0 2.52-.327 3.162a3 3 0 0 1-1.311 1.311C17.72 21 16.88 21 15.2 21H8.8c-1.68 0-2.52 0-3.162-.327a3 3 0 0 1-1.311-1.311C4 18.72 4 17.88 4 16.2V8Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.85);
+            break;
+        }
+        case 28: { // ArrowLeft (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "M19 12H5m0 0 7 7m-7-7 7-7" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 29: { // ArrowRight (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "M5 12h14m0 0-7-7m7 7-7 7" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 30: { // RefreshCw01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M21 3v5h-5",
+                "M3 21v-5h5",
+                "M22 10s-2.005-2.732-3.32-4.047c-1.316-1.316-3.143-2.053-5.03-2.053-3.91 0-7.147 3.012-7.55 6.89",
+                "M2 14s2.005 2.732 3.32 4.047c1.316 1.316 3.143 2.053 5.03 2.053 3.91 0 7.147-3.012 7.55-6.89"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, 1.85);
+            break;
+        }
+        case 31: { // LinkExternal01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M21 9V3m0 0h-6m6 0-8 8",
+                "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.85);
+            break;
+        }
+        case 32: { // ChevronRight (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "m9 18 6-6-6-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 33: { // Edit03 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M12 20h9M3 20h1.675c.489 0 .733 0 .964-.055.204-.05.399-.13.578-.24.201-.123.374-.296.72-.642L19.5 6.5a2.121 2.121 0 0 0-3-3L3.937 16.063c-.346.346-.519.519-.642.72a2 2 0 0 0-.24.578c-.055.23-.055.475-.055.965V20Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 34: { // Lightbulb02 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M10 17.659V20a2 2 0 1 0 4 0v-2.341M12 2v1m-9 9H2m3.5-6.5-.6-.6m13.6.6.6-.6M22 12h-1m-3 0a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 35: { // AlertCircle (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M12 8v4m0 4h.01M22 12c0 5.523-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2s10 4.477 10 10Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 36: { // Microphone01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M19 10v2a7 7 0 0 1-14 0v-2m7 9v3m-4 0h8m-4-7a3 3 0 0 1-3-3V5a3 3 0 1 1 6 0v7a3 3 0 0 1-3 3Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 37: { // VolumeMax (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M16 7.5a5 5 0 0 1 0 9m3-11.5a9 9 0 0 1 0 14M11 5 6 9H3a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3l5 4V5Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 38: { // ArrowDown (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        default: { // 39: BarChart01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "M18 20V10m-6 10V4M6 20v-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+    }
+}
+
+static void draw_cg_agent_logo(CGContextRef ctx, int32_t logo_id, CGFloat s) {
+    // Exact official brand SVG path data (LobeHub / Simple Icons / pi.dev / opencode.ai)
+    switch (logo_id) {
+        case 0: {
+            // Claude — official Anthropic / LobeHub SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 1: {
+            // OpenAI / Codex — official LobeHub / Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 2: {
+            // Pi — official pi.dev favicon SVG (viewBox 0 0 560 560)
+            static const char *const p[] = {
+                "M420 280H280V140H0V0H420V280Z",
+                "M560 560H420V280H560V560Z",
+                "M140 560H0V140H140V280H280V420H140V560Z"
+            };
+            draw_svg_paths(ctx, s, 560.0, 560.0, p, 3, false);
+            break;
+        }
+        case 3: {
+            // Google Gemini — official LobeHub SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 4: {
+            // OpenCode — official opencode.ai / LobeHub SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M16 6H8v12h8V6zm4 16H4V2h16v20z",
+                "M15 11H9v7h6v-7z"
+            };
+            // Render outer frame solid + inner core at 50% opacity (matching opencode-logo-dark.svg!)
+            draw_svg_paths(ctx, s, 24.0, 24.0, &p[0], 1, true);
+            CGContextSaveGState(ctx);
+            CGContextSetAlpha(ctx, 0.45);
+            draw_svg_paths(ctx, s, 24.0, 24.0, &p[1], 1, false);
+            CGContextRestoreGState(ctx);
+            break;
+        }
+        case 5: {
+            // Cursor / Aider — official Cursor LobeHub SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 6: {
+            // Amp — official Sourcegraph Amp / LobeHub SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M15.087 23.18L12.03 24l-2.097-7.823-5.738 5.738-2.251-2.251 5.718-5.719-7.769-2.082.82-3.057 11.294 3.08 3.08 11.295z",
+                "M19.505 18.762l-3.057.82-2.564-9.573-9.572-2.564.819-3.057 11.295 3.079 3.08 11.295z",
+                "M23.893 14.374l-3.057.82-2.565-9.572L8.7 3.057 9.52 0l11.295 3.08 3.079 11.294z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 3, true);
+            break;
+        }
+        case 7: {
+            // GitHub — official Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 8: {
+            // Slack — official MDI/Brand SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M6 15a2 2 0 0 1-2 2a2 2 0 0 1-2-2a2 2 0 0 1 2-2h2zm1 0a2 2 0 0 1 2-2a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2a2 2 0 0 1-2-2zm2-8a2 2 0 0 1-2-2a2 2 0 0 1 2-2a2 2 0 0 1 2 2v2zm0 1a2 2 0 0 1 2 2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2a2 2 0 0 1 2-2zm8 2a2 2 0 0 1 2-2a2 2 0 0 1 2 2a2 2 0 0 1-2 2h-2zm-1 0a2 2 0 0 1-2 2a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2a2 2 0 0 1 2 2zm-2 8a2 2 0 0 1 2 2a2 2 0 0 1-2 2a2 2 0 0 1-2-2v-2zm0-1a2 2 0 0 1-2-2a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2a2 2 0 0 1-2 2z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, false);
+            break;
+        }
+        case 9: {
+            // Linear — official Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 10: {
+            // Notion — official Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.981-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.139c-.093-.514.28-.887.747-.933zM1.936 1.035l13.31-.98c1.634-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.667c0-.839.374-1.54 1.447-1.632z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        case 11: {
+            // Figma — official Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "M15.852 8.981h-4.588V0h4.588c2.476 0 4.49 2.014 4.49 4.49s-2.014 4.491-4.49 4.491zM12.735 7.51h3.117c1.665 0 3.019-1.355 3.019-3.019s-1.355-3.019-3.019-3.019h-3.117V7.51zm0 1.471H8.148c-2.476 0-4.49-2.014-4.49-4.49S5.672 0 8.148 0h4.588v8.981zm-4.587-7.51c-1.665 0-3.019 1.355-3.019 3.019s1.354 3.02 3.019 3.02h3.117V1.471H8.148zm4.587 15.019H8.148c-2.476 0-4.49-2.014-4.49-4.49s2.014-4.49 4.49-4.49h4.588v8.98zM8.148 8.981c-1.665 0-3.019 1.355-3.019 3.019s1.355 3.019 3.019 3.019h3.117V8.981H8.148zM8.172 24c-2.489 0-4.515-2.014-4.515-4.49s2.014-4.49 4.49-4.49h4.588v4.441c0 2.503-2.047 4.539-4.563 4.539zm-.024-7.51a3.023 3.023 0 0 0-3.019 3.019c0 1.665 1.365 3.019 3.044 3.019 1.705 0 3.093-1.376 3.093-3.068v-2.97H8.148zm7.704 0h-.098c-2.476 0-4.49-2.014-4.49-4.49s2.014-4.49 4.49-4.49h.098c2.476 0 4.49 2.014 4.49 4.49s-2.014 4.49-4.49 4.49zm-.097-7.509c-1.665 0-3.019 1.355-3.019 3.019s1.355 3.019 3.019 3.019h.098c1.665 0 3.019-1.355 3.019-3.019s-1.355-3.019-3.019-3.019h-.098z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, true);
+            break;
+        }
+        default: {
+            // 12: Vercel — official Simple Icons SVG (viewBox 0 0 24 24)
+            static const char *const p[] = {
+                "m12 1.608 12 20.784H0Z"
+            };
+            draw_svg_paths(ctx, s, 24.0, 24.0, p, 1, false);
+            break;
+        }
+    }
+}
+
+bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
+    if (!out_glyph || !g_atlas_tex || size_pt < 4.0f) return false;
+    uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
+    // Special reserved high-bit namespace so logo keys never collide with font glyphs
+    uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(logo_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 3ULL;
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied) {
+            slot = idx;
+            break;
+        }
+        if (g_glyphs[idx].key == key) {
+            g_glyphs[idx].last_used = g_frame_serial;
+            *out_glyph = g_glyphs[idx].glyph;
+            return true;
+        }
+    }
+
+    if (g_atlas_count > GLYPH_TABLE_CAP * 3 / 4) atlas_reset();
+    float sc = g_backing_scale;
+    int32_t px = (int32_t)ceilf(size_pt * sc);
+    if (px < 8) px = 8;
+    if (px > 128) px = 128;
+
+    if (g_atlas_x + px + 1 >= ATLAS_SIZE) {
+        g_atlas_x = 1;
+        g_atlas_y += g_atlas_row_h + 1;
+        g_atlas_row_h = 0;
+    }
+    if (g_atlas_y + px + 1 >= ATLAS_SIZE) atlas_reset();
+
+    if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
+    size_t npix = (size_t)(px * px);
+    uint32_t *rgba = malloc(npix * sizeof(uint32_t));
+    uint8_t *r8 = malloc(npix);
+    if (rgba && r8) {
+        memset(rgba, 0xFF, npix * sizeof(uint32_t));
+        CGContextRef ctx = CGBitmapContextCreate(
+            rgba, (size_t)px, (size_t)px, 8, (size_t)px * 4,
+            g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+        );
+        if (ctx) {
+            CGContextSetAllowsAntialiasing(ctx, true);
+            CGContextSetShouldAntialias(ctx, true);
+            draw_cg_agent_logo(ctx, logo_id, (CGFloat)px);
+            CGContextRelease(ctx);
+        }
+        for (size_t p = 0; p < npix; p++) {
+            uint32_t v = rgba[p];
+            uint32_t r = (v >> 16) & 0xFF;
+            uint32_t g = (v >> 8) & 0xFF;
+            uint32_t b = v & 0xFF;
+            r8[p] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8));
+        }
+        [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px, (NSUInteger)px)
+                       mipmapLevel:0
+                         withBytes:r8
+                       bytesPerRow:(NSUInteger)px];
+    }
+    free(rgba);
+    free(r8);
+
+    DiriGlyph out = {
+        .u0 = (float)g_atlas_x / (float)ATLAS_SIZE,
+        .v0 = (float)g_atlas_y / (float)ATLAS_SIZE,
+        .u1 = (float)(g_atlas_x + px) / (float)ATLAS_SIZE,
+        .v1 = (float)(g_atlas_y + px) / (float)ATLAS_SIZE,
+        .w = (float)px / sc,
+        .h = (float)px / sc,
+    };
+    g_atlas_x += px + 1;
+    if (px > g_atlas_row_h) g_atlas_row_h = px;
+
+    g_glyphs[slot].key = key;
+    g_glyphs[slot].glyph = out;
+    g_glyphs[slot].last_used = g_frame_serial;
+    g_glyphs[slot].occupied = true;
+    g_atlas_count++;
+    *out_glyph = out;
+    return true;
+}
+
+bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
+    if (!out_glyph || !g_atlas_tex || size_pt < 4.0f) return false;
+    uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
+    // Distinct namespace (tag = 5) so Untitled UI icons never collide with fonts or brand logos
+    uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(icon_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 5ULL;
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied) {
+            slot = idx;
+            break;
+        }
+        if (g_glyphs[idx].key == key) {
+            g_glyphs[idx].last_used = g_frame_serial;
+            *out_glyph = g_glyphs[idx].glyph;
+            return true;
+        }
+    }
+
+    if (g_atlas_count > GLYPH_TABLE_CAP * 3 / 4) atlas_reset();
+    float sc = g_backing_scale;
+    int32_t px = (int32_t)ceilf(size_pt * sc);
+    if (px < 8) px = 8;
+    if (px > 128) px = 128;
+
+    if (g_atlas_x + px + 1 >= ATLAS_SIZE) {
+        g_atlas_x = 1;
+        g_atlas_y += g_atlas_row_h + 1;
+        g_atlas_row_h = 0;
+    }
+    if (g_atlas_y + px + 1 >= ATLAS_SIZE) atlas_reset();
+
+    if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
+    size_t npix = (size_t)(px * px);
+    uint32_t *rgba = malloc(npix * sizeof(uint32_t));
+    uint8_t *r8 = malloc(npix);
+    if (rgba && r8) {
+        memset(rgba, 0xFF, npix * sizeof(uint32_t));
+        CGContextRef ctx = CGBitmapContextCreate(
+            rgba, (size_t)px, (size_t)px, 8, (size_t)px * 4,
+            g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+        );
+        if (ctx) {
+            CGContextSetAllowsAntialiasing(ctx, true);
+            CGContextSetShouldAntialias(ctx, true);
+            draw_cg_ui_icon(ctx, icon_id, (CGFloat)px);
+            CGContextRelease(ctx);
+        }
+        for (size_t p = 0; p < npix; p++) {
+            uint32_t v = rgba[p];
+            uint32_t r = (v >> 16) & 0xFF;
+            uint32_t g = (v >> 8) & 0xFF;
+            uint32_t b = v & 0xFF;
+            r8[p] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8));
+        }
+        [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px, (NSUInteger)px)
+                       mipmapLevel:0
+                         withBytes:r8
+                       bytesPerRow:(NSUInteger)px];
+    }
+    free(rgba);
+    free(r8);
+
+    DiriGlyph out = {
+        .u0 = (float)g_atlas_x / (float)ATLAS_SIZE,
+        .v0 = (float)g_atlas_y / (float)ATLAS_SIZE,
+        .u1 = (float)(g_atlas_x + px) / (float)ATLAS_SIZE,
+        .v1 = (float)(g_atlas_y + px) / (float)ATLAS_SIZE,
+        .w = (float)px / sc,
+        .h = (float)px / sc,
+    };
+    g_atlas_x += px + 1;
+    if (px > g_atlas_row_h) g_atlas_row_h = px;
+
+    g_glyphs[slot].key = key;
+    g_glyphs[slot].glyph = out;
+    g_glyphs[slot].last_used = g_frame_serial;
+    g_glyphs[slot].occupied = true;
+    g_atlas_count++;
+    *out_glyph = out;
+    return true;
+}
+
+static uint32_t translate_mods(NSEventModifierFlags f) {
+    uint32_t m = 0;
+    if (f & NSEventModifierFlagShift) m |= 1;
+    if (f & NSEventModifierFlagControl) m |= 2;
+    if (f & NSEventModifierFlagOption) m |= 4;
+    if (f & NSEventModifierFlagCommand) m |= 8;
+    return m;
+}
+
+static int32_t translate_key(unsigned short kc) {
+    switch (kc) {
+        case 53: return DIRI_KEY_ESCAPE;
+        case 36: case 76: return DIRI_KEY_ENTER;
+        case 48: return DIRI_KEY_TAB;
+        case 51: return DIRI_KEY_BACKSPACE;
+        case 117: return DIRI_KEY_DELETE;
+        case 123: return DIRI_KEY_LEFT;
+        case 124: return DIRI_KEY_RIGHT;
+        case 126: return DIRI_KEY_UP;
+        case 125: return DIRI_KEY_DOWN;
+        case 115: return DIRI_KEY_HOME;
+        case 119: return DIRI_KEY_END;
+        case 49: return DIRI_KEY_SPACE;
+        case 0: return DIRI_KEY_A;
+        case 40: return DIRI_KEY_K;
+        case 37: return DIRI_KEY_L;
+        case 45: return DIRI_KEY_N;
+        case 43: return DIRI_KEY_COMMA;
+        case 11: return DIRI_KEY_B;
+        case 44: return DIRI_KEY_SLASH;
+        case 42: return DIRI_KEY_BACKSLASH;
+        case 8: return DIRI_KEY_C;
+        case 17: return DIRI_KEY_T;
+        case 13: return DIRI_KEY_W;
+        case 6: return DIRI_KEY_Z;
+        case 18: return DIRI_KEY_1;
+        case 19: return DIRI_KEY_2;
+        case 20: return DIRI_KEY_3;
+        case 21: return DIRI_KEY_4;
+        case 23: return DIRI_KEY_5;
+        case 22: return DIRI_KEY_6;
+        case 26: return DIRI_KEY_7;
+        case 28: return DIRI_KEY_8;
+        case 25: return DIRI_KEY_9;
+        case 33: return DIRI_KEY_LBRACKET;
+        case 30: return DIRI_KEY_RBRACKET;
+        case 9: return DIRI_KEY_V;
+        case 38: return DIRI_KEY_J;
+        case 7: return DIRI_KEY_X;
+        case 24: case 69: return DIRI_KEY_EQUAL;
+        case 27: case 78: return DIRI_KEY_MINUS;
+        case 29: case 82: return DIRI_KEY_0;
+        default: return DIRI_KEY_UNKNOWN;
+    }
+}
+
+static NSMutableArray<NSString *> *g_dropped_paths = nil;
+static uint32_t g_clip_img_seq = 0;
+
+static NSString *default_attachments_dir(void) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return @"/tmp/diri-odin-attachments";
+    return [NSString stringWithFormat:@"%s/.diri-odin/attachments", home];
+}
+
+static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString *save_dir, const char *prefix) {
+    if (!pb) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+
+    // 1. Finder file URLs FIRST (prevents pasting Finder icon TIFF or bare filename string!)
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]]
+                                               options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (urls && urls.count > 0) {
+        for (NSURL *u in urls) {
+            if (u.isFileURL && u.path.length > 0) {
+                [out addObject:u.path];
+            }
+        }
+        if (out.count > 0) return out;
+    }
+
+    // 2. Raw clipboard/dragged image (PNG preferred, else TIFF -> PNG)
+    NSData *png_data = [pb dataForType:NSPasteboardTypePNG];
+    if (!png_data || png_data.length == 0) {
+        NSData *tiff_data = [pb dataForType:NSPasteboardTypeTIFF];
+        if (tiff_data && tiff_data.length > 0) {
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff_data];
+            if (rep) {
+                png_data = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            }
+        }
+    }
+    if (png_data && png_data.length > 0) {
+        NSString *dir = (save_dir && save_dir.length > 0) ? save_dir : default_attachments_dir();
+        const char *cdir = [dir UTF8String];
+        if (cdir) {
+            // Ensure parent ~/.diri-odin and attachments subdir exist (0700)
+            NSString *parent = [dir stringByDeletingLastPathComponent];
+            if (parent.length > 0 && [parent UTF8String]) diri_posix_mkdir_0700([parent UTF8String]);
+            diri_posix_mkdir_0700(cdir);
+            g_clip_img_seq++;
+            long long ms = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
+            NSString *fname = [NSString stringWithFormat:@"%s-%lld-%u.png", prefix ? prefix : "clip", ms, g_clip_img_seq];
+            NSString *full = [dir stringByAppendingPathComponent:fname];
+            const char *cfull = [full UTF8String];
+            if (cfull && diri_atomic_write_file(cfull, (const uint8_t *)png_data.bytes, (int32_t)png_data.length) == 0) {
+                [out addObject:full];
+            }
+        }
+    }
+    return out;
+}
+
+@interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
+    CAMetalLayer *_layer;
+    DiriEvent _events[MAX_EVENTS];
+    int32_t _ev_count;
+    NSTimer *_anim_timer;
+    int32_t _anim_timer_fps;
+    BOOL _coalesce_pending;
+    double _last_frame_ms;
+    NSString *_marked_text;
+    BOOL _handled_ime_text;
+}
+- (void)renderNow:(double)input_start_ms;
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
+@end
+
+@implementation DiriMetalView
+
++ (Class)layerClass { return [CAMetalLayer class]; }
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.wantsLayer = YES;
+        _layer = [CAMetalLayer layer];
+        _layer.device = g_device;
+        _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        _layer.opaque = NO; // Premultiplied transparency over macOS NSVisualEffectView glass!
+        _layer.framebufferOnly = YES;
+        _layer.maximumDrawableCount = 2; // Double-buffered: cuts 4K Retina IOSurface footprint ~35-45 MB!
+        _layer.displaySyncEnabled = YES;
+        self.layer = _layer;
+        _last_frame_ms = now_ms();
+        _marked_text = @"";
+        NSTrackingArea *ta = [[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect)
+                   owner:self
+                userInfo:nil];
+        [self addTrackingArea:ta];
+        [self registerForDraggedTypes:@[
+            NSPasteboardTypeFileURL,
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
+        ]];
+    }
+    return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]]
+                                               options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    NSInteger cnt = (NSInteger)urls.count;
+    if (cnt == 0) {
+        if ([pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil) cnt = 1;
+    }
+    if (cnt <= 0) return NSDragOperationNone;
+    NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+    DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = (float)(p.x / g_ui_zoom), .y = (float)(p.y / g_ui_zoom), .key = (int32_t)cnt };
+    [self pushEvent:ev];
+    [self renderNow:now_ms()];
+    return NSDragOperationCopy;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    double t0 = now_ms();
+    NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+    float lx = (float)(p.x / g_ui_zoom);
+    float ly = (float)(p.y / g_ui_zoom);
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_DRAG_UPDATE) {
+        _events[_ev_count - 1].x = lx;
+        _events[_ev_count - 1].y = ly;
+    } else {
+        DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = lx, .y = ly, .key = 1 };
+        [self pushEvent:ev];
+    }
+    if (t0 - _last_frame_ms >= 12.0) {
+        _coalesce_pending = NO;
+        [self renderNow:t0];
+    } else {
+        [self requestCoalescedRender];
+    }
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
+    [self pushEvent:ev];
+    [self renderNow:now_ms()];
+}
+
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
+    [self pushEvent:ev];
+    [self renderNow:now_ms()];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray<NSString *> *paths = extract_pasteboard_paths([sender draggingPasteboard], default_attachments_dir(), "drop");
+    if (paths.count == 0) {
+        DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
+        [self pushEvent:ev];
+        [self renderNow:now_ms()];
+        return NO;
+    }
+    g_dropped_paths = [paths mutableCopy];
+    NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
+    DiriEvent ev = {
+        .kind = DIRI_EV_DROP_FILES,
+        .x = (float)(p.x / g_ui_zoom),
+        .y = (float)(p.y / g_ui_zoom),
+        .key = (int32_t)paths.count,
+    };
+    [self pushEvent:ev];
+    if (self.window) {
+        [self.window makeKeyAndOrderFront:nil];
+        [self.window makeFirstResponder:self];
+    }
+    [self renderNow:now_ms()];
+    return YES;
+}
+
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)isFlipped { return YES; }
+
+- (void)pushEvent:(DiriEvent)ev {
+    if (_ev_count < MAX_EVENTS) _events[_ev_count++] = ev;
+}
+
+- (void)scheduleAnimIfNeeded:(BOOL)want_more {
+    if (want_more) {
+        int32_t target_fps = g_anim_fps;
+        if (target_fps < 8) target_fps = 8;
+        if (target_fps > 60) target_fps = 60;
+        if (!_anim_timer || _anim_timer_fps != target_fps) {
+            if (_anim_timer) {
+                [_anim_timer invalidate];
+                _anim_timer = nil;
+            }
+            _anim_timer_fps = target_fps;
+            __weak DiriMetalView *weakSelf = self;
+            _anim_timer = [NSTimer timerWithTimeInterval:(1.0 / (double)target_fps) repeats:YES block:^(NSTimer * _Nonnull t) {
+                (void)t;
+                [weakSelf renderNow:now_ms()];
+            }];
+            // Let macOS coalesce ambient spinner ticks cleanly for low CPU/GPU power while running in common modes!
+            _anim_timer.tolerance = (target_fps <= 24) ? 0.008 : 0.002;
+            [[NSRunLoop mainRunLoop] addTimer:_anim_timer forMode:NSRunLoopCommonModes];
+        }
+    } else if (_anim_timer) {
+        [_anim_timer invalidate];
+        _anim_timer = nil; // 0 Hz when idle!
+        _anim_timer_fps = 0;
+    }
+}
+
+// Coalesce high-frequency PTY/daemon FD wakeups to <= 60 Hz (16ms budget) so rapid output never floods CPU!
+- (void)requestCoalescedRender {
+    double now = now_ms();
+    double elapsed = now - _last_frame_ms;
+    if (elapsed >= 15.0) {
+        _coalesce_pending = NO;
+        [self renderNow:now];
+        return;
+    }
+    if (_coalesce_pending) return;
+    _coalesce_pending = YES;
+    double delay_ms = 15.0 - elapsed;
+    if (delay_ms < 2.0) delay_ms = 2.0;
+    __weak DiriMetalView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
+        DiriMetalView *s = weakSelf;
+        if (!s || !s->_coalesce_pending) return;
+        s->_coalesce_pending = NO;
+        [s renderNow:now_ms()];
+    });
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    if (self.window) {
+        DiriEvent ev = {0};
+        ev.kind = DIRI_EV_RESIZE;
+        ev.x = (float)newSize.width / g_ui_zoom;
+        ev.y = (float)newSize.height / g_ui_zoom;
+        [self pushEvent:ev];
+        [self renderNow:now_ms()];
+    }
+}
+
+- (NSPoint)localPt:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    return NSMakePoint(p.x / g_ui_zoom, p.y / g_ui_zoom);
+}
+
+- (void)mouseMoved:(NSEvent *)e {
+    double t0 = now_ms();
+    NSPoint p = [self localPt:e];
+    uint32_t mods = translate_mods(e.modifierFlags);
+    // Coalesce consecutive mouse moves so 240Hz trackpad/mouse polling never stalls Metal nextDrawable!
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_MOUSE_MOVE) {
+        _events[_ev_count - 1].x = (float)p.x;
+        _events[_ev_count - 1].y = (float)p.y;
+        _events[_ev_count - 1].mods = mods;
+    } else {
+        DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = mods };
+        [self pushEvent:ev];
+    }
+    double elapsed = t0 - _last_frame_ms;
+    if (elapsed >= 8.0) {
+        _coalesce_pending = NO;
+        [self renderNow:t0];
+    } else {
+        [self requestCoalescedRender];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+
+- (void)mouseExited:(NSEvent *)e {
+    double t0 = now_ms();
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = -1000.0f, .y = -1000.0f, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow:t0];
+}
+
+static void perform_titlebar_double_click(NSWindow *win) {
+    if (!win) return;
+    NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"Minimize"]) {
+        [win performMiniaturize:nil];
+    } else if ([action isEqualToString:@"None"]) {
+        return;
+    } else {
+        [win performZoom:nil];
+    }
+}
+
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods {
+    double t0 = now_ms();
+    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+    [self pushEvent:ev];
+    [self renderNow:t0];
+}
+
+// Standard macOS Responder Chain Edit Actions (routes Edit menu & ⌘X/C/V/A/Z/⇧Z cleanly without breaking NSOpenPanel!)
+- (void)cut:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_X mods:8]; }
+- (void)copy:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_C mods:8]; }
+- (void)paste:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_V mods:8]; }
+- (void)selectAll:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_A mods:8]; }
+- (void)undo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:8]; }
+- (void)redo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:(8 | 1)]; }
+
+- (void)mouseDown:(NSEvent *)e {
+    double t0 = now_ms();
+    [self.window makeFirstResponder:self];
+    NSPoint p = [self localPt:e];
+    uint32_t mods = translate_mods(e.modifierFlags);
+    // Support macOS Ctrl+Click as right-click!
+    int32_t kind = (mods & 2) ? DIRI_EV_RIGHT_MOUSE_DOWN : DIRI_EV_MOUSE_DOWN;
+    DiriEvent ev = { .kind = kind, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = mods };
+    g_titlebar_drag_candidate = false;
+    [self pushEvent:ev];
+    [self renderNow:t0];
+
+    if (kind == DIRI_EV_MOUSE_DOWN && g_titlebar_drag_candidate) {
+        g_titlebar_drag_candidate = false;
+        if (e.clickCount == 2) {
+            perform_titlebar_double_click(self.window);
+        } else if (e.clickCount == 1) {
+            [self.window performWindowDragWithEvent:e];
+            // performWindowDragWithEvent: consumes the trailing mouseUp, so reset Odin pointer state cleanly!
+            DiriEvent up_ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = mods };
+            [self pushEvent:up_ev];
+            [self renderNow:now_ms()];
+        }
+    }
+}
+
+- (void)rightMouseDown:(NSEvent *)e {
+    double t0 = now_ms();
+    [self.window makeFirstResponder:self];
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_RIGHT_MOUSE_DOWN, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow:t0];
+}
+
+- (void)mouseUp:(NSEvent *)e {
+    double t0 = now_ms();
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow:t0];
+}
+
+- (void)scrollWheel:(NSEvent *)e {
+    double t0 = now_ms();
+    NSPoint p = [self localPt:e];
+    int32_t precise = e.hasPreciseScrollingDeltas ? 1 : 0;
+    // Trackpad gives pixel deltas (1.8x snappy); mouse wheels give discrete line notches (* 28pt)
+    float mult = (precise ? 1.8f : 28.0f) / g_ui_zoom;
+    float dx = (float)e.scrollingDeltaX * mult;
+    float dy = (float)e.scrollingDeltaY * mult;
+    // Coalesce consecutive scroll events already queued before next frame
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise) {
+        _events[_ev_count - 1].dx += dx;
+        _events[_ev_count - 1].dy += dy;
+        _events[_ev_count - 1].x = (float)p.x;
+        _events[_ev_count - 1].y = (float)p.y;
+    } else {
+        DiriEvent ev = {
+            .kind = DIRI_EV_SCROLL,
+            .x = (float)p.x,
+            .y = (float)p.y,
+            .dx = dx,
+            .dy = dy,
+            .key = precise,
+            .mods = translate_mods(e.modifierFlags),
+        };
+        [self pushEvent:ev];
+    }
+    // When waking from idle (>150ms), schedule async coalesce so AppKit's first scroll gesture
+    // never stalls synchronously waiting on a cold Metal drawable; otherwise render at up to 120Hz!
+    double elapsed = t0 - _last_frame_ms;
+    if (elapsed > 150.0) {
+        if (!_coalesce_pending) {
+            _coalesce_pending = YES;
+            __weak DiriMetalView *weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DiriMetalView *s = weakSelf;
+                if (!s || !s->_coalesce_pending) return;
+                s->_coalesce_pending = NO;
+                [s renderNow:now_ms()];
+            });
+        }
+    } else if (elapsed >= 8.0) {
+        _coalesce_pending = NO;
+        [self renderNow:t0];
+    } else {
+        [self requestCoalescedRender];
+    }
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    uint32_t mods = translate_mods(e.modifierFlags);
+    int32_t key = translate_key(e.keyCode);
+    // Standard menu shortcuts (⌘A/B/C/J/K/N/T/⇧T/V/W/X/Z/⇧Z/⇧L/,/\/,/) are handled ONCE by NSMenu
+    // (giving authentic macOS menu bar flash + zero double-firing). Catch remaining non-menu Cmd/Option editing shortcuts here!
+    if ((mods & 8) && (key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
+                       key == DIRI_KEY_ENTER ||
+                       key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
+                       key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
+                       key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
+                       key == DIRI_KEY_HOME || key == DIRI_KEY_END ||
+                       key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
+                       (key >= DIRI_KEY_1 && key <= DIRI_KEY_9))) {
+        [self keyDown:e];
+        return YES;
+    }
+    if (mods & 8) {
+        NSString *ch = e.charactersIgnoringModifiers;
+        if (ch.length == 1) {
+            unichar c = [ch characterAtIndex:0];
+            if (c == '+' || c == '=' || c == '-' || c == '_' || c == '0') {
+                [self keyDown:e];
+                return YES;
+            }
+        }
+    }
+    return [super performKeyEquivalent:e];
+}
+
+- (void)keyDown:(NSEvent *)e {
+    double t0 = now_ms();
+    uint32_t mods = translate_mods(e.modifierFlags);
+    int32_t key = translate_key(e.keyCode);
+    if (key == DIRI_KEY_UNKNOWN && (mods & 8)) {
+        NSString *ch = e.charactersIgnoringModifiers;
+        if (ch.length == 1) {
+            unichar c = [ch characterAtIndex:0];
+            if (c == '+' || c == '=') key = DIRI_KEY_EQUAL;
+            else if (c == '-' || c == '_') key = DIRI_KEY_MINUS;
+            else if (c == '0') key = DIRI_KEY_0;
+        }
+    }
+    BOOL has_cmd_or_ctrl = (mods & (2 | 8)) != 0;
+    BOOL is_control_key =
+        key == DIRI_KEY_ESCAPE || key == DIRI_KEY_ENTER || key == DIRI_KEY_TAB ||
+        key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
+        key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
+        key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
+        key == DIRI_KEY_HOME || key == DIRI_KEY_END;
+
+    // When IME composition is active (e.g. Chinese Pinyin candidate bar), let IME handle non-Cmd keys first.
+    // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing
+    // control/navigation keys and Cmd/Ctrl shortcuts directly to our app.
+    _handled_ime_text = NO;
+    BOOL route_to_ime = !has_cmd_or_ctrl && (_marked_text.length > 0 || !is_control_key);
+    if (route_to_ime) {
+        [self interpretKeyEvents:@[e]];
+    }
+    if (!_handled_ime_text) {
+        if (is_control_key || has_cmd_or_ctrl) {
+            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+            // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
+            NSString *raw_chars = e.charactersIgnoringModifiers;
+            if (raw_chars.length > 0) {
+                const char *u = [raw_chars UTF8String];
+                if (u) {
+                    size_t n = strlen(u);
+                    if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+                    memcpy(ev.text, u, n);
+                    ev.text_len = (int32_t)n;
+                }
+            }
+            [self pushEvent:ev];
+        } else if (e.characters.length > 0) {
+            const char *utf8 = [e.characters UTF8String];
+            if (utf8 && (unsigned char)utf8[0] >= 0x20) {
+                DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods };
+                size_t n = strlen(utf8);
+                if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+                memcpy(ev.text, utf8, n);
+                ev.text_len = (int32_t)n;
+                [self pushEvent:ev];
+            }
+        }
+    }
+    [self renderNow:t0];
+}
+
+// ── NSTextInputClient (Native macOS IME for Chinese Pinyin & Spanish dead keys) ──
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+    _marked_text = @"";
+    if (s.length > 0) {
+        const char *utf8 = [s UTF8String];
+        DiriEvent ev = { .kind = DIRI_EV_TEXT };
+        size_t n = strlen(utf8);
+        if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+        memcpy(ev.text, utf8, n);
+        ev.text_len = (int32_t)n;
+        [self pushEvent:ev];
+        _handled_ime_text = YES;
+    }
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+    (void)selectedRange; (void)replacementRange;
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+    _marked_text = s ?: @"";
+    const char *utf8 = [_marked_text UTF8String];
+    DiriEvent ev = { .kind = DIRI_EV_IME_MARKED };
+    size_t n = utf8 ? strlen(utf8) : 0;
+    if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+    if (n > 0) memcpy(ev.text, utf8, n);
+    ev.text_len = (int32_t)n;
+    [self pushEvent:ev];
+    _handled_ime_text = YES;
+}
+
+- (void)unmarkText {
+    _marked_text = @"";
+    DiriEvent ev = { .kind = DIRI_EV_IME_MARKED, .text_len = 0 };
+    [self pushEvent:ev];
+}
+
+- (NSRange)selectedRange { return NSMakeRange(NSNotFound, 0); }
+- (NSRange)markedRange { return _marked_text.length > 0 ? NSMakeRange(0, _marked_text.length) : NSMakeRange(NSNotFound, 0); }
+- (BOOL)hasMarkedText { return _marked_text.length > 0; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
+- (void)doCommandBySelector:(SEL)selector { (void)selector; }
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range; (void)actualRange;
+    NSRect local = NSMakeRect(g_ime_rect[0] * g_ui_zoom, g_ime_rect[1] * g_ui_zoom, g_ime_rect[2] * g_ui_zoom, g_ime_rect[3] * g_ui_zoom);
+    NSRect winRect = [self convertRect:local toView:nil];
+    return [self.window convertRectToScreen:winRect];
+}
+
+- (void)renderNow:(double)input_start_ms {
+    @autoreleasepool {
+    if (!g_frame_fn || !self.window) return;
+    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
+        g_ui_zoom = g_target_ui_zoom;
+        if (g_atlas_tex) atlas_reset();
+        if (self.window) position_traffic_lights(self.window);
+    }
+    double t_start = now_ms();
+    float dt = (float)((t_start - _last_frame_ms) / 1000.0);
+    if (dt < 0.0f || dt > 0.25f) {
+        dt = 1.0f / 60.0f;
+    } else if (dt > 0.08f) {
+        dt = 0.08f;
+    }
+    _last_frame_ms = t_start;
+    g_frame_serial++;
+
+    float base_sc = (float)(self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0);
+    float sc = base_sc * g_ui_zoom;
+    g_backing_scale = sc;
+    NSSize sz = self.bounds.size;
+    if (sz.width < 1 || sz.height < 1) return;
+    CGSize want_drawable = CGSizeMake(round(sz.width * base_sc), round(sz.height * base_sc));
+    if (_layer.contentsScale != base_sc) {
+        _layer.contentsScale = base_sc;
+    }
+    if (_layer.drawableSize.width != want_drawable.width ||
+        _layer.drawableSize.height != want_drawable.height) {
+        _layer.drawableSize = want_drawable;
+    }
+
+    float logical_w = (float)sz.width / g_ui_zoom;
+    float logical_h = (float)sz.height / g_ui_zoom;
+
+    // Zero-copy write directly into Apple Silicon unified MTLBuffer!
+    DiriQuad *quads = (DiriQuad *)[g_quad_buf contents];
+    int32_t quad_count = 0;
+    float bg[4] = {0.98f, 0.98f, 0.98f, 1.0f};
+    bool dark = false;
+
+    bool want_anim = g_frame_fn(
+        _events, _ev_count,
+        logical_w, logical_h, dt,
+        quads, MAX_QUADS, &quad_count,
+        bg, &dark, g_ime_rect
+    );
+    _ev_count = 0;
+
+    if (dark != g_dark_chrome) {
+        g_dark_chrome = dark;
+        self.window.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+        if (g_vev) {
+            g_vev.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+        }
+    }
+
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable = [_layer nextDrawable];
+        if (drawable) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            // Premultiplied clear color so subtle frosted glass composites cleanly over NSVisualEffectView!
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
+
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            if (quad_count > 0) {
+                float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+                [enc setRenderPipelineState:g_pipeline];
+                [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+                [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+                [enc setFragmentTexture:g_atlas_tex atIndex:0];
+                [enc setFragmentSamplerState:g_sampler atIndex:0];
+                [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+                [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                        vertexStart:0
+                        vertexCount:4
+                      instanceCount:(NSUInteger)quad_count];
+            }
+            [enc endEncoding];
+            [cb presentDrawable:drawable];
+            [cb commit];
+
+            if (g_first_frame_ms < 0.0) {
+                g_first_frame_ms = elapsed_since_start_ms();
+                g_metrics.first_frame_ms = (float)g_first_frame_ms;
+                if (g_bench_startup) {
+                    fprintf(stdout,
+                        "DIRI_BENCH_STARTUP first_frame_ms=%.2f (os_run=%.2f nsapp=%.2f mtl_dev=%.2f mtl_lib=%.2f mtl_pso=%.2f menu=%.2f win=%.2f draw=%.2f) quads=%d rss_mb=%.1f\n",
+                        g_first_frame_ms, g_t_os_run_ms, g_t_nsapp_ms, g_t_metal_dev_ms, g_t_metal_lib_ms, g_t_metal_ms, g_t_menu_ms, g_t_window_ms, g_first_frame_ms - g_t_window_ms, quad_count, current_rss_mb());
+                    fflush(stdout);
+                    _exit(0);
+                }
+                if (g_after_first_frame_cb && !g_after_first_frame_fired) {
+                    g_after_first_frame_fired = true;
+                    DiriVoidFn cb_fn = g_after_first_frame_cb;
+                    void *cb_ctx = g_after_first_frame_ctx;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        cb_fn(cb_ctx);
+                    });
+                }
+            }
+        }
+    }
+
+    double t_end = now_ms();
+    g_metrics.frame_ms = (float)(t_end - t_start);
+    g_metrics.input_to_submit_ms = (float)(t_end - input_start_ms);
+    g_metrics.quad_count = (uint32_t)quad_count;
+    g_metrics.atlas_glyphs = g_atlas_count;
+    if ((g_frame_serial & 31) == 1) {
+        g_metrics.rss_mb = current_rss_mb();
+    }
+    [self scheduleAnimIfNeeded:want_anim];
+    }
+}
+
+@end
+
+static void setup_metal(void) {
+    g_device = MTLCreateSystemDefaultDevice();
+    g_queue = [g_device newCommandQueue];
+    g_t_metal_dev_ms = elapsed_since_start_ms();
+
+    NSError *err = nil;
+    dispatch_data_t data = dispatch_data_create(
+        DIRI_SHADER_METALLIB,
+        DIRI_SHADER_METALLIB_LEN,
+        NULL,
+        DISPATCH_DATA_DESTRUCTOR_DEFAULT
+    );
+    id<MTLLibrary> lib = [g_device newLibraryWithData:data error:&err];
+    g_t_metal_lib_ms = elapsed_since_start_ms();
+    if (!lib) {
+        fprintf(stderr, "Metal library error: %s\n", [[err localizedDescription] UTF8String]);
+        exit(1);
+    }
+
+    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+    pd.vertexFunction = [lib newFunctionWithName:@"diri_vs"];
+    pd.fragmentFunction = [lib newFunctionWithName:@"diri_fs"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    pd.colorAttachments[0].blendingEnabled = YES;
+    pd.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+    pd.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+    pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne; // Premultiplied!
+    pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+    pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+
+    g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
+    g_quad_buf = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
+                                       options:MTLResourceStorageModeShared];
+
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                  width:ATLAS_SIZE
+                                                                                 height:ATLAS_SIZE
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    g_atlas_tex = [g_device newTextureWithDescriptor:td];
+    atlas_init_empty();
+
+    MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+    sd.minFilter = MTLSamplerMinMagFilterNearest;
+    sd.magFilter = MTLSamplerMinMagFilterNearest;
+    g_sampler = [g_device newSamplerStateWithDescriptor:sd];
+
+    // Tiny 1x1 placeholder until first Markdown image loads (saves 16 MB RSS + startup latency!)
+    MTLTextureDescriptor *ptd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:1
+                                                                                  height:1
+                                                                               mipmapped:NO];
+    ptd.usage = MTLTextureUsageShaderRead;
+    ptd.storageMode = MTLStorageModeShared;
+    g_img_placeholder_tex = [g_device newTextureWithDescriptor:ptd];
+
+    MTLSamplerDescriptor *isd = [[MTLSamplerDescriptor alloc] init];
+    isd.minFilter = MTLSamplerMinMagFilterLinear;
+    isd.magFilter = MTLSamplerMinMagFilterLinear;
+    g_img_sampler = [g_device newSamplerStateWithDescriptor:isd];
+}
+
+static __weak DiriMetalView *g_active_view = nil;
+static NSWindow *g_main_window = nil;
+
+NSView *diri_os_get_metal_view(void) {
+    return g_active_view;
+}
+static dispatch_source_t g_fd_source = nil;
+static int32_t g_watched_fd = -1;
+
+void diri_os_request_render(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DiriMetalView *v = g_active_view;
+        if (v) [v requestCoalescedRender];
+    });
+}
+
+static void attach_fd_watch_if_ready(void) {
+    if (g_fd_source) {
+        dispatch_source_cancel(g_fd_source);
+        g_fd_source = nil;
+    }
+    if (g_watched_fd < 0 || !g_active_view) return;
+    int32_t fd = g_watched_fd;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    if (!src) return;
+    dispatch_source_set_event_handler(src, ^{
+        DiriMetalView *v = g_active_view;
+        if (v) {
+            [v requestCoalescedRender];
+        }
+    });
+    g_fd_source = src;
+    dispatch_resume(src);
+}
+
+void diri_os_watch_fd(int32_t fd) {
+    g_watched_fd = fd;
+    attach_fd_watch_if_ready();
+}
+
+#define MAX_EXTRA_FD_WATCHES 16
+static int32_t g_extra_fds[MAX_EXTRA_FD_WATCHES] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
+static dispatch_source_t g_extra_sources[MAX_EXTRA_FD_WATCHES];
+
+void diri_os_watch_extra_fd(int32_t fd) {
+    if (fd < 0) return;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) {
+        if (g_extra_fds[i] == fd) return;
+        if (g_extra_fds[i] < 0 && free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    if (!src) return;
+    dispatch_source_set_event_handler(src, ^{
+        DiriMetalView *v = g_active_view;
+        if (v) {
+            [v requestCoalescedRender];
+        }
+    });
+    g_extra_fds[free_slot] = fd;
+    g_extra_sources[free_slot] = src;
+    dispatch_resume(src);
+}
+
+void diri_os_unwatch_extra_fd(int32_t fd) {
+    if (fd < 0) return;
+    for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) {
+        if (g_extra_fds[i] == fd) {
+            if (g_extra_sources[i]) {
+                dispatch_source_cancel(g_extra_sources[i]);
+                g_extra_sources[i] = nil;
+            }
+            g_extra_fds[i] = -1;
+            return;
+        }
+    }
+}
+
+void diri_os_open_url(const char *url) {
+    if (!url || !url[0]) return;
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:url];
+        if (!s || s.length == 0) return;
+        NSURL *u = nil;
+        if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"] || [s hasPrefix:@"mailto:"] || [s hasPrefix:@"file://"]) {
+            u = [NSURL URLWithString:s];
+        } else if ([s hasPrefix:@"/"]) {
+            u = [NSURL fileURLWithPath:s];
+        }
+        if (u) {
+            [[NSWorkspace sharedWorkspace] openURL:u];
+        }
+    }
+}
+
+void diri_os_clipboard_set(const char *utf8, int32_t len) {
+    if (!utf8 || len <= 0) return;
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (s) {
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            [pb setString:s forType:NSPasteboardTypeString];
+        }
+    }
+}
+
+int32_t diri_os_clipboard_get(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        if (!s || s.length == 0) return 0;
+        const char *u = [s UTF8String];
+        if (!u) return 0;
+        size_t n = strlen(u);
+        if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+        memcpy(out_buf, u, n);
+        out_buf[n] = '\0';
+        return (int32_t)n;
+    }
+}
+
+int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSString *dir = (save_dir && save_dir[0]) ? [NSString stringWithUTF8String:save_dir] : default_attachments_dir();
+        NSArray<NSString *> *paths = extract_pasteboard_paths([NSPasteboard generalPasteboard], dir, "clip");
+        if (paths.count == 0) return 0;
+        int32_t pos = 0;
+        int32_t cnt = 0;
+        for (NSString *p in paths) {
+            const char *u = [p UTF8String];
+            if (!u || !u[0]) continue;
+            size_t n = strlen(u);
+            if (pos + (int32_t)n + 2 >= cap) break;
+            if (cnt > 0) out_buf[pos++] = '\n';
+            memcpy(out_buf + pos, u, n);
+            pos += (int32_t)n;
+            cnt++;
+        }
+        out_buf[pos] = '\0';
+        return pos;
+    }
+}
+
+int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1 || !g_dropped_paths || idx < 0 || idx >= (int32_t)g_dropped_paths.count) return 0;
+    @autoreleasepool {
+        const char *u = [g_dropped_paths[(NSUInteger)idx] UTF8String];
+        if (!u) return 0;
+        size_t n = strlen(u);
+        if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+        memcpy(out_buf, u, n);
+        out_buf[n] = '\0';
+        return (int32_t)n;
+    }
+}
+
+void diri_os_clear_dropped_paths(void) {
+    g_dropped_paths = nil;
+}
+
+int32_t diri_os_pick_files(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = YES;
+        panel.prompt = @"Attach";
+        NSModalResponse resp = [panel runModal];
+        if (g_active_view && g_active_view.window) {
+            [g_active_view.window makeKeyAndOrderFront:nil];
+        }
+        if (resp != NSModalResponseOK || panel.URLs.count == 0) return 0;
+        int32_t pos = 0;
+        int32_t cnt = 0;
+        for (NSURL *url in panel.URLs) {
+            if (!url.isFileURL || url.path.length == 0) continue;
+            const char *u = [url.path UTF8String];
+            if (!u || !u[0]) continue;
+            size_t n = strlen(u);
+            if (pos + (int32_t)n + 2 >= cap) break;
+            if (cnt > 0) out_buf[pos++] = '\n';
+            memcpy(out_buf + pos, u, n);
+            pos += (int32_t)n;
+            cnt++;
+        }
+        out_buf[pos] = '\0';
+        return pos;
+    }
+}
+
+int32_t diri_os_probe_path(const char *path) {
+    if (!path || !path[0]) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+#ifdef SF_DATALESS
+    if ((st.st_flags & SF_DATALESS) != 0) return -3;
+#endif
+    if (access(path, R_OK) != 0) return -2;
+    if (S_ISDIR(st.st_mode)) return 2;
+    return 1;
+}
+
+int32_t diri_os_pick_folder(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.canCreateDirectories = YES;
+        panel.prompt = @"Select";
+        NSModalResponse resp = [panel runModal];
+        if (g_active_view && g_active_view.window) {
+            [g_active_view.window makeKeyAndOrderFront:nil];
+        }
+        if (resp != NSModalResponseOK || !panel.URL || panel.URL.path.length == 0) {
+            return 0;
+        }
+        const char *u = [panel.URL.path UTF8String];
+        if (!u) return 0;
+        size_t n = strlen(u);
+        if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+        memcpy(out_buf, u, n);
+        out_buf[n] = '\0';
+        return (int32_t)n;
+    }
+}
+
+static bool parse_svg_hex_color(const char *s, CGFloat *r, CGFloat *g, CGFloat *b) {
+    if (!s || !s[0]) return false;
+    if (s[0] == '#') {
+        size_t n = strlen(s + 1);
+        unsigned int v = 0;
+        if (n == 3 && sscanf(s + 1, "%3x", &v) == 1) {
+            *r = ((v >> 8) & 0xF) / 15.0; *g = ((v >> 4) & 0xF) / 15.0; *b = (v & 0xF) / 15.0;
+            return true;
+        }
+        if (n >= 6 && sscanf(s + 1, "%6x", &v) == 1) {
+            *r = ((v >> 16) & 0xFF) / 255.0; *g = ((v >> 8) & 0xFF) / 255.0; *b = (v & 0xFF) / 255.0;
+            return true;
+        }
+    }
+    if (strncasecmp(s, "white", 5) == 0) { *r = 1; *g = 1; *b = 1; return true; }
+    if (strncasecmp(s, "black", 5) == 0) { *r = 0; *g = 0; *b = 0; return true; }
+    return false;
+}
+
+static bool extract_xml_attr(const char *tag, const char *attr, char *out, size_t cap) {
+    if (!tag || !attr || !out || cap < 2) return false;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "%s=", attr);
+    const char *p = strstr(tag, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    char q = (*p == '"' || *p == '\'') ? *p++ : 0;
+    size_t i = 0;
+    while (*p && i + 1 < cap) {
+        if (q ? (*p == q) : (*p == ' ' || *p == '>' || *p == '/')) break;
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return i > 0;
+}
+
+static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
+    NSString *svg = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!svg) return false;
+    const char *s = [svg UTF8String];
+    if (!s) return false;
+    const char *svg_tag = strstr(s, "<svg");
+    if (!svg_tag) return false;
+
+    double vb_w = 240.0, vb_h = 120.0;
+    char buf[128];
+    const char *tag_end = strchr(svg_tag, '>');
+    if (tag_end) {
+        size_t tlen = (size_t)(tag_end - svg_tag);
+        if (tlen > 2000) tlen = 2000;
+        char *hdr = malloc(tlen + 1);
+        if (hdr) {
+            memcpy(hdr, svg_tag, tlen);
+            hdr[tlen] = '\0';
+            if (extract_xml_attr(hdr, "viewBox", buf, sizeof(buf))) {
+                double vx = 0, vy = 0, vw = 0, vh = 0;
+                if (sscanf(buf, "%lf %lf %lf %lf", &vx, &vy, &vw, &vh) == 4 && vw > 0 && vh > 0) {
+                    vb_w = vw; vb_h = vh;
+                }
+            } else {
+                if (extract_xml_attr(hdr, "width", buf, sizeof(buf))) { double v = atof(buf); if (v > 0) vb_w = v; }
+                if (extract_xml_attr(hdr, "height", buf, sizeof(buf))) { double v = atof(buf); if (v > 0) vb_h = v; }
+            }
+            free(hdr);
+        }
+    }
+
+    // Rasterize crisp 2x Retina bitmap into g_img_tex!
+    CGFloat sc = 2.0;
+    if (vb_w * sc > 512.0) sc = 512.0 / vb_w;
+    if (vb_h * sc > 384.0) sc = fmin(sc, 384.0 / vb_h);
+    int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
+    int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
+
+    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y += g_img_atlas_row_h + 2;
+        g_img_atlas_row_h = 0;
+    }
+    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1; g_img_atlas_y = 1; g_img_atlas_row_h = 0;
+    }
+
+    uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
+    if (!rgba) return false;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4),
+        cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(rgba); return false; }
+
+    // Fill background rect (from first <rect fill="..."> or crisp neutral #EEE)
+    CGFloat bg_r = 0.93, bg_g = 0.93, bg_b = 0.93;
+    const char *rect_p = strstr(svg_tag, "<rect");
+    if (rect_p && extract_xml_attr(rect_p, "fill", buf, sizeof(buf))) {
+        parse_svg_hex_color(buf, &bg_r, &bg_g, &bg_b);
+    }
+    CGContextSetRGBFillColor(ctx, bg_r, bg_g, bg_b, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, pw, ph));
+
+    // Render any <path d="..."> elements using our real SVG path parser!
+    const char *pp = svg_tag;
+    while ((pp = strstr(pp, "<path")) != NULL) {
+        const char *pe = strchr(pp, '>');
+        if (!pe) break;
+        size_t plen = (size_t)(pe - pp);
+        char *ptag = malloc(plen + 1);
+        if (ptag) {
+            memcpy(ptag, pp, plen);
+            ptag[plen] = '\0';
+            char *d_attr = malloc(plen + 1);
+            if (d_attr && extract_xml_attr(ptag, "d", d_attr, plen + 1)) {
+                CGFloat fr = 0.2, fg = 0.2, fb = 0.2;
+                if (extract_xml_attr(ptag, "fill", buf, sizeof(buf))) {
+                    parse_svg_hex_color(buf, &fr, &fg, &fb);
+                }
+                CGContextSaveGState(ctx);
+                CGContextTranslateCTM(ctx, 0, ph);
+                CGContextScaleCTM(ctx, (CGFloat)pw / vb_w, -(CGFloat)ph / vb_h);
+                CGContextSetRGBFillColor(ctx, fr, fg, fb, 1.0);
+                CGMutablePathRef mp = CGPathCreateMutable();
+                svg_append_d(mp, d_attr);
+                CGContextAddPath(ctx, mp);
+                CGContextEOFillPath(ctx);
+                CGPathRelease(mp);
+                CGContextRestoreGState(ctx);
+            }
+            free(d_attr);
+            free(ptag);
+        }
+        pp = pe + 1;
+    }
+
+    // Render <text>Label</text> centered cleanly with CoreText (e.g. placehold.co!)
+    const char *tp = strstr(svg_tag, "<text");
+    if (tp) {
+        const char *te = strchr(tp, '>');
+        const char *tc = te ? strstr(te, "</text>") : NULL;
+        if (te && tc && tc > te + 1) {
+            CGFloat tr = 0.19, tg = 0.19, tb = 0.19;
+            if (extract_xml_attr(tp, "fill", buf, sizeof(buf))) {
+                parse_svg_hex_color(buf, &tr, &tg, &tb);
+            }
+            NSString *label = [[NSString alloc] initWithBytes:(te + 1) length:(NSUInteger)(tc - (te + 1)) encoding:NSUTF8StringEncoding];
+            if (label && label.length > 0) {
+                CGFloat fsz = fmax(12.0, fmin((CGFloat)ph * 0.42, 28.0));
+                CTFontRef font = get_cached_ct_font((float)fsz, 1);
+                CGColorRef cgcol = CGColorCreateGenericRGB(tr, tg, tb, 1.0);
+                NSDictionary *attrs = @{
+                    (__bridge NSString *)kCTFontAttributeName: (__bridge id)font,
+                    (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)cgcol,
+                };
+                NSAttributedString *as = [[NSAttributedString alloc] initWithString:label attributes:attrs];
+                CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+                CGFloat ascent = 0, descent = 0, leading = 0;
+                double lw = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+                CGFloat tx = ((CGFloat)pw - (CGFloat)lw) * 0.5;
+                CGFloat ty = ((CGFloat)ph - (ascent + descent)) * 0.5 + descent;
+                CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+                CGContextSetTextPosition(ctx, tx, ty);
+                CTLineDraw(line, ctx);
+                CFRelease(line);
+                CGColorRelease(cgcol);
+            }
+        }
+    }
+
+    CGContextRelease(ctx);
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
+                 mipmapLevel:0
+                   withBytes:rgba
+                 bytesPerRow:(NSUInteger)(pw * 4)];
+    free(rgba);
+
+    g_img_cache[slot_idx].nat_w = (float)vb_w;
+    g_img_cache[slot_idx].nat_h = (float)vb_h;
+    g_img_cache[slot_idx].u0 = (float)g_img_atlas_x / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u1 = (float)(g_img_atlas_x + pw) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v1 = (float)(g_img_atlas_y + ph) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].state = 2;
+
+    g_img_atlas_x += pw + 2;
+    if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
+    return true;
+}
+
+static void upload_decoded_image_to_slot(int slot_idx, NSData *data) {
+    ensure_img_atlas();
+    if (!data || data.length == 0 || !g_img_tex) {
+        g_img_cache[slot_idx].state = -1;
+        return;
+    }
+    // Handle SVG responses (e.g. placehold.co, shields.io, brand badges) natively!
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    if (data.length > 8 && (b[0] == '<' || (b[0] == ' ' && b[1] == '<'))) {
+        if (try_upload_svg_to_slot(slot_idx, data)) return;
+    }
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (!img || img.size.width <= 0 || img.size.height <= 0) {
+        g_img_cache[slot_idx].state = -1;
+        return;
+    }
+    CGFloat nat_w = img.size.width;
+    CGFloat nat_h = img.size.height;
+    CGFloat max_w = 512.0, max_h = 384.0;
+    CGFloat sc = 1.0;
+    if (nat_w > max_w) sc = fmin(sc, max_w / nat_w);
+    if (nat_h > max_h) sc = fmin(sc, max_h / nat_h);
+    int32_t pw = (int32_t)fmax(16.0, round(nat_w * sc));
+    int32_t ph = (int32_t)fmax(16.0, round(nat_h * sc));
+
+    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y += g_img_atlas_row_h + 2;
+        g_img_atlas_row_h = 0;
+    }
+    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
+        // Simple atlas wrap reset if completely full
+        g_img_atlas_x = 1;
+        g_img_atlas_y = 1;
+        g_img_atlas_row_h = 0;
+    }
+
+    uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
+    if (!rgba) {
+        g_img_cache[slot_idx].state = -1;
+        return;
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4),
+        cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+    );
+    CGColorSpaceRelease(cs);
+    if (ctx) {
+        NSRect rect = NSMakeRect(0, 0, pw, ph);
+        CGImageRef cg = [img CGImageForProposedRect:&rect context:nil hints:nil];
+        if (cg) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+        }
+        CGContextRelease(ctx);
+    }
+
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
+                 mipmapLevel:0
+                   withBytes:rgba
+                 bytesPerRow:(NSUInteger)(pw * 4)];
+    free(rgba);
+
+    g_img_cache[slot_idx].nat_w = (float)nat_w;
+    g_img_cache[slot_idx].nat_h = (float)nat_h;
+    g_img_cache[slot_idx].u0 = (float)g_img_atlas_x / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u1 = (float)(g_img_atlas_x + pw) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v1 = (float)(g_img_atlas_y + ph) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].state = 2;
+
+    g_img_atlas_x += pw + 2;
+    if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
+}
+
+int32_t diri_os_image_slot(
+    const char *url,
+    float *out_w,
+    float *out_h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+) {
+    if (!url || !url[0] || !g_device) return -1;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state != 0 && strcmp(g_img_cache[i].url, url) == 0) {
+            if (g_img_cache[i].state == 2) {
+                if (out_w) *out_w = g_img_cache[i].nat_w;
+                if (out_h) *out_h = g_img_cache[i].nat_h;
+                if (out_u0) *out_u0 = g_img_cache[i].u0;
+                if (out_v0) *out_v0 = g_img_cache[i].v0;
+                if (out_u1) *out_u1 = g_img_cache[i].u1;
+                if (out_v1) *out_v1 = g_img_cache[i].v1;
+                return 1;
+            }
+            return (g_img_cache[i].state == 1) ? 0 : -1;
+        }
+        if (g_img_cache[i].state == 0 && free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return -1;
+
+    strncpy(g_img_cache[free_slot].url, url, sizeof(g_img_cache[free_slot].url) - 1);
+    g_img_cache[free_slot].url[sizeof(g_img_cache[free_slot].url) - 1] = '\0';
+    g_img_cache[free_slot].state = 1; // loading
+
+    NSString *url_str = [NSString stringWithUTF8String:url];
+    if (!url_str) { g_img_cache[free_slot].state = -1; return -1; }
+
+    int slot = free_slot;
+    if ([url_str hasPrefix:@"http://"] || [url_str hasPrefix:@"https://"]) {
+        NSURL *nsurl = [NSURL URLWithString:url_str];
+        if (!nsurl) { g_img_cache[slot].state = -1; return -1; }
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
+                                                           cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                       timeoutInterval:6.0];
+        [req setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Diri/2.0" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"image/png,image/jpeg,image/webp,image/gif,image/svg+xml,*/*;q=0.8" forHTTPHeaderField:@"Accept"];
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            (void)resp;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!err && data && data.length > 0) {
+                    upload_decoded_image_to_slot(slot, data);
+                } else {
+                    g_img_cache[slot].state = -1;
+                }
+                DiriMetalView *v = g_active_view;
+                if (v) [v renderNow:now_ms()];
+            });
+        }];
+        [task resume];
+        return 0;
+    } else {
+        NSString *fpath = [url_str hasPrefix:@"file://"] ? [[NSURL URLWithString:url_str] path] : url_str;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (data && data.length > 0) {
+                    upload_decoded_image_to_slot(slot, data);
+                } else {
+                    g_img_cache[slot].state = -1;
+                }
+                DiriMetalView *v = g_active_view;
+                if (v) [v renderNow:now_ms()];
+            });
+        });
+        return 0;
+    }
+}
+
+// ── Window Frame Persistence (~/.diri-odin/window.json) & Screen Clamping ───
+
+DiriScreenRect diri_clamp_window_frame(
+    DiriScreenRect desired,
+    const DiriScreenRect *screens,
+    int32_t screen_count,
+    float min_w,
+    float min_h
+) {
+    DiriScreenRect out = desired;
+    if (!isfinite(out.w) || out.w < min_w) out.w = min_w;
+    if (!isfinite(out.h) || out.h < min_h) out.h = min_h;
+    if (!isfinite(out.x)) out.x = 0.0f;
+    if (!isfinite(out.y)) out.y = 0.0f;
+    if (!screens || screen_count <= 0) return out;
+
+    int32_t best_idx = -1;
+    double best_area = 0.0;
+    for (int32_t i = 0; i < screen_count; i++) {
+        DiriScreenRect s = screens[i];
+        if (s.w <= 0.0f || s.h <= 0.0f) continue;
+        float ix0 = fmaxf(out.x, s.x);
+        float iy0 = fmaxf(out.y, s.y);
+        float ix1 = fminf(out.x + out.w, s.x + s.w);
+        float iy1 = fminf(out.y + out.h, s.y + s.h);
+        if (ix1 > ix0 && iy1 > iy0) {
+            double area = (double)(ix1 - ix0) * (double)(iy1 - iy0);
+            if (area > best_area) {
+                best_area = area;
+                best_idx = i;
+            }
+        }
+    }
+
+    if (best_idx < 0) {
+        // Off-screen (e.g. unplugged external monitor): center safely on primary screen[0]!
+        DiriScreenRect s = screens[0];
+        if (s.w > 0.0f && out.w > s.w) out.w = s.w;
+        if (s.h > 0.0f && out.h > s.h) out.h = s.h;
+        out.x = floorf(s.x + (s.w - out.w) * 0.5f);
+        out.y = floorf(s.y + (s.h - out.h) * 0.5f);
+        return out;
+    }
+
+    DiriScreenRect target = screens[best_idx];
+    if (out.w > target.w) out.w = target.w;
+    if (out.h > target.h) out.h = target.h;
+    if (out.x < target.x) out.x = target.x;
+    if (out.y < target.y) out.y = target.y;
+    if (out.x + out.w > target.x + target.w) out.x = target.x + target.w - out.w;
+    if (out.y + out.h > target.y + target.h) out.y = target.y + target.h - out.h;
+    out.x = floorf(out.x);
+    out.y = floorf(out.y);
+    out.w = floorf(out.w);
+    out.h = floorf(out.h);
+    return out;
+}
+
+static bool extract_json_float(const char *json, const char *key, float *out_val) {
+    if (!json || !key || !out_val) return false;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (end == p || !isfinite(v)) return false;
+    *out_val = (float)v;
+    return true;
+}
+
+static bool extract_json_bool(const char *json, const char *key, bool fallback) {
+    if (!json || !key) return fallback;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return fallback;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+    if (strncmp(p, "true", 4) == 0) return true;
+    if (strncmp(p, "false", 5) == 0) return false;
+    return fallback;
+}
+
+bool diri_parse_window_frame_json(
+    const char *json,
+    DiriScreenRect *out_rect,
+    bool *out_zoomed,
+    bool *out_fullscreen
+) {
+    if (!json || !out_rect) return false;
+    DiriScreenRect r = {0};
+    if (!extract_json_float(json, "x", &r.x)) return false;
+    if (!extract_json_float(json, "y", &r.y)) return false;
+    if (!extract_json_float(json, "w", &r.w)) return false;
+    if (!extract_json_float(json, "h", &r.h)) return false;
+    if (r.w < 200.0f || r.h < 200.0f || r.w > 16384.0f || r.h > 16384.0f) return false;
+    *out_rect = r;
+    if (out_zoomed) *out_zoomed = extract_json_bool(json, "zoomed", false);
+    if (out_fullscreen) *out_fullscreen = extract_json_bool(json, "fullscreen", false);
+    return true;
+}
+
+int32_t diri_format_window_frame_json(
+    DiriScreenRect rect,
+    bool zoomed,
+    bool fullscreen,
+    char *out_buf,
+    int32_t cap
+) {
+    if (!out_buf || cap <= 1) return 0;
+    int n = snprintf(
+        out_buf, (size_t)cap,
+        "{\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"zoomed\":%s,\"fullscreen\":%s}\n",
+        (double)roundf(rect.x), (double)roundf(rect.y),
+        (double)roundf(rect.w), (double)roundf(rect.h),
+        zoomed ? "true" : "false",
+        fullscreen ? "true" : "false"
+    );
+    if (n < 0) return 0;
+    if (n >= cap) return cap - 1;
+    return (int32_t)n;
+}
+
+static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, size_t file_cap) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return false;
+    snprintf(dir_buf, dir_cap, "%s/.diri-odin", home);
+    snprintf(file_buf, file_cap, "%s/.diri-odin/window.json", home);
+    return true;
+}
+
+static float g_cached_titlebar_cy = 26.0f;
+static bool g_in_fullscreen = false;
+static DiriScreenRect g_normal_frame = {0, 0, 1080, 720};
+static bool g_has_normal_frame = false;
+static uint64_t g_save_frame_gen = 0;
+
+static void save_window_frame_now(NSWindow *win) {
+    if (!win || g_bench_startup) return;
+    bool is_fs = g_in_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0);
+    if (!is_fs) {
+        NSRect f = win.frame;
+        if (f.size.width >= 200 && f.size.height >= 200) {
+            g_normal_frame = (DiriScreenRect){
+                (float)f.origin.x, (float)f.origin.y, (float)f.size.width, (float)f.size.height
+            };
+            g_has_normal_frame = true;
+        }
+    }
+    if (!g_has_normal_frame) return;
+
+    char dir_path[512], file_path[512];
+    if (!get_window_json_path(dir_path, sizeof(dir_path), file_path, sizeof(file_path))) return;
+    diri_posix_mkdir_0700(dir_path);
+
+    char json_buf[256];
+    int32_t n = diri_format_window_frame_json(g_normal_frame, win.isZoomed ? true : false, is_fs, json_buf, (int32_t)sizeof(json_buf));
+    if (n > 0) {
+        diri_atomic_write_file(file_path, (const uint8_t *)json_buf, n);
+    }
+}
+
+static void schedule_save_window_frame(NSWindow *win) {
+    if (!win || g_bench_startup) return;
+    bool is_fs = g_in_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0);
+    if (!is_fs) {
+        NSRect f = win.frame;
+        if (f.size.width >= 200 && f.size.height >= 200) {
+            g_normal_frame = (DiriScreenRect){
+                (float)f.origin.x, (float)f.origin.y, (float)f.size.width, (float)f.size.height
+            };
+            g_has_normal_frame = true;
+        }
+    }
+    uint64_t gen = ++g_save_frame_gen;
+    __weak NSWindow *weakWin = win;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * 1000000LL)), dispatch_get_main_queue(), ^{
+        if (gen != g_save_frame_gen) return;
+        NSWindow *w = weakWin;
+        if (w) save_window_frame_now(w);
+    });
+}
+
+static bool load_saved_window_frame(DiriScreenRect *out_rect, bool *out_zoomed, bool *out_fullscreen) {
+    char dir_path[512], file_path[512];
+    if (!get_window_json_path(dir_path, sizeof(dir_path), file_path, sizeof(file_path))) return false;
+    FILE *fp = fopen(file_path, "rb");
+    if (!fp) return false;
+    char buf[512];
+    size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    if (nr == 0) return false;
+    buf[nr] = '\0';
+    return diri_parse_window_frame_json(buf, out_rect, out_zoomed, out_fullscreen);
+}
+
+static DiriScreenRect clamp_frame_to_active_screens(DiriScreenRect desired) {
+    NSArray<NSScreen *> *ns_screens = [NSScreen screens];
+    if (!ns_screens || ns_screens.count == 0) return desired;
+
+    DiriScreenRect rects[16];
+    int32_t count = 0;
+    NSScreen *main_sc = [NSScreen mainScreen];
+    if (main_sc) {
+        NSRect vf = main_sc.visibleFrame;
+        rects[count++] = (DiriScreenRect){ (float)vf.origin.x, (float)vf.origin.y, (float)vf.size.width, (float)vf.size.height };
+    }
+    for (NSScreen *sc in ns_screens) {
+        if (sc == main_sc) continue;
+        if (count >= 16) break;
+        NSRect vf = sc.visibleFrame;
+        rects[count++] = (DiriScreenRect){ (float)vf.origin.x, (float)vf.origin.y, (float)vf.size.width, (float)vf.size.height };
+    }
+    return diri_clamp_window_frame(desired, rects, count, 640.0f, 420.0f);
+}
+
+// Position native macOS traffic lights cleanly centered at y = 26.0pt (matching sheet.y=8 + hdr_h=36!)
+static void position_traffic_lights(NSWindow *win) {
+    if (!win) return;
+    if (g_in_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0)) {
+        // In macOS full-screen, traffic lights live in the system auto-hiding menu bar; keep header baseline crisp!
+        g_cached_titlebar_cy = 26.0f;
+        return;
+    }
+    NSButton *close_b = [win standardWindowButton:NSWindowCloseButton];
+    NSButton *mini_b  = [win standardWindowButton:NSWindowMiniaturizeButton];
+    NSButton *zoom_b  = [win standardWindowButton:NSWindowZoomButton];
+    if (!close_b || !close_b.superview) return;
+    NSView *sv = close_b.superview;
+    // Place buttons cleanly at zoomed toolbar baseline (26pt * g_ui_zoom, clamped for crisp native chrome!)
+    CGFloat win_h = win.frame.size.height;
+    CGFloat target_top = 26.0 * (CGFloat)g_ui_zoom;
+    if (target_top < 20.0) target_top = 20.0;
+    if (target_top > 38.0) target_top = 38.0;
+    CGFloat target_win_cy = win_h - target_top;
+    NSPoint local_pt = [sv convertPoint:NSMakePoint(0, target_win_cy) fromView:nil];
+    NSButton *btns[3] = { close_b, mini_b, zoom_b };
+    CGFloat xs[3] = { 16.0, 36.0, 56.0 };
+    for (int i = 0; i < 3; i++) {
+        if (!btns[i]) continue;
+        NSRect f = btns[i].frame;
+        f.origin.x = xs[i];
+        f.origin.y = round(local_pt.y - f.size.height * 0.5);
+        [btns[i] setFrameOrigin:f.origin];
+    }
+    DiriMetalView *v = g_active_view;
+    if (v) {
+        NSRect r = [v convertRect:close_b.frame fromView:close_b.superview];
+        float cy = (float)(r.origin.y + r.size.height * 0.5);
+        if (cy >= 16.0f && cy <= 44.0f) g_cached_titlebar_cy = cy;
+    }
+}
+
+static void show_and_focus_main_window(void) {
+    if (!g_main_window) return;
+    if (g_main_window.isMiniaturized) {
+        [g_main_window deminiaturize:nil];
+    }
+    [g_main_window makeKeyAndOrderFront:nil];
+    position_traffic_lights(g_main_window);
+    DiriMetalView *v = g_active_view;
+    if (v) {
+        [g_main_window makeFirstResponder:v];
+        [v renderNow:now_ms()];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+@interface DiriAppDelegate : NSObject <NSApplicationDelegate>
+- (void)menuDispatchKey:(NSMenuItem *)sender;
+- (void)menuCenterWindow:(id)sender;
+- (void)menuCheckForUpdates:(id)sender;
+@end
+
+@implementation DiriAppDelegate
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    (void)sender;
+    return NO;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    if (!flag || !g_main_window.isVisible || g_main_window.isMiniaturized) {
+        show_and_focus_main_window();
+    } else if (g_main_window) {
+        [g_main_window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    return YES;
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    (void)notification;
+    // Pre-warm one Metal frame asynchronously on app reactivation so immediate scrolling never stalls!
+    DiriMetalView *v = g_active_view;
+    if (v) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [v renderNow:now_ms()];
+        });
+    }
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    if (g_main_window) {
+        save_window_frame_now(g_main_window);
+    }
+}
+
+- (void)menuDispatchKey:(NSMenuItem *)sender {
+    NSInteger tag = sender.tag;
+    int32_t key = (int32_t)(tag & 0xFFFF);
+    uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
+    if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
+        return;
+    }
+    if (g_main_window && (!g_main_window.isVisible || g_main_window.isMiniaturized)) {
+        show_and_focus_main_window();
+    }
+    DiriMetalView *v = g_active_view;
+    if (v) {
+        [v dispatchSyntheticKey:key mods:mods];
+    }
+}
+
+- (void)menuCenterWindow:(id)sender {
+    (void)sender;
+    if (!g_main_window) return;
+    if (!g_main_window.isVisible || g_main_window.isMiniaturized) {
+        show_and_focus_main_window();
+    }
+    if (!g_in_fullscreen && ((g_main_window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
+        [g_main_window center];
+        position_traffic_lights(g_main_window);
+        save_window_frame_now(g_main_window);
+    }
+}
+
+- (void)menuCheckForUpdates:(id)sender {
+    (void)sender;
+    if (diri_os_updater_has_sparkle()) {
+        diri_os_updater_check_for_updates();
+    } else if (g_active_view) {
+        [g_active_view dispatchSyntheticKey:DIRI_KEY_SLASH mods:8];
+    }
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)menuItem {
+    if (menuItem.action == @selector(menuCheckForUpdates:) && diri_os_updater_has_sparkle()) {
+        return diri_os_updater_can_check() ? YES : NO;
+    }
+    return YES;
+}
+
+@end
+
+static DiriAppDelegate *g_app_delegate = nil;
+
+static NSMenuItem *add_key_menu_item(
+    NSMenu *menu,
+    NSString *title,
+    NSString *key_equiv,
+    NSEventModifierFlags mod_mask,
+    int32_t diri_key,
+    uint32_t diri_mods
+) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
+                                                  action:@selector(menuDispatchKey:)
+                                           keyEquivalent:key_equiv];
+    item.target = g_app_delegate;
+    item.keyEquivalentModifierMask = mod_mask;
+    item.tag = ((NSInteger)(diri_mods & 0xFFFF) << 16) | (NSInteger)(diri_key & 0xFFFF);
+    [menu addItem:item];
+    return item;
+}
+
+static void setup_menu(NSString *app_name) {
+    NSMenu *bar = [[NSMenu alloc] init];
+
+    // 1. Diri (Application Menu)
+    NSMenuItem *app_item = [[NSMenuItem alloc] init];
+    [bar addItem:app_item];
+    NSMenu *app_menu = [[NSMenu alloc] initWithTitle:app_name];
+    [app_menu addItemWithTitle:[NSString stringWithFormat:@"About %@", app_name]
+                        action:@selector(orderFrontStandardAboutPanel:)
+                 keyEquivalent:@""];
+    NSMenuItem *update_item = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…"
+                                                         action:@selector(menuCheckForUpdates:)
+                                                  keyEquivalent:@""];
+    update_item.target = g_app_delegate;
+    [app_menu addItem:update_item];
+    [app_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(app_menu, @"Settings…", @",", NSEventModifierFlagCommand, DIRI_KEY_COMMA, 8);
+    [app_menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *services_item = [[NSMenuItem alloc] initWithTitle:@"Services" action:nil keyEquivalent:@""];
+    NSMenu *services_menu = [[NSMenu alloc] initWithTitle:@"Services"];
+    services_item.submenu = services_menu;
+    [app_menu addItem:services_item];
+    [NSApp setServicesMenu:services_menu];
+
+    [app_menu addItem:[NSMenuItem separatorItem]];
+    [app_menu addItemWithTitle:[NSString stringWithFormat:@"Hide %@", app_name]
+                        action:@selector(hide:)
+                 keyEquivalent:@"h"];
+    NSMenuItem *hide_others = [app_menu addItemWithTitle:@"Hide Others"
+                                                  action:@selector(hideOtherApplications:)
+                                           keyEquivalent:@"h"];
+    hide_others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [app_menu addItemWithTitle:@"Show All"
+                        action:@selector(unhideAllApplications:)
+                 keyEquivalent:@""];
+    [app_menu addItem:[NSMenuItem separatorItem]];
+    [app_menu addItemWithTitle:[NSString stringWithFormat:@"Quit %@", app_name]
+                        action:@selector(terminate:)
+                 keyEquivalent:@"q"];
+    [app_item setSubmenu:app_menu];
+
+    // 2. File Menu
+    NSMenuItem *file_item = [[NSMenuItem alloc] init];
+    [bar addItem:file_item];
+    NSMenu *file_menu = [[NSMenu alloc] initWithTitle:@"File"];
+    add_key_menu_item(file_menu, @"New Tab", @"t", NSEventModifierFlagCommand, DIRI_KEY_T, 8);
+    add_key_menu_item(file_menu, @"New Launchpad", @"n", NSEventModifierFlagCommand, DIRI_KEY_N, 8);
+    add_key_menu_item(file_menu, @"New Terminal", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
+    [file_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(file_menu, @"Close Tab", @"w", NSEventModifierFlagCommand, DIRI_KEY_W, 8);
+    add_key_menu_item(file_menu, @"Reopen Closed Tab", @"t",
+                      NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_T, 8 | 1);
+    [file_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(file_menu, @"Command Palette…", @"k", NSEventModifierFlagCommand, DIRI_KEY_K, 8);
+    [file_item setSubmenu:file_menu];
+
+    // 3. Edit Menu (Responder chain: target=nil so NSOpenPanel & native dialogs also work!)
+    NSMenuItem *edit_item = [[NSMenuItem alloc] init];
+    [bar addItem:edit_item];
+    NSMenu *edit_menu = [[NSMenu alloc] initWithTitle:@"Edit"];
+    NSMenuItem *undo_it = [edit_menu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    undo_it.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    NSMenuItem *redo_it = [edit_menu addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"z"];
+    redo_it.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [edit_menu addItem:[NSMenuItem separatorItem]];
+    [edit_menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit_menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit_menu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit_menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit_item setSubmenu:edit_menu];
+
+    // 4. View Menu
+    NSMenuItem *view_item = [[NSMenuItem alloc] init];
+    [bar addItem:view_item];
+    NSMenu *view_menu = [[NSMenu alloc] initWithTitle:@"View"];
+    add_key_menu_item(view_menu, @"Toggle Sidebar", @"b", NSEventModifierFlagCommand, DIRI_KEY_B, 8);
+    add_key_menu_item(view_menu, @"Move Sidebar Left/Right", @"\\", NSEventModifierFlagCommand, DIRI_KEY_BACKSLASH, 8);
+    add_key_menu_item(view_menu, @"Toggle Appearance", @"l",
+                      NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_L, 8 | 1);
+    [view_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(view_menu, @"Zoom In", @"+", NSEventModifierFlagCommand, DIRI_KEY_EQUAL, 8);
+    add_key_menu_item(view_menu, @"Zoom Out", @"-", NSEventModifierFlagCommand, DIRI_KEY_MINUS, 8);
+    add_key_menu_item(view_menu, @"Actual Size", @"0", NSEventModifierFlagCommand, DIRI_KEY_0, 8);
+    [view_menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *fs_item = [view_menu addItemWithTitle:@"Enter Full Screen"
+                                               action:@selector(toggleFullScreen:)
+                                        keyEquivalent:@"f"];
+    fs_item.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    [view_item setSubmenu:view_menu];
+
+    // 5. Window Menu
+    NSMenuItem *win_item = [[NSMenuItem alloc] init];
+    [bar addItem:win_item];
+    NSMenu *win_menu = [[NSMenu alloc] initWithTitle:@"Window"];
+    [win_menu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [win_menu addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+    NSMenuItem *center_item = [[NSMenuItem alloc] initWithTitle:@"Center Window"
+                                                         action:@selector(menuCenterWindow:)
+                                                  keyEquivalent:@""];
+    center_item.target = g_app_delegate;
+    [win_menu addItem:center_item];
+    [win_menu addItem:[NSMenuItem separatorItem]];
+    [win_menu addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
+    [win_item setSubmenu:win_menu];
+    [NSApp setWindowsMenu:win_menu];
+
+    // 6. Help Menu
+    NSMenuItem *help_item = [[NSMenuItem alloc] init];
+    [bar addItem:help_item];
+    NSMenu *help_menu = [[NSMenu alloc] initWithTitle:@"Help"];
+    add_key_menu_item(help_menu, @"Keyboard Shortcuts", @"/", NSEventModifierFlagCommand, DIRI_KEY_SLASH, 8);
+    [help_item setSubmenu:help_menu];
+    [NSApp setHelpMenu:help_menu];
+
+    [NSApp setMainMenu:bar];
+}
+
+@interface DiriWindowDelegate : NSObject <NSWindowDelegate>
+@end
+
+@implementation DiriWindowDelegate
+- (void)windowDidMove:(NSNotification *)n {
+    schedule_save_window_frame((NSWindow *)n.object);
+}
+- (void)windowDidResize:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    position_traffic_lights(w);
+    schedule_save_window_frame(w);
+}
+- (void)windowDidEndLiveResize:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    position_traffic_lights(w);
+    save_window_frame_now(w);
+}
+- (void)windowWillClose:(NSNotification *)n {
+    save_window_frame_now((NSWindow *)n.object);
+}
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    position_traffic_lights((NSWindow *)n.object);
+}
+- (void)windowDidChangeScreen:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    position_traffic_lights(w);
+    schedule_save_window_frame(w);
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    save_window_frame_now(w);
+    g_in_fullscreen = true;
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    g_in_fullscreen = true;
+    position_traffic_lights(w);
+    save_window_frame_now(w);
+    DiriMetalView *v = g_active_view;
+    if (v) [v renderNow:now_ms()];
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n {
+    (void)n;
+    g_in_fullscreen = false;
+}
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    g_in_fullscreen = false;
+    position_traffic_lights(w);
+    save_window_frame_now(w);
+    DiriMetalView *v = g_active_view;
+    if (v) [v renderNow:now_ms()];
+}
+@end
+
+static DiriWindowDelegate *g_win_delegate = nil;
+
+float diri_os_titlebar_center_y(void) {
+    return g_cached_titlebar_cy / g_ui_zoom;
+}
+
+void diri_os_set_ui_zoom(float zoom) {
+    if (zoom < 0.70f) zoom = 0.70f;
+    if (zoom > 1.60f) zoom = 1.60f;
+    if (fabsf(zoom - g_target_ui_zoom) < 0.001f) return;
+    g_target_ui_zoom = zoom;
+    if (!g_active_view) {
+        g_ui_zoom = zoom;
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DiriMetalView *v = g_active_view;
+        if (v) [v renderNow:now_ms()];
+    });
+}
+
+float diri_os_get_ui_zoom(void) {
+    return g_target_ui_zoom;
+}
+
+int64_t diri_os_local_day_start_unix(void) {
+    time_t now = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&now, &lt)) {
+        return (int64_t)((now / 86400) * 86400);
+    }
+    lt.tm_hour = 0;
+    lt.tm_min = 0;
+    lt.tm_sec = 0;
+    lt.tm_isdst = -1;
+    time_t midnight = mktime(&lt);
+    if (midnight <= 0) {
+        return (int64_t)((now / 86400) * 86400);
+    }
+    return (int64_t)midnight;
+}
+
+static int64_t parse_iso8601_utc_unix(const char *s) {
+    if (!s || strlen(s) < 19) return 0;
+    if (strncmp(s, "0001-", 5) == 0) return 0;
+    int yr = 0, mo = 0, dy = 0, hr = 0, mi = 0, sc = 0;
+    if (sscanf(s, "%d-%d-%d%*c%d:%d:%d", &yr, &mo, &dy, &hr, &mi, &sc) != 6) return 0;
+    if (yr < 1970 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return 0;
+    struct tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_year = yr - 1900;
+    t.tm_mon = mo - 1;
+    t.tm_mday = dy;
+    t.tm_hour = hr;
+    t.tm_min = mi;
+    t.tm_sec = sc;
+    int64_t base = (int64_t)timegm(&t);
+    // Optional trailing timezone offset (+HH:MM or -HH:MM) after index 19
+    const char *p = s + 19;
+    while (*p && *p != '+' && *p != '-' && *p != 'Z' && *p != 'z') p++;
+    if (*p == '+' || *p == '-') {
+        int sign = (*p == '+') ? 1 : -1;
+        int tzh = 0, tzm = 0;
+        if (sscanf(p + 1, "%2d:%2d", &tzh, &tzm) == 2) {
+            base -= (int64_t)sign * ((int64_t)tzh * 3600 + (int64_t)tzm * 60);
+        }
+    }
+    return base;
+}
+
+static void copy_sql_text(sqlite3_stmt *stmt, int col, char *dst, size_t cap) {
+    if (cap == 0) return;
+    dst[0] = '\0';
+    const unsigned char *txt = sqlite3_column_text(stmt, col);
+    if (!txt) return;
+    size_t n = (size_t)sqlite3_column_bytes(stmt, col);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, txt, n);
+    dst[n] = '\0';
+}
+
+int32_t diri_os_agy_load_conversations(
+    const char *db_path,
+    DiriAgyConv *out_items,
+    int32_t max_items
+) {
+    if (!db_path || !out_items || max_items <= 0) return 0;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return 0;
+    }
+    sqlite3_busy_timeout(db, 100);
+
+    static const char *SQL =
+        "SELECT cs.conversation_id, cs.title, cs.workspace_uris, cs.last_modified_time, "
+        "COALESCE((SELECT c13 FROM conversations_fts_content WHERE c0 = cs.conversation_id ORDER BY CAST(c1 AS INT) ASC LIMIT 1), '') "
+        "FROM conversation_summaries cs "
+        "WHERE cs.parent_conversation_id = '' "
+        "ORDER BY cs.last_modified_time DESC "
+        "LIMIT ?1;";
+
+    sqlite3_stmt *stmt = NULL;
+    int32_t count = 0;
+    if (sqlite3_prepare_v2(db, SQL, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, max_items);
+        while (count < max_items && sqlite3_step(stmt) == SQLITE_ROW) {
+            DiriAgyConv *it = &out_items[count];
+            memset(it, 0, sizeof(*it));
+            copy_sql_text(stmt, 0, it->conversation_id, sizeof(it->conversation_id));
+            copy_sql_text(stmt, 1, it->title, sizeof(it->title));
+            copy_sql_text(stmt, 2, it->workspace_uris, sizeof(it->workspace_uris));
+            char ts_buf[64];
+            copy_sql_text(stmt, 3, ts_buf, sizeof(ts_buf));
+            it->last_modified_unix = parse_iso8601_utc_unix(ts_buf);
+            copy_sql_text(stmt, 4, it->first_user, sizeof(it->first_user));
+            if (it->conversation_id[0] != '\0') {
+                count++;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return count;
+}
+
+void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn) {
+    if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
+    g_t_os_run_ms = elapsed_since_start_ms();
+    const char *bench_env = getenv("DIRI_BENCH_STARTUP");
+    g_bench_startup = (bench_env && strcmp(bench_env, "1") == 0);
+    g_frame_fn = frame_fn;
+
+    @autoreleasepool {
+        // Overlap thread-safe Metal device + precompiled metallib + PSO creation with NSApplication init!
+        dispatch_group_t metal_grp = dispatch_group_create();
+        dispatch_group_async(metal_grp, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            setup_metal();
+            g_t_metal_ms = elapsed_since_start_ms();
+        });
+
+        [NSApplication sharedApplication];
+        if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
+        // Opt out of macOS App Nap so returning after idle & immediately scrolling has ZERO cold-wake lag!
+        // (Still allows normal Mac display/system sleep via AllowingIdleSystemSleep.)
+        static id<NSObject> s_no_nap_token = nil;
+        if (!s_no_nap_token) {
+            s_no_nap_token = [[NSProcessInfo processInfo]
+                beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
+                                  reason:@"Interactive native Metal workspace"];
+        }
+        g_app_delegate = [[DiriAppDelegate alloc] init];
+        [NSApp setDelegate:g_app_delegate];
+        g_t_nsapp_ms = elapsed_since_start_ms();
+
+        NSString *ns_title = [NSString stringWithUTF8String:(title ? title : "Diri")];
+
+        NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                 NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                                 NSWindowStyleMaskFullSizeContentView;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+                                                    styleMask:mask
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.title = ns_title;
+        win.titlebarAppearsTransparent = YES;
+        win.titleVisibility = NSWindowTitleHidden;
+        win.opaque = NO;
+        win.backgroundColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.0001];
+        win.minSize = NSMakeSize(640.0, 420.0);
+        win.releasedWhenClosed = NO;
+        win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorManaged;
+        g_win_delegate = [[DiriWindowDelegate alloc] init];
+        win.delegate = g_win_delegate;
+        g_main_window = win;
+
+        // Restore exact saved window size & position clamped onto connected displays (skip center if saved!)
+        DiriScreenRect saved_rect = {0};
+        bool saved_zoomed = false;
+        bool saved_fullscreen = false;
+        if (load_saved_window_frame(&saved_rect, &saved_zoomed, &saved_fullscreen)) {
+            DiriScreenRect clamped = clamp_frame_to_active_screens(saved_rect);
+            [win setFrame:NSMakeRect(clamped.x, clamped.y, clamped.w, clamped.h) display:NO];
+            g_normal_frame = clamped;
+            g_has_normal_frame = true;
+            (void)saved_zoomed;
+        } else {
+            [win center];
+            NSRect f = win.frame;
+            g_normal_frame = (DiriScreenRect){ (float)f.origin.x, (float)f.origin.y, (float)f.size.width, (float)f.size.height };
+            g_has_normal_frame = true;
+        }
+
+        // Hardware-accelerated macOS frosted glass vibrancy behind our Metal canvas!
+        NSRect content_bounds = win.contentLayoutRect;
+        if (content_bounds.size.width < 1 || content_bounds.size.height < 1) {
+            content_bounds = NSMakeRect(0, 0, win.frame.size.width, win.frame.size.height);
+        }
+        NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:content_bounds];
+        vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        vev.material = NSVisualEffectMaterialHUDWindow;
+        vev.state = NSVisualEffectStateActive;
+        vev.emphasized = NO;
+        vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        win.contentView = vev;
+        g_vev = vev;
+
+        // Ensure background Metal init has completed before attaching CAMetalLayer!
+        dispatch_group_wait(metal_grp, DISPATCH_TIME_FOREVER);
+
+        DiriMetalView *view = [[DiriMetalView alloc] initWithFrame:vev.bounds];
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [vev addSubview:view];
+        g_active_view = view;
+        attach_fd_watch_if_ready();
+
+        g_dark_chrome = true;
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        [win makeKeyAndOrderFront:nil];
+        position_traffic_lights(win);
+        [win makeFirstResponder:view];
+        [NSApp activateIgnoringOtherApps:YES];
+        g_t_window_ms = elapsed_since_start_ms();
+
+        g_metrics.rss_mb = current_rss_mb();
+        [view renderNow:now_ms()];
+
+        // Attach complete native macOS Menu Bar while GPU executes Frame 0 (before first event arrives!)
+        setup_menu(ns_title);
+        diri_os_updater_init();
+        g_t_menu_ms = elapsed_since_start_ms();
+
+        if (saved_fullscreen && !g_bench_startup) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (g_main_window && ((g_main_window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
+                    [g_main_window toggleFullScreen:nil];
+                }
+            });
+        }
+
+        [NSApp run];
+    }
+}

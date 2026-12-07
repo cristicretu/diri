@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+mkdir -p build
+
+t0=$(python3 -c 'import time; print(time.time())')
+
+# AOT-compile shader.metal -> precompiled metallib only when shader.metal changes
+if [[ ! -f build/shader_src.h || src/shader.metal -nt build/shader_src.h ]]; then
+    xcrun -sdk macosx metal -O2 -c src/shader.metal -o build/shader.air
+    xcrun -sdk macosx metallib build/shader.air -o build/shader.metallib
+    python3 -c '
+data = open("build/shader.metallib", "rb").read()
+hex_bytes = ", ".join(f"0x{b:02x}" for b in data)
+open("build/shader_src.h", "w").write(f"static const unsigned char DIRI_SHADER_METALLIB[] = {{{hex_bytes}}};\nstatic const unsigned int DIRI_SHADER_METALLIB_LEN = {len(data)};\n")
+'
+fi
+
+if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+    rm -f src/platform_macos.a build/platform_macos.a
+    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/daemon_posix.o
+    cp src/platform_macos.a build/platform_macos.a
+fi
+
+opt_flag="-o:minimal"
+build_app=0
+for arg in "$@"; do
+    case "${arg}" in
+        --release)
+            opt_flag="-o:speed"
+            build_app=1
+            ;;
+        --app)
+            opt_flag="-o:speed"
+            build_app=1
+            ;;
+    esac
+done
+
+odin build src "${opt_flag}" \
+    -minimum-os-version:14.0 \
+    -out:build/diri-odin \
+    -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -lsqlite3"
+
+if [[ "${build_app}" -eq 1 ]]; then
+    app_dir="build/Diri Odin.app"
+    mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Frameworks"
+    cp build/diri-odin "${app_dir}/Contents/MacOS/diri-odin"
+    chmod +x "${app_dir}/Contents/MacOS/diri-odin"
+    if [[ -d "build/Sparkle.framework" ]]; then
+        rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
+        cp -R "build/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
+    fi
+    cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Diri Odin</string>
+    <key>CFBundleExecutable</key>
+    <string>diri-odin</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.diri.odin</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Diri Odin</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>200</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/cristicretu/diri/releases/latest/download/appcast.xml</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Diri Odin uses the microphone so you can dictate prompts and speak with your agents.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Diri Odin uses Apple Speech Recognition to transcribe your voice prompts locally.</string>
+</dict>
+</plist>
+PLIST
+    if command -v codesign >/dev/null 2>&1; then
+        codesign --force --deep --sign - "${app_dir}" >/dev/null 2>&1 || true
+    fi
+fi
+
+t1=$(python3 -c 'import time; print(time.time())')
+elapsed=$(python3 -c "print(f'{$t1 - $t0:.2f}s')")
+size=$(du -h build/diri-odin | awk '{print $1}')
+if [[ "${build_app}" -eq 1 ]]; then
+    echo "==> Built build/diri-odin + build/Diri Odin.app (${size}, ${opt_flag}) in ${elapsed}"
+else
+    echo "==> Built build/diri-odin (${size}, ${opt_flag}) in ${elapsed}"
+fi

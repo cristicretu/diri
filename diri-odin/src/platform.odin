@@ -1,0 +1,729 @@
+package diri
+
+import "core:c"
+import "core:unicode/utf8"
+
+Quad :: struct {
+	x, y, w, h:                   f32,
+	r, g, b, a:                   f32,
+	border_r, border_g, border_b, border_a: f32,
+	corner_radius:                f32,
+	border_width:                 f32,
+	shadow_blur:                  f32,
+	kind:                         f32, // 0 = sdf rect, 1 = r8 glyph, 2 = sdf shadow
+	u0, v0, u1, v1:               f32,
+	clip_x, clip_y, clip_w, clip_h: f32,
+}
+
+Event_Kind :: enum i32 {
+	None       = 0,
+	Mouse_Move = 1,
+	Mouse_Down = 2,
+	Mouse_Up   = 3,
+	Scroll     = 4,
+	Key_Down   = 5,
+	Text       = 6,
+	IME_Marked       = 7,
+	Resize           = 8,
+	Right_Mouse_Down = 9,
+	Drag_Update      = 10,
+	Drag_Leave       = 11,
+	Drop_Files       = 12,
+}
+
+Key_Code :: enum i32 {
+	Unknown   = 0,
+	Escape    = 1,
+	Enter     = 2,
+	Tab       = 3,
+	Backspace = 4,
+	Delete    = 5,
+	Left      = 6,
+	Right     = 7,
+	Up        = 8,
+	Down      = 9,
+	Home      = 10,
+	End       = 11,
+	Space     = 12,
+	A         = 13,
+	K         = 14,
+	L         = 15,
+	N         = 16,
+	Comma     = 17,
+	B         = 18,
+	Slash     = 19,
+	Backslash = 20,
+	C         = 21,
+	T         = 22,
+	W         = 23,
+	Z         = 24,
+	Num_1     = 25,
+	Num_2     = 26,
+	Num_3     = 27,
+	Num_4     = 28,
+	Num_5     = 29,
+	Num_6     = 30,
+	Num_7     = 31,
+	Num_8     = 32,
+	Num_9     = 33,
+	LBracket  = 34,
+	RBracket  = 35,
+	V         = 36,
+	J         = 37,
+	X         = 38,
+	Equal     = 39,
+	Minus     = 40,
+	Num_0     = 41,
+}
+
+MOD_SHIFT :: u32(1)
+MOD_CTRL  :: u32(2)
+MOD_ALT   :: u32(4)
+MOD_CMD   :: u32(8)
+
+Font_Style :: enum i32 {
+	Regular     = 0,
+	Medium      = 1,
+	Semibold    = 2,
+	Mono        = 3,
+	Italic      = 4,
+	Bold_Italic = 5,
+	Math_Roman  = 6,
+	Math_Italic = 7,
+}
+
+Cursor_Kind :: enum i32 {
+	Arrow     = 0,
+	Pointer   = 1,
+	IBeam     = 2,
+	EW_Resize = 3,
+}
+
+Event :: struct {
+	kind:     Event_Kind,
+	x, y:     f32,
+	dx, dy:   f32,
+	key:      Key_Code,
+	mods:     u32,
+	text:     [64]u8,
+	text_len: i32,
+}
+
+Glyph :: struct {
+	u0, v0, u1, v1:       f32,
+	w, h:                 f32,
+	bearing_x, bearing_y: f32,
+	advance:              f32,
+}
+
+Shaped_Glyph :: struct {
+	u0, v0, u1, v1: f32,
+	x, y, w, h:     f32,
+}
+
+Metrics :: struct {
+	frame_ms:           f32,
+	input_to_submit_ms: f32,
+	rss_mb:             f32,
+	quad_count:         u32,
+	atlas_glyphs:       u32,
+	first_frame_ms:     f32,
+}
+
+Screen_Rect :: struct {
+	x, y, w, h: f32,
+}
+
+Agy_Conv_Record :: struct {
+	conversation_id:    [64]u8,
+	title:              [160]u8,
+	workspace_uris:     [512]u8,
+	first_user:         [320]u8,
+	last_modified_unix: i64,
+}
+
+Void_Fn :: #type proc "c" (ctx: rawptr)
+
+Webhook_Request :: struct {
+	method:           cstring,
+	path:             cstring,
+	headers_flat:     [^]u8,
+	headers_flat_len: i32,
+	body:             [^]u8,
+	body_len:         i32,
+}
+
+Webhook_Response :: struct {
+	status_code: i32,
+	body:        [4096]u8,
+	body_len:    i32,
+}
+
+Webhook_Handler_Fn :: #type proc "c" (req: ^Webhook_Request, resp: ^Webhook_Response, ctx: rawptr)
+
+Frame_Fn :: #type proc "c" (
+	events: [^]Event,
+	event_count: i32,
+	width, height, dt: f32,
+	out_quads: [^]Quad,
+	max_quads: i32,
+	out_quad_count: ^i32,
+	out_bg_rgba: ^[4]f32,
+	out_dark_chrome: ^bool,
+	out_ime_rect: ^[4]f32,
+) -> bool
+
+when ODIN_OS == .Darwin {
+	foreign import platform_lib "platform_macos.a"
+	@(default_calling_convention = "c")
+	foreign platform_lib {
+		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
+		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
+		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
+		diri_os_get_metrics :: proc(out: ^Metrics) ---
+		diri_os_set_cursor  :: proc(cursor_kind: i32) ---
+		diri_os_device_name :: proc(out_buf: [^]u8, buf_cap: i32) -> i32 ---
+		diri_os_agent_logo       :: proc(logo_id: i32, size_pt: f32, out_glyph: ^Glyph) -> bool ---
+		diri_os_ui_icon          :: proc(icon_id: i32, size_pt: f32, out_glyph: ^Glyph) -> bool ---
+		diri_os_titlebar_center_y      :: proc() -> f32 ---
+		diri_os_set_ui_zoom            :: proc(zoom: f32) ---
+		diri_os_get_ui_zoom            :: proc() -> f32 ---
+		diri_os_first_frame_ms         :: proc() -> f32 ---
+		diri_os_begin_titlebar_drag    :: proc() ---
+		diri_os_set_after_first_frame_cb :: proc(cb: Void_Fn, ctx: rawptr) ---
+		diri_os_dispatch_async_bg      :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---
+		diri_os_request_render         :: proc() ---
+		diri_clamp_window_frame        :: proc(desired: Screen_Rect, screens: [^]Screen_Rect, screen_count: i32, min_w, min_h: f32) -> Screen_Rect ---
+		diri_parse_window_frame_json   :: proc(json: cstring, out_rect: ^Screen_Rect, out_zoomed, out_fullscreen: ^bool) -> bool ---
+		diri_format_window_frame_json  :: proc(rect: Screen_Rect, zoomed, fullscreen: bool, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_watch_fd               :: proc(fd: i32) ---
+		diri_os_watch_extra_fd   :: proc(fd: i32) ---
+		diri_os_unwatch_extra_fd :: proc(fd: i32) ---
+		diri_os_set_anim_fps     :: proc(fps: i32) ---
+		diri_os_open_url         :: proc(url: cstring) ---
+		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
+		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_clear_dropped_paths     :: proc() ---
+		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_probe_path              :: proc(path: cstring) -> i32 ---
+		diri_os_pick_folder      :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_local_day_start_unix :: proc() -> i64 ---
+		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
+		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
+
+		// macOS Sparkle 2 dynamic updater bridge + Appcast fallback
+		diri_os_updater_init              :: proc() ---
+		diri_os_updater_has_sparkle       :: proc() -> bool ---
+		diri_os_updater_can_check         :: proc() -> bool ---
+		diri_os_updater_check_for_updates :: proc() ---
+		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+
+		// Native macOS WKWebView Browser preview bridge
+		diri_os_browser_create          :: proc(initial_url: cstring) -> i32 ---
+		diri_os_browser_destroy         :: proc(slot: i32) ---
+		diri_os_browser_navigate        :: proc(slot: i32, url: cstring) ---
+		diri_os_browser_reload          :: proc(slot: i32) ---
+		diri_os_browser_stop            :: proc(slot: i32) ---
+		diri_os_browser_go_back         :: proc(slot: i32) ---
+		diri_os_browser_go_forward      :: proc(slot: i32) ---
+		diri_os_browser_set_frame       :: proc(slot: i32, x, y, w, h: f32, visible: bool) ---
+		diri_os_browser_hide_all        :: proc() ---
+		diri_os_browser_hide_all_except :: proc(a, b, c, d: i32) ---
+		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
+
+		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
+		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---
+		diri_os_tts_enqueue             :: proc(utf8: cstring, rate: f32) ---
+		diri_os_tts_speak_with_voice    :: proc(utf8: cstring, rate: f32, voice_id: cstring) ---
+		diri_os_tts_stop                :: proc() ---
+		diri_os_tts_is_speaking         :: proc() -> bool ---
+		diri_os_stt_start               :: proc() -> bool ---
+		diri_os_stt_stop                :: proc() ---
+		diri_os_stt_is_listening        :: proc() -> bool ---
+		diri_os_stt_audio_level         :: proc() -> f32 ---
+		diri_os_stt_poll_transcript     :: proc(out_buf: [^]u8, cap: i32, out_is_final: ^bool) -> i32 ---
+		diri_os_stt_last_error          :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_voice_permission_status :: proc(out_mic_granted, out_speech_granted: ^bool) ---
+
+		// POSIX detached daemon, UDS IPC, direct argv spawn, atomic persistence & TUI helpers
+		diri_posix_ignore_sigpipe  :: proc() ---
+		diri_posix_mkdir_0700      :: proc(path: cstring) -> i32 ---
+		diri_exe_path              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_uds_connect           :: proc(path: cstring) -> i32 ---
+		diri_uds_listen            :: proc(path: cstring) -> i32 ---
+		diri_uds_accept            :: proc(listen_fd: i32) -> i32 ---
+		diri_fd_close              :: proc(fd: i32) ---
+		diri_fd_read_nonblock      :: proc(fd: i32, buf: [^]u8, cap: i32) -> i32 ---
+		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
+		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
+		diri_spawn_detached_daemon :: proc(log_path, sock_path, state_path: cstring) -> i32 ---
+		diri_proc_spawn_argv       :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
+		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---
+		diri_proc_kill_group       :: proc(pid: i32) ---
+		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
+		diri_unlink_file           :: proc(path: cstring) ---
+		diri_now_unix              :: proc() -> i64 ---
+		diri_sleep_ms              :: proc(ms: i32) ---
+		diri_term_raw_enter        :: proc() -> i32 ---
+		diri_term_raw_exit         :: proc() ---
+		diri_term_size             :: proc(out_cols, out_rows: ^i32) ---
+		diri_pty_spawn             :: proc(argv: [^]cstring, cwd: cstring, cols, rows: i32, out_pid, out_master_fd: ^i32) -> i32 ---
+		diri_pty_resize            :: proc(master_fd, cols, rows: i32) -> i32 ---
+		diri_pty_fg_process_name   :: proc(master_fd: i32, out_buf: [^]u8, cap: i32) -> i32 ---
+
+		// Reactive Event Engine Bridge (src/events_bridge.m)
+		diri_crypto_hmac_sha256_hex   :: proc(secret: [^]u8, secret_len: i32, data: [^]u8, data_len: i32, out_hex65: [^]u8) ---
+		diri_crypto_hmac_sha1_hex     :: proc(secret: [^]u8, secret_len: i32, data: [^]u8, data_len: i32, out_hex41: [^]u8) ---
+		diri_crypto_const_eq          :: proc(a: [^]u8, a_len: i32, b: [^]u8, b_len: i32) -> bool ---
+		diri_webhook_server_start     :: proc(port: i32) -> i32 ---
+		diri_webhook_server_stop      :: proc() ---
+		diri_webhook_server_listen_fd :: proc() -> i32 ---
+		diri_webhook_server_port      :: proc() -> i32 ---
+		diri_webhook_server_poll      :: proc(handler: Webhook_Handler_Fn, ctx: rawptr) -> i32 ---
+		diri_slack_socket_start       :: proc(app_token, bot_token: cstring) -> bool ---
+		diri_slack_socket_stop        :: proc() ---
+		diri_slack_socket_poll_event  :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_slack_socket_status      :: proc(out_err_buf: [^]u8, err_cap: i32) -> i32 ---
+		diri_http_post_json           :: proc(url, auth_header, extra_headers: cstring, body: [^]u8, body_len: i32, out_resp: [^]u8, resp_cap: i32) -> i32 ---
+	}
+}
+
+Rect :: struct {
+	x, y, w, h: f32,
+}
+
+Color :: [4]f32
+
+rect_contains :: proc(r: Rect, px, py: f32) -> bool {
+	return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+rect_inset :: proc(r: Rect, d: f32) -> Rect {
+	return Rect{r.x + d, r.y + d, max(0, r.w - d * 2), max(0, r.h - d * 2)}
+}
+
+rect_scale_center :: proc(r: Rect, s: f32) -> Rect {
+	nw := r.w * s
+	nh := r.h * s
+	return Rect{r.x + (r.w - nw) * 0.5, r.y + (r.h - nh) * 0.5, nw, nh}
+}
+
+rect_intersect :: proc(a, b: Rect) -> Rect {
+	x0 := max(a.x, b.x)
+	y0 := max(a.y, b.y)
+	x1 := min(a.x + a.w, b.x + b.w)
+	y1 := min(a.y + a.h, b.y + b.h)
+	return Rect{x0, y0, max(0, x1 - x0), max(0, y1 - y0)}
+}
+
+// Composable clip push: strictly tightens the active hardware clip rect so children can NEVER escape a parent!
+// Uses negative sentinel (-1, -1) when an intersection becomes empty so offscreen scrolled elements are culled
+// instead of falling through unclipped!
+clip_push :: proc(dl: ^Draw_List, r: Rect) -> Rect {
+	old := dl.clip
+	if old.w < 0 || old.h < 0 {
+		dl.clip = Rect{0, 0, -1, -1}
+		return old
+	}
+	if old.w > 0 && old.h > 0 {
+		inter := rect_intersect(old, r)
+		if inter.w <= 0 || inter.h <= 0 {
+			dl.clip = Rect{0, 0, -1, -1}
+		} else {
+			dl.clip = inter
+		}
+	} else {
+		if r.w <= 0 || r.h <= 0 {
+			dl.clip = Rect{0, 0, -1, -1}
+		} else {
+			dl.clip = r
+		}
+	}
+	return old
+}
+
+rgba_hex :: proc(hex: u32, alpha: f32 = 1.0) -> Color {
+	return Color{
+		f32((hex >> 16) & 0xFF) / 255.0,
+		f32((hex >> 8) & 0xFF) / 255.0,
+		f32(hex & 0xFF) / 255.0,
+		alpha,
+	}
+}
+
+Draw_List :: struct {
+	quads: [^]Quad,
+	count: i32,
+	cap:   i32,
+	clip:  Rect,
+}
+
+draw_push :: proc(dl: ^Draw_List, q: Quad) {
+	if dl.count >= dl.cap do return
+	// Completely culled by an empty clip intersection (e.g. scrolled above header or below composer!)
+	if dl.clip.w < 0 || dl.clip.h < 0 do return
+	item := q
+	if item.clip_w == 0 && dl.clip.w > 0 && dl.clip.h > 0 {
+		// Fast CPU cull for non-shadow quads completely outside the clip rect
+		if item.kind != 2 {
+			if item.x + item.w < dl.clip.x || item.x > dl.clip.x + dl.clip.w ||
+			   item.y + item.h < dl.clip.y || item.y > dl.clip.y + dl.clip.h {
+				return
+			}
+		}
+		item.clip_x = dl.clip.x
+		item.clip_y = dl.clip.y
+		item.clip_w = dl.clip.w
+		item.clip_h = dl.clip.h
+	}
+	dl.quads[dl.count] = item
+	dl.count += 1
+}
+
+draw_image_rect :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	u0, v0, u1, v1: f32,
+	radius: f32 = 10.0,
+	border: Color = {0, 0, 0, 0},
+	border_w: f32 = 0,
+	alpha: f32 = 1.0,
+) {
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1, g = 1, b = 1, a = alpha,
+		border_r = border[0], border_g = border[1], border_b = border[2], border_a = border[3],
+		corner_radius = radius,
+		border_width = border_w,
+		kind = 3,
+		u0 = u0, v0 = v0, u1 = u1, v1 = v1,
+	})
+}
+
+draw_rect :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	fill: Color,
+	radius: f32 = 0,
+	border: Color = {0, 0, 0, 0},
+	border_w: f32 = 0,
+) {
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = fill[0], g = fill[1], b = fill[2], a = fill[3],
+		border_r = border[0], border_g = border[1], border_b = border[2], border_a = border[3],
+		corner_radius = radius,
+		border_width = border_w,
+		kind = 0,
+	})
+}
+
+draw_shadow :: proc(dl: ^Draw_List, r: Rect, radius: f32, blur: f32, offset_y: f32, color: Color) {
+	draw_push(dl, Quad{
+		x = r.x, y = r.y + offset_y, w = r.w, h = r.h,
+		r = color[0], g = color[1], b = color[2], a = color[3],
+		corner_radius = radius,
+		shadow_blur = blur,
+		kind = 2,
+	})
+}
+
+// Layered true-Gaussian elevation shadow (Jakub Krehel / Apple restraint:
+// whisper-soft contact shadow + gentle ambient diffuse lift, zero muddy halo!).
+draw_elevated_surface :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32, dark: bool, elevated: bool = false) {
+	if dark {
+		if elevated {
+			draw_shadow(dl, r, radius, 26.0, 10.0, Color{0, 0, 0, 0.42})
+			draw_shadow(dl, r, radius, 5.0, 2.0, Color{0, 0, 0, 0.24})
+			draw_rect(dl, r, fill, radius, Color{1, 1, 1, 0.09}, 1.0)
+		} else {
+			draw_shadow(dl, r, radius, 14.0, 4.0, Color{0, 0, 0, 0.22})
+			draw_rect(dl, r, fill, radius, Color{1, 1, 1, 0.075}, 1.0)
+		}
+	} else {
+		if elevated {
+			draw_shadow(dl, r, radius, 24.0, 8.0, Color{0, 0, 0, 0.085})
+			draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.045})
+			draw_rect(dl, r, fill, radius, Color{0, 0, 0, 0.075}, 1.0)
+		} else {
+			draw_shadow(dl, r, radius, 12.0, 3.0, Color{0, 0, 0, 0.04})
+			draw_shadow(dl, r, radius, 2.5, 1.0, Color{0, 0, 0, 0.03})
+			draw_rect(dl, r, fill, radius, Color{0, 0, 0, 0.065}, 1.0)
+		}
+	}
+}
+
+measure_text :: proc(text: string, size_pt: f32, style: Font_Style = .Regular) -> f32 {
+	if len(text) == 0 do return 0
+	w: f32 = 0
+	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), nil, 0, &w)
+	return w
+}
+
+draw_text :: proc(
+	dl: ^Draw_List,
+	text: string,
+	x, baseline_y: f32,
+	size_pt: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) -> f32 {
+	if len(text) == 0 do return 0
+	glyphs: [256]Shaped_Glyph
+	w: f32 = 0
+	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)
+	for i in 0 ..< n {
+		g := glyphs[i]
+		if g.u0 < -0.5 {
+			// Full-color RGBA Apple Color Emoji stored in g_img_tex (`kind = 3`)!
+			draw_push(dl, Quad{
+				x = x + g.x, y = baseline_y + g.y, w = g.w, h = g.h,
+				r = 1, g = 1, b = 1, a = color[3],
+				kind = 3,
+				u0 = -(g.u0 + 1.0), v0 = g.v0, u1 = g.u1, v1 = g.v1,
+			})
+		} else {
+			draw_push(dl, Quad{
+				x = x + g.x, y = baseline_y + g.y, w = g.w, h = g.h,
+				r = color[0], g = color[1], b = color[2], a = color[3],
+				kind = 1,
+				u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
+			})
+		}
+	}
+	return w
+}
+
+// Optically centered baseline inside a vertical box (strictly clipped to `box` so text can NEVER overflow!).
+draw_text_centered_y :: proc(
+	dl: ^Draw_List,
+	text: string,
+	x: f32,
+	box: Rect,
+	size_pt: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) -> f32 {
+	old := clip_push(dl, box)
+	defer dl.clip = old
+	baseline := box.y + box.h * 0.5 + size_pt * 0.35
+	return draw_text(dl, text, x, baseline, size_pt, color, style)
+}
+
+// Single-line text that truncates cleanly with "…" if it would exceed `max_w` (plus hardware box clip!).
+draw_text_ellipsized :: proc(
+	dl: ^Draw_List,
+	text: string,
+	x: f32,
+	box: Rect,
+	max_w: f32,
+	size_pt: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) -> f32 {
+	if len(text) == 0 || max_w <= 0 do return 0
+	old := clip_push(dl, Rect{x, box.y, max_w, box.h})
+	defer dl.clip = old
+	baseline := box.y + box.h * 0.5 + size_pt * 0.35
+	if measure_text(text, size_pt, style) <= max_w {
+		return draw_text(dl, text, x, baseline, size_pt, color, style)
+	}
+	ell :: "…"
+	ell_w := measure_text(ell, size_pt, style)
+	avail := max(0, max_w - ell_w)
+	best_end := 0
+	i := 0
+	for i < len(text) {
+		_, sz := utf8.decode_rune_in_string(text[i:])
+		if sz <= 0 do sz = 1
+		next_i := i + sz
+		if measure_text(text[:next_i], size_pt, style) > avail {
+			break
+		}
+		best_end = next_i
+		i = next_i
+	}
+	w := draw_text(dl, text[:best_end], x, baseline, size_pt, color, style)
+	w += draw_text(dl, ell, x + w, baseline, size_pt, color, style)
+	return w
+}
+
+draw_text_right :: proc(
+	dl: ^Draw_List,
+	text: string,
+	box: Rect,
+	pad_right: f32,
+	size_pt: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) {
+	w := measure_text(text, size_pt, style)
+	draw_text_centered_y(dl, text, box.x + box.w - pad_right - w, box, size_pt, color, style)
+}
+
+draw_text_center :: proc(
+	dl: ^Draw_List,
+	text: string,
+	box: Rect,
+	size_pt: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) {
+	w := measure_text(text, size_pt, style)
+	avail := max(0, box.w - 8)
+	if w > avail && avail > 0 {
+		draw_text_ellipsized(dl, text, box.x + 4, box, avail, size_pt, color, style)
+		return
+	}
+	draw_text_centered_y(dl, text, box.x + (box.w - w) * 0.5, box, size_pt, color, style)
+}
+
+Wrapped_Line :: struct {
+	start: int,
+	end:   int,
+	width: f32,
+}
+
+// Fast Unicode-safe word-wrapping (1-call fast path + word-level checks for EN/ES + rune fallback for CJK/URLs).
+// Guarantees every emitted line has width <= max_w (unless a single glyph itself exceeds max_w).
+wrap_text_lines :: proc(
+	text: string,
+	max_w, size_pt: f32,
+	style: Font_Style,
+	out_lines: []Wrapped_Line,
+) -> int {
+	if len(text) == 0 || max_w <= 0 || len(out_lines) == 0 do return 0
+
+	line_count := 0
+	pos := 0
+	n := len(text)
+
+	for pos < n && line_count < len(out_lines) {
+		for pos < n && text[pos] == ' ' && line_count > 0 {
+			pos += 1
+		}
+		if pos >= n do break
+
+		// Find next explicit newline
+		seg_end := pos
+		for seg_end < n && text[seg_end] != '\n' {
+			seg_end += 1
+		}
+
+		// 1-call fast path: if the whole remaining segment fits on one line, emit immediately!
+		seg_w := measure_text(text[pos:seg_end], size_pt, style)
+		if seg_w <= max_w + 0.01 {
+			out_lines[line_count] = Wrapped_Line{pos, seg_end, seg_w}
+			line_count += 1
+			pos = (seg_end < n && text[seg_end] == '\n') ? seg_end + 1 : seg_end
+			continue
+		}
+
+		// Word-by-word scan (fast O(words) instead of O(chars) CoreText calls!)
+		line_start := pos
+		best_word_end := -1
+		best_word_w: f32 = 0
+		cur := pos
+		for cur < seg_end {
+			for cur < seg_end && text[cur] == ' ' {
+				cur += 1
+			}
+			word_end := cur
+			for word_end < seg_end && text[word_end] != ' ' {
+				word_end += 1
+			}
+			if word_end <= cur do break
+			w := measure_text(text[line_start:word_end], size_pt, style)
+			if w <= max_w + 0.01 {
+				best_word_end = word_end
+				best_word_w = w
+				cur = word_end
+			} else {
+				break
+			}
+		}
+
+		if best_word_end > line_start {
+			out_lines[line_count] = Wrapped_Line{line_start, best_word_end, best_word_w}
+			line_count += 1
+			pos = best_word_end
+			for pos < seg_end && text[pos] == ' ' {
+				pos += 1
+			}
+			continue
+		}
+
+		// Unbroken token / CJK text exceeds max_w: find tightest fitting rune prefix!
+		last_fit_end := line_start
+		last_fit_w: f32 = 0
+		i := line_start
+		for i < seg_end {
+			_, sz := utf8.decode_rune_in_string(text[i:seg_end])
+			if sz <= 0 do sz = 1
+			next_i := i + sz
+			w := measure_text(text[line_start:next_i], size_pt, style)
+			if w > max_w + 0.01 && next_i > line_start + sz {
+				break
+			}
+			last_fit_end = next_i
+			last_fit_w = w
+			i = next_i
+		}
+		if last_fit_end <= line_start {
+			_, sz := utf8.decode_rune_in_string(text[line_start:seg_end])
+			if sz <= 0 do sz = 1
+			last_fit_end = min(seg_end, line_start + sz)
+			last_fit_w = measure_text(text[line_start:last_fit_end], size_pt, style)
+		}
+		out_lines[line_count] = Wrapped_Line{line_start, last_fit_end, last_fit_w}
+		line_count += 1
+		pos = last_fit_end
+	}
+	return line_count
+}
+
+measure_text_wrapped :: proc(
+	text: string,
+	max_w, size_pt, line_h: f32,
+	style: Font_Style = .Regular,
+) -> (lines: int, height: f32) {
+	buf: [32]Wrapped_Line
+	lines = wrap_text_lines(text, max_w, size_pt, style, buf[:])
+	height = f32(lines) * line_h
+	return lines, height
+}
+
+draw_text_wrapped :: proc(
+	dl: ^Draw_List,
+	text: string,
+	x, y, max_w, size_pt, line_h: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) -> f32 {
+	buf: [32]Wrapped_Line
+	n := wrap_text_lines(text, max_w, size_pt, style, buf[:])
+	total_h := f32(n) * line_h
+	if n == 0 do return 0
+
+	old := clip_push(dl, Rect{x, y, max_w, total_h + 4})
+	defer dl.clip = old
+
+	for i in 0 ..< n {
+		ln := buf[i]
+		line_y := y + f32(i) * line_h
+		baseline := line_y + line_h * 0.5 + size_pt * 0.35
+		draw_text(dl, text[ln.start:ln.end], x, baseline, size_pt, color, style)
+	}
+	return total_h
+}
+
+pop_utf8_rune :: proc(buf: []u8, len_ptr: ^int) {
+	if len_ptr^ <= 0 do return
+	_, sz := utf8.decode_last_rune(buf[:len_ptr^])
+	if sz <= 0 do sz = 1
+	len_ptr^ = max(0, len_ptr^ - sz)
+}

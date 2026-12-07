@@ -1,0 +1,2172 @@
+package diri
+
+import "core:encoding/base64"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:unicode/utf8"
+
+// ── Native VT100 / xterm-256color / Truecolor / Full-OSC Terminal Emulator ───
+// Diri 2.0 full-parity terminal engine matching Diri 1.0's Rust stack
+// (`diri-term`, `diri-terminal-state`, `diri-engine` 22-manifest catalog & StatusReducer).
+
+TERM_FLAG_BOLD       :: u16(1 << 0)
+TERM_FLAG_DIM        :: u16(1 << 1)
+TERM_FLAG_ITALIC     :: u16(1 << 2)
+TERM_FLAG_UNDERLINE  :: u16(1 << 3)
+TERM_FLAG_INVERSE    :: u16(1 << 4)
+TERM_FLAG_STRIKE     :: u16(1 << 5)
+TERM_FLAG_FG_CUSTOM  :: u16(1 << 6)
+TERM_FLAG_BG_CUSTOM  :: u16(1 << 7)
+TERM_FLAG_HIDDEN     :: u16(1 << 8)
+TERM_FLAG_WIDE_LEAD  :: u16(1 << 9)
+TERM_FLAG_WIDE_CONT  :: u16(1 << 10)
+TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
+
+TERM_SCROLLBACK_MAX    :: 2000
+TERM_MAX_HYPERLINKS    :: 256
+TERM_SYNC_TIMEOUT_SEC  :: f32(0.25)
+MAX_TERM_SESSIONS      :: 32
+
+Term_Cursor_Shape :: enum u8 {
+	Block     = 0,
+	Underline = 1,
+	Bar       = 2,
+}
+
+Term_Cell :: struct {
+	ch:       rune,
+	fg:       u32, // 0xRRGGBB when TERM_FLAG_FG_CUSTOM is set
+	bg:       u32, // 0xRRGGBB when TERM_FLAG_BG_CUSTOM is set
+	ul_color: u32, // 0xRRGGBB when TERM_FLAG_UL_CUSTOM is set
+	flags:    u16,
+	ul_style: Term_Underline_Style,
+	link_id:  u16, // 0 = none, 1..N index into Term_Session.hyperlinks
+}
+
+Term_Parse_State :: enum {
+	Ground,
+	Esc,
+	Esc_Charset,
+	CSI,
+	OSC,
+	OSC_Esc,
+	DCS,
+	DCS_Esc,
+}
+
+Osc133_State :: enum {
+	None,
+	Prompt,
+	Input,
+	Running,
+	Done,
+}
+
+// First 8 variants preserve exact ordering & compatibility with main.odin / splits.odin;
+// remaining 14 cover the complete canonical 22-manifest Diri 1.0 catalog!
+Tui_Agent_Kind :: enum {
+	Shell,
+	Claude,
+	Codex,
+	Pi,
+	Gemini,
+	OpenCode,
+	Cursor,
+	Amp,
+	Antigravity,
+	Aider,
+	Cline,
+	Copilot,
+	Devin,
+	Droid,
+	Grok,
+	Hermes,
+	Kilo,
+	Kimi,
+	Kiro,
+	Maki,
+	Qoder,
+	Generic,
+}
+
+Term_Status :: enum {
+	Idle,
+	Working,
+	Needs_Attention,
+	Done,
+}
+
+Term_Screen :: struct {
+	cols:          int,
+	rows:          int,
+	cells:         [dynamic]Term_Cell,
+	cur_x:         int,
+	cur_y:         int,
+	wrap_next:     bool,
+	scroll_top:    int,
+	scroll_bottom: int,
+	saved_x:       int,
+	saved_y:       int,
+	saved_fg:      u32,
+	saved_bg:      u32,
+	saved_ul_col:  u32,
+	saved_flags:   u16,
+	saved_ul_sty:  Term_Underline_Style,
+}
+
+Term_Session :: struct {
+	id:                  int,
+	pid:                 i32,
+	master_fd:           i32,
+	exited:              bool,
+	exit_code:           i32,
+
+	primary:             Term_Screen,
+	alt:                 Term_Screen,
+	use_alt:             bool,
+
+	// Synchronized output (?2026) render hold snapshot
+	sync_snapshot:       Term_Screen,
+	has_sync_snapshot:   bool,
+	sync_started_sec:    f32,
+
+	// Circular scrollback ring (primary screen, ~4 MiB cap)
+	sb_lines:            [dynamic][dynamic]Term_Cell,
+	scroll_offset:       int, // 0 = live bottom, >0 = lines scrolled up into history
+
+	// Active SGR pen
+	pen_fg:              u32,
+	pen_bg:              u32,
+	pen_ul_color:        u32,
+	pen_flags:           u16,
+	pen_ul_style:        Term_Underline_Style,
+	active_link_id:      u16,
+	hyperlinks:          [dynamic]string,
+
+	// Terminal modes
+	cursor_visible:      bool,
+	cursor_shape:        Term_Cursor_Shape,
+	cursor_blink:        bool,
+	app_cursor_keys:     bool, // DECSET ?1
+	origin_mode:         bool, // DECSET ?6
+	autowrap:            bool, // DECSET ?7 (default true)
+	insert_mode:         bool, // SM/RM 4
+	focus_events:        bool, // DECSET ?1004
+	alt_scroll:          bool, // DECSET ?1007 (default true)
+	bracketed_paste:     bool, // DECSET ?2004
+	sync_output:         bool, // DECSET ?2026
+	dark_mode_hint:      bool,
+
+	// Mouse reporting, precise scroll accumulator & local selection state
+	mouse_tracking:      Term_Mouse_Tracking,
+	mouse_sgr:           bool,
+	mouse_button_held:   bool,
+	mouse_held_button:   Term_Mouse_Button,
+	mouse_last_col:      int,
+	mouse_last_row:      int,
+	scroll_accum_px:     f32,
+	selection:           Term_Selection,
+
+	// Tab stops & REP memory
+	tab_stops:           [256]bool,
+	last_printed_rune:   rune,
+
+	// Streaming VT parser state
+	parse_state:         Term_Parse_State,
+	csi_buf:             [256]u8,
+	csi_len:             int,
+	osc_buf:             [2048]u8,
+	osc_len:             int,
+	utf8_buf:            [4]u8,
+	utf8_len:            int,
+	utf8_need:           int,
+
+	// Parsed OSC telemetry (OSC 0/1/2, 4, 7, 8, 9/9;4, 10/11/12, 52, 99, 133, 777, 1337)
+	osc_title_buf:       [256]u8,
+	osc_title_len:       int,
+	osc_cwd_buf:         [256]u8,
+	osc_cwd_len:         int,
+	osc_link_buf:        [256]u8,
+	osc_link_len:        int,
+	osc_notify_buf:      [256]u8,
+	osc_notify_len:      int,
+	has_unread_notify:   bool,
+	osc_progress_state:  int, // 0=clear, 1=normal, 2=error, 3=indeterminate, 4=paused
+	osc_progress_pct:    int,
+	has_osc_progress:    bool,
+	osc133_state:        Osc133_State,
+	osc133_exit_code:    int,
+
+	// Live TUI Agent recognition & Diri 1.0 StatusReducer
+	launch_agent:        Tui_Agent_Kind,
+	launch_cwd_buf:      [256]u8,
+	launch_cwd_len:      int,
+	agent_kind:          Tui_Agent_Kind,
+	fg_proc_buf:         [64]u8,
+	fg_proc_len:         int,
+	status:              Term_Status,
+	was_working:         bool,
+	reducer:             Term_Status_Reducer,
+	content_seq:         u64,
+	last_output_sec:     f32,
+	last_fg_poll_sec:    f32,
+	last_screen_scan:    f32,
+	dirty:               bool,
+}
+
+tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
+	switch k {
+	case .Shell, .Generic: return -1
+	case .Claude:          return 0
+	case .Codex:           return 1
+	case .Pi:              return 2
+	case .Gemini, .Antigravity: return 3
+	case .OpenCode:        return 4
+	case .Cursor:          return 5
+	case .Amp:             return 6
+	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
+		return -1
+	}
+	return -1
+}
+
+tui_agent_display_name :: proc(k: Tui_Agent_Kind) -> string {
+	switch k {
+	case .Shell:       return "Terminal"
+	case .Claude:      return "Claude Code"
+	case .Codex:       return "Codex"
+	case .Pi:          return "Pi"
+	case .Gemini:      return "Gemini"
+	case .Antigravity: return "Antigravity"
+	case .OpenCode:    return "OpenCode"
+	case .Cursor:      return "Cursor"
+	case .Amp:         return "Amp"
+	case .Aider:       return "Aider"
+	case .Cline:       return "Cline CLI"
+	case .Copilot:     return "Copilot CLI"
+	case .Devin:       return "Devin"
+	case .Droid:       return "Droid"
+	case .Grok:        return "Grok"
+	case .Hermes:      return "Hermes"
+	case .Kilo:        return "Kilo Code"
+	case .Kimi:        return "Kimi"
+	case .Kiro:        return "Kiro"
+	case .Maki:        return "Maki"
+	case .Qoder:       return "Qoder CLI"
+	case .Generic:     return "Agent"
+	}
+	return "Terminal"
+}
+
+term_osc_title :: proc(ts: ^Term_Session) -> string {
+	if ts.osc_title_len <= 0 do return ""
+	return string(ts.osc_title_buf[:ts.osc_title_len])
+}
+
+term_osc_cwd :: proc(ts: ^Term_Session) -> string {
+	if ts.osc_cwd_len <= 0 do return ""
+	return string(ts.osc_cwd_buf[:ts.osc_cwd_len])
+}
+
+term_fg_proc :: proc(ts: ^Term_Session) -> string {
+	if ts.fg_proc_len <= 0 do return ""
+	return string(ts.fg_proc_buf[:ts.fg_proc_len])
+}
+
+term_reset_tab_stops :: proc(ts: ^Term_Session) {
+	for i in 0 ..< len(ts.tab_stops) {
+		ts.tab_stops[i] = (i > 0 && (i % 8) == 0)
+	}
+}
+
+term_blank_cell :: proc(ts: ^Term_Session) -> Term_Cell {
+	return Term_Cell{
+		ch    = ' ',
+		fg    = ts.pen_fg,
+		bg    = ts.pen_bg,
+		flags = ts.pen_flags & TERM_FLAG_BG_CUSTOM,
+	}
+}
+
+term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
+	c := max(4, cols)
+	r := max(2, rows)
+	sc.cols = c
+	sc.rows = r
+	sc.scroll_top = 0
+	sc.scroll_bottom = r - 1
+	sc.cur_x = 0
+	sc.cur_y = 0
+	sc.wrap_next = false
+	resize(&sc.cells, c * r)
+	for i in 0 ..< c * r {
+		sc.cells[i] = Term_Cell{ch = ' '}
+	}
+}
+
+term_screen_copy_from :: proc(dst, src: ^Term_Screen) {
+	dst.cols = src.cols
+	dst.rows = src.rows
+	dst.cur_x = src.cur_x
+	dst.cur_y = src.cur_y
+	dst.wrap_next = src.wrap_next
+	dst.scroll_top = src.scroll_top
+	dst.scroll_bottom = src.scroll_bottom
+	resize(&dst.cells, len(src.cells))
+	copy(dst.cells[:], src.cells[:])
+}
+
+term_screen_destroy :: proc(sc: ^Term_Screen) {
+	delete(sc.cells)
+	sc^ = {}
+}
+
+// Primary-screen height-preserving resize (pushes top overflow rows into scrollback on shrink,
+// pulls scrollback back on grow, preserves cursor row and clears orphaned wide leads at right edge!)
+term_screen_resize_with_scrollback :: proc(ts: ^Term_Session, sc: ^Term_Screen, new_cols, new_rows: int, is_primary: bool) {
+	nc := max(4, new_cols)
+	nr := max(2, new_rows)
+	if nc == sc.cols && nr == sc.rows do return
+
+	row_shift := 0
+	if is_primary && ts != nil {
+		// Shrinking height: push lines above cursor into scrollback rather than clipping cursor!
+		if nr < sc.rows && sc.cur_y >= nr {
+			overflow := sc.cur_y - (nr - 1)
+			for k in 0 ..< overflow {
+				term_push_scrollback_row(ts, sc, k)
+			}
+			row_shift = overflow
+		}
+	}
+
+	next := make([dynamic]Term_Cell, nc * nr)
+	for i in 0 ..< nc * nr do next[i] = Term_Cell{ch = ' '}
+
+	pull_sb := 0
+	if is_primary && ts != nil && nr > sc.rows && len(ts.sb_lines) > 0 {
+		pull_sb = min(nr - sc.rows, len(ts.sb_lines))
+		start_sb := len(ts.sb_lines) - pull_sb
+		for i in 0 ..< pull_sb {
+			src_line := ts.sb_lines[start_sb + i]
+			copy_c := min(len(src_line), nc)
+			for x in 0 ..< copy_c {
+				next[i * nc + x] = src_line[x]
+			}
+			delete(src_line)
+		}
+		resize(&ts.sb_lines, start_sb)
+		ts.scroll_offset = clamp(ts.scroll_offset, 0, len(ts.sb_lines))
+	}
+
+	avail_src_rows := max(0, sc.rows - row_shift)
+	copy_r := min(avail_src_rows, nr - pull_sb)
+	copy_c := min(sc.cols, nc)
+	for y in 0 ..< copy_r {
+		src_y := y + row_shift
+		dst_y := y + pull_sb
+		for x in 0 ..< copy_c {
+			next[dst_y * nc + x] = sc.cells[src_y * sc.cols + x]
+		}
+		// Never leave an orphaned wide lead cell at the right edge
+		if copy_c > 0 && (next[dst_y * nc + copy_c - 1].flags & TERM_FLAG_WIDE_LEAD) != 0 && copy_c == nc {
+			next[dst_y * nc + copy_c - 1] = Term_Cell{ch = ' '}
+		}
+	}
+
+	delete(sc.cells)
+	sc.cells = next
+	sc.cols = nc
+	sc.rows = nr
+	sc.scroll_top = 0
+	sc.scroll_bottom = nr - 1
+	sc.cur_x = clamp(sc.cur_x, 0, nc - 1)
+	sc.cur_y = clamp(sc.cur_y - row_shift + pull_sb, 0, nr - 1)
+	sc.wrap_next = false
+}
+
+term_active_screen :: proc(ts: ^Term_Session) -> ^Term_Screen {
+	return ts.use_alt ? &ts.alt : &ts.primary
+}
+
+term_session_create :: proc(cols, rows: int, dark_mode: bool = true) -> ^Term_Session {
+	ts := new(Term_Session)
+	ts.master_fd = -1
+	ts.pid = -1
+	ts.cursor_visible = true
+	ts.cursor_shape = .Block
+	ts.cursor_blink = false
+	ts.autowrap = true
+	ts.alt_scroll = true
+	ts.dark_mode_hint = dark_mode
+	term_reset_tab_stops(ts)
+	term_screen_init(&ts.primary, cols, rows)
+	term_screen_init(&ts.alt, cols, rows)
+	return ts
+}
+
+term_session_destroy :: proc(ts: ^Term_Session) {
+	if ts == nil do return
+	if ts.master_fd >= 0 {
+		diri_os_unwatch_extra_fd(ts.master_fd)
+		diri_fd_close(ts.master_fd)
+		ts.master_fd = -1
+	}
+	if ts.pid > 0 && !ts.exited {
+		diri_proc_kill_group(ts.pid)
+		ts.pid = -1
+	}
+	term_screen_destroy(&ts.primary)
+	term_screen_destroy(&ts.alt)
+	term_screen_destroy(&ts.sync_snapshot)
+	for &line in ts.sb_lines {
+		delete(line)
+	}
+	delete(ts.sb_lines)
+	for uri in ts.hyperlinks {
+		delete(uri)
+	}
+	delete(ts.hyperlinks)
+	free(ts)
+}
+
+term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string) -> bool {
+	ts.launch_agent = agent
+	ts.agent_kind = agent
+	if len(cwd) > 0 {
+		cn := min(len(cwd), len(ts.launch_cwd_buf))
+		copy(ts.launch_cwd_buf[:cn], cwd[:cn])
+		ts.launch_cwd_len = cn
+	}
+
+	argv := make([dynamic]cstring, 0, 16, context.temp_allocator)
+	switch agent {
+	case .Shell, .Generic:
+		sh, ok := os.lookup_env("SHELL", context.temp_allocator)
+		if !ok || len(sh) == 0 do sh = "/bin/zsh"
+		append(&argv, strings.clone_to_cstring(sh, context.temp_allocator))
+		append(&argv, cstring("-l"))
+	case .Gemini:
+		// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
+		append(&argv, cstring("agy"))
+	case .Claude, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .Antigravity,
+	     .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes,
+	     .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
+		bin := term_manifest_binary(agent)
+		if len(bin) == 0 do return false
+		append(&argv, bin)
+	}
+
+	// Auto-inject Diri MCP + optional Computer Use MCP into TUI agents (Claude, Codex, Agy, Pi, OpenCode)!
+	if agent != .Shell && agent != .Generic {
+		inj := mcp_inject_env_and_args(
+			mcp_target_from_tui_kind(agent),
+			Mcp_Inject_Spec{},
+			true,
+			context.temp_allocator,
+		)
+		for ea in inj.extra_args {
+			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, context.temp_allocator))
+		}
+		if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+			#partial switch agent {
+			case .Claude:
+				if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+					if written, ok := mcp_write_config_file_atomic(
+						mcp_default_inject_dir(context.temp_allocator),
+						"cua-mcp.json",
+						cua_json,
+						context.temp_allocator,
+					); ok {
+						append(&argv, cstring("--mcp-config"))
+						append(&argv, strings.clone_to_cstring(written, context.temp_allocator))
+					}
+				}
+			case .Codex:
+				if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
+					for ca in cua_args {
+						if len(ca) > 0 do append(&argv, strings.clone_to_cstring(ca, context.temp_allocator))
+					}
+				}
+			}
+		}
+	}
+	append(&argv, nil)
+
+	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
+	pid, mfd: i32 = -1, -1
+	if diri_pty_spawn(raw_data(argv), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
+		return false
+	}
+	ts.pid = pid
+	ts.master_fd = mfd
+	diri_os_watch_extra_fd(mfd)
+	return true
+}
+
+// Spawn a TUI agent in its own independent PTY using safe direct-exec native CLI resume flags
+// (leaving any Diri 1.0 process / holder / ~/.diri files 100% untouched!).
+term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string, resume_id: string) -> bool {
+	ts.launch_agent = agent
+	ts.agent_kind = agent
+	if len(cwd) > 0 {
+		cn := min(len(cwd), len(ts.launch_cwd_buf))
+		copy(ts.launch_cwd_buf[:cn], cwd[:cn])
+		ts.launch_cwd_len = cn
+	}
+	argv_buf: [6]cstring
+	argc := diri1_build_resume_argv(agent, resume_id, &argv_buf, context.temp_allocator)
+	if argc <= 0 do return false
+
+	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
+	pid, mfd: i32 = -1, -1
+	if diri_pty_spawn(&argv_buf[0], ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
+		return false
+	}
+	ts.pid = pid
+	ts.master_fd = mfd
+	diri_os_watch_extra_fd(mfd)
+	return true
+}
+
+term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
+	c := max(10, cols)
+	r := max(4, rows)
+	if c == ts.primary.cols && r == ts.primary.rows do return
+	term_screen_resize_with_scrollback(ts, &ts.primary, c, r, true)
+	term_screen_resize_with_scrollback(ts, &ts.alt, c, r, false)
+	if ts.has_sync_snapshot {
+		ts.has_sync_snapshot = false
+		ts.sync_output = false
+	}
+	term_clear_selection(ts)
+	if ts.master_fd >= 0 {
+		diri_pty_resize(ts.master_fd, i32(c), i32(r))
+	}
+}
+
+term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
+	if ts == nil || ts.master_fd < 0 || len(data) == 0 do return
+	diri_fd_write_all(ts.master_fd, raw_data(data), i32(len(data)))
+}
+
+term_write_str :: proc(ts: ^Term_Session, s: string) {
+	if len(s) == 0 do return
+	term_write_bytes(ts, transmute([]u8)s)
+}
+
+// ── Diri 1.0 ANSI 16 / 256 / Truecolor Palette (`diri-term/src/theme.rs`) ────
+
+term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
+	i := clamp(idx, 0, 255)
+	if i < 16 {
+		// Exact `DIRIJOR_DARK` and `DIRIJOR_LIGHT` ANSI-16 palettes from Diri 1.0!
+		dark_pal := [16]u32{
+			0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+			0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF,
+		}
+		light_pal := [16]u32{
+			0x2B2A27, 0xB34234, 0x4D7C3F, 0x9B6A18, 0x356C9A, 0x8A4F8D, 0x2F7D79, 0x52504A,
+			0x6D6860, 0xD05A47, 0x669955, 0xC18426, 0x4B83B5, 0xA467A6, 0x449793, 0x1A1917,
+		}
+		return dark ? dark_pal[i] : light_pal[i]
+	}
+	if i < 232 {
+		c := i - 16
+		r := c / 36
+		g := (c / 6) % 6
+		b := c % 6
+		lut := [6]u32{0, 95, 135, 175, 215, 255}
+		return (lut[r] << 16) | (lut[g] << 8) | lut[b]
+	}
+	v := u32(8 + (i - 232) * 10)
+	return (v << 16) | (v << 8) | v
+}
+
+// ── Screen Scrolling, Editing & Wide-Char-Safe Cell Writes ───────────────────
+
+term_push_scrollback_row :: proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) {
+	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows do return
+	line := make([dynamic]Term_Cell, sc.cols)
+	copy(line[:], sc.cells[row_idx * sc.cols : (row_idx + 1) * sc.cols])
+	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX {
+		delete(ts.sb_lines[0])
+		ordered_remove(&ts.sb_lines, 0)
+	}
+	append(&ts.sb_lines, line)
+	if ts.scroll_offset > 0 {
+		ts.scroll_offset = min(ts.scroll_offset + 1, len(ts.sb_lines))
+	}
+}
+
+term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
+	top := clamp(sc.scroll_top, 0, sc.rows - 1)
+	bot := clamp(sc.scroll_bottom, top, sc.rows - 1)
+	cnt := clamp(n, 1, bot - top + 1)
+	blank := term_blank_cell(ts)
+
+	if top == 0 && bot == sc.rows - 1 {
+		for k in 0 ..< cnt {
+			term_push_scrollback_row(ts, sc, k)
+		}
+	}
+	for y := top; y <= bot - cnt; y += 1 {
+		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y + cnt) * sc.cols : (y + cnt + 1) * sc.cols])
+	}
+	for y := bot - cnt + 1; y <= bot; y += 1 {
+		for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+	}
+}
+
+term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
+	top := clamp(sc.scroll_top, 0, sc.rows - 1)
+	bot := clamp(sc.scroll_bottom, top, sc.rows - 1)
+	cnt := clamp(n, 1, bot - top + 1)
+	blank := term_blank_cell(ts)
+
+	for y := bot; y >= top + cnt; y -= 1 {
+		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y - cnt) * sc.cols : (y - cnt + 1) * sc.cols])
+	}
+	for y := top; y < top + cnt; y += 1 {
+		for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+	}
+}
+
+// Clears any orphaned half of a wide character before overwriting column `x` on row `y`.
+term_clear_wide_overlap :: proc(ts: ^Term_Session, sc: ^Term_Screen, y, x: int) {
+	if y < 0 || y >= sc.rows || x < 0 || x >= sc.cols do return
+	idx := y * sc.cols + x
+	c := sc.cells[idx]
+	if (c.flags & TERM_FLAG_WIDE_CONT) != 0 && x > 0 {
+		sc.cells[idx - 1] = term_blank_cell(ts)
+		sc.cells[idx] = term_blank_cell(ts)
+	} else if (c.flags & TERM_FLAG_WIDE_LEAD) != 0 && x + 1 < sc.cols {
+		sc.cells[idx] = term_blank_cell(ts)
+		sc.cells[idx + 1] = term_blank_cell(ts)
+	}
+}
+
+term_advance_line :: proc(ts: ^Term_Session, sc: ^Term_Screen) {
+	if sc.cur_y == sc.scroll_bottom {
+		term_scroll_up(ts, sc, 1)
+	} else if sc.cur_y < sc.rows - 1 {
+		sc.cur_y += 1
+	}
+}
+
+term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
+	w := term_rune_width(ch)
+	// Zero-width combining marks & variation selectors (U+FE0E/U+FE0F) do not advance columns!
+	if w == 0 do return
+
+	ts.last_printed_rune = ch
+	sc := term_active_screen(ts)
+
+	if sc.wrap_next {
+		if ts.autowrap {
+			sc.cur_x = 0
+			sc.wrap_next = false
+			term_advance_line(ts, sc)
+		} else {
+			sc.cur_x = sc.cols - 1
+			sc.wrap_next = false
+		}
+	}
+
+	// Wide character at the last column wraps to column 0 of next line
+	if w == 2 && sc.cur_x >= sc.cols - 1 {
+		if ts.autowrap && sc.cols >= 2 {
+			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			sc.cells[sc.cur_y * sc.cols + sc.cur_x] = term_blank_cell(ts)
+			sc.cur_x = 0
+			term_advance_line(ts, sc)
+		} else {
+			return
+		}
+	}
+
+	// Insert Mode (IRM, SM 4): shift row right by `w` cells before writing
+	if ts.insert_mode && sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+		row_base := sc.cur_y * sc.cols
+		for x := sc.cols - 1; x >= sc.cur_x + w; x -= 1 {
+			sc.cells[row_base + x] = sc.cells[row_base + x - w]
+		}
+	}
+
+	if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+		if w == 2 && sc.cur_x + 1 < sc.cols {
+			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x + 1)
+		}
+		flags := ts.pen_flags
+		if w == 2 do flags |= TERM_FLAG_WIDE_LEAD
+		sc.cells[sc.cur_y * sc.cols + sc.cur_x] = Term_Cell{
+			ch       = ch,
+			fg       = ts.pen_fg,
+			bg       = ts.pen_bg,
+			ul_color = ts.pen_ul_color,
+			flags    = flags,
+			ul_style = ts.pen_ul_style,
+			link_id  = ts.active_link_id,
+		}
+		if w == 2 && sc.cur_x + 1 < sc.cols {
+			sc.cells[sc.cur_y * sc.cols + sc.cur_x + 1] = Term_Cell{
+				ch       = 0,
+				fg       = ts.pen_fg,
+				bg       = ts.pen_bg,
+				ul_color = ts.pen_ul_color,
+				flags    = ts.pen_flags | TERM_FLAG_WIDE_CONT,
+				ul_style = ts.pen_ul_style,
+				link_id  = ts.active_link_id,
+			}
+		}
+	}
+
+	if sc.cur_x + w >= sc.cols {
+		sc.cur_x = sc.cols - 1
+		sc.wrap_next = true
+	} else {
+		sc.cur_x += w
+	}
+}
+
+// ── Full SGR (semicolon & colon subparams, ITU T.416, curly/colored UL) & CSI ─
+
+CSI_Param :: struct {
+	val:      int,
+	subs:     [8]int,
+	sub_cnt:  int, // >= 1 when parsed; sub_cnt > 1 means colon subparameters were present
+}
+
+term_parse_csi_params :: proc(s: string, out: []CSI_Param) -> int {
+	if len(s) == 0 || len(out) == 0 do return 0
+	pcount := 0
+	cur_p := CSI_Param{}
+	cur_num := 0
+	has_d := false
+
+	flush_sub :: proc(p: ^CSI_Param, num: int, has_digit: bool) {
+		v := has_digit ? num : 0
+		if p.sub_cnt == 0 {
+			p.val = v
+		}
+		if p.sub_cnt < len(p.subs) {
+			p.subs[p.sub_cnt] = v
+			p.sub_cnt += 1
+		}
+	}
+
+	for bi in 0 ..< len(s) {
+		ch := s[bi]
+		if ch >= '0' && ch <= '9' {
+			cur_num = cur_num * 10 + int(ch - '0')
+			has_d = true
+		} else if ch == ':' {
+			flush_sub(&cur_p, cur_num, has_d)
+			cur_num = 0
+			has_d = false
+		} else if ch == ';' {
+			flush_sub(&cur_p, cur_num, has_d)
+			if pcount < len(out) {
+				out[pcount] = cur_p
+				pcount += 1
+			}
+			cur_p = {}
+			cur_num = 0
+			has_d = false
+		}
+	}
+	flush_sub(&cur_p, cur_num, has_d)
+	if pcount < len(out) {
+		out[pcount] = cur_p
+		pcount += 1
+	}
+	return pcount
+}
+
+// Parses extended color from either colon form (`38:2::r:g:b`, `38:2:r:g:b`, `38:5:n`)
+// or semicolon form (`38;2;r;g;b`, `38;5;n`). Returns (rgb, ok, extra_params_consumed).
+term_parse_ext_color :: proc(params: []CSI_Param, idx: int, dark: bool) -> (rgb: u32, ok: bool, consumed: int) {
+	p := params[idx]
+	// Colon subparameter form (ITU T.416)
+	if p.sub_cnt >= 3 {
+		mode := p.subs[1]
+		if mode == 5 {
+			return term_ansi256_rgb(p.subs[2], dark), true, 0
+		}
+		if mode == 2 {
+			if p.sub_cnt >= 6 {
+				// 38:2:<colorspace>:r:g:b (including empty colorspace `38:2::r:g:b`!)
+				r := u32(clamp(p.subs[3], 0, 255))
+				g := u32(clamp(p.subs[4], 0, 255))
+				b := u32(clamp(p.subs[5], 0, 255))
+				return (r << 16) | (g << 8) | b, true, 0
+			}
+			if p.sub_cnt == 5 {
+				// 38:2:r:g:b
+				r := u32(clamp(p.subs[2], 0, 255))
+				g := u32(clamp(p.subs[3], 0, 255))
+				b := u32(clamp(p.subs[4], 0, 255))
+				return (r << 16) | (g << 8) | b, true, 0
+			}
+		}
+		return 0, false, 0
+	}
+	// Semicolon form
+	if idx + 2 < len(params) && params[idx + 1].val == 5 {
+		return term_ansi256_rgb(params[idx + 2].val, dark), true, 2
+	}
+	if idx + 4 < len(params) && params[idx + 1].val == 2 {
+		r := u32(clamp(params[idx + 2].val, 0, 255))
+		g := u32(clamp(params[idx + 3].val, 0, 255))
+		b := u32(clamp(params[idx + 4].val, 0, 255))
+		return (r << 16) | (g << 8) | b, true, 4
+	}
+	return 0, false, 0
+}
+
+term_apply_sgr_params :: proc(ts: ^Term_Session, params: []CSI_Param) {
+	if len(params) == 0 {
+		ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+		ts.pen_flags = 0; ts.pen_ul_style = .None
+		return
+	}
+	i := 0
+	for i < len(params) {
+		p := params[i]
+		switch p.val {
+		case 0:
+			ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+			ts.pen_flags = 0; ts.pen_ul_style = .None
+		case 1:
+			ts.pen_flags |= TERM_FLAG_BOLD
+		case 2:
+			ts.pen_flags |= TERM_FLAG_DIM
+		case 3:
+			ts.pen_flags |= TERM_FLAG_ITALIC
+		case 4:
+			if p.sub_cnt >= 2 {
+				switch p.subs[1] {
+				case 0:
+					ts.pen_flags &= ~TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .None
+				case 1:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Single
+				case 2:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Double
+				case 3:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Curly
+				case 4:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Dotted
+				case 5:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Dashed
+				case:
+					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					ts.pen_ul_style = .Single
+				}
+			} else {
+				ts.pen_flags |= TERM_FLAG_UNDERLINE
+				ts.pen_ul_style = .Single
+			}
+		case 7:
+			ts.pen_flags |= TERM_FLAG_INVERSE
+		case 8:
+			ts.pen_flags |= TERM_FLAG_HIDDEN
+		case 9:
+			ts.pen_flags |= TERM_FLAG_STRIKE
+		case 21:
+			ts.pen_flags |= TERM_FLAG_UNDERLINE
+			ts.pen_ul_style = .Double
+		case 22:
+			ts.pen_flags &= ~(TERM_FLAG_BOLD | TERM_FLAG_DIM)
+		case 23:
+			ts.pen_flags &= ~TERM_FLAG_ITALIC
+		case 24:
+			ts.pen_flags &= ~TERM_FLAG_UNDERLINE
+			ts.pen_ul_style = .None
+		case 27:
+			ts.pen_flags &= ~TERM_FLAG_INVERSE
+		case 28:
+			ts.pen_flags &= ~TERM_FLAG_HIDDEN
+		case 29:
+			ts.pen_flags &= ~TERM_FLAG_STRIKE
+		case 30 ..= 37:
+			ts.pen_fg = term_ansi256_rgb(p.val - 30, ts.dark_mode_hint)
+			ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+		case 38:
+			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+				ts.pen_fg = rgb
+				ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+				i += extra
+			}
+		case 39:
+			ts.pen_flags &= ~TERM_FLAG_FG_CUSTOM
+		case 40 ..= 47:
+			ts.pen_bg = term_ansi256_rgb(p.val - 40, ts.dark_mode_hint)
+			ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+		case 48:
+			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+				ts.pen_bg = rgb
+				ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+				i += extra
+			}
+		case 49:
+			ts.pen_flags &= ~TERM_FLAG_BG_CUSTOM
+		case 58:
+			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+				ts.pen_ul_color = rgb
+				ts.pen_flags |= TERM_FLAG_UL_CUSTOM
+				i += extra
+			}
+		case 59:
+			ts.pen_flags &= ~TERM_FLAG_UL_CUSTOM
+		case 90 ..= 97:
+			ts.pen_fg = term_ansi256_rgb(8 + (p.val - 90), ts.dark_mode_hint)
+			ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+		case 100 ..= 107:
+			ts.pen_bg = term_ansi256_rgb(8 + (p.val - 100), ts.dark_mode_hint)
+			ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+		}
+		i += 1
+	}
+}
+
+term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
+	raw := string(ts.csi_buf[:ts.csi_len])
+	prefix: u8 = 0
+	s := raw
+	if len(s) > 0 && (s[0] == '?' || s[0] == '>' || s[0] == '<' || s[0] == '=') {
+		prefix = s[0]
+		s = s[1:]
+	}
+
+	// Separate trailing intermediate bytes (0x20..0x2F, e.g. ' ' for DECSCUSR, '!' for DECSTR)
+	inter: u8 = 0
+	param_end := len(s)
+	for param_end > 0 && s[param_end - 1] >= 0x20 && s[param_end - 1] <= 0x2F {
+		inter = s[param_end - 1]
+		param_end -= 1
+	}
+	param_str := s[:param_end]
+
+	params: [24]CSI_Param
+	pcount := term_parse_csi_params(param_str, params[:])
+
+	p0 := (pcount > 0) ? params[0].val : 0
+	p0_1 := (p0 > 0) ? p0 : 1
+	p1 := (pcount > 1) ? params[1].val : 0
+	sc := term_active_screen(ts)
+	blank := term_blank_cell(ts)
+
+	// 1. DEC Private modes (`CSI ? ...`)
+	if prefix == '?' {
+		if final == 'n' && p0 == 6 {
+			// DECXCPR extended cursor position report
+			buf: [32]u8
+			resp := fmt.bprintf(buf[:], "\x1b[?%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
+			term_write_str(ts, resp)
+			return
+		}
+		enable := (final == 'h')
+		if final == 'h' || final == 'l' {
+			for pi in 0 ..< pcount {
+				switch params[pi].val {
+				case 1:
+					ts.app_cursor_keys = enable
+				case 6:
+					ts.origin_mode = enable
+					sc.cur_x = 0
+					sc.cur_y = enable ? sc.scroll_top : 0
+					sc.wrap_next = false
+				case 7:
+					ts.autowrap = enable
+				case 25:
+					ts.cursor_visible = enable
+				case 47, 1047, 1049:
+					if enable && !ts.use_alt {
+						if params[pi].val == 1049 {
+							ts.primary.saved_x = ts.primary.cur_x
+							ts.primary.saved_y = ts.primary.cur_y
+							ts.primary.saved_fg = ts.pen_fg
+							ts.primary.saved_bg = ts.pen_bg
+							ts.primary.saved_ul_col = ts.pen_ul_color
+							ts.primary.saved_flags = ts.pen_flags
+							ts.primary.saved_ul_sty = ts.pen_ul_style
+						}
+						ts.use_alt = true
+						ts.scroll_offset = 0
+						term_clear_selection(ts)
+						for k in 0 ..< len(ts.alt.cells) do ts.alt.cells[k] = Term_Cell{ch = ' '}
+						ts.alt.cur_x = 0; ts.alt.cur_y = 0; ts.alt.wrap_next = false
+						ts.alt.scroll_top = 0; ts.alt.scroll_bottom = ts.alt.rows - 1
+					} else if !enable && ts.use_alt {
+						ts.use_alt = false
+						term_clear_selection(ts)
+						if params[pi].val == 1049 {
+							ts.primary.cur_x = clamp(ts.primary.saved_x, 0, ts.primary.cols - 1)
+							ts.primary.cur_y = clamp(ts.primary.saved_y, 0, ts.primary.rows - 1)
+							ts.pen_fg = ts.primary.saved_fg
+							ts.pen_bg = ts.primary.saved_bg
+							ts.pen_ul_color = ts.primary.saved_ul_col
+							ts.pen_flags = ts.primary.saved_flags
+							ts.pen_ul_style = ts.primary.saved_ul_sty
+						}
+					}
+				case 1000:
+					if enable {
+						ts.mouse_tracking = .Button_Events
+					} else if ts.mouse_tracking == .Button_Events {
+						ts.mouse_tracking = .Off
+					}
+				case 1002:
+					if enable {
+						ts.mouse_tracking = .Button_Motion
+					} else if ts.mouse_tracking == .Button_Motion {
+						ts.mouse_tracking = .Off
+					}
+				case 1003:
+					if enable {
+						ts.mouse_tracking = .Any_Motion
+					} else if ts.mouse_tracking == .Any_Motion {
+						ts.mouse_tracking = .Off
+					}
+				case 1004:
+					ts.focus_events = enable
+				case 1006:
+					ts.mouse_sgr = enable
+				case 1007:
+					ts.alt_scroll = enable
+				case 2004:
+					ts.bracketed_paste = enable
+				case 2026:
+					if enable && !ts.sync_output {
+						// Capture last committed screen so rendering never sees mid-frame erases!
+						term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
+						ts.has_sync_snapshot = true
+						ts.sync_output = true
+						ts.sync_started_sec = now_sec
+					} else if !enable && ts.sync_output {
+						ts.sync_output = false
+						ts.has_sync_snapshot = false
+						ts.dirty = true
+					}
+				}
+			}
+		}
+		return
+	}
+
+	// 2. Secondary DA (`CSI > c`) & XTVERSION (`CSI > 0 q`)
+	if prefix == '>' {
+		if final == 'c' {
+			term_write_str(ts, "\x1b[>1;10;0c")
+		} else if final == 'q' && p0 == 0 {
+			term_write_str(ts, "\x1bP>|Diri 2.0\x1b\\")
+		}
+		return
+	}
+
+	if prefix != 0 do return
+
+	// 3. Intermediate-byte CSI sequences
+	if inter == ' ' && final == 'q' {
+		// DECSCUSR: Set Cursor Style
+		switch p0 {
+		case 0, 1:
+			ts.cursor_shape = .Block; ts.cursor_blink = true
+		case 2:
+			ts.cursor_shape = .Block; ts.cursor_blink = false
+		case 3:
+			ts.cursor_shape = .Underline; ts.cursor_blink = true
+		case 4:
+			ts.cursor_shape = .Underline; ts.cursor_blink = false
+		case 5:
+			ts.cursor_shape = .Bar; ts.cursor_blink = true
+		case 6:
+			ts.cursor_shape = .Bar; ts.cursor_blink = false
+		}
+		return
+	}
+	if inter == '!' && final == 'p' {
+		// DECSTR: Soft Terminal Reset
+		ts.cursor_visible = true
+		ts.cursor_shape = .Block
+		ts.app_cursor_keys = false
+		ts.origin_mode = false
+		ts.autowrap = true
+		ts.insert_mode = false
+		ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+		ts.pen_flags = 0; ts.pen_ul_style = .None
+		sc.scroll_top = 0; sc.scroll_bottom = sc.rows - 1
+		return
+	}
+	if inter != 0 do return
+
+	// 4. Standard CSI dispatch
+	switch final {
+	case 'm':
+		term_apply_sgr_params(ts, params[:pcount])
+	case 'h', 'l': // SM / RM
+		enable := (final == 'h')
+		for pi in 0 ..< pcount {
+			if params[pi].val == 4 {
+				ts.insert_mode = enable
+			}
+		}
+	case 'A': // CUU
+		top_lim := (sc.cur_y >= sc.scroll_top) ? sc.scroll_top : 0
+		sc.cur_y = max(top_lim, sc.cur_y - p0_1)
+		sc.wrap_next = false
+	case 'B', 'e': // CUD / VPR
+		bot_lim := (sc.cur_y <= sc.scroll_bottom) ? sc.scroll_bottom : (sc.rows - 1)
+		sc.cur_y = min(bot_lim, sc.cur_y + p0_1)
+		sc.wrap_next = false
+	case 'C', 'a': // CUF / HPR
+		sc.cur_x = min(sc.cols - 1, sc.cur_x + p0_1)
+		sc.wrap_next = false
+	case 'D': // CUB
+		sc.cur_x = max(0, sc.cur_x - p0_1)
+		sc.wrap_next = false
+	case 'E': // CNL
+		sc.cur_x = 0
+		sc.cur_y = min(sc.rows - 1, sc.cur_y + p0_1)
+		sc.wrap_next = false
+	case 'F': // CPL
+		sc.cur_x = 0
+		sc.cur_y = max(0, sc.cur_y - p0_1)
+		sc.wrap_next = false
+	case 'G', '`': // CHA / HPA
+		sc.cur_x = clamp(p0_1 - 1, 0, sc.cols - 1)
+		sc.wrap_next = false
+	case 'd': // VPA
+		base_y := ts.origin_mode ? sc.scroll_top : 0
+		max_y  := ts.origin_mode ? sc.scroll_bottom : (sc.rows - 1)
+		sc.cur_y = clamp(base_y + p0_1 - 1, base_y, max_y)
+		sc.wrap_next = false
+	case 'H', 'f': // CUP / HVP
+		row := (p0 > 0) ? p0 : 1
+		col := (p1 > 0) ? p1 : 1
+		base_y := ts.origin_mode ? sc.scroll_top : 0
+		max_y  := ts.origin_mode ? sc.scroll_bottom : (sc.rows - 1)
+		sc.cur_y = clamp(base_y + row - 1, base_y, max_y)
+		sc.cur_x = clamp(col - 1, 0, sc.cols - 1)
+		sc.wrap_next = false
+	case 'I': // CHT (Cursor Forward Tabulation)
+		sc.wrap_next = false
+		for _ in 0 ..< p0_1 {
+			x := sc.cur_x + 1
+			for x < sc.cols - 1 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
+				x += 1
+			}
+			sc.cur_x = min(x, sc.cols - 1)
+		}
+	case 'Z': // CBT (Cursor Backward Tabulation)
+		sc.wrap_next = false
+		for _ in 0 ..< p0_1 {
+			x := sc.cur_x - 1
+			for x > 0 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
+				x -= 1
+			}
+			sc.cur_x = max(0, x)
+		}
+	case 'g': // TBC (Tab Clear)
+		if p0 == 0 && sc.cur_x >= 0 && sc.cur_x < len(ts.tab_stops) {
+			ts.tab_stops[sc.cur_x] = false
+		} else if p0 == 3 {
+			for ti in 0 ..< len(ts.tab_stops) do ts.tab_stops[ti] = false
+		}
+	case 'b': // REP (Repeat Preceding Graphic Character)
+		if ts.last_printed_rune >= 0x20 {
+			cnt := clamp(p0_1, 1, sc.cols * sc.rows)
+			for _ in 0 ..< cnt {
+				term_put_rune(ts, ts.last_printed_rune)
+			}
+		}
+	case 'J': // ED
+		switch p0 {
+		case 0:
+			for x := sc.cur_x; x < sc.cols; x += 1 do sc.cells[sc.cur_y * sc.cols + x] = blank
+			for y := sc.cur_y + 1; y < sc.rows; y += 1 {
+				for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+			}
+		case 1:
+			for y in 0 ..< sc.cur_y {
+				for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+			}
+			for x in 0 ..= min(sc.cur_x, sc.cols - 1) do sc.cells[sc.cur_y * sc.cols + x] = blank
+		case 2, 3:
+			for k in 0 ..< len(sc.cells) do sc.cells[k] = blank
+			if p0 == 3 {
+				for &line in ts.sb_lines do delete(line)
+				clear(&ts.sb_lines)
+				ts.scroll_offset = 0
+			}
+		}
+	case 'K': // EL
+		switch p0 {
+		case 0:
+			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			for x := sc.cur_x; x < sc.cols; x += 1 do sc.cells[sc.cur_y * sc.cols + x] = blank
+		case 1:
+			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			for x in 0 ..= min(sc.cur_x, sc.cols - 1) do sc.cells[sc.cur_y * sc.cols + x] = blank
+		case 2:
+			for x in 0 ..< sc.cols do sc.cells[sc.cur_y * sc.cols + x] = blank
+		}
+	case 'L': // IL
+		if sc.cur_y >= sc.scroll_top && sc.cur_y <= sc.scroll_bottom {
+			old_top := sc.scroll_top
+			sc.scroll_top = sc.cur_y
+			term_scroll_down(ts, sc, p0_1)
+			sc.scroll_top = old_top
+		}
+	case 'M': // DL
+		if sc.cur_y >= sc.scroll_top && sc.cur_y <= sc.scroll_bottom {
+			old_top := sc.scroll_top
+			sc.scroll_top = sc.cur_y
+			term_scroll_up(ts, sc, p0_1)
+			sc.scroll_top = old_top
+		}
+	case 'P': // DCH
+		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+		row_base := sc.cur_y * sc.cols
+		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+		for x := sc.cur_x; x < sc.cols - cnt; x += 1 {
+			sc.cells[row_base + x] = sc.cells[row_base + x + cnt]
+		}
+		for x := sc.cols - cnt; x < sc.cols; x += 1 {
+			sc.cells[row_base + x] = blank
+		}
+	case '@': // ICH
+		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+		row_base := sc.cur_y * sc.cols
+		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+		for x := sc.cols - 1; x >= sc.cur_x + cnt; x -= 1 {
+			sc.cells[row_base + x] = sc.cells[row_base + x - cnt]
+		}
+		for x := sc.cur_x; x < min(sc.cols, sc.cur_x + cnt); x += 1 {
+			sc.cells[row_base + x] = blank
+		}
+	case 'X': // ECH
+		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+		row_base := sc.cur_y * sc.cols
+		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+		for x := sc.cur_x; x < min(sc.cols, sc.cur_x + cnt); x += 1 {
+			sc.cells[row_base + x] = blank
+		}
+	case 'S': // SU
+		term_scroll_up(ts, sc, p0_1)
+	case 'T': // SD
+		term_scroll_down(ts, sc, p0_1)
+	case 'r': // DECSTBM
+		top := (p0 > 0) ? (p0 - 1) : 0
+		bot := (p1 > 0) ? (p1 - 1) : (sc.rows - 1)
+		top = clamp(top, 0, sc.rows - 1)
+		bot = clamp(bot, top, sc.rows - 1)
+		sc.scroll_top = top
+		sc.scroll_bottom = bot
+		sc.cur_x = 0
+		sc.cur_y = ts.origin_mode ? top : 0
+		sc.wrap_next = false
+	case 's': // SCOSC
+		sc.saved_x = sc.cur_x; sc.saved_y = sc.cur_y
+		sc.saved_fg = ts.pen_fg; sc.saved_bg = ts.pen_bg; sc.saved_ul_col = ts.pen_ul_color
+		sc.saved_flags = ts.pen_flags; sc.saved_ul_sty = ts.pen_ul_style
+	case 'u': // SCORC
+		sc.cur_x = clamp(sc.saved_x, 0, sc.cols - 1)
+		sc.cur_y = clamp(sc.saved_y, 0, sc.rows - 1)
+		ts.pen_fg = sc.saved_fg; ts.pen_bg = sc.saved_bg; ts.pen_ul_color = sc.saved_ul_col
+		ts.pen_flags = sc.saved_flags; ts.pen_ul_style = sc.saved_ul_sty
+		sc.wrap_next = false
+	case 'n': // DSR
+		if p0 == 5 {
+			term_write_str(ts, "\x1b[0n")
+		} else if p0 == 6 {
+			buf: [32]u8
+			resp := fmt.bprintf(buf[:], "\x1b[%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
+			term_write_str(ts, resp)
+		}
+	case 'c': // DA1
+		term_write_str(ts, "\x1b[?62;22c")
+	}
+}
+
+// ── Full OSC Sequence Handler (0/1/2, 4, 7, 8, 9/9;4, 10/11/12, 52, 99, 133, 777, 1337) ──
+
+term_copy_buf :: proc(dst: []u8, dst_len: ^int, src: string) {
+	n := min(len(src), len(dst))
+	if n > 0 do copy(dst[:n], src[:n])
+	dst_len^ = n
+}
+
+term_hex_nibble :: proc(b: u8) -> (u8, bool) {
+	if b >= '0' && b <= '9' do return b - '0', true
+	if b >= 'a' && b <= 'f' do return b - 'a' + 10, true
+	if b >= 'A' && b <= 'F' do return b - 'A' + 10, true
+	return 0, false
+}
+
+term_percent_decode :: proc(s: string, out_buf: []u8) -> string {
+	n := 0
+	i := 0
+	for i < len(s) && n < len(out_buf) {
+		if s[i] == '%' && i + 2 < len(s) {
+			hi, ok1 := term_hex_nibble(s[i + 1])
+			lo, ok2 := term_hex_nibble(s[i + 2])
+			if ok1 && ok2 {
+				out_buf[n] = (hi << 4) | lo
+				n += 1
+				i += 3
+				continue
+			}
+		}
+		out_buf[n] = s[i]
+		n += 1
+		i += 1
+	}
+	return string(out_buf[:n])
+}
+
+term_intern_hyperlink :: proc(ts: ^Term_Session, uri: string) -> u16 {
+	if len(uri) == 0 do return 0
+	for existing, idx in ts.hyperlinks {
+		if existing == uri do return u16(idx + 1)
+	}
+	if len(ts.hyperlinks) >= TERM_MAX_HYPERLINKS {
+		// Reuse last slot rather than growing unboundedly
+		delete(ts.hyperlinks[TERM_MAX_HYPERLINKS - 1])
+		ts.hyperlinks[TERM_MAX_HYPERLINKS - 1] = strings.clone(uri)
+		return u16(TERM_MAX_HYPERLINKS)
+	}
+	append(&ts.hyperlinks, strings.clone(uri))
+	return u16(len(ts.hyperlinks))
+}
+
+term_dispatch_osc :: proc(ts: ^Term_Session) {
+	payload := string(ts.osc_buf[:ts.osc_len])
+	semi := strings.index_byte(payload, ';')
+	if semi < 0 do return
+	code_str := payload[:semi]
+	body := payload[semi + 1:]
+
+	code, ok := strconv.parse_int(code_str)
+	if !ok do return
+
+	switch code {
+	case 0, 1, 2:
+		// Window / Icon title
+		trimmed := strings.trim_space(body)
+		if trimmed != term_osc_title(ts) {
+			term_copy_buf(ts.osc_title_buf[:], &ts.osc_title_len, trimmed)
+			ts.content_seq += 1
+		}
+
+	case 4:
+		// OSC 4 ; <idx> ; ? -> reply with 16-bit RGB palette color
+		if s2 := strings.index_byte(body, ';'); s2 >= 0 {
+			if idx, ok_i := strconv.parse_int(body[:s2]); ok_i && idx >= 0 && idx <= 255 {
+				if strings.trim_space(body[s2 + 1:]) == "?" {
+					rgb := term_ansi256_rgb(idx, ts.dark_mode_hint)
+					r := (rgb >> 16) & 0xFF
+					g := (rgb >> 8) & 0xFF
+					b := rgb & 0xFF
+					buf: [64]u8
+					resp := fmt.bprintf(buf[:], "\x1b]4;%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\", idx, r, r, g, g, b, b)
+					term_write_str(ts, resp)
+				}
+			}
+		}
+
+	case 7:
+		// Current Working Directory: file://host/path (with %XX percent-decoding!)
+		p := body
+		if strings.has_prefix(p, "file://") {
+			p = p[7:]
+			if sl := strings.index_byte(p, '/'); sl >= 0 {
+				p = p[sl:]
+			}
+		}
+		dec_buf: [256]u8
+		decoded := term_percent_decode(p, dec_buf[:])
+		term_copy_buf(ts.osc_cwd_buf[:], &ts.osc_cwd_len, decoded)
+
+	case 8:
+		// OSC 8 ; params ; uri -> per-cell hyperlink tracking!
+		if s2 := strings.index_byte(body, ';'); s2 >= 0 {
+			uri := strings.trim_space(body[s2 + 1:])
+			term_copy_buf(ts.osc_link_buf[:], &ts.osc_link_len, uri)
+			ts.active_link_id = term_intern_hyperlink(ts, uri)
+		}
+
+	case 9:
+		// OSC 9;4;<state>[;<progress>] = ConEmu / Ghostty / Claude / Codex progress bar
+		if strings.has_prefix(body, "4;") {
+			rest := body[2:]
+			st_str := rest
+			pct := 0
+			if s2 := strings.index_byte(rest, ';'); s2 >= 0 {
+				st_str = rest[:s2]
+				if pv, pok := strconv.parse_int(rest[s2 + 1:]); pok {
+					pct = clamp(pv, 0, 100)
+				}
+			}
+			if sv, sok := strconv.parse_int(st_str); sok {
+				ts.osc_progress_state = sv
+				ts.osc_progress_pct = pct
+				ts.has_osc_progress = true
+				ts.content_seq += 1
+				if sv == 1 || sv == 3 {
+					ts.was_working = true
+				}
+			}
+		} else if len(body) > 0 {
+			// OSC 9;<msg> = iTerm2 notification
+			term_copy_buf(ts.osc_notify_buf[:], &ts.osc_notify_len, body)
+			ts.has_unread_notify = true
+		}
+
+	case 10:
+		// Foreground color query (Diri 1.0 dark/light theme colors)
+		if body == "?" {
+			term_write_str(ts, ts.dark_mode_hint ? "\x1b]10;rgb:e5e5/e5e5/e5e5\x1b\\" : "\x1b]10;rgb:2525/2222/1d1d\x1b\\")
+		}
+
+	case 11:
+		// Background color query
+		if body == "?" {
+			term_write_str(ts, ts.dark_mode_hint ? "\x1b]11;rgb:1212/1313/1818\x1b\\" : "\x1b]11;rgb:f7f7/f5f5/f0f0\x1b\\")
+		}
+
+	case 12:
+		// Cursor color query
+		if body == "?" {
+			term_write_str(ts, ts.dark_mode_hint ? "\x1b]12;rgb:e5e5/e5e5/e5e5\x1b\\" : "\x1b]12;rgb:2525/2222/1d1d\x1b\\")
+		}
+
+	case 52:
+		// OSC 52 ; <selection> ; <base64> -> native macOS clipboard write
+		if s2 := strings.index_byte(body, ';'); s2 >= 0 {
+			b64 := strings.trim_space(body[s2 + 1:])
+			if len(b64) > 0 && b64 != "?" {
+				decoded, derr := base64.decode(b64, allocator = context.temp_allocator)
+				if derr == nil && len(decoded) > 0 {
+					diri_os_clipboard_set(raw_data(decoded), i32(len(decoded)))
+				}
+			}
+		}
+
+	case 99:
+		// Kitty desktop notification (OSC 99;<meta>;<payload>) — matches `notifications.rs`!
+		if s2 := strings.index_byte(body, ';'); s2 >= 0 {
+			meta := body[:s2]
+			msg := body[s2 + 1:]
+			// Filter out queries (p=?) and non-plain encodings (e!=0) and non-final chunks (d=0)
+			skip := false
+			for part in strings.split_iterator(&meta, ":") {
+				if strings.has_prefix(part, "e=") && part != "e=0" do skip = true
+				if strings.has_prefix(part, "p=") && part != "p=title" && part != "p=body" do skip = true
+				if part == "d=0" do skip = true
+			}
+			if !skip && len(msg) > 0 {
+				term_copy_buf(ts.osc_notify_buf[:], &ts.osc_notify_len, msg)
+				ts.has_unread_notify = true
+			}
+		}
+
+	case 133:
+		// FinalTerm / VS Code / Ghostty Shell Integration (A/B/C/D)
+		if len(body) > 0 {
+			switch body[0] {
+			case 'A':
+				ts.osc133_state = .Prompt
+				ts.content_seq += 1
+			case 'B':
+				ts.osc133_state = .Input
+			case 'C':
+				ts.osc133_state = .Running
+				ts.was_working = true
+				ts.content_seq += 1
+			case 'D':
+				ts.osc133_state = .Done
+				ts.osc133_exit_code = 0
+				ts.content_seq += 1
+				if len(body) >= 3 && body[1] == ';' {
+					if ec, ok_ec := strconv.parse_int(body[2:]); ok_ec {
+						ts.osc133_exit_code = ec
+					}
+				}
+			}
+		}
+
+	case 777:
+		// rxvt / VTE notification (OSC 777;notify;<title>;<body>)
+		if strings.has_prefix(body, "notify;") {
+			term_copy_buf(ts.osc_notify_buf[:], &ts.osc_notify_len, body[7:])
+			ts.has_unread_notify = true
+		}
+
+	case 1337:
+		// iTerm2 proprietary hints (CurrentDir=, CursorShape=)
+		if strings.has_prefix(body, "CurrentDir=") {
+			dir := strings.trim_space(body[len("CurrentDir="):])
+			if len(dir) > 0 {
+				term_copy_buf(ts.osc_cwd_buf[:], &ts.osc_cwd_len, dir)
+			}
+		} else if strings.has_prefix(body, "CursorShape=") {
+			if sh, ok_sh := strconv.parse_int(body[len("CursorShape="):]); ok_sh {
+				switch sh {
+				case 0: ts.cursor_shape = .Block
+				case 1: ts.cursor_shape = .Bar
+				case 2: ts.cursor_shape = .Underline
+				}
+			}
+		}
+	}
+}
+
+// Feed raw PTY byte stream into the VT100/OSC state machine (handles split UTF-8 & split escapes!)
+term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
+	if ts == nil || len(data) == 0 do return
+	ts.dirty = true
+	ts.content_seq += 1
+	if now_sec > 0 do ts.last_output_sec = now_sec
+
+	for b in data {
+		switch ts.parse_state {
+		case .Ground:
+			if ts.utf8_need > 0 {
+				if (b & 0xC0) == 0x80 {
+					ts.utf8_buf[ts.utf8_len] = b
+					ts.utf8_len += 1
+					ts.utf8_need -= 1
+					if ts.utf8_need == 0 {
+						r, _ := utf8.decode_rune(ts.utf8_buf[:ts.utf8_len])
+						if r != utf8.RUNE_ERROR do term_put_rune(ts, r)
+						ts.utf8_len = 0
+					}
+					continue
+				} else {
+					ts.utf8_len = 0
+					ts.utf8_need = 0
+				}
+			}
+
+			switch b {
+			case 0x1B: // ESC
+				ts.parse_state = .Esc
+			case '\r':
+				sc := term_active_screen(ts)
+				sc.cur_x = 0
+				sc.wrap_next = false
+			case '\n', 0x0B, 0x0C:
+				sc := term_active_screen(ts)
+				sc.wrap_next = false
+				term_advance_line(ts, sc)
+			case '\b':
+				sc := term_active_screen(ts)
+				sc.wrap_next = false
+				if sc.cur_x > 0 do sc.cur_x -= 1
+			case '\t':
+				sc := term_active_screen(ts)
+				sc.wrap_next = false
+				x := sc.cur_x + 1
+				for x < sc.cols - 1 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
+					x += 1
+				}
+				sc.cur_x = min(x, sc.cols - 1)
+			case 0x07: // BEL (quiet)
+			case 0x00 ..= 0x06, 0x0E ..= 0x1A, 0x1C ..= 0x1F, 0x7F:
+				// Ignore other C0 controls
+			case:
+				if b < 0x80 {
+					term_put_rune(ts, rune(b))
+				} else if (b & 0xE0) == 0xC0 {
+					ts.utf8_buf[0] = b; ts.utf8_len = 1; ts.utf8_need = 1
+				} else if (b & 0xF0) == 0xE0 {
+					ts.utf8_buf[0] = b; ts.utf8_len = 1; ts.utf8_need = 2
+				} else if (b & 0xF8) == 0xF0 {
+					ts.utf8_buf[0] = b; ts.utf8_len = 1; ts.utf8_need = 3
+				}
+			}
+
+		case .Esc:
+			switch b {
+			case '[':
+				ts.csi_len = 0
+				ts.parse_state = .CSI
+			case ']':
+				ts.osc_len = 0
+				ts.parse_state = .OSC
+			case 'P', '^', '_':
+				ts.parse_state = .DCS
+			case '(', ')', '*', '+', '#':
+				ts.parse_state = .Esc_Charset
+			case 'H': // HTS (Horizontal Tab Set)
+				sc := term_active_screen(ts)
+				if sc.cur_x >= 0 && sc.cur_x < len(ts.tab_stops) {
+					ts.tab_stops[sc.cur_x] = true
+				}
+				ts.parse_state = .Ground
+			case '7': // DECSC
+				sc := term_active_screen(ts)
+				sc.saved_x = sc.cur_x; sc.saved_y = sc.cur_y
+				sc.saved_fg = ts.pen_fg; sc.saved_bg = ts.pen_bg; sc.saved_ul_col = ts.pen_ul_color
+				sc.saved_flags = ts.pen_flags; sc.saved_ul_sty = ts.pen_ul_style
+				ts.parse_state = .Ground
+			case '8': // DECRC
+				sc := term_active_screen(ts)
+				sc.cur_x = clamp(sc.saved_x, 0, sc.cols - 1)
+				sc.cur_y = clamp(sc.saved_y, 0, sc.rows - 1)
+				sc.wrap_next = false
+				ts.pen_fg = sc.saved_fg; ts.pen_bg = sc.saved_bg; ts.pen_ul_color = sc.saved_ul_col
+				ts.pen_flags = sc.saved_flags; ts.pen_ul_style = sc.saved_ul_sty
+				ts.parse_state = .Ground
+			case 'M': // RI (Reverse Index)
+				sc := term_active_screen(ts)
+				sc.wrap_next = false
+				if sc.cur_y == sc.scroll_top {
+					term_scroll_down(ts, sc, 1)
+				} else if sc.cur_y > 0 {
+					sc.cur_y -= 1
+				}
+				ts.parse_state = .Ground
+			case 'D': // IND
+				sc := term_active_screen(ts)
+				sc.wrap_next = false
+				term_advance_line(ts, sc)
+				ts.parse_state = .Ground
+			case 'E': // NEL
+				sc := term_active_screen(ts)
+				sc.cur_x = 0
+				sc.wrap_next = false
+				term_advance_line(ts, sc)
+				ts.parse_state = .Ground
+			case 'c': // RIS (full reset)
+				ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+				ts.pen_flags = 0; ts.pen_ul_style = .None
+				ts.active_link_id = 0
+				ts.use_alt = false
+				ts.cursor_visible = true
+				ts.cursor_shape = .Block
+				ts.cursor_blink = false
+				ts.app_cursor_keys = false
+				ts.origin_mode = false
+				ts.autowrap = true
+				ts.insert_mode = false
+				ts.mouse_tracking = .Off
+				ts.mouse_sgr = false
+				ts.bracketed_paste = false
+				ts.sync_output = false
+				ts.has_sync_snapshot = false
+				term_reset_tab_stops(ts)
+				sc := &ts.primary
+				for k in 0 ..< len(sc.cells) do sc.cells[k] = Term_Cell{ch = ' '}
+				sc.cur_x = 0; sc.cur_y = 0; sc.wrap_next = false
+				sc.scroll_top = 0; sc.scroll_bottom = sc.rows - 1
+				ts.parse_state = .Ground
+			case:
+				ts.parse_state = .Ground
+			}
+
+		case .Esc_Charset:
+			ts.parse_state = .Ground
+
+		case .CSI:
+			if b >= 0x40 && b <= 0x7E {
+				term_dispatch_csi(ts, b, now_sec)
+				ts.parse_state = .Ground
+			} else if b == 0x1B {
+				ts.parse_state = .Esc
+			} else if b == 0x18 || b == 0x1A { // CAN / SUB aborts CSI
+				ts.parse_state = .Ground
+			} else if ts.csi_len < len(ts.csi_buf) - 1 {
+				ts.csi_buf[ts.csi_len] = b
+				ts.csi_len += 1
+			}
+
+		case .OSC:
+			if b == 0x07 { // BEL terminates OSC
+				term_dispatch_osc(ts)
+				ts.parse_state = .Ground
+			} else if b == 0x1B {
+				ts.parse_state = .OSC_Esc
+			} else if b == 0x18 || b == 0x1A {
+				ts.parse_state = .Ground
+			} else if ts.osc_len < len(ts.osc_buf) - 1 {
+				ts.osc_buf[ts.osc_len] = b
+				ts.osc_len += 1
+			}
+
+		case .OSC_Esc:
+			if b == '\\' { // ST terminates OSC
+				term_dispatch_osc(ts)
+				ts.parse_state = .Ground
+			} else if b == 0x1B {
+				ts.parse_state = .Esc
+			} else {
+				ts.parse_state = .Ground
+			}
+
+		case .DCS:
+			if b == 0x1B {
+				ts.parse_state = .DCS_Esc
+			} else if b == 0x07 || b == 0x18 || b == 0x1A {
+				ts.parse_state = .Ground
+			}
+
+		case .DCS_Esc:
+			if b == '\\' {
+				ts.parse_state = .Ground
+			} else {
+				ts.parse_state = .DCS
+			}
+		}
+	}
+}
+
+// Releases a stalled synchronized update (?2026) once its 250ms safety deadline expires.
+term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+	if ts == nil || !ts.sync_output do return false
+	if now_sec > 0 && (now_sec - ts.sync_started_sec) >= TERM_SYNC_TIMEOUT_SEC {
+		ts.sync_output = false
+		ts.has_sync_snapshot = false
+		ts.dirty = true
+		return true
+	}
+	return false
+}
+
+// Returns the screen safe to render (holds previous committed snapshot during ?2026 sync update!)
+term_render_screen :: proc(ts: ^Term_Session) -> ^Term_Screen {
+	if ts.sync_output && ts.has_sync_snapshot && len(ts.sync_snapshot.cells) > 0 {
+		return &ts.sync_snapshot
+	}
+	return term_active_screen(ts)
+}
+
+// Seamlessly transition an exited TUI agent pane back into a live interactive login shell
+// in the same working directory while preserving the agent's final output above the prompt!
+term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
+	if ts == nil do return false
+	if ts.master_fd >= 0 {
+		diri_os_unwatch_extra_fd(ts.master_fd)
+		diri_fd_close(ts.master_fd)
+		ts.master_fd = -1
+	}
+	if ts.pid > 0 {
+		code: i32
+		_ = diri_proc_wait_nonblock(ts.pid, &code)
+		ts.pid = -1
+	}
+
+	// Reset TUI terminal modes cleanly while keeping primary screen output intact above prompt
+	ts.use_alt = false
+	ts.sync_output = false
+	ts.has_sync_snapshot = false
+	ts.mouse_tracking = .Off
+	ts.mouse_sgr = false
+	ts.mouse_button_held = false
+	ts.bracketed_paste = false
+	ts.app_cursor_keys = false
+	ts.origin_mode = false
+	ts.insert_mode = false
+	ts.cursor_visible = true
+	ts.cursor_shape = .Block
+	ts.cursor_blink = false
+	ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+	ts.pen_flags = 0; ts.pen_ul_style = .None
+	ts.active_link_id = 0
+	ts.parse_state = .Ground
+	ts.utf8_len = 0; ts.utf8_need = 0
+
+	// Put the fresh shell prompt cleanly on the next line if the TUI left text on the current line
+	if ts.primary.cur_x > 0 {
+		term_feed(ts, transmute([]u8)string("\r\n"), 0)
+	}
+
+	// Clear stale TUI agent telemetry & status so sidebar returns cleanly to Terminal
+	ts.exited = false
+	ts.exit_code = 0
+	ts.osc_title_len = 0
+	ts.osc_progress_state = 0
+	ts.has_osc_progress = false
+	ts.osc133_state = .None
+	ts.has_unread_notify = false
+	ts.was_working = false
+	ts.reducer = {}
+	ts.fg_proc_len = 0
+	ts.last_fg_poll_sec = 0
+	ts.status = .Idle
+	ts.dirty = true
+
+	cwd := term_osc_cwd(ts)
+	if len(cwd) == 0 && ts.launch_cwd_len > 0 {
+		cwd = string(ts.launch_cwd_buf[:ts.launch_cwd_len])
+	}
+	return term_session_spawn(ts, .Shell, cwd)
+}
+
+// Non-blocking PTY drain + exit check + sync timeout + Diri 1.0 status reduction
+term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+	if ts == nil do return false
+	got_data := false
+	if ts.master_fd >= 0 {
+		buf: [16384]u8
+		for _ in 0 ..< 16 {
+			n := diri_fd_read_nonblock(ts.master_fd, raw_data(buf[:]), i32(len(buf)))
+			if n > 0 {
+				term_feed(ts, buf[:n], now_sec)
+				got_data = true
+			} else if n < 0 {
+				diri_os_unwatch_extra_fd(ts.master_fd)
+				diri_fd_close(ts.master_fd)
+				ts.master_fd = -1
+				ts.exited = true
+				break
+			} else {
+				break
+			}
+		}
+	}
+	if ts.pid > 0 && !ts.exited {
+		code: i32
+		if diri_proc_wait_nonblock(ts.pid, &code) == 1 {
+			ts.exited = true
+			ts.exit_code = code
+			ts.pid = -1
+		}
+	}
+	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
+	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
+	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic {
+		if term_fallback_to_shell(ts) {
+			got_data = true
+		}
+	}
+	_ = term_flush_expired_sync(ts, now_sec)
+	term_update_agent_and_status(ts, now_sec)
+	ts.dirty = false
+	return got_data
+}
+
+// ── Native Metal GPU Terminal Pane Renderer (Pixel-Snapped, Seamless Quads!) ─
+
+term_rgb_to_color :: proc(rgb: u32, alpha: f32 = 1.0) -> Color {
+	return Color{
+		f32((rgb >> 16) & 0xFF) / 255.0,
+		f32((rgb >> 8) & 0xFF) / 255.0,
+		f32(rgb & 0xFF) / 255.0,
+		alpha,
+	}
+}
+
+term_resolve_cell_fg :: proc(c: Term_Cell, default_fg, default_bg: Color, dark: bool) -> Color {
+	if (c.flags & TERM_FLAG_HIDDEN) != 0 {
+		return Color{0, 0, 0, 0}
+	}
+	inv := (c.flags & TERM_FLAG_INVERSE) != 0
+	fg := default_fg
+	if inv {
+		fg = ((c.flags & TERM_FLAG_BG_CUSTOM) != 0) ? term_rgb_to_color(c.bg) : default_bg
+	} else if (c.flags & TERM_FLAG_FG_CUSTOM) != 0 {
+		fg = term_rgb_to_color(c.fg)
+		// Diri 1.0 light-mode contrast guarantee on default background
+		if !dark && (c.flags & TERM_FLAG_BG_CUSTOM) == 0 {
+			fg = term_readable_light_fg(fg, default_bg, default_fg)
+		}
+	}
+	if (c.flags & TERM_FLAG_DIM) != 0 {
+		fg[3] *= 0.50
+	}
+	return fg
+}
+
+draw_terminal_pane :: proc(
+	dl: ^Draw_List,
+	ts: ^Term_Session,
+	vp: Rect,
+	focused: bool,
+	th: ^Theme,
+	elapsed_sec: f32,
+) -> bool {
+	if ts == nil || vp.w < 40 || vp.h < 30 do return false
+	ts.dark_mode_hint = th.dark
+	_ = term_flush_expired_sync(ts, elapsed_sec)
+
+	m := term_compute_viewport_metrics(vp)
+	term_session_resize(ts, m.cols, m.rows)
+
+	old := clip_push(dl, vp)
+	defer dl.clip = old
+
+	// Subtle OSC 9;4 progress bar along the top edge of the terminal viewport
+	if ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3 {
+		pcol := (ts.osc_progress_state == 2) ? Color{0.92, 0.34, 0.34, 0.85} : th.status_active
+		if ts.osc_progress_state == 3 {
+			t := f32(math.mod(f64(elapsed_sec * 0.75), 1.0))
+			bw := vp.w * 0.28
+			bx := vp.x + (vp.w + bw) * t - bw
+			draw_rect(dl, Rect{bx, vp.y, bw, 2.0}, pcol, 1.0)
+		} else {
+			frac := clamp(f32(ts.osc_progress_pct) / 100.0, 0.04, 1.0)
+			draw_rect(dl, Rect{vp.x, vp.y, vp.w * frac, 2.0}, pcol, 1.0)
+		}
+	}
+
+	sc := term_render_screen(ts)
+	sb_cnt := ts.use_alt ? 0 : len(ts.sb_lines)
+	sb_off := clamp(ts.scroll_offset, 0, sb_cnt)
+
+	ox := m.ox
+	oy := m.oy
+	cell_w := m.cell_w
+	cell_h := m.cell_h
+	font_pt := m.font_pt
+	default_fg := th.text
+	default_bg := surface_color(th, 1)
+	sel_col := th.dark ? Color{0.28, 0.42, 0.62, 0.38} : Color{0.18, 0.45, 0.82, 0.24}
+
+	sel_start, sel_end, has_sel := term_selection_normalized(ts.selection)
+
+	// Draw row by row (pixel-snapped backgrounds, selection overlays, geometric blocks/boxes, coalesced text runs!)
+	for vis_y in 0 ..< sc.rows {
+		row_b := term_cell_bounds(ox, oy, cell_w, cell_h, 0, vis_y)
+		if row_b.y1 < vp.y || row_b.y0 > vp.y + vp.h do continue
+
+		row_cells: []Term_Cell
+		if sb_off > 0 && vis_y < sb_off {
+			sb_idx := sb_cnt - sb_off + vis_y
+			if sb_idx >= 0 && sb_idx < sb_cnt {
+				row_cells = ts.sb_lines[sb_idx][:]
+			}
+		} else {
+			grid_y := vis_y - sb_off
+			if grid_y >= 0 && grid_y < sc.rows {
+				row_cells = sc.cells[grid_y * sc.cols : (grid_y + 1) * sc.cols]
+			}
+		}
+		if len(row_cells) == 0 do continue
+		nc := min(sc.cols, len(row_cells))
+
+		// Pass 1: Coalesced integer-snapped cell backgrounds (zero subpixel seams!)
+		x := 0
+		for x < nc {
+			c := row_cells[x]
+			inv := (c.flags & TERM_FLAG_INVERSE) != 0
+			has_bg := inv || ((c.flags & TERM_FLAG_BG_CUSTOM) != 0)
+			if !has_bg {
+				x += 1
+				continue
+			}
+			bg_col := default_bg
+			if inv {
+				bg_col = ((c.flags & TERM_FLAG_FG_CUSTOM) != 0) ? term_rgb_to_color(c.fg) : default_fg
+			} else {
+				bg_col = term_rgb_to_color(c.bg)
+			}
+			run_end := x + 1
+			for run_end < nc {
+				c2 := row_cells[run_end]
+				inv2 := (c2.flags & TERM_FLAG_INVERSE) != 0
+				has_bg2 := inv2 || ((c2.flags & TERM_FLAG_BG_CUSTOM) != 0)
+				if !has_bg2 || inv2 != inv || (inv ? (c2.fg != c.fg || ((c2.flags & TERM_FLAG_FG_CUSTOM) != (c.flags & TERM_FLAG_FG_CUSTOM))) : (c2.bg != c.bg)) {
+					break
+				}
+				run_end += 1
+			}
+			span_b := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, run_end - x)
+			draw_rect(dl, Rect{span_b.x0, span_b.y0, span_b.x1 - span_b.x0, span_b.y1 - span_b.y0}, bg_col)
+			x = run_end
+		}
+
+		// Pass 1.5: Selection highlight overlay for this row
+		if has_sel {
+			abs_row := term_window_to_abs_row(ts, vis_y)
+			if abs_row >= sel_start.row && abs_row <= sel_end.row {
+				sc0 := (abs_row == sel_start.row) ? clamp(sel_start.col, 0, nc) : 0
+				sc1 := (abs_row == sel_end.row) ? clamp(sel_end.col, 0, nc) : nc
+				if sc0 < sc1 {
+					sb := term_cell_bounds(ox, oy, cell_w, cell_h, sc0, vis_y, sc1 - sc0)
+					draw_rect(dl, Rect{sb.x0, sb.y0, sb.x1 - sb.x0, sb.y1 - sb.y0}, sel_col)
+				}
+			}
+		}
+
+		// Pass 2: Seamless Geometric Quads (Block Elements + Box Drawing) & Coalesced Text Runs
+		x = 0
+		for x < nc {
+			c := row_cells[x]
+			if (c.flags & TERM_FLAG_WIDE_CONT) != 0 {
+				x += 1
+				continue
+			}
+
+			fg_col := term_resolve_cell_fg(c, default_fg, default_bg, th.dark)
+			ul_col := ((c.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(c.ul_color) : fg_col
+
+			// Blank / hidden cells still draw underline/strikethrough if visible
+			if c.ch == ' ' || c.ch == 0 || (c.flags & TERM_FLAG_HIDDEN) != 0 {
+				if (c.flags & TERM_FLAG_HIDDEN) == 0 {
+					cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
+					if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
+						sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+					}
+					if (c.flags & TERM_FLAG_STRIKE) != 0 {
+						sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
+						term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
+					}
+				}
+				x += 1
+				continue
+			}
+
+			// Geometric Block Elements (U+2580..U+259F) & Box Drawing (U+2500..U+257F):
+			// Rendered directly as integer-snapped Metal quads -> ZERO gaps on Claude mascot & TUI boxes!
+			if term_is_geometric_glyph(c.ch) {
+				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
+				_ = term_draw_geometric_glyph(dl, c.ch, cb, fg_col)
+				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+				}
+				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
+					term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
+				}
+				x += 1
+				continue
+			}
+
+			// Wide character (2-column CJK / Emoji)
+			if (c.flags & TERM_FLAG_WIDE_LEAD) != 0 {
+				span := (x + 1 < nc && (row_cells[x + 1].flags & TERM_FLAG_WIDE_CONT) != 0) ? 2 : 1
+				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
+				enc, enc_n := utf8.encode_rune(c.ch)
+				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Mono)
+				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+				}
+				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
+					term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
+				}
+				x += span
+				continue
+			}
+
+			// Batch contiguous ASCII printable cells sharing identical style/color into one CoreText call
+			run_buf: [256]u8
+			run_len := 0
+			start_x := x
+			for x < nc && run_len < len(run_buf) - 6 {
+				c2 := row_cells[x]
+				if c2.ch == 0 || (c2.flags & (TERM_FLAG_WIDE_CONT | TERM_FLAG_WIDE_LEAD | TERM_FLAG_HIDDEN)) != 0 do break
+				if term_is_geometric_glyph(c2.ch) do break
+				if x > start_x && (c2.fg != c.fg || c2.bg != c.bg || c2.ul_color != c.ul_color || c2.flags != c.flags || c2.ul_style != c.ul_style || c2.link_id != c.link_id) do break
+				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
+				enc, enc_n := utf8.encode_rune(c2.ch)
+				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
+				run_len += enc_n
+				x += 1
+				if c2.ch > 0x7E do break
+			}
+			if run_len > 0 {
+				rb := term_cell_bounds(ox, oy, cell_w, cell_h, start_x, vis_y, x - start_x)
+				text_x := ox + f32(start_x) * cell_w
+				run_str := string(run_buf[:run_len])
+				box := Rect{rb.x0, rb.y0, max(cell_w, rb.x1 - rb.x0), rb.y1 - rb.y0}
+				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Mono)
+				if (c.flags & TERM_FLAG_BOLD) != 0 {
+					// Crisp +0.5pt Retina weight reinforcement (zero column width drift!)
+					bcol := fg_col; bcol[3] *= 0.45
+					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Mono)
+				}
+				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, sty, ul_col)
+				} else if c.link_id > 0 {
+					// Subtle dotted underline for OSC 8 hyperlinks
+					lcol := fg_col; lcol[3] *= 0.45
+					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, .Dotted, lcol)
+				}
+				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+					sy := math.round(rb.y0 + (rb.y1 - rb.y0) * 0.54)
+					term_draw_snapped_rect(dl, rb.x0, sy, rb.x1, sy + 1.0, fg_col)
+				}
+			}
+		}
+	}
+
+	// Pass 3: Live Cursor (DECSCUSR shapes: Block, Underline, Bar + steady/blinking + unfocused hollow!)
+	blink_anim := false
+	if ts.cursor_visible && sb_off == 0 && !ts.exited {
+		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
+		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
+		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
+		show_cur := true
+		if focused && ts.cursor_blink {
+			blink_anim = true
+			phase := math.mod(f64(elapsed_sec), 1.06)
+			show_cur = (phase < 0.58)
+		}
+		if show_cur {
+			cur_col := Color{th.text[0], th.text[1], th.text[2], 0.82}
+			switch ts.cursor_shape {
+			case .Block:
+				cr := Rect{cb.x0, cb.y0, max(2.0, cb.x1 - cb.x0), max(10.0, cb.y1 - cb.y0)}
+				if focused {
+					draw_rect(dl, cr, cur_col, 1.5)
+					cur_c := sc.cells[cy_row * sc.cols + cx_col]
+					if cur_c.ch > ' ' && (cur_c.flags & (TERM_FLAG_HIDDEN | TERM_FLAG_WIDE_CONT)) == 0 {
+						if term_is_geometric_glyph(cur_c.ch) {
+							_ = term_draw_geometric_glyph(dl, cur_c.ch, cb, default_bg)
+						} else {
+							enc, enc_n := utf8.encode_rune(cur_c.ch)
+							draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(cx_col) * cell_w, cr, font_pt, default_bg, .Mono)
+						}
+					}
+				} else {
+					draw_rect(dl, cr, Color{0, 0, 0, 0}, 1.5, th.text_muted, 1.0)
+				}
+			case .Underline:
+				ur := Rect{cb.x0, cb.y1 - 2.0, max(2.0, cb.x1 - cb.x0), 2.0}
+				draw_rect(dl, ur, focused ? cur_col : th.text_muted)
+			case .Bar:
+				br := Rect{cb.x0, cb.y0 + 1.0, 2.0, max(10.0, cb.y1 - cb.y0 - 2.0)}
+				draw_rect(dl, br, focused ? cur_col : th.text_muted, 1.0)
+			}
+		}
+	}
+
+	// Scrollback pill indicator when user scrolled up into terminal history
+	if sb_off > 0 {
+		pbuf: [32]u8
+		plbl := fmt.bprintf(pbuf[:], "↑ %d", sb_off)
+		pw := measure_text(plbl, 11.0, .Mono) + 18.0
+		pr := Rect{vp.x + vp.w - pw - 12.0, vp.y + vp.h - 32.0, pw, 22.0}
+		draw_surface(dl, pr, 3, 11.0, th, 1)
+		draw_text_center(dl, plbl, pr, 11.0, th.text_secondary, .Mono)
+	}
+
+	// Exited banner
+	if ts.exited {
+		ebuf: [64]u8
+		elbl := fmt.bprintf(ebuf[:], "Process exited (%d)", ts.exit_code)
+		ew := measure_text(elbl, 11.5, .Regular) + 22.0
+		er := Rect{vp.x + (vp.w - ew) * 0.5, vp.y + vp.h - 36.0, ew, 26.0}
+		draw_surface(dl, er, 3, 13.0, th, 1)
+		draw_text_center(dl, elbl, er, 11.5, th.text_muted, .Regular)
+	}
+
+	return ts.osc_progress_state == 3 || blink_anim
+}

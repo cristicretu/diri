@@ -1,0 +1,305 @@
+#ifndef DIRI_PLATFORM_H
+#define DIRI_PLATFORM_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    float x, y, w, h;
+    float r, g, b, a;
+    float border_r, border_g, border_b, border_a;
+    float corner_radius;
+    float border_width;
+    float shadow_blur;
+    float kind; // 0 = sdf rect, 1 = r8 glyph, 2 = analytical sdf shadow
+    float u0, v0, u1, v1;
+    float clip_x, clip_y, clip_w, clip_h;
+} DiriQuad;
+
+enum {
+    DIRI_EV_NONE = 0,
+    DIRI_EV_MOUSE_MOVE = 1,
+    DIRI_EV_MOUSE_DOWN = 2,
+    DIRI_EV_MOUSE_UP = 3,
+    DIRI_EV_SCROLL = 4,
+    DIRI_EV_KEY_DOWN = 5,
+    DIRI_EV_TEXT = 6,
+    DIRI_EV_IME_MARKED = 7,
+    DIRI_EV_RESIZE = 8,
+    DIRI_EV_RIGHT_MOUSE_DOWN = 9,
+    DIRI_EV_DRAG_UPDATE = 10,
+    DIRI_EV_DRAG_LEAVE = 11,
+    DIRI_EV_DROP_FILES = 12,
+};
+
+enum {
+    DIRI_KEY_UNKNOWN = 0,
+    DIRI_KEY_ESCAPE = 1,
+    DIRI_KEY_ENTER = 2,
+    DIRI_KEY_TAB = 3,
+    DIRI_KEY_BACKSPACE = 4,
+    DIRI_KEY_DELETE = 5,
+    DIRI_KEY_LEFT = 6,
+    DIRI_KEY_RIGHT = 7,
+    DIRI_KEY_UP = 8,
+    DIRI_KEY_DOWN = 9,
+    DIRI_KEY_HOME = 10,
+    DIRI_KEY_END = 11,
+    DIRI_KEY_SPACE = 12,
+    DIRI_KEY_A = 13,
+    DIRI_KEY_K = 14,
+    DIRI_KEY_L = 15,
+    DIRI_KEY_N = 16,
+    DIRI_KEY_COMMA = 17,
+    DIRI_KEY_B = 18,
+    DIRI_KEY_SLASH = 19,
+    DIRI_KEY_BACKSLASH = 20,
+    DIRI_KEY_C = 21,
+    DIRI_KEY_T = 22,
+    DIRI_KEY_W = 23,
+    DIRI_KEY_Z = 24,
+    DIRI_KEY_1 = 25,
+    DIRI_KEY_2 = 26,
+    DIRI_KEY_3 = 27,
+    DIRI_KEY_4 = 28,
+    DIRI_KEY_5 = 29,
+    DIRI_KEY_6 = 30,
+    DIRI_KEY_7 = 31,
+    DIRI_KEY_8 = 32,
+    DIRI_KEY_9 = 33,
+    DIRI_KEY_LBRACKET = 34,
+    DIRI_KEY_RBRACKET = 35,
+    DIRI_KEY_V = 36,
+    DIRI_KEY_J = 37,
+    DIRI_KEY_X = 38,
+    DIRI_KEY_EQUAL = 39,
+    DIRI_KEY_MINUS = 40,
+    DIRI_KEY_0 = 41,
+};
+
+typedef struct {
+    int32_t kind;
+    float x, y;
+    float dx, dy;
+    int32_t key;
+    uint32_t mods; // 1=shift, 2=ctrl, 4=alt, 8=cmd
+    char text[64];
+    int32_t text_len;
+} DiriEvent;
+
+typedef struct {
+    float u0, v0, u1, v1;
+    float w, h;
+    float bearing_x, bearing_y;
+    float advance;
+} DiriGlyph;
+
+typedef struct {
+    float u0, v0, u1, v1;
+    float x, y, w, h; // Offset from string origin (x, baseline_y)
+} DiriShapedGlyph;
+
+typedef struct {
+    float frame_ms;
+    float input_to_submit_ms;
+    float rss_mb;
+    uint32_t quad_count;
+    uint32_t atlas_glyphs;
+    float first_frame_ms;
+} DiriMetrics;
+
+typedef struct {
+    float x, y, w, h;
+} DiriScreenRect;
+
+typedef void (*DiriVoidFn)(void *ctx);
+
+// Odin exports this single entry callback; platform calls it on every event / animation tick.
+// Returns true if another animation frame is requested (otherwise platform drops to 0 Hz idle!).
+typedef bool (*DiriFrameFn)(
+    const DiriEvent *events,
+    int32_t event_count,
+    float width,
+    float height,
+    float dt,
+    DiriQuad *out_quads,
+    int32_t max_quads,
+    int32_t *out_quad_count,
+    float *out_bg_rgba,
+    bool *out_dark_chrome,
+    float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
+);
+
+void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
+// font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
+int32_t diri_os_shape_text(
+    const char *utf8,
+    int32_t utf8_len,
+    float size_pt,
+    int32_t font_style,
+    DiriShapedGlyph *out_glyphs,
+    int32_t max_glyphs,
+    float *out_width
+);
+float diri_os_line_height(float size_pt, int32_t font_style);
+void diri_os_get_metrics(DiriMetrics *out);
+void diri_os_set_cursor(int32_t cursor_kind); // 0=arrow, 1=pointer, 2=ibeam, 3=ew-resize
+int32_t diri_os_device_name(char *out_buf, int32_t buf_cap);
+// Renders crisp Retina CoreGraphics Bezier agent brand logos into the Metal R8 atlas:
+// logo_id: 0=Claude, 1=Codex/OpenAI, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
+bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph);
+bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph);
+float diri_os_titlebar_center_y(void);
+void diri_os_set_ui_zoom(float zoom);
+float diri_os_get_ui_zoom(void);
+float diri_os_first_frame_ms(void);
+void diri_os_begin_titlebar_drag(void);
+void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx);
+void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
+void diri_os_request_render(void);
+DiriScreenRect diri_clamp_window_frame(
+    DiriScreenRect desired,
+    const DiriScreenRect *screens,
+    int32_t screen_count,
+    float min_w,
+    float min_h
+);
+bool diri_parse_window_frame_json(
+    const char *json,
+    DiriScreenRect *out_rect,
+    bool *out_zoomed,
+    bool *out_fullscreen
+);
+int32_t diri_format_window_frame_json(
+    DiriScreenRect rect,
+    bool zoomed,
+    bool fullscreen,
+    char *out_buf,
+    int32_t cap
+);
+void diri_os_watch_fd(int32_t fd);
+void diri_os_watch_extra_fd(int32_t fd);
+void diri_os_unwatch_extra_fd(int32_t fd);
+void diri_os_set_anim_fps(int32_t fps);
+void diri_os_open_url(const char *url);
+void diri_os_clipboard_set(const char *utf8, int32_t len);
+int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
+int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
+int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap);
+void    diri_os_clear_dropped_paths(void);
+int32_t diri_os_pick_files(char *out_buf, int32_t cap);
+int32_t diri_os_probe_path(const char *path);
+int32_t diri_os_pick_folder(char *out_buf, int32_t cap);
+int64_t diri_os_local_day_start_unix(void);
+
+typedef struct {
+    char conversation_id[64];
+    char title[160];
+    char workspace_uris[512];
+    char first_user[320];
+    int64_t last_modified_unix;
+} DiriAgyConv;
+
+// Read-only lookup of Antigravity CLI root conversations from conversation_summaries.db
+int32_t diri_os_agy_load_conversations(
+    const char *db_path,
+    DiriAgyConv *out_items,
+    int32_t max_items
+);
+// Async image atlas loader for Markdown ![alt](url) previews:
+// Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
+int32_t diri_os_image_slot(
+    const char *url,
+    float *out_w,
+    float *out_h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+);
+
+// macOS Sparkle 2 dynamic bridge + NSURLSession Appcast fallback (src/sparkle_bridge.m)
+void    diri_os_updater_init(void);
+bool    diri_os_updater_has_sparkle(void);
+bool    diri_os_updater_can_check(void);
+void    diri_os_updater_check_for_updates(void);
+int32_t diri_os_updater_fetch_appcast(const char *url, char *out_buf, int32_t cap);
+int32_t diri_os_app_version(char *out_buf, int32_t cap);
+int32_t diri_os_app_build(char *out_buf, int32_t cap);
+
+// Native macOS WKWebView Browser preview bridge (src/browser_bridge.m)
+#ifndef DIRI_BROWSER_STATE_DEFINED
+#define DIRI_BROWSER_STATE_DEFINED
+typedef struct {
+    char url[512];
+    char title[160];
+    bool can_go_back;
+    bool can_go_forward;
+    bool is_loading;
+    float progress;
+    char error_text[256];
+} DiriBrowserState;
+#endif
+
+int32_t diri_os_browser_create(const char *initial_url);
+void    diri_os_browser_destroy(int32_t slot);
+void    diri_os_browser_navigate(int32_t slot, const char *url);
+void    diri_os_browser_reload(int32_t slot);
+void    diri_os_browser_stop(int32_t slot);
+void    diri_os_browser_go_back(int32_t slot);
+void    diri_os_browser_go_forward(int32_t slot);
+void    diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);
+void    diri_os_browser_hide_all(void);
+void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_slot_b, int32_t active_slot_c, int32_t active_slot_d);
+bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
+
+// Native macOS Voice Bridge: AVSpeechSynthesizer TTS + SFSpeechRecognizer / AVAudioEngine STT (src/voice_bridge.m)
+void    diri_os_tts_speak(const char *utf8, float rate);
+void    diri_os_tts_enqueue(const char *utf8, float rate);
+void    diri_os_tts_speak_with_voice(const char *utf8, float rate, const char *voice_id);
+void    diri_os_tts_stop(void);
+bool    diri_os_tts_is_speaking(void);
+bool    diri_os_stt_start(void);
+void    diri_os_stt_stop(void);
+bool    diri_os_stt_is_listening(void);
+float   diri_os_stt_audio_level(void);
+int32_t diri_os_stt_poll_transcript(char *out_buf, int32_t cap, bool *out_is_final);
+int32_t diri_os_stt_last_error(char *out_buf, int32_t cap);
+void    diri_os_voice_permission_status(bool *out_mic_granted, bool *out_speech_granted);
+
+// Reactive Event Engine Bridge: Crypto HMAC, Loopback HTTP Webhook Listener, Slack Socket Mode, Outbound HTTP POST (src/events_bridge.m)
+void    diri_crypto_hmac_sha256_hex(const uint8_t *secret, int32_t secret_len, const uint8_t *data, int32_t data_len, char *out_hex65);
+void    diri_crypto_hmac_sha1_hex(const uint8_t *secret, int32_t secret_len, const uint8_t *data, int32_t data_len, char *out_hex41);
+bool    diri_crypto_const_eq(const uint8_t *a, int32_t a_len, const uint8_t *b, int32_t b_len);
+
+typedef struct {
+    const char *method;
+    const char *path;
+    const char *headers_flat;
+    int32_t headers_flat_len;
+    const uint8_t *body;
+    int32_t body_len;
+} DiriWebhookRequest;
+
+typedef struct {
+    int32_t status_code;
+    char body[4096];
+    int32_t body_len;
+} DiriWebhookResponse;
+
+typedef void (*DiriWebhookHandlerFn)(const DiriWebhookRequest *req, DiriWebhookResponse *resp, void *ctx);
+
+int32_t diri_webhook_server_start(int32_t port);
+void    diri_webhook_server_stop(void);
+int32_t diri_webhook_server_listen_fd(void);
+int32_t diri_webhook_server_port(void);
+int32_t diri_webhook_server_poll(DiriWebhookHandlerFn handler, void *ctx);
+
+bool    diri_slack_socket_start(const char *app_token, const char *bot_token);
+void    diri_slack_socket_stop(void);
+int32_t diri_slack_socket_poll_event(char *out_buf, int32_t cap);
+int32_t diri_slack_socket_status(char *out_err_buf, int32_t err_cap);
+
+int32_t diri_http_post_json(const char *url, const char *auth_header, const char *extra_headers, const char *body, int32_t body_len, char *out_resp, int32_t resp_cap);
+
+#endif

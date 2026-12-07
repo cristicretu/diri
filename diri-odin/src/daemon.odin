@@ -1,0 +1,2743 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:testing"
+
+Daemon_Client_Conn :: struct {
+	fd:     i32,
+	rx_buf: [dynamic]u8,
+}
+
+Daemon_Tool_Step_Ref :: struct {
+	id_buf:   [64]u8,
+	id_len:   int,
+	step_idx: int,
+}
+
+Daemon_Job :: struct {
+	thread_id:       string,
+	msg_idx:         int,
+	provider:        Agent_Provider,
+	model_id:        string,
+	pid:             i32,
+	stdout_fd:       i32,
+	stderr_fd:       i32,
+	out_buf:         [dynamic]u8,
+	err_buf:         [dynamic]u8,
+	got_text_delta:  bool,
+	need_para_break: bool,
+	had_tool_steps:  bool,
+	turn_text_start: int,
+	started_at:      i64,
+	duration_ms:     i64,
+	tool_steps:      [64]Daemon_Tool_Step_Ref,
+	tool_step_count: int,
+	stopped_by_user:     bool,
+	superseded_by_steer: bool,
+	exited:              bool,
+	exit_code:           i32,
+}
+
+Daemon_Title_Job :: struct {
+	thread_id: string,
+	pid:       i32,
+	stdout_fd: i32,
+	stderr_fd: i32,
+	out_buf:   [dynamic]u8,
+	exited:    bool,
+	exit_code: i32,
+}
+
+Closed_Thread_Entry :: struct {
+	orig_idx: int,
+	thread:   Store_Thread,
+}
+
+Daemon :: struct {
+	listen_fd:      i32,
+	sock_path:      string,
+	state_path:     string,
+	state:          Store_State,
+	clients:        [dynamic]Daemon_Client_Conn,
+	jobs:           [dynamic]Daemon_Job,
+	title_jobs:     [dynamic]Daemon_Title_Job,
+	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
+	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
+	closed_redo:    [dynamic]string,              // Redo stack of restored thread IDs (⌘⇧Z!)
+	events:         Event_Engine,                 // Pine-inspired Reactive Event Engine
+	next_seq:       i64,
+	quit_requested: bool,
+}
+
+daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
+	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
+	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
+	delete(j.thread_id)
+	delete(j.out_buf)
+	j^ = {stdout_fd = -1, stderr_fd = -1}
+}
+
+// Instant provisional title before async LLM rename completes: strips raw URLs & newlines cleanly!
+clean_provisional_title :: proc(prompt: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	saw_slack := false
+	saw_pr := false
+	saw_url := false
+
+	rest := strings.trim_space(prompt)
+	i := 0
+	prev_sp := true
+	for i < len(rest) && strings.builder_len(sb) < 56 {
+		// Skip raw http(s):// URLs so sidebar doesn't show "fix this https://anaralabsteam.slack.c..."
+		if strings.has_prefix(rest[i:], "http://") || strings.has_prefix(rest[i:], "https://") {
+			j := i
+			for j < len(rest) && rest[j] > ' ' {
+				j += 1
+			}
+			u := rest[i:j]
+			if strings.contains(u, "slack.com/") do saw_slack = true
+			else if strings.contains(u, "github.com/") && strings.contains(u, "/pull/") do saw_pr = true
+			else do saw_url = true
+			i = j
+			continue
+		}
+		b := rest[i]
+		if b == '\r' || b == '\n' || b == '\t' || b == ' ' {
+			if !prev_sp && strings.builder_len(sb) > 0 {
+				strings.write_byte(&sb, ' ')
+				prev_sp = true
+			}
+		} else if b >= 0x20 {
+			strings.write_byte(&sb, b)
+			prev_sp = false
+		}
+		i += 1
+	}
+
+	cleaned := strings.trim_space(strings.to_string(sb))
+	// Strip trivial filler phrases when a Slack/PR link was the actual subject
+	low := strings.to_lower(cleaned, context.temp_allocator)
+	if len(cleaned) == 0 || low == "fix this" || low == "fix this and this" || low == "check this" || low == "look at this" {
+		if saw_slack do return strings.clone("Slack thread follow-up", allocator)
+		if saw_pr do return strings.clone("Pull request review", allocator)
+		if saw_url do return strings.clone("Link investigation", allocator)
+		return strings.clone("New thread", allocator)
+	}
+	return strings.clone(cleaned, allocator)
+}
+
+sanitize_generated_title :: proc(raw: string, allocator := context.temp_allocator) -> (string, bool) {
+	// Take first non-empty line, strip surrounding quotes/markdown/trailing punctuation
+	rest := raw
+	chosen := ""
+	for line in strings.split_lines_iterator(&rest) {
+		tr := strings.trim_space(line)
+		if len(tr) == 0 do continue
+		chosen = tr
+		break
+	}
+	if len(chosen) == 0 do return "", false
+	chosen = strings.trim_left(chosen, "#*- \"'`")
+	chosen = strings.trim_right(chosen, " *\"'`.,:;!?")
+	chosen = strings.trim_space(chosen)
+	if len(chosen) < 3 do return "", false
+	if len(chosen) > 64 {
+		// Trim cleanly on UTF-8 boundary
+		k := 64
+		for k > 0 && (chosen[k] & 0xC0) == 0x80 do k -= 1
+		chosen = strings.trim_space(chosen[:k])
+	}
+	return strings.clone(chosen, allocator), len(chosen) >= 3
+}
+
+daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
+	if len(thread_id) == 0 || len(prompt) == 0 do return
+	snip := prompt
+	if len(snip) > 480 {
+		k := 480
+		for k > 0 && (snip[k] & 0xC0) == 0x80 do k -= 1
+		snip = snip[:k]
+	}
+	title_prompt := fmt.tprintf(
+		"Generate a concise 3 to 5 word title summarizing this coding request. Output ONLY the plain title, no quotes, no markdown, no period at the end:\n\n%s",
+		snip,
+	)
+
+	// Fast lightweight Haiku call (non-persisted, ~1s, zero impact on user turn!)
+	argv := [9]cstring{
+		"claude",
+		"-p",
+		"--model", "haiku",
+		"--no-session-persistence",
+		"--output-format", "text",
+		strings.clone_to_cstring(title_prompt, context.temp_allocator),
+		nil,
+	}
+	pid: i32 = -1
+	out_fd: i32 = -1
+	err_fd: i32 = -1
+	if diri_proc_spawn_argv(raw_data(argv[:]), "", &pid, &out_fd, &err_fd) != 0 {
+		// Fallback to Antigravity CLI print mode if `claude` is unavailable
+		argv2 := [4]cstring{
+			"agy",
+			"-p",
+			strings.clone_to_cstring(title_prompt, context.temp_allocator),
+			nil,
+		}
+		if diri_proc_spawn_argv(raw_data(argv2[:]), "", &pid, &out_fd, &err_fd) != 0 {
+			return
+		}
+	}
+	append(&d.title_jobs, Daemon_Title_Job{
+		thread_id = strings.clone(thread_id),
+		pid       = pid,
+		stdout_fd = out_fd,
+		stderr_fd = err_fd,
+	})
+}
+
+daemon_job_destroy :: proc(j: ^Daemon_Job) {
+	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
+	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
+	delete(j.thread_id)
+	delete(j.model_id)
+	delete(j.out_buf)
+	delete(j.err_buf)
+	j^ = {stdout_fd = -1, stderr_fd = -1}
+}
+
+daemon_send_line :: proc(fd: i32, line: string) -> bool {
+	if fd < 0 do return false
+	bytes := transmute([]u8)line
+	if diri_fd_write_all(fd, raw_data(bytes), i32(len(bytes))) != 0 do return false
+	nl := u8('\n')
+	return diri_fd_write_all(fd, &nl, 1) == 0
+}
+
+daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
+	i := 0
+	for i < len(d.clients) {
+		if !daemon_send_line(d.clients[i].fd, line) {
+			diri_fd_close(d.clients[i].fd)
+			delete(d.clients[i].rx_buf)
+			ordered_remove(&d.clients, i)
+		} else {
+			i += 1
+		}
+	}
+}
+
+daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
+	store_state_write_json(&sb, &d.state, true)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+daemon_broadcast_state :: proc(d: ^Daemon) {
+	line := daemon_build_state_event(d, context.temp_allocator)
+	daemon_broadcast_line(d, line)
+}
+
+daemon_build_events_state_event :: proc(d: ^Daemon, ev_name := "events_state", allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, "{\"ev\":")
+	json_write_str(&sb, ev_name)
+	strings.write_string(&sb, ",\"events\":")
+	events_build_state_payload_json(&d.events, &sb)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+daemon_broadcast_events_state :: proc(d: ^Daemon) {
+	line := daemon_build_events_state_event(d, "events_state", context.temp_allocator)
+	daemon_broadcast_line(d, line)
+}
+
+daemon_save_events_config :: proc(d: ^Daemon) {
+	if len(d.events.config_path) > 0 {
+		_ = events_config_save_atomic(d.events.config_path, &d.events.config)
+	}
+}
+
+daemon_save_state :: proc(d: ^Daemon) {
+	if len(d.state_path) > 0 {
+		store_state_save_atomic(d.state_path, &d.state)
+	}
+}
+
+daemon_broadcast_delta :: proc(d: ^Daemon, thread_id: string, msg_idx: int, text: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"delta\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"text\":", msg_idx)
+	json_write_str(&sb, text)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_replace_text :: proc(d: ^Daemon, thread_id: string, msg_idx: int, text: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"replace_text\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"text\":", msg_idx)
+	json_write_str(&sb, text)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_step :: proc(d: ^Daemon, thread_id: string, msg_idx: int, step: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"step\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"step\":", msg_idx)
+	json_write_str(&sb, step)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_replace_step :: proc(d: ^Daemon, thread_id: string, msg_idx, step_idx: int, step: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"replace_step\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"step_idx\":%d,\"step\":", msg_idx, step_idx)
+	json_write_str(&sb, step)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_split_pane :: proc(d: ^Daemon, direction, session_id, target_session_id: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"split_pane\",\"direction\":")
+	json_write_str(&sb, len(direction) > 0 ? direction : "right")
+	strings.write_string(&sb, ",\"session_id\":")
+	json_write_str(&sb, session_id)
+	strings.write_string(&sb, ",\"target_session_id\":")
+	json_write_str(&sb, target_session_id)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, split, target_session_id: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"open_tool_tab\",\"kind\":")
+	json_write_str(&sb, kind)
+	strings.write_string(&sb, ",\"url\":")
+	json_write_str(&sb, url)
+	strings.write_string(&sb, ",\"note_id\":")
+	json_write_str(&sb, note_id)
+	strings.write_string(&sb, ",\"title\":")
+	json_write_str(&sb, title)
+	strings.write_string(&sb, ",\"split\":")
+	json_write_str(&sb, len(split) > 0 ? split : "right")
+	strings.write_string(&sb, ",\"target_session_id\":")
+	json_write_str(&sb, target_session_id)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
+	wsecs := 0
+	if msg_idx >= 0 && msg_idx < len(t.messages) {
+		wsecs = t.messages[msg_idx].worked_secs
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"done\",\"thread_id\":")
+	json_write_str(&sb, t.id)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"error\":", msg_idx, wsecs)
+	json_write_str(&sb, t.last_error)
+	strings.write_string(&sb, ",\"claude_sid\":")
+	json_write_str(&sb, t.claude_sid)
+	strings.write_string(&sb, ",\"codex_sid\":")
+	json_write_str(&sb, t.codex_sid)
+	strings.write_string(&sb, ",\"gemini_sid\":")
+	json_write_str(&sb, t.gemini_sid)
+	strings.write_string(&sb, ",\"last_provider\":")
+	json_write_str(&sb, t.last_provider)
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
+	for &j, idx in d.jobs {
+		if j.thread_id == thread_id do return idx
+	}
+	return -1
+}
+
+daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
+	ji := daemon_find_job(d, thread_id)
+	if ji >= 0 {
+		d.jobs[ji].stopped_by_user = true
+		diri_proc_kill_group(d.jobs[ji].pid)
+	}
+}
+
+// Immediately supersedes a running job for T3 Code-style live Steering:
+// kills the old process group, detaches its pipes & removes it from `d.jobs` immediately
+// so its exit can NEVER clobber the newly launched steering turn's `running = true` state,
+// and queues its PID for async non-blocking reaping (zero zombies!).
+daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
+	ji := daemon_find_job(d, thread_id)
+	if ji < 0 do return false
+	job := &d.jobs[ji]
+	tidx := store_find_thread(&d.state, thread_id)
+	if tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
+		msg := &d.state.threads[tidx].messages[job.msg_idx]
+		if job.started_at > 0 && msg.worked_secs <= 0 {
+			elapsed := int(diri_now_unix() - job.started_at)
+			if elapsed > 0 || len(msg.steps) > 0 {
+				msg.worked_secs = max(1, elapsed)
+			}
+		}
+		if len(strings.trim_space(msg.text)) == 0 {
+			delete(msg.text)
+			msg.text = strings.clone("(Steered)")
+		}
+	}
+	if job.pid > 0 {
+		diri_proc_kill_group(job.pid)
+		ec: i32 = 0
+		if diri_proc_wait_nonblock(job.pid, &ec) == 0 {
+			append(&d.reap_pids, job.pid)
+		}
+	}
+	daemon_job_destroy(job)
+	ordered_remove(&d.jobs, ji)
+	return true
+}
+
+daemon_enqueue_message :: proc(
+	d: ^Daemon,
+	tidx: int,
+	spec: Model_Spec,
+	prompt: string,
+	req_cwd: string,
+	attachments: []string,
+) -> string {
+	if tidx < 0 || tidx >= len(d.state.threads) do return ""
+	th := &d.state.threads[tidx]
+	d.next_seq += 1
+	qid := fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq)
+	qm := Queued_Message{
+		id        = qid,
+		prompt    = strings.clone(prompt),
+		model_id  = strings.clone(spec.id),
+		cwd       = strings.clone(req_cwd),
+		queued_at = diri_now_unix(),
+	}
+	for att in attachments {
+		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
+	}
+	append(&th.queued, qm)
+	th.updated_at = diri_now_unix()
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+	return th.queued[len(th.queued) - 1].id
+}
+
+daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
+	if tidx < 0 || tidx >= len(d.state.threads) do return false
+	th := &d.state.threads[tidx]
+	if qidx < 0 || qidx >= len(th.queued) do return false
+	queued_message_destroy(&th.queued[qidx])
+	ordered_remove(&th.queued, qidx)
+	th.updated_at = diri_now_unix()
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+	return true
+}
+
+daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool) -> bool {
+	if tidx < 0 || tidx >= len(d.state.threads) do return false
+	th := &d.state.threads[tidx]
+	if qidx < 0 || qidx >= len(th.queued) do return false
+
+	q := th.queued[qidx]
+	ordered_remove(&th.queued, qidx)
+	defer queued_message_destroy(&q)
+
+	prompt_tmp := strings.clone(q.prompt, context.temp_allocator)
+	mid_tmp := strings.clone(len(q.model_id) > 0 ? q.model_id : th.model_id, context.temp_allocator)
+	cwd_tmp := strings.clone(len(q.cwd) > 0 ? q.cwd : th.cwd, context.temp_allocator)
+	atts_tmp := make([]string, len(q.attachments), context.temp_allocator)
+	for a, i in q.attachments {
+		atts_tmp[i] = strings.clone(a, context.temp_allocator)
+	}
+	spec := model_spec_by_id(len(mid_tmp) > 0 ? mid_tmp : DEFAULT_MODEL_ID)
+	if is_steer {
+		_ = daemon_supersede_active_job(d, th.id)
+	}
+	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false)
+	return true
+}
+
+daemon_maybe_drain_next_queued :: proc(d: ^Daemon, thread_id: string) -> bool {
+	tidx := store_find_thread(&d.state, thread_id)
+	if tidx < 0 do return false
+	th := &d.state.threads[tidx]
+	if th.running || daemon_find_job(d, th.id) >= 0 || len(th.queued) == 0 do return false
+	return daemon_pop_and_launch_queued(d, tidx, 0, false)
+}
+
+// UTF-8 safe byte truncation for compact context excerpts
+@(private = "file")
+truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
+	if len(s) <= max_bytes do return s
+	cut := max_bytes
+	for cut > 0 && (s[cut] & 0xC0) == 0x80 {
+		cut -= 1
+	}
+	return s[:cut]
+}
+
+// Cache-efficient context passing for `@mention` child threads:
+// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 6 non-empty
+//   parent messages (~3.6 KiB max, skipping noisy tool steps) so `@Haiku do this` knows
+//   what "this" refers to without paying for full transcript replay.
+// - Turn 2+ (synced_count > 0): injects ONLY new parent messages since the last sync
+//   (excluding this child's own mirrored messages). If nothing new happened on parent,
+//   returns `raw_prompt` unchanged so `--resume` keeps 100% prompt-cache prefix hits!
+build_mention_context_prompt :: proc(
+	parent: ^Store_Thread,
+	child_id: string,
+	synced_count: int,
+	raw_prompt: string,
+	allocator := context.temp_allocator,
+) -> (cli_prompt: string, new_synced_count: int) {
+	if parent == nil {
+		return raw_prompt, 0
+	}
+	total := len(parent.messages)
+	if total == 0 {
+		return raw_prompt, 0
+	}
+
+	is_first_sync := synced_count <= 0
+	start_idx := is_first_sync ? max(0, total - 6) : clamp(synced_count, 0, total)
+	if !is_first_sync && total - start_idx > 4 {
+		start_idx = total - 4
+	}
+
+	max_per_msg := is_first_sync ? 700 : 500
+	max_total := is_first_sync ? 3600 : 2000
+
+	ctx_sb: strings.Builder
+	strings.builder_init(&ctx_sb, allocator)
+	added := 0
+
+	for i in start_idx ..< total {
+		m := &parent.messages[i]
+		// Never echo this child's own mirrored messages/tags back to itself!
+		if len(child_id) > 0 && m.mention.child_thread_id == child_id do continue
+		txt := strings.trim_space(m.text)
+		if len(txt) == 0 do continue
+
+		clipped := truncate_utf8_bytes(txt, max_per_msg)
+		truncated := len(clipped) < len(txt)
+		if strings.builder_len(ctx_sb) + len(clipped) + 48 > max_total {
+			if added > 0 do break
+			clipped = truncate_utf8_bytes(txt, max(120, max_total - 48))
+			truncated = len(clipped) < len(txt)
+		}
+
+		who := "User"
+		if !m.from_user {
+			mid := len(m.model_id) > 0 ? m.model_id : parent.model_id
+			who = model_spec_by_id(mid).label
+		}
+		if added > 0 do strings.write_byte(&ctx_sb, '\n')
+		strings.write_string(&ctx_sb, who)
+		strings.write_string(&ctx_sb, ": ")
+		strings.write_string(&ctx_sb, clipped)
+		if truncated do strings.write_string(&ctx_sb, "…")
+		added += 1
+	}
+
+	if added == 0 {
+		return raw_prompt, total
+	}
+
+	out_sb: strings.Builder
+	strings.builder_init(&out_sb, allocator)
+	if is_first_sync {
+		strings.write_string(&out_sb, "[Shared conversation context from parent thread:]\n")
+	} else {
+		strings.write_string(&out_sb, "[New parent conversation updates since your last turn:]\n")
+	}
+	strings.write_string(&out_sb, strings.to_string(ctx_sb))
+	strings.write_string(&out_sb, "\n\n[Task for you:]\n")
+	strings.write_string(&out_sb, raw_prompt)
+	return strings.to_string(out_sb), total
+}
+
+daemon_launch_thread_turn :: proc(
+	d: ^Daemon,
+	tidx: int,
+	spec: Model_Spec,
+	prompt: string,
+	req_cwd: string,
+	attachments: []string,
+	is_new_thread: bool,
+	user_mention: Message_Mention_Info = {},
+	cli_prompt_override: string = "",
+) {
+	if tidx < 0 || tidx >= len(d.state.threads) do return
+	th := &d.state.threads[tidx]
+	if daemon_find_job(d, th.id) >= 0 {
+		_ = daemon_supersede_active_job(d, th.id)
+	}
+
+	// Build effective prompt BEFORE appending the new user+assistant messages!
+	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
+	// while keeping `Store_Message.text` clean with the user's raw prompt!
+	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
+	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
+
+	// Update thread metadata
+	delete(th.model_id)
+	th.model_id = strings.clone(spec.id)
+	if len(req_cwd) > 0 && th.cwd != req_cwd {
+		delete(th.cwd)
+		th.cwd = strings.clone(req_cwd)
+	}
+	delete(th.last_error)
+	th.last_error = ""
+	th.running = true
+	now := diri_now_unix()
+	th.updated_at = now
+	if len(th.title) == 0 {
+		th.title = clean_provisional_title(prompt, context.allocator)
+	}
+
+	// Remember user's chosen default model for root threads
+	if len(th.parent_id) == 0 && d.state.prefs.default_model != spec.id {
+		delete(d.state.prefs.default_model)
+		d.state.prefs.default_model = strings.clone(spec.id)
+	}
+
+	// Append user message (with optional attachments & mention metadata) + streaming assistant placeholder
+	user_msg := Store_Message{
+		from_user = true,
+		model_id  = strings.clone(spec.id),
+		text      = strings.clone(prompt),
+		mention   = user_mention,
+	}
+	for att in attachments {
+		if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
+	}
+	append(&th.messages, user_msg)
+	append(&th.messages, Store_Message{
+		from_user  = false,
+		model_id   = strings.clone(spec.id),
+		text       = strings.clone(""),
+		started_at = now,
+	})
+	msg_idx := len(th.messages) - 1
+
+	// Resolve working directory: explicit cwd -> thread saved cwd -> group path -> empty
+	cwd := req_cwd
+	if len(cwd) == 0 && len(th.cwd) > 0 {
+		cwd = th.cwd
+	}
+	if len(cwd) == 0 && th.group_idx >= 0 && th.group_idx < len(d.state.groups) {
+		cwd = d.state.groups[th.group_idx].path
+	}
+
+	// Persist immediately and notify all connected GUI/TUI clients
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+
+	// Spawn async background LLM title rename (T3 Code style: renames sidebar & header automatically!)
+	if is_new_thread && len(th.parent_id) == 0 {
+		daemon_spawn_title_job(d, th.id, prompt)
+	}
+
+	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
+	inj := mcp_inject_env_and_args(
+		mcp_target_from_provider(spec.provider),
+		Mcp_Inject_Spec{
+			sock_path         = d.sock_path,
+			session_id        = th.id,
+			parent_session_id = th.parent_id,
+		},
+		true,
+		context.temp_allocator,
+	)
+	extra := make([dynamic]string, 0, len(inj.extra_args) + 4, context.temp_allocator)
+	for ea in inj.extra_args do append(&extra, ea)
+
+	// Also inject Diri Computer Use MCP automatically if cua-driver is installed!
+	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+		switch spec.provider {
+		case .Claude:
+			if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+				if written, ok := mcp_write_config_file_atomic(
+					mcp_default_inject_dir(context.temp_allocator),
+					"cua-mcp.json",
+					cua_json,
+					context.temp_allocator,
+				); ok {
+					append(&extra, "--mcp-config")
+					append(&extra, written)
+				}
+			}
+		case .Codex:
+			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
+				for ca in cua_args do append(&extra, ca)
+			}
+		case .Gemini:
+			// Agy inherits MCP servers from its config or --mcp-config
+		}
+	}
+
+	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
+	sid := thread_provider_sid(th, spec.provider)
+	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:])
+	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
+
+	pid: i32 = -1
+	out_fd: i32 = -1
+	err_fd: i32 = -1
+	if diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd) != 0 {
+		th.running = false
+		th.last_error = strings.clone(fmt.tprintf("Failed to launch %s CLI", spec.label))
+		daemon_save_state(d)
+		daemon_broadcast_done(d, th, msg_idx)
+		daemon_broadcast_state(d)
+		return
+	}
+
+	append(&d.jobs, Daemon_Job{
+		thread_id  = strings.clone(th.id),
+		msg_idx    = msg_idx,
+		provider   = spec.provider,
+		model_id   = strings.clone(spec.id),
+		pid        = pid,
+		stdout_fd  = out_fd,
+		stderr_fd  = err_fd,
+		started_at = now,
+	})
+}
+
+daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
+	atts := make([dynamic]string, 0, 4, allocator)
+	if av, ok := obj["attachments"]; ok {
+		if aarr, is_a := av.(json.Array); is_a {
+			for item in aarr {
+				if s, is_s := item.(json.String); is_s {
+					tr := strings.trim_space(s)
+					if len(tr) > 0 do append(&atts, tr)
+				}
+			}
+		}
+	}
+	return atts[:]
+}
+
+daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
+	prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
+	atts := daemon_extract_attachments(obj, context.temp_allocator)
+	if len(prompt) == 0 && len(atts) == 0 do return
+	if len(prompt) == 0 && len(atts) > 0 {
+		prompt = "Please review the attached files."
+	}
+
+	req_tid := json_obj_str(obj, "thread_id", "")
+	group_idx := json_obj_int(obj, "group_idx", 0)
+	model_id := json_obj_str(obj, "model_id", "")
+	if len(model_id) == 0 {
+		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	}
+	spec := model_spec_by_id(model_id)
+	req_cwd := json_obj_str(obj, "cwd", "")
+	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+
+	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
+	tidx := len(req_tid) > 0 ? store_find_thread(&d.state, req_tid) : -1
+	is_new_thread := false
+	if tidx < 0 {
+		is_new_thread = true
+		d.next_seq += 1
+		new_id := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+		prov_title := clean_provisional_title(prompt, context.allocator)
+		th := Store_Thread{
+			id         = new_id,
+			group_idx  = group_idx,
+			title      = prov_title,
+			cwd        = strings.clone(req_cwd),
+			model_id   = strings.clone(spec.id),
+			updated_at = diri_now_unix(),
+		}
+		inject_at(&d.state.threads, 0, th)
+		tidx = 0
+	} else {
+		// T3 Code Queueing & Steering when thread is actively running!
+		th := &d.state.threads[tidx]
+		is_busy := th.running || daemon_find_job(d, th.id) >= 0
+		if is_busy {
+			eff_mode := req_mode
+			if eff_mode != "queue" && eff_mode != "steer" {
+				eff_mode = (d.state.prefs.followup_mode == 1) ? "steer" : "queue"
+			}
+			if eff_mode == "queue" {
+				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts)
+				return
+			}
+			// Steer immediately supersedes the running turn!
+			_ = daemon_supersede_active_job(d, th.id)
+		}
+	}
+
+	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread)
+}
+
+daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
+	trimmed := strings.trim_space(line)
+	if len(trimmed) < 2 do return
+
+	val, err := json.parse(transmute([]u8)trimmed)
+	if err != .None do return
+	defer json.destroy_value(val)
+
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return
+
+	op := json_obj_str(obj, "op", "")
+	switch op {
+	case "get_state":
+		ev := daemon_build_state_event(d, context.temp_allocator)
+		daemon_send_line(client_fd, ev)
+
+	case "send":
+		daemon_handle_send(d, obj)
+
+	case "stop":
+		tid := json_obj_str(obj, "thread_id", "")
+		daemon_stop_thread(d, tid)
+
+	case "steer_queued":
+		tid := json_obj_str(obj, "thread_id", "")
+		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			th := &d.state.threads[tidx]
+			if len(th.queued) > 0 {
+				qidx := 0 // Empty queue_id promotes oldest queued message (⌘⇧Enter in T3 Code!)
+				if len(qid) > 0 {
+					qidx = -1
+					for &q, i in th.queued {
+						if q.id == qid {
+							qidx = i
+							break
+						}
+					}
+				}
+				if qidx >= 0 {
+					_ = daemon_pop_and_launch_queued(d, tidx, qidx, true)
+				}
+			}
+		}
+
+	case "remove_queued":
+		tid := json_obj_str(obj, "thread_id", "")
+		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 && len(qid) > 0 {
+			th := &d.state.threads[tidx]
+			for &q, i in th.queued {
+				if q.id == qid {
+					_ = daemon_remove_queued_at(d, tidx, i)
+					break
+				}
+			}
+		}
+
+	case "clear_queued":
+		tid := json_obj_str(obj, "thread_id", "")
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			th := &d.state.threads[tidx]
+			if len(th.queued) > 0 {
+				for &q in th.queued do queued_message_destroy(&q)
+				clear(&th.queued)
+				th.updated_at = diri_now_unix()
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "set_thread_model":
+		tid := json_obj_str(obj, "thread_id", "")
+		mid := json_obj_str(obj, "model_id", "")
+		if len(mid) > 0 {
+			spec := model_spec_by_id(mid)
+			delete(d.state.prefs.default_model)
+			d.state.prefs.default_model = strings.clone(spec.id)
+			if ti := store_find_thread(&d.state, tid); ti >= 0 {
+				delete(d.state.threads[ti].model_id)
+				d.state.threads[ti].model_id = strings.clone(spec.id)
+			}
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "save_prefs":
+		if pv, ok := obj["prefs"]; ok {
+			if pobj, is_o := pv.(json.Object); is_o {
+				store_prefs_from_json(pobj, &d.state.prefs)
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "import_onboarding":
+		if pv, ok := obj["prefs"]; ok {
+			if pobj, is_o := pv.(json.Object); is_o {
+				store_prefs_from_json(pobj, &d.state.prefs)
+			}
+		}
+		d.state.prefs.onboarding_completed = true
+
+		if gv, ok := obj["groups"]; ok {
+			if garr, is_a := gv.(json.Array); is_a && len(garr) > 0 {
+				for &g in d.state.groups {
+					delete(g.name)
+					delete(g.path)
+				}
+				clear(&d.state.groups)
+				for item in garr {
+					if gobj, is_o := item.(json.Object); is_o {
+						append(&d.state.groups, Store_Group{
+							name = strings.clone(json_obj_str(gobj, "name", "")),
+							path = strings.clone(json_obj_str(gobj, "path", "")),
+						})
+					}
+				}
+			}
+		}
+		if tv, ok := obj["threads"]; ok {
+			if tarr, is_a := tv.(json.Array); is_a && len(tarr) > 0 {
+				// Keep any existing user threads with messages; replace empty/imported stubs cleanly
+				for item in tarr {
+					if tobj, is_o := item.(json.Object); is_o {
+						title := json_obj_str(tobj, "title", "")
+						if len(title) == 0 do continue
+						gidx := json_obj_int(tobj, "group_idx", 0)
+						// Deduplicate by group + title
+						exists := false
+						for &et in d.state.threads {
+							if et.group_idx == gidx && et.title == title {
+								exists = true
+								break
+							}
+						}
+						if exists do continue
+						d.next_seq += 1
+						new_id := fmt.aprintf("imp-%d-%d", diri_now_unix(), d.next_seq)
+						th := Store_Thread{
+							id         = new_id,
+							group_idx  = gidx,
+							title      = strings.clone(title),
+							model_id   = strings.clone(d.state.prefs.default_model),
+							updated_at = diri_now_unix(),
+						}
+						append(&d.state.threads, th)
+					}
+				}
+			}
+		}
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+
+	case "delete_thread":
+		tid := json_obj_str(obj, "thread_id", "")
+		if ti := store_find_thread(&d.state, tid); ti >= 0 {
+			daemon_stop_thread(d, tid)
+			moved := d.state.threads[ti]
+			moved.running = false
+			ordered_remove(&d.state.threads, ti)
+			// Save full thread onto undo stack (capped at 16) so ⌘Z / ⌘⇧T restores full history!
+			if len(d.closed_undo) >= 16 {
+				store_thread_destroy(&d.closed_undo[0].thread)
+				ordered_remove(&d.closed_undo, 0)
+			}
+			append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
+			for rid in d.closed_redo do delete(rid)
+			clear(&d.closed_redo)
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "restore_closed":
+		if len(d.closed_undo) > 0 {
+			entry := pop(&d.closed_undo)
+			if entry.thread.group_idx >= 0 {
+				if len(d.state.groups) > 0 {
+					entry.thread.group_idx = clamp(entry.thread.group_idx, 0, len(d.state.groups) - 1)
+				} else {
+					entry.thread.group_idx = -1
+				}
+			}
+			ins := clamp(entry.orig_idx, 0, len(d.state.threads))
+			rid := strings.clone(entry.thread.id)
+			inject_at(&d.state.threads, ins, entry.thread)
+			if len(d.closed_redo) >= 16 {
+				delete(d.closed_redo[0])
+				ordered_remove(&d.closed_redo, 0)
+			}
+			append(&d.closed_redo, rid)
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "redo_close":
+		if len(d.closed_redo) > 0 {
+			rid := pop(&d.closed_redo)
+			defer delete(rid)
+			if ti := store_find_thread(&d.state, rid); ti >= 0 {
+				daemon_stop_thread(d, rid)
+				moved := d.state.threads[ti]
+				moved.running = false
+				ordered_remove(&d.state.threads, ti)
+				if len(d.closed_undo) >= 16 {
+					store_thread_destroy(&d.closed_undo[0].thread)
+					ordered_remove(&d.closed_undo, 0)
+				}
+				append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "reorder_thread":
+		src_id := json_obj_str(obj, "thread_id", "")
+		dst_id := json_obj_str(obj, "target_thread_id", "")
+		after := json_obj_bool(obj, "after", false)
+		si := store_find_thread(&d.state, src_id)
+		di := store_find_thread(&d.state, dst_id)
+		if si >= 0 && di >= 0 && si != di {
+			target_group := d.state.threads[di].group_idx
+			moved := d.state.threads[si]
+			moved.group_idx = target_group
+			ordered_remove(&d.state.threads, si)
+			new_di := store_find_thread(&d.state, dst_id)
+			if new_di >= 0 {
+				ins := after ? (new_di + 1) : new_di
+				ins = clamp(ins, 0, len(d.state.threads))
+				inject_at(&d.state.threads, ins, moved)
+			} else {
+				append(&d.state.threads, moved)
+			}
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "set_thread_group":
+		tid := json_obj_str(obj, "thread_id", "")
+		gidx := json_obj_int(obj, "group_idx", -2)
+		if ti := store_find_thread(&d.state, tid); ti >= 0 && gidx >= -1 && gidx < len(d.state.groups) {
+			d.state.threads[ti].group_idx = gidx
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "reorder_group":
+		from_idx := json_obj_int(obj, "from_idx", -1)
+		to_idx := json_obj_int(obj, "to_idx", -1)
+		n_grp := len(d.state.groups)
+		if from_idx >= 0 && from_idx < n_grp && to_idx >= 0 && to_idx < n_grp && from_idx != to_idx {
+			moved_g := d.state.groups[from_idx]
+			ordered_remove(&d.state.groups, from_idx)
+			inject_at(&d.state.groups, to_idx, moved_g)
+			// Remap every thread's group_idx cleanly so zero sessions jump projects!
+			for &th in d.state.threads {
+				if th.group_idx == from_idx {
+					th.group_idx = to_idx
+				} else if from_idx < to_idx && th.group_idx > from_idx && th.group_idx <= to_idx {
+					th.group_idx -= 1
+				} else if from_idx > to_idx && th.group_idx >= to_idx && th.group_idx < from_idx {
+					th.group_idx += 1
+				}
+			}
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "add_group":
+		name := strings.trim_space(json_obj_str(obj, "name"))
+		path := strings.trim_space(json_obj_str(obj, "path"))
+		if len(name) > 0 && len(d.state.groups) < MAX_GROUPS {
+			exists := false
+			for &g in d.state.groups {
+				if (len(path) > 0 && g.path == path) || (len(path) == 0 && g.name == name) {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				append(&d.state.groups, Store_Group{
+					name = strings.clone(name),
+					path = strings.clone(path),
+				})
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "set_thread_flags":
+		tid := json_obj_str(obj, "thread_id", "")
+		if ti := store_find_thread(&d.state, tid); ti >= 0 {
+			th := &d.state.threads[ti]
+			if _, has_p := obj["pinned"]; has_p {
+				th.pinned = json_obj_bool(obj, "pinned", th.pinned)
+			}
+			if _, has_a := obj["archived"]; has_a {
+				th.archived = json_obj_bool(obj, "archived", th.archived)
+				if th.archived do th.pinned = false
+			}
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "close_group_threads":
+		gidx := json_obj_int(obj, "group_idx", -1)
+		if gidx >= 0 && gidx < len(d.state.groups) {
+			removed := false
+			i := 0
+			for i < len(d.state.threads) {
+				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived {
+					daemon_stop_thread(d, d.state.threads[i].id)
+					store_thread_destroy(&d.state.threads[i])
+					ordered_remove(&d.state.threads, i)
+					removed = true
+				} else {
+					i += 1
+				}
+			}
+			if removed {
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "delete_group":
+		gidx := json_obj_int(obj, "group_idx", -1)
+		if gidx >= 0 && gidx < len(d.state.groups) {
+			i := 0
+			for i < len(d.state.threads) {
+				if d.state.threads[i].group_idx == gidx {
+					daemon_stop_thread(d, d.state.threads[i].id)
+					store_thread_destroy(&d.state.threads[i])
+					ordered_remove(&d.state.threads, i)
+				} else {
+					if d.state.threads[i].group_idx > gidx {
+						d.state.threads[i].group_idx -= 1
+					}
+					i += 1
+				}
+			}
+			delete(d.state.groups[gidx].name)
+			delete(d.state.groups[gidx].path)
+			ordered_remove(&d.state.groups, gidx)
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "open_tool_tab":
+		kind := strings.to_lower(strings.trim_space(json_obj_str(obj, "kind", "")), context.temp_allocator)
+		url := strings.trim_space(json_obj_str(obj, "url", ""))
+		nid := strings.trim_space(json_obj_str(obj, "note_id", ""))
+		title := strings.trim_space(json_obj_str(obj, "title", ""))
+		split := strings.to_lower(strings.trim_space(json_obj_str(obj, "split", "right")), context.temp_allocator)
+		tsid := strings.trim_space(json_obj_str(obj, "target_session_id", ""))
+		if kind == "browser" || kind == "note" {
+			daemon_broadcast_open_tool_tab(d, kind, url, nid, title, split, tsid)
+		}
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"kind\":")
+		json_write_str(&rb, kind)
+		strings.write_string(&rb, ",\"url\":")
+		json_write_str(&rb, url)
+		strings.write_string(&rb, ",\"note_id\":")
+		json_write_str(&rb, nid)
+		strings.write_string(&rb, ",\"split\":")
+		json_write_str(&rb, split)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "open_session":
+		kind := json_obj_str(obj, "kind", "chat")
+		parent_id := json_obj_str(obj, "parent_session_id", "")
+		if len(parent_id) == 0 do parent_id = json_obj_str(obj, "parent_id", "")
+		title := strings.trim_space(json_obj_str(obj, "title", ""))
+		cwd := strings.trim_space(json_obj_str(obj, "cwd", ""))
+		prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
+		split := json_obj_str(obj, "split", "none")
+		if kind == "browser" || kind == "note" {
+			url := strings.trim_space(json_obj_str(obj, "url", ""))
+			nid := strings.trim_space(json_obj_str(obj, "note_id", ""))
+			daemon_broadcast_open_tool_tab(d, kind, url, nid, title, split, parent_id)
+			rb: strings.Builder
+			strings.builder_init(&rb, context.temp_allocator)
+			strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"kind\":")
+			json_write_str(&rb, kind)
+			strings.write_string(&rb, ",\"url\":")
+			json_write_str(&rb, url)
+			strings.write_string(&rb, ",\"note_id\":")
+			json_write_str(&rb, nid)
+			strings.write_string(&rb, ",\"split\":")
+			json_write_str(&rb, split)
+			strings.write_byte(&rb, '}')
+			daemon_send_line(client_fd, strings.to_string(rb))
+			return
+		}
+		mid := json_obj_str(obj, "model_id", "")
+		gidx := json_obj_int(obj, "group_idx", 0)
+		if len(parent_id) > 0 {
+			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
+				gidx = d.state.threads[pi].group_idx
+				if len(cwd) == 0 do cwd = d.state.threads[pi].cwd
+			}
+		}
+		spec: Model_Spec
+		if len(mid) > 0 {
+			if resolved, ok_m := mention_resolve_model(mid); ok_m {
+				spec = resolved
+			} else {
+				spec = model_spec_by_id(mid)
+			}
+		} else {
+			spec = model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+		}
+		d.next_seq += 1
+		new_id := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+		if len(title) == 0 {
+			if len(prompt) > 0 {
+				title = clean_provisional_title(prompt, context.temp_allocator)
+			} else {
+				title = spec.short
+			}
+		}
+		th := Store_Thread{
+			id         = new_id,
+			parent_id  = strings.clone(parent_id),
+			kind       = strings.clone(kind),
+			group_idx  = gidx,
+			title      = strings.clone(title),
+			cwd        = strings.clone(cwd),
+			model_id   = strings.clone(spec.id),
+			updated_at = diri_now_unix(),
+		}
+		inject_at(&d.state.threads, 0, th)
+		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
+		if len(prompt) > 0 && kind == "chat" {
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true)
+		} else {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+		if split != "none" && len(split) > 0 {
+			daemon_broadcast_split_pane(d, split, created_id, parent_id)
+		}
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
+		json_write_str(&rb, created_id)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "split_pane":
+		dir := json_obj_str(obj, "direction", "right")
+		sid := json_obj_str(obj, "session_id", "")
+		tsid := json_obj_str(obj, "target_session_id", "")
+		if len(sid) > 0 {
+			daemon_broadcast_split_pane(d, dir, sid, tsid)
+		}
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
+		json_write_str(&rb, sid)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "tag_agent":
+		parent_id := json_obj_str(obj, "parent_session_id", "")
+		prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
+		atts := daemon_extract_attachments(obj, context.temp_allocator)
+		if len(prompt) == 0 && len(atts) == 0 do return
+		if len(prompt) == 0 do prompt = "Please review the attached files."
+		req_model := json_obj_str(obj, "model_id", "")
+		if len(req_model) == 0 do req_model = json_obj_str(obj, "agent", "")
+		sender_mid := json_obj_str(obj, "sender_model_id", "user")
+		req_cwd := json_obj_str(obj, "cwd", "")
+		gidx := json_obj_int(obj, "group_idx", 0)
+		split := json_obj_str(obj, "split", "none")
+
+		spec: Model_Spec
+		if resolved, ok_m := mention_resolve_model(req_model); ok_m {
+			spec = resolved
+		} else {
+			spec = model_spec_by_id(req_model)
+		}
+
+		// Ensure parent thread exists (if invoked from Launchpad without an existing thread, create one!)
+		pidx := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
+		if pidx < 0 {
+			d.next_seq += 1
+			pid_new := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+			pth := Store_Thread{
+				id         = pid_new,
+				group_idx  = gidx,
+				title      = clean_provisional_title(prompt, context.allocator),
+				cwd        = strings.clone(req_cwd),
+				model_id   = strings.clone(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID),
+				updated_at = diri_now_unix(),
+			}
+			inject_at(&d.state.threads, 0, pth)
+			pidx = 0
+		}
+		parent_id_owned := strings.clone(d.state.threads[pidx].id, context.temp_allocator)
+		gidx = d.state.threads[pidx].group_idx
+		if len(req_cwd) == 0 do req_cwd = d.state.threads[pidx].cwd
+
+		// Prompt-cache optimization: if user tagged the SAME model already active on this thread,
+		// run directly inside the warm cached parent session instead of paying a cold 65k cache write!
+		if (sender_mid == "user" || len(sender_mid) == 0) && d.state.threads[pidx].model_id == spec.id && split == "none" {
+			daemon_launch_thread_turn(d, pidx, spec, prompt, req_cwd, atts, false)
+			rb: strings.Builder
+			strings.builder_init(&rb, context.temp_allocator)
+			strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
+			json_write_str(&rb, parent_id_owned)
+			strings.write_byte(&rb, '}')
+			daemon_send_line(client_fd, strings.to_string(rb))
+			return
+		}
+
+		// Reuse existing child session for (parent_id, spec.id) if one exists, else spawn a fresh indented child!
+		cidx := -1
+		for &et, ei in d.state.threads {
+			if et.parent_id == parent_id_owned && et.model_id == spec.id {
+				cidx = ei
+				break
+			}
+		}
+		is_new_child := false
+		if cidx < 0 {
+			is_new_child = true
+			d.next_seq += 1
+			cid := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+			handle := mention_canonical_handle(spec, context.temp_allocator)
+			// Strip leading `@Handle ` so sidebar title reads `@Haiku · can u say hi` instead of `@Haiku · @Haiku can u say hi`!
+			title_src := prompt
+			if strings.has_prefix(title_src, "@") {
+				if sp := strings.index_byte(title_src, ' '); sp > 0 && sp + 1 < len(title_src) {
+					title_src = strings.trim_space(title_src[sp + 1:])
+				}
+			}
+			ctitle := fmt.aprintf("%s · %s", handle, clean_provisional_title(title_src, context.temp_allocator))
+			cth := Store_Thread{
+				id         = cid,
+				parent_id  = strings.clone(parent_id_owned),
+				kind       = strings.clone("chat"),
+				group_idx  = gidx,
+				title      = ctitle,
+				cwd        = strings.clone(req_cwd),
+				model_id   = strings.clone(spec.id),
+				updated_at = diri_now_unix(),
+			}
+			// Insert child right after parent so sidebar keeps parent/child adjacent!
+			ins := clamp(pidx + 1, 0, len(d.state.threads))
+			inject_at(&d.state.threads, ins, cth)
+			cidx = ins
+			// Refresh pidx in case of reallocation
+			pidx = store_find_thread(&d.state, parent_id_owned)
+		}
+		child_id := strings.clone(d.state.threads[cidx].id, context.temp_allocator)
+
+		// Build cache-efficient parent context delta BEFORE appending the new tag message!
+		// Turn 1 gets compact bounded parent context; Turn 2+ gets ONLY new delta (0 bytes if unchanged!).
+		cli_prompt := prompt
+		if pidx >= 0 {
+			cp, _ := build_mention_context_prompt(
+				&d.state.threads[pidx],
+				child_id,
+				d.state.threads[cidx].parent_synced_msg_count,
+				prompt,
+				context.temp_allocator,
+			)
+			cli_prompt = cp
+		}
+
+		// Post the tagged message right inside the parent iMessage-style chat!
+		if pidx >= 0 {
+			sender_lbl := "You"
+			if sender_mid != "user" && len(sender_mid) > 0 {
+				sender_lbl = mention_canonical_handle(model_spec_by_id(sender_mid), context.temp_allocator)
+			}
+			pmsg := Store_Message{
+				from_user = (sender_mid == "user" || len(sender_mid) == 0),
+				model_id  = strings.clone(sender_mid == "user" ? spec.id : sender_mid),
+				text      = strings.clone(prompt),
+				mention   = Message_Mention_Info{
+					sender_model_id  = strings.clone(sender_mid),
+					target_model_id  = strings.clone(spec.id),
+					reply_to_sender  = strings.clone(sender_lbl),
+					child_thread_id  = strings.clone(child_id),
+					parent_thread_id = strings.clone(parent_id_owned),
+					is_cross_agent   = true,
+				},
+			}
+			for att in atts do append(&pmsg.attachments, strings.clone(att))
+			append(&d.state.threads[pidx].messages, pmsg)
+			d.state.threads[pidx].updated_at = diri_now_unix()
+		}
+
+		// Launch the child session turn with cache-preserving context delta!
+		cidx = store_find_thread(&d.state, child_id)
+		if pidx >= 0 && cidx >= 0 {
+			d.state.threads[cidx].parent_synced_msg_count = len(d.state.threads[pidx].messages)
+		}
+		daemon_launch_thread_turn(d, cidx, spec, prompt, req_cwd, atts, is_new_child, {}, cli_prompt)
+		if split != "none" && len(split) > 0 {
+			daemon_broadcast_split_pane(d, split, child_id, parent_id_owned)
+		}
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
+		json_write_str(&rb, child_id)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "report_to_parent":
+		parent_id := json_obj_str(obj, "parent_session_id", "")
+		child_id := json_obj_str(obj, "session_id", "")
+		summary := strings.trim_space(json_obj_str(obj, "summary", ""))
+		if len(summary) > 0 {
+			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
+				sender_mid := DEFAULT_MODEL_ID
+				if ci := store_find_thread(&d.state, child_id); ci >= 0 {
+					sender_mid = d.state.threads[ci].model_id
+				}
+				append(&d.state.threads[pi].messages, Store_Message{
+					from_user = false,
+					model_id  = strings.clone(sender_mid),
+					text      = strings.clone(summary),
+					mention   = Message_Mention_Info{
+						sender_model_id  = strings.clone(sender_mid),
+						reply_to_sender  = strings.clone("Delegated task"),
+						child_thread_id  = strings.clone(child_id),
+						parent_thread_id = strings.clone(parent_id),
+						is_cross_agent   = true,
+					},
+				})
+				d.state.threads[pi].updated_at = diri_now_unix()
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+		daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
+
+	case "events_state":
+		is_mcp := json_obj_bool(obj, "mcp", false)
+		ev_line := daemon_build_events_state_event(d, is_mcp ? "mcp_result" : "events_state", context.temp_allocator)
+		daemon_send_line(client_fd, ev_line)
+
+	case "events_upsert_source":
+		src_obj := obj
+		if sv, has_s := obj["source"]; has_s {
+			if so, is_so := sv.(json.Object); is_so {
+				src_obj = so
+			}
+		}
+		incoming := event_source_from_json(src_obj)
+		if len(strings.trim_space(incoming.name)) == 0 {
+			event_source_destroy(&incoming)
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":false,"error":"Missing source name"}`)
+			return
+		}
+		idx := events_find_source_by_id(&d.events.config, incoming.id)
+		if idx < 0 do idx = events_find_source_by_name(&d.events.config, incoming.name)
+		if idx >= 0 {
+			old := &d.events.config.sources[idx]
+			// Preserve saved secrets when UI sends empty or redacted placeholder
+			if len(incoming.secret) == 0 || incoming.secret == "••••••••" {
+				delete(incoming.secret); incoming.secret = strings.clone(old.secret)
+			}
+			if len(incoming.app_token) == 0 || incoming.app_token == "••••••••" {
+				delete(incoming.app_token); incoming.app_token = strings.clone(old.app_token)
+			}
+			if len(incoming.bot_token) == 0 || incoming.bot_token == "••••••••" {
+				delete(incoming.bot_token); incoming.bot_token = strings.clone(old.bot_token)
+			}
+			if len(incoming.api_token) == 0 || incoming.api_token == "••••••••" {
+				delete(incoming.api_token); incoming.api_token = strings.clone(old.api_token)
+			}
+			event_source_destroy(old)
+			d.events.config.sources[idx] = incoming
+		} else {
+			if len(incoming.id) == 0 {
+				d.events.next_seq += 1
+				delete(incoming.id)
+				incoming.id = fmt.aprintf("src-%d-%d", diri_now_unix(), d.events.next_seq)
+			}
+			append(&d.events.config.sources, incoming)
+			idx = len(d.events.config.sources) - 1
+		}
+		saved_id := strings.clone(d.events.config.sources[idx].id, context.temp_allocator)
+		events_sync_lazy_transports(&d.events)
+		daemon_save_events_config(d)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"source_id\":")
+		json_write_str(&rb, saved_id)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_delete_source":
+		key := strings.trim_space(json_obj_str(obj, "id", json_obj_str(obj, "name", "")))
+		idx := events_find_source_by_id(&d.events.config, key)
+		if idx < 0 do idx = events_find_source_by_name(&d.events.config, key)
+		if idx >= 0 {
+			event_source_destroy(&d.events.config.sources[idx])
+			ordered_remove(&d.events.config.sources, idx)
+			events_sync_lazy_transports(&d.events)
+			daemon_save_events_config(d)
+			daemon_broadcast_events_state(d)
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
+		} else {
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":false,"error":"Source not found"}`)
+		}
+
+	case "events_upsert_route":
+		rt_obj := obj
+		if rv, has_r := obj["route"]; has_r {
+			if ro, is_ro := rv.(json.Object); is_ro {
+				rt_obj = ro
+			}
+		}
+		incoming := event_route_from_json(rt_obj)
+		if len(strings.trim_space(incoming.name)) == 0 {
+			delete(incoming.name)
+			incoming.name = fmt.aprintf("%s · %s", len(incoming.source_name) > 0 ? incoming.source_name : "*", len(incoming.event_glob) > 0 ? incoming.event_glob : "*")
+		}
+		idx := len(incoming.id) > 0 ? events_find_route_by_id(&d.events.config, incoming.id) : -1
+		if idx >= 0 {
+			event_route_destroy(&d.events.config.routes[idx])
+			d.events.config.routes[idx] = incoming
+		} else {
+			if len(incoming.id) == 0 {
+				d.events.next_seq += 1
+				delete(incoming.id)
+				incoming.id = fmt.aprintf("rt-%d-%d", diri_now_unix(), d.events.next_seq)
+			}
+			append(&d.events.config.routes, incoming)
+			idx = len(d.events.config.routes) - 1
+		}
+		saved_id := strings.clone(d.events.config.routes[idx].id, context.temp_allocator)
+		events_sync_lazy_transports(&d.events)
+		daemon_save_events_config(d)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"route_id\":")
+		json_write_str(&rb, saved_id)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_delete_route":
+		rid := strings.trim_space(json_obj_str(obj, "id", json_obj_str(obj, "route_id", "")))
+		if idx := events_find_route_by_id(&d.events.config, rid); idx >= 0 {
+			event_route_destroy(&d.events.config.routes[idx])
+			ordered_remove(&d.events.config.routes, idx)
+			events_sync_lazy_transports(&d.events)
+			daemon_save_events_config(d)
+			daemon_broadcast_events_state(d)
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
+		} else {
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":false,"error":"Route not found"}`)
+		}
+
+	case "events_toggle_route":
+		rid := strings.trim_space(json_obj_str(obj, "id", json_obj_str(obj, "route_id", "")))
+		if idx := events_find_route_by_id(&d.events.config, rid); idx >= 0 {
+			if _, has_en := obj["enabled"]; has_en {
+				d.events.config.routes[idx].enabled = json_obj_bool(obj, "enabled", true)
+			} else {
+				d.events.config.routes[idx].enabled = !d.events.config.routes[idx].enabled
+			}
+			events_sync_lazy_transports(&d.events)
+			daemon_save_events_config(d)
+			daemon_broadcast_events_state(d)
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
+		} else {
+			daemon_send_line(client_fd, `{"ev":"mcp_result","ok":false,"error":"Route not found"}`)
+		}
+
+	case "events_replay":
+		lid := strings.trim_space(json_obj_str(obj, "log_id", json_obj_str(obj, "id", "")))
+		ok_rp, disp := events_replay_log_entry(d, lid)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":")
+		strings.write_string(&rb, ok_rp ? "true" : "false")
+		fmt.sbprintf(&rb, ",\"dispatched\":%d", disp)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_emit_test":
+		prov := strings.trim_space(json_obj_str(obj, "provider", "webhook"))
+		src_ov := strings.trim_space(json_obj_str(obj, "source_name", ""))
+		disp, et := events_emit_synthetic_test(d, prov, src_ov)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"dispatched\":")
+		fmt.sbprintf(&rb, "%d,\"event_type\":", disp)
+		json_write_str(&rb, et)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_reply":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		src_n := strings.trim_space(json_obj_str(obj, "source_name", ""))
+		akind := strings.trim_space(json_obj_str(obj, "action_kind", "webhook_post"))
+		tlabel := strings.trim_space(json_obj_str(obj, "target_label", ""))
+		ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
+		ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))
+		draft := json_obj_str(obj, "draft_text", json_obj_str(obj, "text", ""))
+		res_j, ok_r := events_request_reply(d, tid, src_n, akind, tlabel, ch_url, ref, draft, context.temp_allocator)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":")
+		strings.write_string(&rb, ok_r ? "true" : "false")
+		strings.write_string(&rb, ",\"result\":")
+		strings.write_string(&rb, res_j)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_approve_action":
+		aid := strings.trim_space(json_obj_str(obj, "approval_id", json_obj_str(obj, "id", "")))
+		_, has_ed := obj["draft_text"]
+		ed_txt := json_obj_str(obj, "draft_text", "")
+		ok_a, err_a := events_approve_pending_action(d, aid, ed_txt, has_ed)
+		daemon_broadcast_events_state(d)
+		rb: strings.Builder
+		strings.builder_init(&rb, context.temp_allocator)
+		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":")
+		strings.write_string(&rb, ok_a ? "true" : "false")
+		strings.write_string(&rb, ",\"error\":")
+		json_write_str(&rb, err_a)
+		strings.write_byte(&rb, '}')
+		daemon_send_line(client_fd, strings.to_string(rb))
+
+	case "events_dismiss_action":
+		aid := strings.trim_space(json_obj_str(obj, "approval_id", json_obj_str(obj, "id", "")))
+		ok_d := events_dismiss_pending_action(d, aid)
+		daemon_broadcast_events_state(d)
+		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
+		daemon_send_line(client_fd, fmt_s)
+
+	case "events_reset_taint":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		ok_t := events_reset_thread_taint(d, tid)
+		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
+		daemon_send_line(client_fd, fmt_s)
+
+	case "shutdown":
+		for &j in d.jobs {
+			j.stopped_by_user = true
+			diri_proc_kill_group(j.pid)
+		}
+		daemon_save_state(d)
+		d.quit_requested = true
+	}
+}
+
+daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message) {
+	tr := strings.trim_space(msg.text)
+	if len(tr) == 0 do return
+	rest := tr
+	for para in strings.split_iterator(&rest, "\n\n") {
+		p := strings.trim_space(para)
+		if len(p) == 0 do continue
+		// Keep single-line concise narration entries in the timeline rail
+		if nl := strings.index_byte(p, '\n'); nl >= 0 {
+			p = strings.trim_space(p[:nl])
+		}
+		if len(p) > 220 {
+			k := 220
+			for k > 0 && (p[k] & 0xC0) == 0x80 do k -= 1
+			p = p[:k]
+		}
+		if len(p) == 0 do continue
+		dup := len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == p
+		if !dup {
+			append(&msg.steps, strings.clone(p))
+			daemon_broadcast_step(d, th.id, job.msg_idx, p)
+		}
+	}
+	// Clear ephemeral pre-tool narration out of the final response body (T3 Code parity!)
+	delete(msg.text)
+	msg.text = strings.clone("")
+	job.turn_text_start = 0
+	job.need_para_break = false
+	daemon_broadcast_replace_text(d, th.id, job.msg_idx, "")
+}
+
+daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, tu: Stream_Tool_Use) {
+	if len(tu.label) == 0 do return
+	// If this tool_use ID was already added at content_block_start, upgrade it in-place with rich details!
+	if len(tu.id) > 0 {
+		for i in 0 ..< job.tool_step_count {
+			ref := &job.tool_steps[i]
+			if ref.id_len == len(tu.id) && string(ref.id_buf[:ref.id_len]) == tu.id {
+				if ref.step_idx >= 0 && ref.step_idx < len(msg.steps) {
+					if msg.steps[ref.step_idx] != tu.label {
+						delete(msg.steps[ref.step_idx])
+						msg.steps[ref.step_idx] = strings.clone(tu.label)
+						daemon_broadcast_replace_step(d, th.id, job.msg_idx, ref.step_idx, tu.label)
+					}
+				}
+				return
+			}
+		}
+	}
+	// Avoid consecutive duplicate identical step labels
+	if len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == tu.label {
+		return
+	}
+	sidx := len(msg.steps)
+	append(&msg.steps, strings.clone(tu.label))
+	daemon_broadcast_step(d, th.id, job.msg_idx, tu.label)
+	if len(tu.id) > 0 && job.tool_step_count < len(job.tool_steps) {
+		ref := &job.tool_steps[job.tool_step_count]
+		n := min(len(tu.id), len(ref.id_buf))
+		copy(ref.id_buf[:n], tu.id[:n])
+		ref.id_len = n
+		ref.step_idx = sidx
+		job.tool_step_count += 1
+	}
+}
+
+daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
+	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
+	if !ok do return
+
+	tidx := store_find_thread(&d.state, job.thread_id)
+	if tidx < 0 do return
+	th := &d.state.threads[tidx]
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
+	msg := &th.messages[job.msg_idx]
+
+	if len(ev.session_id) > 0 {
+		thread_set_provider_sid(th, job.provider, ev.session_id)
+	}
+	if ev.duration_ms > 0 {
+		job.duration_ms = ev.duration_ms
+	}
+
+	if ev.new_block && len(msg.text) > 0 {
+		job.need_para_break = true
+	}
+
+	// Tool activity detected: fold any pre-tool narration cleanly into `steps` and record/upgrade every tool step!
+	if ev.has_tool_use || ev.tool_use_count > 0 {
+		job.had_tool_steps = true
+		if len(msg.text) > 0 {
+			daemon_demote_text_into_steps(d, th, job, msg)
+		}
+		for ti in 0 ..< ev.tool_use_count {
+			daemon_record_or_upgrade_tool_step(d, th, job, msg, ev.tool_uses[ti])
+		}
+	} else if len(ev.step_label) > 0 {
+		if len(msg.text) > 0 {
+			job.need_para_break = true
+		}
+		dup := len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == ev.step_label
+		if !dup {
+			append(&msg.steps, strings.clone(ev.step_label))
+			daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label)
+		}
+	}
+
+	if len(ev.text_delta) > 0 {
+		job.got_text_delta = true
+		delta_out := ev.text_delta
+		if job.need_para_break && len(msg.text) > 0 && msg.text[len(msg.text) - 1] != '\n' && ev.text_delta[0] != '\n' {
+			delta_out = fmt.tprintf("\n\n%s", ev.text_delta)
+			job.turn_text_start = len(msg.text) + 2
+		} else if job.need_para_break {
+			job.turn_text_start = len(msg.text)
+		}
+		job.need_para_break = false
+		combined := strings.concatenate({msg.text, delta_out})
+		delete(msg.text)
+		msg.text = combined
+		daemon_broadcast_delta(d, th.id, job.msg_idx, delta_out)
+	} else if ev.is_done && len(ev.final_result_text) > 0 {
+		// Unconditionally replace ephemeral streaming text with the authoritative final result!
+		clean_final := strings.trim_space(ev.final_result_text)
+		if len(clean_final) > 0 {
+			delete(msg.text)
+			msg.text = strings.clone(clean_final)
+			daemon_broadcast_replace_text(d, th.id, job.msg_idx, msg.text)
+		}
+	} else if len(ev.fallback_full_text) > 0 && !job.got_text_delta && !ev.has_tool_use {
+		job.got_text_delta = true
+		delete(msg.text)
+		msg.text = strings.clone(ev.fallback_full_text)
+		daemon_broadcast_delta(d, th.id, job.msg_idx, ev.fallback_full_text)
+	}
+
+	if len(ev.error_text) > 0 {
+		delete(th.last_error)
+		th.last_error = strings.clone(ev.error_text)
+	}
+}
+
+daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	tmp: [4096]u8
+	// Drain stdout NDJSON lines
+	if job.stdout_fd >= 0 {
+		for {
+			n := diri_fd_read_nonblock(job.stdout_fd, raw_data(tmp[:]), i32(len(tmp)))
+			if n > 0 {
+				append(&job.out_buf, ..tmp[:n])
+				for {
+					nl := -1
+					for b, bi in job.out_buf {
+						if b == '\n' {
+							nl = bi
+							break
+						}
+					}
+					if nl < 0 do break
+					line := string(job.out_buf[:nl])
+					daemon_process_job_line(d, job, line)
+					if nl + 1 < len(job.out_buf) {
+						copy(job.out_buf[:], job.out_buf[nl + 1:])
+						resize(&job.out_buf, len(job.out_buf) - (nl + 1))
+					} else {
+						clear(&job.out_buf)
+					}
+				}
+			} else if n < 0 {
+				// EOF: flush any trailing partial line
+				if len(job.out_buf) > 0 {
+					daemon_process_job_line(d, job, string(job.out_buf[:]))
+					clear(&job.out_buf)
+				}
+				diri_fd_close(job.stdout_fd)
+				job.stdout_fd = -1
+				break
+			} else {
+				break
+			}
+		}
+	}
+
+	// Drain stderr (captured for error reporting, never mixed into JSONL stdout!)
+	if job.stderr_fd >= 0 {
+		for {
+			n := diri_fd_read_nonblock(job.stderr_fd, raw_data(tmp[:]), i32(len(tmp)))
+			if n > 0 {
+				if len(job.err_buf) < 4096 {
+					take := min(int(n), 4096 - len(job.err_buf))
+					append(&job.err_buf, ..tmp[:take])
+				}
+			} else if n < 0 {
+				diri_fd_close(job.stderr_fd)
+				job.stderr_fd = -1
+				break
+			} else {
+				break
+			}
+		}
+	}
+}
+
+daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	tidx := store_find_thread(&d.state, job.thread_id)
+	if tidx >= 0 {
+		th := &d.state.threads[tidx]
+		th.running = false
+		th.updated_at = diri_now_unix()
+		if !job.stopped_by_user && job.exit_code == 0 {
+			delete(th.last_provider)
+			th.last_provider = strings.clone(provider_name(job.provider))
+		}
+
+		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
+			msg := &th.messages[job.msg_idx]
+			if job.duration_ms > 0 {
+				msg.worked_secs = max(1, int((job.duration_ms + 500) / 1000))
+			} else if job.started_at > 0 {
+				elapsed := int(diri_now_unix() - job.started_at)
+				if elapsed > 0 || len(msg.steps) > 0 {
+					msg.worked_secs = max(1, elapsed)
+				}
+			}
+			if job.stopped_by_user {
+				if len(msg.text) == 0 {
+					delete(msg.text)
+					msg.text = strings.clone("(Stopped)")
+				}
+			} else if job.exit_code != 0 && len(th.last_error) == 0 {
+				err_str := strings.trim_space(string(job.err_buf[:]))
+				if len(err_str) > 220 do err_str = err_str[:220]
+				if len(err_str) > 0 {
+					th.last_error = strings.clone(err_str)
+				} else {
+					th.last_error = fmt.aprintf("Agent exited with code %d", job.exit_code)
+				}
+			}
+
+			// Multi-agent iMessage workflow: if this is an indented child session with a parent,
+			// automatically deliver the child's final reply back into the parent chat!
+			if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
+				parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
+				child_id_copy := strings.clone(th.id, context.temp_allocator)
+				child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
+				reply_txt := strings.clone(msg.text, context.temp_allocator)
+				prompt_preview := ""
+				reply_sender := "You"
+				if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
+					raw_p := strings.trim_space(th.messages[job.msg_idx - 1].text)
+					// Strip leading `@Handle ` so preview reads cleanly ("can u say hi")
+					if strings.has_prefix(raw_p, "@") {
+						if sp := strings.index_byte(raw_p, ' '); sp > 0 && sp + 1 < len(raw_p) {
+							raw_p = strings.trim_space(raw_p[sp + 1:])
+						}
+					}
+					prompt_preview = raw_p
+					if len(prompt_preview) > 72 do prompt_preview = prompt_preview[:72]
+				}
+				if pidx := store_find_thread(&d.state, parent_id_copy); pidx >= 0 {
+					pth := &d.state.threads[pidx]
+					// Use the actual sender of the tagged prompt (You vs @Model)
+					if len(pth.messages) > 0 {
+						pm := &pth.messages[len(pth.messages) - 1]
+						if pm.mention.is_cross_agent && len(pm.mention.reply_to_sender) > 0 {
+							reply_sender = pm.mention.reply_to_sender
+						}
+					}
+					append(&pth.messages, Store_Message{
+						from_user   = false,
+						model_id    = strings.clone(child_mid_copy),
+						text        = strings.clone(reply_txt),
+						worked_secs = msg.worked_secs,
+						mention     = Message_Mention_Info{
+							sender_model_id  = strings.clone(child_mid_copy),
+							reply_to_sender  = strings.clone(reply_sender),
+							reply_to_preview = strings.clone(prompt_preview),
+							child_thread_id  = strings.clone(child_id_copy),
+							parent_thread_id = strings.clone(parent_id_copy),
+							is_cross_agent   = true,
+						},
+					})
+					pth.updated_at = diri_now_unix()
+					new_parent_len := len(pth.messages)
+					// Refresh th pointer after possible threads/messages mutation
+					tidx = store_find_thread(&d.state, job.thread_id)
+					if tidx >= 0 {
+						th = &d.state.threads[tidx]
+						if th.parent_synced_msg_count == new_parent_len - 1 {
+							th.parent_synced_msg_count = new_parent_len
+						}
+					}
+				}
+			}
+		}
+		daemon_save_state(d)
+		daemon_broadcast_done(d, th, job.msg_idx)
+		daemon_broadcast_state(d)
+		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
+		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
+		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 {
+			drain_tid = strings.clone(th.id, context.temp_allocator)
+		}
+	}
+	return drain_tid
+}
+
+// Repairs legacy multi-step Claude messages where older daemon runs glued consecutive
+// assistant turns without paragraph breaks (e.g. "code.Still tracing:", "`alpha-ux`.I fixed").
+// Strictly preserves fenced code blocks, inline code, URLs, and normal prose.
+repair_glued_claude_text :: proc(src: string, allocator := context.allocator) -> (out: string, changed: bool) {
+	if len(src) < 120 do return "", false
+
+	is_glued_boundary :: proc(s: string, i: int) -> bool {
+		if i <= 0 || i + 2 >= len(s) do return false
+		c := s[i]
+		if c != '.' && c != '!' && c != '?' do return false
+		prev := s[i - 1]
+		prev_ok := (prev >= 'a' && prev <= 'z') || prev == ')' || prev == '`'
+		if !prev_ok do return false
+		nxt := s[i + 1]
+		if nxt < 'A' || nxt > 'Z' do return false
+		nxt2 := s[i + 2]
+		return (nxt2 >= 'a' && nxt2 <= 'z') || nxt2 == ' '
+	}
+
+	// Pass 1: count glued turn boundaries outside code blocks, inline code, and URLs
+	count := 0
+	in_fence := false
+	in_code := false
+	i := 0
+	for i < len(src) {
+		if !in_code && (i == 0 || src[i - 1] == '\n') && strings.has_prefix(src[i:], "```") {
+			in_fence = !in_fence
+			i += 3
+			continue
+		}
+		if in_fence {
+			i += 1
+			continue
+		}
+		if src[i] == '`' {
+			in_code = !in_code
+			i += 1
+			continue
+		}
+		if in_code {
+			i += 1
+			continue
+		}
+		if strings.has_prefix(src[i:], "http://") || strings.has_prefix(src[i:], "https://") {
+			for i < len(src) && src[i] > ' ' do i += 1
+			continue
+		}
+		if is_glued_boundary(src, i) {
+			count += 1
+		}
+		i += 1
+	}
+
+	if count < 3 do return "", false
+
+	// Pass 2: insert clean `\n\n` breaks after each glued turn boundary
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	in_fence = false
+	in_code = false
+	i = 0
+	for i < len(src) {
+		if !in_code && (i == 0 || src[i - 1] == '\n') && strings.has_prefix(src[i:], "```") {
+			in_fence = !in_fence
+			strings.write_string(&sb, "```")
+			i += 3
+			continue
+		}
+		if in_fence {
+			strings.write_byte(&sb, src[i])
+			i += 1
+			continue
+		}
+		if src[i] == '`' {
+			in_code = !in_code
+			strings.write_byte(&sb, '`')
+			i += 1
+			continue
+		}
+		if in_code {
+			strings.write_byte(&sb, src[i])
+			i += 1
+			continue
+		}
+		if strings.has_prefix(src[i:], "http://") || strings.has_prefix(src[i:], "https://") {
+			start := i
+			for i < len(src) && src[i] > ' ' do i += 1
+			strings.write_string(&sb, src[start:i])
+			continue
+		}
+		strings.write_byte(&sb, src[i])
+		if is_glued_boundary(src, i) {
+			strings.write_string(&sb, "\n\n")
+		}
+		i += 1
+	}
+	return strings.to_string(sb), true
+}
+
+// Parses ISO-8601 UTC timestamp ("2026-12-02T17:52:51.079Z") -> approximate seconds-of-year/epoch delta.
+@(private = "file")
+parse_iso8601_secs :: proc(ts: string) -> (i64, bool) {
+	// Format: YYYY-MM-DDTHH:MM:SS...
+	if len(ts) < 19 || ts[4] != '-' || ts[7] != '-' || ts[13] != ':' || ts[16] != ':' do return 0, false
+	y, oy := strconv.parse_int(ts[0:4])
+	mo, omo := strconv.parse_int(ts[5:7])
+	d, od := strconv.parse_int(ts[8:10])
+	h, oh := strconv.parse_int(ts[11:13])
+	mi, omi := strconv.parse_int(ts[14:16])
+	s, os_ok := strconv.parse_int(ts[17:19])
+	if !oy || !omo || !od || !oh || !omi || !os_ok do return 0, false
+	days := i64(y) * 365 + i64(mo) * 31 + i64(d)
+	return days * 86400 + i64(h) * 3600 + i64(mi) * 60 + i64(s), true
+}
+
+// Tier 1 Backfill: Locate ~/.claude/projects/*/<claude_sid>.jsonl and reconstruct clean
+// T3 Code / Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
+@(private = "file")
+daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Message) -> bool {
+	if len(claude_sid) < 8 do return false
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do return false
+	proj_root := fmt.tprintf("%s/.claude/projects", home)
+	entries, derr := os.read_all_directory_by_path(proj_root, context.temp_allocator)
+	if derr != nil do return false
+
+	target_path := ""
+	for ent in entries {
+		if ent.type != .Directory do continue
+		cand := fmt.tprintf("%s/%s/%s.jsonl", proj_root, ent.name, claude_sid)
+		if os.exists(cand) {
+			target_path = cand
+			break
+		}
+	}
+	if len(target_path) == 0 do return false
+
+	raw, rerr := os.read_entire_file_from_path(target_path, context.allocator)
+	if rerr != nil || len(raw) == 0 do return false
+	defer delete(raw)
+
+	first_ts: i64 = 0
+	last_ts: i64 = 0
+	new_steps := make([dynamic]string, 0, 32, context.allocator)
+	last_assistant_text := ""
+	pending_narration := ""
+
+	rest := string(raw)
+	for line in strings.split_lines_iterator(&rest) {
+		tr := strings.trim_space(line)
+		if len(tr) < 2 || tr[0] != '{' do continue
+		val, jerr := json.parse(transmute([]u8)tr)
+		if jerr != .None do continue
+		obj, is_o := val.(json.Object)
+		if !is_o {
+			json.destroy_value(val)
+			continue
+		}
+		if ts_s := json_obj_str(obj, "timestamp", ""); len(ts_s) >= 19 {
+			if tsec, ok_t := parse_iso8601_secs(ts_s); ok_t {
+				if first_ts == 0 || tsec < first_ts do first_ts = tsec
+				if tsec > last_ts do last_ts = tsec
+			}
+		}
+		if json_obj_str(obj, "type", "") == "assistant" {
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							has_tu := false
+							text_sb: strings.Builder
+							strings.builder_init(&text_sb, context.temp_allocator)
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co do continue
+								ct := json_obj_str(cobj, "type", "")
+								if ct == "text" {
+									txt := strings.trim_space(json_obj_str(cobj, "text", ""))
+									if len(txt) > 0 {
+										if strings.builder_len(text_sb) > 0 do strings.write_string(&text_sb, "\n\n")
+										strings.write_string(&text_sb, txt)
+									}
+								} else if ct == "tool_use" {
+									has_tu = true
+								}
+							}
+
+							cur_txt := strings.trim_space(strings.to_string(text_sb))
+							// If a previous narration existed and we now have more work/text, fold it into steps
+							if len(pending_narration) > 0 && (has_tu || len(cur_txt) > 0) {
+								snip := pending_narration
+								if nl := strings.index_byte(snip, '\n'); nl >= 0 do snip = strings.trim_space(snip[:nl])
+								if len(snip) > 220 do snip = snip[:220]
+								if len(snip) > 0 && (len(new_steps) == 0 || new_steps[len(new_steps) - 1] != snip) {
+									append(&new_steps, strings.clone(snip))
+								}
+								delete(pending_narration)
+								pending_narration = ""
+							}
+
+							if has_tu {
+								// Any text in this same assistant message before tools is an intermediate narration
+								if len(cur_txt) > 0 {
+									snip := cur_txt
+									if nl := strings.index_byte(snip, '\n'); nl >= 0 do snip = strings.trim_space(snip[:nl])
+									if len(snip) > 220 do snip = snip[:220]
+									if len(snip) > 0 && (len(new_steps) == 0 || new_steps[len(new_steps) - 1] != snip) {
+										append(&new_steps, strings.clone(snip))
+									}
+								}
+								for item in carr {
+									cobj, is_co := item.(json.Object)
+									if !is_co do continue
+									if json_obj_str(cobj, "type", "") != "tool_use" do continue
+									tname := json_obj_str(cobj, "name", "")
+									in_obj: json.Object
+									has_in := false
+									if iv, ok_i := cobj["input"]; ok_i {
+										if io, is_io := iv.(json.Object); is_io {
+											in_obj = io
+											has_in = true
+										}
+									}
+									lbl := format_claude_tool_step(tname, in_obj, has_in, context.temp_allocator)
+									if len(lbl) > 0 && (len(new_steps) == 0 || new_steps[len(new_steps) - 1] != lbl) {
+										append(&new_steps, strings.clone(lbl))
+									}
+								}
+							} else if len(cur_txt) > 0 {
+								delete(pending_narration)
+								pending_narration = strings.clone(cur_txt)
+								delete(last_assistant_text)
+								last_assistant_text = strings.clone(cur_txt)
+							}
+						}
+					}
+				}
+			}
+		}
+		json.destroy_value(val)
+	}
+	delete(pending_narration)
+
+	if len(last_assistant_text) == 0 || len(new_steps) == 0 {
+		delete(last_assistant_text)
+		for s in new_steps do delete(s)
+		delete(new_steps)
+		return false
+	}
+
+	delete(msg.text)
+	msg.text = last_assistant_text
+	for s in msg.steps do delete(s)
+	delete(msg.steps)
+	msg.steps = new_steps
+	if last_ts > first_ts && first_ts > 0 {
+		msg.worked_secs = int(last_ts - first_ts)
+	}
+	return true
+}
+
+daemon_message_needs_timeline_migration :: proc(m: ^Store_Message) -> bool {
+	if m.from_user || len(m.steps) < 2 do return false
+	if m.worked_secs == 0 do return true
+	for s in m.steps {
+		if s == "Reasoning through response" || strings.has_prefix(s, "Using Bash") || strings.has_prefix(s, "Using ToolSearch") {
+			return true
+		}
+	}
+	return false
+}
+
+daemon_repair_legacy_messages :: proc(d: ^Daemon) {
+	repaired := false
+	for &th in d.state.threads {
+		// Find last assistant message index for Tier 1 Claude JSONL backfill
+		last_asst := -1
+		for &m, mi in th.messages {
+			if !m.from_user do last_asst = mi
+		}
+		if last_asst >= 0 && len(th.claude_sid) > 0 && daemon_message_needs_timeline_migration(&th.messages[last_asst]) {
+			if daemon_backfill_from_claude_jsonl(th.claude_sid, &th.messages[last_asst]) {
+				repaired = true
+			}
+		}
+
+		// Tier 2 fallback for any remaining glued multi-step messages without a Claude JSONL
+		for &m in th.messages {
+			if m.from_user || len(m.steps) < 3 || len(m.text) < 120 do continue
+			if fixed, ok := repair_glued_claude_text(m.text); ok {
+				delete(m.text)
+				m.text = fixed
+				repaired = true
+			}
+			// Filter noisy "Reasoning through response" / "Using ToolSearch" spam from legacy steps
+			si := 0
+			for si < len(m.steps) {
+				if m.steps[si] == "Reasoning through response" || m.steps[si] == "Using ToolSearch" {
+					delete(m.steps[si])
+					ordered_remove(&m.steps, si)
+					repaired = true
+				} else {
+					si += 1
+				}
+			}
+		}
+	}
+	if repaired {
+		daemon_save_state(d)
+	}
+}
+
+daemon_run :: proc(sock_path, state_path: string) -> int {
+	diri_posix_ignore_sigpipe()
+
+	d: Daemon
+	d.listen_fd = -1
+	d.sock_path = sock_path
+	d.state_path = state_path
+	store_state_init(&d.state)
+	events_engine_init(
+		&d.events,
+		diri_default_events_config_path(context.temp_allocator),
+		diri_default_events_log_path(context.temp_allocator),
+	)
+	defer {
+		events_engine_destroy(&d.events)
+		for &c in d.clients {
+			diri_fd_close(c.fd)
+			delete(c.rx_buf)
+		}
+		delete(d.clients)
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
+		delete(d.title_jobs)
+		delete(d.reap_pids)
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+		for rid in d.closed_redo do delete(rid)
+		delete(d.closed_redo)
+		if d.listen_fd >= 0 do diri_fd_close(d.listen_fd)
+		store_state_destroy(&d.state)
+	}
+
+	if len(state_path) > 0 {
+		store_state_load(state_path, &d.state)
+		daemon_repair_legacy_messages(&d)
+	}
+
+	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
+	lfd := diri_uds_listen(csock)
+	if lfd == -2 {
+		// Another daemon is already serving this socket!
+		return 0
+	}
+	if lfd < 0 {
+		return 1
+	}
+	d.listen_fd = lfd
+
+	poll_fds: [128]i32
+	poll_ready: [128]u8
+	rx_tmp: [4096]u8
+
+	for !d.quit_requested {
+		nfds: i32 = 0
+		poll_fds[nfds] = d.listen_fd
+		nfds += 1
+
+		c_start := nfds
+		for &c in d.clients {
+			if nfds < 120 {
+				poll_fds[nfds] = c.fd
+				nfds += 1
+			}
+		}
+		for &j in d.jobs {
+			if j.stdout_fd >= 0 && nfds < 126 {
+				poll_fds[nfds] = j.stdout_fd
+				nfds += 1
+			}
+			if j.stderr_fd >= 0 && nfds < 126 {
+				poll_fds[nfds] = j.stderr_fd
+				nfds += 1
+			}
+		}
+		for &tj in d.title_jobs {
+			if tj.stdout_fd >= 0 && nfds < 125 {
+				poll_fds[nfds] = tj.stdout_fd
+				nfds += 1
+			}
+			if tj.stderr_fd >= 0 && nfds < 125 {
+				poll_fds[nfds] = tj.stderr_fd
+				nfds += 1
+			}
+		}
+		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
+			poll_fds[nfds] = wfd
+			nfds += 1
+		}
+
+		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
+		_ = diri_fd_poll(&poll_fds[0], nfds, timeout_ms, &poll_ready[0])
+
+		// 1. Accept any new GUI / TUI clients
+		if poll_ready[0] != 0 {
+			for {
+				cfd := diri_uds_accept(d.listen_fd)
+				if cfd < 0 do break
+				append(&d.clients, Daemon_Client_Conn{fd = cfd})
+				ev := daemon_build_state_event(&d, context.temp_allocator)
+				daemon_send_line(cfd, ev)
+				eev := daemon_build_events_state_event(&d, "events_state", context.temp_allocator)
+				daemon_send_line(cfd, eev)
+			}
+		}
+
+		// 2. Drain client commands
+		ci := 0
+		for ci < len(d.clients) {
+			slot := c_start + i32(ci)
+			if slot < nfds && poll_ready[slot] == 0 {
+				ci += 1
+				continue
+			}
+			closed := false
+			for {
+				n := diri_fd_read_nonblock(d.clients[ci].fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
+				if n > 0 {
+					append(&d.clients[ci].rx_buf, ..rx_tmp[:n])
+					for {
+						nl := -1
+						for b, bi in d.clients[ci].rx_buf {
+							if b == '\n' {
+								nl = bi
+								break
+							}
+						}
+						if nl < 0 do break
+						line := strings.clone(string(d.clients[ci].rx_buf[:nl]), context.temp_allocator)
+						if nl + 1 < len(d.clients[ci].rx_buf) {
+							copy(d.clients[ci].rx_buf[:], d.clients[ci].rx_buf[nl + 1:])
+							resize(&d.clients[ci].rx_buf, len(d.clients[ci].rx_buf) - (nl + 1))
+						} else {
+							clear(&d.clients[ci].rx_buf)
+						}
+						daemon_handle_client_line(&d, d.clients[ci].fd, line)
+					}
+				} else if n < 0 {
+					closed = true
+					break
+				} else {
+					break
+				}
+			}
+			if closed {
+				diri_fd_close(d.clients[ci].fd)
+				delete(d.clients[ci].rx_buf)
+				ordered_remove(&d.clients, ci)
+			} else {
+				ci += 1
+			}
+		}
+
+		// 3. Poll running agent jobs
+		ji := 0
+		for ji < len(d.jobs) {
+			daemon_drain_job_pipes(&d, &d.jobs[ji])
+			if !d.jobs[ji].exited {
+				ec: i32 = 0
+				wr := diri_proc_wait_nonblock(d.jobs[ji].pid, &ec)
+				if wr != 0 {
+					d.jobs[ji].exited = true
+					d.jobs[ji].exit_code = ec
+					// Final pipe drain after child exit
+					daemon_drain_job_pipes(&d, &d.jobs[ji])
+				}
+			}
+			if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
+				drain_tid := daemon_finish_job(&d, &d.jobs[ji])
+				daemon_job_destroy(&d.jobs[ji])
+				ordered_remove(&d.jobs, ji)
+				if len(drain_tid) > 0 {
+					_ = daemon_maybe_drain_next_queued(&d, drain_tid)
+				}
+			} else {
+				ji += 1
+			}
+		}
+
+		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)
+		ri := 0
+		for ri < len(d.reap_pids) {
+			ec: i32 = 0
+			if diri_proc_wait_nonblock(d.reap_pids[ri], &ec) != 0 {
+				ordered_remove(&d.reap_pids, ri)
+			} else {
+				ri += 1
+			}
+		}
+
+		// 4. Poll async LLM auto-title jobs (non-blocking!)
+		tji := 0
+		for tji < len(d.title_jobs) {
+			tj := &d.title_jobs[tji]
+			if tj.stdout_fd >= 0 {
+				for {
+					n := diri_fd_read_nonblock(tj.stdout_fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
+					if n > 0 {
+						if len(tj.out_buf) < 512 {
+							take := min(int(n), 512 - len(tj.out_buf))
+							append(&tj.out_buf, ..rx_tmp[:take])
+						}
+					} else if n < 0 {
+						diri_fd_close(tj.stdout_fd)
+						tj.stdout_fd = -1
+						break
+					} else {
+						break
+					}
+				}
+			}
+			if tj.stderr_fd >= 0 {
+				for {
+					n := diri_fd_read_nonblock(tj.stderr_fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
+					if n < 0 {
+						diri_fd_close(tj.stderr_fd)
+						tj.stderr_fd = -1
+						break
+					} else if n == 0 {
+						break
+					}
+				}
+			}
+			if !tj.exited {
+				ec: i32 = 0
+				if diri_proc_wait_nonblock(tj.pid, &ec) != 0 {
+					tj.exited = true
+					tj.exit_code = ec
+				}
+			}
+			if tj.exited && tj.stdout_fd < 0 {
+				if tj.exit_code == 0 && len(tj.out_buf) > 0 {
+					if clean_t, ok := sanitize_generated_title(string(tj.out_buf[:]), context.allocator); ok {
+						if tidx := store_find_thread(&d.state, tj.thread_id); tidx >= 0 {
+							delete(d.state.threads[tidx].title)
+							d.state.threads[tidx].title = clean_t
+							daemon_save_state(&d)
+							daemon_broadcast_state(&d)
+						} else {
+							delete(clean_t)
+						}
+					}
+				}
+				daemon_title_job_destroy(tj)
+				ordered_remove(&d.title_jobs, tji)
+			} else {
+				tji += 1
+			}
+		}
+
+		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
+		events_tick(&d)
+		if d.events.state_dirty {
+			d.events.state_dirty = false
+			daemon_broadcast_events_state(&d)
+		}
+
+		free_all(context.temp_allocator)
+	}
+
+	diri_unlink_file(csock)
+	return 0
+}
+
+@(test)
+test_provisional_and_generated_thread_titles :: proc(t: ^testing.T) {
+	// Raw Slack URL prompt shouldn't dump ugly URL into provisional title
+	p1 := clean_provisional_title("fix this https://anaralabsteam.slack.com/archives/C0CG7L2MYPL/p179623290")
+	testing.expect_value(t, p1, "Slack thread follow-up")
+
+	p2 := clean_provisional_title("Check our zotero sync architecture\nhttps://github.com/zotero/zotero")
+	testing.expect_value(t, p2, "Check our zotero sync architecture")
+
+	// LLM generated title sanitizer strips quotes, markdown, trailing punctuation, and extra lines
+	g1, ok1 := sanitize_generated_title("**\"Slash Menu and Title Paste.\"**\nExtra explanation")
+	testing.expect(t, ok1, "valid LLM title")
+	testing.expect_value(t, g1, "Slash Menu and Title Paste")
+}
+
+@(test)
+test_claude_multistep_formatting_and_legacy_repair :: proc(t: ^testing.T) {
+	// 1. Live multi-step Claude stream: paragraph breaks during streaming + narration archived in steps + clean final result!
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+
+	th := Store_Thread{id = strings.clone("t-cl"), model_id = strings.clone("claude-opus-5-5")}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("fix bugs")})
+	append(&th.messages, Store_Message{from_user = false, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("")})
+	append(&d.state.threads, th)
+
+	job := Daemon_Job{thread_id = "t-cl", msg_idx = 1, provider = .Claude, stdout_fd = -1, stderr_fd = -1}
+	daemon_process_job_line(&d, &job, `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}`)
+	daemon_process_job_line(&d, &job, `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Now tracing the code."}}}`)
+	daemon_process_job_line(&d, &job, `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"tu-1","name":"Bash"}}}`)
+	daemon_process_job_line(&d, &job, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"description":"Run dev tests","command":"pnpm test"}}]}}`)
+	daemon_process_job_line(&d, &job, `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}`)
+	daemon_process_job_line(&d, &job, `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Still tracing the sidebar."}}}`)
+
+	msg := &d.state.threads[0].messages[1]
+	// Pre-tool narration was folded into steps and cleared from body; only the current post-tool narration is in msg.text!
+	testing.expect_value(t, msg.text, "Still tracing the sidebar.")
+	testing.expect(t, len(msg.steps) >= 2, "intermediate narration and tool step must be recorded")
+	testing.expect_value(t, msg.steps[0], "Now tracing the code.")
+	testing.expect_value(t, msg.steps[1], "Run dev tests")
+
+	// Final result event replaces ephemeral multi-step stream with crisp final answer + duration!
+	daemon_process_job_line(&d, &job, `{"type":"result","is_error":false,"duration_ms":610000,"result":"I fixed both bugs in PR #13767.\n\n- First fix\n- Second fix"}`)
+	testing.expect_value(t, msg.text, "I fixed both bugs in PR #13767.\n\n- First fix\n- Second fix")
+	testing.expect_value(t, job.duration_ms, i64(610000))
+
+	// 2. Legacy glued Claude message repair (never touches inline code or URLs!)
+	glued := "Reading both reports. Now tracing the code.Still tracing: checking `div.flex-1.overflow-y-auto` now.Starting dev server at https://github.com/anaralabs/anara/pull/13767 next.Committing against `alpha-ux`.I fixed both bugs."
+	fixed, changed := repair_glued_claude_text(glued, context.temp_allocator)
+	testing.expect(t, changed, "glued legacy message must be repaired")
+	testing.expect(t, strings.contains(fixed, "code.\n\nStill tracing"), "glued .Still must break into paragraph")
+	testing.expect(t, strings.contains(fixed, "now.\n\nStarting dev"), "glued .Starting must break into paragraph")
+	testing.expect(t, strings.contains(fixed, "`alpha-ux`.\n\nI fixed"), "glued backtick-period-I must break into paragraph")
+	testing.expect(t, strings.contains(fixed, "`div.flex-1.overflow-y-auto`"), "inline code must stay intact")
+	testing.expect(t, strings.contains(fixed, "https://github.com/anaralabs/anara/pull/13767"), "URL must stay intact")
+}
+
+@(test)
+test_mention_cache_efficient_delta_context :: proc(t: ^testing.T) {
+	parent := Store_Thread{
+		id       = strings.clone("t-parent"),
+		model_id = strings.clone("claude-opus-5-5"),
+	}
+	defer store_thread_destroy(&parent)
+
+	append(&parent.messages, Store_Message{from_user = true, text = strings.clone("Fix the scrollbar gutter bug in Sidebar.tsx")})
+	append(&parent.messages, Store_Message{from_user = false, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("I removed scrollbar-gutter: stable so the sidebar hides scrollbars cleanly.")})
+
+	// Turn 1: child has synced_count == 0 -> receives bounded parent context so "do this" works!
+	p1, s1 := build_mention_context_prompt(&parent, "t-haiku", 0, "@Haiku verify this on Safari", context.temp_allocator)
+	testing.expect_value(t, s1, 2)
+	testing.expect(t, strings.contains(p1, "Shared conversation context from parent thread"), "Turn 1 injects initial parent context")
+	testing.expect(t, strings.contains(p1, "scrollbar-gutter: stable"), "Turn 1 includes Opus's reply")
+	testing.expect(t, strings.contains(p1, "@Haiku verify this on Safari"), "Turn 1 includes task")
+
+	// Append user tag + Haiku's mirrored reply (both belong to child_thread_id == "t-haiku")
+	append(&parent.messages, Store_Message{
+		from_user = true,
+		text      = strings.clone("@Haiku verify this on Safari"),
+		mention   = Message_Mention_Info{child_thread_id = strings.clone("t-haiku"), is_cross_agent = true},
+	})
+	append(&parent.messages, Store_Message{
+		from_user = false,
+		model_id  = strings.clone("claude-haiku-5-5"),
+		text      = strings.clone("Looks clean on Safari!"),
+		mention   = Message_Mention_Info{child_thread_id = strings.clone("t-haiku"), is_cross_agent = true},
+	})
+
+	// Turn 2: no new non-child parent messages -> returns raw prompt UNCHANGED (0 bytes overhead, preserves --resume cache!)
+	p2, s2 := build_mention_context_prompt(&parent, "t-haiku", 2, "@Haiku also check Firefox", context.temp_allocator)
+	testing.expect_value(t, s2, 4)
+	testing.expect_value(t, p2, "@Haiku also check Firefox")
+
+	// Turn 3: user chats with Opus on parent, then tags Haiku -> sends ONLY the new delta!
+	append(&parent.messages, Store_Message{from_user = true, text = strings.clone("Wait, what about Windows scrollbars?")})
+	append(&parent.messages, Store_Message{from_user = false, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Windows uses classic 15px scrollbars.")})
+
+	p3, s3 := build_mention_context_prompt(&parent, "t-haiku", 4, "@Haiku handle that too", context.temp_allocator)
+	testing.expect_value(t, s3, 6)
+	testing.expect(t, strings.contains(p3, "New parent conversation updates since your last turn"), "Turn 3 sends incremental delta")
+	testing.expect(t, strings.contains(p3, "Windows uses classic 15px scrollbars"), "Turn 3 includes new parent turn")
+	testing.expect(t, !strings.contains(p3, "scrollbar-gutter: stable"), "Turn 3 does NOT resend old Turn 1 messages")
+	testing.expect(t, !strings.contains(p3, "Looks clean on Safari"), "Turn 3 never echoes child's own reply")
+}
+
+@(test)
+test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+
+	// Create a running thread
+	append(&d.state.threads, Store_Thread{
+		id       = strings.clone("t-qtest"),
+		title    = strings.clone("Queue Test"),
+		model_id = strings.clone(DEFAULT_MODEL_ID),
+		running  = true,
+	})
+	append(&d.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone("First")})
+	append(&d.state.threads[0].messages, Store_Message{from_user = false, text = strings.clone("")})
+	append(&d.jobs, Daemon_Job{
+		thread_id = strings.clone("t-qtest"),
+		msg_idx   = 1,
+		pid       = 0,
+		stdout_fd = -1,
+		stderr_fd = -1,
+	})
+
+	// 1. Default followup_mode == 0 (Queue): sending while running enqueues FIFO without interrupting!
+	testing.expect_value(t, d.state.prefs.followup_mode, 0)
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Second queued","cwd":""}`)
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Third queued","cwd":""}`)
+	testing.expect_value(t, len(d.state.threads[0].queued), 2)
+	testing.expect_value(t, d.state.threads[0].queued[0].prompt, "Second queued")
+	testing.expect_value(t, d.state.threads[0].queued[1].prompt, "Third queued")
+	testing.expect_value(t, len(d.jobs), 1)
+
+	// 2. Queued messages + followup_mode survive JSON serialization roundtrip!
+	d.state.prefs.followup_mode = 1
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	store_state_write_json(&sb, &d.state, true)
+	st2: Store_State
+	store_state_init(&st2)
+	defer store_state_destroy(&st2)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state with queued messages parses")
+	testing.expect_value(t, st2.prefs.followup_mode, 1)
+	testing.expect_value(t, len(st2.threads[0].queued), 2)
+	testing.expect_value(t, st2.threads[0].queued[0].prompt, "Second queued")
+	testing.expect_value(t, st2.threads[0].queued[1].prompt, "Third queued")
+
+	// 3. remove_queued deletes exact item cleanly
+	q2_id := strings.clone(d.state.threads[0].queued[1].id, context.temp_allocator)
+	rem_line := strings.concatenate({`{"op":"remove_queued","thread_id":"t-qtest","queue_id":"`, q2_id, `"}`}, context.temp_allocator)
+	daemon_handle_client_line(&d, -1, rem_line)
+	testing.expect_value(t, len(d.state.threads[0].queued), 1)
+	testing.expect_value(t, d.state.threads[0].queued[0].prompt, "Second queued")
+
+	// 4. Stopping by user returns empty drain_tid (preserves queued messages safely in tray!)
+	d.jobs[0].stopped_by_user = true
+	drain_stopped := daemon_finish_job(&d, &d.jobs[0])
+	testing.expect_value(t, drain_stopped, "")
+	testing.expect_value(t, len(d.state.threads[0].queued), 1)
+
+	// 5. Natural completion returns thread_id so loop auto-drains next queued message!
+	d.jobs[0].stopped_by_user = false
+	d.state.threads[0].running = true
+	drain_ok := daemon_finish_job(&d, &d.jobs[0])
+	testing.expect_value(t, drain_ok, "t-qtest")
+
+	// 6. Superseding active job for Steer removes old job immediately and marks empty assistant text "(Steered)"
+	delete(d.state.threads[0].messages[1].text)
+	d.state.threads[0].messages[1].text = ""
+	sup := daemon_supersede_active_job(&d, "t-qtest")
+	testing.expect(t, sup, "supersede removes active job")
+	testing.expect_value(t, len(d.jobs), 0)
+	testing.expect_value(t, d.state.threads[0].messages[1].text, "(Steered)")
+}
