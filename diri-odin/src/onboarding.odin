@@ -1,6 +1,8 @@
 package diri
 
 import "core:fmt"
+import "core:strings"
+import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -169,17 +171,27 @@ import_selected_projects_into_app :: proc(app: ^App_State) {
 		return
 	}
 
-	app.group_count = 0
-	app.agent_count = 0
-
+	// Add each selected project as a sidebar group, keeping existing groups and threads intact
+	// (dedupe by path). Past CLI sessions are not imported as threads: Diri can't show their
+	// messages, so they'd only appear as empty rows titled with raw prompt text.
 	for pi in 0 ..< ob.disc.project_count {
 		p := &ob.disc.projects[pi]
 		if !p.selected do continue
 		if app.group_count >= MAX_GROUPS do break
 
-		g_idx := app.group_count
+		ppath := strings.trim_right(project_path(p), "/")
+		exists := false
+		for gi in 0 ..< app.group_count {
+			eg := &app.groups[gi]
+			if eg.path_len > 0 && strings.trim_right(string(eg.path_buf[:eg.path_len]), "/") == ppath {
+				exists = true
+				break
+			}
+		}
+		if exists do continue
+
+		g := &app.groups[app.group_count]
 		app.group_count += 1
-		g := &app.groups[g_idx]
 		g^ = Sidebar_Group{}
 		pn := min(p.name_len, len(g.name_buf))
 		copy(g.name_buf[:pn], p.name_buf[:pn])
@@ -187,41 +199,6 @@ import_selected_projects_into_app :: proc(app: ^App_State) {
 		ppn := min(p.path_len, len(g.path_buf))
 		copy(g.path_buf[:ppn], p.path_buf[:ppn])
 		g.path_len = ppn
-
-		added_threads := 0
-		for ti in 0 ..< p.thread_titles {
-			if app.agent_count >= MAX_AGENTS || added_threads >= 3 do break
-			t := &p.threads[ti]
-			a := &app.agents[app.agent_count]
-			app.agent_count += 1
-			a^ = Agent_Thread{
-				group      = g_idx,
-				filled_dot = (added_threads == 0),
-			}
-			tn := min(t.title_len, len(a.title_buf))
-			copy(a.title_buf[:tn], t.title_buf[:tn])
-			a.title_len = tn
-			agent_push_custom_msg(a, true, string(t.title_buf[:tn]))
-			agent_push_i18n_msg(a, false, .New_Reply_Stub)
-			added_threads += 1
-		}
-
-		// If this project had sessions without readable first-line titles, create a clean resumable thread!
-		if added_threads == 0 && app.agent_count < MAX_AGENTS {
-			a := &app.agents[app.agent_count]
-			app.agent_count += 1
-			a^ = Agent_Thread{
-				group      = g_idx,
-				filled_dot = true,
-			}
-			lbl_buf: [96]u8
-			lbl := fmt.bprintf(lbl_buf[:], "%s (%d)", project_name(p), p.thread_count)
-			ln := min(len(lbl), len(a.title_buf))
-			copy(a.title_buf[:ln], lbl[:ln])
-			a.title_len = ln
-			agent_push_custom_msg(a, true, project_path(p))
-			agent_push_i18n_msg(a, false, .New_Reply_Stub)
-		}
 	}
 
 	ob.active = false
@@ -632,4 +609,49 @@ draw_onboarding_screen :: proc(
 	draw_ff_button(dl, hit.primary_cta_r, cta_lbl, .Primary, th, .Default, rect_contains(hit.primary_cta_r, mx, my), false, false)
 
 	return anim
+}
+
+@(test)
+test_onboarding_waits_for_saved_prefs_and_imports_projects_only :: proc(t: ^testing.T) {
+	app_init()
+	defer store_state_destroy(&g_app.client.state)
+	testing.expect_value(t, g_app.agent_count, 0)
+	testing.expect_value(t, g_app.group_count, 0)
+	testing.expect(t, !g_app.onboarding.active, "no onboarding before saved prefs are known")
+
+	// Returning user: saved prefs say onboarding is done, so it stays closed.
+	store_state_init(&g_app.client.state)
+	g_app.client.has_state = true
+	g_app.client.state.prefs.onboarding_completed = true
+	sync_app_from_daemon(&g_app)
+	testing.expect(t, !g_app.onboarding.active, "completed onboarding never reopens on launch")
+
+	// New user: first sync without completed onboarding opens it.
+	store_state_destroy(&g_app.client.state)
+	app_init()
+	store_state_init(&g_app.client.state)
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	testing.expect(t, g_app.onboarding.active, "first run shows onboarding")
+
+	// Import adds only new projects (dedupe by path) and creates no threads.
+	g_app.groups[0] = Sidebar_Group{}
+	copy(g_app.groups[0].path_buf[:], "/w/anara")
+	g_app.groups[0].path_len = len("/w/anara")
+	g_app.group_count = 1
+	ob := &g_app.onboarding
+	ob.disc.project_count = 2
+	for path, i in ([2]string{"/w/anara/", "/w/surface"}) {
+		p := &ob.disc.projects[i]
+		p^ = Discovered_Project{selected = true, thread_titles = 1}
+		copy(p.path_buf[:], path)
+		p.path_len = len(path)
+		copy(p.threads[0].title_buf[:], "<pasted_content id=\"x\">")
+		p.threads[0].title_len = 10
+	}
+	import_selected_projects_into_app(&g_app)
+	testing.expect_value(t, g_app.group_count, 2)
+	testing.expect_value(t, string(g_app.groups[1].path_buf[:g_app.groups[1].path_len]), "/w/surface")
+	testing.expect_value(t, g_app.agent_count, 0)
+	testing.expect(t, g_app.onboarding_completed, "import completes onboarding")
 }

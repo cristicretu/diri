@@ -913,16 +913,24 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 		if gv, ok := obj["groups"]; ok {
 			if garr, is_a := gv.(json.Array); is_a && len(garr) > 0 {
-				for &g in d.state.groups {
-					delete(g.name)
-					delete(g.path)
-				}
-				clear(&d.state.groups)
+				// Merge by path: existing groups keep their index, so every thread's group_idx
+				// still points at its own project. Replacing the list re-homed threads.
 				for item in garr {
 					if gobj, is_o := item.(json.Object); is_o {
+						gname := json_obj_str(gobj, "name", "")
+						gpath := json_obj_str(gobj, "path", "")
+						key := strings.trim_right(gpath, "/")
+						exists := false
+						for &eg in d.state.groups {
+							if (len(key) > 0 && strings.trim_right(eg.path, "/") == key) || (len(key) == 0 && eg.name == gname) {
+								exists = true
+								break
+							}
+						}
+						if exists do continue
 						append(&d.state.groups, Store_Group{
-							name = strings.clone(json_obj_str(gobj, "name", "")),
-							path = strings.clone(json_obj_str(gobj, "path", "")),
+							name = strings.clone(gname),
+							path = strings.clone(gpath),
 						})
 					}
 				}
@@ -2740,4 +2748,33 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	testing.expect(t, sup, "supersede removes active job")
 	testing.expect_value(t, len(d.jobs), 0)
 	testing.expect_value(t, d.state.threads[0].messages[1].text, "(Steered)")
+}
+
+@(test)
+test_import_onboarding_merges_groups_by_path :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.groups, Store_Group{name = strings.clone("anara"), path = strings.clone("/w/anara")})
+	append(&d.state.groups, Store_Group{name = strings.clone("surface"), path = strings.clone("/w/surface")})
+	append(&d.state.threads, Store_Thread{
+		id = strings.clone("t-s"), title = strings.clone("Surface work"), model_id = strings.clone(DEFAULT_MODEL_ID), group_idx = 1,
+	})
+
+	// Re-running onboarding with a different project order must not re-home existing threads.
+	daemon_handle_client_line(&d, -1, `{"op":"import_onboarding","prefs":{},"groups":[{"name":"new","path":"/w/new"},{"name":"surface","path":"/w/surface/"}],"threads":[]}`)
+
+	testing.expect_value(t, len(d.state.groups), 3)
+	testing.expect_value(t, d.state.groups[1].path, "/w/surface")
+	testing.expect_value(t, d.state.groups[2].path, "/w/new")
+	testing.expect_value(t, d.state.threads[0].group_idx, 1)
+	testing.expect_value(t, len(d.state.threads), 1)
+	testing.expect(t, d.state.prefs.onboarding_completed, "import marks onboarding completed")
 }

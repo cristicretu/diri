@@ -467,45 +467,28 @@ app_init :: proc() {
 	usage_view_init(&g_app.usage_view)
 	events_view_init(&g_app.events_view)
 
-	seeds := [5]struct {
-		group:       int,
-		title:       Str_Id,
-		reply:       Str_Id,
-		filled_dot:  bool,
-		is_thinking: bool,
-		has_demo_ui: bool,
-	}{
-		{0, .Agent_1_Title, .Agent_1_Reply, true, false, true},
-		{0, .Agent_2_Title, .Agent_2_Reply, false, true, false},
-		{0, .Agent_3_Title, .Agent_3_Reply, true, false, false},
-		{1, .Agent_4_Title, .Agent_4_Reply, false, false, false},
-		{1, .Agent_5_Title, .Agent_5_Reply, true, false, false},
-	}
-	for s, i in seeds {
-		a := &g_app.agents[i]
-		a.group = s.group
-		a.title_key = s.title
-		a.has_key = true
-		a.filled_dot = s.filled_dot
-		a.is_thinking = s.is_thinking
-		a.has_reply = !s.is_thinking
-		a.has_demo_ui = s.has_demo_ui
-		agent_push_i18n_msg(a, true, s.title)
-		agent_push_i18n_msg(a, false, s.reply)
-	}
-	g_app.groups[0] = Sidebar_Group{i18n_key = .Group_Personal, has_key = true}
-	g_app.groups[1] = Sidebar_Group{i18n_key = .Group_Projects, has_key = true}
-	g_app.group_count = 2
-	g_app.agent_count = 5
+	// Start empty: the sidebar only ever shows real projects and threads from saved state.
+	g_app.group_count = 0
+	g_app.agent_count = 0
 
 	// Load MRU launcher order immediately (<0.1ms); defer PATH binary scan until after Frame 0!
 	launchers_load_mru(&g_app.launchers)
 
 	// Populate instant zero-I/O agent defaults for Frame 0; defer disk history scan until after Frame 0!
+	// Onboarding stays closed until saved prefs are known: the first state sync opens it only when
+	// onboarding was never completed (see sync_app_from_daemon / onboarding_open_first_run).
 	discovery_init_defaults(&g_app.onboarding.disc)
-	g_app.onboarding.active = true
+	g_app.onboarding.active = false
 	g_app.onboarding.step = 0
 	g_app.onboarding.step_tab_thumb = spring_init(0)
+}
+
+// Fresh install: no saved state anywhere, so show first-run onboarding.
+onboarding_open_first_run :: proc(app: ^App_State) {
+	if app.onboarding.active do return // already open: keep the user's current step
+	app.onboarding.active = true
+	app.onboarding.step = 0
+	app.onboarding.step_tab_thumb = spring_init(0)
 }
 
 // Butter-smooth resizable + collapsible + Left/Right inset-sheet layout
@@ -646,14 +629,8 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 			path = g.path_len > 0 ? string(g.path_buf[:g.path_len]) : "",
 		})
 	}
-	threads := make([dynamic]struct { group_idx: int, title: string }, 0, app.agent_count, context.temp_allocator)
-	for i in 0 ..< app.agent_count {
-		a := &app.agents[i]
-		append(&threads, struct { group_idx: int, title: string }{
-			group_idx = a.group,
-			title     = agent_title(a, app.locale),
-		})
-	}
+	// Onboarding imports projects only; threads are created by real sends, never from sidebar rows.
+	threads := make([dynamic]struct { group_idx: int, title: string }, 0, 0, context.temp_allocator)
 	p := app_build_prefs_snapshot(app)
 	daemon_client_import_onboarding(&app.client, groups[:], threads[:], &p)
 }
@@ -685,6 +662,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.assistant_mode = model_index_by_id(st.prefs.default_model)
 		if app.onboarding_completed {
 			app.onboarding.active = false
+		} else {
+			onboarding_open_first_run(app)
 		}
 	}
 
@@ -2319,7 +2298,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		copy(a.title_buf[:tn], prompt[:tn])
 		a.title_len = tn
 		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Stub)
+		agent_push_i18n_msg(a, false, .New_Reply_Offline)
 		if anc > 0 && anc < app.agent_count {
 			app.active_agent = anc
 			_ = split_add_session(app, 0, .Right)
@@ -2331,7 +2310,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		a.filled_dot = true
 		a.has_reply = true
 		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Stub)
+		agent_push_i18n_msg(a, false, .New_Reply_Offline)
 	}
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -8234,6 +8213,9 @@ main :: proc() {
 		if store_state_load(state_path, &g_app.client.state) {
 			g_app.client.has_state = true
 			sync_app_from_daemon(&g_app)
+		} else if !os.exists(state_path) {
+			// Nothing saved yet: a true first run, so show onboarding from Frame 0.
+			onboarding_open_first_run(&g_app)
 		}
 		g_daemon_needs_spawn = true
 	}
