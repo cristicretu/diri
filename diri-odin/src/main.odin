@@ -4742,6 +4742,10 @@ app_frame :: proc "c" (
 			}
 
 		case .Scroll:
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_DIFF_SHEET {
+				diff_pane_handle_scroll(ev.x, ev.y, ev.dy)
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
@@ -5374,6 +5378,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_DIFF_SHEET:
+					diff_pane_handle_click(&g_app, ev.x, ev.y)
 				case ID_WORKSPACE_POPOVER:
 					ws_cwd := (g_app.ws_inspect.cwd_len > 0 && !g_app.ws_inspect.pr_only) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
 					fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
@@ -5405,6 +5411,10 @@ app_frame :: proc "c" (
 							if cr_h > 0 && rect_contains(Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}, ev.x, ev.y) {
 								diri_os_open_url(strings.clone_to_cstring(string(wi.compare_url_buf[:wi.compare_url_len]), context.temp_allocator))
 								behavior_dismiss_top(&g_app.beh)
+							}
+							if rect_contains(Rect{ws_popup_r.x + 8, ry + cr_h, ws_popup_r.w - 16, 28}, ev.x, ev.y) && !wi.pr_only {
+								behavior_dismiss_top(&g_app.beh)
+								diff_pane_open(&g_app, ws_cwd, width, height, wi.changes_vs_base)
 							}
 							gy += ws_git_h
 						}
@@ -7596,6 +7606,9 @@ app_frame :: proc "c" (
 			}
 			dl.clip = old
 
+		case ID_DIFF_SHEET:
+			anim |= diff_pane_draw(&dl, &th, &g_app, width, height, mx, my, sc, dt)
+
 		case ID_WORKSPACE_POPOVER:
 			pr := rect_scale_center(ws_popup_r, sc)
 			draw_surface(&dl, pr, 4, 14.0, &th, 2)
@@ -7681,6 +7694,7 @@ app_frame :: proc "c" (
 				}
 
 				ch_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}
+				if !wi.pr_only && rect_contains(ch_r, mx, my) do draw_rect(&dl, ch_r, th.hover_fill, 8.0)
 				draw_notes_icon(&dl, ch_r.x + 14, ch_r.y + 14, th.text_muted, 13.0)
 				draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
 				basis_buf: [120]u8
