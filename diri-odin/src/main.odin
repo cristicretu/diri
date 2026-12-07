@@ -347,6 +347,7 @@ App_State :: struct {
 	daemon_sync_ver:       u64,
 	daemon_stream_ver:     u64,
 	prefs_synced_once:     bool,
+	chat_h_cache:          Chat_Height_Cache,
 	onboarding_completed:  bool,
 	pending_select_newest: bool,
 	auto_scroll_chat:      bool,
@@ -6781,8 +6782,34 @@ app_frame :: proc "c" (
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
 					last_had_steps := false
+					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					for &m, mi in active_live.messages {
 						msg_y_start := cy
+						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
+						m_is_last := (mi == len(active_live.messages) - 1)
+						m_live := active_live.running && m_is_last
+						m_key := chat_msg_height_key(&m, col_w, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
+							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
+							if m.from_user {
+								last_user_y_doc = doc_y
+								paired := ""
+								if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
+									paired = active_live.messages[mi + 1].text
+								}
+								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, true, "You", m.text, paired)
+							} else {
+								if m_is_last && len(m.steps) > 0 do last_had_steps = true
+								mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
+								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, false, mspec.label, m.text)
+							}
+							cy += ce.total_h
+							continue
+						}
+						defer {
+							total := cy - msg_y_start
+							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - 16.0 : max(24.0, total))
+						}
 						if m.from_user {
 							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := min(col_w * 0.74, 680.0)
