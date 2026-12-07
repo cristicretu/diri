@@ -991,6 +991,11 @@ UI_Icon :: enum i32 {
 	Volume_Max                = 37,
 	Arrow_Down                = 38,
 	Bar_Chart_01              = 39,
+	// Sidebar triage (sidebar_g.odin)
+	Clock                     = 60,
+	Alarm_Clock               = 61,
+	Alarm_Clock_Off           = 62,
+	Undo_2                    = 63,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

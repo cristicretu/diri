@@ -217,6 +217,8 @@ Ctx_Action :: enum {
 	Close_All_Sessions,
 	Remove_Project,
 	Mark_Unread,
+	Snooze_Session, // sidebar_g.odin (Wake when snoozed)
+	Settle_Session, // sidebar_g.odin (Un-settle when settled)
 }
 
 Ctx_Menu_Item :: struct {
@@ -448,6 +450,7 @@ App_State :: struct {
 	ws_inspect:             Workspace_Inspect_State,
 	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
 	ui_view:                Ui_View_Store, // ~/.diri-odin/ui-state.json (last_viewed_at per thread)
+	sbg:                    Sidebar_G_State, // sidebar_g.odin: cached partition, scope, shelves, snooze menu
 }
 
 g_app: App_State
@@ -1251,6 +1254,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
 	a.has_reply = false
+	sbg_on_viewed(app, idx)
 	if a.kind == .Chat {
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			a.seen_msg_count = len(dt.messages)
@@ -2786,14 +2790,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 		}
 		out[n] = Ctx_Menu_Item{.Archive_Session, tr(app.locale, a.archived ? .Ctx_Unarchive_Session : .Ctx_Archive_Session), false}
 		n += 1
-		if !a.archived && find_sibling_session(app, idx, -1) >= 0 {
-			out[n] = Ctx_Menu_Item{.Move_Up, tr(app.locale, .Ctx_Move_Up), false}
-			n += 1
-		}
-		if !a.archived && find_sibling_session(app, idx, 1) >= 0 {
-			out[n] = Ctx_Menu_Item{.Move_Down, tr(app.locale, .Ctx_Move_Down), false}
-			n += 1
-		}
+		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
+		sbg_ctx_items(app, idx, out, &n)
 		if si, _ := find_split_for_agent(app, idx); si >= 0 {
 			out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false}
 			n += 1
@@ -2868,6 +2866,10 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		if app.ctx_menu.target_kind == .Agent {
 			status_mark_unread(app, app.ctx_menu.target_idx)
 		}
+	case .Snooze_Session:
+		if app.ctx_menu.target_kind == .Agent do sbg_ctx_snooze(app, app.ctx_menu.target_idx)
+	case .Settle_Session:
+		if app.ctx_menu.target_kind == .Agent do sbg_ctx_settle(app, app.ctx_menu.target_idx)
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -3107,6 +3109,7 @@ Sidebar_Geom :: struct {
 	usage_r:      Rect,
 	settings_r:   Rect,
 	content_h:    f32,
+	sbg:          Sbg_Geom, // sidebar_g.odin
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3141,106 +3144,8 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	sg.row_count += 1
 	y += row_step + 10.0
 
-	emitted_split: [MAX_SPLITS]bool
-	// Emit ungrouped ("No project", group < 0, non-archived) sessions cleanly above project sections (pinned first!)
-	has_ungrouped := false
-	for pass in 0 ..< 2 {
-		want_pin := (pass == 0)
-		for i in 0 ..< app.agent_count {
-			if app.agents[i].archived do continue
-			si, _ := find_split_for_agent(app, i)
-			if si >= 0 {
-				if want_pin || emitted_split[si] || split_primary_group(app, si) >= 0 do continue
-				emitted_split[si] = true
-				if sg.row_count < len(sg.rows) {
-					rr := Rect{inner_x, y, inner_w, row_h}
-					sg.rows[sg.row_count] = Sidebar_Hit_Row{.Split, app.splits[si].panes[0], si, rr}
-					sg.row_count += 1
-				}
-				y += row_step
-				has_ungrouped = true
-				continue
-			}
-			if app.agents[i].group >= 0 || app.agents[i].pinned != want_pin do continue
-			if sg.row_count < len(sg.rows) {
-				rr := Rect{inner_x, y, inner_w, row_h}
-				sg.rows[sg.row_count] = Sidebar_Hit_Row{.Agent, i, -1, rr}
-				sg.row_close_r[sg.row_count] = Rect{rr.x + rr.w - 24.0, rr.y + (rr.h - 20.0) * 0.5, 20.0, 20.0}
-				sg.row_count += 1
-			}
-			y += row_step
-			has_ungrouped = true
-		}
-	}
-	if has_ungrouped {
-		y += 8.0
-	} else {
-		y += 4.0
-	}
-
-	sg.group_count = min(app.group_count, MAX_GROUPS)
-	for grp in 0 ..< sg.group_count {
-		sg.group_lbl_y[grp] = y
-		sg.group_plus_r[grp] = Rect{inner_x + inner_w - 24, y - 2, 24, 24}
-		sg.group_hdr_r[grp] = Rect{inner_x, y - 2, max(0, inner_w - 26), 24}
-		y += 24.0
-		if !app.groups[grp].collapsed {
-			for pass in 0 ..< 2 {
-				want_pin := (pass == 0)
-				for i in 0 ..< app.agent_count {
-					if app.agents[i].archived do continue
-					si, _ := find_split_for_agent(app, i)
-					if si >= 0 {
-						// Emit combined Dia Split Pill ONCE inside its primary project group!
-						if want_pin || emitted_split[si] || split_primary_group(app, si) != grp do continue
-						emitted_split[si] = true
-						if sg.row_count < len(sg.rows) {
-							rr := Rect{inner_x, y, inner_w, row_h}
-							sg.rows[sg.row_count] = Sidebar_Hit_Row{.Split, app.splits[si].panes[0], si, rr}
-							sg.row_count += 1
-						}
-						y += row_step
-						continue
-					}
-					if app.agents[i].group != grp || app.agents[i].pinned != want_pin do continue
-					if sg.row_count < len(sg.rows) {
-						rr := Rect{inner_x, y, inner_w, row_h}
-						sg.rows[sg.row_count] = Sidebar_Hit_Row{.Agent, i, -1, rr}
-						sg.row_close_r[sg.row_count] = Rect{rr.x + rr.w - 24.0, rr.y + (rr.h - 20.0) * 0.5, 20.0, 20.0}
-						sg.row_count += 1
-					}
-					y += row_step
-				}
-			}
-		}
-		sg.group_end_y[grp] = y
-		y += 10.0
-	}
-
-	// Collapsible "Archived" section at the bottom of the sidebar whenever archived sessions exist!
-	arch_cnt := 0
-	for i in 0 ..< app.agent_count {
-		if app.agents[i].archived do arch_cnt += 1
-	}
-	sg.archived_count = arch_cnt
-	if arch_cnt > 0 {
-		y += 4.0
-		sg.archived_hdr_r = Rect{inner_x, y - 2, inner_w, 26}
-		y += 28.0
-		if app.archived_expanded {
-			for i in 0 ..< app.agent_count {
-				if !app.agents[i].archived do continue
-				if sg.row_count < len(sg.rows) {
-					rr := Rect{inner_x, y, inner_w, row_h}
-					sg.rows[sg.row_count] = Sidebar_Hit_Row{.Agent, i, -1, rr}
-					sg.row_close_r[sg.row_count] = Rect{rr.x + rr.w - 24.0, rr.y + (rr.h - 20.0) * 0.5, 20.0, 20.0}
-					sg.row_count += 1
-				}
-				y += row_step
-			}
-		}
-		y += 8.0
-	}
+	// Scope row, pinned rows, project folders and the Snoozed / Settled / Archived shelves (sidebar_g.odin)
+	y = sbg_layout(app, &sg, inner_x, inner_w, y, top_y, row_h, row_step)
 
 	sg.content_h = (y + app.sidebar_scroll.offset) - top_y
 	return sg
@@ -3372,6 +3277,7 @@ sidebar_drag_update_position :: proc(
 	raw_y := py - app.sb_drag.grab_dy
 
 	if app.sb_drag.kind == .Agent {
+		if sbg_drag_follow(app, sg, raw_y) do return // sidebar_g.odin: time-sorted, drag only detaches into splits
 		// Elastic bounds span ALL projects in the sidebar so you can drag sessions across projects!
 		min_y := (sg.group_count > 0) ? (sg.group_lbl_y[0] + 24.0) : raw_y
 		max_y := (sg.group_count > 0) ? max(min_y, sg.group_end_y[sg.group_count - 1]) : raw_y
@@ -3528,42 +3434,10 @@ draw_sidebar_contents :: proc(
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
 
-		// 1. Non-dragged project headers (gliding smoothly via per-group y_off_sp! Culled outside viewport!)
+		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
 		vp_top := sg.list_vp_r.y - 4.0
 		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
-		for grp in 0 ..< sg.group_count {
-			if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
-			g_off := app.groups[grp].y_off_sp.value
-			gy := sg.group_lbl_y[grp] + g_off
-			if gy + 24.0 < vp_top || gy > vp_bot do continue
-			hr := sg.group_hdr_r[grp]; hr.y += g_off
-			g_hov := !blocked && !is_floating && rect_contains(hr, mx, my)
-			if g_hov {
-				draw_rect(dl, hr, th.hover_fill, 8.0)
-			}
-			lbl := group_label(&app.groups[grp], app.locale)
-			lx := sg.bounds.x + 22
-			lbl_col := g_hov ? th.text_secondary : th.text_muted
-			cnt_w: f32 = 0
-			grp_cnt := 0
-			if app.groups[grp].collapsed {
-				for ai in 0 ..< app.agent_count {
-					if app.agents[ai].group == grp && !app.agents[ai].archived do grp_cnt += 1
-				}
-				if grp_cnt > 0 {
-					cbuf: [12]u8
-					cstr := fmt.bprintf(cbuf[:], "%d", grp_cnt)
-					cnt_w = measure_text(cstr, sm.cap_pt - 1.0, .Mono) + 12.0
-					ccol := th.text_muted; ccol[3] *= 0.72
-					draw_text_right(dl, cstr, hr, 8.0, sm.cap_pt - 1.0, ccol, .Mono)
-				}
-			}
-			draw_text_ellipsized(dl, lbl, lx, Rect{lx, gy, max(0, sg.bounds.w - 58 - cnt_w), 20}, max(0, sg.bounds.w - 58 - cnt_w), sm.cap_pt, lbl_col, .Regular)
-			pr := sg.group_plus_r[grp]; pr.y += g_off
-			p_hov := !blocked && !is_floating && rect_contains(pr, mx, my)
-			if p_hov do draw_rect(dl, pr, th.hover_fill, 12.0)
-			draw_plus_icon(dl, pr.x + 12, pr.y + 12, p_hov ? th.text : th.text_muted, 4.0)
-		}
+		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 
 		// 1b. Collapsible "Archived" header at bottom of sidebar list
 		if sg.archived_count > 0 && sg.archived_hdr_r.y + sg.archived_hdr_r.h >= vp_top && sg.archived_hdr_r.y <= vp_bot {
@@ -3597,19 +3471,7 @@ draw_sidebar_contents :: proc(
 				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
 			case .Agent:
-				a := &app.agents[row.agent_idx]
-				if is_floating && app.sb_drag.kind == .Agent && app.sb_drag.src_idx == row.agent_idx do continue
-				if is_floating && app.sb_drag.kind == .Group && a.group == app.sb_drag.src_idx do continue
-				g_off := (a.group >= 0 && a.group < app.group_count) ? app.groups[a.group].y_off_sp.value : f32(0)
-				rr := row.r
-				rr.y += g_off + a.y_off_sp.value
-				if rr.y + rr.h < vp_top || rr.y > vp_bot do continue
-				sel := (row.agent_idx == app.active_agent)
-				if a.parent_id_len > 0 {
-					rr = draw_sidebar_child_indent(dl, rr, 1, true, sel, th)
-				}
-				row_hov := !blocked && !is_floating && rect_contains(rr, mx, my)
-				ambient_anim |= draw_sidebar_agent_row(dl, rr, a, sel, row_hov, 0.0, app, th, sm, mx, my)
+				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				si := row.split_idx
@@ -3627,10 +3489,8 @@ draw_sidebar_contents :: proc(
 		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
 			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
 			if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
-				a := &app.agents[app.sb_drag.src_idx]
 				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
-				sel := (app.sb_drag.src_idx == app.active_agent)
-				ambient_anim |= draw_sidebar_agent_row(dl, fr, a, sel, false, lift, app, th, sm, mx, my)
+				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
 			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
 				grp := app.sb_drag.src_idx
 				dx := app.sb_drag.cur_x - app.sb_drag.base_x
@@ -3644,26 +3504,7 @@ draw_sidebar_contents :: proc(
 					bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lift}
 					draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
 				}
-				gy := sg.group_lbl_y[grp] + dy
-				lbl := group_label(&app.groups[grp], app.locale)
-				lx := sg.bounds.x + 22 + dx
-				draw_text_ellipsized(dl, lbl, lx, Rect{lx, gy, max(0, sg.bounds.w - 58), 20}, max(0, sg.bounds.w - 58), sm.cap_pt, th.text, .Regular)
-				pr := sg.group_plus_r[grp]; pr.x += dx; pr.y += dy
-				draw_plus_icon(dl, pr.x + 12, pr.y + 12, th.text_muted, 4.0)
-				for ri in 0 ..< sg.row_count {
-					row := sg.rows[ri]
-					if row.kind == .Split {
-						if split_primary_group(app, row.split_idx) != grp do continue
-						rr := Rect{row.r.x + dx, row.r.y + dy, row.r.w, row.r.h}
-						ambient_anim |= draw_sidebar_split_pill(dl, rr, row.split_idx, app, th, sm, mx, my, true)
-						continue
-					}
-					if row.kind != .Agent do continue
-					a := &app.agents[row.agent_idx]
-					if a.group != grp || a.archived do continue
-					rr := Rect{row.r.x + dx, row.r.y + dy, row.r.w, row.r.h}
-					ambient_anim |= draw_sidebar_agent_row(dl, rr, a, row.agent_idx == app.active_agent, false, 0.0, app, th, sm, mx, my)
-				}
+				ambient_anim |= sbg_draw_floating_folder(dl, sg, app, grp, dx, dy, th, sm, mx, my)
 			}
 		}
 
@@ -4500,6 +4341,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_SBG_MENU:
+					sbg_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
 					for i in 0 ..< picker_count {
 						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
@@ -5167,6 +5010,8 @@ app_frame :: proc "c" (
 					apply_settings_select(&g_app, g_app.settings_select, int(idx))
 				} else if oid == ID_CONTEXT_MENU && idx >= 0 && int(idx) < ctx_count {
 					execute_ctx_action(&g_app, ctx_items[idx].action)
+				} else if oid == ID_SBG_MENU {
+					sbg_menu_confirm(&g_app, int(idx), false)
 				} else if oid == ID_PROJECT_PICKER_MENU && idx >= 0 && int(idx) < picker_count {
 					execute_launcher_item(&g_app, picker_items[idx], g_app.picker_group, want_split)
 				} else if oid == ID_MORE_LAUNCHERS_MENU && idx >= 0 && int(idx) < lg.more_count {
@@ -5381,6 +5226,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_SBG_MENU:
+					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
 					for i in 0 ..< picker_count {
 						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
@@ -5598,6 +5445,7 @@ app_frame :: proc "c" (
 				if scroll_area_pointer_down(&g_app.sidebar_scroll, sg.list_vp_r, ev.x, ev.y) {
 					continue
 				}
+				if sbg_handle_click(&g_app, &sg, ev.x, ev.y) do continue // scope, row actions, show more, shelves
 				handled_sb := false
 				// 1. Project header '+' button or draggable project header
 				for grp in 0 ..< sg.group_count {
@@ -7531,6 +7379,9 @@ app_frame :: proc "c" (
 			}
 			dl.clip = old
 
+		case ID_SBG_MENU:
+			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
 		case ID_PROJECT_PICKER_MENU:
 			pr := rect_scale_center(picker_popup_r, sc)
 			draw_surface(&dl, pr, 4, 12.0, &th, 2)
@@ -8517,16 +8368,16 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	testing.expect_value(t, agent_title(&app.agents[1], .EN), "s0")
 	testing.expect_value(t, app.active_agent, 1)
 
-	// 3. Context menu for running session s1 (index 0) includes Stop running, Pin, Archive, Move down, Close session
+	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Archive, Close session. The sidebar
+	//    is time-sorted (sidebar_g.odin), so Move up/down are gone; Snooze/Settle need a thread id (none here).
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = 0}
 	items: [8]Ctx_Menu_Item
 	cnt := build_ctx_menu_items(app, &items)
-	testing.expect_value(t, cnt, 5)
+	testing.expect_value(t, cnt, 4)
 	testing.expect_value(t, items[0].action, Ctx_Action.Stop_Run)
 	testing.expect_value(t, items[1].action, Ctx_Action.Pin_Session)
 	testing.expect_value(t, items[2].action, Ctx_Action.Archive_Session)
-	testing.expect_value(t, items[3].action, Ctx_Action.Move_Down)
-	testing.expect_value(t, items[4].action, Ctx_Action.Close_Session)
+	testing.expect_value(t, items[3].action, Ctx_Action.Close_Session)
 
 	// 4. Close session s1 (index 0): s0 shifts to index 0, active_agent shifts cleanly from 1 -> 0!
 	close_session_at(app, 0)
