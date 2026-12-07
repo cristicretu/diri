@@ -3236,6 +3236,7 @@ static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, 
 }
 
 static float g_cached_titlebar_cy = 26.0f;
+static float g_cached_traffic_right = -1.0f; // view pt; -1 = unknown (headless), 0 = hidden (full screen)
 static bool g_in_fullscreen = false;
 static DiriScreenRect g_normal_frame = {0, 0, 1080, 720};
 static bool g_has_normal_frame = false;
@@ -3326,6 +3327,7 @@ static void position_traffic_lights(NSWindow *win) {
     if (g_in_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0)) {
         // In macOS full-screen, traffic lights live in the system auto-hiding menu bar; keep header baseline crisp!
         g_cached_titlebar_cy = 26.0f;
+        g_cached_traffic_right = 0.0f;
         return;
     }
     NSButton *close_b = [win standardWindowButton:NSWindowCloseButton];
@@ -3354,6 +3356,10 @@ static void position_traffic_lights(NSWindow *win) {
         NSRect r = [v convertRect:close_b.frame fromView:close_b.superview];
         float cy = (float)(r.origin.y + r.size.height * 0.5);
         if (cy >= 16.0f && cy <= 44.0f) g_cached_titlebar_cy = cy;
+        NSButton *last_b = zoom_b ? zoom_b : (mini_b ? mini_b : close_b);
+        NSRect lr = [v convertRect:last_b.frame fromView:last_b.superview];
+        float right = (float)(lr.origin.x + lr.size.width);
+        if (right > 0.0f && right < 200.0f) g_cached_traffic_right = right;
     }
 }
 
@@ -3658,6 +3664,12 @@ static DiriWindowDelegate *g_win_delegate = nil;
 
 float diri_os_titlebar_center_y(void) {
     return g_cached_titlebar_cy / g_ui_zoom;
+}
+
+// Right edge of the traffic-light buttons in logical (zoomed) points. -1 = unknown, 0 = hidden.
+float diri_os_traffic_lights_right(void) {
+    if (g_cached_traffic_right <= 0.0f) return g_cached_traffic_right;
+    return g_cached_traffic_right / g_ui_zoom;
 }
 
 void diri_os_set_ui_zoom(float zoom) {

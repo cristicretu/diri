@@ -643,7 +643,7 @@ draw_browser_toolbar :: proc(
 		globe_col = editing ? th.text_secondary : th.status_active
 		if !editing do globe_col[3] *= 0.85
 	}
-	draw_ui_icon(dl, .Globe_02, ur.x + 14.0, ur.y + ur.h * 0.5, 12.5, globe_col)
+	draw_browser_favicon(dl, bt, ur.x + 14.0, ur.y + ur.h * 0.5, globe_col, 12.5)
 
 	txt_x := ur.x + 26.0
 	txt_max_w := max(12.0, ur.w - 36.0)
