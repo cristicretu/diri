@@ -4299,6 +4299,7 @@ app_frame :: proc "c" (
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			prev_mx := g_app.mouse_x
@@ -4695,6 +4696,8 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+			} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
+				_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 			}
 
 		case .Resize:
@@ -4847,6 +4850,15 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
+			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
+				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+				if eres.cmd_field_changed {
+					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+				}
+				if eres.handled do continue
+			}
 			// ⌘+ / ⌘= (Zoom In), ⌘- (Zoom Out), ⌘0 (Actual Size 100%) — works globally everywhere!
 			if (ev.mods & MOD_CMD) != 0 && (ev.key == .Equal || ev.key == .Minus || ev.key == .Num_0) {
 				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
@@ -6555,6 +6567,8 @@ app_frame :: proc "c" (
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
+					} else if bt != nil && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+						browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
 					}
 					continue
 				}
@@ -6742,6 +6756,8 @@ app_frame :: proc "c" (
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
+				} else if bt != nil && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
 				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {

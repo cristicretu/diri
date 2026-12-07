@@ -104,7 +104,8 @@ fragment float4 diri_fs(
     texture2d<float> atlas [[texture(0)]],
     sampler samp [[sampler(0)]],
     texture2d<float> img_atlas [[texture(1)]],
-    sampler img_samp [[sampler(1)]]
+    sampler img_samp [[sampler(1)]],
+    texture2d<float> snap_tex [[texture(2)]]
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -114,6 +115,16 @@ fragment float4 diri_fs(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 4: Browser snapshot (premultiplied RGBA), shown while an overlay covers a WKWebView
+    if (in.kind > 3.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float4 tex = snap_tex.sample(img_samp, in.uv);
+        return tex * (cov * in.color.a);
     }
 
     // Kind 3: Rounded-corner RGBA Image Preview (async-decoded into 2048x2048 RGBA atlas!)

@@ -212,6 +212,11 @@ void diri_os_watch_extra_fd(int32_t fd);
 void diri_os_unwatch_extra_fd(int32_t fd);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
+void diri_os_clipboard_use_private(bool on);
+bool diri_os_clipboard_has_content(void);
+void diri_os_popup_edit_menu(float x, float y, int32_t flags);
+int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool web_focused);
+
 void diri_os_clipboard_set(const char *utf8, int32_t len);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);

@@ -215,6 +215,7 @@ Term_Session :: struct {
 	last_fg_poll_sec:    f32,
 	last_screen_scan:    f32,
 	dirty:               bool,
+	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -422,6 +423,7 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 	term_screen_destroy(&ts.primary)
 	term_screen_destroy(&ts.alt)
 	term_screen_destroy(&ts.sync_snapshot)
+	delete(ts.osc_big)
 	for &line in ts.sb_lines {
 		delete(line)
 	}
@@ -1351,7 +1353,7 @@ term_intern_hyperlink :: proc(ts: ^Term_Session, uri: string) -> u16 {
 }
 
 term_dispatch_osc :: proc(ts: ^Term_Session) {
-	payload := string(ts.osc_buf[:ts.osc_len])
+	payload := term_osc_payload(ts)
 	semi := strings.index_byte(payload, ';')
 	if semi < 0 do return
 	code_str := payload[:semi]
@@ -1603,7 +1605,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 				ts.csi_len = 0
 				ts.parse_state = .CSI
 			case ']':
-				ts.osc_len = 0
+				term_osc_reset(ts)
 				ts.parse_state = .OSC
 			case 'P', '^', '_':
 				ts.parse_state = .DCS
@@ -1700,9 +1702,8 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 				ts.parse_state = .OSC_Esc
 			} else if b == 0x18 || b == 0x1A {
 				ts.parse_state = .Ground
-			} else if ts.osc_len < len(ts.osc_buf) - 1 {
-				ts.osc_buf[ts.osc_len] = b
-				ts.osc_len += 1
+			} else {
+				term_osc_push_byte(ts, b)
 			}
 
 		case .OSC_Esc:

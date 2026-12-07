@@ -202,6 +202,10 @@ when ODIN_OS == .Darwin {
 		diri_os_unwatch_extra_fd :: proc(fd: i32) ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_open_url         :: proc(url: cstring) ---
+		diri_os_clipboard_use_private :: proc(on: bool) ---
+		diri_os_clipboard_has_content :: proc() -> bool ---
+		diri_os_popup_edit_menu  :: proc(x, y: f32, flags: i32) ---
+		diri_key_equivalent_route :: proc(key: i32, mods: u32, ch: u32, web_focused: bool) -> i32 ---
 		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
@@ -241,6 +245,7 @@ when ODIN_OS == .Darwin {
 		diri_os_browser_set_frame       :: proc(slot: i32, x, y, w, h: f32, visible: bool) ---
 		diri_os_browser_hide_all        :: proc() ---
 		diri_os_browser_hide_all_except :: proc(a, b, c, d: i32) ---
+		diri_os_browser_obscure         :: proc(slot: i32) -> i32 ---
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
