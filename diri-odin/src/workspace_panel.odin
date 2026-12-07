@@ -353,6 +353,12 @@ Workspace_Inspect_State :: struct {
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
 	scanned_at_sec:   f32,
 	loading:          bool,
+	pr_review_buf:    [24]u8, // tracked PR's review decision (pr_tracking.odin)
+	pr_review_len:    int,
+	pr_merge_buf:     [16]u8, // tracked PR's mergeability
+	pr_merge_len:     int,
+	prt_gen:          int,    // g_prt_gen these values were last matched against
+	prt_tid:          u64,    // thread they were matched for
 }
 
 // ── Editors (mirrors T3 Code's catalog + discovery: PATH, /Applications, ~/Applications) ──
