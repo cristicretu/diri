@@ -81,7 +81,7 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	case .Terminal:
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
 		f.awaiting_input = a.needs_attention
-	case .Browser, .Note:
+	case .Browser, .Note, .Diff:
 	}
 	f.working = a.is_thinking
 	f.connecting = a.status_connecting || a.wt_pending
@@ -304,7 +304,7 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	case .Terminal:
 		ts := app_term_for_agent(app, idx)
 		return ts != nil && ts.status == .Done && !is_agent_visible(app, idx)
-	case .Browser, .Note:
+	case .Browser, .Note, .Diff:
 	}
 	return false
 }
