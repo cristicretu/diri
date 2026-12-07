@@ -32,6 +32,8 @@ Usage_Bucket :: struct {
 	cost_usd:               f64,
 	cache_read_savings_usd: f64,
 	turns:                  int,
+	unpriced_tokens:        i64, // tokens of turns whose model has no LiteLLM price (cost not counted)
+	unpriced_turns:         int,
 }
 
 Usage_Day_Bucket :: struct {
@@ -46,6 +48,7 @@ Usage_Model_Row :: struct {
 	days_cost:  [USAGE_HISTORY_DAYS]f64,
 	days_toks:  [USAGE_HISTORY_DAYS]i64,
 	days_turns: [USAGE_HISTORY_DAYS]int,
+	days_unpriced_toks: [USAGE_HISTORY_DAYS]i64,
 }
 
 Usage_Today_Summary :: struct {
@@ -61,61 +64,11 @@ Usage_Today_Summary :: struct {
 	today_hours:    [24][Usage_Provider]Usage_Bucket,
 	models:         [USAGE_MAX_MODELS]Usage_Model_Row,
 	model_count:    int,
-}
-
-Usage_Pricing :: struct {
-	input:  f64, // USD per 1M tokens
-	output: f64,
-}
-
-@(private = "file")
-usage_lower_stack :: proc(s: string, buf: []u8) -> string {
-	n := min(len(s), len(buf))
-	for i in 0 ..< n {
-		c := s[i]
-		buf[i] = (c >= 'A' && c <= 'Z') ? (c + 32) : c
-	}
-	return string(buf[:n])
-}
-
-usage_match_claude :: proc(model_in: string) -> (Usage_Pricing, bool) {
-	lbuf: [96]u8
-	model := usage_lower_stack(model_in, lbuf[:])
-	if strings.contains(model, "fable") || strings.contains(model, "mythos") do return {10.0, 50.0}, true
-	if strings.contains(model, "opus-4-1") || strings.contains(model, "opus-4-2025") do return {15.0, 75.0}, true
-	if strings.contains(model, "opus") do return {5.0, 25.0}, true
-	if strings.contains(model, "sonnet") do return {3.0, 15.0}, true
-	if strings.contains(model, "haiku-4") do return {1.0, 5.0}, true
-	if strings.contains(model, "3-5-haiku") do return {0.8, 4.0}, true
-	if strings.contains(model, "haiku") do return {0.25, 1.25}, true
-	return {}, false
-}
-
-usage_match_openai :: proc(model_in: string) -> (Usage_Pricing, bool) {
-	lbuf: [96]u8
-	model := usage_lower_stack(model_in, lbuf[:])
-	if model == "gpt-6-astra" || strings.contains(model, "gpt-6") do return {10.0, 50.0}, true
-	if strings.contains(model, "gpt-5.4-mini") do return {0.75, 4.5}, true
-	if strings.contains(model, "gpt-5.4") do return {2.5, 15.0}, true
-	if strings.contains(model, "gpt-5.5") do return {5.0, 30.0}, true
-	if strings.contains(model, "codex-mini") do return {1.5, 6.0}, true
-	if strings.contains(model, "codex") do return {1.75, 14.0}, true
-	if strings.contains(model, "mini") do return {0.25, 2.0}, true
-	if strings.contains(model, "nano") do return {0.05, 0.4}, true
-	if strings.contains(model, "gpt-5") do return {1.25, 10.0}, true
-	if strings.contains(model, "o3") || strings.contains(model, "o4") do return {2.0, 8.0}, true
-	return {}, false
-}
-
-usage_match_gemini :: proc(model_in: string) -> (Usage_Pricing, bool) {
-	lbuf: [96]u8
-	model := usage_lower_stack(model_in, lbuf[:])
-	if strings.contains(model, "gemini-3") && strings.contains(model, "pro") do return {2.0, 12.0}, true
-	if strings.contains(model, "gemini-3") && strings.contains(model, "flash") do return {0.5, 3.0}, true
-	if strings.contains(model, "flash-lite") do return {0.10, 0.40}, true
-	if strings.contains(model, "flash") do return {0.30, 2.50}, true
-	if strings.contains(model, "pro") || strings.contains(model, "gemini") do return {1.25, 10.0}, true
-	return {}, false
+	// LiteLLM price list the scan used (0 models = none cached yet, everything unpriced)
+	prices_count:        int,
+	prices_updated_unix: i64,
+	// In-window transcript files not read because a provider's file budget ran out
+	files_skipped:       [Usage_Provider]int,
 }
 
 usage_provider_name :: proc(p: Usage_Provider) -> string {
@@ -152,6 +105,14 @@ usage_bucket_add :: proc(dst: ^Usage_Bucket, add: Usage_Bucket) {
 	dst.cost_usd += add.cost_usd
 	dst.cache_read_savings_usd += add.cache_read_savings_usd
 	dst.turns += add.turns
+	dst.unpriced_tokens += add.unpriced_tokens
+	dst.unpriced_turns += add.unpriced_turns
+}
+
+usage_summary_files_skipped :: proc(s: ^Usage_Today_Summary) -> int {
+	n := 0
+	for p in Usage_Provider do n += s.files_skipped[p]
+	return n
 }
 
 // Records a single parsed usage turn into Today, 30-day daily history, 24h today hours, and per-model breakdown!
@@ -218,6 +179,7 @@ usage_record_history :: proc(
 		hist.models[mi].days_cost[day_idx] += b.cost_usd
 		hist.models[mi].days_toks[day_idx] += toks
 		hist.models[mi].days_turns[day_idx] += b.turns
+		hist.models[mi].days_unpriced_toks[day_idx] += b.unpriced_tokens
 	}
 }
 
@@ -268,7 +230,7 @@ usage_summary_label :: proc(s: ^Usage_Today_Summary) -> string {
 usage_refresh_label :: proc(s: ^Usage_Today_Summary) {
 	cbuf: [24]u8
 	tbuf: [24]u8
-	cstr := usage_format_cost(cbuf[:], s.total.cost_usd)
+	cstr := usage_format_bucket_cost(cbuf[:], s.total)
 	tot := usage_bucket_total_tokens(s.total)
 	lbl: string
 	if tot > 0 {
@@ -435,25 +397,14 @@ usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]
 			w1h, _ = usage_extract_json_i64(cc_obj, "ephemeral_1h_input_tokens")
 		}
 
-		cost: f64 = 0
-		savings: f64 = 0
-		if p, ok_p := usage_match_claude(model); ok_p {
-			cost = (f64(inp) * p.input +
-			        f64(outp) * p.output +
-			        f64(cr) * (p.input * 0.1) +
-			        f64(w5m) * (p.input * 1.25) +
-			        f64(w1h) * (p.input * 2.0)) / 1_000_000.0
-			savings = (f64(cr) * (p.input * 0.9)) / 1_000_000.0
-		}
 		b := Usage_Bucket{
-			input_tokens           = inp,
-			output_tokens          = outp,
-			cache_read_tokens      = cr,
-			cache_write_tokens     = cw,
-			cost_usd               = cost,
-			cache_read_savings_usd = savings,
-			turns                  = 1,
+			input_tokens       = inp,
+			output_tokens      = outp,
+			cache_read_tokens  = cr,
+			cache_write_tokens = cw,
+			turns              = 1,
 		}
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, cache_write_5m = max(i64(0), cw - w1h), cache_write_1h = w1h, output = outp})
 		if hist != nil {
 			usage_record_history(hist, .Claude, model, ts_unix, b)
 			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
@@ -508,18 +459,14 @@ usage_parse_codex_jsonl :: proc(content: string, day_start_unix: i64, out: ^Usag
 		if inp + outp <= 0 do continue
 
 		uncached := inp - cached
-		cost: f64 = 0
-		eff_model := len(model) > 0 ? model : "codex"
-		if p, ok_p := usage_match_openai(eff_model); ok_p {
-			cost = (f64(uncached) * p.input + f64(cached) * (p.input * 0.1) + f64(outp) * p.output) / 1_000_000.0
-		}
-		usage_bucket_add(out, Usage_Bucket{
+		b := Usage_Bucket{
 			input_tokens      = uncached,
 			output_tokens     = outp,
 			cache_read_tokens = cached,
-			cost_usd          = cost,
 			turns             = 1,
-		})
+		}
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = uncached, cache_read = cached, output = outp})
+		usage_bucket_add(out, b)
 	}
 }
 
@@ -544,26 +491,24 @@ usage_parse_pi_jsonl :: proc(content: string, min_unix: i64, out: ^Usage_Bucket,
 		if inp + outp + cr + cw <= 0 do continue
 
 		model, _ := extract_json_string_field(line, "model")
-		cost: f64 = 0
-		savings: f64 = 0
+		reported: f64 = 0
+		has_reported := false
 		if cost_obj, has_c := usage_extract_json_obj(usage_obj, "cost"); has_c {
-			cost, _ = usage_extract_json_f64(cost_obj, "total")
-		}
-		if p, ok_p := usage_match_claude(model); ok_p {
-			if cost == 0 do cost = (f64(inp) * p.input + f64(outp) * p.output + f64(cr) * p.input * 0.1 + f64(cw) * p.input * 1.25) / 1_000_000.0
-			savings = (f64(cr) * p.input * 0.9) / 1_000_000.0
-		} else if p2, ok_p2 := usage_match_openai(model); ok_p2 {
-			if cost == 0 do cost = (f64(inp) * p2.input + f64(outp) * p2.output + f64(cr) * p2.input * 0.1) / 1_000_000.0
-			savings = (f64(cr) * p2.input * 0.9) / 1_000_000.0
+			reported, has_reported = usage_extract_json_f64(cost_obj, "total")
 		}
 		b := Usage_Bucket{
-			input_tokens           = inp,
-			output_tokens          = outp,
-			cache_read_tokens      = cr,
-			cache_write_tokens     = cw,
-			cost_usd               = cost,
-			cache_read_savings_usd = savings,
-			turns                  = 1,
+			input_tokens       = inp,
+			output_tokens      = outp,
+			cache_read_tokens  = cr,
+			cache_write_tokens = cw,
+			turns              = 1,
+		}
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, cache_write_5m = cw, output = outp})
+		// Pi records the provider's own cost; it beats a list-price estimate (T3 "providerReported").
+		if has_reported && (reported > 0 || b.unpriced_tokens > 0) {
+			b.cost_usd = reported
+			b.unpriced_tokens = 0
+			b.unpriced_turns = 0
 		}
 		if hist != nil {
 			usage_record_history(hist, .Pi, model, ts_unix, b)
@@ -601,21 +546,14 @@ usage_parse_gemini_json :: proc(content: string, min_unix: i64, out: ^Usage_Buck
 		if inp + outp + thoughts + cached <= 0 do continue
 
 		model, _ := extract_json_string_field(chunk, "model")
-		cost: f64 = 0
-		savings: f64 = 0
-		if p, ok_p := usage_match_gemini(model); ok_p {
-			uncached := max(i64(0), inp - cached)
-			cost = (f64(uncached) * p.input + f64(cached) * (p.input * 0.25) + f64(outp + thoughts) * p.output) / 1_000_000.0
-			savings = (f64(cached) * (p.input * 0.75)) / 1_000_000.0
-		}
+		uncached := max(i64(0), inp - cached)
 		b := Usage_Bucket{
-			input_tokens           = max(i64(0), inp - cached),
-			output_tokens          = outp + thoughts,
-			cache_read_tokens      = cached,
-			cost_usd               = cost,
-			cache_read_savings_usd = savings,
-			turns                  = 1,
+			input_tokens      = uncached,
+			output_tokens     = outp + thoughts,
+			cache_read_tokens = cached,
+			turns             = 1,
 		}
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = uncached, cache_read = cached, output = outp + thoughts})
 		if hist != nil {
 			usage_record_history(hist, .Gemini, model, ts_unix, b)
 			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
@@ -645,21 +583,13 @@ usage_parse_antigravity_jsonl :: proc(content: string, min_unix: i64, out: ^Usag
 		if inp + outp + cr <= 0 do continue
 
 		model, _ := extract_json_string_field(line, "model")
-		if len(model) == 0 do model = "gemini-pro"
-		cost: f64 = 0
-		savings: f64 = 0
-		if p, ok_p := usage_match_gemini(model); ok_p {
-			cost = (f64(inp) * p.input + f64(cr) * (p.input * 0.1) + f64(outp) * p.output) / 1_000_000.0
-			savings = (f64(cr) * (p.input * 0.9)) / 1_000_000.0
-		}
 		b := Usage_Bucket{
-			input_tokens           = inp,
-			output_tokens          = outp,
-			cache_read_tokens      = cr,
-			cost_usd               = cost,
-			cache_read_savings_usd = savings,
-			turns                  = 1,
+			input_tokens      = inp,
+			output_tokens     = outp,
+			cache_read_tokens = cr,
+			turns             = 1,
 		}
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, output = outp})
 		if hist != nil {
 			usage_record_history(hist, .Gemini, model, ts_unix, b)
 			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
@@ -755,21 +685,14 @@ usage_stream_jsonl_file :: proc(
 			outp, _ := usage_extract_json_i64(last_obj, "output_tokens")
 			if inp + outp <= 0 do return
 			uncached := inp - cached
-			cost: f64 = 0
-			savings: f64 = 0
 			eff_model := (codex_model_len^ > 0) ? string(codex_model_buf[:codex_model_len^]) : "codex"
-			if p, ok_p := usage_match_openai(eff_model); ok_p {
-				cost = (f64(uncached) * p.input + f64(cached) * (p.input * 0.1) + f64(outp) * p.output) / 1_000_000.0
-				savings = (f64(cached) * (p.input * 0.9)) / 1_000_000.0
-			}
 			b := Usage_Bucket{
-				input_tokens           = uncached,
-				output_tokens          = outp,
-				cache_read_tokens      = cached,
-				cost_usd               = cost,
-				cache_read_savings_usd = savings,
-				turns                  = 1,
+				input_tokens      = uncached,
+				output_tokens     = outp,
+				cache_read_tokens = cached,
+				turns             = 1,
 			}
+			usage_apply_price(&b, eff_model, Usage_Turn_Tokens{uncached_input = uncached, cache_read = cached, output = outp})
 			if hist != nil {
 				usage_record_history(hist, .Codex, eff_model, ts_unix, b)
 				if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
@@ -825,12 +748,15 @@ usage_scan_antigravity_transcripts :: proc(home: string, min_unix: i64, out: ^Us
 	if err != nil do return
 	budget := 180
 	for fi in fis {
-		if budget <= 0 do break
 		if fi.type != .Directory do continue
 		tf := fmt.tprintf("%s/.system_generated/logs/transcript.jsonl", fi.fullpath)
 		st, serr := os.stat(tf, context.temp_allocator)
 		if serr != nil || st.type != .Regular do continue
 		if time.to_unix_seconds(st.modification_time) < min_unix do continue
+		if budget <= 0 {
+			if hist != nil do hist.files_skipped[.Gemini] += 1
+			continue
+		}
 		budget -= 1
 		usage_stream_jsonl_file(tf, min_unix, .Gemini, true, nil, out, hist)
 	}
@@ -856,15 +782,20 @@ usage_parse_opencode_json :: proc(content: string, min_unix: i64, out: ^Usage_Bu
 		cw, _ = usage_extract_json_i64(c_obj, "write")
 	}
 	if inp + outp + cr + cw <= 0 do return
-	cost, _ := usage_extract_json_f64(content, "cost")
+	reported, has_reported := usage_extract_json_f64(content, "cost")
 	model, _ := extract_json_string_field(content, "modelID")
 	b := Usage_Bucket{
 		input_tokens       = inp,
 		output_tokens      = outp,
 		cache_read_tokens  = cr,
 		cache_write_tokens = cw,
-		cost_usd           = cost,
 		turns              = 1,
+	}
+	// OpenCode records the provider's own cost; fall back to list prices only when it is absent.
+	if has_reported {
+		b.cost_usd = reported
+	} else {
+		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, cache_write_5m = cw, output = outp})
 	}
 	if hist != nil {
 		usage_record_history(hist, .OpenCode, model, ts_unix, b)
@@ -885,19 +816,25 @@ usage_scan_tree :: proc(
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary,
 	files_left: ^int,
+	skipped: ^int = nil, // counts in-window files left unread once the budget is spent
 ) {
-	if depth > 4 || files_left^ <= 0 || !os.exists(dir) do return
+	if depth > 4 || (files_left^ <= 0 && skipped == nil) || !os.exists(dir) do return
 	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
 
 	for fi in fis {
-		if files_left^ <= 0 do break
+		if files_left^ <= 0 && skipped == nil do break
 		if fi.type == .Directory {
 			if len(fi.name) > 0 && fi.name[0] == '.' && fi.name != ".claude" do continue
-			usage_scan_tree(fi.fullpath, ext, depth + 1, min_unix, provider, seen, out, hist, files_left)
+			usage_scan_tree(fi.fullpath, ext, depth + 1, min_unix, provider, seen, out, hist, files_left, skipped)
 		} else if fi.type == .Regular && strings.has_suffix(fi.name, ext) {
 			mtime_unix := time.to_unix_seconds(fi.modification_time)
 			if mtime_unix < min_unix do continue
+			if files_left^ <= 0 {
+				// Listing only (no file reads): makes the scan limit visible instead of silent.
+				if skipped != nil do skipped^ += 1
+				continue
+			}
 			files_left^ -= 1
 			switch provider {
 			case .Claude, .Codex, .Pi:
@@ -925,6 +862,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 	s.by_provider = {}
 	s.today_hours = {}
 	s.model_count = 0
+	s.files_skipped = {}
 	s.day_start_unix = day_start_unix
 	win_start := day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
 	for d in 0 ..< USAGE_HISTORY_DAYS {
@@ -940,24 +878,24 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 
 	// 1. Claude Code (~/.claude/projects/**/*.jsonl)
 	budget := 320
-	usage_scan_tree(fmt.tprintf("%s/.claude/projects", home), ".jsonl", 0, win_start, .Claude, &seen, &s.by_provider[.Claude], s, &budget)
+	usage_scan_tree(fmt.tprintf("%s/.claude/projects", home), ".jsonl", 0, win_start, .Claude, &seen, &s.by_provider[.Claude], s, &budget, &s.files_skipped[.Claude])
 
 	// 2. Codex (~/.codex/sessions/**/*.jsonl — mtime-pruned!)
 	budget = 240
-	usage_scan_tree(fmt.tprintf("%s/.codex/sessions", home), ".jsonl", 0, win_start, .Codex, &seen, &s.by_provider[.Codex], s, &budget)
+	usage_scan_tree(fmt.tprintf("%s/.codex/sessions", home), ".jsonl", 0, win_start, .Codex, &seen, &s.by_provider[.Codex], s, &budget, &s.files_skipped[.Codex])
 
 	// 3. Gemini CLI (~/.gemini/tmp/**/*.json) + Antigravity CLI Gemini transcripts
 	budget = 160
-	usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget)
+	usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
 	usage_scan_antigravity_transcripts(home, win_start, &s.by_provider[.Gemini], s)
 
 	// 4. Pi (~/.pi/agent/sessions/**/*.jsonl)
 	budget = 140
-	usage_scan_tree(fmt.tprintf("%s/.pi/agent/sessions", home), ".jsonl", 0, win_start, .Pi, &seen, &s.by_provider[.Pi], s, &budget)
+	usage_scan_tree(fmt.tprintf("%s/.pi/agent/sessions", home), ".jsonl", 0, win_start, .Pi, &seen, &s.by_provider[.Pi], s, &budget, &s.files_skipped[.Pi])
 
 	// 5. OpenCode (~/.local/share/opencode/storage/message/**/*.json)
 	budget = 200
-	usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget)
+	usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget, &s.files_skipped[.OpenCode])
 
 	for p in Usage_Provider {
 		usage_bucket_add(&s.total, s.by_provider[p])
@@ -983,6 +921,11 @@ usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
 test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {
 	day_start, ok := usage_parse_rfc3339_unix("2026-12-02T00:00:00Z")
 	testing.expect(t, ok, "RFC3339 parser must parse midnight UTC")
+	prices: Usage_Price_Table
+	defer usage_price_table_destroy(&prices)
+	usage_prices_parse(USAGE_PRICES_FIXTURE, &prices)
+	g_usage_price_active = &prices
+	defer g_usage_price_active = nil
 
 	// 1. Claude Code: 2 identical (id, requestId) lines -> deduped to 1, plus 1 yesterday line -> skipped!
 	claude_jsonl := `{"type":"assistant","timestamp":"2026-12-01T23:55:00Z","requestId":"r0","message":{"id":"m0","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":0}}}
@@ -1005,21 +948,21 @@ test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {
 	ox: Usage_Bucket
 	usage_parse_codex_jsonl(codex_jsonl, day_start, &ox)
 	testing.expect_value(t, ox.turns, 1)
-	// gpt-5.4: 1M*$2.50 + 0.1M*$15 = $4.00
-	testing.expect(t, abs(ox.cost_usd - 4.00) < 0.001, "Codex gpt-5.4 cost must equal $4.00")
+	// gpt-5.4 prompt > 272k tokens bills at LiteLLM's long-context tier: 1M*$5 + 0.1M*$22.50 = $7.25
+	testing.expect(t, abs(ox.cost_usd - 7.25) < 0.001, "Codex gpt-5.4 long-context cost must equal $7.25")
 
 	// 3. Gemini CLI + Antigravity CLI Gemini + Pi + OpenCode
 	gb: Usage_Bucket
 	usage_parse_gemini_json(`{"messages":[{"timestamp":"2026-12-02T12:00:00Z","model":"gemini-2.5-pro","tokens":{"input":1000000,"output":100000,"cached":0,"thoughts":0}}]}`, day_start, &gb)
 	testing.expect(t, abs(gb.cost_usd - 2.25) < 0.001, "Gemini 2.5 Pro cost must equal $2.25")
-	// Antigravity transcript.jsonl: 1 yesterday line skipped + 1 today line ($1.25 + $0.125 + $1.00 = $2.375)
+	// Antigravity transcript.jsonl: 1 yesterday line skipped + 1 today line priced as gemini-4-neon ($3.00 + $0.15 + $1.50 = $4.65)
 	usage_parse_antigravity_jsonl(
 		`{"created_at":"2026-12-01T23:00:00Z","model":"gemini-4-neon-high","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}` + "\n" +
 		`{"created_at":"2026-12-02T16:56:51Z","model":"gemini-4-neon-high","input_tokens":1000000,"cache_read_tokens":1000000,"output_tokens":100000}` + "\n",
 		day_start, &gb,
 	)
 	testing.expect_value(t, gb.turns, 2)
-	testing.expect(t, abs(gb.cost_usd - 4.625) < 0.001, "Combined Gemini + Antigravity cost must equal $4.625")
+	testing.expect(t, abs(gb.cost_usd - 6.90) < 0.001, "Combined Gemini + Antigravity cost must equal $6.90")
 
 	pb: Usage_Bucket
 	usage_parse_pi_jsonl(`{"timestamp":"2026-12-02T13:00:00Z","usage":{"input":50000,"output":10000,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.50}}}`, day_start, &pb)
@@ -1037,5 +980,5 @@ test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {
 	usage_bucket_add(&sum.total, pb)
 	usage_bucket_add(&sum.total, ob)
 	usage_refresh_label(&sum)
-	testing.expect_value(t, usage_summary_label(&sum), "$15.68 · 6.5M")
+	testing.expect_value(t, usage_summary_label(&sum), "$21.20 · 6.5M")
 }

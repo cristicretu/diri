@@ -198,6 +198,25 @@ int32_t diri_os_app_build(char *out_buf, int32_t cap) {
     }
 }
 
+// Human-facing version label for non-release builds: `DiriBuildLabel` written by
+// build.sh ("dev <commit>"), or "dev" for a raw binary with no bundle version.
+// Release bundles (scripts/build_release_appcast.sh) have neither, so this returns 0.
+int32_t diri_os_app_build_label(char *out_buf, int32_t cap) {
+    @autoreleasepool {
+        NSBundle *b = [NSBundle mainBundle];
+        NSString *label = [b objectForInfoDictionaryKey:@"DiriBuildLabel"];
+        if (label && [label isKindOfClass:[NSString class]] && label.length > 0) {
+            return copy_nsstring_utf8(label, "", out_buf, cap);
+        }
+        NSString *ver = [b objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        if (!ver || ![ver isKindOfClass:[NSString class]] || ver.length == 0) {
+            return copy_nsstring_utf8(nil, "dev", out_buf, cap);
+        }
+        if (out_buf && cap > 0) out_buf[0] = '\0';
+        return 0;
+    }
+}
+
 // Synchronous HTTPS appcast fetch via NSURLSession (call from a background thread
 // via `diri_os_dispatch_async_bg` so the Metal UI loop stays 0ms-blocked!).
 // Returns bytes written (>0) on success, or negative error code on failure:
