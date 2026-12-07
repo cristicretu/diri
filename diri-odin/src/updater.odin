@@ -83,6 +83,8 @@ Updater_State :: struct {
 	error_len:           int,
 	last_check_unix:     i64,
 	check_in_flight:     bool,
+	display_label_buf:   [64]u8, // "dev 1a2b3c4" for non-release builds; empty for releases
+	display_label_len:   int,
 }
 
 // ── Fixed-Buffer Helpers ─────────────────────────────────────────────────────
@@ -142,6 +144,19 @@ appcast_pub_date :: proc(r: ^Appcast_Release) -> string {
 updater_current_version :: proc(u: ^Updater_State) -> string {
 	if u == nil || u.current_version_len <= 0 do return DEFAULT_APP_VERSION
 	return string(u.current_version_buf[:u.current_version_len])
+}
+
+// Sets the label shown instead of "v<version>" (dev builds carry the release
+// fallback version in Info.plist, which would otherwise read as a real release).
+updater_set_display_label :: proc(u: ^Updater_State, label: string) {
+	if u == nil do return
+	u.display_label_len = copy_str_into(u.display_label_buf[:], strings.trim_space(label))
+}
+
+// "v2.1.0" for releases, the build label (e.g. "dev 1a2b3c4") otherwise.
+updater_display_version :: proc(u: ^Updater_State, buf: []u8) -> string {
+	if u != nil && u.display_label_len > 0 do return string(u.display_label_buf[:u.display_label_len])
+	return fmt.bprintf(buf, "v%s", updater_current_version(u))
 }
 
 updater_current_build :: proc(u: ^Updater_State) -> string {
@@ -754,11 +769,13 @@ updater_status_text :: proc(u: ^Updater_State, buf: []u8) -> string {
 	if u == nil do return ""
 	switch u.status {
 	case .Idle:
-		return fmt.bprintf(buf, "v%s", updater_current_version(u))
+		vb: [80]u8
+		return fmt.bprintf(buf, "%s", updater_display_version(u, vb[:]))
 	case .Checking:
 		return fmt.bprintf(buf, "Checking for updates…")
 	case .Up_To_Date:
-		return fmt.bprintf(buf, "Up to date (v%s)", updater_current_version(u))
+		vb: [80]u8
+		return fmt.bprintf(buf, "Up to date (%s)", updater_display_version(u, vb[:]))
 	case .Update_Available:
 		return fmt.bprintf(buf, "v%s available", appcast_short_version(&u.latest))
 	case .Error:
@@ -766,7 +783,8 @@ updater_status_text :: proc(u: ^Updater_State, buf: []u8) -> string {
 		if len(err) > 0 do return fmt.bprintf(buf, "Check failed: %s", err)
 		return fmt.bprintf(buf, "Update check failed")
 	case .Sparkle_Native:
-		return fmt.bprintf(buf, "v%s · Automatic updates on", updater_current_version(u))
+		vb: [80]u8
+		return fmt.bprintf(buf, "%s · Automatic updates on", updater_display_version(u, vb[:]))
 	}
 	return ""
 }
@@ -948,4 +966,18 @@ test_updater_state_machine :: proc(t: ^testing.T) {
 	testing.expect_value(t, u.status, Updater_Status.Sparkle_Native)
 	updater_begin_check(&u)
 	testing.expect_value(t, u.status, Updater_Status.Sparkle_Native)
+}
+
+@(test)
+test_updater_dev_build_label :: proc(t: ^testing.T) {
+	u: Updater_State
+	updater_init(&u, "2.0.0", "200", DEFAULT_APPCAST_URL, false)
+	buf: [96]u8
+	testing.expect_value(t, updater_status_text(&u, buf[:]), "v2.0.0")
+	updater_set_display_label(&u, "dev 1a2b3c4")
+	testing.expect_value(t, updater_status_text(&u, buf[:]), "dev 1a2b3c4")
+	u.status = .Up_To_Date
+	testing.expect_value(t, updater_status_text(&u, buf[:]), "Up to date (dev 1a2b3c4)")
+	// The label is display-only: update comparisons still use the bundle version.
+	testing.expect_value(t, updater_current_version(&u), "2.0.0")
 }

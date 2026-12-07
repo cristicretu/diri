@@ -263,6 +263,7 @@ void    diri_os_updater_check_for_updates(void);
 int32_t diri_os_updater_fetch_appcast(const char *url, char *out_buf, int32_t cap);
 int32_t diri_os_app_version(char *out_buf, int32_t cap);
 int32_t diri_os_app_build(char *out_buf, int32_t cap);
+int32_t diri_os_app_build_label(char *out_buf, int32_t cap);
 
 // Native macOS WKWebView Browser preview bridge (src/browser_bridge.m)
 #ifndef DIRI_BROWSER_STATE_DEFINED

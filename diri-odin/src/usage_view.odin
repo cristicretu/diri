@@ -149,7 +149,7 @@ draw_usage_settings_page :: proc(
 
 	// ── 1. Top Control Strip: Date Range Subtitle + [Today | 7d | 30d] + [Cost | Tokens] ──
 	top_y := pane.y + 72.0
-	sub_buf: [96]u8
+	sub_buf: [160]u8
 	sub_str: string
 	if !s.scanned {
 		sub_str = "Reading local agent transcripts…"
@@ -166,7 +166,14 @@ draw_usage_settings_page :: proc(
 			usage_format_day_label(agg.bar_unix[max(0, agg.bar_count - 1)], d1[:]),
 		)
 	}
-	draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
+	if skipped := usage_summary_files_skipped(s); s.scanned && skipped > 0 {
+		// The per-provider file budget keeps scans fast; say so instead of dropping history silently.
+		full_b: [200]u8
+		sub_str = fmt.bprintf(full_b[:], "%s · %d files over scan limit", sub_str, skipped)
+		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
+	} else {
+		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
+	}
 
 	// Right-aligned pill controls: [Today | 7d | 30d]  [Cost | Tokens]
 	pill_h: f32 = 24.0
@@ -215,9 +222,15 @@ draw_usage_settings_page :: proc(
 	draw_text_ellipsized(dl, hero_lbl, px, Rect{px, hero_y, left_w, 16}, left_w, 12.0, th.text_secondary, .Regular)
 
 	val_buf: [32]u8
-	hero_val := uv.show_tokens ? usage_format_tokens(val_buf[:], tot_toks) : usage_format_cost(val_buf[:], agg.total.cost_usd)
+	hero_val := uv.show_tokens ? usage_format_tokens(val_buf[:], tot_toks) : usage_format_bucket_cost(val_buf[:], agg.total)
 	draw_text_ellipsized(dl, hero_val, px, Rect{px, hero_y + 20, left_w, 36}, left_w, 30.0, th.text, .Medium)
-	draw_text_ellipsized(dl, "At model rates, not subscription", px, Rect{px, hero_y + 56, left_w, 16}, left_w, 10.5, th.text_muted, .Regular)
+	hero_note_b: [64]u8
+	hero_note := "At API list rates, not subscription"
+	if agg.total.unpriced_tokens > 0 {
+		ub: [20]u8
+		hero_note = s.prices_count == 0 ? "No price list yet, cost unknown" : fmt.bprintf(hero_note_b[:], "Excludes %s unpriced tokens", usage_format_tokens(ub[:], agg.total.unpriced_tokens))
+	}
+	draw_text_ellipsized(dl, hero_note, px, Rect{px, hero_y + 56, left_w, 16}, left_w, 10.5, th.text_muted, .Regular)
 
 	// Provider Share Bars (sorted by active providers first, up to 3 rows cleanly in hero!)
 	py := hero_y + 82.0
@@ -244,7 +257,7 @@ draw_usage_settings_page :: proc(
 		}
 		draw_text_ellipsized(dl, usage_provider_name(p), px + 18.0, Rect{px + 18.0, py, left_w - 76, 16}, left_w - 76, 11.5, th.text, .Regular)
 		pvb: [24]u8
-		pvs := uv.show_tokens ? usage_format_tokens(pvb[:], p_toks) : usage_format_cost(pvb[:], pb.cost_usd)
+		pvs := uv.show_tokens ? usage_format_tokens(pvb[:], p_toks) : usage_format_bucket_cost(pvb[:], pb)
 		draw_text_right(dl, pvs, Rect{px, py, left_w, 16}, 0.0, 11.5, th.text, .Mono)
 
 		// Track + colored share fill
@@ -385,7 +398,7 @@ draw_usage_settings_page :: proc(
 				tip_b[:],
 				"%s · %s · %s tok",
 				dstr,
-				usage_format_cost(c_b[:], hb.cost_usd),
+				usage_format_bucket_cost(c_b[:], hb),
 				usage_format_tokens(t_b[:], usage_bucket_total_tokens(hb)),
 			)
 			tw := measure_text(tip_s, 11.0, .Mono) + 18.0
@@ -453,12 +466,22 @@ draw_usage_settings_page :: proc(
 	// ── 4. Top Models Breakdown Table ──
 	tbl_y := kpi_y + kpi_h + 18.0
 	draw_text_ellipsized(dl, "Breakdown by model", px, Rect{px, tbl_y, 200, 18}, 200, 12.5, th.text, .Medium)
+	{
+		src_b: [64]u8
+		src_s := "Prices: none cached yet"
+		if s.prices_count > 0 && s.prices_updated_unix > 0 {
+			db: [24]u8
+			src_s = fmt.bprintf(src_b[:], "Prices: LiteLLM, %s", usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:]))
+		}
+		draw_text_right(dl, src_s, Rect{px + 200, tbl_y, pw - 200, 18}, 0, 10.5, th.text_muted, .Regular)
+	}
 
 	// Aggregate & sort top models for the selected range
 	Model_Agg :: struct {
-		idx:  int,
-		cost: f64,
-		toks: i64,
+		idx:      int,
+		cost:     f64,
+		toks:     i64,
+		unpriced: i64,
 	}
 	ranked: [USAGE_MAX_MODELS]Model_Agg
 	r_cnt := 0
@@ -466,12 +489,14 @@ draw_usage_settings_page :: proc(
 	for mi in 0 ..< s.model_count {
 		mc: f64 = 0
 		mt: i64 = 0
+		mu: i64 = 0
 		for d in start_d ..< USAGE_HISTORY_DAYS {
 			mc += s.models[mi].days_cost[d]
 			mt += s.models[mi].days_toks[d]
+			mu += s.models[mi].days_unpriced_toks[d]
 		}
 		if mt <= 0 && mc <= 0.0001 do continue
-		ranked[r_cnt] = Model_Agg{idx = mi, cost = mc, toks = mt}
+		ranked[r_cnt] = Model_Agg{idx = mi, cost = mc, toks = mt, unpriced = mu}
 		r_cnt += 1
 	}
 	// Simple insertion sort descending by cost (or tokens)
@@ -515,8 +540,11 @@ draw_usage_settings_page :: proc(
 			sb: [16]u8
 			tb: [20]u8
 			share := (agg.total.cost_usd > 0) ? clamp(rm.cost / agg.total.cost_usd * 100.0, 0.0, 100.0) : 0.0
-			draw_text_right(dl, usage_format_cost(cb[:], rm.cost), Rect{col_cost_x, ry, 64, 28}, 0, 11.5, th.text_secondary, .Mono)
-			draw_text_right(dl, fmt.bprintf(sb[:], "%.1f%%", share), Rect{col_share_x, ry, 52, 28}, 0, 11.5, th.text_muted, .Mono)
+			// A model with no LiteLLM price shows its tokens but "—" for cost and share.
+			m_bucket := Usage_Bucket{cost_usd = rm.cost, unpriced_tokens = rm.unpriced}
+			all_unpriced := rm.unpriced > 0 && rm.cost <= 0
+			draw_text_right(dl, usage_format_bucket_cost(cb[:], m_bucket), Rect{col_cost_x, ry, 64, 28}, 0, 11.5, all_unpriced ? th.text_muted : th.text_secondary, .Mono)
+			draw_text_right(dl, all_unpriced ? "—" : fmt.bprintf(sb[:], "%.1f%%", share), Rect{col_share_x, ry, 52, 28}, 0, 11.5, th.text_muted, .Mono)
 			draw_text_right(dl, usage_format_tokens(tb[:], rm.toks), Rect{col_tok_x, ry, 64, 28}, 0, 11.5, th.text_secondary, .Mono)
 
 			if ri < min(r_cnt, max_rows) - 1 {
@@ -571,6 +599,13 @@ draw_usage_mini_sparkline :: proc(
 			draw_rect(dl, Rect{bx, inner.y + inner.h - 2.0, bw, 2.0}, zc, 1.0)
 		}
 	}
+}
+
+// Local midnight of the day containing `ts`, given today's local midnight (DST drift is irrelevant for a day label).
+usage_local_day_unix :: proc(ts, today_start: i64) -> i64 {
+	d := ts - today_start
+	days := d >= 0 ? d / 86400 : -((-d + 86399) / 86400)
+	return today_start + days * 86400
 }
 
 @(test)

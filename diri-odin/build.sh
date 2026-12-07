@@ -58,7 +58,9 @@ if [[ "${build_app}" -eq 1 ]]; then
         rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
         cp -R "build/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
     fi
-    cat > "${app_dir}/Contents/Info.plist" <<'PLIST'
+    # Dev builds say so in Settings > About instead of posing as the release version.
+    dev_label="dev $(git rev-parse --short HEAD 2>/dev/null || echo local)"
+    cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -83,6 +85,8 @@ if [[ "${build_app}" -eq 1 ]]; then
     <string>2.0.0</string>
     <key>CFBundleVersion</key>
     <string>200</string>
+    <key>DiriBuildLabel</key>
+    <string>${dev_label}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

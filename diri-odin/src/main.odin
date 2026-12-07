@@ -7559,7 +7559,7 @@ app_frame :: proc "c" (
 				cbuf: [20]u8
 				tbuf: [20]u8
 				vbuf: [40]u8
-				val_s := has_u ? fmt.bprintf(vbuf[:], "%s · %s", usage_format_cost(cbuf[:], b.cost_usd), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
+				val_s := has_u ? fmt.bprintf(vbuf[:], "%s · %s", usage_format_bucket_cost(cbuf[:], b), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
 				draw_text_right(&dl, val_s, rr, 4.0, 11.0, has_u ? th.text_secondary : th.text_muted, .Mono)
 				ry += 28.0
 			}
@@ -7889,7 +7889,7 @@ bg_usage_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	tmp: Usage_Today_Summary
-	usage_scan_today(&tmp, g_app.elapsed_sec)
+	usage_scan_today_with_prices(&tmp, g_app.elapsed_sec)
 	g_bg_usage_result = tmp
 }
 
@@ -8340,6 +8340,8 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
+		lbuf: [64]u8
+		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)
 		computer_use_init(&g_app.computer_use, true)
 	}

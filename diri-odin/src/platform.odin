@@ -228,6 +228,7 @@ when ODIN_OS == .Darwin {
 		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_app_build_label           :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 
 		// Native macOS WKWebView Browser preview bridge
 		diri_os_browser_create          :: proc(initial_url: cstring) -> i32 ---
