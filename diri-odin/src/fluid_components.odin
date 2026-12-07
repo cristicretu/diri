@@ -272,22 +272,31 @@ draw_ff_code_block :: proc(
 	return copy_r
 }
 
-// Fluid Functionalism ThinkingIndicator: animated geometric morphing dots + cycling status label
+// Fluid Functionalism ThinkingIndicator: animated matrix dots + the agent's real activity label
+// (see agent_activity.odin) and an optional quieter trailing `meta` (elapsed time).
 draw_ff_thinking_indicator :: proc(
 	dl: ^Draw_List,
 	x, y, max_w: f32,
 	phase_sec: f32,
-	labels: []string,
+	label: string,
+	meta: string,
 	th: ^Theme,
 	tier: Size_Tier,
 ) -> f32 {
 	sm := size_metrics(tier)
 	h: f32 = 24.0
+	pt := sm.cap_pt + 0.5
 	// Crisp 3x3 Matrix Dot Loader
 	draw_matrix_loader(dl, x + 7.0, y + h * 0.5, phase_sec, th.text_secondary, 2.2, 1.6)
-	idx := len(labels) > 0 ? int(phase_sec / 2.2) % len(labels) : 0
-	lbl := len(labels) > 0 ? labels[idx] : "Thinking..."
-	draw_text_ellipsized(dl, lbl, x + 22, Rect{x + 22, y, max(0, max_w - 22), h}, max(0, max_w - 22), sm.cap_pt + 0.5, th.text_muted, .Regular)
+	avail := max(0, max_w - 22)
+	meta_w := len(meta) > 0 ? measure_text(meta, pt, .Regular) + 6.0 : 0.0
+	lbl_w := min(measure_text(label, pt, .Regular), max(0, avail - meta_w))
+	draw_text_ellipsized(dl, label, x + 22, Rect{x + 22, y, lbl_w + 1, h}, lbl_w + 1, pt, th.text_muted, .Regular)
+	if len(meta) > 0 && meta_w < avail {
+		mcol := th.text_muted
+		mcol[3] *= 0.7
+		draw_text_centered_y(dl, meta, x + 22 + lbl_w + 6.0, Rect{x + 22 + lbl_w + 6.0, y, meta_w, h}, pt, mcol, .Regular)
+	}
 	return h
 }
 
@@ -431,24 +440,28 @@ draw_ff_thinking_steps_live :: proc(
 	tier: Size_Tier,
 	mx, my: f32,
 	blocked: bool,
+	live_label: string = "", // current activity while running (agent_activity.odin)
+	live_meta: string = "",  // elapsed run time while running
 ) -> (toggle_r: Rect, list_r: Rect, max_scroll_y: f32) {
 	sm := size_metrics(tier)
 	pt := sm.cap_pt + 0.5
 
-	// Inline w-fit trigger label ("Working" while streaming, "Worked for 10m 10s" when done)
+	// Inline w-fit trigger label (live activity while streaming, "Worked for 10m 10s" when done)
 	lbuf: [48]u8
-	mbuf: [32]u8
-	label := running ? "Working" : format_worked_duration(worked_secs, lbuf[:])
+	mbuf: [48]u8
+	label := running ? (len(live_label) > 0 ? live_label : "Working") : format_worked_duration(worked_secs, lbuf[:])
 	meta := ""
-	if len(steps) == 1 {
+	if running && len(live_meta) > 0 {
+		meta = fmt.bprintf(mbuf[:], "· %s", live_meta)
+	} else if len(steps) == 1 {
 		meta = "· 1 step"
 	} else if len(steps) > 1 {
 		meta = fmt.bprintf(mbuf[:], "· %d steps", len(steps))
 	}
 
-	lw := measure_text(label, pt, .Regular)
 	mw := len(meta) > 0 ? (measure_text(meta, pt - 0.5, .Regular) + 6.0) : 0.0
 	lead_w: f32 = running ? 18.0 : 0.0
+	lw := min(measure_text(label, pt, .Regular), max(0, r.w - lead_w - mw - 22.0))
 	trig_w := min(r.w, lead_w + lw + mw + 22.0)
 	toggle_r = Rect{r.x, r.y, max(44.0, trig_w), 26.0}
 	hov := !blocked && rect_contains(toggle_r, mx, my)
@@ -465,7 +478,7 @@ draw_ff_thinking_steps_live :: proc(
 		pulse := 0.58 + 0.36 * (0.5 + 0.5 * math.sin(phase_sec * 3.0))
 		lbl_col = Color{th.text[0], th.text[1], th.text[2], pulse}
 	}
-	draw_text_centered_y(dl, label, tx, toggle_r, pt, lbl_col, .Regular)
+	draw_text_ellipsized(dl, label, tx, toggle_r, lw + 1.0, pt, lbl_col, .Regular)
 	cx := tx + lw + 6.0
 	if len(meta) > 0 {
 		mcol := th.text_muted

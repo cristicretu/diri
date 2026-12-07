@@ -435,6 +435,7 @@ App_State :: struct {
 	diri1_migrated_once:    bool,
 	checkout:               Checkout_State,
 	ws_inspect:             Workspace_Inspect_State,
+	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
 }
 
 g_app: App_State
@@ -6596,8 +6597,7 @@ app_frame :: proc "c" (
 						}
 					}
 					if p_live.running {
-						t_lbls := [3]string{tr(g_app.locale, .Thinking_1), tr(g_app.locale, .Thinking_2), tr(g_app.locale, .Thinking_3)}
-						draw_ff_thinking_indicator(&dl, p_col_x, cy, p_col_w, g_app.elapsed_sec, t_lbls[:], &th, g_app.size_tier)
+						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
 						ambient_anim = true
 						cy += 34.0
 					}
@@ -6622,8 +6622,7 @@ app_frame :: proc "c" (
 						}
 					}
 					if pa.is_thinking {
-						t_lbls := [3]string{tr(g_app.locale, .Thinking_1), tr(g_app.locale, .Thinking_2), tr(g_app.locale, .Thinking_3)}
-						draw_ff_thinking_indicator(&dl, p_col_x, cy, p_col_w, g_app.elapsed_sec, t_lbls[:], &th, g_app.size_tier)
+						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
 						ambient_anim = true
 						cy += 32.0
 					}
@@ -6904,10 +6903,13 @@ app_frame :: proc "c" (
 								if is_last do last_had_steps = true
 								is_open := msg_steps_is_open(&m, is_live_run)
 								sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+								act_buf: [32]u8
+								act_lbl, act_meta: string
+								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{col_x, cy, col_w, sh},
 									m.worked_secs, m.steps[:], is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
-									&th, g_app.size_tier, mx, my, blocked,
+									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta,
 								)
 								if g_app.steps_hit_count < len(g_app.steps_hits) {
 									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
@@ -6928,8 +6930,7 @@ app_frame :: proc "c" (
 						}
 					}
 					if active_live.running && !last_had_steps {
-						t_lbls := [3]string{tr(g_app.locale, .Thinking_1), tr(g_app.locale, .Thinking_2), tr(g_app.locale, .Thinking_3)}
-						draw_ff_thinking_indicator(&dl, col_x, cy, col_w, g_app.elapsed_sec, t_lbls[:], &th, g_app.size_tier)
+						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
 						cy += 32.0
 						ambient_anim = true
 					}
@@ -7019,8 +7020,7 @@ app_frame :: proc "c" (
 						}
 					}
 					if a.is_thinking {
-						t_lbls := [3]string{tr(g_app.locale, .Thinking_1), tr(g_app.locale, .Thinking_2), tr(g_app.locale, .Thinking_3)}
-						draw_ff_thinking_indicator(&dl, col_x, cy, col_w, g_app.elapsed_sec, t_lbls[:], &th, g_app.size_tier)
+						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
 						ambient_anim = true
 						cy += 32.0
 					}
