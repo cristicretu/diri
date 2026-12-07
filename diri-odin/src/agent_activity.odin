@@ -91,7 +91,7 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 		if a.is_thinking do return {kind = .Working, label = tr(app.locale, .Activity_Working)}
 		return {}
 	case .Chat:
-	case .Browser, .Note:
+	case .Browser, .Note, .Diff:
 		return {}
 	}
 

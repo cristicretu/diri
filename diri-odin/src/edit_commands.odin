@@ -36,6 +36,8 @@ Edit_Surface :: enum u8 {
 	Browser_Page,  // browser pane focused in Diri, page itself not focused
 	Terminal,
 	Note,
+	Diff,          // Changes pane: copy the selected lines
+	Diff_Comment,  // Changes pane: the line comment being written
 }
 
 // Everything the routing decision depends on, so it is testable without an App_State.
@@ -48,6 +50,8 @@ Edit_Focus_Facts :: struct {
 	is_note:             bool,
 	is_browser:          bool,
 	browser_editing_url: bool,
+	is_diff:             bool,
+	diff_editing:        bool,
 }
 
 // Per-frame view of the active pane, passed from app_frame.
@@ -81,6 +85,7 @@ edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.overlay_count > 0 do return .None
 	if f.focused_id == ID_ASK_OTHER_INPUT do return .Ask_Other
 	if f.approval_editing do return .Approval_Edit
+	if f.is_diff do return f.diff_editing ? .Diff_Comment : .Diff
 	if f.is_term do return .Terminal
 	if f.is_browser do return f.browser_editing_url ? .Browser_URL : .Browser_Page
 	if f.is_note do return .Note
@@ -99,6 +104,10 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 	}
 	if env.is_browser {
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do f.browser_editing_url = bt.editing_url
+	}
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind == .Diff {
+		f.is_diff = true
+		f.diff_editing = g_dv.editing
 	}
 	return f
 }
@@ -355,6 +364,8 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
+	case .Diff_Comment:
+		return &g_dv.edit_field, -3, true
 	case .Note:
 		if ed := app_note_for_agent(app, app.active_agent); ed != nil {
 			if ed.editing_title do return &ed.title_field, -2, false
@@ -580,6 +591,16 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		res.handled = true
 		return
 
+	case .Diff:
+		#partial switch cmd {
+		case .Copy, .Cut:
+			_ = diff_view_copy(&g_dv)
+		case .Select_All:
+			diff_view_select_file(&g_dv)
+		}
+		res.handled = cmd != .Undo && cmd != .Redo
+		return
+
 	case .Browser_Page:
 		// The page is not focused (Diri chrome is): nothing to edit; leave ⌘Z to the legacy handler.
 		res.handled = cmd != .Undo && cmd != .Redo
@@ -661,6 +682,10 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 		return flags, true
 	case .Browser_Page, .None:
 		return 0, false
+	case .Diff:
+		flags = EDIT_MENU_SELECT_ALL
+		if g_dv.sel.active do flags |= EDIT_MENU_HAS_SELECTION
+		return flags, true
 	}
 	f, _, _ := edit_surface_field(app, surface)
 	flags = EDIT_MENU_EDITABLE | EDIT_MENU_SELECT_ALL

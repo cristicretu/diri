@@ -34,29 +34,38 @@ Known gaps:
 - Sparse checkouts and skip-worktree entries are not handled.
 - There is no restore UI.
 
-## Diff (`src/diff_pane.odin`)
+## Diff (`src/diff_pane.odin`, `diff_view.odin`, `diff_syntax.odin`, `diff_words.odin`, `diff_comments.odin`)
 
-- Data:
+- Data (`diff_pane.odin`, background only):
   - `diff_parse_patch` turns `git diff --patch` into files, hunks and lines, with old and new line
     numbers, status (added, deleted, renamed), binary files and "\ No newline".
-  - `diff_parse_numstat` parses `--numstat -z`, including the rename form.
-- Ranges (`diff_resolve_range`):
-  - Last turn: `pre/N` (or `turn/N-1`) to `turn/N`.
-  - Uncommitted: HEAD to a snapshot tree. The snapshot uses the private-index path, so untracked
-    files show up.
-  - Branch: `merge-base(HEAD, origin/HEAD | origin/main | main)` to the same snapshot tree.
-- UI: a modal sheet (`ID_DIFF_SHEET`), opened from the "Changes" row of the workspace popover.
-  - Left side: a file list with status letter and +/- counts. Click a file to jump to it.
-  - Right side: unified hunks in mono, with add and remove tints and two line-number gutters.
-  - Header: scope tabs (Last turn, Uncommitted, Branch) and a close button.
-- Git runs off the main thread (`diri_os_dispatch_async_bg`). A generation counter drops stale
-  results.
-- Each load builds a flat row table with prefix offsets. A frame does a binary search plus the
-  visible rows. Headless probe: 658 rows, average 0.6 ms per full frame while scrolling, worst
-  1.1 ms.
+  - Ranges (`diff_resolve_range`): Last turn is `pre/N` (or `turn/N-1`) to `turn/N`. Uncommitted
+    is HEAD to the work tree, Branch is `merge-base(HEAD, origin/HEAD | origin/main | main)` to the
+    work tree. Work-tree scopes run `git update-index -q --refresh` first (a stale stat cache made
+    every diff rehash every file: 320 ms -> 14 ms), then `git diff <from>`, and add untracked files
+    read from disk (`ls-files --others --exclude-standard`; embedded repos skipped, 1 MB per file).
+    The old snapshot-tree path (`add -A` into a private index) took 0.8-1.5 s warm and 5.5 s cold
+    on the main checkout; the new load is about 200 ms there including parsing and highlighting.
+  - `diff_enrich`: syntax spans per line (`diff_syntax.odin`, one pass, multi-line state carried),
+    del/add pairing and word-level change ranges (`diff_words.odin`, token LCS), and the new-side
+    file text for expanding hidden context (work tree read, or one `git cat-file --batch`).
+  - Results are cached per (cwd, scope, thread for Last turn), 8 entries LRU. `diff_prefetch_tick`
+    loads all three scopes when a thread gains focus or its run ends, so the pane paints the cached
+    diff at once and swaps in the refresh.
+- UI (`diff_view.odin`): a `Session_Kind.Diff` tab ("Changes") opened as a split pane right of the
+  thread from the workspace popover's Changes row. Scope switch in the pane header; toolbar with
+  totals, Unified / Split, refresh. File list (wide panes), sticky file headers (click to
+  collapse), "N unchanged lines" separators with expand up / down 20 / all, line numbers, syntax
+  colors, word highlights.
+- Comments (`diff_comments.odin`): click or drag lines (shift-click extends), press "+" or Enter,
+  write, Enter saves. Stored in `~/.diri-odin/diff-comments/<thread>.json`. "Add N comments to
+  prompt" inserts them (path:lines, quoted code, text) into the thread's composer.
+- ⌘C copies the selected lines, ⌘A selects the current file (`edit_commands.odin` surfaces
+  `Diff` and `Diff_Comment`).
+- Frames read a prebuilt row table (rebuilt on change only): 0.5 ms average, under 0.9 ms worst
+  while scrolling a 3.9k-row diff, unified or split.
 
 Next steps:
-- Split pane instead of a modal.
 - Per-turn picker. `checkpoint_latest_turn` exists, but there is no list yet.
 - Horizontal scroll or wrap. Long lines are clipped, and each line caps at about 236 bytes
   (draw_text shapes 256 glyphs).

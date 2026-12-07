@@ -1,0 +1,1580 @@
+package diri
+
+// The Changes pane: a split-pane tab next to the chat (Session_Kind.Diff) showing the thread's diff
+// natively, modelled on @pierre/diffs (diffs.com): unified or side-by-side layout, syntax colors,
+// word-level change highlights, collapsed unchanged context with expand controls, a file list with
+// +/- counts, line numbers, and line comments (drag in the gutter, comment, add to the prompt).
+//
+// Frames only read prebuilt tables: the row table and prefix offsets are rebuilt on change (new
+// result, layout, expansion, comments, width), and drawing walks the visible rows only.
+
+import "core:fmt"
+import "core:math"
+import "core:strings"
+import "core:testing"
+
+DIFF_AGENT_ID :: "diff-changes"
+
+Diff_Layout :: enum u8 {
+	Unified,
+	Split,
+}
+
+Diff_Row_Kind :: enum u8 {
+	File,    // file header
+	Gap,     // hidden unchanged lines: a = gap index
+	Line,    // unified patch line: a = line index
+	Ctx,     // expanded context line: a = ctx line index, b = new no, c = old no
+	Split,   // side-by-side: a = left line index, b = right line index (-1 = empty)
+	Note,    // binary / too large / no textual changes
+	Comment, // a = comment index
+	Editor,  // the comment being written
+	Spacer,
+}
+
+Diff_Row :: struct {
+	kind: Diff_Row_Kind,
+	file: i32,
+	a, b, c: i32,
+	h:    f32,
+}
+
+Diff_Gap :: struct {
+	file:    i32,
+	k:       i32, // 0 = before the first hunk, hunk_count = after the last
+	new_lo:  i32, // hidden range on the new side, inclusive
+	new_hi:  i32,
+	delta:   i32, // old line = new line + delta
+	top:     i32, // lines revealed below the hunk above
+	bot:     i32, // lines revealed above the hunk below
+	heading: string,
+}
+
+Diff_Sel :: struct {
+	active:   bool,
+	dragging: bool,
+	file:     i32,
+	side:     u8,
+	anchor:   i32, // line numbers on `side`
+	head:     i32,
+	row_lo:   int, // rows covered, recomputed after every rebuild
+	row_hi:   int,
+}
+
+DIFF_ROW_LINE_H :: f32(20)
+DIFF_ROW_FILE_H :: f32(36)
+DIFF_ROW_GAP_H  :: f32(28)
+DIFF_ROW_NOTE_H :: f32(30)
+DIFF_ROW_EDIT_H :: f32(112)
+DIFF_ROW_SPACE  :: f32(14)
+DIFF_TOOLBAR_H  :: f32(38)
+DIFF_LIST_ROW_H :: f32(28)
+DIFF_CODE_PT    :: f32(12)
+DIFF_NUM_PT     :: f32(11)
+DIFF_EXPAND_STEP :: i32(20)
+
+Diff_View :: struct {
+	// Target
+	cwd:        [1024]u8,
+	cwd_len:    int,
+	tid:        [160]u8, // the source thread (agent id)
+	tid_len:    int,
+	scope:      Diff_Scope,
+	layout:     Diff_Layout,
+	res:        ^Diff_Result,
+	// Row table
+	rows:       [dynamic]Diff_Row,
+	row_y:      [dynamic]f32,
+	file_row:   [dynamic]int,
+	gaps:       [dynamic]Diff_Gap,
+	expand:     map[string][2]i32, // "path#k" -> revealed {top, bot}
+	collapsed:  map[string]bool,
+	dirty:      bool,
+	built_w:    f32,
+	num_cols:   int,
+	total_add:  int,
+	total_del:  int,
+	// Interaction
+	scroll:     Scroll_Area,
+	list:       Scroll_Area,
+	hscroll:    f32,
+	max_cols:   int,
+	sel:        Diff_Sel,
+	editing:    bool,
+	edit_field: Text_Field,
+	edit_path:  [512]u8,
+	edit_path_len: int,
+	edit_side:  u8,
+	edit_lo:    i32,
+	edit_hi:    i32,
+	edit_snip:  [dynamic]u8,
+	// Geometry of the last drawn frame (events arrive before this frame's draw)
+	pane_r:     Rect,
+	body_r:     Rect,
+	list_r:     Rect,
+	code_x:     f32, // unified: x where code starts; split: left half code x
+	half_w:     f32,
+	gutter_w:   f32,
+	tab_r:      [3]Rect,
+	layout_r:   [2]Rect,
+	refresh_r:  Rect,
+	send_r:     Rect,
+	edit_ok_r:  Rect,
+	edit_cancel_r: Rect,
+	edit_in_r:  Rect,
+	plus_r:     Rect,
+	plus_row:   int,
+	drawn:      bool,
+	// Source thread run tracking (refresh when a run ends)
+	src_running: bool,
+	pf_agent:   [160]u8,
+	pf_agent_len: int,
+	pf_msgs:    int,
+	pf_running: bool,
+}
+
+g_dv: Diff_View
+
+diff_view_cwd :: proc() -> string { return string(g_dv.cwd[:g_dv.cwd_len]) }
+diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
+
+diff_view_shows :: proc(r: ^Diff_Result) -> bool {
+	return r != nil && g_dv.res == r
+}
+
+// Cache hook: a result for some key was (re)loaded.
+diff_view_on_result :: proc(old, r: ^Diff_Result) {
+	if g_dv.res != nil && g_dv.res == old {
+		g_dv.res = r
+		g_dv.dirty = true
+		return
+	}
+	if g_dv.res == nil && r.scope == g_dv.scope && r.cwd == diff_view_cwd() && r.tid == diff_key_tid(r.scope, diff_view_tid()) {
+		g_dv.res = r
+		g_dv.dirty = true
+		g_dv.scroll.offset = 0
+		g_dv.list.offset = 0
+	}
+}
+
+// Points the view at (cwd, thread, scope): shows the cached result at once, refreshes behind it.
+diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
+	same := diff_view_cwd() == cwd && diff_view_tid() == tid && g_dv.scope == scope
+	ws_set(g_dv.cwd[:], &g_dv.cwd_len, cwd)
+	ws_set(g_dv.tid[:], &g_dv.tid_len, tid)
+	g_dv.scope = scope
+	if !same {
+		g_dv.res = diff_cache_get(cwd, tid, scope)
+		g_dv.scroll.offset = 0
+		g_dv.list.offset = 0
+		g_dv.hscroll = 0
+		g_dv.sel = {}
+		g_dv.editing = false
+		g_dv.dirty = true
+		kb: [192]u8
+		diff_comments_load(&g_diff_comments, diff_comments_key(tid, cwd, kb[:]))
+	}
+	diff_request(cwd, tid, scope, urgent = true)
+}
+
+diff_view_set_scope :: proc(scope: Diff_Scope) {
+	if scope == g_dv.scope do return
+	diff_view_retarget(diff_view_cwd(), diff_view_tid(), scope)
+}
+
+diff_agent_idx :: proc(app: ^App_State) -> int {
+	for i in 0 ..< app.agent_count {
+		if app.agents[i].kind == .Diff do return i
+	}
+	return -1
+}
+
+// Opens the Changes tab for the active thread as a split pane to its right (or focuses it).
+diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
+	clean := strings.trim_right(strings.trim_space(cwd), "/")
+	if len(clean) == 0 do return
+	src := app.active_agent
+	if src < 0 || src >= app.agent_count || app.agents[src].kind == .Diff do return
+	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
+	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
+	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
+	diff_view_retarget(clean, src_id, scope)
+
+	di := diff_agent_idx(app)
+	if di < 0 {
+		di = alloc_agent_at_front(app)
+		if di < 0 do return
+		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
+		a := &app.agents[di]
+		a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
+		ws_set(a.title_buf[:], &a.title_len, "Changes")
+	} else {
+		si, _ := find_split_for_agent(app, di)
+		ssi, _ := find_split_for_agent(app, find_agent_idx_by_id(app, src_id))
+		if si >= 0 && si == ssi {
+			_, pi := find_split_for_agent(app, di)
+			focus_split_pane(app, si, pi)
+			return
+		}
+		if sa := find_agent_idx_by_id(app, src_id); sa >= 0 do app.agents[di].group = app.agents[sa].group
+	}
+	app.active_agent = find_agent_idx_by_id(app, src_id)
+	if !split_add_session(app, di, .Right) do select_agent(app, di)
+}
+
+// Prefetch for the focused thread, so opening Changes paints at once. Mirrors ws_prefetch_tick:
+// runs when the focused thread changes or a run ends; waits while a run streams.
+diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
+	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	a := &app.agents[app.active_agent]
+	if a.kind != .Chat && a.kind != .Terminal {
+		// The Changes tab itself: refresh when its source thread's run ends.
+		if a.kind == .Diff do diff_view_track_source(app)
+		return
+	}
+	id := agent_id(a)
+	msgs, running := a.msg_count, false
+	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
+		msgs, running = len(st.messages), st.running
+	}
+	same := id == string(g_dv.pf_agent[:g_dv.pf_agent_len])
+	if same && msgs == g_dv.pf_msgs && running == g_dv.pf_running {
+		diff_view_track_source(app)
+		return
+	}
+	run_ended := same && g_dv.pf_running && !running
+	ws_set(g_dv.pf_agent[:], &g_dv.pf_agent_len, id)
+	g_dv.pf_msgs, g_dv.pf_running = msgs, running
+	if same && running do return
+	cwd, _ := prt_thread_location(app)
+	cwd = strings.trim_right(strings.trim_space(cwd), "/")
+	if len(cwd) == 0 do return
+	// The pane's own target refreshes first when it is this thread.
+	if run_ended && diff_view_cwd() == cwd do diff_request(cwd, id, g_dv.scope, urgent = true)
+	diff_request(cwd, id, .Uncommitted)
+	diff_request(cwd, id, .Turn)
+	diff_request(cwd, id, .Branch)
+}
+
+@(private = "file")
+diff_view_track_source :: proc(app: ^App_State) {
+	if g_dv.tid_len == 0 do return
+	si := find_agent_idx_by_id(app, diff_view_tid())
+	if si < 0 do return
+	running := false
+	if st := app_store_thread_for_agent(app, si); st != nil do running = st.running
+	if g_dv.src_running && !running do diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+	g_dv.src_running = running
+}
+
+// ── Row table ────────────────────────────────────────────────────────────────
+
+// First row whose bottom is below `y` (binary search over prefix offsets).
+diff_first_visible_row :: proc(row_y: []f32, y: f32) -> int {
+	n := len(row_y) - 1
+	if n <= 0 do return 0
+	lo, hi := 0, n - 1
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if row_y[mid + 1] <= y {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+@(private = "file")
+dv_key :: proc(path: string, k: i32) -> string {
+	return fmt.tprintf("%s#%d", path, k)
+}
+
+@(private = "file")
+dv_line_no :: proc(ln: ^Diff_Line, side: u8) -> i32 {
+	return side == DIFF_SIDE_OLD ? ln.old_no : ln.new_no
+}
+
+// Side a unified line belongs to for selection and comments.
+@(private = "file")
+dv_line_side :: proc(ln: ^Diff_Line) -> u8 {
+	return ln.kind == .Del ? DIFF_SIDE_OLD : DIFF_SIDE_NEW
+}
+
+// Line numbers a row carries on each side (0 = none).
+dv_row_nos :: proc(v: ^Diff_View, row: Diff_Row) -> (old_no, new_no: i32) {
+	p := &v.res.patch
+	switch row.kind {
+	case .Line:
+		ln := &p.lines[row.a]
+		return ln.old_no, ln.new_no
+	case .Ctx:
+		return row.c, row.b
+	case .Split:
+		if row.a >= 0 do old_no = p.lines[row.a].old_no
+		if row.b >= 0 do new_no = p.lines[row.b].new_no
+		if row.a < 0 && row.b >= 0 && p.lines[row.b].kind == .Context do old_no = p.lines[row.b].old_no
+		return
+	case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+	}
+	return 0, 0
+}
+
+@(private = "file")
+dv_comment_h :: proc(text: string, w: f32) -> f32 {
+	_, th := measure_text_wrapped(text, max(80, w - 28), 12.5, 18.0, .Regular)
+	return th + 46.0
+}
+
+@(private = "file")
+dv_push_row :: proc(v: ^Diff_View, row: Diff_Row) {
+	r := row
+	if r.h == 0 {
+		switch r.kind {
+		case .File:    r.h = DIFF_ROW_FILE_H
+		case .Gap:     r.h = DIFF_ROW_GAP_H
+		case .Line, .Ctx, .Split: r.h = DIFF_ROW_LINE_H
+		case .Note:    r.h = DIFF_ROW_NOTE_H
+		case .Editor:  r.h = DIFF_ROW_EDIT_H
+		case .Spacer:  r.h = DIFF_ROW_SPACE
+		case .Comment: r.h = DIFF_ROW_LINE_H
+		}
+	}
+	append(&v.rows, r)
+}
+
+// After a row carrying (old, new) numbers: the comments that end there, then the editor.
+@(private = "file")
+dv_after_line :: proc(v: ^Diff_View, fi: i32, path: string, old_no, new_no: i32, comment_w: f32) {
+	for &c, ci in g_diff_comments.comments {
+		if c.path != path do continue
+		no := c.side == DIFF_SIDE_OLD ? old_no : new_no
+		if no > 0 && no == c.line_end {
+			dv_push_row(v, Diff_Row{kind = .Comment, file = fi, a = i32(ci), h = dv_comment_h(c.text, comment_w)})
+		}
+	}
+	if v.editing && string(v.edit_path[:v.edit_path_len]) == path {
+		no := v.edit_side == DIFF_SIDE_OLD ? old_no : new_no
+		if no > 0 && no == v.edit_hi do dv_push_row(v, Diff_Row{kind = .Editor, file = fi})
+	}
+}
+
+@(private = "file")
+dv_push_ctx_lines :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, lo, hi, delta: i32, path: string, cw: f32) {
+	if f.ctx_first < 0 do return
+	for n in lo ..= hi {
+		if n < 1 || n > f.ctx_n do continue
+		ci := f.ctx_first + n - 1
+		if v.layout == .Split {
+			dv_push_row(v, Diff_Row{kind = .Ctx, file = fi, a = ci, b = n, c = n + delta})
+		} else {
+			dv_push_row(v, Diff_Row{kind = .Ctx, file = fi, a = ci, b = n, c = n + delta})
+		}
+		dv_after_line(v, fi, path, n + delta, n, cw)
+	}
+}
+
+// Emits a gap (revealed lines on both ends, the separator in the middle).
+@(private = "file")
+dv_emit_gap :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, g: Diff_Gap, path: string, cw: f32) {
+	total := g.new_hi - g.new_lo + 1
+	if total <= 0 do return
+	top := min(g.top, total)
+	bot := min(g.bot, total - top)
+	if f.ctx_first < 0 {
+		top, bot = 0, 0
+	} else if total <= 3 {
+		top, bot = total, 0 // a separator would be taller than the lines it hides
+	}
+	if top > 0 do dv_push_ctx_lines(v, fi, f, g.new_lo, g.new_lo + top - 1, g.delta, path, cw)
+	if total - top - bot > 0 {
+		append(&v.gaps, g)
+		dv_push_row(v, Diff_Row{kind = .Gap, file = fi, a = i32(len(v.gaps) - 1), b = total - top - bot})
+	}
+	if bot > 0 do dv_push_ctx_lines(v, fi, f, g.new_hi - bot + 1, g.new_hi, g.delta, path, cw)
+}
+
+diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
+	clear(&v.rows)
+	clear(&v.row_y)
+	clear(&v.file_row)
+	clear(&v.gaps)
+	v.total_add, v.total_del = 0, 0
+	v.dirty = false
+	v.built_w = width
+	if v.res == nil do return
+	p := &v.res.patch
+	max_no: i32 = 1
+	max_len := 0
+	for &ln in p.lines {
+		max_no = max(max_no, ln.old_no, ln.new_no)
+		max_len = max(max_len, len(ln.text))
+	}
+	for &f in p.files do if f.ctx_first >= 0 do max_no = max(max_no, f.ctx_n)
+	v.num_cols = max(2, len(fmt.tprintf("%d", max_no)))
+	v.max_cols = max_len
+	comment_w := min(width - 40, 680)
+
+	for fi in 0 ..< len(p.files) {
+		f := &p.files[fi]
+		fi32 := i32(fi)
+		v.total_add += f.additions
+		v.total_del += f.deletions
+		path := diff_file_display_path(f)
+		append(&v.file_row, len(v.rows))
+		dv_push_row(v, Diff_Row{kind = .File, file = fi32})
+		if v.collapsed[path] {
+			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
+			continue
+		}
+		if f.binary || f.too_large || f.hunk_count == 0 {
+			dv_push_row(v, Diff_Row{kind = .Note, file = fi32})
+		}
+		for hi in f.first_hunk ..< f.first_hunk + f.hunk_count {
+			h := &p.hunks[hi]
+			k := i32(hi - f.first_hunk)
+			// Hidden lines before this hunk.
+			lo: i32 = 1
+			if k > 0 {
+				ph := &p.hunks[hi - 1]
+				lo = ph.new_start + ph.new_count
+			}
+			if hi_new := h.new_start - 1; hi_new >= lo && h.new_start > 0 {
+				ex := v.expand[dv_key(path, k)]
+				dv_emit_gap(v, fi32, f, Diff_Gap{
+					file = fi32, k = k, new_lo = lo, new_hi = hi_new, delta = h.old_start - h.new_start,
+					top = ex[0], bot = ex[1], heading = dv_hunk_heading(h.header),
+				}, path, comment_w)
+			}
+			// The hunk's lines.
+			first, end := h.first_line, h.first_line + h.line_count
+			if v.layout == .Unified {
+				for li in first ..< end {
+					ln := &p.lines[li]
+					dv_push_row(v, Diff_Row{kind = .Line, file = fi32, a = i32(li), b = -1})
+					dv_after_line(v, fi32, path, ln.old_no, ln.new_no, comment_w)
+				}
+			} else {
+				li := first
+				for li < end {
+					ln := &p.lines[li]
+					if ln.kind == .Context || ln.kind == .No_Newline {
+						if ln.kind == .Context {
+							dv_push_row(v, Diff_Row{kind = .Split, file = fi32, a = i32(li), b = i32(li)})
+							dv_after_line(v, fi32, path, ln.old_no, ln.new_no, comment_w)
+						}
+						li += 1
+						continue
+					}
+					d0 := li
+					for li < end && (p.lines[li].kind == .Del || p.lines[li].kind == .No_Newline) do li += 1
+					a0 := li
+					for li < end && (p.lines[li].kind == .Add || p.lines[li].kind == .No_Newline) do li += 1
+					dels := make([dynamic]i32, 0, 16, context.temp_allocator)
+					adds := make([dynamic]i32, 0, 16, context.temp_allocator)
+					for x in d0 ..< a0 do if p.lines[x].kind == .Del do append(&dels, i32(x))
+					for x in a0 ..< li do if p.lines[x].kind == .Add do append(&adds, i32(x))
+					for r in 0 ..< max(len(dels), len(adds)) {
+						l: i32 = r < len(dels) ? dels[r] : -1
+						rr: i32 = r < len(adds) ? adds[r] : -1
+						dv_push_row(v, Diff_Row{kind = .Split, file = fi32, a = l, b = rr})
+						o := l >= 0 ? p.lines[l].old_no : 0
+						n := rr >= 0 ? p.lines[rr].new_no : 0
+						dv_after_line(v, fi32, path, o, n, comment_w)
+					}
+				}
+			}
+		}
+		// Hidden lines after the last hunk (known once the file text is loaded).
+		if f.hunk_count > 0 && f.ctx_first >= 0 {
+			lh := &p.hunks[f.first_hunk + f.hunk_count - 1]
+			lo := lh.new_start + lh.new_count
+			k := i32(f.hunk_count)
+			if lo <= f.ctx_n {
+				ex := v.expand[dv_key(path, k)]
+				dv_emit_gap(v, fi32, f, Diff_Gap{
+					file = fi32, k = k, new_lo = lo, new_hi = f.ctx_n, delta = lh.old_start + lh.old_count - lo,
+					top = ex[0], bot = ex[1],
+				}, path, comment_w)
+			}
+		}
+		dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32})
+	}
+	y: f32 = 0
+	reserve(&v.row_y, len(v.rows) + 1)
+	for r in v.rows {
+		append(&v.row_y, y)
+		y += r.h
+	}
+	append(&v.row_y, y)
+	v.scroll.content_h = y
+	diff_view_sel_rows(v)
+}
+
+// "@@ -1,3 +1,4 @@ fn main" -> "fn main"
+@(private = "file")
+dv_hunk_heading :: proc(header: string) -> string {
+	if len(header) < 4 do return ""
+	end := strings.index(header[3:], "@@")
+	if end < 0 do return ""
+	return strings.trim_space(header[3 + end + 2:])
+}
+
+// Recomputes the rows the selection covers (its line numbers stay fixed across rebuilds).
+diff_view_sel_rows :: proc(v: ^Diff_View) {
+	s := &v.sel
+	if !s.active || v.res == nil || int(s.file) >= len(v.file_row) {
+		s.active = s.active && v.res != nil && int(s.file) < len(v.file_row)
+		return
+	}
+	lo_no, hi_no := min(s.anchor, s.head), max(s.anchor, s.head)
+	start := v.file_row[s.file]
+	end := int(s.file) + 1 < len(v.file_row) ? v.file_row[s.file + 1] : len(v.rows)
+	s.row_lo, s.row_hi = -1, -1
+	for ri in start ..< end {
+		o, n := dv_row_nos(v, v.rows[ri])
+		no := s.side == DIFF_SIDE_OLD ? o : n
+		if no > 0 && no >= lo_no && no <= hi_no {
+			if s.row_lo < 0 do s.row_lo = ri
+			s.row_hi = ri
+		}
+	}
+	if s.row_lo < 0 do s.active = false
+}
+
+// ── Selection text (copy, comment snippets) ─────────────────────────────────
+
+// The selected lines: unified rows as-is (prefixed with +/- when `signs`), split rows on the
+// selected side.
+diff_view_selection_text :: proc(v: ^Diff_View, signs: bool, allocator := context.temp_allocator) -> string {
+	if !v.sel.active || v.res == nil do return ""
+	p := &v.res.patch
+	b := strings.builder_make(allocator)
+	for ri in v.sel.row_lo ..= v.sel.row_hi {
+		if ri < 0 || ri >= len(v.rows) do continue
+		row := v.rows[ri]
+		text, sign := "", " "
+		ok := true
+		switch row.kind {
+		case .Line:
+			ln := &p.lines[row.a]
+			if ln.kind == .No_Newline do ok = false
+			text = ln.text
+			if ln.kind == .Add do sign = "+"
+			if ln.kind == .Del do sign = "-"
+		case .Ctx:
+			text = p.ctx_lines[row.a].text
+		case .Split:
+			li := v.sel.side == DIFF_SIDE_OLD ? row.a : row.b
+			if li < 0 {
+				ok = false
+			} else {
+				ln := &p.lines[li]
+				text = ln.text
+				if ln.kind == .Add do sign = "+"
+				if ln.kind == .Del do sign = "-"
+			}
+		case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+			ok = false
+		}
+		if !ok do continue
+		if signs do strings.write_string(&b, sign)
+		strings.write_string(&b, text)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+diff_view_copy :: proc(v: ^Diff_View) -> bool {
+	txt := diff_view_selection_text(v, false)
+	if len(txt) == 0 do return false
+	diri_os_clipboard_set(raw_data(txt), i32(len(txt)))
+	return true
+}
+
+// ⌘A: every line of the file the selection (or the top of the view) is in.
+diff_view_select_file :: proc(v: ^Diff_View) {
+	if v.res == nil || len(v.file_row) == 0 do return
+	fi := v.sel.active ? int(v.sel.file) : int(v.rows[diff_first_visible_row(v.row_y[:], v.scroll.offset)].file)
+	f := &v.res.patch.files[fi]
+	if f.hunk_count == 0 do return
+	h0 := &v.res.patch.hunks[f.first_hunk]
+	hl := &v.res.patch.hunks[f.first_hunk + f.hunk_count - 1]
+	v.sel = Diff_Sel{active = true, file = i32(fi), side = DIFF_SIDE_NEW, anchor = max(1, h0.new_start), head = hl.new_start + max(0, hl.new_count - 1)}
+	if f.status == .Deleted {
+		v.sel.side = DIFF_SIDE_OLD
+		v.sel.anchor, v.sel.head = max(1, h0.old_start), hl.old_start + max(0, hl.old_count - 1)
+	}
+	diff_view_sel_rows(v)
+}
+
+// ── Comments ────────────────────────────────────────────────────────────────
+
+@(private = "file")
+dv_begin_comment :: proc(v: ^Diff_View) {
+	if !v.sel.active || v.res == nil do return
+	f := &v.res.patch.files[v.sel.file]
+	ws_set(v.edit_path[:], &v.edit_path_len, diff_file_display_path(f))
+	v.edit_side = v.sel.side
+	v.edit_lo, v.edit_hi = min(v.sel.anchor, v.sel.head), max(v.sel.anchor, v.sel.head)
+	snip := diff_view_selection_text(v, true)
+	clear(&v.edit_snip)
+	append(&v.edit_snip, ..transmute([]u8)snip)
+	field_clear(&v.edit_field)
+	v.editing = true
+	v.dirty = true
+}
+
+@(private = "file")
+dv_commit_comment :: proc(v: ^Diff_View) {
+	txt := strings.trim_space(field_str(&v.edit_field))
+	if len(txt) > 0 {
+		diff_comments_add(&g_diff_comments, string(v.edit_path[:v.edit_path_len]), v.edit_side, v.edit_lo, v.edit_hi, txt, string(v.edit_snip[:]))
+	}
+	v.editing = false
+	field_clear(&v.edit_field)
+	v.sel.active = false
+	v.dirty = true
+}
+
+@(private = "file")
+dv_cancel_comment :: proc(v: ^Diff_View) {
+	v.editing = false
+	field_clear(&v.edit_field)
+	v.dirty = true
+}
+
+// Inserts every unsent comment into the source thread's composer and focuses it.
+@(private = "file")
+dv_send_comments :: proc(app: ^App_State, v: ^Diff_View) {
+	label := v.res != nil ? v.res.label : ""
+	prompt := diff_comments_prompt(&g_diff_comments, label)
+	if len(prompt) == 0 do return
+	src := find_agent_idx_by_id(app, diff_view_tid())
+	if src >= 0 {
+		if si, pi := find_split_for_agent(app, src); si >= 0 {
+			focus_split_pane(app, si, pi)
+		} else {
+			select_agent(app, src)
+		}
+	}
+	f := &app.composer_field
+	if f.len > 0 && f.buf[f.len - 1] != '\n' do _ = field_append_text(f, "\n\n", true)
+	_ = field_append_text(f, prompt, true)
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	diff_comments_mark_sent(&g_diff_comments)
+	v.dirty = true
+}
+
+// ── Drawing ─────────────────────────────────────────────────────────────────
+
+Diff_Colors :: struct {
+	add_bg, add_word, add_gutter: Color,
+	del_bg, del_word, del_gutter: Color,
+	add_fg, del_fg:               Color,
+	sel_bg:                       Color,
+	kw, str, num, typ, fn, tag:   Color,
+}
+
+diff_colors :: proc(th: ^Theme) -> Diff_Colors {
+	c: Diff_Colors
+	green := th.status_active
+	red := rgba_hex(0xEF4444)
+	c.add_bg = Color{green[0], green[1], green[2], th.dark ? 0.11 : 0.10}
+	c.add_gutter = Color{green[0], green[1], green[2], th.dark ? 0.17 : 0.16}
+	c.add_word = Color{green[0], green[1], green[2], th.dark ? 0.30 : 0.26}
+	c.del_bg = Color{red[0], red[1], red[2], th.dark ? 0.12 : 0.08}
+	c.del_gutter = Color{red[0], red[1], red[2], th.dark ? 0.19 : 0.14}
+	c.del_word = Color{red[0], red[1], red[2], th.dark ? 0.32 : 0.24}
+	c.add_fg = green
+	c.del_fg = red
+	c.sel_bg = th.dark ? Color{0.38, 0.58, 1.0, 0.20} : Color{0.20, 0.45, 0.95, 0.14}
+	c.kw = th.dark ? Color{0.78, 0.57, 0.96, 1.0} : Color{0.53, 0.22, 0.74, 1.0}
+	c.str = th.dark ? Color{0.56, 0.84, 0.62, 1.0} : Color{0.11, 0.50, 0.25, 1.0}
+	c.num = th.dark ? Color{0.93, 0.72, 0.45, 1.0} : Color{0.72, 0.36, 0.08, 1.0}
+	c.typ = th.dark ? Color{0.52, 0.78, 0.97, 1.0} : Color{0.10, 0.42, 0.72, 1.0}
+	c.fn = th.dark ? Color{0.95, 0.83, 0.55, 1.0} : Color{0.55, 0.36, 0.02, 1.0}
+	c.tag = th.dark ? Color{0.96, 0.55, 0.55, 1.0} : Color{0.72, 0.16, 0.16, 1.0}
+	return c
+}
+
+@(private = "file")
+dv_class_color :: proc(c: ^Diff_Colors, th: ^Theme, k: Syn_Class, plain: Color) -> Color {
+	switch k {
+	case .Plain:    return plain
+	case .Keyword:  return c.kw
+	case .Type:     return c.typ
+	case .Func:     return c.fn
+	case .String:   return c.str
+	case .Comment:  return th.text_muted
+	case .Number, .Constant: return c.num
+	case .Attr:     return c.typ
+	case .Tag:      return c.tag
+	case .Heading:  return c.kw
+	}
+	return plain
+}
+
+// Display column of byte `pos` (tabs to 4, UTF-8 continuation bytes take no column).
+dv_col_of :: proc(s: string, pos: int) -> int {
+	col := 0
+	for i in 0 ..< min(pos, len(s)) {
+		c := s[i]
+		if c == '\t' {
+			col += 4 - (col % 4)
+		} else if (c & 0xC0) != 0x80 && c != '\r' {
+			col += 1
+		}
+	}
+	return col
+}
+
+// Draws s[lo:hi] starting at display column `col`, returning the column after it. Only the part
+// inside [vis_lo, vis_hi) columns is shaped, so long lines never overflow the shaping buffer.
+@(private = "file")
+dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline, mw: f32, vis_lo, vis_hi: int, color: Color) -> int {
+	col := col_in
+	i := lo
+	for i < hi {
+		if col >= vis_hi do return col
+		c := s[i]
+		if c == '\t' {
+			col += 4 - (col % 4)
+			i += 1
+			continue
+		}
+		if c == '\r' {
+			i += 1
+			continue
+		}
+		// A run without tabs.
+		j := i
+		run_col := col
+		start := -1
+		start_col := 0
+		for j < hi && s[j] != '\t' && s[j] != '\r' {
+			if (s[j] & 0xC0) != 0x80 {
+				if run_col >= vis_hi do break
+				if start < 0 && run_col >= vis_lo {
+					start = j
+					start_col = run_col
+				}
+				run_col += 1
+			}
+			j += 1
+		}
+		if start >= 0 && j > start {
+			draw_text(dl, s[start:j], x0 + f32(start_col) * mw, baseline, DIFF_CODE_PT, color, .Mono)
+		}
+		// Skip whatever is left of the run past the visible edge.
+		for j < hi && s[j] != '\t' && s[j] != '\r' {
+			if (s[j] & 0xC0) != 0x80 do run_col += 1
+			j += 1
+		}
+		col = run_col
+		i = j
+	}
+	return col
+}
+
+// One line of code: change-word backgrounds, then syntax-colored text.
+@(private = "file")
+dv_draw_code :: proc(dl: ^Draw_List, th: ^Theme, dc: ^Diff_Colors, text: string, toks: []Syn_Span, words: []Diff_Range, word_bg: Color, x, y, w, h, hscroll, mw: f32, plain: Color) {
+	if len(text) == 0 do return
+	old := clip_push(dl, Rect{x, y, w, h})
+	defer dl.clip = old
+	x0 := x - hscroll
+	for r in words {
+		c0 := dv_col_of(text, int(r.start))
+		c1 := dv_col_of(text, int(r.start + r.len))
+		if c1 > c0 do draw_rect(dl, Rect{x0 + f32(c0) * mw, y + 2, f32(c1 - c0) * mw, h - 4}, word_bg, 3)
+	}
+	vis_lo := max(0, int(hscroll / mw) - 1)
+	vis_hi := vis_lo + int(w / mw) + 3
+	baseline := y + h * 0.5 + DIFF_CODE_PT * 0.35
+	col := 0
+	pos := 0
+	for t in toks {
+		ts := int(t.start)
+		te := min(len(text), int(t.start + t.len))
+		if ts > pos do col = dv_draw_seg(dl, text, pos, ts, col, x0, baseline, mw, vis_lo, vis_hi, plain)
+		if col >= vis_hi do return
+		col = dv_draw_seg(dl, text, ts, te, col, x0, baseline, mw, vis_lo, vis_hi, dv_class_color(dc, th, t.class, plain))
+		pos = te
+	}
+	if pos < len(text) do dv_draw_seg(dl, text, pos, len(text), col, x0, baseline, mw, vis_lo, vis_hi, plain)
+}
+
+@(private = "file")
+dv_line_spans :: proc(p: ^Diff_Patch, ln: ^Diff_Line) -> (toks: []Syn_Span, words: []Diff_Range) {
+	if ln.tok_n > 0 && int(ln.tok_first + ln.tok_n) <= len(p.toks) do toks = p.toks[ln.tok_first:][:ln.tok_n]
+	if ln.wd_n > 0 && int(ln.wd_first + ln.wd_n) <= len(p.words) do words = p.words[ln.wd_first:][:ln.wd_n]
+	return
+}
+
+@(private = "file")
+dv_draw_num :: proc(dl: ^Draw_List, no: i32, right_x: f32, y, h: f32, col: Color) {
+	if no <= 0 do return
+	nb: [16]u8
+	s := fmt.bprintf(nb[:], "%d", no)
+	w := f32(len(s)) * measure_text("0", DIFF_NUM_PT, .Mono)
+	draw_text(dl, s, right_x - w, y + h * 0.5 + DIFF_NUM_PT * 0.35, DIFF_NUM_PT, col, .Mono)
+}
+
+@(private = "file")
+dv_status_letter :: proc(f: ^Diff_File) -> string {
+	switch f.status {
+	case .Added:    return "A"
+	case .Deleted:  return "D"
+	case .Renamed:  return "R"
+	case .Modified: return "M"
+	}
+	return "M"
+}
+
+// Pane header controls (scope switch), right-aligned ending at `right`. Returns their left edge.
+diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f32, blocked: bool) -> f32 {
+	v := &g_dv
+	tabs := [3]string{"Last turn", "Uncommitted", "Branch"}
+	pad: f32 = 3
+	ws: [3]f32
+	total: f32 = pad * 2
+	for i in 0 ..< 3 {
+		ws[i] = measure_text(tabs[i], 12.0, .Regular) + 18
+		total += ws[i]
+	}
+	ch: f32 = 26
+	r := Rect{right - total, y + (h - ch) * 0.5, total, ch}
+	draw_rect(dl, r, th.hover_fill, ch * 0.5, th.border, 1.0)
+	x := r.x + pad
+	for i in 0 ..< 3 {
+		tr := Rect{x, r.y + pad, ws[i], ch - pad * 2}
+		v.tab_r[i] = tr
+		sel := Diff_Scope(i) == v.scope
+		if sel {
+			draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], tr.h * 0.5, th.border, 0.5)
+		} else if !blocked && rect_contains(tr, mx, my) {
+			draw_rect(dl, tr, th.hover_fill, tr.h * 0.5)
+		}
+		draw_text_center(dl, tabs[i], tr, 12.0, sel ? th.text : th.text_secondary, .Regular)
+		x += ws[i]
+	}
+	return r.x
+}
+
+diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, mx, my: f32, focused, blocked: bool, dt: f32, out_ime_rect: ^[4]f32) -> bool {
+	v := &g_dv
+	anim := false
+	v.drawn = true
+	v.pane_r = pane
+	if pane.w < 40 || pane.h < 40 do return false
+	old_clip := clip_push(dl, pane)
+	defer dl.clip = old_clip
+
+	// Pick up a result that landed for the current key.
+	if v.res == nil && v.cwd_len > 0 {
+		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil {
+			v.res = r
+			v.dirty = true
+		}
+	}
+	loading := v.cwd_len > 0 && diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope)
+
+	// Toolbar
+	tb := Rect{pane.x, pane.y, pane.w, DIFF_TOOLBAR_H}
+	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	// Right side: refresh, layout switch, send comments.
+	rx := pane.x + pane.w - 12
+	v.refresh_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
+	rx -= 26
+	if loading {
+		draw_matrix_loader(dl, v.refresh_r.x + 13, v.refresh_r.y + 13, app.elapsed_sec, th.text_muted)
+		anim = true
+	} else {
+		hov := !blocked && rect_contains(v.refresh_r, mx, my)
+		if hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
+		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, hov ? th.text : th.text_muted)
+	}
+	rx -= 8
+	lbls := [2]string{"Unified", "Split"}
+	lw: [2]f32
+	for i in 0 ..< 2 do lw[i] = measure_text(lbls[i], 12.0, .Regular) + 16
+	seg := Rect{rx - (lw[0] + lw[1] + 6), tb.y + (tb.h - 26) * 0.5, lw[0] + lw[1] + 6, 26}
+	draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
+	sx := seg.x + 3
+	for i in 0 ..< 2 {
+		r := Rect{sx, seg.y + 3, lw[i], seg.h - 6}
+		v.layout_r[i] = r
+		on := Diff_Layout(i) == v.layout
+		if on do draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
+		draw_text_center(dl, lbls[i], r, 12.0, on ? th.text : th.text_secondary, .Regular)
+		sx += lw[i]
+	}
+	rx = seg.x - 8
+	v.send_r = {}
+	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - pane.x > 330 {
+		sb: [64]u8
+		lbl := fmt.bprintf(sb[:], "Add %d %s to prompt", unsent, unsent == 1 ? "comment" : "comments")
+		w := measure_text(lbl, 12.0, .Regular) + 22
+		v.send_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
+		hov := !blocked && rect_contains(v.send_r, mx, my)
+		draw_rect(dl, v.send_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+		draw_text_center(dl, lbl, v.send_r, 12.0, th.primary_fg, .Regular)
+	}
+
+	tx := pane.x + 14
+	left_limit := (v.send_r.w > 0 ? v.send_r.x : seg.x) - 10
+	lold_tb := clip_push(dl, Rect{tx, tb.y, max(0, left_limit - tx), tb.h})
+	if v.res != nil && len(v.res.err) == 0 {
+		nb: [64]u8
+		files := fmt.bprintf(nb[:], "%d %s", len(v.res.patch.files), len(v.res.patch.files) == 1 ? "file" : "files")
+		tx += draw_text_ellipsized(dl, files, tx, tb, 120, 12.0, th.text_secondary, .Regular) + 10
+		ab, db: [24]u8
+		astr := fmt.bprintf(ab[:], "+%d", v.total_add)
+		dstr := fmt.bprintf(db[:], "-%d", v.total_del)
+		tx += draw_text_ellipsized(dl, astr, tx, tb, 80, 12.0, th.status_active, .Mono) + 6
+		tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, rgba_hex(0xEF4444), .Mono) + 10
+		if len(v.res.label) > 0 do tx += draw_text_ellipsized(dl, v.res.label, tx, tb, max(0, left_limit - tx), 12.0, th.text_muted, .Regular) + 10
+	}
+	dl.clip = lold_tb
+
+	content := Rect{pane.x, pane.y + DIFF_TOOLBAR_H, pane.w, max(0, pane.h - DIFF_TOOLBAR_H)}
+	if v.res == nil {
+		draw_text_center(dl, v.cwd_len == 0 ? "No work tree" : "Loading…", content, 12.5, th.text_muted)
+		return anim
+	}
+	if len(v.res.err) > 0 || len(v.res.patch.files) == 0 {
+		draw_text_center(dl, len(v.res.err) > 0 ? v.res.err : "No changes", content, 12.5, th.text_muted)
+		return anim
+	}
+
+	// File list (when there is room).
+	list_w: f32 = pane.w >= 720 ? min(f32(260), pane.w * 0.26) : 0
+	body := Rect{content.x + list_w + (list_w > 0 ? 1 : 0), content.y, content.w - list_w - (list_w > 0 ? 1 : 0), content.h}
+	if v.dirty || abs(v.built_w - body.w) > 0.5 do diff_view_build_rows(v, body.w)
+	v.body_r = body
+	v.list_r = {}
+	p := &v.res.patch
+	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
+	cur_file := len(v.rows) > 0 ? int(v.rows[first_vis].file) : 0
+	if list_w > 0 {
+		lr := Rect{content.x, content.y + 6, list_w, content.h - 12}
+		v.list_r = lr
+		v.list.content_h = f32(len(p.files)) * DIFF_LIST_ROW_H
+		draw_rect(dl, Rect{content.x + list_w, content.y, 1, content.h}, th.border)
+		lold := clip_push(dl, lr)
+		first := max(0, int(v.list.offset / DIFF_LIST_ROW_H))
+		last := min(len(p.files), first + int(lr.h / DIFF_LIST_ROW_H) + 2)
+		for fi in first ..< last {
+			f := &p.files[fi]
+			r := Rect{lr.x + 6, lr.y + f32(fi) * DIFF_LIST_ROW_H - v.list.offset, list_w - 12, DIFF_LIST_ROW_H - 2}
+			if fi == cur_file {
+				draw_rect(dl, r, th.active_fill, 7.0)
+			} else if !blocked && rect_contains(r, mx, my) {
+				draw_rect(dl, r, th.hover_fill, 7.0)
+			}
+			path := diff_file_display_path(f)
+			name := path
+			dir := ""
+			if sl := strings.last_index_byte(path, '/'); sl >= 0 {
+				name = path[sl + 1:]
+				dir = path[:sl]
+			}
+			ab, db: [24]u8
+			astr := fmt.bprintf(ab[:], "+%d", f.additions)
+			dstr := fmt.bprintf(db[:], "-%d", f.deletions)
+			if f.binary do astr, dstr = "bin", ""
+			dw := measure_text(dstr, 11.0, .Mono)
+			aw := measure_text(astr, 11.0, .Mono)
+			draw_text_right(dl, dstr, r, 8, 11.0, rgba_hex(0xEF4444), .Mono)
+			draw_text_right(dl, astr, r, 8 + (dw > 0 ? dw + 5 : 0), 11.0, f.binary ? th.text_muted : th.status_active, .Mono)
+			scol := th.text_muted
+			if f.status == .Added do scol = th.status_active
+			if f.status == .Deleted do scol = rgba_hex(0xEF4444)
+			draw_text_ellipsized(dl, dv_status_letter(f), r.x + 8, r, 14, 11.0, scol, .Mono)
+			avail := max(0, r.w - 24 - aw - dw - 24)
+			nw := draw_text_ellipsized(dl, name, r.x + 24, r, avail, 12.0, th.text, .Regular)
+			if len(dir) > 0 && avail - nw > 30 {
+				draw_text_ellipsized(dl, dir, r.x + 24 + nw + 6, r, avail - nw - 6, 11.0, th.text_muted, .Regular)
+			}
+		}
+		dl.clip = lold
+		anim |= draw_overlay_scrollbar(dl, lr, &v.list, mx, my, th, dt)
+	}
+
+	// Body
+	scroll_area_wheel(&v.scroll, 0, body.h) // clamp after resize / rebuild
+	bold := clip_push(dl, body)
+	dc := diff_colors(th)
+	mw := measure_text("0", DIFF_CODE_PT, .Mono)
+	nw := measure_text("0", DIFF_NUM_PT, .Mono) * f32(v.num_cols)
+	split := v.layout == .Split
+	half := split ? math.floor(body.w * 0.5) : body.w
+	// Unified: [old no][new no][sign] code.  Split: per half [no][sign] code.
+	gutter := split ? nw + 16 : nw * 2 + 26
+	v.gutter_w = gutter
+	v.half_w = half
+	sign_w: f32 = 14
+	code_x := body.x + gutter + sign_w
+	v.code_x = code_x
+	code_w := (split ? half : body.w) - gutter - sign_w - 8
+	max_h := max(0, f32(v.max_cols) * mw - code_w + 24)
+	v.hscroll = clamp(v.hscroll, 0, max_h)
+	hover_row := -1
+	if !blocked && rect_contains(body, mx, my) {
+		hover_row = diff_first_visible_row(v.row_y[:], v.scroll.offset + (my - body.y))
+	}
+	v.plus_r = {}
+	v.plus_row = -1
+	v.edit_ok_r, v.edit_cancel_r, v.edit_in_r = {}, {}, {}
+
+	i := first_vis
+	bottom := v.scroll.offset + body.h
+	for ; i < len(v.rows) && v.row_y[i] < bottom; i += 1 {
+		row := v.rows[i]
+		y := body.y + v.row_y[i] - v.scroll.offset
+		rh := row.h
+		r := Rect{body.x, y, body.w, rh}
+		f := &p.files[row.file]
+		in_sel := v.sel.active && i >= v.sel.row_lo && i <= v.sel.row_hi
+		switch row.kind {
+		case .File:
+			anim |= dv_draw_file_header(dl, th, v, f, r, mx, my, blocked)
+		case .Spacer:
+		case .Note:
+			msg := "No textual changes"
+			if f.binary do msg = "Binary file not shown"
+			if f.too_large do msg = "File too large to show"
+			draw_text_ellipsized(dl, msg, body.x + gutter + sign_w, r, body.w - gutter, 12.0, th.text_muted)
+		case .Gap:
+			g := v.gaps[row.a]
+			draw_rect(dl, r, th.hover_fill)
+			can := f.ctx_first >= 0
+			bx := body.x + 8
+			cy := y + rh * 0.5
+			hov_row := hover_row == i
+			if can {
+				// ↑ reveals lines above the hunk below; ↓ reveals lines below the hunk above.
+				if int(g.k) < f.hunk_count {
+					draw_ui_icon(dl, .Arrow_Up, bx + 10, cy, 12, hov_row && mx < bx + 20 ? th.text : th.text_muted)
+				}
+				if g.k > 0 {
+					draw_ui_icon(dl, .Arrow_Down, bx + 30, cy, 12, hov_row && mx >= bx + 20 && mx < bx + 40 ? th.text : th.text_muted)
+				}
+			}
+			lb: [64]u8
+			lbl := fmt.bprintf(lb[:], "%d unchanged %s", row.b, row.b == 1 ? "line" : "lines")
+			lx := body.x + gutter + sign_w
+			lwid := draw_text_ellipsized(dl, lbl, lx, r, body.w - gutter - 20, 11.5, hov_row && can && mx >= bx + 40 ? th.text : th.text_muted, .Regular)
+			if len(g.heading) > 0 {
+				draw_text_ellipsized(dl, g.heading, lx + lwid + 14, r, max(0, body.w - (lx + lwid + 14 - body.x) - 14), 11.0, th.text_muted, .Mono)
+			}
+		case .Line:
+			ln := &p.lines[row.a]
+			bg, gbg := Color{}, Color{}
+			sign := ""
+			sign_col := th.text_muted
+			word_bg := Color{}
+			#partial switch ln.kind {
+			case .Add:
+				bg, gbg, sign, sign_col, word_bg = dc.add_bg, dc.add_gutter, "+", dc.add_fg, dc.add_word
+			case .Del:
+				bg, gbg, sign, sign_col, word_bg = dc.del_bg, dc.del_gutter, "-", dc.del_fg, dc.del_word
+			}
+			if bg[3] > 0 {
+				draw_rect(dl, Rect{body.x + gutter, y, body.w - gutter, rh}, bg)
+				draw_rect(dl, Rect{body.x, y, gutter, rh}, gbg)
+			}
+			if in_sel do draw_rect(dl, r, dc.sel_bg)
+			dv_draw_num(dl, ln.old_no, body.x + 8 + nw, y, rh, th.text_muted)
+			dv_draw_num(dl, ln.new_no, body.x + 18 + nw * 2, y, rh, th.text_muted)
+			if ln.kind == .No_Newline {
+				draw_text_ellipsized(dl, "No newline at end of file", code_x, r, code_w, 11.0, th.text_muted, .Regular)
+			} else {
+				if len(sign) > 0 do draw_text(dl, sign, body.x + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
+				toks, words := dv_line_spans(p, ln)
+				dv_draw_code(dl, th, &dc, ln.text, toks, words, word_bg, code_x, y, code_w, rh, v.hscroll, mw, th.text)
+			}
+		case .Ctx:
+			if in_sel do draw_rect(dl, r, dc.sel_bg)
+			cl := p.ctx_lines[row.a]
+			toks: []Syn_Span
+			if cl.tok_n > 0 do toks = p.toks[cl.tok_first:][:cl.tok_n]
+			if split {
+				for side in 0 ..< 2 {
+					hx := body.x + f32(side) * half
+					dv_draw_num(dl, side == 0 ? row.c : row.b, hx + 8 + nw, y, rh, th.text_muted)
+					dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw, th.text)
+				}
+				draw_rect(dl, Rect{body.x + half, y, 1, rh}, th.border)
+			} else {
+				dv_draw_num(dl, row.c, body.x + 8 + nw, y, rh, th.text_muted)
+				dv_draw_num(dl, row.b, body.x + 18 + nw * 2, y, rh, th.text_muted)
+				dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, code_x, y, code_w, rh, v.hscroll, mw, th.text)
+			}
+		case .Split:
+			for side in 0 ..< 2 {
+				li := side == 0 ? row.a : row.b
+				hx := body.x + f32(side) * half
+				hr := Rect{hx, y, half, rh}
+				if li < 0 {
+					// Empty side: a quiet hatch-free fill.
+					draw_rect(dl, hr, th.hover_fill)
+					continue
+				}
+				ln := &p.lines[li]
+				bg, gbg, word_bg := Color{}, Color{}, Color{}
+				sign := ""
+				sign_col := th.text_muted
+				#partial switch ln.kind {
+				case .Add:
+					bg, gbg, sign, sign_col, word_bg = dc.add_bg, dc.add_gutter, "+", dc.add_fg, dc.add_word
+				case .Del:
+					bg, gbg, sign, sign_col, word_bg = dc.del_bg, dc.del_gutter, "-", dc.del_fg, dc.del_word
+				}
+				if bg[3] > 0 {
+					draw_rect(dl, Rect{hx + gutter, y, half - gutter, rh}, bg)
+					draw_rect(dl, Rect{hx, y, gutter, rh}, gbg)
+				}
+				if in_sel && u8(side) == v.sel.side do draw_rect(dl, hr, dc.sel_bg)
+				dv_draw_num(dl, side == 0 ? ln.old_no : ln.new_no, hx + 8 + nw, y, rh, th.text_muted)
+				if len(sign) > 0 do draw_text(dl, sign, hx + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
+				toks, words := dv_line_spans(p, ln)
+				dv_draw_code(dl, th, &dc, ln.text, toks, words, word_bg, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw, th.text)
+			}
+			draw_rect(dl, Rect{body.x + half, y, 1, rh}, th.border)
+		case .Comment:
+			c := &g_diff_comments.comments[row.a]
+			cw := min(body.w - gutter - 24, 680)
+			cr := Rect{body.x + gutter + 8, y + 6, cw, rh - 12}
+			draw_rect(dl, cr, th.dark ? th.surfaces[2] : th.surfaces[1], 10, th.border, 1)
+			hb: [96]u8
+			loc := c.line_start == c.line_end ? fmt.bprintf(hb[:], "Line %d", c.line_start) : fmt.bprintf(hb[:], "Lines %d-%d", c.line_start, c.line_end)
+			draw_text_ellipsized(dl, loc, cr.x + 12, Rect{cr.x, cr.y + 4, cr.w, 18}, cr.w - 80, 11.0, th.text_muted, .Regular)
+			if c.sent do draw_text_right(dl, "Added to prompt", Rect{cr.x, cr.y + 4, cr.w - 30, 18}, 4, 11.0, th.text_muted, .Regular)
+			xr := Rect{cr.x + cr.w - 26, cr.y + 4, 20, 20}
+			xh := !blocked && rect_contains(xr, mx, my)
+			if xh do draw_rect(dl, xr, th.hover_fill, 6)
+			draw_close_icon(dl, xr.x + 10, xr.y + 10, xh ? th.text : th.text_muted)
+			draw_text_wrapped(dl, c.text, cr.x + 12, cr.y + 26, cr.w - 28, 12.5, 18.0, th.text, .Regular)
+		case .Editor:
+			cw := min(body.w - gutter - 24, 680)
+			cr := Rect{body.x + gutter + 8, y + 6, cw, rh - 12}
+			draw_rect(dl, cr, th.dark ? th.surfaces[2] : th.surfaces[1], 10, th.border_strong, 1)
+			in_r := Rect{cr.x + 10, cr.y + 8, cr.w - 20, cr.h - 50}
+			v.edit_in_r = in_r
+			prev_f, prev_r := g_edit.hit_field, g_edit.hit_r
+			draw_ff_multiline_input(dl, in_r, &v.edit_field, "Leave a comment", focused && !blocked, th, focused ? out_ime_rect : nil)
+			g_edit.hit_field, g_edit.hit_r = prev_f, prev_r // keep the composer's pointer target
+			ok_w := measure_text("Comment", 12.0, .Regular) + 24
+			v.edit_ok_r = Rect{cr.x + cr.w - 10 - ok_w, cr.y + cr.h - 36, ok_w, 26}
+			ca_w := measure_text("Cancel", 12.0, .Regular) + 24
+			v.edit_cancel_r = Rect{v.edit_ok_r.x - 6 - ca_w, v.edit_ok_r.y, ca_w, 26}
+			has_txt := len(strings.trim_space(field_str(&v.edit_field))) > 0
+			draw_rect(dl, v.edit_ok_r, has_txt ? th.primary_bg : th.hover_fill, 13)
+			draw_text_center(dl, "Comment", v.edit_ok_r, 12.0, has_txt ? th.primary_fg : th.text_muted, .Regular)
+			ch := !blocked && rect_contains(v.edit_cancel_r, mx, my)
+			if ch do draw_rect(dl, v.edit_cancel_r, th.hover_fill, 13)
+			draw_text_center(dl, "Cancel", v.edit_cancel_r, 12.0, th.text_secondary, .Regular)
+		}
+	}
+	// The "+" comment affordance: on the selection's last row, else on the hovered line.
+	if !v.editing && !v.sel.dragging {
+		pr := -1
+		if v.sel.active {
+			pr = v.sel.row_hi
+		} else if hover_row >= 0 && hover_row < len(v.rows) {
+			k := v.rows[hover_row].kind
+			if k == .Line || k == .Ctx || k == .Split do pr = hover_row
+		}
+		if pr >= 0 && pr < len(v.rows) {
+			py := body.y + v.row_y[pr] - v.scroll.offset
+			px := body.x + gutter + 7
+			if split && v.sel.active && v.sel.side == DIFF_SIDE_NEW do px += half
+			if split && !v.sel.active && mx > body.x + half do px += half
+			v.plus_r = Rect{px - 9, py + 1, 18, 18}
+			v.plus_row = pr
+			ph := !blocked && rect_contains(v.plus_r, mx, my)
+			draw_rect(dl, v.plus_r, ph ? th.primary_bg : Color{dc.sel_bg[0], dc.sel_bg[1], dc.sel_bg[2], 0.9}, 5)
+			draw_plus_icon(dl, v.plus_r.x + 9, v.plus_r.y + 9, ph ? th.primary_fg : th.text, 4.0)
+		}
+	}
+	// Sticky header for the file under the top edge.
+	if len(v.rows) > 0 && v.rows[first_vis].kind != .File {
+		fi := v.rows[first_vis].file
+		hr := Rect{body.x, body.y, body.w, DIFF_ROW_FILE_H}
+		// Push it up as the next file's header arrives.
+		if nf := int(fi) + 1; nf < len(v.file_row) {
+			next_y := body.y + v.row_y[v.file_row[nf]] - v.scroll.offset
+			if next_y < hr.y + hr.h do hr.y = next_y - hr.h
+		}
+		anim |= dv_draw_file_header(dl, th, v, &p.files[fi], hr, mx, my, blocked)
+	}
+	dl.clip = bold
+	if p.truncated {
+		draw_text_right(dl, "Patch truncated at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
+	}
+	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
+	return anim
+}
+
+@(private = "file")
+dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, f: ^Diff_File, r: Rect, mx, my: f32, blocked: bool) -> bool {
+	// Opaque: the sticky copy sits over scrolled code.
+	bg := th.dark ? th.surfaces[2] : th.surfaces[1]
+	bg[3] = 1
+	draw_rect(dl, r, bg)
+	draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, th.border)
+	path := diff_file_display_path(f)
+	collapsed := v.collapsed[path]
+	hov := !blocked && rect_contains(r, mx, my)
+	if collapsed {
+		draw_ui_icon(dl, .Chevron_Right, r.x + 16, r.y + r.h * 0.5, 12, hov ? th.text : th.text_muted)
+	} else {
+		draw_chevron_down(dl, r.x + 16, r.y + r.h * 0.5, hov ? th.text : th.text_muted, false)
+	}
+	disp := path
+	if f.status == .Renamed do disp = fmt.tprintf("%s → %s", f.old_path, f.new_path)
+	ab, db: [24]u8
+	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
+	astr := fmt.bprintf(ab[:], "+%d", f.additions)
+	dw := measure_text(dstr, 11.0, .Mono)
+	aw := measure_text(astr, 11.0, .Mono)
+	tag := ""
+	switch f.status {
+	case .Added:    tag = "Added"
+	case .Deleted:  tag = "Deleted"
+	case .Renamed:  tag = "Renamed"
+	case .Modified:
+	}
+	tw := len(tag) > 0 ? measure_text(tag, 11.0, .Regular) + 16 : 0
+	avail := max(0, r.w - 34 - aw - dw - tw - 40)
+	draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
+	draw_text_right(dl, dstr, r, 14, 11.0, rgba_hex(0xEF4444), .Mono)
+	draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
+	if tw > 0 {
+		tr := Rect{r.x + r.w - 30 - dw - aw - tw, r.y + (r.h - 20) * 0.5, tw - 6, 20}
+		draw_rect(dl, tr, th.hover_fill, 10)
+		draw_text_center(dl, tag, tr, 11.0, th.text_secondary, .Regular)
+	}
+	return false
+}
+
+// ── Input ───────────────────────────────────────────────────────────────────
+
+// Row and side under a point in the body (side by half in split, by line kind in unified).
+@(private = "file")
+dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, ok: bool) {
+	if v.res == nil || len(v.rows) == 0 do return
+	ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (y - v.body_r.y))
+	if ri < 0 || ri >= len(v.rows) do return
+	r := v.rows[ri]
+	o, n := dv_row_nos(v, r)
+	switch r.kind {
+	case .Line:
+		ln := &v.res.patch.lines[r.a]
+		if ln.kind == .No_Newline do return
+		side = dv_line_side(ln)
+	case .Ctx:
+		side = DIFF_SIDE_NEW
+		if v.layout == .Split && x < v.body_r.x + v.half_w do side = DIFF_SIDE_OLD
+	case .Split:
+		side = x < v.body_r.x + v.half_w ? DIFF_SIDE_OLD : DIFF_SIDE_NEW
+		if side == DIFF_SIDE_OLD && r.a < 0 do return
+		if side == DIFF_SIDE_NEW && r.b < 0 do return
+	case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+		return
+	}
+	no = side == DIFF_SIDE_OLD ? o : n
+	if no <= 0 do return
+	return ri, side, no, true
+}
+
+@(private = "file")
+dv_jump_to_file :: proc(v: ^Diff_View, fi: int) {
+	if fi < 0 || fi >= len(v.file_row) do return
+	v.scroll.offset = v.row_y[v.file_row[fi]]
+	scroll_area_wheel(&v.scroll, 0, v.body_r.h)
+}
+
+// Routes one event to the Changes pane when it is visible and owns it. Returns true if consumed.
+diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
+	v := &g_dv
+	if app.beh.overlay_count > 0 do return false
+	di := diff_agent_idx(app)
+	if di < 0 || !is_agent_visible(app, di) || !v.drawn do return false
+	focused := app.active_agent == di
+	in_pane := rect_contains(v.pane_r, ev.x, ev.y)
+
+	#partial switch ev.kind {
+	case .Scroll:
+		if !in_pane do return false
+		if rect_contains(v.list_r, ev.x, ev.y) {
+			scroll_area_wheel(&v.list, ev.dy, v.list_r.h)
+		} else {
+			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h)
+			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
+		}
+		return true
+
+	case .Mouse_Down:
+		// Header scope switch (the header strip sits above pane_r).
+		for r, i in v.tab_r {
+			if rect_contains(r, ev.x, ev.y) {
+				if !focused do diff_view_focus(app, di)
+				diff_view_set_scope(Diff_Scope(i))
+				return true
+			}
+		}
+		if !in_pane do return false
+		if !focused {
+			diff_view_focus(app, di)
+		}
+		if scroll_area_pointer_down(&v.scroll, v.body_r, ev.x, ev.y) do return true
+		if v.list_r.w > 0 && scroll_area_pointer_down(&v.list, v.list_r, ev.x, ev.y) do return true
+		if rect_contains(v.refresh_r, ev.x, ev.y) {
+			diff_request(diff_view_cwd(), diff_view_tid(), v.scope, urgent = true)
+			return true
+		}
+		for r, i in v.layout_r {
+			if rect_contains(r, ev.x, ev.y) {
+				if Diff_Layout(i) != v.layout {
+					v.layout = Diff_Layout(i)
+					v.dirty = true
+				}
+				return true
+			}
+		}
+		if v.send_r.w > 0 && rect_contains(v.send_r, ev.x, ev.y) {
+			dv_send_comments(app, v)
+			return true
+		}
+		if v.res == nil do return true
+		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
+			dv_jump_to_file(v, int((ev.y - v.list_r.y + v.list.offset) / DIFF_LIST_ROW_H))
+			return true
+		}
+		if !rect_contains(v.body_r, ev.x, ev.y) do return true
+		if v.editing {
+			if rect_contains(v.edit_ok_r, ev.x, ev.y) {
+				dv_commit_comment(v)
+				return true
+			}
+			if rect_contains(v.edit_cancel_r, ev.x, ev.y) {
+				dv_cancel_comment(v)
+				return true
+			}
+			if rect_contains(v.edit_in_r, ev.x, ev.y) do return true
+		}
+		if v.plus_r.w > 0 && rect_contains(v.plus_r, ev.x, ev.y) {
+			if !v.sel.active || v.plus_row != v.sel.row_hi {
+				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - v.scroll.offset + 2); ok {
+					_ = ri
+					v.sel = Diff_Sel{active = true, file = v.rows[v.plus_row].file, side = side, anchor = no, head = no}
+					if v.layout == .Split && ev.x > v.body_r.x + v.half_w {
+						v.sel.side = DIFF_SIDE_NEW
+					}
+					diff_view_sel_rows(v)
+				}
+			}
+			dv_begin_comment(v)
+			return true
+		}
+		ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (ev.y - v.body_r.y))
+		if ri < 0 || ri >= len(v.rows) do return true
+		row := v.rows[ri]
+		p := &v.res.patch
+		#partial switch row.kind {
+		case .File:
+			path := diff_file_display_path(&p.files[row.file])
+			if _, has := v.collapsed[path]; has {
+				v.collapsed[path] = !v.collapsed[path]
+			} else {
+				v.collapsed[strings.clone(path)] = true
+			}
+			v.dirty = true
+			return true
+		case .Gap:
+			g := v.gaps[row.a]
+			f := &p.files[row.file]
+			if f.ctx_first < 0 do return true
+			key := dv_key(diff_file_display_path(f), g.k)
+			ex := v.expand[key]
+			bx := v.body_r.x + 8
+			switch {
+			case ev.x < bx + 20 && int(g.k) < f.hunk_count:
+				ex[1] += DIFF_EXPAND_STEP
+			case ev.x >= bx + 20 && ev.x < bx + 40 && g.k > 0:
+				ex[0] += DIFF_EXPAND_STEP
+			case:
+				ex[0] = g.new_hi - g.new_lo + 1
+			}
+			if _, has := v.expand[key]; has {
+				v.expand[key] = ex
+			} else {
+				v.expand[strings.clone(key)] = ex
+			}
+			v.dirty = true
+			return true
+		case .Comment:
+			c := &g_diff_comments.comments[row.a]
+			_ = c
+			cw := min(v.body_r.w - v.gutter_w - 24, 680)
+			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - v.scroll.offset + 10, 20, 20}
+			if rect_contains(xr, ev.x, ev.y) {
+				diff_comments_remove(&g_diff_comments, int(row.a))
+				v.dirty = true
+			}
+			return true
+		}
+		if _, side, no, ok := dv_hit_line(v, ev.x, ev.y); ok {
+			if (ev.mods & MOD_SHIFT) != 0 && v.sel.active && v.sel.file == row.file && v.sel.side == side {
+				v.sel.head = no
+			} else {
+				v.sel = Diff_Sel{active = true, file = row.file, side = side, anchor = no, head = no}
+			}
+			v.sel.dragging = true
+			if v.editing do dv_cancel_comment(v)
+			diff_view_sel_rows(v)
+		} else {
+			v.sel.active = false
+		}
+		return true
+
+	case .Mouse_Move:
+		if v.scroll.dragging {
+			_ = scroll_area_pointer_move(&v.scroll, v.body_r, ev.y)
+			return true
+		}
+		if v.list.dragging {
+			_ = scroll_area_pointer_move(&v.list, v.list_r, ev.y)
+			return true
+		}
+		if v.sel.dragging && app.mouse_down {
+			y := clamp(ev.y, v.body_r.y + 1, v.body_r.y + v.body_r.h - 1)
+			x := v.layout == .Split ? (v.sel.side == DIFF_SIDE_OLD ? v.body_r.x + 4 : v.body_r.x + v.half_w + 4) : ev.x
+			if ri, side, no, ok := dv_hit_line(v, x, y); ok && side == v.sel.side && v.rows[ri].file == v.sel.file {
+				if no != v.sel.head {
+					v.sel.head = no
+					diff_view_sel_rows(v)
+				}
+			}
+			return true
+		}
+		return false
+
+	case .Mouse_Up:
+		was := v.sel.dragging || v.scroll.dragging || v.list.dragging
+		v.sel.dragging = false
+		scroll_area_pointer_up(&v.scroll)
+		scroll_area_pointer_up(&v.list)
+		return was
+
+	case .Key_Down, .Text, .IME_Marked:
+		if !focused do return false
+		cmd := (ev.mods & MOD_CMD) != 0
+		if v.editing {
+			if ev.kind == .Key_Down && ev.key == .Escape {
+				dv_cancel_comment(v)
+				return true
+			}
+			if ev.kind == .Key_Down && ev.key == .Enter && (ev.mods & MOD_SHIFT) == 0 && v.edit_field.marked_len == 0 {
+				dv_commit_comment(v)
+				return true
+			}
+			if ev.kind == .Key_Down && ev.key == .Enter && (ev.mods & MOD_SHIFT) != 0 {
+				_ = field_append_text(&v.edit_field, "\n", true)
+				return true
+			}
+			if cmd && ev.kind == .Key_Down do return false // ⌘C/⌘V/⌘A/⌘Z go through edit_dispatch
+			_ = field_handle_event(&v.edit_field, ev)
+			return true
+		}
+		if cmd do return false
+		if ev.kind == .Key_Down {
+			#partial switch ev.key {
+			case .Escape:
+				v.sel.active = false
+			case .Enter:
+				if v.sel.active do dv_begin_comment(v)
+			case .Down:
+				scroll_area_wheel(&v.scroll, -DIFF_ROW_LINE_H * 3, v.body_r.h)
+			case .Up:
+				scroll_area_wheel(&v.scroll, DIFF_ROW_LINE_H * 3, v.body_r.h)
+			}
+		}
+		return true // typing never leaks into the hidden composer
+	}
+	return false
+}
+
+@(private = "file")
+diff_view_focus :: proc(app: ^App_State, di: int) {
+	if si, pi := find_split_for_agent(app, di); si >= 0 {
+		focus_split_pane(app, si, pi)
+	} else {
+		select_agent(app, di)
+	}
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_diff_view_rows_and_selection :: proc(t: ^testing.T) {
+	p := diff_parse_patch(DIFF_TEST_PATCH)
+	diff_enrich(&p, nil)
+	r := Diff_Result{patch = p}
+	v: Diff_View
+	v.res = &r
+	defer {
+		delete(v.rows)
+		delete(v.row_y)
+		delete(v.file_row)
+		delete(v.gaps)
+		delete(v.expand)
+		delete(v.collapsed)
+		delete(v.edit_snip)
+		diff_patch_destroy(&r.patch)
+	}
+	diff_view_build_rows(&v, 800)
+	testing.expect_value(t, len(v.file_row), 5)
+	testing.expect_value(t, v.total_add, 4)
+	testing.expect_value(t, v.total_del, 2)
+	testing.expect_value(t, diff_first_visible_row(v.row_y[:], 0), 0)
+	testing.expect_value(t, diff_first_visible_row(v.row_y[:], DIFF_ROW_FILE_H + 1), 1)
+	testing.expect_value(t, diff_first_visible_row(v.row_y[:], v.row_y[len(v.row_y) - 1] - 1), len(v.rows) - 1)
+	// "-two" and "+TWO" are paired; the word ranges cover the changed word.
+	a := &r.patch.files[0]
+	h := r.patch.hunks[a.first_hunk]
+	del := r.patch.lines[h.first_line + 1]
+	add := r.patch.lines[h.first_line + 2]
+	testing.expect_value(t, del.pair, i32(h.first_line + 2))
+	testing.expect_value(t, add.pair, i32(h.first_line + 1))
+
+	// Select new lines 2..4 of src/a.txt and copy them.
+	v.sel = Diff_Sel{active = true, file = 0, side = DIFF_SIDE_NEW, anchor = 2, head = 4}
+	diff_view_sel_rows(&v)
+	testing.expect(t, v.sel.active, "selection maps to rows")
+	testing.expect_value(t, diff_view_selection_text(&v, false), "TWO\nthree\nfour\n")
+	testing.expect_value(t, diff_view_selection_text(&v, true), "+TWO\n three\n+four\n")
+
+	// Split layout pairs the deletion with the addition on one row.
+	v.layout = .Split
+	diff_view_build_rows(&v, 800)
+	found := false
+	for row in v.rows {
+		if row.kind == .Split && row.a == i32(h.first_line + 1) && row.b == i32(h.first_line + 2) do found = true
+	}
+	testing.expect(t, found, "split row pairs -two with +TWO")
+	diff_view_sel_rows(&v)
+	testing.expect_value(t, diff_view_selection_text(&v, false), "TWO\nthree\nfour\n")
+
+	// ⌘C / ⌘A route to the pane; while a comment is being written they edit its field.
+	testing.expect_value(t, edit_route_surface(Edit_Focus_Facts{is_diff = true}), Edit_Surface.Diff)
+	testing.expect_value(t, edit_route_surface(Edit_Focus_Facts{is_diff = true, diff_editing = true}), Edit_Surface.Diff_Comment)
+
+	// Column math: tabs expand to 4, UTF-8 continuation bytes take no column.
+	testing.expect_value(t, dv_col_of("\tab", 2), 5)
+	testing.expect_value(t, dv_col_of("é!", 3), 2)
+}

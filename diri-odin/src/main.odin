@@ -86,6 +86,7 @@ Session_Kind :: enum {
 	Terminal,
 	Browser,
 	Note,
+	Diff, // Changes pane (diff_view.odin)
 }
 
 Steps_Hit :: struct {
@@ -732,7 +733,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
 	saved_term_cnt := 0
 	for ai in 0 ..< app.agent_count {
-		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note {
+		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff {
 			saved_term_cnt += 1
 		}
 	}
@@ -740,7 +741,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	defer if saved_terms != nil do delete(saved_terms)
 	saved_write := 0
 	for ai in 0 ..< app.agent_count {
-		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note) && saved_write < saved_term_cnt {
+		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff) && saved_write < saved_term_cnt {
 			st_item := app.agents[ai]
 			if st_item.term_group_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
 				gp := old_g_paths[st_item.group]
@@ -3288,6 +3289,9 @@ draw_sidebar_agent_row :: proc(
 	} else if a.kind == .Note {
 		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
 		a_txt_x = r.x + 30.0
+	} else if a.kind == .Diff {
+		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
+		a_txt_x = r.x + 30.0
 	} else if a.kind == .Terminal {
 		lid := tui_agent_logo_id(a.term_agent)
 		if lid >= 0 {
@@ -4034,9 +4038,11 @@ app_frame :: proc "c" (
 	active_is_term := !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
 	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
+	active_is_diff := !is_home && g_app.agents[g_app.active_agent].kind == .Diff
 	ws_prefetch_tick(is_home)
+	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
-	active_no_composer := active_is_term || active_is_browser || active_is_note
+	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
 	active_si, _ := find_split_for_agent(&g_app, g_app.active_agent)
 
 	hdr_cy := diri_os_titlebar_center_y()
@@ -4300,6 +4306,7 @@ app_frame :: proc "c" (
 	for ei in 0 ..< event_count {
 		ev := events[ei]
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+		if diff_view_event(&g_app, ev) do continue
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			prev_mx := g_app.mouse_x
@@ -4755,10 +4762,6 @@ app_frame :: proc "c" (
 			}
 
 		case .Scroll:
-			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_DIFF_SHEET {
-				diff_pane_handle_scroll(ev.x, ev.y, ev.dy)
-				continue
-			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
@@ -5405,8 +5408,6 @@ app_frame :: proc "c" (
 							break
 						}
 					}
-				case ID_DIFF_SHEET:
-					diff_pane_handle_click(&g_app, ev.x, ev.y)
 				case ID_WORKSPACE_POPOVER:
 					ws_cwd := (g_app.ws_inspect.cwd_len > 0 && !g_app.ws_inspect.pr_only) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
 					fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
@@ -5441,7 +5442,7 @@ app_frame :: proc "c" (
 							}
 							if rect_contains(Rect{ws_popup_r.x + 8, ry + cr_h, ws_popup_r.w - 16, 28}, ev.x, ev.y) && !wi.pr_only {
 								behavior_dismiss_top(&g_app.beh)
-								diff_pane_open(&g_app, ws_cwd, width, height, wi.changes_vs_base)
+								diff_view_open(&g_app, ws_cwd, wi.changes_vs_base)
 							}
 							gy += ws_git_h
 						}
@@ -6161,7 +6162,8 @@ app_frame :: proc "c" (
 	active_is_term = !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
 	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
-	active_no_composer = active_is_term || active_is_browser || active_is_note
+	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
 	active_si, _ = find_split_for_agent(&g_app, g_app.active_agent)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
@@ -6547,6 +6549,10 @@ app_frame :: proc "c" (
 						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
 					}
 					bc_x += 20.0
+				} else if pa.kind == .Diff {
+					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, is_foc ? th.text : th.text_muted)
+					bc_x += 20.0
+					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				}
 				draw_ff_breadcrumb(&dl, bc_x, sheet.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, agent_title(pa, g_app.locale), &th, g_app.size_tier, mx, my, blocked, !is_foc)
 
@@ -6581,6 +6587,12 @@ app_frame :: proc "c" (
 						anim |= n_anim
 						if is_foc do g_app.note_cursor = n_cur
 					}
+					continue
+				}
+
+				if pa.kind == .Diff {
+					p_diff_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
@@ -6722,6 +6734,10 @@ app_frame :: proc "c" (
 						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)
 					}
 					bc_x += 20.0
+				} else if a.kind == .Diff {
+					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, th.text)
+					bc_x += 20.0
+					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				}
 				bc_max := max(0, bc_right - bc_x)
 				draw_ff_breadcrumb(&dl, bc_x, sheet.y, hdr_h, bc_max, grp_lbl, agent_title(a, g_app.locale), &th, g_app.size_tier, mx, my, blocked)
@@ -6765,6 +6781,8 @@ app_frame :: proc "c" (
 					anim |= n_anim
 					g_app.note_cursor = n_cur
 				}
+			} else if active_is_diff {
+				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
 				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), term_vp, !blocked, &th, g_app.elapsed_sec)
 			} else {
@@ -7652,8 +7670,6 @@ app_frame :: proc "c" (
 			}
 			dl.clip = old
 
-		case ID_DIFF_SHEET:
-			anim |= diff_pane_draw(&dl, &th, &g_app, width, height, mx, my, sc, dt)
 
 		case ID_WORKSPACE_POPOVER:
 			pr := rect_scale_center(ws_popup_r, sc)
@@ -8131,7 +8147,7 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if a.kind == .Browser || a.kind == .Note do return
+	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff do return
 	id := agent_id(a)
 	msgs, running := a.msg_count, false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
