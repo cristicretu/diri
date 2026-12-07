@@ -4033,6 +4033,7 @@ app_frame :: proc "c" (
 	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
 	ws_prefetch_tick(is_home)
+	prt_tick(&g_app, is_home)
 	active_no_composer := active_is_term || active_is_browser || active_is_note
 	active_si, _ := find_split_for_agent(&g_app, g_app.active_agent)
 
@@ -5711,13 +5712,7 @@ app_frame :: proc "c" (
 			if rect_contains(sb_toggle_r, ev.x, ev.y) {
 				toggle_sidebar_open(&g_app)
 			} else if !is_home && rect_contains(ws_btn_r, ev.x, ev.y) {
-				ws_cwd := active_session_cwd(&g_app)
-				t_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
-				t_n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &t_arts)
-				t_pr := ""
-				for i in 0 ..< t_n {
-					if t_arts[i].kind == .Pull_Request { t_pr = artifact_url(&t_arts[i]); break }
-				}
+				ws_cwd, t_pr := prt_thread_location(&g_app)
 				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_WORKSPACE_POPOVER, kind = .Popover,
@@ -7668,14 +7663,19 @@ app_frame :: proc "c" (
 					sl := ws_pr_state_label(pst)
 					draw_text_ellipsized(&dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, &th), .Regular)
 					cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
+					xbuf: [64]u8
+					x_lbl, x_col := prt_pr_extra(wi, &th, xbuf[:]) // review decision + mergeable
+					x_w := len(x_lbl) > 0 ? measure_text(x_lbl, 11.0, .Regular) + 8.0 : 0
+					if x_w > 0 do draw_text_right(&dl, x_lbl, sub_r, 0, 11.0, x_col, .Regular)
+					chk_w := min(130, sub_r.x + sub_r.w - x_w - cx)
 					if wi.pr_checks_failed > 0 {
 						fbuf: [32]u8
-						draw_text_ellipsized(&dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, 130, 11.0, rgba_hex(0xEF4444), .Regular)
+						draw_text_ellipsized(&dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
 					} else if wi.pr_checks_pend > 0 {
 						pbuf: [32]u8
-						draw_text_ellipsized(&dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, 130, 11.0, rgba_hex(0xF59E0B), .Regular)
+						draw_text_ellipsized(&dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
 					} else if wi.pr_checks_passed > 0 {
-						draw_text_ellipsized(&dl, "Checks passed", cx, sub_r, 130, 11.0, th.status_active, .Regular)
+						draw_text_ellipsized(&dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
 					}
 					ry += pr_h
 				}
@@ -8092,14 +8092,11 @@ ws_prefetch_tick :: proc(is_home: bool) {
 	run_ended := same_agent && g_ws_pf_running && !running
 	arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &arts)
-	pr := ""
-	for i in 0 ..< n {
-		if arts[i].kind == .Pull_Request { pr = artifact_url(&arts[i]); break }
-	}
 	if n > 0 do pr_meta_request(arts[:n])
 	// While a run streams, wait for it to end instead of re-running git on every message.
 	if !(same_agent && running) {
-		trigger_bg_ws_inspect(active_session_cwd(&g_app), pr, force = run_ended)
+		pf_cwd, pr := prt_thread_location(&g_app) // the thread's own worktree + PR (pr_tracking.odin)
+		trigger_bg_ws_inspect(pf_cwd, pr, force = run_ended)
 	}
 	ws_set(g_ws_pf_agent[:], &g_ws_pf_agent_len, id)
 	g_ws_pf_msgs, g_ws_pf_running = msgs, running
