@@ -440,6 +440,7 @@ daemon_enqueue_message :: proc(
 		model_id  = strings.clone(spec.id),
 		cwd       = strings.clone(req_cwd),
 		queued_at = diri_now_unix(),
+		effort    = spec.effort,
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -480,6 +481,7 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 		atts_tmp[i] = strings.clone(a, context.temp_allocator)
 	}
 	spec := model_spec_by_id(len(mid_tmp) > 0 ? mid_tmp : DEFAULT_MODEL_ID)
+	spec.effort = effort_clamp(spec, q.effort)
 	if is_steer {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
@@ -768,6 +770,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
 	}
 	spec := model_spec_by_id(model_id)
+	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
 

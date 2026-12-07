@@ -19,6 +19,9 @@ Model_Spec :: struct {
 	short:    string,
 	provider: Agent_Provider,
 	logo_id:  i32, // 0=Claude, 1=Codex, 3=Gemini
+	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
+	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
+	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
 MAX_MODELS :: 24
@@ -92,6 +95,7 @@ Queued_Message :: struct {
 	cwd:         string,
 	attachments: [dynamic]string,
 	queued_at:   i64,
+	effort:      Effort_Level,
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
@@ -537,6 +541,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 					}
 					strings.write_byte(sb, ']')
 				}
+				if q.effort != .Default {
+					strings.write_string(sb, ",\"effort\":")
+					json_write_str(sb, effort_wire(q.effort))
+				}
 				if q.queued_at > 0 {
 					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
 				}
@@ -752,6 +760,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
 										queued_at = json_obj_i64(qobj, "queued_at", 0),
 									}
+									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {
 										if aarr, is_aa := av.(json.Array); is_aa {
 											for aitem in aarr {

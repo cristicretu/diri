@@ -2252,7 +2252,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
 		} else {
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override)
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)))
 		}
 		composer_clear_attachments(app)
 		field_clear(&app.composer_field)
@@ -4076,7 +4076,7 @@ app_frame :: proc "c" (
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	active_running := active_live != nil && active_live.running
-	mode_w := max(108.0, measure_text(cur_model.label, 12.5, .Regular) + 52.0)
+	mode_w := max(108.0, measure_text(model_trigger_label(cur_model), 12.5, .Regular) + 52.0)
 	mode_btn_r := Rect{attach_btn_r.x + attach_btn_r.w + 4, comp_by, mode_w, btn_h}
 	send_btn_r := Rect{comp_r.x + comp_r.w - 12 - btn_h, comp_by, btn_h, btn_h}
 
@@ -4086,8 +4086,8 @@ app_frame :: proc "c" (
 	}
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
-	mode_popup_h := min(height - 80.0, f32(len(model_cat) + models_picker_note_count()) * 32 + 12)
-	mode_popup_r := anchor_popup(mode_btn_r, 248, mode_popup_h, width, height)
+	mode_popup_h := min(height - 80.0, max(f32(len(model_cat) + models_picker_note_count()) * 32 + 12, effort_column_height(model_cat)))
+	mode_popup_r := anchor_popup(mode_btn_r, model_picker_width(model_cat), mode_popup_h, width, height)
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -4463,7 +4463,7 @@ app_frame :: proc "c" (
 					}
 				case ID_MODE_MENU:
 					for i in 0 ..< len(model_cat) {
-						ir := Rect{mode_popup_r.x + 6, mode_popup_r.y + 6 + f32(i) * 32, mode_popup_r.w - 12, 30}
+						ir := model_picker_row_rect(mode_popup_r, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(i))
 							break
@@ -5342,8 +5342,16 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
+					if col_i := model_picker_column_model(model_cat, int(top.roving_index), g_app.assistant_mode); col_i >= 0 {
+						if e, hit := effort_column_hit(mode_popup_r, model_cat[col_i], ev.x, ev.y); hit {
+							if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
+							effort_select(model_cat[col_i].provider, e)
+							behavior_dismiss_top(&g_app.beh)
+							break
+						}
+					}
 					for i in 0 ..< len(model_cat) {
-						ir := Rect{mode_popup_r.x + 6, mode_popup_r.y + 6 + f32(i) * 32, mode_popup_r.w - 12, 30}
+						ir := model_picker_row_rect(mode_popup_r, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							select_model_idx(&g_app, i)
 							behavior_dismiss_top(&g_app.beh)
@@ -6678,7 +6686,7 @@ app_frame :: proc "c" (
 					}
 					p_ph := active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
 					draw_ff_input_message(
-						&dl, p_comp, &g_app.composer_field, p_ph, cur_model.label, cur_model.logo_id, active_running,
+						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 						behavior_is_open(&g_app.beh, ID_MODE_MENU),
 						g_app.send_btn_scale.value,
@@ -7129,7 +7137,7 @@ app_frame :: proc "c" (
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
 			_, _, drawn_mode_r, _ := draw_ff_input_message(
-				&dl, comp_r, &g_app.composer_field, ph, cur_model.label, cur_model.logo_id, active_running,
+				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
 				g_app.send_btn_scale.value,
@@ -7206,7 +7214,7 @@ app_frame :: proc "c" (
 			draw_surface(&dl, pr, 3, 14.0, &th, 2)
 			old := clip_push(&dl, pr)
 			for m, i in model_cat {
-				ir := Rect{mode_popup_r.x + 6, mode_popup_r.y + 6 + f32(i) * 32, mode_popup_r.w - 12, 30}
+				ir := model_picker_row_rect(mode_popup_r, i)
 				if ov.roving_index == i32(i) do draw_rect(&dl, ir, th.hover_fill, 15.0)
 				draw_agent_logo(&dl, m.logo_id, ir.x + 15.0, ir.y + 15.0, 13.5, agent_logo_tint(m.logo_id, &th))
 				draw_text_ellipsized(&dl, m.label, ir.x + 30.0, ir, max(0, ir.w - 50.0), sm.body_pt - 0.5, (i == g_app.assistant_mode || ov.roving_index == i32(i)) ? th.text : th.text_secondary, .Regular)
@@ -7214,7 +7222,10 @@ app_frame :: proc "c" (
 					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 15.0, th.text_secondary)
 				}
 			}
-			draw_model_picker_notes(&dl, mode_popup_r, len(model_cat), &th, sm.body_pt - 0.5)
+			draw_model_picker_notes(&dl, Rect{mode_popup_r.x, mode_popup_r.y, MODEL_PICKER_COL_W, mode_popup_r.h}, len(model_cat), &th, sm.body_pt - 0.5)
+			if col_i := model_picker_column_model(model_cat, int(ov.roving_index), g_app.assistant_mode); col_i >= 0 {
+				draw_effort_column(&dl, mode_popup_r, model_cat[col_i], mx, my, &th, sm.body_pt - 0.5)
+			}
 			dl.clip = old
 
 		case ID_CMD_MENU:

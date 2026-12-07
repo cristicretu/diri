@@ -39,6 +39,8 @@ Model_Entry :: struct {
 	id, label, short: string,
 	provider:         Agent_Provider,
 	listed:           bool, // shown in the picker; unlisted entries only name known IDs
+	efforts:          Effort_Set,
+	default_effort:   Effort_Level,
 }
 
 Model_Bank :: struct {
@@ -102,6 +104,8 @@ model_bank_push :: proc(b: ^Model_Bank, e: Model_Entry) -> bool {
 		short    = string(st.short[:sn]),
 		provider = e.provider,
 		logo_id  = model_logo_for_provider(e.provider),
+		efforts  = e.efforts,
+		default_effort = e.default_effort,
 	}
 	b.count += 1
 	return true
@@ -143,7 +147,7 @@ model_bank_entries :: proc(b: ^Model_Bank, p: Agent_Provider, out: ^[dynamic]Mod
 	for i in 0 ..< b.count {
 		s := b.specs[i]
 		if s.provider != p do continue
-		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed})
+		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, efforts = s.efforts, default_effort = s.default_effort})
 	}
 }
 
@@ -183,9 +187,21 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 			if strings.contains(resolved, "[") do continue // context-window variants like `x[1m]`
 			label := strings.has_prefix(disp, "Claude") ? strings.clone(disp, allocator) : fmt.aprintf("Claude %s", disp, allocator = allocator)
 			short := strings.clone(disp, allocator)
-			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = !json_obj_bool(m, "overflow", false)})
+			efforts: Effort_Set
+			if json_obj_bool(m, "supportsEffort", false) {
+				if lv, has_l := m["supportedEffortLevels"]; has_l {
+					if la, is_la := lv.(json.Array); is_la {
+						for l in la {
+							if ls, is_s := l.(json.String); is_s {
+								if e, ok_e := effort_parse(string(ls)); ok_e do efforts += {e}
+							}
+						}
+					}
+				}
+			}
+			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = !json_obj_bool(m, "overflow", false), efforts = efforts})
 			if len(value) > 0 && value != resolved && !strings.contains(value, "[") {
-				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false})
+				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts})
 			}
 		}
 		return len(out) > start
@@ -210,9 +226,19 @@ models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 		slug := json_obj_str(m, "slug", "")
 		if len(slug) == 0 do continue
 		name := json_obj_str(m, "display_name", slug)
+		efforts: Effort_Set
+		if lv, has_l := m["supported_reasoning_levels"]; has_l {
+			if la, is_la := lv.(json.Array); is_la {
+				for l in la {
+					lo, is_lo := l.(json.Object)
+					if !is_lo do continue
+					if e, ok_e := effort_parse(json_obj_str(lo, "effort", "")); ok_e do efforts += {e}
+				}
+			}
+		}
 		append(out, Model_Entry{
 			id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
-			provider = .Codex, listed = json_obj_str(m, "visibility", "list") == "list",
+			provider = .Codex, listed = json_obj_str(m, "visibility", "list") == "list", efforts = efforts,
 		})
 	}
 	return len(out) > start
@@ -226,6 +252,26 @@ model_effort_base :: proc(id: string) -> string {
 		if strings.has_suffix(id, suf) do return id[:len(id) - len(suf)]
 	}
 	return id
+}
+
+@(private = "file")
+model_strip_paren :: proc(s: string) -> string {
+	if strings.has_suffix(s, ")") {
+		if i := strings.last_index(s, " ("); i > 0 do return s[:i]
+	}
+	return s
+}
+
+// The agy model ID that runs `spec` at `e`: its base plus the effort suffix, when agy
+// listed that variant. Other providers and Default keep the ID.
+model_effort_variant_id :: proc(spec: Model_Spec, e: Effort_Level) -> string {
+	if spec.provider != .Gemini || e == .Default || e == spec.default_effort || e not_in spec.efforts do return spec.id
+	want := fmt.tprintf("%s-%s", model_effort_base(spec.id), effort_wire(e))
+	b := models_bank()
+	for i in 0 ..< b.count {
+		if b.specs[i].id == want do return b.specs[i].id
+	}
+	return spec.id
 }
 
 // Gemini: `agy models` prints `id<TAB>display name` lines. Effort variants of one model are
@@ -268,6 +314,23 @@ models_parse_agy_list :: proc(text: string, out: ^[dynamic]Model_Entry, allocato
 			}
 		}
 		out[pick].listed = true
+		// The listed variant offers every effort suffix agy reports for its base model, and
+		// its name drops the "(High)" that now lives in the effort control.
+		pe := &out[pick]
+		for j in start ..< len(out) {
+			if model_effort_base(out[j].id) != base || out[j].id == base do continue
+			if e, ok_e := effort_parse(out[j].id[len(base) + 1:]); ok_e do pe.efforts += {e}
+		}
+		if pe.id != base {
+			pe.default_effort, _ = effort_parse(pe.id[len(base) + 1:])
+			if card(pe.efforts) < 2 {
+				pe.efforts = {}
+				pe.default_effort = .Default
+			} else {
+				pe.label = model_strip_paren(pe.label)
+				pe.short = model_strip_paren(pe.short)
+			}
+		}
 	}
 	// Listed entries first so the picker keeps agy's order of base models.
 	listed := make([dynamic]Model_Entry, 0, len(out) - start, context.temp_allocator)
@@ -302,7 +365,7 @@ model_status_parse :: proc(s: string) -> Model_Provider_Status {
 
 models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":1,"fetched_at":%d,"providers":{{`, b.fetched_at)
+	fmt.sbprintf(&sb, `{{"version":2,"fetched_at":%d,"providers":{{`, b.fetched_at)
 	for p, pi in Agent_Provider {
 		if pi > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, provider_name(p))
@@ -321,7 +384,23 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 			json_write_str(&sb, s.label)
 			strings.write_string(&sb, `,"short":`)
 			json_write_str(&sb, s.short)
-			fmt.sbprintf(&sb, `,"listed":%v}}`, i < b.listed)
+			fmt.sbprintf(&sb, `,"listed":%v`, i < b.listed)
+			if s.efforts != {} {
+				strings.write_string(&sb, `,"efforts":[`)
+				ef := true
+				for e in Effort_Level {
+					if e == .Default || e not_in s.efforts do continue
+					if !ef do strings.write_byte(&sb, ',')
+					ef = false
+					json_write_str(&sb, effort_wire(e))
+				}
+				strings.write_byte(&sb, ']')
+				if s.default_effort != .Default {
+					strings.write_string(&sb, `,"default_effort":`)
+					json_write_str(&sb, effort_wire(s.default_effort))
+				}
+			}
+			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, "]}")
 	}
@@ -333,7 +412,8 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return nil, false
 	root, is_obj := val.(json.Object)
-	if !is_obj || json_obj_int(root, "version", 0) != 1 do return nil, false
+	version := is_obj ? json_obj_int(root, "version", 0) : 0
+	if version != 1 && version != 2 do return nil, false
 	pv, has_p := root["providers"]
 	if !has_p do return nil, false
 	provs, is_po := pv.(json.Object)
@@ -354,13 +434,25 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 		for item in marr {
 			m, is_mo := item.(json.Object)
 			if !is_mo do continue
-			append(&per[p], Model_Entry{
+			e := Model_Entry{
 				id = json_obj_str(m, "id", ""), label = json_obj_str(m, "label", ""), short = json_obj_str(m, "short", ""),
 				provider = p, listed = json_obj_bool(m, "listed", false),
-			})
+			}
+			if lv, has_l := m["efforts"]; has_l {
+				if la, is_la := lv.(json.Array); is_la {
+					for l in la {
+						if ls, is_s := l.(json.String); is_s {
+							if ev, ok_e := effort_parse(string(ls)); ok_e do e.efforts += {ev}
+						}
+					}
+				}
+			}
+			e.default_effort, _ = effort_parse(json_obj_str(m, "default_effort", ""))
+			append(&per[p], e)
 		}
 	}
-	return model_bank_build(&per, status, json_obj_i64(root, "fetched_at", 0), allocator), true
+	// A version 1 cache has no effort levels: keep its models but refresh on first use.
+	return model_bank_build(&per, status, version == 1 ? 0 : json_obj_i64(root, "fetched_at", 0), allocator), true
 }
 
 @(private = "file")

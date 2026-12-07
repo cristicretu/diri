@@ -34,7 +34,6 @@ models_fixture_bank :: proc(allocator := context.allocator) -> ^Model_Bank {
 	return model_bank_build(&per, status, 1, allocator)
 }
 
-@(private = "file")
 entry_find :: proc(es: []Model_Entry, id: string) -> (Model_Entry, bool) {
 	for e in es do if e.id == id do return e, true
 	return {}, false
