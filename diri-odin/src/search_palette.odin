@@ -593,7 +593,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = h.source == SRC_CLAUDE ? 0 : 1
+		lid: i32 = search_source_is_claude(h.source) ? 0 : 1
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8
@@ -680,11 +680,19 @@ search_find_pending_agent :: proc(app: ^App_State) -> int {
 	return -1
 }
 
+search_source_is_claude :: proc(source: int) -> bool {
+	return source == SRC_CLAUDE || source == SRC_CLAUDE_HISTORY
+}
+
 // "Older sessions" Enter: open its Diri thread, or create one that resumes it.
 search_resume_session :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= g_search.older_shown do return
+	search_resume_hit(app, &g_search.results.older[i])
+}
+
+// Brings a Claude Code / Codex session back as a Diri chat thread (also used by ⌘Y history).
+search_resume_hit :: proc(app: ^App_State, h: ^Search_Hit) {
 	if g_search.resume_in_flight do return
-	h := &g_search.results.older[i]
 	sid := hit_key(h)
 	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], fmt.tprintf("rs-%s", search_safe_id(sid)))
 	g_search.pending_open_slen = set_buf(g_search.pending_open_sid[:], sid)
@@ -726,7 +734,7 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	h := &g_search.resume_hit
-	provider := h.source == SRC_CLAUDE ? "claude" : "codex"
+	provider := search_source_is_claude(h.source) ? "claude" : "codex"
 	sid := h.resumable ? hit_key(h) : ""
 	title := hit_title(h)
 	tid := string(g_search.pending_open_tid[:g_search.pending_open_len])

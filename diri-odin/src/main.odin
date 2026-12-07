@@ -3911,6 +3911,7 @@ app_frame :: proc "c" (
 	}
 
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
+	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
@@ -4326,6 +4327,7 @@ app_frame :: proc "c" (
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
 		#partial switch ev.kind {
@@ -6309,7 +6311,7 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0
+	blocked := g_app.beh.overlay_count > 0 || history_is_open()
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -7414,6 +7416,7 @@ app_frame :: proc "c" (
 					{.Sc_Reopen_Closed, "⌘⇧T / ⌘Z"},
 					{.Sc_Switch_Tabs, "⌘1–9 · ⌘[ ]"},
 					{.Search_Row, "⌘K"},
+					{.History_Title, "⌘Y"},
 					{.Tip_Sidebar, "⌘B"},
 					{.Cmd_Toggle_Theme, "⌘⇧L"},
 				}
@@ -7865,6 +7868,8 @@ app_frame :: proc "c" (
 			dl.clip = old
 		}
 	}
+
+	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
