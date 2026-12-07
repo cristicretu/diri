@@ -267,6 +267,13 @@ when ODIN_OS == .Darwin {
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
+		diri_open_append_0600      :: proc(path: cstring) -> i32 ---
+		diri_local_time            :: proc(out: [^]i32) ---
+		diri_os_last_frame_stats   :: proc(out: ^Frame_Stats) ---
+		diri_os_headless_init      :: proc(backing_scale, ui_zoom: f32) -> bool ---
+		diri_os_headless_quad_buf  :: proc(out_cap: ^i32) -> [^]Quad ---
+		diri_os_headless_frame_tick :: proc() ---
+		diri_os_headless_render_png :: proc(path: cstring, quad_count: i32, logical_w, logical_h: f32, bg: [^]f32) -> bool ---
 		diri_sleep_ms              :: proc(ms: i32) ---
 		diri_term_raw_enter        :: proc() -> i32 ---
 		diri_term_raw_exit         :: proc() ---

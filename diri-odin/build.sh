@@ -47,7 +47,7 @@ done
 odin build src "${opt_flag}" \
     -minimum-os-version:14.0 \
     -out:build/diri-odin \
-    -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -lsqlite3"
+    -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
 
 if [[ "${build_app}" -eq 1 ]]; then
     app_dir="build/Diri Odin.app"

@@ -108,6 +108,34 @@ typedef struct {
     float first_frame_ms;
 } DiriMetrics;
 
+#define DIRI_TRIGGER_DIRECT 0 /* click/key/resize rendered immediately */
+#define DIRI_TRIGGER_ANIM   1 /* display link tick while animating */
+#define DIRI_TRIGGER_INPUT  2 /* display link tick after scroll/pointer/data */
+
+/* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
+typedef struct {
+    uint64_t serial;
+    double t_start_ms;
+    float interval_ms;      /* since the previous rendered frame */
+    float budget_ms;        /* display refresh interval (8.33 at 120 Hz) */
+    float cpu_ms;           /* whole renderNow */
+    float app_ms;           /* app_frame (Odin) */
+    float drawable_wait_ms; /* blocked in nextDrawable */
+    float encode_ms;        /* Metal encode + commit */
+    float gpu_ms;           /* GPU time of the most recently completed frame */
+    int32_t missed;         /* vsyncs missed before this frame (continuous streams only) */
+    int32_t continuous;
+    int32_t display_hz;
+    int32_t trigger;
+    uint32_t quads;
+    float rss_mb;
+} DiriFrameStats;
+
+void diri_os_last_frame_stats(DiriFrameStats *out);
+bool diri_os_headless_init(float backing_scale, float ui_zoom);
+void diri_os_headless_frame_tick(void);
+bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg);
+
 typedef struct {
     float x, y, w, h;
 } DiriScreenRect;

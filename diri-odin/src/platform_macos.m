@@ -7,6 +7,9 @@
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ImageIO/ImageIO.h>
+#include <stdatomic.h>
 #import <CoreText/CoreText.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -65,6 +68,14 @@ static float g_backing_scale = 2.0f;
 
 static DiriFrameFn g_frame_fn = NULL;
 static DiriMetrics g_metrics = {0};
+static DiriFrameStats g_last_stats = {0};
+static double g_prev_frame_start_ms = 0.0;
+static bool g_prev_frame_wanted_anim = false;
+static _Atomic float g_last_gpu_ms = 0.0f;
+
+void diri_os_last_frame_stats(DiriFrameStats *out) {
+    if (out) *out = g_last_stats;
+}
 static mach_timebase_info_data_t g_timebase = {0};
 static uint64_t g_process_start_mach = 0;
 static double g_first_frame_ms = -1.0;
@@ -89,7 +100,7 @@ static int32_t g_anim_fps = 60;
 
 void diri_os_set_anim_fps(int32_t fps) {
     if (fps < 8) fps = 8;
-    if (fps > 60) fps = 60;
+    if (fps > 120) fps = 120;
     g_anim_fps = fps;
 }
 
@@ -1689,8 +1700,11 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
     CAMetalLayer *_layer;
     DiriEvent _events[MAX_EVENTS];
     int32_t _ev_count;
-    NSTimer *_anim_timer;
-    int32_t _anim_timer_fps;
+    CADisplayLink *_link;      // vsync-aligned frames for animation, scroll and pointer streams
+    int32_t _link_fps;
+    BOOL _anim_on;             // last frame asked for more animation frames
+    BOOL _needs_frame;         // input/data arrived; render on the next vsync
+    int32_t _trigger;          // what drove the frame being rendered (DIRI_TRIGGER_*)
     BOOL _coalesce_pending;
     double _last_frame_ms;
     NSString *_marked_text;
@@ -1761,12 +1775,8 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
         DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = lx, .y = ly, .key = 1 };
         [self pushEvent:ev];
     }
-    if (t0 - _last_frame_ms >= 12.0) {
-        _coalesce_pending = NO;
-        [self renderNow:t0];
-    } else {
-        [self requestCoalescedRender];
-    }
+    (void)t0;
+    [self requestFrame];
     return NSDragOperationCopy;
 }
 
@@ -1816,40 +1826,59 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
     if (_ev_count < MAX_EVENTS) _events[_ev_count++] = ev;
 }
 
-- (void)scheduleAnimIfNeeded:(BOOL)want_more {
-    if (want_more) {
-        int32_t target_fps = g_anim_fps;
-        if (target_fps < 8) target_fps = 8;
-        if (target_fps > 60) target_fps = 60;
-        if (!_anim_timer || _anim_timer_fps != target_fps) {
-            if (_anim_timer) {
-                [_anim_timer invalidate];
-                _anim_timer = nil;
-            }
-            _anim_timer_fps = target_fps;
-            __weak DiriMetalView *weakSelf = self;
-            _anim_timer = [NSTimer timerWithTimeInterval:(1.0 / (double)target_fps) repeats:YES block:^(NSTimer * _Nonnull t) {
-                (void)t;
-                [weakSelf renderNow:now_ms()];
-            }];
-            // Let macOS coalesce ambient spinner ticks cleanly for low CPU/GPU power while running in common modes!
-            _anim_timer.tolerance = (target_fps <= 24) ? 0.008 : 0.002;
-            [[NSRunLoop mainRunLoop] addTimer:_anim_timer forMode:NSRunLoopCommonModes];
-        }
-    } else if (_anim_timer) {
-        [_anim_timer invalidate];
-        _anim_timer = nil; // 0 Hz when idle!
-        _anim_timer_fps = 0;
-    }
+- (void)ensureLink {
+    if (_link) return;
+    _link = [self displayLinkWithTarget:self selector:@selector(onLink:)];
+    _link.paused = YES;
+    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    _link_fps = 0;
 }
 
-// Coalesce high-frequency PTY/daemon FD wakeups to <= 60 Hz (16ms budget) so rapid output never floods CPU!
+- (void)applyLinkRate:(int32_t)fps {
+    if (fps < 8) fps = 8;
+    if (_link_fps == fps) return;
+    _link_fps = fps;
+    float f = (float)fps;
+    // Ask for the display's full rate for motion (ProMotion goes to 120 Hz); ambient spinners stay low.
+    _link.preferredFrameRateRange = CAFrameRateRangeMake(fps >= 60 ? 60.0f : f * 0.5f, f, f);
+}
+
+// Input or data arrived: render on the next vsync at the display's full rate.
+- (void)requestFrame {
+    [self ensureLink];
+    _needs_frame = YES;
+    [self applyLinkRate:120];
+    _link.paused = NO;
+}
+
+- (void)onLink:(CADisplayLink *)l {
+    if (!_needs_frame && !_anim_on) {
+        l.paused = YES; // 0 Hz when idle
+        return;
+    }
+    _trigger = _needs_frame ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
+    _needs_frame = NO;
+    [self renderNow:now_ms()];
+}
+
+- (void)scheduleAnimIfNeeded:(BOOL)want_more {
+    _anim_on = want_more;
+    if (want_more) {
+        [self ensureLink];
+        [self applyLinkRate:(_needs_frame ? 120 : g_anim_fps)];
+        _link.paused = NO;
+    }
+    // Not animating: onLink pauses the link on its next tick unless new input arrived.
+}
+
+// Coalesce high-frequency PTY/daemon FD wakeups to <= ~66 Hz so rapid output never floods CPU,
+// then present on a vsync like every other non-click frame.
 - (void)requestCoalescedRender {
     double now = now_ms();
     double elapsed = now - _last_frame_ms;
     if (elapsed >= 15.0) {
         _coalesce_pending = NO;
-        [self renderNow:now];
+        [self requestFrame];
         return;
     }
     if (_coalesce_pending) return;
@@ -1861,7 +1890,7 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
         DiriMetalView *s = weakSelf;
         if (!s || !s->_coalesce_pending) return;
         s->_coalesce_pending = NO;
-        [s renderNow:now_ms()];
+        [s requestFrame];
     });
 }
 
@@ -1895,13 +1924,8 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
         DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = mods };
         [self pushEvent:ev];
     }
-    double elapsed = t0 - _last_frame_ms;
-    if (elapsed >= 8.0) {
-        _coalesce_pending = NO;
-        [self renderNow:t0];
-    } else {
-        [self requestCoalescedRender];
-    }
+    (void)t0;
+    [self requestFrame];
 }
 
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
@@ -2009,26 +2033,10 @@ static void perform_titlebar_double_click(NSWindow *win) {
         };
         [self pushEvent:ev];
     }
-    // When waking from idle (>150ms), schedule async coalesce so AppKit's first scroll gesture
-    // never stalls synchronously waiting on a cold Metal drawable; otherwise render at up to 120Hz!
-    double elapsed = t0 - _last_frame_ms;
-    if (elapsed > 150.0) {
-        if (!_coalesce_pending) {
-            _coalesce_pending = YES;
-            __weak DiriMetalView *weakSelf = self;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                DiriMetalView *s = weakSelf;
-                if (!s || !s->_coalesce_pending) return;
-                s->_coalesce_pending = NO;
-                [s renderNow:now_ms()];
-            });
-        }
-    } else if (elapsed >= 8.0) {
-        _coalesce_pending = NO;
-        [self renderNow:t0];
-    } else {
-        [self requestCoalescedRender];
-    }
+    // Scroll streams render on the next vsync via the display link: even frame pacing at the
+    // display's full rate (120 Hz on ProMotion) instead of an 8 ms gate + 15 ms coalesce timer.
+    (void)t0;
+    [self requestFrame];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -2212,12 +2220,15 @@ static void perform_titlebar_double_click(NSWindow *win) {
     float bg[4] = {0.98f, 0.98f, 0.98f, 1.0f};
     bool dark = false;
 
+    double t_app0 = now_ms();
     bool want_anim = g_frame_fn(
         _events, _ev_count,
         logical_w, logical_h, dt,
         quads, MAX_QUADS, &quad_count,
         bg, &dark, g_ime_rect
     );
+    double t_app1 = now_ms();
+    double t_drawable_wait = 0.0;
     _ev_count = 0;
 
     if (dark != g_dark_chrome) {
@@ -2229,7 +2240,9 @@ static void perform_titlebar_double_click(NSWindow *win) {
     }
 
     @autoreleasepool {
+        double t_dw0 = now_ms();
         id<CAMetalDrawable> drawable = [_layer nextDrawable];
+        t_drawable_wait = now_ms() - t_dw0;
         if (drawable) {
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = drawable.texture;
@@ -2256,6 +2269,10 @@ static void perform_titlebar_double_click(NSWindow *win) {
             }
             [enc endEncoding];
             [cb presentDrawable:drawable];
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
+                if (g >= 0.0 && g < 1000.0) g_last_gpu_ms = (float)g;
+            }];
             [cb commit];
 
             if (g_first_frame_ms < 0.0) {
@@ -2281,6 +2298,38 @@ static void perform_titlebar_double_click(NSWindow *win) {
     }
 
     double t_end = now_ms();
+    {
+        // Frame pacing facts for the Odin perf recorder (read at the start of the next frame).
+        NSInteger hz = self.window.screen.maximumFramesPerSecond;
+        if (hz <= 0) hz = 60;
+        float budget = 1000.0f / (float)hz;
+        float interval = (g_prev_frame_start_ms > 0.0) ? (float)(t_start - g_prev_frame_start_ms) : 0.0f;
+        // Only frames inside a continuous stream (animation, scroll, pointer) can drop a vsync;
+        // the first frame after idle has a long interval by design.
+        bool continuous = g_prev_frame_wanted_anim || (_trigger == DIRI_TRIGGER_INPUT && interval > 0.0f && interval < 100.0f);
+        int32_t missed = 0;
+        if (continuous && interval > budget * 1.5f) missed = (int32_t)(interval / budget + 0.5f) - 1;
+        g_last_stats = (DiriFrameStats){
+            .serial = g_frame_serial,
+            .t_start_ms = t_start,
+            .interval_ms = interval,
+            .budget_ms = budget,
+            .cpu_ms = (float)(t_end - t_start),
+            .app_ms = (float)(t_app1 - t_app0),
+            .drawable_wait_ms = (float)t_drawable_wait,
+            .encode_ms = (float)((t_end - t_app1) - t_drawable_wait),
+            .gpu_ms = g_last_gpu_ms,
+            .missed = missed,
+            .continuous = continuous ? 1 : 0,
+            .display_hz = (int32_t)hz,
+            .trigger = _trigger,
+            .quads = (uint32_t)quad_count,
+            .rss_mb = g_metrics.rss_mb,
+        };
+        g_prev_frame_start_ms = t_start;
+        g_prev_frame_wanted_anim = want_anim;
+        _trigger = DIRI_TRIGGER_DIRECT;
+    }
     g_metrics.frame_ms = (float)(t_end - t_start);
     g_metrics.input_to_submit_ms = (float)(t_end - input_start_ms);
     g_metrics.quad_count = (uint32_t)quad_count;
@@ -2293,6 +2342,88 @@ static void perform_titlebar_double_click(NSWindow *win) {
 }
 
 @end
+
+static void setup_metal(void);
+
+// ── Headless rendering (perf replay) ─────────────────────────────────────────
+// Metal device, glyph atlas and pipeline without NSApplication or a window, so a recorded
+// slow frame can be re-run, timed and rendered to PNG off-screen.
+bool diri_os_headless_init(float backing_scale, float ui_zoom) {
+    if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
+    if (!g_device) setup_metal();
+    g_ui_zoom = g_target_ui_zoom = (ui_zoom > 0.0f ? ui_zoom : 1.0f);
+    g_backing_scale = (backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom;
+    return g_device != nil && g_pipeline != nil;
+}
+
+DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
+    if (out_cap) *out_cap = MAX_QUADS;
+    return g_quad_buf ? (DiriQuad *)[g_quad_buf contents] : NULL;
+}
+
+void diri_os_headless_frame_tick(void) { g_frame_serial++; }
+
+// Draws the quads currently in the shared quad buffer into an offscreen texture and writes a PNG.
+bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
+    if (!g_device || !path || logical_w < 1 || logical_h < 1) return false;
+    @autoreleasepool {
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+        if (!tex) return false;
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = tex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        // Opaque backdrop stands in for the window's NSVisualEffectView glass.
+        float a = bg ? bg[3] : 1.0f;
+        float r = bg ? bg[0] : 0.1f, g = bg ? bg[1] : 0.1f, b = bg ? bg[2] : 0.1f;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        if (quad_count > 0) {
+            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            [enc setRenderPipelineState:g_pipeline];
+            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setFragmentTexture:g_atlas_tex atIndex:0];
+            [enc setFragmentSamplerState:g_sampler atIndex:0];
+            [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+            [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+        }
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+
+        size_t row = W * 4;
+        uint8_t *px = malloc(row * H);
+        if (!px) return false;
+        [tex getBytes:px bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, row, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+        bool ok = false;
+        if (img) {
+            CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+            CGImageDestinationRef dst = url ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
+            if (dst) {
+                CGImageDestinationAddImage(dst, img, NULL);
+                ok = CGImageDestinationFinalize(dst);
+                CFRelease(dst);
+            }
+            if (url) CFRelease(url);
+            CGImageRelease(img);
+        }
+        if (ctx) CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(px);
+        return ok;
+    }
+}
 
 static void setup_metal(void) {
     g_device = MTLCreateSystemDefaultDevice();

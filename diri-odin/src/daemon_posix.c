@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -529,4 +530,23 @@ int32_t diri_pty_fg_process_name(int32_t master_fd, char *out_buf, int32_t cap) 
     memcpy(out_buf, name, len);
     out_buf[len] = '\0';
     return (int32_t)len;
+}
+
+// Owner-only (0600) append-mode file for perf logs. Returns fd or -1.
+int32_t diri_open_append_0600(const char *path) {
+    if (!path) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    return fd < 0 ? -1 : (int32_t)fd;
+}
+
+// Local wall clock: out[0..6] = year, month, day, hour, minute, second, millisecond.
+void diri_local_time(int32_t *out) {
+    if (!out) return;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm lt;
+    time_t secs = tv.tv_sec;
+    localtime_r(&secs, &lt);
+    out[0] = lt.tm_year + 1900; out[1] = lt.tm_mon + 1; out[2] = lt.tm_mday;
+    out[3] = lt.tm_hour; out[4] = lt.tm_min; out[5] = lt.tm_sec; out[6] = (int32_t)(tv.tv_usec / 1000);
 }

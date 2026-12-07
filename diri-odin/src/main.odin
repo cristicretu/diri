@@ -3851,6 +3851,7 @@ app_frame :: proc "c" (
 ) -> bool {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	perf_frame_begin(events, event_count)
 
 	if !g_app.clock_started {
 		g_app.clock_start_tick = time.tick_now()
@@ -4000,6 +4001,8 @@ app_frame :: proc "c" (
 		trigger_bg_usage_scan()
 	}
 
+	perf_lap(.Poll)
+
 	// Stepped First-Run Onboarding & Local History Importer (re-openable via ⌘K!)
 	if g_app.onboarding.active {
 		onboarding_handle_events(&g_app, events, event_count, width, height)
@@ -4010,6 +4013,8 @@ app_frame :: proc "c" (
 			dl := Draw_List{quads = out_quads, cap = max_quads}
 			anim := draw_onboarding_screen(&dl, &g_app, &th, width, height, dt)
 			out_quad_count^ = dl.count
+			perf_lap(.Sheet)
+			perf_frame_end(&g_app, width, height, dl.count)
 			return anim
 		}
 	}
@@ -4283,6 +4288,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	perf_lap(.Layout)
 	pre_ev_agent := g_app.active_agent
 
 	// ── Event Processing ─────────────────────────────────────────────────────
@@ -6026,6 +6032,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
 	th := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
 	out_bg_rgba^ = th.surfaces[0]
@@ -6436,6 +6443,7 @@ app_frame :: proc "c" (
 	vis_browser_n := 0
 	browser_obscured := blocked || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
 
+	perf_lap(.Anim)
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
 	if lay.sidebar_clip_r.w > 1.0 {
 		old := clip_push(&dl, lay.sidebar_clip_r)
@@ -6445,6 +6453,7 @@ app_frame :: proc "c" (
 		dl.clip = old
 	}
 
+	perf_lap(.Sidebar)
 	// ── 2. Inset Floating Translucent Workspace Sheet (`level 1`, `14pt`) ────
 	draw_surface(&dl, sheet, 1, 14.0, &th, 0)
 	{
@@ -7093,6 +7102,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	perf_lap(.Sheet)
 	// Translucent File/Image Drop Zone Overlay when dragging Finder files/images over window!
 	if g_app.drag_hover_active {
 		dz := rect_inset(sheet, 10.0)
@@ -7756,8 +7766,10 @@ app_frame :: proc "c" (
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
 	out_quad_count^ = dl.count
+	perf_lap(.Overlays)
+	perf_frame_end(&g_app, width, height, dl.count)
 	if anim {
-		diri_os_set_anim_fps(60)
+		diri_os_set_anim_fps(120)
 		return true
 	}
 	if ambient_anim {
@@ -8142,6 +8154,11 @@ main :: proc() {
 	custom_state := ""
 
 	for i := 1; i < len(os.args); i += 1 {
+		if os.args[i] == "--perf-replay" {
+			os.exit(perf_replay_main(os.args[1:]))
+		}
+	}
+	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]
 		switch arg {
 		case "--daemon":
@@ -8247,6 +8264,7 @@ main :: proc() {
 		g_daemon_needs_spawn = true
 	}
 
+	perf_init()
 	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
 	diri_os_run("Diri", 1080, 720, app_frame)
 }
