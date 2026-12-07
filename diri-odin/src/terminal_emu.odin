@@ -2109,16 +2109,15 @@ draw_terminal_pane :: proc(
 	}
 
 	// Pass 3: Live Cursor (DECSCUSR shapes: Block, Underline, Bar + steady/blinking + unfocused hollow!)
-	blink_anim := false
 	if ts.cursor_visible && sb_off == 0 && !ts.exited {
 		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
 		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
 		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
+		// Blink comes from the shared caret clock (caret_blink.odin): one wake per toggle, not a
+		// continuous animation. Unfocused panes and steady DECSCUSR shapes draw a steady cursor.
 		show_cur := true
-		if focused && ts.cursor_blink {
-			blink_anim = true
-			phase := math.mod(f64(elapsed_sec), 1.06)
-			show_cur = (phase < 0.58)
+		if focused {
+			show_cur = caret_visible(cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0, blink = ts.cursor_blink, keep_when_inactive = true)
 		}
 		if show_cur {
 			cur_col := Color{th.text[0], th.text[1], th.text[2], 0.82}
@@ -2169,5 +2168,5 @@ draw_terminal_pane :: proc(
 		draw_text_center(dl, elbl, er, 11.5, th.text_muted, .Regular)
 	}
 
-	return ts.osc_progress_state == 3 || blink_anim
+	return ts.osc_progress_state == 3
 }

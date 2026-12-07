@@ -687,7 +687,7 @@ draw_ff_text_input :: proc(
 
 	if len(txt) == 0 && len(marked) == 0 {
 		if focused {
-			draw_rect(dl, Rect{tx, caret_y, 1.5, caret_h}, caret_col, 0.75)
+			if caret_visible(tx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{tx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {tx, caret_y, 2, caret_h}
 			draw_text_centered_y(dl, placeholder, tx + 5.0, line_box, pt, th.text_muted, .Regular)
 		} else {
@@ -712,7 +712,7 @@ draw_ff_text_input :: proc(
 		}
 		if focused && !field.select_all {
 			cx := dx + w + mw + 1.5
-			draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
+			if caret_visible(cx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {cx, caret_y, 2, caret_h}
 		}
 	}
@@ -1012,7 +1012,7 @@ draw_ff_multiline_input :: proc(
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_y := line_box.y + (line_box.h - caret_h) * 0.5
 		if focused {
-			draw_rect(dl, Rect{r.x, caret_y, 1.5, caret_h}, caret_col, 0.75)
+			if caret_visible(r.x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{r.x, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {r.x, caret_y, 2, caret_h}
 			draw_text_centered_y(dl, placeholder, r.x + 5.0, line_box, pt, th.text_muted, .Regular)
 		} else {
@@ -1125,7 +1125,7 @@ draw_ff_multiline_input :: proc(
 	}
 
 	if focused && !has_sel {
-		draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, caret_col, 0.75)
+		if caret_visible(caret_x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, caret_col, 0.75)
 		out_ime_rect^ = {caret_x, caret_y, 2, caret_h}
 	}
 

@@ -187,6 +187,8 @@ void diri_os_begin_titlebar_drag(void);
 void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx);
 void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
 void diri_os_request_render(void);
+void diri_os_request_render_after(double delay_ms); /* one-shot, main thread */
+bool diri_os_window_is_key(void);
 DiriScreenRect diri_clamp_window_frame(
     DiriScreenRect desired,
     const DiriScreenRect *screens,

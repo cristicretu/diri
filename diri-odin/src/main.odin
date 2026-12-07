@@ -3851,6 +3851,7 @@ app_frame :: proc "c" (
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	perf_frame_begin(events, event_count)
+	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 
 	if !g_app.clock_started {
 		g_app.clock_start_tick = time.tick_now()
@@ -4017,6 +4018,7 @@ app_frame :: proc "c" (
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
 			perf_frame_end(&g_app, width, height, dl.count)
+			caret_frame_end()
 			return anim
 		}
 	}
@@ -7833,6 +7835,7 @@ app_frame :: proc "c" (
 	out_quad_count^ = dl.count
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
+	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	if anim {
 		diri_os_set_anim_fps(120)
 		return true
