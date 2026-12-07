@@ -177,6 +177,7 @@ Str_Id :: enum {
 	Ctx_Unarchive_Session,
 	Ctx_Close_All_Sessions,
 	Archived_Section,
+	Ctx_Mark_Unread,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -350,6 +351,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ctx_Unarchive_Session = "Unarchive session",
 		.Ctx_Close_All_Sessions = "Close all sessions",
 		.Archived_Section     = "Archived",
+		.Ctx_Mark_Unread      = "Mark unread",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -520,6 +522,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ctx_Unarchive_Session = "Desarchivar sesión",
 		.Ctx_Close_All_Sessions = "Cerrar todas las sesiones",
 		.Archived_Section     = "Archivados",
+		.Ctx_Mark_Unread      = "Marcar como no leído",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -690,6 +693,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ctx_Unarchive_Session = "取消归档",
 		.Ctx_Close_All_Sessions = "关闭全部会话",
 		.Archived_Section     = "已归档",
+		.Ctx_Mark_Unread      = "标记为未读",
 	},
 }
 
