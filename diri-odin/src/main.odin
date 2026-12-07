@@ -4126,6 +4126,7 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
 	usage_popup_w: f32 = 286.0
 	usage_popup_h: f32 = 44.0 + 48.0 + f32(len(Usage_Provider)) * 28.0 + 42.0
+	usage_popup_h += limits_popover_height()
 	usage_popup_r := anchor_popup(sg.usage_r, usage_popup_w, usage_popup_h, width, height)
 
 	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
@@ -5540,6 +5541,7 @@ app_frame :: proc "c" (
 			}
 			if sb_interactive && rect_contains(sg.usage_r, ev.x, ev.y) {
 				trigger_bg_usage_scan()
+				limits_request_refresh()
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_USAGE_POPOVER, kind = .Dropdown,
 					bounds = usage_popup_r, trigger_bounds = sg.usage_r,
@@ -6343,6 +6345,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
 	g_app.tooltip.vis.target = g_app.tooltip.active ? 1.0 : 0.0
 	anim |= spring_step(&g_app.tooltip.vis, dt, 0.11)
 
@@ -7092,7 +7095,7 @@ app_frame :: proc "c" (
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
-			draw_ff_input_message(
+			_, _, drawn_mode_r, _ := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, cur_model.label, cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -7102,6 +7105,7 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
+			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
 				anim |= m_anim
@@ -7556,6 +7560,7 @@ app_frame :: proc "c" (
 				ry += 28.0
 			}
 
+			ry = draw_usage_limits_section(&dl, usage_popup_r, ry, &th)
 			// Footer link -> Opens full Settings > Usage Graphs modal!
 			draw_rect(&dl, Rect{usage_popup_r.x + 10.0, ry + 2.0, usage_popup_r.w - 20.0, 1.0}, th.border)
 			btn_r := Rect{usage_popup_r.x + 8.0, ry + 7.0, usage_popup_r.w - 16.0, 28.0}

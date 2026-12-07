@@ -199,6 +199,10 @@ Store_Thread :: struct {
 	taint_since_ms:          i64,
 	messages:                [dynamic]Store_Message,
 	queued:                  [dynamic]Queued_Message,
+	// Context window usage reported by the agent CLI (limits.odin); 0 = unknown
+	ctx_used_tokens:         i64,
+	ctx_window_tokens:       i64,
+	ctx_model:               string,
 }
 
 Store_State :: struct {
@@ -260,6 +264,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.event_route_id)
 	delete(t.event_thread_key)
 	delete(t.taint_source)
+	delete(t.ctx_model)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -468,6 +473,11 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		}
 		if t.taint_since_ms > 0 {
 			fmt.sbprintf(sb, ",\"taint_since_ms\":%d", t.taint_since_ms)
+		}
+		if t.ctx_used_tokens > 0 {
+			fmt.sbprintf(sb, ",\"ctx_used\":%d,\"ctx_window\":%d", t.ctx_used_tokens, t.ctx_window_tokens)
+			strings.write_string(sb, ",\"ctx_model\":")
+			json_write_str(sb, t.ctx_model)
 		}
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
@@ -688,6 +698,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						tainted                 = json_obj_bool(tobj, "tainted", false),
 						taint_source            = strings.clone(json_obj_str(tobj, "taint_source", "")),
 						taint_since_ms          = json_obj_i64(tobj, "taint_since_ms", 0),
+						ctx_used_tokens         = json_obj_i64(tobj, "ctx_used", 0),
+						ctx_window_tokens       = json_obj_i64(tobj, "ctx_window", 0),
+						ctx_model               = strings.clone(json_obj_str(tobj, "ctx_model", "")),
 					}
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {

@@ -1761,6 +1761,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	if len(ev.session_id) > 0 {
 		thread_set_provider_sid(th, job.provider, ev.session_id)
 	}
+	daemon_usage_on_line(d, th, job.provider, line)
 	if ev.duration_ms > 0 {
 		job.duration_ms = ev.duration_ms
 	}
@@ -1978,6 +1979,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 				}
 			}
 		}
+		daemon_usage_on_job_finish(d, th, job.provider)
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)

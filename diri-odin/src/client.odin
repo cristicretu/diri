@@ -268,6 +268,21 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "context":
+		if ti := store_find_thread(&c.state, json_obj_str(obj, "thread_id", "")); ti >= 0 {
+			th := &c.state.threads[ti]
+			th.ctx_used_tokens = json_obj_i64(obj, "used", 0)
+			th.ctx_window_tokens = json_obj_i64(obj, "window", 0)
+			c.dirty_version += 1
+			return true
+		}
+
+	case "rate_limit":
+		if limits_apply_broadcast(json_obj_str(obj, "provider", ""), json_obj_str(obj, "line", "")) {
+			c.dirty_version += 1
+			return true
+		}
+
 	case "split_pane":
 		dir := json_obj_str(obj, "direction", "right")
 		sid := json_obj_str(obj, "session_id", "")
