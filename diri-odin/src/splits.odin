@@ -436,13 +436,8 @@ draw_sidebar_split_pill :: proc(
 		icon_cx := seg.x + 12.0
 		// Show matrix loader when running, amber dot when waiting permission, green check when done,
 		// or detected TUI agent logo / Untitled UI TerminalSquare!
-		if a.is_thinking {
-			draw_matrix_loader(dl, icon_cx, mid_y, app.elapsed_sec, seg_focused ? th.text : th.text_secondary, 1.6, 1.1)
-			anim = true
-		} else if a.needs_attention {
-			draw_rect(dl, Rect{icon_cx - 3.0, mid_y - 3.0, 6.0, 6.0}, rgba_hex(0xF59E0B), 3.0)
-		} else if a.has_reply {
-			draw_check_icon(dl, icon_cx, mid_y, th.status_active)
+		if seg_st := resolve_agent_status(a); seg_st != .Idle {
+			anim |= draw_status_indicator(dl, seg_st, icon_cx, mid_y, th, app.elapsed_sec, seg_focused, 0.85)
 		} else if a.kind == .Terminal {
 			lid := tui_agent_logo_id(a.term_agent)
 			if lid >= 0 {

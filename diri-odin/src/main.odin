@@ -142,6 +142,12 @@ Agent_Thread :: struct {
 	has_saved_scroll:    bool,
 	msgs:                [MAX_MESSAGES]Message,
 	msg_count:           int,
+	// Unified status indicator facts (status_indicator.odin)
+	status_completed_at:  i64,
+	status_failed_at:     i64,
+	status_connecting:    bool,
+	status_forced_unread: bool,
+	last_viewed_at:       i64,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -209,6 +215,7 @@ Ctx_Action :: enum {
 	Close_Session,
 	Close_All_Sessions,
 	Remove_Project,
+	Mark_Unread,
 }
 
 Ctx_Menu_Item :: struct {
@@ -436,6 +443,7 @@ App_State :: struct {
 	checkout:               Checkout_State,
 	ws_inspect:             Workspace_Inspect_State,
 	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
+	ui_view:                Ui_View_Store, // ~/.diri-odin/ui-state.json (last_viewed_at per thread)
 }
 
 g_app: App_State
@@ -670,23 +678,19 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
 	if app.sb_drag.active {
+		ui_changed := false
 		for ai in 0 ..< app.agent_count {
 			aid := agent_id(&app.agents[ai])
 			if len(aid) == 0 do continue
 			if ti := store_find_thread(st, aid); ti >= 0 {
 				dt := &st.threads[ti]
-				was_thinking := app.agents[ai].is_thinking
 				app.agents[ai].is_thinking = dt.running
-				if dt.running {
-					app.agents[ai].has_reply = false
-				} else if is_agent_visible(app, ai) {
-					app.agents[ai].has_reply = false
-					app.agents[ai].seen_msg_count = len(dt.messages)
-				} else if was_thinking || len(dt.messages) > app.agents[ai].seen_msg_count {
-					app.agents[ai].has_reply = len(dt.messages) >= 2
+				if app.agents[ai].kind == .Chat {
+					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
 				}
 			}
 		}
+		if ui_changed do ui_view_save(app)
 		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) {
 			app.auto_scroll_chat = true
 		}
@@ -712,8 +716,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_a_scroll: [MAX_AGENTS]f32
 	old_a_has_scroll: [MAX_AGENTS]bool
 	old_a_seen: [MAX_AGENTS]int
-	old_a_was_thinking: [MAX_AGENTS]bool
-	old_a_has_reply: [MAX_AGENTS]bool
 	save_current_scroll_positions(app)
 	for ai in 0 ..< old_a_cnt {
 		old_a_ids[ai] = strings.clone(agent_id(&app.agents[ai]), context.temp_allocator)
@@ -721,8 +723,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
 		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
 		old_a_seen[ai] = app.agents[ai].seen_msg_count
-		old_a_was_thinking[ai] = app.agents[ai].is_thinking
-		old_a_has_reply[ai] = app.agents[ai].has_reply
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
 
@@ -811,6 +811,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	// Sync sidebar thread roster from daemon (preserving live & lazy local Terminal, Browser & Note sessions
 	// merged in descending recency order so new sessions ALWAYS stay at the very top!)
 	if len(st.threads) > 0 || app.onboarding_completed {
+		ui_changed := false
+		defer if ui_changed do ui_view_save(app)
 		chat_cnt := min(len(st.threads), MAX_AGENTS - saved_term_cnt)
 		chat_rows := chat_cnt > 0 ? make([]Agent_Thread, chat_cnt) : nil
 		defer if chat_rows != nil do delete(chat_rows)
@@ -843,41 +845,17 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			tn := min(len(dt.title), len(a.title_buf))
 			if tn > 0 do copy(a.title_buf[:tn], dt.title[:tn])
 			a.title_len = tn
-			found_old := false
 			for oa in 0 ..< old_a_cnt {
 				if len(old_a_ids[oa]) > 0 && old_a_ids[oa] == dt.id {
-					found_old = true
 					a.y_off_sp = old_a_sp[oa]
 					a.saved_scroll_offset = old_a_scroll[oa]
 					a.has_saved_scroll = old_a_has_scroll[oa]
 					a.seen_msg_count = old_a_seen[oa]
-					is_currently_viewed := (len(active_tid_before) > 0 && active_tid_before == dt.id)
-					if dt.running {
-						a.has_reply = false
-					} else if is_currently_viewed {
-						// User is actively viewing this thread: output is already seen, no stale ✓ check!
-						a.has_reply = false
-						a.seen_msg_count = len(dt.messages)
-					} else if old_a_was_thinking[oa] || len(dt.messages) > old_a_seen[oa] {
-						// Background thread finished with new output: show ✓ until user clicks to view it!
-						a.has_reply = len(dt.messages) >= 2
-					} else {
-						a.has_reply = old_a_has_reply[oa]
-					}
 					break
 				}
 			}
-			if !found_old && first_boot {
-				// Already-finished historical threads on boot start cleanly marked as seen
-				a.has_reply = false
-				a.seen_msg_count = len(dt.messages)
-			} else if !found_old && !dt.running && len(dt.messages) >= 2 {
-				is_currently_viewed := (len(active_tid_before) > 0 && active_tid_before == dt.id)
-				if !is_currently_viewed {
-					a.has_reply = true
-					a.seen_msg_count = 0
-				}
-			}
+			// Unread/failed/connecting facts from last_viewed_at (status_indicator.odin)
+			ui_changed |= status_sync_chat(app, a, dt, len(active_tid_before) > 0 && active_tid_before == dt.id, first_boot)
 		}
 		for ti in 0 ..< saved_term_cnt {
 			a := &saved_terms[ti]
@@ -1273,6 +1251,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			a.seen_msg_count = len(dt.messages)
 		}
+		status_mark_viewed(app, idx)
 	} else if a.kind == .Terminal {
 		a.seen_term_done = true
 		if ts := app_term_for_agent(app, idx); ts != nil {
@@ -2783,6 +2762,10 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false}
 			n += 1
 		}
+		if status_can_mark_unread(app, idx) {
+			out[n] = Ctx_Menu_Item{.Mark_Unread, tr(app.locale, .Ctx_Mark_Unread), false}
+			n += 1
+		}
 		if !a.archived {
 			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false}
 			n += 1
@@ -2866,6 +2849,10 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 			move_session_in_project(app, app.ctx_menu.target_idx, 1)
 		} else if app.ctx_menu.target_kind == .Group {
 			reorder_project_group(app, app.ctx_menu.target_idx, app.ctx_menu.target_idx + 1)
+		}
+	case .Mark_Unread:
+		if app.ctx_menu.target_kind == .Agent {
+			status_mark_unread(app, app.ctx_menu.target_idx)
 		}
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
@@ -3283,15 +3270,9 @@ draw_sidebar_agent_row :: proc(
 	icon_cx := r.x + 16.0
 	mid_y := r.y + r.h * 0.5
 	a_txt_x := r.x + 12.0
-	if a.is_thinking {
-		draw_matrix_loader(dl, icon_cx, mid_y, app.elapsed_sec, (sel || lifted > 0.01) ? th.text : th.text_secondary, 2.0, 1.4)
-		anim = true
-		a_txt_x = r.x + 30.0
-	} else if a.needs_attention {
-		draw_rect(dl, Rect{icon_cx - 3.5, mid_y - 3.5, 7.0, 7.0}, rgba_hex(0xF59E0B), 3.5)
-		a_txt_x = r.x + 30.0
-	} else if a.has_reply {
-		draw_check_icon(dl, icon_cx, mid_y, th.status_active)
+	// One leading slot: the unified status indicator wins; identity icons only show when idle.
+	if status := resolve_agent_status(a); status != .Idle {
+		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Browser {
 		draw_browser_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
@@ -3312,9 +3293,19 @@ draw_sidebar_agent_row :: proc(
 	show_close := row_hov || lifted > 0.15
 	show_pin := a.pinned && !show_close
 	right_pad: f32 = show_close ? 28.0 : (show_pin ? 26.0 : 12.0)
+	// Relative age ("3m", "2h", discovery.odin) from the thread's real updated_at; hover swaps it for the close button.
+	age_buf: [16]u8
+	age := (!show_close && !show_pin) ? format_relative_age(age_buf[:], diri_now_unix(), a.sort_ts) : ""
+	age_pt := sm.cap_pt - 1.0
+	if len(age) > 0 do right_pad = 14.0 + age_pt * 2.4 + 6.0 // fixed column: no per-row text measuring
 	a_txt_max := max(0, (r.x + r.w - right_pad) - a_txt_x)
 	txt_col := (sel || lifted > 0.01) ? th.text : (a.archived ? th.text_muted : th.text_secondary)
 	draw_text_ellipsized(dl, agent_title(a, app.locale), a_txt_x, r, a_txt_max, sm.body_pt - 0.5, txt_col, .Regular)
+	if len(age) > 0 {
+		age_col := th.text_muted
+		age_col[3] *= 0.8
+		draw_text_right(dl, age, r, 14.0, age_pt, age_col, .Regular)
+	}
 
 	if show_pin {
 		pin_col := th.text_muted
@@ -7208,13 +7199,8 @@ app_frame :: proc "c" (
 					sel := (ov.roving_index == i32(row_i))
 					if e.kind == .Select_Agent {
 						ag := &g_app.agents[e.agent_idx]
-						if ag.is_thinking {
-							draw_matrix_loader(&dl, ir.x + 16, ir.y + 16, g_app.elapsed_sec, sel ? th.text : th.text_secondary, 1.9, 1.3)
-							ambient_anim = true
-						} else if ag.needs_attention {
-							draw_rect(&dl, Rect{ir.x + 12.5, ir.y + 12.5, 7.0, 7.0}, rgba_hex(0xF59E0B), 3.5)
-						} else if ag.has_reply {
-							draw_check_icon(&dl, ir.x + 16, ir.y + 16, th.status_active)
+						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
+							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
 						} else if ag.kind == .Terminal {
 							lid := tui_agent_logo_id(ag.term_agent)
 							if lid >= 0 {
@@ -8327,6 +8313,7 @@ main :: proc() {
 	}
 
 	app_init()
+	ui_view_enable(&g_app, ui_view_default_path())
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)

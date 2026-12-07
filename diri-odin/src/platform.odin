@@ -550,17 +550,25 @@ draw_text_ellipsized :: proc(
 	ell :: "…"
 	ell_w := measure_text(ell, size_pt, style)
 	avail := max(0, max_w - ell_w)
+	// Binary search the longest fitting prefix on rune boundaries: O(log n) shapes, not one per rune.
 	best_end := 0
-	i := 0
-	for i < len(text) {
-		_, sz := utf8.decode_rune_in_string(text[i:])
-		if sz <= 0 do sz = 1
-		next_i := i + sz
-		if measure_text(text[:next_i], size_pt, style) > avail {
-			break
+	lo, hi := 0, len(text)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		for mid > 0 && mid < len(text) && (text[mid] & 0xC0) == 0x80 do mid -= 1
+		if mid <= lo {
+			// Advance past one whole rune to keep making progress.
+			_, sz := utf8.decode_rune_in_string(text[lo:])
+			mid = lo + max(1, sz)
+			if mid > hi do break
 		}
-		best_end = next_i
-		i = next_i
+		if measure_text(text[:mid], size_pt, style) <= avail {
+			lo = mid
+			best_end = mid
+		} else {
+			hi = mid - 1
+			for hi > lo && hi < len(text) && (text[hi] & 0xC0) == 0x80 do hi -= 1
+		}
 	}
 	w := draw_text(dl, text[:best_end], x, baseline, size_pt, color, style)
 	w += draw_text(dl, ell, x + w, baseline, size_pt, color, style)

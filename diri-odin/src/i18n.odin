@@ -179,6 +179,7 @@ Str_Id :: enum {
 	Activity_Working,
 	Activity_Awaiting_Approval,
 	Activity_Needs_Input,
+	Ctx_Mark_Unread,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -354,6 +355,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Working = "Working",
 		.Activity_Awaiting_Approval = "Waiting for approval",
 		.Activity_Needs_Input = "Needs your input",
+		.Ctx_Mark_Unread      = "Mark unread",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -526,6 +528,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Working = "Trabajando",
 		.Activity_Awaiting_Approval = "Esperando aprobación",
 		.Activity_Needs_Input = "Necesita tu respuesta",
+		.Ctx_Mark_Unread      = "Marcar como no leído",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -698,6 +701,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Activity_Working = "处理中",
 		.Activity_Awaiting_Approval = "等待批准",
 		.Activity_Needs_Input = "需要你的输入",
+		.Ctx_Mark_Unread      = "标记为未读",
 	},
 }
 
