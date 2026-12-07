@@ -3890,6 +3890,7 @@ app_frame :: proc "c" (
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
+	alerts_tick(&g_app)
 	voice_fast_anim := false
 
 	// Sync native WKWebView states -> sidebar tab titles & toolbar progress!
@@ -4707,6 +4708,9 @@ app_frame :: proc "c" (
 
 		case .Drag_Leave:
 			g_app.drag_hover_active = false
+
+		case .Notify_Open:
+			alerts_open_thread(&g_app, string(ev.text[:clamp(ev.text_len, 0, 64)]))
 
 		case .Drop_Files:
 			g_app.drag_hover_active = false

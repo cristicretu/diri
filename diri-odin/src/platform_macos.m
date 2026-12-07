@@ -1709,6 +1709,7 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
     double _last_frame_ms;
     NSString *_marked_text;
     BOOL _handled_ime_text;
+    BOOL _hidden_tick_pending; // window off screen: run app_frame without presenting
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
@@ -1845,10 +1846,47 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
 
 // Input or data arrived: render on the next vsync at the display's full rate.
 - (void)requestFrame {
+    // A minimized, hidden or fully covered window gets no vsync callbacks, but daemon/PTY updates
+    // must still reach app_frame (agent alerts, dock badge). Tick it without presenting, <= 5 Hz.
+    if ([self isOffScreen]) {
+        if (_hidden_tick_pending) return;
+        _hidden_tick_pending = YES;
+        __weak DiriMetalView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            DiriMetalView *s = weakSelf;
+            if (!s) return;
+            s->_hidden_tick_pending = NO;
+            if ([s isOffScreen]) [s tickOffScreen];
+            else [s requestFrame];
+        });
+        return;
+    }
     [self ensureLink];
     _needs_frame = YES;
     [self applyLinkRate:120];
     _link.paused = NO;
+}
+
+- (BOOL)isOffScreen {
+    NSWindow *w = self.window;
+    if (!w) return NO;
+    return !w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0;
+}
+
+- (void)tickOffScreen {
+    if (!g_frame_fn || !self.window) return;
+    NSSize sz = self.bounds.size;
+    if (sz.width < 1 || sz.height < 1) return;
+    double t = now_ms();
+    float dt = (float)((t - _last_frame_ms) / 1000.0);
+    if (dt < 0.0f || dt > 0.08f) dt = 0.08f;
+    _last_frame_ms = t;
+    int32_t quad_count = 0;
+    float bg[4] = {0};
+    bool dark = g_dark_chrome;
+    (void)g_frame_fn(_events, _ev_count, (float)sz.width / g_ui_zoom, (float)sz.height / g_ui_zoom, dt,
+                     (DiriQuad *)[g_quad_buf contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
+    _ev_count = 0;
 }
 
 - (void)onLink:(CADisplayLink *)l {
@@ -3860,4 +3898,149 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
 
         [NSApp run];
     }
+}
+
+// ── Agent alerts: system notifications, completion sound, dock badge ─────────────────────────
+// UserNotifications is loaded at runtime (NSClassFromString) so no extra framework is linked and
+// test/headless binaries never touch it. Notifications only work for a bundled app with a window.
+#import <UserNotifications/UserNotifications.h>
+
+@interface DiriMetalView (DiriAlerts)
+- (void)pushEvent:(DiriEvent)ev;
+- (void)requestFrame;
+@end
+
+@interface DiriNotifyDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+static DiriNotifyDelegate *g_notify_delegate = nil;
+static BOOL g_notify_auth_requested = NO;
+
+static BOOL diri_alerts_live(void) {
+    return NSApp != nil && g_main_window != nil;
+}
+
+static id diri_notify_center(void) {
+    if (!diri_alerts_live()) return nil;
+    NSBundle *mb = [NSBundle mainBundle];
+    if (mb.bundleIdentifier.length == 0 || ![mb.bundlePath hasSuffix:@".app"]) return nil;
+    static Class center_cls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [[NSBundle bundleWithPath:@"/System/Library/Frameworks/UserNotifications.framework"] load];
+        center_cls = NSClassFromString(@"UNUserNotificationCenter");
+    });
+    if (!center_cls) return nil;
+    return [center_cls currentNotificationCenter];
+}
+
+static NSString *diri_notify_ident(const char *thread_id) {
+    return [NSString stringWithFormat:@"diri-thread-%s", thread_id ? thread_id : ""];
+}
+
+@implementation DiriNotifyDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center; (void)notification;
+    // Posted only for threads the user is not looking at, so show it even while Diri is frontmost.
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    NSString *action = response.actionIdentifier;
+    NSString *tid = response.notification.request.content.userInfo[@"thread_id"];
+    if (![action isEqualToString:@"com.apple.UNNotificationDismissActionIdentifier"] && [tid isKindOfClass:[NSString class]] && tid.length > 0) {
+        NSString *tid_copy = [tid copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            show_and_focus_main_window();
+            DiriMetalView *v = g_active_view;
+            if (!v) return;
+            DiriEvent ev = { .kind = DIRI_EV_NOTIFY_OPEN };
+            const char *s = tid_copy.UTF8String;
+            size_t n = s ? strlen(s) : 0;
+            if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+            if (n > 0) memcpy(ev.text, s, n);
+            ev.text_len = (int32_t)n;
+            [v pushEvent:ev];
+            [v requestFrame];
+        });
+    }
+    completionHandler();
+}
+@end
+
+static void diri_alerts_watch_occlusion(void) {
+    static BOOL installed = NO;
+    if (installed || !diri_alerts_live()) return;
+    installed = YES;
+    // Off-screen frames are not presented; repaint as soon as the window is visible again.
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeOcclusionStateNotification
+                                                      object:g_main_window
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        (void)note;
+        DiriMetalView *v = g_active_view;
+        if (v && (g_main_window.occlusionState & NSWindowOcclusionStateVisible)) [v requestFrame];
+    }];
+}
+
+bool diri_os_notify_setup(bool request_auth) {
+    diri_alerts_watch_occlusion();
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c) return false;
+    if (!g_notify_delegate) {
+        g_notify_delegate = [DiriNotifyDelegate new];
+        c.delegate = g_notify_delegate;
+    }
+    if (request_auth && !g_notify_auth_requested) {
+        g_notify_auth_requested = YES;
+        [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionBadge)
+                         completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
+    }
+    return true;
+}
+
+void diri_os_notify_post(const char *thread_id, const char *title, const char *body) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || !thread_id) return;
+    Class content_cls = NSClassFromString(@"UNMutableNotificationContent");
+    Class request_cls = NSClassFromString(@"UNNotificationRequest");
+    if (!content_cls || !request_cls) return;
+    UNMutableNotificationContent *content = [content_cls new];
+    content.title = title ? [NSString stringWithUTF8String:title] ?: @"" : @"";
+    content.body = body ? [NSString stringWithUTF8String:body] ?: @"" : @"";
+    content.userInfo = @{ @"thread_id": [NSString stringWithUTF8String:thread_id] ?: @"" };
+    content.threadIdentifier = diri_notify_ident(thread_id);
+    // Same identifier per thread: a newer alert replaces the older one instead of stacking.
+    UNNotificationRequest *req = [request_cls requestWithIdentifier:diri_notify_ident(thread_id) content:content trigger:nil];
+    [c addNotificationRequest:req withCompletionHandler:nil];
+}
+
+void diri_os_notify_remove(const char *thread_id) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || !thread_id) return;
+    [c removeDeliveredNotificationsWithIdentifiers:@[ diri_notify_ident(thread_id) ]];
+}
+
+void diri_os_play_alert_sound(void) {
+    if (!diri_alerts_live()) return;
+    NSSound *s = [NSSound soundNamed:@"Glass"];
+    if (!s) s = [NSSound soundNamed:@"Tink"];
+    if (!s) return;
+    s.volume = 0.35f;
+    [s stop];
+    [s play];
+}
+
+void diri_os_set_dock_badge(int32_t count) {
+    if (!diri_alerts_live()) return;
+    NSApp.dockTile.badgeLabel = count > 0 ? [NSString stringWithFormat:@"%d", count] : nil;
+}
+
+bool diri_os_app_is_active(void) {
+    return diri_alerts_live() && NSApp.isActive;
 }

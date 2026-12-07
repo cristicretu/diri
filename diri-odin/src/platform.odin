@@ -29,6 +29,7 @@ Event_Kind :: enum i32 {
 	Drag_Update      = 10,
 	Drag_Leave       = 11,
 	Drop_Files       = 12,
+	Notify_Open      = 13, // text = thread id of a clicked system notification
 }
 
 Key_Code :: enum i32 {
@@ -205,6 +206,12 @@ when ODIN_OS == .Darwin {
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_notify_setup            :: proc(request_auth: bool) -> bool ---
+		diri_os_notify_post             :: proc(thread_id, title, body: cstring) ---
+		diri_os_notify_remove           :: proc(thread_id: cstring) ---
+		diri_os_play_alert_sound        :: proc() ---
+		diri_os_set_dock_badge          :: proc(count: i32) ---
+		diri_os_app_is_active           :: proc() -> bool ---
 		diri_os_clear_dropped_paths     :: proc() ---
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_probe_path              :: proc(path: cstring) -> i32 ---

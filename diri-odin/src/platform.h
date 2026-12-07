@@ -30,6 +30,7 @@ enum {
     DIRI_EV_DRAG_UPDATE = 10,
     DIRI_EV_DRAG_LEAVE = 11,
     DIRI_EV_DROP_FILES = 12,
+    DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
 };
 
 enum {
@@ -214,6 +215,14 @@ void diri_os_clipboard_set(const char *utf8, int32_t len);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
 int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap);
+
+// Agent alerts (no-ops unless running as the bundled app with a main window)
+bool diri_os_notify_setup(bool request_auth);
+void diri_os_notify_post(const char *thread_id, const char *title, const char *body);
+void diri_os_notify_remove(const char *thread_id);
+void diri_os_play_alert_sound(void);
+void diri_os_set_dock_badge(int32_t count);
+bool diri_os_app_is_active(void);
 void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);
