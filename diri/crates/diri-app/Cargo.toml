@@ -58,7 +58,7 @@ background-app = false
 diri-platform.workspace = true
 base64.workspace = true
 diri-web = { path = "../diri-web" }
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 raw-window-handle.workspace = true
 regex.workspace = true
 diri-client.workspace = true
@@ -226,4 +226,4 @@ embed-resource = "3.0.11"
 image = { workspace = true, features = ["png", "ico"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101.0", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }
