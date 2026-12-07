@@ -1,0 +1,1697 @@
+package diri
+
+import "core:c/libc"
+import "core:fmt"
+import "core:slice"
+import "core:time"
+
+// ── Sidebar G: T3 Code's "boring mode" thread list ───────────────────────────
+// Semantics copied from T3 Code (read-only reference):
+//   client-runtime/state/threadList.ts   partitionThreadList (workingShelfEnabled = false, sortActiveBySend)
+//   client-runtime/state/threadSettled.ts snooze presets/labels, effectiveSnoozed, threadRaisedHandWhileSnoozed
+//   client-runtime/state/threadListV2.ts  buildProjectFolderSections, resolveProjectFolderDot
+//   apps/web Sidebar.tsx / SidebarThreadRow.tsx  folder preview, shelves, row slot and hover actions
+//
+// Layout, top to bottom: Search, New, project scope row, (no-project rows), Pinned rows, one folder per
+// project with active threads (or the scoped project), then the Snoozed and Settled shelves (collapsed by
+// default) and Diri's Archived shelf. There is no Working shelf in this mode.
+//
+// Diri deviations: notes, terminals and browsers live in their project folder next to threads; child
+// threads stay nested under their parent; "your latest message" is the start of the reply that followed
+// it (Diri stores no user-message timestamps); pinning stays in the daemon (state.json, as before);
+// snooze/settle/view facts live app-side in ~/.diri-odin/ui-state.json (status_indicator.odin).
+//
+// Cost: the partition and sort are cached in `app.sbg` and rebuilt only when a cheap fingerprint of the
+// agent list changes, on a user action, or when the clock crosses the next snooze wake. Exactly one
+// redraw is requested for that wake (diri_os_request_render_after); nothing polls.
+
+SBG_FOLDER_PREVIEW  :: 6
+SBG_SETTLED_INITIAL :: 10
+SBG_SETTLED_PAGE    :: 25
+SBG_INDEFINITE      :: i64(253402300799) // 9999-12-31T23:59:59Z: snoozed until woken by hand
+ID_SBG_MENU         :: Widget_Id(161)
+
+Sbg_Section :: enum u8 {
+	Hidden,    // outside the project scope
+	Ungrouped, // no project
+	Pinned,
+	Active,    // project folders
+	Snoozed,
+	Settled,
+	Archived,
+}
+
+Sbg_Item :: struct {
+	idx:     i16,
+	section: Sbg_Section,
+	depth:   u8,
+	last:    bool, // last child under its parent (tree elbow)
+}
+
+Sbg_Preset_Kind :: enum u8 {
+	After,
+	At_Today,
+	At_Tomorrow,
+	At_Monday,
+	Indefinite,
+}
+
+Sbg_Preset :: struct {
+	kind:      Sbg_Preset_Kind,
+	minutes:   int, // After
+	until:     i64,
+	label_buf: [48]u8,
+	label_len: int,
+	when_buf:  [32]u8,
+	when_len:  int,
+}
+
+sbg_preset_label :: proc(p: ^Sbg_Preset) -> string {return string(p.label_buf[:p.label_len])}
+sbg_preset_when :: proc(p: ^Sbg_Preset) -> string {return string(p.when_buf[:p.when_len])}
+
+SBG_MAX_PRESETS :: 6
+
+Sbg_Menu_Kind :: enum u8 {
+	None,
+	Snooze,
+	Scope,
+}
+
+Sbg_Menu :: struct {
+	kind:        Sbg_Menu_Kind,
+	target:      int, // agent idx (Snooze)
+	target_id:   [64]u8,
+	target_len:  int,
+	presets:     [SBG_MAX_PRESETS]Sbg_Preset,
+	count:       int,
+	rect:        Rect,
+	anchor:      Rect,
+}
+
+Sidebar_G_State :: struct {
+	// Cached partition (rebuilt on change only)
+	items:         [MAX_AGENTS]Sbg_Item,
+	count:         int,
+	sec_start:     [Sbg_Section]i32,
+	sec_len:       [Sbg_Section]i32,
+	sec_top:       [Sbg_Section]i32, // top-level threads (children ride with their parent)
+	grp_start:     [MAX_GROUPS]i32,
+	grp_len:       [MAX_GROUPS]i32,
+	section:       [MAX_AGENTS]Sbg_Section,
+	parent:        [MAX_AGENTS]i16,
+	sort_key:      [MAX_AGENTS]i64, // latest user message (send) time, newest first
+	woke:          [MAX_AGENTS]bool,
+	snoozed_until: [MAX_AGENTS]i64,
+	settled_at:    [MAX_AGENTS]i64,
+	fp_struct:     u64,
+	fp_dyn:        u64,
+	valid:         bool,
+	dirty:         bool, // a user action changed triage state: rebuild now
+	animate:       bool, // the pending rebuild may glide rows (never after keyboard actions)
+	next_wake:     i64,  // earliest timed snooze wake, 0 = none
+	rebuilds:      int,
+	// View state (zero value = T3 defaults: all projects, shelves collapsed)
+	scope:         int, // 0 = all projects, g+1 = group g (resolved from scope_path on rebuild)
+	scope_path:    [256]u8,
+	scope_len:     int,
+	shelf_open:    [2]bool, // 0 = Snoozed, 1 = Settled
+	settled_limit: int,
+	show_all:      [MAX_GROUPS]bool,
+	// Motion: previous laid-out y per agent to glide rows that moved after a rebuild
+	row_y:         [MAX_AGENTS]f32,
+	row_pass:      [MAX_AGENTS]u32,
+	pass:          u32,
+	kick:          bool,
+	menu:          Sbg_Menu,
+	wake_req_at:   i64,
+	win_h:         f32,
+}
+
+Sbg_Row_Meta :: struct {
+	section:   Sbg_Section,
+	depth:     u8,
+	last:      bool,
+	in_folder: bool,
+}
+
+Sbg_Dot :: enum u8 {
+	None,
+	Working,
+	Unread,
+	Failed,
+	Attention,
+}
+
+Sbg_Geom :: struct {
+	scope_r:        Rect,
+	folder_vis:     [MAX_GROUPS]bool,
+	folder_hidden:  [MAX_GROUPS]i32,
+	folder_dot:     [MAX_GROUPS]Sbg_Dot,
+	more_r:         [MAX_GROUPS]Rect,
+	more_n:         [MAX_GROUPS]i32, // > 0 = "Show N more", -1 = "Show less"
+	shelf_r:        [2]Rect,
+	shelf_n:        [2]i32,
+	settled_more_r: Rect,
+	settled_more_n: i32,
+	meta:           [192]Sbg_Row_Meta,
+	act_r:          [192][2]Rect, // hover actions: [0] snooze / wake / un-settle, [1] settle
+}
+
+// ── Pure rules (unit tested) ────────────────────────────────────────────────
+
+Sbg_Facts :: struct {
+	status:      Thread_Status,
+	working:     bool,
+	failed_at:   i64,
+	run_started: i64, // start of the latest run a user message began (0 = unknown)
+	visible:     bool,
+}
+
+// Advances one thread's stored triage state to `now`. Returns true when it changed (caller persists).
+//  - Settled: a new run or a new user message un-settles (T3: thread dispatch emits thread.unsettled).
+//    A thread settled mid-run stays settled through that run; only the next one un-settles it.
+//  - Snoozed: a message the user sent ends the snooze (no Woke). It wakes early only when it raises
+//    its hand: a pending approval, a NEW question, or a fresh failure. A finished run never wakes it.
+//    Otherwise it wakes at its time. Either wake shows Woke until the thread is viewed.
+sbg_step :: proc(v: ^Ui_Thread_View, f: Sbg_Facts, now: i64) -> (changed: bool) {
+	if v.settled_at > 0 {
+		if f.run_started > v.settled_at || (f.working && !v.settled_working) {
+			v.settled_at = 0
+			v.settled_working = false
+			v.unsettled_at = now
+			changed = true
+		} else if !f.working && v.settled_working {
+			v.settled_working = false
+			changed = true
+		}
+	}
+	if v.snoozed_until > 0 {
+		asking := f.status == .Awaiting_Input || f.status == .Plan_Ready
+		if !asking && v.snooze_q {
+			v.snooze_q = false
+			changed = true
+		}
+		if f.run_started > 0 && f.run_started > v.snoozed_at {
+			v.snoozed_until = 0
+			v.snoozed_at = 0
+			v.snooze_q = false
+			changed = true
+		} else {
+			fresh_fail := f.failed_at > 0 && f.failed_at > v.snoozed_at
+			raised := f.status == .Pending_Approval || (asking && !v.snooze_q) || fresh_fail
+			if raised {
+				v.woke_at = fresh_fail ? f.failed_at : now
+				v.snoozed_until = 0
+				v.snooze_q = false
+				changed = true
+			} else if v.snoozed_until <= now {
+				v.woke_at = v.snoozed_until
+				v.snoozed_until = 0
+				v.snooze_q = false
+				changed = true
+			}
+		}
+	}
+	if f.visible && sbg_view_is_woke(v^) {
+		v.viewed_at = now
+		changed = true
+	}
+	return
+}
+
+sbg_view_is_woke :: proc(v: Ui_Thread_View) -> bool {
+	return v.woke_at > 0 && v.viewed_at < v.woke_at && v.settled_at == 0
+}
+
+// T3 canSnooze: a pending approval cannot be snoozed (it would wake at once).
+sbg_can_snooze :: proc(status: Thread_Status) -> bool {
+	return status != .Pending_Approval
+}
+
+// T3 resolveProjectFolderDot over the threads a folder hides: attention > failed > unread > working.
+sbg_dot_for :: proc(status: Thread_Status, woke: bool) -> Sbg_Dot {
+	switch status {
+	case .Pending_Approval, .Awaiting_Input, .Plan_Ready:
+		return .Attention
+	case .Failed:
+		return .Failed
+	case .Completed:
+		return .Unread
+	case .Working, .Connecting:
+		return .Working
+	case .Idle:
+	}
+	return woke ? .Attention : .None
+}
+
+// "Your latest message": Diri stores no user-message timestamps, so this is the start of the reply that
+// followed the last user message. `run_started` is that same start (0 when unknown, for un-settle).
+sbg_thread_send_times :: proc(dt: ^Store_Thread) -> (send_at, run_started: i64) {
+	n := len(dt.messages)
+	last_user := -1
+	for k := n - 1; k >= 0; k -= 1 {
+		if dt.messages[k].from_user {
+			last_user = k
+			break
+		}
+	}
+	if last_user >= 0 && last_user + 1 < n && dt.messages[last_user + 1].started_at > 0 {
+		s := dt.messages[last_user + 1].started_at
+		return s, s
+	}
+	return dt.updated_at, 0
+}
+
+// ── Labels ──────────────────────────────────────────────────────────────────
+
+// T3 snoozeWakeLabel: "∞", "now", "45m", "3h", "2d" (hours and days round up).
+sbg_wake_label :: proc(buf: []u8, now, until: i64, loc: Locale) -> string {
+	if until >= SBG_INDEFINITE do return "∞"
+	if until <= now do return tr(loc, .Sbg_Now)
+	minutes := max(i64(1), until / 60 - now / 60)
+	if minutes < 60 do return fmt.bprintf(buf, "%dm", minutes)
+	if minutes < 24 * 60 do return fmt.bprintf(buf, "%dh", (minutes + 59) / 60)
+	return fmt.bprintf(buf, "%dd", (minutes + 24 * 60 - 1) / (24 * 60))
+}
+
+// Compact age: "now", "5m", "3h", "2d", "1w".
+sbg_age_label :: proc(buf: []u8, now, ts: i64, loc: Locale) -> string {
+	if ts <= 0 do return ""
+	d := now - ts
+	if d < 60 do return tr(loc, .Sbg_Now)
+	if d < 3600 do return fmt.bprintf(buf, "%dm", d / 60)
+	if d < 86400 do return fmt.bprintf(buf, "%dh", d / 3600)
+	if d < 7 * 86400 do return fmt.bprintf(buf, "%dd", d / 86400)
+	return fmt.bprintf(buf, "%dw", d / (7 * 86400))
+}
+
+// ── Snooze presets (T3 DEFAULT_SNOOZE_PRESETS + resolveSnoozePresets) ──────────
+
+Sbg_Local :: struct {
+	year, yday, wday, hour, minute: int,
+}
+
+sbg_local :: proc(t: i64) -> Sbg_Local {
+	tt := libc.time_t(t)
+	p := libc.localtime(&tt)
+	if p == nil do return {}
+	return {int(p.tm_year), int(p.tm_yday), int(p.tm_wday), int(p.tm_hour), int(p.tm_min)}
+}
+
+// Local calendar day `days` ahead of `now` at hh:mm (calendar advance, DST-safe via mktime).
+sbg_local_at :: proc(now: i64, days, hh, mm: int) -> i64 {
+	tt := libc.time_t(now)
+	p := libc.localtime(&tt)
+	if p == nil do return 0
+	tmv := p^
+	tmv.tm_mday += i32(days)
+	tmv.tm_hour = i32(hh)
+	tmv.tm_min = i32(mm)
+	tmv.tm_sec = 0
+	tmv.tm_isdst = -1
+	return i64(libc.mktime(&tmv))
+}
+
+sbg_time_label :: proc(buf: []u8, t: i64, loc: Locale) -> string {
+	l := sbg_local(t)
+	if loc == .EN {
+		h := l.hour % 12
+		if h == 0 do h = 12
+		return fmt.bprintf(buf, "%d:%02d %s", h, l.minute, l.hour < 12 ? "AM" : "PM")
+	}
+	return fmt.bprintf(buf, "%d:%02d", l.hour, l.minute)
+}
+
+SBG_WEEKDAYS := [Locale][7]string {
+	.EN = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+	.ES = {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"},
+	.ZH = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"},
+}
+
+sbg_duration_label :: proc(buf: []u8, minutes: int, loc: Locale) -> string {
+	if minutes % (24 * 60) == 0 {
+		n := minutes / (24 * 60)
+		return fmt.bprintf(buf, tr(loc, n == 1 ? .Sbg_In_Day : .Sbg_In_Days), n)
+	}
+	if minutes % 60 == 0 {
+		n := minutes / 60
+		return fmt.bprintf(buf, tr(loc, n == 1 ? .Sbg_In_Hour : .Sbg_In_Hours), n)
+	}
+	return fmt.bprintf(buf, tr(loc, minutes == 1 ? .Sbg_In_Minute : .Sbg_In_Minutes), minutes)
+}
+
+@(private = "file")
+sbg_set_str :: proc(dst: []u8, n: ^int, s: string) {
+	k := min(len(s), len(dst))
+	copy(dst[:k], s[:k])
+	n^ = k
+}
+
+// Resolves one preset at `now`; false when a set time today has passed (T3 leaves it out until tomorrow).
+sbg_resolve_preset :: proc(kind: Sbg_Preset_Kind, minutes: int, now: i64, loc: Locale, out: ^Sbg_Preset) -> bool {
+	out^ = Sbg_Preset{kind = kind, minutes = minutes}
+	buf: [48]u8
+	days := 0
+	switch kind {
+	case .Indefinite:
+		out.until = SBG_INDEFINITE
+		sbg_set_str(out.label_buf[:], &out.label_len, tr(loc, .Sbg_Indefinitely))
+		return true
+	case .After:
+		out.until = now + i64(minutes) * 60
+		sbg_set_str(out.label_buf[:], &out.label_len, sbg_duration_label(buf[:], minutes, loc))
+	case .At_Today, .At_Tomorrow, .At_Monday:
+		hh := kind == .At_Today ? 18 : 9
+		if kind == .At_Tomorrow do days = 1
+		if kind == .At_Monday {
+			days = (1 - sbg_local(now).wday + 7) % 7
+			if days == 0 do days = 7
+		}
+		out.until = sbg_local_at(now, days, hh, 0)
+		if out.until <= now do return false
+		// Labels follow the actual day gap, so a Monday option on a Sunday reads "Tomorrow".
+		lbl: string
+		if days == 0 {
+			lbl = tr(loc, hh < 12 ? .Sbg_This_Morning : (hh < 17 ? .Sbg_This_Afternoon : .Sbg_This_Evening))
+		} else if days == 1 {
+			lbl = tr(loc, .Sbg_Tomorrow)
+		} else {
+			lbl = tr(loc, .Sbg_Next_Week)
+		}
+		sbg_set_str(out.label_buf[:], &out.label_len, lbl)
+	}
+	// Durations and "Next week" don't name the wake day, so a wake on another day shows it.
+	names_day := kind != .After && !(days > 1 && kind == .At_Monday)
+	wl, nl := sbg_local(out.until), sbg_local(now)
+	tbuf: [24]u8
+	tl := sbg_time_label(tbuf[:], out.until, loc)
+	if names_day || (wl.year == nl.year && wl.yday == nl.yday) {
+		sbg_set_str(out.when_buf[:], &out.when_len, tl)
+	} else {
+		wbuf: [32]u8
+		sbg_set_str(out.when_buf[:], &out.when_len, fmt.bprintf(wbuf[:], "%s %s", SBG_WEEKDAYS[loc][wl.wday], tl))
+	}
+	return true
+}
+
+// The snooze menu: soonest first, one row per wake minute, then Indefinitely.
+sbg_snooze_presets :: proc(now: i64, loc: Locale, out: ^[SBG_MAX_PRESETS]Sbg_Preset) -> int {
+	Setting :: struct {
+		kind:    Sbg_Preset_Kind,
+		minutes: int,
+	}
+	settings := [5]Setting{{.After, 60}, {.After, 180}, {.At_Today, 0}, {.At_Tomorrow, 0}, {.At_Monday, 0}}
+	tmp: [5]Sbg_Preset
+	n := 0
+	for s in settings {
+		if sbg_resolve_preset(s.kind, s.minutes, now, loc, &tmp[n]) do n += 1
+	}
+	// Stable insertion sort by wake minute: ties keep settings order, then the first per minute wins.
+	for i in 1 ..< n {
+		for j := i; j > 0 && tmp[j].until / 60 < tmp[j - 1].until / 60; j -= 1 {
+			tmp[j], tmp[j - 1] = tmp[j - 1], tmp[j]
+		}
+	}
+	count := 0
+	for i in 0 ..< n {
+		if count > 0 && out[count - 1].until / 60 == tmp[i].until / 60 do continue
+		out[count] = tmp[i]
+		count += 1
+	}
+	_ = sbg_resolve_preset(.Indefinite, 0, now, loc, &out[count])
+	return count + 1
+}
+
+// ── Cache ───────────────────────────────────────────────────────────────────
+
+@(private = "file")
+fnv :: #force_inline proc(h: u64, v: u64) -> u64 {
+	return (h ~ v) * 0x100000001b3
+}
+
+// Identity, project, pin and archive state of every row (cheap: no strings beyond 16 id bytes).
+sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
+	h := u64(0xcbf29ce484222325)
+	h = fnv(h, u64(app.agent_count))
+	h = fnv(h, u64(app.group_count))
+	for i in 0 ..< app.agent_count {
+		a := &app.agents[i]
+		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(a.kind) << 32)
+		for k in 0 ..< min(a.id_len, 16) do h = fnv(h, u64(a.id_buf[k]))
+		for k in max(0, a.id_len - 8) ..< a.id_len do h = fnv(h, u64(a.id_buf[k]))
+		h = fnv(h, u64(i64(a.group) + 1) | u64(a.pinned) << 40 | u64(a.archived) << 41)
+	}
+	return h
+}
+
+// Facts that move threads between sections or reorder folders.
+sbg_fingerprint_dyn :: proc(app: ^App_State) -> u64 {
+	h := u64(0x84222325cbf29ce4)
+	for i in 0 ..< app.agent_count {
+		a := &app.agents[i]
+		h = fnv(h, u64(resolve_agent_status(a)) | u64(a.is_thinking) << 8)
+		h = fnv(h, u64(a.sort_ts))
+		h = fnv(h, u64(a.status_failed_at))
+	}
+	return h
+}
+
+sbg_mark_dirty :: proc(app: ^App_State, animate: bool) {
+	app.sbg.dirty = true
+	app.sbg.animate = animate
+}
+
+// Called at the top of every sidebar layout. Rebuilds only when something changed. Automatic changes
+// wait while the pointer is over the list, so rows never jump out from under it (user actions don't).
+sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
+	c := &app.sbg
+	now := diri_now_unix()
+	fs := sbg_fingerprint_struct(app)
+	fd := sbg_fingerprint_dyn(app)
+	structural := !c.valid || fs != c.fp_struct
+	auto := fd != c.fp_dyn || (c.next_wake > 0 && now >= c.next_wake)
+	if structural || c.dirty {
+		sbg_rebuild(app, now)
+		c.kick = !structural && c.animate
+	} else if auto {
+		hovering := list_vp.w > 0 && rect_contains(list_vp, app.mouse_x, app.mouse_y) && diri_os_window_is_key()
+		if !hovering && !app.sb_drag.active {
+			sbg_rebuild(app, now)
+			c.kick = true
+		}
+	}
+	sbg_schedule_wake(app)
+}
+
+sbg_schedule_wake :: proc(app: ^App_State) {
+	c := &app.sbg
+	if c.next_wake <= 0 do return
+	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	delay := f64(c.next_wake * 1000 - now_ms) + 50.0
+	if delay < 1.0 do delay = 1.0
+	// The platform keeps the earliest pending wake and drops later requests, so asking again every
+	// frame costs nothing and re-arms ours after an earlier wake (caret blink) fired.
+	diri_os_request_render_after(delay)
+	c.wake_req_at = c.next_wake
+}
+
+@(private = "file")
+Sbg_Key :: struct {
+	a:   i64,
+	b:   i64,
+	idx: i32,
+}
+
+@(private = "file")
+sbg_key_less :: proc(x, y: Sbg_Key) -> bool {
+	if x.a != y.a do return x.a < y.a
+	if x.b != y.b do return x.b < y.b
+	return x.idx < y.idx
+}
+
+sbg_rebuild :: proc(app: ^App_State, now: i64) {
+	c := &app.sbg
+	c.rebuilds += 1
+	c.dirty = false
+	c.valid = true
+	c.fp_struct = sbg_fingerprint_struct(app)
+	c.fp_dyn = sbg_fingerprint_dyn(app)
+	c.next_wake = 0
+	n := min(app.agent_count, MAX_AGENTS)
+
+	// Resolve the scope by project path (group indices move when projects are reordered).
+	if c.scope_len > 0 {
+		want := string(c.scope_path[:c.scope_len])
+		c.scope = 0
+		for g in 0 ..< app.group_count {
+			if sbg_group_key(app, g) == want {
+				c.scope = g + 1
+				break
+			}
+		}
+		if c.scope == 0 do c.scope_len = 0
+	} else {
+		c.scope = 0
+	}
+	scope_grp := c.scope - 1
+
+	st := app.client.has_state ? &app.client.state : nil
+	ti := 0
+	changed := false
+	for i in 0 ..< n {
+		a := &app.agents[i]
+		c.sort_key[i] = a.sort_ts
+		c.parent[i] = -1
+		c.woke[i] = false
+		c.snoozed_until[i] = 0
+		c.settled_at[i] = 0
+		run_started: i64 = 0
+		id := agent_id(a)
+		if a.kind == .Chat && st != nil && len(id) > 0 {
+			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
+			found := -1
+			for k in 0 ..< len(st.threads) {
+				j := (ti + k) % len(st.threads)
+				if st.threads[j].id == id {
+					found = j
+					break
+				}
+			}
+			if found >= 0 {
+				ti = found + 1
+				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
+			}
+		}
+		if a.archived {
+			c.section[i] = .Archived
+			continue
+		}
+		snoozed, settled := false, false
+		if v, ok := ui_view_get(&app.ui_view, id); ok {
+			f := Sbg_Facts{
+				status      = resolve_agent_status(a),
+				working     = a.is_thinking,
+				failed_at   = a.status_failed_at,
+				run_started = run_started,
+				visible     = is_agent_visible(app, i),
+			}
+			if sbg_step(&v, f, now) {
+				_ = ui_view_put(&app.ui_view, id, v)
+				changed = true
+			}
+			c.woke[i] = sbg_view_is_woke(v)
+			snoozed = v.snoozed_until > now
+			settled = v.settled_at > 0
+			c.snoozed_until[i] = v.snoozed_until
+			c.settled_at[i] = v.settled_at
+			if snoozed && v.snoozed_until < SBG_INDEFINITE && (c.next_wake == 0 || v.snoozed_until < c.next_wake) {
+				c.next_wake = v.snoozed_until
+			}
+		}
+		sec := Sbg_Section.Active
+		if snoozed {
+			sec = .Snoozed
+		} else if settled {
+			sec = .Settled
+		} else if a.pinned {
+			sec = .Pinned
+		} else if a.group < 0 || a.group >= app.group_count {
+			sec = .Ungrouped
+		}
+		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
+		c.section[i] = sec
+	}
+	if changed do ui_view_save(app)
+
+	// Child threads ride under a listed parent (T3 isShownUnderParent).
+	for i in 0 ..< n {
+		a := &app.agents[i]
+		if a.parent_id_len == 0 || a.archived do continue
+		pid := string(a.parent_id_buf[:a.parent_id_len])
+		for j in 0 ..< n {
+			if j != i && !app.agents[j].archived && agent_id(&app.agents[j]) == pid {
+				c.parent[i] = i16(j)
+				break
+			}
+		}
+	}
+	// A cycle (corrupt data) must not hide both threads: break it at the later one.
+	for i in 0 ..< n {
+		p := int(c.parent[i])
+		for steps := 0; p >= 0 && steps < 8; steps += 1 {
+			if p == i {
+				c.parent[i] = -1
+				break
+			}
+			p = int(c.parent[p])
+		}
+	}
+
+	keys: [MAX_AGENTS]Sbg_Key
+	c.count = 0
+	for sec in Sbg_Section {
+		c.sec_start[sec] = i32(c.count)
+		c.sec_top[sec] = 0
+		if sec == .Hidden {
+			c.sec_len[sec] = 0
+			continue
+		}
+		kn := 0
+		for i in 0 ..< n {
+			if c.parent[i] >= 0 || c.section[i] != sec do continue
+			k := Sbg_Key{idx = i32(i)}
+			#partial switch sec {
+			case .Ungrouped:
+				k.b = -c.sort_key[i]
+			case .Pinned, .Archived:
+				k.b = i64(i)
+			case .Active:
+				k.a = i64(app.agents[i].group)
+				k.b = -c.sort_key[i]
+			case .Snoozed:
+				k.b = c.snoozed_until[i]
+			case .Settled:
+				k.b = -c.settled_at[i]
+			}
+			keys[kn] = k
+			kn += 1
+		}
+		slice.sort_by(keys[:kn], sbg_key_less)
+		for ki in 0 ..< kn {
+			sbg_emit_tree(app, int(keys[ki].idx), sec, 0, true)
+		}
+		c.sec_top[sec] = i32(kn)
+		c.sec_len[sec] = i32(c.count) - c.sec_start[sec]
+	}
+	for g in 0 ..< MAX_GROUPS {
+		c.grp_start[g] = 0
+		c.grp_len[g] = 0
+	}
+	s0 := int(c.sec_start[.Active])
+	for k in s0 ..< s0 + int(c.sec_len[.Active]) {
+		g := app.agents[c.items[k].idx].group
+		if g < 0 || g >= MAX_GROUPS do continue
+		if c.grp_len[g] == 0 do c.grp_start[g] = i32(k)
+		c.grp_len[g] = i32(k) - c.grp_start[g] + 1
+	}
+}
+
+@(private = "file")
+sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, last: bool) {
+	c := &app.sbg
+	if c.count >= MAX_AGENTS do return
+	c.items[c.count] = Sbg_Item{idx = i16(idx), section = sec, depth = u8(min(depth, 2)), last = last}
+	c.count += 1
+	if depth >= 6 do return
+	kids: [MAX_AGENTS]Sbg_Key
+	kn := 0
+	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
+		if int(c.parent[i]) == idx {
+			kids[kn] = Sbg_Key{b = -c.sort_key[i], idx = i32(i)}
+			kn += 1
+		}
+	}
+	if kn == 0 do return
+	slice.sort_by(kids[:kn], sbg_key_less)
+	for k in 0 ..< kn {
+		c.section[kids[k].idx] = sec
+		sbg_emit_tree(app, int(kids[k].idx), sec, depth + 1, k == kn - 1)
+	}
+}
+
+sbg_group_key :: proc(app: ^App_State, g: int) -> string {
+	if g < 0 || g >= app.group_count do return ""
+	gr := &app.groups[g]
+	if gr.path_len > 0 do return string(gr.path_buf[:gr.path_len])
+	return group_label(gr, app.locale)
+}
+
+sbg_set_scope :: proc(app: ^App_State, g: int) {
+	c := &app.sbg
+	c.scope_len = 0
+	if g >= 0 && g < app.group_count {
+		k := sbg_group_key(app, g)
+		n := min(len(k), len(c.scope_path))
+		copy(c.scope_path[:n], k[:n])
+		c.scope_len = n
+	}
+	app.sidebar_scroll.offset = 0
+	sbg_mark_dirty(app, false)
+}
+
+// ── Actions ─────────────────────────────────────────────────────────────────
+
+@(private = "file")
+sbg_view_for :: proc(app: ^App_State, idx: int) -> (v: Ui_Thread_View, id: string, ok: bool) {
+	if idx < 0 || idx >= app.agent_count do return
+	id = agent_id(&app.agents[idx])
+	if len(id) == 0 do return
+	v, _ = ui_view_get(&app.ui_view, id)
+	ok = true
+	return
+}
+
+@(private = "file")
+sbg_commit :: proc(app: ^App_State, id: string, v: Ui_Thread_View, animate: bool) {
+	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
+	sbg_mark_dirty(app, animate)
+}
+
+sbg_snooze :: proc(app: ^App_State, idx: int, until: i64, animate := false) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok do return
+	a := &app.agents[idx]
+	if !sbg_can_snooze(resolve_agent_status(a)) do return
+	now := diri_now_unix()
+	st := resolve_agent_status(a)
+	v.snoozed_until = until
+	v.snoozed_at = now
+	v.snooze_q = st == .Awaiting_Input || st == .Plan_Ready // snoozing a question means "ask me later"
+	v.woke_at = 0
+	v.settled_at = 0
+	v.settled_working = false
+	sbg_commit(app, id, v, animate)
+}
+
+sbg_wake :: proc(app: ^App_State, idx: int, animate := false) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok do return
+	v.snoozed_until = 0
+	v.snoozed_at = 0
+	v.snooze_q = false
+	v.woke_at = 0 // woken by hand: no Woke label
+	sbg_commit(app, id, v, animate)
+}
+
+sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok do return
+	a := &app.agents[idx]
+	v.settled_at = diri_now_unix()
+	v.settled_working = a.is_thinking
+	v.unsettled_at = 0
+	v.snoozed_until = 0
+	v.snoozed_at = 0
+	v.snooze_q = false
+	v.woke_at = 0
+	// T3 applySettle clears the pin too.
+	if a.pinned && !a.archived do toggle_pin_session(app, idx)
+	sbg_commit(app, id, v, animate)
+}
+
+sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok do return
+	v.settled_at = 0
+	v.settled_working = false
+	v.unsettled_at = diri_now_unix()
+	sbg_commit(app, id, v, animate)
+}
+
+sbg_is_snoozed :: proc(app: ^App_State, idx: int) -> bool {
+	return idx >= 0 && idx < app.agent_count && app.sbg.valid && app.sbg.section[idx] == .Snoozed
+}
+
+sbg_is_settled :: proc(app: ^App_State, idx: int) -> bool {
+	return idx >= 0 && idx < app.agent_count && app.sbg.valid && app.sbg.section[idx] == .Settled
+}
+
+// mark_agent_seen hook: visiting a woke thread clears its Woke label.
+sbg_on_viewed :: proc(app: ^App_State, idx: int) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok || !sbg_view_is_woke(v) do return
+	v.viewed_at = diri_now_unix()
+	sbg_commit(app, id, v, false)
+}
+
+// Context menu entries for a row (appended where Move up/down were: a time-sorted list has no manual order).
+sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[8]Ctx_Menu_Item, n: ^int) {
+	if idx < 0 || idx >= app.agent_count do return
+	a := &app.agents[idx]
+	if a.archived || len(agent_id(a)) == 0 do return
+	if n^ < len(out) {
+		if sbg_is_snoozed(app, idx) {
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false}
+			n^ += 1
+		} else if !sbg_is_settled(app, idx) && sbg_can_snooze(resolve_agent_status(a)) {
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Snooze), false}
+			n^ += 1
+		}
+	}
+	if n^ < len(out) {
+		out[n^] = Ctx_Menu_Item{.Settle_Session, tr(app.locale, sbg_is_settled(app, idx) ? .Sbg_Ctx_Unsettle : .Sbg_Ctx_Settle), false}
+		n^ += 1
+	}
+}
+
+sbg_ctx_snooze :: proc(app: ^App_State, idx: int) {
+	if sbg_is_snoozed(app, idx) {
+		sbg_wake(app, idx)
+		return
+	}
+	x, y := app.ctx_menu.pos_x, app.ctx_menu.pos_y
+	sbg_open_snooze_menu(app, idx, Rect{x, y - 2, 1, 1}, false)
+}
+
+sbg_ctx_settle :: proc(app: ^App_State, idx: int) {
+	if sbg_is_settled(app, idx) {
+		sbg_unsettle(app, idx)
+	} else {
+		sbg_settle(app, idx)
+	}
+}
+
+// ── Menus (snooze presets, project scope) ────────────────────────────────────
+
+SBG_MENU_ROW :: f32(30)
+
+sbg_menu_item_rect :: proc(m: ^Sbg_Menu, i: int) -> Rect {
+	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW, m.rect.w - 10, SBG_MENU_ROW - 2}
+}
+
+@(private = "file")
+sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool) {
+	m := &app.sbg.menu
+	h := f32(count) * SBG_MENU_ROW + 10
+	x := align_right ? anchor.x + anchor.w - w : anchor.x
+	x = max(8, x)
+	y := anchor.y + anchor.h + 4
+	// Keep it on screen: open above the anchor when it would run past the bottom of the window.
+	if win_h := app.sbg.win_h; win_h > 0 && y + h > win_h - 8 do y = max(8, anchor.y - h - 4)
+	m.rect = Rect{x, y, w, h}
+	m.anchor = anchor
+	m.count = count
+	if behavior_open_overlay(&app.beh, Overlay_Layer{
+		id = ID_SBG_MENU, kind = .Dropdown,
+		bounds = m.rect, trigger_bounds = anchor,
+		roving_count = i32(count), roving_index = 0,
+	}) {
+		trigger_overlay_entrance(app)
+	}
+}
+
+sbg_open_snooze_menu :: proc(app: ^App_State, idx: int, anchor: Rect, align_right: bool) {
+	if idx < 0 || idx >= app.agent_count do return
+	m := &app.sbg.menu
+	m^ = Sbg_Menu{kind = .Snooze, target = idx}
+	id := agent_id(&app.agents[idx])
+	m.target_len = min(len(id), len(m.target_id))
+	copy(m.target_id[:m.target_len], id[:m.target_len])
+	m.count = sbg_snooze_presets(diri_now_unix(), app.locale, &m.presets)
+	sbg_open_menu(app, anchor, 222, m.count, align_right)
+}
+
+sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect) {
+	m := &app.sbg.menu
+	m^ = Sbg_Menu{kind = .Scope, target = -1}
+	w: f32 = 200
+	for g in 0 ..< app.group_count {
+		w = max(w, min(300, measure_text(group_label(&app.groups[g], app.locale), 12.5, .Regular) + 74))
+	}
+	sbg_open_menu(app, anchor, w, 1 + app.group_count, false)
+}
+
+sbg_menu_target :: proc(app: ^App_State) -> int {
+	m := &app.sbg.menu
+	idx := m.target
+	if idx >= 0 && idx < app.agent_count && agent_id(&app.agents[idx]) == string(m.target_id[:m.target_len]) do return idx
+	return find_agent_idx_by_id(app, string(m.target_id[:m.target_len]))
+}
+
+sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
+	m := &app.sbg.menu
+	if i < 0 || i >= m.count do return
+	switch m.kind {
+	case .None:
+	case .Snooze:
+		idx := sbg_menu_target(app)
+		if idx < 0 do break
+		p := &m.presets[i]
+		until := p.until
+		now := diri_now_unix()
+		// T3 pickSnoozePreset: a duration starts at selection; a set time keeps the shown wake.
+		if p.kind == .After do until = now + i64(p.minutes) * 60
+		if until > now do sbg_snooze(app, idx, until, animate)
+	case .Scope:
+		sbg_set_scope(app, i - 1)
+	}
+	m.kind = .None
+}
+
+sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
+	m := &app.sbg.menu
+	for i in 0 ..< m.count {
+		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
+			behavior_set_roving_index(&app.beh, ID_SBG_MENU, i32(i))
+			return
+		}
+	}
+}
+
+sbg_menu_click :: proc(app: ^App_State, x, y: f32) {
+	m := &app.sbg.menu
+	for i in 0 ..< m.count {
+		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
+			behavior_dismiss_top(&app.beh)
+			sbg_menu_confirm(app, i, true)
+			return
+		}
+	}
+}
+
+sbg_menu_open_for :: proc(app: ^App_State, idx: int) -> bool {
+	return app.sbg.menu.kind == .Snooze && app.sbg.menu.target == idx && behavior_is_open(&app.beh, ID_SBG_MENU)
+}
+
+sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, sc: f32) {
+	m := &app.sbg.menu
+	if m.kind == .None do return
+	pr := rect_scale_center(m.rect, sc)
+	draw_surface(dl, pr, 4, 12.0, th, 2)
+	old := clip_push(dl, pr)
+	defer dl.clip = old
+	for i in 0 ..< m.count {
+		ir := sbg_menu_item_rect(m, i)
+		rov := roving == i32(i)
+		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		tcol := rov ? th.text : th.text_secondary
+		switch m.kind {
+		case .None:
+		case .Snooze:
+			p := &m.presets[i]
+			w := sbg_preset_when(p)
+			ww := len(w) > 0 ? measure_text(w, 11.5, .Regular) + 10 : 0
+			draw_text_ellipsized(dl, sbg_preset_label(p), ir.x + 10, ir, max(0, ir.w - 20 - ww), 12.5, tcol, .Regular)
+			if len(w) > 0 do draw_text_right(dl, w, ir, 10, 11.5, th.text_muted, .Regular)
+		case .Scope:
+			on := (i == 0 && app.sbg.scope == 0) || (i > 0 && app.sbg.scope == i)
+			tx := ir.x + 10
+			lbl := tr(app.locale, .Sbg_All_Projects)
+			if i > 0 {
+				sbg_draw_tile(dl, app, i - 1, ir.x + 17, ir.y + ir.h * 0.5, th, 1.0)
+				tx = ir.x + 32
+				lbl = group_label(&app.groups[i - 1], app.locale)
+			}
+			draw_text_ellipsized(dl, lbl, tx, ir, max(0, ir.x + ir.w - 28 - tx), 12.5, (on || rov) ? th.text : th.text_secondary, .Regular)
+			if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, ir.y + ir.h * 0.5, 11.5, th.text_secondary)
+		}
+	}
+}
+
+// ── Layout ──────────────────────────────────────────────────────────────────
+
+SBG_FOLDER_H :: f32(32)
+SBG_SHELF_H  :: f32(32)
+SBG_MORE_H   :: f32(30)
+SBG_SCOPE_H  :: f32(28)
+
+// Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
+sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
+	sbg_ensure(app, sg.list_vp_r)
+	c := &app.sbg
+	g := &sg.sbg
+	c.pass += 1
+	c.win_h = sg.bounds.y + sg.bounds.h
+	y := y_in - 8
+
+	g.scope_r = Rect{inner_x, y, sbg_scope_width(app), SBG_SCOPE_H}
+	y += SBG_SCOPE_H + 4
+
+	emitted_split: [MAX_SPLITS]bool
+	scroll := app.sidebar_scroll.offset
+	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
+		idx := int(it.idx)
+		if sg.row_count >= len(sg.rows) do return
+		rr := Rect{x, y^, w, row_h}
+		si, _ := find_split_for_agent(app, idx)
+		ri := sg.row_count
+		if si >= 0 {
+			if emitted[si] do return
+			emitted[si] = true
+			sg.rows[ri] = Sidebar_Hit_Row{.Split, app.splits[si].panes[0], si, rr}
+		} else {
+			sg.rows[ri] = Sidebar_Hit_Row{.Agent, idx, -1, rr}
+		}
+		sg.row_close_r[ri] = {}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, depth = it.depth, last = it.last, in_folder = in_folder}
+		sg.sbg.act_r[ri] = {}
+		if si < 0 {
+			sbg_row_actions(app, idx, it.section, rr, &sg.sbg.act_r[ri])
+			sbg_note_row_y(app, idx, rr.y - top_y + scroll)
+		}
+		sg.row_count += 1
+		y^ += row_step
+	}
+
+	// No-project rows, then pinned rows.
+	top_secs := [2]Sbg_Section{.Ungrouped, .Pinned}
+	for sec in top_secs {
+		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
+		for k in s0 ..< s0 + sl {
+			emit(app, sg, &emitted_split, c.items[k], false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+		}
+		if sl > 0 do y += 6
+	}
+
+	// Project folders: active threads by your latest message, first 6 shown.
+	sg.group_count = min(app.group_count, MAX_GROUPS)
+	for grp in 0 ..< sg.group_count {
+		g.folder_vis[grp] = false
+		g.folder_hidden[grp] = 0
+		g.folder_dot[grp] = .None
+		g.more_r[grp] = {}
+		g.more_n[grp] = 0
+		sg.group_hdr_r[grp] = {}
+		sg.group_plus_r[grp] = {}
+		sg.group_lbl_y[grp] = y
+		sg.group_end_y[grp] = y
+		gl := int(c.grp_len[grp])
+		if gl == 0 && c.scope != grp + 1 do continue
+		g.folder_vis[grp] = true
+		y += 6
+		sg.group_lbl_y[grp] = y
+		sg.group_hdr_r[grp] = Rect{inner_x, y, inner_w, SBG_FOLDER_H}
+		sg.group_plus_r[grp] = Rect{inner_x + inner_w - 50, y + (SBG_FOLDER_H - 24) * 0.5, 24, 24}
+		y += SBG_FOLDER_H + 2
+		collapsed := app.groups[grp].collapsed
+		show_all := !collapsed && c.show_all[grp]
+		preview := collapsed ? 0 : SBG_FOLDER_PREVIEW
+		top := 0
+		hidden := 0
+		dot := Sbg_Dot.None
+		parent_shown := false
+		g0 := int(c.grp_start[grp])
+		for k in g0 ..< g0 + gl {
+			it := c.items[k]
+			idx := int(it.idx)
+			if it.depth == 0 {
+				// A closed folder previews nothing; either way the open thread stays listed (T3).
+				in_preview := top < preview
+				selected := idx == app.active_agent || is_agent_visible(app, idx)
+				top += 1
+				if !in_preview && !selected {
+					hidden += 1
+					d := sbg_dot_for(resolve_agent_status(&app.agents[idx]), c.woke[idx])
+					if d > dot do dot = d
+				}
+				parent_shown = show_all || in_preview || selected
+			}
+			if parent_shown {
+				emit(app, sg, &emitted_split, it, true, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+			}
+		}
+		lists_all := show_all || hidden == 0
+		g.folder_hidden[grp] = lists_all ? 0 : i32(hidden)
+		g.folder_dot[grp] = lists_all ? .None : dot
+		if !collapsed && (hidden > 0) {
+			g.more_r[grp] = Rect{inner_x, y, inner_w, SBG_MORE_H}
+			g.more_n[grp] = show_all ? -1 : i32(hidden)
+			y += SBG_MORE_H + 2
+		}
+		sg.group_end_y[grp] = y
+	}
+
+	// Shelves sit at the bottom of the list when it is short (T3's spacer), else after the folders.
+	sel := app.active_agent
+	shelf_rows :: proc(c: ^Sidebar_G_State, sec: Sbg_Section, open: bool, limit: int, sel: int) -> (rows: int, hidden: int) {
+		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
+		top := 0
+		shown_parent := false
+		for k in s0 ..< s0 + sl {
+			it := c.items[k]
+			if it.depth == 0 {
+				in_limit := limit <= 0 || top < limit
+				top += 1
+				shown_parent = (open && in_limit) || int(it.idx) == sel
+				if open && !in_limit && int(it.idx) != sel do hidden += 1
+			}
+			if shown_parent do rows += 1
+		}
+		return
+	}
+	limit := c.settled_limit > 0 ? c.settled_limit : SBG_SETTLED_INITIAL
+	sn_rows, _ := shelf_rows(c, .Snoozed, c.shelf_open[0], 0, sel)
+	st_rows, st_hidden := shelf_rows(c, .Settled, c.shelf_open[1], limit, sel)
+	arch_cnt := 0
+	for i in 0 ..< app.agent_count {
+		if app.agents[i].archived do arch_cnt += 1
+	}
+	shelves_h: f32 = 0
+	if c.sec_top[.Snoozed] > 0 do shelves_h += SBG_SHELF_H + 2 + f32(sn_rows) * row_step
+	shelves_h += SBG_SHELF_H + 2 + f32(st_rows) * row_step
+	if st_hidden > 0 do shelves_h += SBG_MORE_H + 2
+	if arch_cnt > 0 {
+		shelves_h += 30
+		if app.archived_expanded do shelves_h += f32(arch_cnt) * row_step
+	}
+	bottom := sg.list_vp_r.y + sg.list_vp_r.h - 6 - scroll
+	y = max(y + 14, bottom - shelves_h)
+
+	for si in 0 ..< 2 {
+		sec := si == 0 ? Sbg_Section.Snoozed : Sbg_Section.Settled
+		g.shelf_r[si] = {}
+		g.shelf_n[si] = c.sec_top[sec]
+		if sec == .Snoozed && c.sec_top[sec] == 0 do continue
+		g.shelf_r[si] = Rect{inner_x, y, inner_w, SBG_SHELF_H}
+		y += SBG_SHELF_H + 2
+		open := c.shelf_open[si]
+		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
+		top := 0
+		shown_parent := false
+		hidden := 0
+		lim := sec == .Settled ? limit : 0
+		for k in s0 ..< s0 + sl {
+			it := c.items[k]
+			if it.depth == 0 {
+				in_limit := lim <= 0 || top < lim
+				top += 1
+				shown_parent = (open && in_limit) || int(it.idx) == sel
+				if open && !in_limit && int(it.idx) != sel do hidden += 1
+			}
+			if shown_parent do emit(app, sg, &emitted_split, it, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+		}
+		if sec == .Settled {
+			g.settled_more_r = {}
+			g.settled_more_n = 0
+			if hidden > 0 {
+				g.settled_more_r = Rect{inner_x, y, inner_w, SBG_MORE_H}
+				g.settled_more_n = i32(min(hidden, SBG_SETTLED_PAGE))
+				y += SBG_MORE_H + 2
+			}
+		}
+	}
+
+	// Diri's Archived shelf (archived sessions stay out of the list above).
+	sg.archived_count = arch_cnt
+	sg.archived_hdr_r = {}
+	if arch_cnt > 0 {
+		sg.archived_hdr_r = Rect{inner_x, y, inner_w, 26}
+		y += 30
+		if app.archived_expanded {
+			s0, sl := int(c.sec_start[.Archived]), int(c.sec_len[.Archived])
+			for k in s0 ..< s0 + sl {
+				emit(app, sg, &emitted_split, c.items[k], false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+			}
+		}
+	}
+	c.kick = false
+	return y + 8
+}
+
+sbg_scope_width :: proc(app: ^App_State) -> f32 {
+	c := &app.sbg
+	if c.scope > 0 && c.scope - 1 < app.group_count {
+		return min(220, measure_text(group_label(&app.groups[c.scope - 1], app.locale), 12.5, .Regular) + 58)
+	}
+	return measure_text(tr(app.locale, .Sbg_All_Projects), 12.5, .Regular) + 38
+}
+
+// Hover action buttons, right-aligned in the row (T3: they take the time slot's place).
+sbg_row_actions :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect, out: ^[2]Rect) {
+	if len(agent_id(&app.agents[idx])) == 0 do return
+	bw: f32 = 24
+	by := r.y + (r.h - 22) * 0.5
+	r1 := Rect{r.x + r.w - 8 - bw, by, bw, 22}
+	r0 := Rect{r1.x - bw, by, bw, 22}
+	#partial switch sec {
+	case .Snoozed, .Settled:
+		out[0] = r1
+	case .Ungrouped, .Pinned, .Active:
+		if sbg_can_snooze(resolve_agent_status(&app.agents[idx])) do out[0] = r0
+		out[1] = r1
+	}
+}
+
+@(private = "file")
+sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
+	c := &app.sbg
+	if idx < 0 || idx >= MAX_AGENTS do return
+	if c.kick && c.row_pass[idx] == c.pass - 1 {
+		d := c.row_y[idx] - rel_y
+		if abs(d) > 0.5 {
+			app.agents[idx].y_off_sp.value += d
+			app.agents[idx].y_off_sp.target = 0
+		}
+	}
+	c.row_y[idx] = rel_y
+	c.row_pass[idx] = c.pass
+}
+
+// Agent drags only detach into splits here: folders are time-sorted, so there is no manual order.
+sbg_drag_follow :: proc(app: ^App_State, sg: ^Sidebar_Geom, raw_y: f32) -> bool {
+	lo := sg.list_vp_r.y
+	hi := max(lo, sg.list_vp_r.y + sg.list_vp_r.h - app.sb_drag.block_h)
+	app.sb_drag.cur_y = rubber_band_axis(raw_y, lo, hi, 0.22)
+	return true
+}
+
+sbg_row_in_folder :: proc(sg: ^Sidebar_Geom, ri: int) -> bool {
+	return ri >= 0 && ri < sg.row_count && sg.sbg.meta[ri].in_folder
+}
+
+// ── Clicks ──────────────────────────────────────────────────────────────────
+
+// Sidebar list clicks owned by this layout. Returns true when handled.
+sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool {
+	g := &sg.sbg
+	c := &app.sbg
+	if rect_contains(g.scope_r, x, y) {
+		sbg_open_scope_menu(app, g.scope_r)
+		return true
+	}
+	for ri in 0 ..< sg.row_count {
+		row := sg.rows[ri]
+		if row.kind != .Agent || !rect_contains(row.r, x, y) do continue
+		for k in 0 ..< 2 {
+			ar := g.act_r[ri][k]
+			if ar.w <= 0 || !rect_contains(ar, x, y) do continue
+			idx := row.agent_idx
+			#partial switch g.meta[ri].section {
+			case .Snoozed:
+				sbg_wake(app, idx, true)
+			case .Settled:
+				sbg_unsettle(app, idx, true)
+			case:
+				if k == 0 {
+					sbg_open_snooze_menu(app, idx, ar, true)
+				} else {
+					sbg_settle(app, idx, true)
+				}
+			}
+			return true
+		}
+		break
+	}
+	for grp in 0 ..< sg.group_count {
+		if g.more_r[grp].w > 0 && rect_contains(g.more_r[grp], x, y) {
+			c.show_all[grp] = g.more_n[grp] > 0
+			return true
+		}
+	}
+	for si in 0 ..< 2 {
+		if g.shelf_r[si].w > 0 && rect_contains(g.shelf_r[si], x, y) {
+			c.shelf_open[si] = !c.shelf_open[si]
+			if si == 1 && !c.shelf_open[si] do c.settled_limit = 0
+			return true
+		}
+	}
+	if g.settled_more_r.w > 0 && rect_contains(g.settled_more_r, x, y) {
+		c.settled_limit = (c.settled_limit > 0 ? c.settled_limit : SBG_SETTLED_INITIAL) + SBG_SETTLED_PAGE
+		return true
+	}
+	return false
+}
+
+// ── Drawing ─────────────────────────────────────────────────────────────────
+
+// Project letter tile (Diri has no project favicons).
+sbg_draw_tile :: proc(dl: ^Draw_List, app: ^App_State, grp: int, cx, cy: f32, th: ^Theme, alpha: f32) {
+	if grp < 0 || grp >= app.group_count do return
+	r := Rect{cx - 7, cy - 7, 14, 14}
+	fill := th.text
+	fill[3] = (th.dark ? 0.10 : 0.08) * alpha
+	draw_rect(dl, r, fill, 4.0)
+	lbl := group_label(&app.groups[grp], app.locale)
+	letter: [8]u8
+	ln := 0
+	if len(lbl) > 0 {
+		b := lbl[0]
+		if b < 0x80 {
+			letter[0] = (b >= 'a' && b <= 'z') ? b - 32 : b
+			ln = 1
+		} else {
+			ln = 1
+			for ln < len(lbl) && ln < 4 && (lbl[ln] & 0xC0) == 0x80 do ln += 1
+			copy(letter[:ln], lbl[:ln])
+		}
+	}
+	col := th.text_secondary
+	col[3] *= alpha
+	lw := measure_text(string(letter[:ln]), 8.5, .Semibold)
+	draw_text_centered_y(dl, string(letter[:ln]), cx - lw * 0.5, r, 8.5, col, .Semibold)
+}
+
+@(private = "file")
+dim :: proc(c: Color, a: f32) -> Color {
+	return Color{c[0], c[1], c[2], c[3] * a}
+}
+
+sbg_failed_color :: proc(th: ^Theme) -> Color {
+	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
+}
+
+// Scope row, folder headers, "Show more" rows and shelf headers.
+sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
+	g := &sg.sbg
+	c := &app.sbg
+	hov_ok := !blocked && !is_floating
+	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
+	lbl_pt := sm.cap_pt + 0.5
+
+	// Scope row: "All projects" ▾
+	if visible(g.scope_r, vp_top, vp_bot) {
+		r := g.scope_r
+		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
+		h := (hov_ok && rect_contains(r, mx, my)) || menu_open
+		if h do draw_rect(dl, r, th.hover_fill, 8.0)
+		tx := r.x + 10
+		lbl := tr(app.locale, .Sbg_All_Projects)
+		if c.scope > 0 && c.scope - 1 < app.group_count {
+			sbg_draw_tile(dl, app, c.scope - 1, r.x + 16, r.y + r.h * 0.5, th, 1.0)
+			tx = r.x + 30
+			lbl = group_label(&app.groups[c.scope - 1], app.locale)
+		}
+		col := h ? th.text : th.text_secondary
+		w := draw_text_ellipsized(dl, lbl, tx, r, max(0, r.x + r.w - 24 - tx), lbl_pt, col, .Regular)
+		draw_ui_icon(dl, .Chevron_Down, tx + w + 9, r.y + r.h * 0.5, 11.0, th.text_muted)
+	}
+
+	// Folder headers
+	for grp in 0 ..< sg.group_count {
+		if !g.folder_vis[grp] do continue
+		if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
+		hr := sg.group_hdr_r[grp]
+		hr.y += app.groups[grp].y_off_sp.value
+		if !visible(hr, vp_top, vp_bot) do continue
+		sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+		mr := g.more_r[grp]
+		if mr.w > 0 {
+			mr.y += app.groups[grp].y_off_sp.value
+			if visible(mr, vp_top, vp_bot) {
+				mh := hov_ok && rect_contains(mr, mx, my)
+				if mh do draw_rect(dl, mr, th.hover_fill, 8.0)
+				buf: [48]u8
+				txt := g.more_n[grp] > 0 ? fmt.bprintf(buf[:], tr(app.locale, .Sbg_Show_More), g.more_n[grp]) : tr(app.locale, .Sbg_Show_Less)
+				col := mh ? th.text_secondary : th.text_muted
+				draw_ui_icon(dl, g.more_n[grp] > 0 ? .Chevron_Down : .Chevron_Up, mr.x + 16, mr.y + mr.h * 0.5, 11.0, col)
+				draw_text_ellipsized(dl, txt, mr.x + 32, mr, max(0, mr.w - 40), lbl_pt - 0.5, col, .Regular)
+			}
+		}
+	}
+
+	// Shelf headers: label, count, chevron (collapsed by default)
+	for si in 0 ..< 2 {
+		r := g.shelf_r[si]
+		if !visible(r, vp_top, vp_bot) do continue
+		h := hov_ok && rect_contains(r, mx, my)
+		if h do draw_rect(dl, r, th.hover_fill, 8.0)
+		col := h ? th.text_secondary : th.text_muted
+		draw_text_ellipsized(dl, tr(app.locale, si == 0 ? .Sbg_Snoozed : .Sbg_Settled), r.x + 12, r, max(0, r.w - 70), lbl_pt, col, .Regular)
+		cbuf: [12]u8
+		cs := fmt.bprintf(cbuf[:], "%d", g.shelf_n[si])
+		draw_text_right(dl, cs, r, 32, lbl_pt - 0.5, col, .Regular)
+		draw_ui_icon(dl, c.shelf_open[si] ? .Chevron_Down : .Chevron_Right, r.x + r.w - 15, r.y + r.h * 0.5, 11.0, col)
+	}
+	if r := g.settled_more_r; visible(r, vp_top, vp_bot) {
+		h := hov_ok && rect_contains(r, mx, my)
+		if h do draw_rect(dl, r, th.hover_fill, 8.0)
+		buf: [48]u8
+		col := h ? th.text_secondary : th.text_muted
+		draw_ui_icon(dl, .Chevron_Down, r.x + 16, r.y + r.h * 0.5, 11.0, col)
+		draw_text_ellipsized(dl, fmt.bprintf(buf[:], tr(app.locale, .Sbg_Show_More), g.settled_more_n), r.x + 32, r, max(0, r.w - 40), lbl_pt - 0.5, col, .Regular)
+	}
+}
+
+// Folder header: tile, project name, folder dot, hidden count when collapsed, '+' on hover, chevron.
+sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
+	g := &sg.sbg
+	if hov do draw_rect(dl, hr, th.hover_fill, 8.0)
+	mid := hr.y + hr.h * 0.5
+	sbg_draw_tile(dl, app, grp, hr.x + 16, mid, th, 1.0)
+	collapsed := app.groups[grp].collapsed
+	right_w: f32 = 28
+	if collapsed && g.folder_hidden[grp] > 0 do right_w += 22
+	if g.folder_dot[grp] != .None do right_w += 14
+	if hov do right_w += 26
+	name := group_label(&app.groups[grp], app.locale)
+	name_col := th.text
+	name_col[3] *= 0.92
+	nw := draw_text_ellipsized(dl, name, hr.x + 32, hr, max(0, hr.w - 32 - right_w), sm.body_pt - 0.5, name_col, .Medium)
+	x := hr.x + 32 + nw + 9
+	if d := g.folder_dot[grp]; d != .None {
+		col := th.text_muted
+		switch d {
+		case .None:
+		case .Attention:
+			col = th.status_waiting
+		case .Failed:
+			col = sbg_failed_color(th)
+		case .Unread:
+			col = th.status_active
+		case .Working:
+			col = th.text_muted
+		}
+		draw_rect(dl, Rect{x - 3, mid - 3, 6, 6}, col, 3)
+		x += 12
+	}
+	if collapsed && g.folder_hidden[grp] > 0 {
+		cbuf: [12]u8
+		cs := fmt.bprintf(cbuf[:], "%d", g.folder_hidden[grp])
+		draw_text_centered_y(dl, cs, x - 3, hr, sm.cap_pt - 0.5, th.text_muted, .Regular)
+	}
+	if hov {
+		pr := sg.group_plus_r[grp]
+		pr.x += dx
+		pr.y = hr.y + (hr.h - pr.h) * 0.5
+		p_hov := rect_contains(pr, mx, my)
+		if p_hov do draw_rect(dl, pr, th.hover_fill, 12.0)
+		draw_plus_icon(dl, pr.x + 12, pr.y + 12, p_hov ? th.text : th.text_muted, 4.0)
+	}
+	draw_ui_icon(dl, collapsed ? .Chevron_Right : .Chevron_Down, hr.x + hr.w - 15, mid, 11.0, th.text_muted)
+	return false
+}
+
+// One .Agent row from the cached layout (replaces the old per-row renderer in draw_sidebar_contents).
+sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) -> bool {
+	row := sg.rows[ri]
+	idx := row.agent_idx
+	if idx < 0 || idx >= app.agent_count do return false
+	a := &app.agents[idx]
+	m := sg.sbg.meta[ri]
+	if is_floating && app.sb_drag.kind == .Agent && app.sb_drag.src_idx == idx do return false
+	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
+	g_off := (m.in_folder && a.group >= 0 && a.group < app.group_count) ? app.groups[a.group].y_off_sp.value : f32(0)
+	dy := g_off + a.y_off_sp.value
+	rr := row.r
+	rr.y += dy
+	if rr.y + rr.h < vp_top || rr.y > vp_bot do return false
+	sel := idx == app.active_agent
+	menu_open := sbg_menu_open_for(app, idx)
+	row_hov := (!blocked && !is_floating && rect_contains(rr, mx, my)) || menu_open
+	acts := sg.sbg.act_r[ri]
+	for k in 0 ..< 2 {
+		if acts[k].w > 0 do acts[k].y += dy
+	}
+	return sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
+}
+
+Sbg_Slot_Kind :: enum u8 {
+	None,
+	Working,
+	Setting_Up,
+	Approval,
+	Input,
+	Failed,
+	Woke,
+	Done,
+}
+
+// T3 row status in the time slot: Working > Approval/Input > Failed > Woke > Done (unread).
+sbg_slot_kind :: proc(status: Thread_Status, woke: bool) -> Sbg_Slot_Kind {
+	switch status {
+	case .Working:
+		return .Working
+	case .Connecting:
+		return .Setting_Up
+	case .Pending_Approval:
+		return .Approval
+	case .Awaiting_Input, .Plan_Ready:
+		return .Input
+	case .Failed:
+		return .Failed
+	case .Completed:
+		return woke ? .Woke : .Done
+	case .Idle:
+	}
+	return woke ? .Woke : .None
+}
+
+// Draws one thread row: optional tree elbow, left identity slot, title, and the right slot (status, age,
+// wake label) which hover swaps for the row's actions. One status indicator per row.
+sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [2]Rect, sel, hov: bool, lifted: f32, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (anim: bool) {
+	a := &app.agents[idx]
+	c := &app.sbg
+	rad := r.h * 0.5
+	if lifted > 0.01 {
+		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
+		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
+		draw_rect(dl, r, surface_color(th, 3), rad, dim(th.border_strong, lifted), 1.0)
+	} else if sel {
+		draw_rect(dl, r, th.active_fill, rad)
+	}
+	emph := sel || lifted > 0.01
+	mid := r.y + r.h * 0.5
+	status := resolve_agent_status(a)
+	woke := idx < MAX_AGENTS && c.woke[idx]
+	kind := sbg_slot_kind(status, woke)
+	if m.section == .Settled || m.section == .Snoozed || m.section == .Archived do kind = kind == .Working ? Sbg_Slot_Kind.Working : Sbg_Slot_Kind.None
+	working := kind == .Working || kind == .Setting_Up
+	row_a: f32 = (working && !emph) ? 0.72 : 1.0
+
+	// Left slot: project tile outside folders, the session kind icon for non-chat rows inside them.
+	tx := r.x + 32
+	if m.depth > 0 {
+		// Child thread: tree elbow under the parent's title.
+		ex := r.x + 32 + 5 + f32(m.depth - 1) * 14
+		lc := emph ? th.border_strong : th.border
+		lc[3] = clamp(lc[3] * 1.3, 0.14, 0.55)
+		draw_rect(dl, Rect{ex, r.y - 1, 1, m.last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
+		draw_rect(dl, Rect{ex, mid, 7, 1}, lc, 0.5)
+		tx = ex + 12
+	}
+	icon_col := emph ? th.text : th.text_muted
+	if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
+		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
+	} else if m.depth == 0 {
+		icx := r.x + 16
+		#partial switch a.kind {
+		case .Browser:
+			draw_browser_agent_icon(dl, app, a, icx, mid, emph ? th.text : th.status_active, 13.0)
+		case .Note:
+			draw_notes_icon(dl, icx, mid, icon_col, 13.0)
+		case .Diff:
+			draw_ui_icon(dl, .Git_Branch_02, icx, mid, 13.0, icon_col)
+		case .Terminal:
+			lid := tui_agent_logo_id(a.term_agent)
+			if lid >= 0 {
+				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
+			} else {
+				draw_terminal_icon(dl, icx, mid, icon_col, 13.0)
+			}
+		}
+	}
+
+	// Right slot.
+	now := diri_now_unix()
+	right := r.x + r.w - 12
+	show_acts := hov && lifted < 0.01 && (acts[0].w > 0 || acts[1].w > 0)
+	slot_w: f32 = 0
+	slot_pt := sm.cap_pt - 0.5
+	buf: [32]u8
+	if show_acts {
+		left := r.x + r.w
+		for k in 0 ..< 2 {
+			ar := acts[k]
+			if ar.w <= 0 do continue
+			left = min(left, ar.x)
+			ah := rect_contains(ar, mx, my)
+			if ah do draw_rect(dl, ar, th.hover_fill, 6.0)
+			ic := ah ? th.text : th.text_secondary
+			icon: UI_Icon = .Check
+			#partial switch m.section {
+			case .Snoozed:
+				icon = .Alarm_Clock_Off
+			case .Settled:
+				icon = .Undo_2
+			case:
+				icon = k == 0 ? .Clock : .Check
+			}
+			draw_ui_icon(dl, icon, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5, 12.5, ic)
+		}
+		slot_w = r.x + r.w - left
+		// A Woke label stays beside the buttons (T3), so they never slide under the pointer.
+		if kind == .Woke {
+			lw := measure_text(tr(app.locale, .Sbg_St_Woke), slot_pt, .Medium)
+			lx := left - 4 - lw
+			draw_text_centered_y(dl, tr(app.locale, .Sbg_St_Woke), lx, r, slot_pt, th.status_waiting, .Medium)
+			draw_ui_icon(dl, .Alarm_Clock, lx - 9, mid, 11.0, th.status_waiting)
+			slot_w += lw + 22
+		}
+	} else if m.section == .Snoozed {
+		lbl := sbg_wake_label(buf[:], now, c.snoozed_until[idx], app.locale)
+		lw := measure_text(lbl, slot_pt, .Regular)
+		col := dim(th.text_secondary, 0.9)
+		draw_text_centered_y(dl, lbl, right - lw, r, slot_pt, col, .Regular)
+		draw_ui_icon(dl, .Alarm_Clock, right - lw - 10, mid, 11.0, col)
+		slot_w = lw + 30
+	} else if kind != .None {
+		lbl: string
+		col := th.text_secondary
+		#partial switch kind {
+		case .Working:
+			lbl = tr(app.locale, .Sbg_St_Working)
+		case .Setting_Up:
+			lbl = tr(app.locale, .Sbg_St_Setting_Up)
+			col = th.text_muted
+		case .Approval:
+			lbl = tr(app.locale, .Sbg_St_Approval)
+			col = th.status_waiting
+		case .Input:
+			lbl = tr(app.locale, .Sbg_St_Input)
+			col = th.status_waiting
+		case .Failed:
+			lbl = tr(app.locale, .Sbg_St_Failed)
+			col = sbg_failed_color(th)
+		case .Woke:
+			lbl = tr(app.locale, .Sbg_St_Woke)
+			col = th.status_waiting
+		case .Done:
+			lbl = tr(app.locale, .Sbg_St_Done)
+			col = th.status_active
+		}
+		x := right
+		if kind == .Working {
+			if act := agent_activity(app, idx); act.started_at > 0 {
+				d := sbg_age_label(buf[:], now, act.started_at, app.locale)
+				dw := measure_text(d, slot_pt, .Regular)
+				x -= dw
+				draw_text_centered_y(dl, d, x, r, slot_pt, dim(th.text_muted, row_a), .Regular)
+				x -= 4
+			}
+		}
+		lw := measure_text(lbl, slot_pt, .Medium)
+		x -= lw
+		draw_text_centered_y(dl, lbl, x, r, slot_pt, dim(col, row_a), .Medium)
+		x -= 9
+		if kind == .Woke {
+			draw_ui_icon(dl, .Alarm_Clock, x - 1, mid, 11.0, col)
+		} else {
+			anim |= draw_status_indicator(dl, status, x - 1, mid, th, app.elapsed_sec, emph, 0.86)
+		}
+		slot_w = right - x + 18
+	} else {
+		ts := m.section == .Settled ? c.settled_at[idx] : a.sort_ts
+		age := sbg_age_label(buf[:], now, ts, app.locale)
+		if len(age) > 0 {
+			col := th.text_muted
+			col[3] *= 0.8
+			draw_text_right(dl, age, r, 14, sm.cap_pt - 1.0, col, .Regular)
+			slot_w = 14 + (sm.cap_pt - 1.0) * 2.4 + 8
+		}
+	}
+
+	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise (T3).
+	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input
+	tcol := th.text
+	if !emph {
+		if m.section == .Settled || a.archived {
+			tcol = th.text_muted
+		} else if !unread {
+			tcol = th.text_secondary
+		}
+	}
+	tcol = dim(tcol, row_a)
+	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
+	draw_text_ellipsized(dl, agent_title(a, app.locale), tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
+	return
+}
+
+// Dragged folder: header and its rows ride with the floating card.
+sbg_draw_floating_folder :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, dx, dy: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (anim: bool) {
+	if grp < 0 || grp >= sg.group_count do return
+	hr := sg.group_hdr_r[grp]
+	hr.x += dx
+	hr.y += dy
+	_ = sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, false, dx)
+	for ri in 0 ..< sg.row_count {
+		row := sg.rows[ri]
+		if row.kind != .Agent || !sg.sbg.meta[ri].in_folder do continue
+		a := &app.agents[row.agent_idx]
+		if a.group != grp do continue
+		rr := Rect{row.r.x + dx, row.r.y + dy, row.r.w, row.r.h}
+		anim |= sbg_draw_row(dl, rr, row.agent_idx, sg.sbg.meta[ri], {}, row.agent_idx == app.active_agent, false, 0, app, th, sm, mx, my)
+	}
+	return
+}
+
+// Lifted row while dragging an agent out into a split.
+sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
+	m := Sbg_Row_Meta{section = .Active, in_folder = true}
+	for ri in 0 ..< sg.row_count {
+		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx {
+			m = sg.sbg.meta[ri]
+			break
+		}
+	}
+	return sbg_draw_row(dl, r, idx, m, {}, idx == app.active_agent, false, lift, app, th, sm, mx, my)
+}

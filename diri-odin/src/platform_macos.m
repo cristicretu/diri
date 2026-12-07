@@ -1294,6 +1294,31 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
             break;
         }
+        // Sidebar triage (sidebar_g.odin): Lucide clock / alarm-clock / alarm-clock-off / undo-2.
+        case 60: { // Clock
+            static const char *const p[] = { "M12 6v6l4 2", "M22 12c0 5.523-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2s10 4.477 10 10Z" };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
+            break;
+        }
+        case 61: { // AlarmClock
+            static const char *const p[] = {
+                "M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z", "M12 9v4l2 2", "M5 3 2 6", "m22 6-3-3", "M6.38 18.7 4 21", "M17.64 18.67 20 21"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 6, 2.0);
+            break;
+        }
+        case 62: { // AlarmClockOff
+            static const char *const p[] = {
+                "M6.87 6.87a8 8 0 1 0 11.26 11.26", "M19.9 14.25a8 8 0 0 0-9.15-9.15", "m22 6-3-3", "M6.26 18.67 4 21", "m2 2 20 20", "M4 4 2 6"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 6, 2.0);
+            break;
+        }
+        case 63: { // Undo2
+            static const char *const p[] = { "M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
+            break;
+        }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);

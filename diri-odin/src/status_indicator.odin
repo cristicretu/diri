@@ -125,6 +125,15 @@ draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32
 Ui_Thread_View :: struct {
 	last_viewed_at: i64,
 	forced_unread:  bool,
+	// Sidebar triage (sidebar_g.odin), every session kind. 0 = unset. Times are unix seconds.
+	snoozed_until:   i64,  // SBG_INDEFINITE = until woken by hand
+	snoozed_at:      i64,
+	snooze_q:        bool, // it already asked for input when snoozed: only a new question wakes it
+	woke_at:         i64,  // when the snooze ended on its own (timer or raised hand)
+	viewed_at:       i64,  // last visit, any kind (clears Woke)
+	settled_at:      i64,
+	settled_working: bool, // settled mid-run: only the NEXT run un-settles it
+	unsettled_at:    i64,
 }
 
 Ui_View_Store :: struct {
@@ -169,8 +178,16 @@ ui_view_parse :: proc(s: ^Ui_View_Store, data: []u8) {
 		eo, eok := ev.(json.Object)
 		if !eok do continue
 		_ = ui_view_put(s, id, Ui_Thread_View{
-			last_viewed_at = json_obj_i64(eo, "last_viewed_at", 0),
-			forced_unread  = json_obj_bool(eo, "unread", false),
+			last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
+			forced_unread   = json_obj_bool(eo, "unread", false),
+			snoozed_until   = json_obj_i64(eo, "snoozed_until", 0),
+			snoozed_at      = json_obj_i64(eo, "snoozed_at", 0),
+			snooze_q        = json_obj_bool(eo, "snooze_q", false),
+			woke_at         = json_obj_i64(eo, "woke_at", 0),
+			viewed_at       = json_obj_i64(eo, "viewed_at", 0),
+			settled_at      = json_obj_i64(eo, "settled_at", 0),
+			settled_working = json_obj_bool(eo, "settled_working", false),
+			unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
 		})
 	}
 }
@@ -195,6 +212,15 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		json_write_str(sb, id)
 		fmt.sbprintf(sb, `:{{"last_viewed_at":%d`, v.last_viewed_at)
 		if v.forced_unread do strings.write_string(sb, `,"unread":true`)
+		// Sidebar triage fields: written only when set, so older builds read the file unchanged.
+		if v.snoozed_until != 0 do fmt.sbprintf(sb, `,"snoozed_until":%d`, v.snoozed_until)
+		if v.snoozed_at != 0 do fmt.sbprintf(sb, `,"snoozed_at":%d`, v.snoozed_at)
+		if v.snooze_q do strings.write_string(sb, `,"snooze_q":true`)
+		if v.woke_at != 0 do fmt.sbprintf(sb, `,"woke_at":%d`, v.woke_at)
+		if v.viewed_at != 0 do fmt.sbprintf(sb, `,"viewed_at":%d`, v.viewed_at)
+		if v.settled_at != 0 do fmt.sbprintf(sb, `,"settled_at":%d`, v.settled_at)
+		if v.settled_working do strings.write_string(sb, `,"settled_working":true`)
+		if v.unsettled_at != 0 do fmt.sbprintf(sb, `,"unsettled_at":%d`, v.unsettled_at)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, "}}\n")
@@ -288,7 +314,9 @@ status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	id := agent_id(a)
 	if len(id) == 0 do return
 	now := diri_now_unix()
-	v := Ui_Thread_View{last_viewed_at = max(now, a.status_completed_at, a.status_failed_at)}
+	v, _ := ui_view_get(&app.ui_view, id) // keep the sidebar triage fields
+	v.last_viewed_at = max(now, a.status_completed_at, a.status_failed_at)
+	v.forced_unread = false
 	a.last_viewed_at = v.last_viewed_at
 	a.status_forced_unread = false
 	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
