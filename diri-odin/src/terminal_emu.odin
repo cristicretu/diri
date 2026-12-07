@@ -1821,11 +1821,17 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	got_data := false
 	if ts.master_fd >= 0 {
 		buf: [16384]u8
-		for _ in 0 ..< 16 {
-			n := diri_fd_read_nonblock(ts.master_fd, raw_data(buf[:]), i32(len(buf)))
+		fed := 0
+		for _ in 0 ..< 256 {
+			if fed >= TERM_POLL_BYTE_BUDGET {
+				diri_os_request_render() // more is buffered: parse it next frame
+				break
+			}
+			n := term_pty_read(ts.master_fd, buf[:])
 			if n > 0 {
 				term_feed(ts, buf[:n], now_sec)
 				got_data = true
+				fed += int(n)
 			} else if n < 0 {
 				diri_os_unwatch_extra_fd(ts.master_fd)
 				diri_fd_close(ts.master_fd)
