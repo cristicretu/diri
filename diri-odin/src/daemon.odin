@@ -1187,6 +1187,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		strings.write_byte(&rb, '}')
 		daemon_send_line(client_fd, strings.to_string(rb))
 
+	case "resume_session":
+		daemon_handle_resume_session(d, obj)
+
 	case "open_session":
 		kind := json_obj_str(obj, "kind", "chat")
 		parent_id := json_obj_str(obj, "parent_session_id", "")
