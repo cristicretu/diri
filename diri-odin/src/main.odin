@@ -4032,6 +4032,7 @@ app_frame :: proc "c" (
 	active_is_term := !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
 	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
+	ws_prefetch_tick(is_home)
 	active_no_composer := active_is_term || active_is_browser || active_is_note
 	active_si, _ := find_split_for_agent(&g_app, g_app.active_agent)
 
@@ -5717,7 +5718,7 @@ app_frame :: proc "c" (
 				for i in 0 ..< t_n {
 					if t_arts[i].kind == .Pull_Request { t_pr = artifact_url(&t_arts[i]); break }
 				}
-				trigger_bg_ws_inspect(ws_cwd, t_pr, force = true)
+				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_WORKSPACE_POPOVER, kind = .Popover,
 					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
@@ -8038,6 +8039,71 @@ g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
 g_bg_ws_pr_len:    int
 g_ws_inspect_key:  [512]u8 // cwd + PR the shown values belong to
 g_ws_inspect_key_len: int
+g_bg_ws_key:       [512]u8 // cwd + PR of the run in flight
+g_bg_ws_key_len:   int
+
+// Per-thread results, so switching back to a conversation shows its details instantly.
+WS_CACHE_CAP :: 16
+WS_Cache_Entry :: struct {
+	key_buf: [512]u8,
+	key_len: int,
+	state:   Workspace_Inspect_State,
+}
+g_ws_cache:      [WS_CACHE_CAP]WS_Cache_Entry
+g_ws_cache_next: int
+
+ws_cache_find :: proc(key: string) -> ^WS_Cache_Entry {
+	for &e in g_ws_cache {
+		if e.key_len > 0 && string(e.key_buf[:e.key_len]) == key do return &e
+	}
+	return nil
+}
+
+ws_cache_put :: proc(key: string, st: ^Workspace_Inspect_State) {
+	e := ws_cache_find(key)
+	if e == nil {
+		e = &g_ws_cache[g_ws_cache_next]
+		g_ws_cache_next = (g_ws_cache_next + 1) % WS_CACHE_CAP
+		ws_set(e.key_buf[:], &e.key_len, key)
+	}
+	e.state = st^
+}
+
+// Prefetch: inspect the focused conversation as soon as it is focused, and again when a run
+// ends or a message lands, so the popover opens on ready values. Per frame this costs one id
+// compare; links are only rescanned when the thread or its message count changes.
+g_ws_pf_agent:   [64]u8
+g_ws_pf_agent_len: int
+g_ws_pf_msgs:    int
+g_ws_pf_running: bool
+
+ws_prefetch_tick :: proc(is_home: bool) {
+	if is_home do return
+	a := &g_app.agents[g_app.active_agent]
+	if a.kind == .Browser || a.kind == .Note do return
+	id := agent_id(a)
+	msgs, running := a.msg_count, false
+	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
+		msgs, running = len(st.messages), st.running
+	}
+	same_agent := id == string(g_ws_pf_agent[:g_ws_pf_agent_len])
+	if same_agent && msgs == g_ws_pf_msgs && running == g_ws_pf_running do return
+	if g_bg_ws_in_flight do return // retried next frame
+	run_ended := same_agent && g_ws_pf_running && !running
+	arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
+	n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &arts)
+	pr := ""
+	for i in 0 ..< n {
+		if arts[i].kind == .Pull_Request { pr = artifact_url(&arts[i]); break }
+	}
+	if n > 0 do pr_meta_request(arts[:n])
+	// While a run streams, wait for it to end instead of re-running git on every message.
+	if !(same_agent && running) {
+		trigger_bg_ws_inspect(active_session_cwd(&g_app), pr, force = run_ended)
+	}
+	ws_set(g_ws_pf_agent[:], &g_ws_pf_agent_len, id)
+	g_ws_pf_msgs, g_ws_pf_running = msgs, running
+}
 g_bg_ws_result:    Workspace_Inspect_State
 g_bg_ws_in_flight: bool
 
@@ -8058,9 +8124,12 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_ws_in_flight = false
-	g_app.ws_inspect = g_bg_ws_result
-	g_app.ws_inspect.scanned_at_sec = g_app.elapsed_sec
-	g_app.ws_inspect.loading = false
+	g_bg_ws_result.scanned_at_sec = g_app.elapsed_sec
+	g_bg_ws_result.loading = false
+	key := string(g_bg_ws_key[:g_bg_ws_key_len])
+	ws_cache_put(key, &g_bg_ws_result)
+	// The user may have moved to another thread while this ran: only show it if it is still theirs.
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do g_app.ws_inspect = g_bg_ws_result
 	diri_os_request_render()
 }
 
@@ -8073,6 +8142,12 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 		return
 	}
 	if !same {
+		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+		if c := ws_cache_find(key); c != nil {
+			// Seen before: show it at once, refresh only when stale or asked to.
+			g_app.ws_inspect = c.state
+			if !force && (g_app.elapsed_sec - c.state.scanned_at_sec) < 30.0 do return
+		} else {
 		// Another thread: never show the previous thread's numbers while this one loads.
 		keep := g_app.ws_inspect
 		g_app.ws_inspect = {}
@@ -8080,8 +8155,9 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 		g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
 		g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
 		g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
-		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+		}
 	}
+	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
 	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
 	g_bg_ws_in_flight = true
