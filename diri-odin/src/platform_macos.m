@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <malloc/malloc.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -137,14 +138,24 @@ void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx) {
     g_after_first_frame_ctx = ctx;
 }
 
+// bg_temp.odin: hand the worker thread's Odin temp arena over so pooled GCD workers never keep
+// (or, when GCD retires them, leak) temp blocks between jobs.
+extern void *diri_bg_temp_detach(void);
+extern void diri_bg_temp_release(void *held);
+
 void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) {
     if (!bg_fn) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         bg_fn(ctx);
+        void *held = diri_bg_temp_detach();
         if (main_done_fn) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 main_done_fn(ctx);
+                // Done may still have read the work's temp data; free it off the main thread.
+                if (held) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ diri_bg_temp_release(held); });
             });
+        } else {
+            diri_bg_temp_release(held);
         }
     });
 }
@@ -4147,6 +4158,11 @@ static void diri_alerts_watch_occlusion(void) {
         (void)note;
         DiriMetalView *v = g_active_view;
         if (v && (g_main_window.occlusionState & NSWindowOcclusionStateVisible)) [v requestFrame];
+        else if (!(g_main_window.occlusionState & NSWindowOcclusionStateVisible)) {
+            // Hidden: hand malloc's cached free pages (freed temp arenas, scratch) back to the
+            // system while nothing is drawn, so the next visible frame pays nothing for it.
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ malloc_zone_pressure_relief(NULL, 0); });
+        }
     }];
 }
 
