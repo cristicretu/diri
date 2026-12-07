@@ -71,8 +71,10 @@ split_normalize_weights :: proc(sp: ^Split_Tab) {
 	}
 }
 
-split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32) {
+split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32, right_reserve: f32 = -1) {
 	if !sp.active || sp.pane_count <= 0 do return
+	// The last pane's close button steps left of the global sidebar toggle (right-side sidebar).
+	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side)
 	split_normalize_weights(sp)
 	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
 
@@ -81,7 +83,7 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 		pw := (pi == sp.pane_count - 1) ? max(120.0, (sheet.x + sheet.w) - cx) : max(120.0, sheet.w * sp.weights[pi])
 		pr := Rect{cx, sheet.y, pw, sheet.h}
 		vis.pane_rects[pi] = pr
-		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0, sheet.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
+		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (pi == sp.pane_count - 1 ? reserve : 0), sheet.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
 		col_w := min(max(160.0, pr.w - 36.0), 540.0)
 		col_x := pr.x + (pr.w - col_w) * 0.5
 		pcr := Rect{col_x, pr.y + pr.h - comp_h - 16.0, col_w, comp_h}
@@ -438,6 +440,8 @@ draw_sidebar_split_pill :: proc(
 		// or detected TUI agent logo / Untitled UI TerminalSquare!
 		if seg_st := resolve_agent_status(a); seg_st != .Idle {
 			anim |= draw_status_indicator(dl, seg_st, icon_cx, mid_y, th, app.elapsed_sec, seg_focused, 0.85)
+		} else if a.kind == .Browser {
+			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, seg_focused ? th.text : th.status_active, 12.0)
 		} else if a.kind == .Terminal {
 			lid := tui_agent_logo_id(a.term_agent)
 			if lid >= 0 {

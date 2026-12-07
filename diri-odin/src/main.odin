@@ -3275,7 +3275,7 @@ draw_sidebar_agent_row :: proc(
 		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Browser {
-		draw_browser_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+		draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Note {
 		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
@@ -4185,7 +4185,7 @@ app_frame :: proc "c" (
 	if !is_home {
 		a := &g_app.agents[g_app.active_agent]
 		grp_lbl := (a.group >= 0 && a.group < g_app.group_count) ? group_label(&g_app.groups[a.group], g_app.locale) : tr(g_app.locale, .No_Project)
-		bc_x := (g_app.sidebar_side == .Right) ? max(sheet.x + 14.0, 86.0) : (sb_toggle_r.x + 34.0)
+		bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
 		bc_parent_r = Rect{bc_x, sheet.y + (hdr_h - 24.0) * 0.5, measure_text(grp_lbl, sm.body_pt - 0.5, .Regular) + 12, 24}
 
 		// Only run pre-event hit-rect layout when a click actually arrived on a Chat pane (saves 33%+ CPU on steady frames!)
@@ -5716,7 +5716,7 @@ app_frame :: proc "c" (
 			}
 			if rect_contains(sb_toggle_r, ev.x, ev.y) {
 				toggle_sidebar_open(&g_app)
-			} else if !is_home && rect_contains(ws_btn_r, ev.x, ev.y) {
+			} else if !is_home && active_si < 0 && rect_contains(ws_btn_r, ev.x, ev.y) {
 				ws_cwd, t_pr := prt_thread_location(&g_app)
 				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6413,7 +6413,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -6501,10 +6501,10 @@ app_frame :: proc "c" (
 
 				// Pane header: centered strictly on traffic-light baseline (sheet.y .. sheet.y + hdr_h)!
 				grp_lbl := (pa.group >= 0 && pa.group < g_app.group_count) ? group_label(&g_app.groups[pa.group], g_app.locale) : tr(g_app.locale, .No_Project)
-				bc_x := (pi == 0 && g_app.sidebar_side == .Left) ? (sb_toggle_r.x + 34.0) : (pr.x + 14.0)
+				bc_x := header_content_x((pi == 0 && g_app.sidebar_side == .Left) ? (sb_toggle_r.x + 34.0) : (pr.x + 14.0))
 				bc_right := (pi == sp.pane_count - 1 && g_app.sidebar_side == .Right) ? min(p_close.x - 8.0, sb_toggle_r.x - 10.0) : (p_close.x - 8.0)
 				if pa.kind == .Browser {
-					draw_browser_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
+					draw_browser_agent_icon(&dl, &g_app, pa, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
 					bc_x += 20.0
 				} else if pa.kind == .Note {
 					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
@@ -6667,7 +6667,7 @@ app_frame :: proc "c" (
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				grp_lbl := (a.group >= 0 && a.group < g_app.group_count) ? group_label(&g_app.groups[a.group], g_app.locale) : tr(g_app.locale, .No_Project)
-				bc_x := (g_app.sidebar_side == .Right) ? max(sheet.x + 14.0, 86.0) : (sb_toggle_r.x + 34.0)
+				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
 				bc_right := ws_btn_r.x - 10.0
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
 				if active_live != nil && active_live.tainted {
@@ -6677,7 +6677,7 @@ app_frame :: proc "c" (
 					g_app.events_view.taint_hit = {}
 				}
 				if a.kind == .Browser {
-					draw_browser_icon(&dl, bc_x + 7.0, hdr_cy, th.status_active, 13.0)
+					draw_browser_agent_icon(&dl, &g_app, a, bc_x + 7.0, hdr_cy, th.status_active, 13.0)
 					bc_x += 20.0
 				} else if a.kind == .Note {
 					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)

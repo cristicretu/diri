@@ -613,3 +613,244 @@ bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state) {
     *out_state = g_browser_slots[slot].state;
     return true;
 }
+
+// ── Site favicons ────────────────────────────────────────────────────────────
+// Resolves a page's real favicon into ~/.diri-odin/favicons/<key>.png (64x64 PNG) so the Metal
+// renderer can draw it through the shared image atlas (diri_os_image_slot). The page is asked for
+// <link rel~=icon> (falling back to /favicon.ico); download, ImageIO decode and the disk write all
+// run off the main thread. Odin owns the in-memory per-host table and polls request handles.
+
+#import <ImageIO/ImageIO.h>
+#include <stdatomic.h>
+#include <sys/stat.h>
+
+#define DIRI_FAVICON_REQS 32
+#define DIRI_FAVICON_PX 64
+#define DIRI_FAVICON_MAX_BYTES (1024 * 1024)
+#define DIRI_FAVICON_STALE_SEC (7.0 * 24.0 * 3600.0)
+
+enum { FAV_FREE = 0, FAV_PENDING = 1, FAV_READY = 2, FAV_FAILED = 3, FAV_RETRY = 4 };
+static _Atomic int32_t g_favicon_reqs[DIRI_FAVICON_REQS];
+
+int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap);
+int32_t diri_os_favicon_request(int32_t slot, const char *key);
+int32_t diri_os_favicon_poll(int32_t req);
+
+// Cache key for a page URL: lowercased "host[_port]" of an http(s) URL, every other byte mapped
+// to '_'. Mirrors favicon_key_from_url in favicons.odin. Returns the length (0 = no key).
+int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) {
+    if (!url || !out || cap < 2) return 0;
+    out[0] = '\0';
+    const char *s = url;
+    if (strncasecmp(s, "https://", 8) == 0) s += 8;
+    else if (strncasecmp(s, "http://", 7) == 0) s += 7;
+    else return 0;
+    const char *end = s;
+    while (*end && *end != '/' && *end != '?' && *end != '#') end++;
+    const char *at = NULL;
+    for (const char *p = s; p < end; p++) if (*p == '@') at = p;
+    if (at) s = at + 1;
+    int32_t n = 0;
+    for (const char *p = s; p < end && n < cap - 1; p++) {
+        char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+        out[n++] = ok ? c : '_';
+    }
+    out[n] = '\0';
+    if (n == 0 || out[0] == '.') { out[0] = '\0'; return 0; }
+    return n;
+}
+
+static NSString *favicon_dir(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".diri-odin/favicons"];
+}
+
+static bool favicon_key_valid(const char *key) {
+    if (!key || !key[0] || key[0] == '.') return false;
+    size_t n = strlen(key);
+    if (n > 120) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = key[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
+static void favicon_finish(int32_t req, int32_t st) {
+    atomic_store(&g_favicon_reqs[req], st);
+    diri_os_request_render();
+}
+
+// Decodes any ImageIO format (ICO picks its largest frame up to 256 px), falling back to NSImage
+// for SVG, then writes a 64x64 aspect-fit PNG atomically. Runs on a background queue.
+static bool favicon_decode_and_store(NSData *data, NSString *path) {
+    if (!data || data.length == 0 || data.length > DIRI_FAVICON_MAX_BYTES) return false;
+    CGImageRef img = NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (src) {
+        size_t count = CGImageSourceGetCount(src);
+        size_t best = 0;
+        double best_w = -1.0;
+        for (size_t i = 0; i < count && i < 16; i++) {
+            CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, i, NULL);
+            double w = 0.0;
+            if (props) {
+                CFNumberRef wn = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+                if (wn) CFNumberGetValue(wn, kCFNumberDoubleType, &w);
+                CFRelease(props);
+            }
+            double score = (w > 256.0) ? (512.0 - w * 0.001) : w;
+            if (score > best_w) { best_w = score; best = i; }
+        }
+        if (count > 0) img = CGImageSourceCreateImageAtIndex(src, best, NULL);
+        CFRelease(src);
+    }
+    if (!img) {
+        NSImage *ns = [[NSImage alloc] initWithData:data];
+        if (ns && ns.size.width > 0 && ns.size.height > 0) {
+            NSRect r = NSMakeRect(0, 0, DIRI_FAVICON_PX, DIRI_FAVICON_PX);
+            CGImageRef cg = [ns CGImageForProposedRect:&r context:nil hints:nil];
+            if (cg) img = CGImageRetain(cg);
+        }
+    }
+    if (!img) return false;
+    size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+    if (iw == 0 || ih == 0) { CGImageRelease(img); return false; }
+
+    const size_t px = DIRI_FAVICON_PX;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, px, px, 8, px * 4, cs,
+                                             (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) { CGImageRelease(img); return false; }
+    double sc = fmin((double)px / (double)iw, (double)px / (double)ih);
+    double dw = (double)iw * sc, dh = (double)ih * sc;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(((double)px - dw) * 0.5, ((double)px - dh) * 0.5, dw, dh), img);
+    CGImageRelease(img);
+    CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!out) return false;
+
+    NSString *dir = favicon_dir();
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions: @(0700)}
+                                                    error:nil];
+    NSString *tmp = [path stringByAppendingFormat:@".%u.tmp", arc4random()];
+    bool ok = false;
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp], CFSTR("public.png"), 1, NULL);
+    if (dst) {
+        CGImageDestinationAddImage(dst, out, NULL);
+        ok = CGImageDestinationFinalize(dst);
+        CFRelease(dst);
+    }
+    CGImageRelease(out);
+    if (ok) ok = (rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0);
+    if (!ok) unlink(tmp.fileSystemRepresentation);
+    return ok;
+}
+
+static void favicon_fetch_candidates(int32_t req, NSArray<NSURL *> *cands, NSUInteger idx, NSString *path, bool have_stale) {
+    if (idx >= cands.count) {
+        favicon_finish(req, have_stale ? FAV_READY : FAV_FAILED);
+        return;
+    }
+    NSURL *u = cands[idx];
+    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:u
+                                                      cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                  timeoutInterval:6.0];
+    [rq setValue:@"image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" forHTTPHeaderField:@"Accept"];
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:rq
+        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
+            if (!err && code >= 200 && code < 300 && favicon_decode_and_store(data, path)) {
+                favicon_finish(req, FAV_READY);
+            } else {
+                favicon_fetch_candidates(req, cands, idx + 1, path, have_stale);
+            }
+        }];
+    [task resume];
+}
+
+// Asks the live page for its icon link. Main thread only (WKWebView).
+static void favicon_ask_page(int32_t req, int32_t slot, NSString *key, NSString *path, bool have_stale) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active || !g_browser_slots[slot].web_view) {
+        favicon_finish(req, have_stale ? FAV_READY : FAV_RETRY);
+        return;
+    }
+    WKWebView *wv = g_browser_slots[slot].web_view;
+    char page_key[160];
+    const char *abs = wv.URL.absoluteString.UTF8String;
+    if (wv.isLoading || diri_os_favicon_key(abs, page_key, sizeof(page_key)) == 0 || strcmp(page_key, key.UTF8String) != 0) {
+        // The page moved on or is still loading: let Odin ask again once it settles.
+        favicon_finish(req, have_stale ? FAV_READY : FAV_RETRY);
+        return;
+    }
+    NSURL *page_url = wv.URL;
+    NSString *js = @"(function(){var l=document.querySelector(\"link[rel~='icon']\");return l&&l.href?l.href:'';})()";
+    [wv evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+        (void)error;
+        NSMutableArray<NSURL *> *cands = [NSMutableArray arrayWithCapacity:2];
+        if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
+            NSURL *iu = [NSURL URLWithString:(NSString *)result relativeToURL:page_url];
+            NSString *sch = iu.scheme.lowercaseString;
+            if (iu && ([sch isEqualToString:@"http"] || [sch isEqualToString:@"https"] || [sch isEqualToString:@"data"])) {
+                [cands addObject:iu.absoluteURL];
+            }
+        }
+        NSURLComponents *oc = [NSURLComponents componentsWithURL:page_url resolvingAgainstBaseURL:YES];
+        oc.path = @"/favicon.ico";
+        oc.query = nil;
+        oc.fragment = nil;
+        oc.user = nil;
+        oc.password = nil;
+        if (oc.URL) [cands addObject:oc.URL];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            favicon_fetch_candidates(req, cands, 0, path, have_stale);
+        });
+    }];
+}
+
+// slot >= 0: disk cache first, else ask that slot's page and fetch. slot < 0: disk cache only.
+// Returns a handle for diri_os_favicon_poll, or -1 when the key is invalid or all handles are busy.
+int32_t diri_os_favicon_request(int32_t slot, const char *key) {
+    if (!favicon_key_valid(key)) return -1;
+    int32_t req = -1;
+    for (int32_t i = 0; i < DIRI_FAVICON_REQS; i++) {
+        int32_t expect = FAV_FREE;
+        if (atomic_compare_exchange_strong(&g_favicon_reqs[i], &expect, FAV_PENDING)) { req = i; break; }
+    }
+    if (req < 0) return -1;
+    NSString *key_s = [NSString stringWithUTF8String:key];
+    NSString *path = [favicon_dir() stringByAppendingPathComponent:[key_s stringByAppendingString:@".png"]];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        struct stat st;
+        bool have = (stat(path.fileSystemRepresentation, &st) == 0 && st.st_size > 0);
+        bool fresh = have && (difftime(time(NULL), st.st_mtime) < DIRI_FAVICON_STALE_SEC);
+        if (fresh || (have && slot < 0)) { favicon_finish(req, FAV_READY); return; }
+        if (slot < 0) { favicon_finish(req, FAV_FAILED); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            favicon_ask_page(req, slot, key_s, path, have);
+        });
+    });
+    return req;
+}
+
+// 0 = pending, 1 = ready (PNG on disk), -1 = failed, -2 = page not ready (ask again later).
+// Terminal results free the handle.
+int32_t diri_os_favicon_poll(int32_t req) {
+    if (req < 0 || req >= DIRI_FAVICON_REQS) return -1;
+    int32_t st = atomic_load(&g_favicon_reqs[req]);
+    int32_t out = 0;
+    switch (st) {
+    case FAV_READY: out = 1; break;
+    case FAV_FAILED: out = -1; break;
+    case FAV_RETRY: out = -2; break;
+    case FAV_PENDING: return 0;
+    default: return -1;
+    }
+    atomic_store(&g_favicon_reqs[req], FAV_FREE);
+    return out;
+}

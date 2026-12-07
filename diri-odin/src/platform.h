@@ -179,6 +179,7 @@ int32_t diri_os_device_name(char *out_buf, int32_t buf_cap);
 bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph);
 bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph);
 float diri_os_titlebar_center_y(void);
+float diri_os_traffic_lights_right(void);
 void diri_os_set_ui_zoom(float zoom);
 float diri_os_get_ui_zoom(void);
 float diri_os_first_frame_ms(void);
