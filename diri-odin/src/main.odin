@@ -2110,6 +2110,16 @@ toggle_full_width :: proc(app: ^App_State) {
 }
 
 // Notion-style chat column width: Centered reading measure (680pt) vs Full-width canvas (sheet.w - 56pt)!
+// While the sidebar slides, chat text wraps at the narrower (sidebar-open) width, centred in
+// the moving sheet, so it reflows once instead of on every animation frame.
+chat_wrap_sheet :: proc(sheet: Rect, width, height: f32) -> Rect {
+	sp := g_app.sidebar_open_sp
+	if abs(sp.value - sp.target) < 0.001 do return sheet
+	open_w := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, 1.0, g_app.sidebar_side_sp.value).sheet_r.w
+	w := min(sheet.w, open_w)
+	return Rect{sheet.x + (sheet.w - w) * 0.5, sheet.y, w, sheet.h}
+}
+
 chat_column_rect :: proc(sheet: Rect, full_width_t: f32, is_home: bool) -> (col_x, col_w: f32) {
 	if is_home {
 		w := min(max(260.0, sheet.w - 64.0), 600.0)
@@ -4057,7 +4067,7 @@ app_frame :: proc "c" (
 		28.0,
 	}
 
-	col_x, col_w := chat_column_rect(sheet, g_app.full_width_sp.value, is_home)
+	col_x, col_w := chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
 
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
@@ -6175,7 +6185,7 @@ app_frame :: proc "c" (
 	active_si, _ = find_split_for_agent(&g_app, g_app.active_agent)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
-	col_x, col_w = chat_column_rect(sheet, g_app.full_width_sp.value, is_home)
+	col_x, col_w = chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
@@ -6765,7 +6775,7 @@ app_frame :: proc "c" (
 				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
 			}
 
-			col_x, col_w = chat_column_rect(sheet, g_app.full_width_sp.value, is_home)
+			col_x, col_w = chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
