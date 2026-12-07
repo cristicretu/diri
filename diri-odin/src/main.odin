@@ -4086,8 +4086,8 @@ app_frame :: proc "c" (
 	}
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
-	mode_popup_h := min(height - 80.0, max(f32(len(model_cat) + models_picker_note_count()) * 32 + 12, effort_column_height(model_cat)))
-	mode_popup_r := anchor_popup(mode_btn_r, model_picker_width(model_cat), mode_popup_h, width, height)
+	mode_popup_w, mode_popup_h := model_picker_size(model_cat)
+	mode_popup_r := anchor_popup(mode_btn_r, mode_popup_w, min(height - 80.0, mode_popup_h), width, height)
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -4462,12 +4462,8 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					for i in 0 ..< len(model_cat) {
-						ir := model_picker_row_rect(mode_popup_r, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(i))
-							break
-						}
+					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
+						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(mi))
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -5342,21 +5338,20 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					if col_i := model_picker_column_model(model_cat, int(top.roving_index), g_app.assistant_mode); col_i >= 0 {
-						if e, hit := effort_column_hit(mode_popup_r, model_cat[col_i], ev.x, ev.y); hit {
-							if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
-							effort_select(model_cat[col_i].provider, e)
-							behavior_dismiss_top(&g_app.beh)
-							break
-						}
+					if rv, hit := model_picker_rail_hit(mode_popup_r, model_cat, g_app.assistant_mode, ev.x, ev.y); hit {
+						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(rv))
+						break
 					}
-					for i in 0 ..< len(model_cat) {
-						ir := model_picker_row_rect(mode_popup_r, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							select_model_idx(&g_app, i)
-							behavior_dismiss_top(&g_app.beh)
-							break
-						}
+					if col_i, e, hit := model_picker_effort_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); hit {
+						if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
+						effort_select(model_cat[col_i].provider, e)
+						behavior_dismiss_top(&g_app.beh)
+						break
+					}
+					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
+						select_model_idx(&g_app, mi)
+						behavior_dismiss_top(&g_app.beh)
+						break
 					}
 					if rect_contains(mode_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -5808,6 +5803,7 @@ app_frame :: proc "c" (
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
 					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(g_app.assistant_mode),
 				}) {
+					model_picker_open_reset(&g_app)
 					models_refresh_maybe()
 					trigger_overlay_entrance(&g_app)
 				}
@@ -7213,19 +7209,7 @@ app_frame :: proc "c" (
 			pr := rect_scale_center(mode_popup_r, sc)
 			draw_surface(&dl, pr, 3, 14.0, &th, 2)
 			old := clip_push(&dl, pr)
-			for m, i in model_cat {
-				ir := model_picker_row_rect(mode_popup_r, i)
-				if ov.roving_index == i32(i) do draw_rect(&dl, ir, th.hover_fill, 15.0)
-				draw_agent_logo(&dl, m.logo_id, ir.x + 15.0, ir.y + 15.0, 13.5, agent_logo_tint(m.logo_id, &th))
-				draw_text_ellipsized(&dl, m.label, ir.x + 30.0, ir, max(0, ir.w - 50.0), sm.body_pt - 0.5, (i == g_app.assistant_mode || ov.roving_index == i32(i)) ? th.text : th.text_secondary, .Regular)
-				if i == g_app.assistant_mode {
-					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 15.0, th.text_secondary)
-				}
-			}
-			draw_model_picker_notes(&dl, Rect{mode_popup_r.x, mode_popup_r.y, MODEL_PICKER_COL_W, mode_popup_r.h}, len(model_cat), &th, sm.body_pt - 0.5)
-			if col_i := model_picker_column_model(model_cat, int(ov.roving_index), g_app.assistant_mode); col_i >= 0 {
-				draw_effort_column(&dl, mode_popup_r, model_cat[col_i], mx, my, &th, sm.body_pt - 0.5)
-			}
+			draw_model_picker(&dl, mode_popup_r, model_cat, int(ov.roving_index), g_app.assistant_mode, mx, my, &th, sm.body_pt - 1.0)
 			dl.clip = old
 
 		case ID_CMD_MENU:

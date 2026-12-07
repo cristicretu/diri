@@ -724,7 +724,6 @@ model_provider_title :: proc(p: Agent_Provider) -> string {
 	return ""
 }
 
-@(private = "file")
 model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> string {
 	switch s {
 	case .Ok:          return ""
