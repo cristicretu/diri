@@ -66,6 +66,7 @@ DOC_TITLE  :: 3 // title of an on-disk agent session
 SRC_CLAUDE        :: 1 // ~/.claude/projects/*/<sid>.jsonl
 SRC_CODEX         :: 2 // ~/.codex/sessions/**/rollout-*.jsonl
 SRC_CODEX_HISTORY :: 3 // ~/.codex/history.jsonl only (rollout gone: prompts, no resume)
+SRC_CLAUDE_HISTORY :: 4 // ~/.claude/history.jsonl only (transcript gone: prompts, no resume)
 
 SEARCH_DOC_MAX_BYTES  :: 64 * 1024 // longer messages index their first 64 KiB
 SEARCH_LINE_MAX_BYTES :: 1024 * 1024
@@ -183,6 +184,7 @@ search_db_open :: proc(path: string, read_only := false) -> (Sqlite3, bool) {
 		CREATE TABLE IF NOT EXISTS files(
 			path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
 			offset INTEGER NOT NULL, sid TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS origins(sid TEXT PRIMARY KEY, origin INTEGER NOT NULL);
 	`)
 	if ok && ver != SEARCH_SCHEMA_VERSION {
 		_ = sq_exec(db, fmt.tprintf("PRAGMA user_version=%d", SEARCH_SCHEMA_VERSION))
@@ -1231,6 +1233,96 @@ search_index_codex_history :: proc(db: Sqlite3, path: string, mtime, size: i64, 
 	file_rec_save(db, path, mtime, size, r.line_end, "")
 }
 
+// A bare slash command ("/clear", "/model opus") is not a prompt anyone would search for.
+transcript_is_slash_command :: proc(t: string) -> bool {
+	s := strings.trim_space(t)
+	if len(s) < 2 || s[0] != '/' do return false
+	sp := strings.index_byte(s, ' ')
+	word := sp < 0 ? s[1:] : s[1:sp]
+	for ch in transmute([]u8)word {
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == ':'
+		if !ok do return false
+	}
+	return len(word) > 0 && len(s) <= 48
+}
+
+// `~/.claude/history.jsonl`: {"display","timestamp"(ms),"project","sessionId"} per typed
+// prompt (interactive Claude Code only). Keeps sessions whose transcript is gone, so they
+// still show up in history (prompts-only, not resumable). Lines without a sessionId
+// (older Claude Code) cannot be tied to a session and are skipped.
+search_index_claude_history :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
+	if mu != nil do sync.mutex_lock(mu)
+	defer if mu != nil do sync.mutex_unlock(mu)
+	rec := file_rec_load(db, path)
+	need, from := file_needs_scan(&rec, mtime, size)
+	if !need do return
+	stats.files_parsed += 1
+	_ = sq_exec(db, "BEGIN")
+	defer _ = sq_exec(db, "COMMIT")
+	if from == 0 {
+		ids := make([dynamic]string, 0, 64, context.temp_allocator)
+		if st := sq_prepare(db, "SELECT sid FROM sessions WHERE source=?"); st != nil {
+			sq_bind_i64(st, 1, SRC_CLAUDE_HISTORY)
+			for sqlite3_step(st) == SQLITE_ROW do append(&ids, strings.clone(sq_col_str(st, 0), context.temp_allocator))
+			sqlite3_finalize(st)
+		}
+		for id in ids do session_drop(db, id)
+	}
+
+	r: Jsonl_Reader
+	if !jsonl_reader_open(&r, path, from) do return
+	defer jsonl_reader_close(&r)
+	la: Line_Arena
+	line_arena_init(&la)
+	defer line_arena_end(&la)
+	// Sessions interleave (several terminals at once): keep their accumulators by id.
+	accs := make(map[string]^Session_Acc, 64, context.temp_allocator)
+	order := make([dynamic]^Session_Acc, 0, 64, context.temp_allocator)
+	for {
+		line, ok := jsonl_reader_next(&r)
+		if !ok do break
+		if len(line) == 0 || len(line) > SEARCH_LINE_MAX_BYTES do continue
+		if !strings.contains(line, `"sessionId"`) do continue
+		free_all(la.alloc)
+		tl := claude_history_parse_line(line, la.alloc)
+		if len(tl.sid) == 0 || len(tl.text) == 0 do continue
+		acc, has := accs[tl.sid]
+		if !has {
+			acc = new(Session_Acc, context.temp_allocator)
+			acc^ = Session_Acc{sid = strings.clone(tl.sid, context.temp_allocator), source = SRC_CLAUDE_HISTORY}
+			session_load(db, acc.sid, acc)
+			if !acc.exists do acc.source = SRC_CLAUDE_HISTORY
+			accs[acc.sid] = acc
+			append(&order, acc)
+		}
+		if acc.source != SRC_CLAUDE_HISTORY do continue // the transcript already holds these prompts
+		if len(acc.cwd) == 0 && len(tl.cwd) > 0 do acc.cwd = strings.clone(tl.cwd, context.temp_allocator)
+		session_add_prompt(db, acc, tl.text, tl.ts)
+		stats.prompts_added += 1
+	}
+	for acc in order {
+		if acc.source == SRC_CLAUDE_HISTORY && acc.n_prompts > 0 do session_save(db, acc)
+	}
+	file_rec_save(db, path, mtime, size, r.line_end, "")
+}
+
+// One `~/.claude/history.jsonl` line -> prompt (kind .Prompt), or kind .None for noise.
+claude_history_parse_line :: proc(line: string, allocator := context.temp_allocator) -> Transcript_Line {
+	out: Transcript_Line
+	val, err := json.parse(transmute([]u8)line, allocator = allocator)
+	if err != .None do return out
+	obj, is_o := val.(json.Object)
+	if !is_o do return out
+	text := strings.trim_space(json_obj_str(obj, "display", ""))
+	if transcript_is_noise_prompt(text) || transcript_is_slash_command(text) do return out
+	out.kind = .Prompt
+	out.sid = json_obj_str(obj, "sessionId", "")
+	out.cwd = json_obj_str(obj, "project", "")
+	out.text = text
+	out.ts = json_obj_i64(obj, "timestamp", 0) / 1000
+	return out
+}
+
 // `~/.codex/session_index.jsonl`: Codex's own thread names become session titles.
 search_index_codex_titles :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex) {
 	if mu != nil do sync.mutex_lock(mu)
@@ -1317,6 +1409,11 @@ search_index_transcripts :: proc(db: Sqlite3, home: string, mu: ^sync.Mutex = ni
 	if info, err := os.stat(hist, context.temp_allocator); err == nil {
 		stats.files_seen += 1
 		search_index_codex_history(db, hist, time.time_to_unix(info.modification_time), info.size, mu, &stats)
+	}
+	chist := fmt.tprintf("%s/.claude/history.jsonl", home)
+	if info, err := os.stat(chist, context.temp_allocator); err == nil {
+		stats.files_seen += 1
+		search_index_claude_history(db, chist, time.time_to_unix(info.modification_time), info.size, mu, &stats)
 	}
 	idx := fmt.tprintf("%s/.codex/session_index.jsonl", home)
 	if info, err := os.stat(idx, context.temp_allocator); err == nil {
