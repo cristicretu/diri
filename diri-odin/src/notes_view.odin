@@ -1443,7 +1443,7 @@ draw_note_editable_field :: proc(
 			cx = clamp(cx, x, x + max_w)
 			cy_c := ly + 2.5
 			ch_c := max(10.0, line_h - 5.0)
-			draw_rect(dl, Rect{cx, cy_c, 1.6, ch_c}, th.text, 0.8)
+			if caret_visible(cx, cy_c, 1.6, ch_c) do draw_rect(dl, Rect{cx, cy_c, 1.6, ch_c}, th.text, 0.8)
 			if out_ime_rect != nil {
 				out_ime_rect^ = {cx, cy_c, 2.0, ch_c}
 			}

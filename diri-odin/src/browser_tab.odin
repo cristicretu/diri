@@ -678,7 +678,7 @@ draw_browser_toolbar :: proc(
 		caret_x := clamp(draw_x + total_w + 0.5, txt_x, txt_x + txt_max_w - 1.5)
 		caret_y := ur.y + 5.0
 		caret_h := max(8.0, ur.h - 10.0)
-		draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, th.text, 0.75)
+		if caret_visible(caret_x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, th.text, 0.75)
 		if out_ime_rect != nil {
 			out_ime_rect^ = {caret_x, caret_y, 2.0, caret_h}
 		}

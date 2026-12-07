@@ -2572,6 +2572,31 @@ void diri_os_request_render(void) {
     });
 }
 
+// One-shot delayed redraw (caret blink toggles). Main thread only. Keeps at most the earliest
+// deadline: a later request while an earlier one is pending is dropped, because the earlier frame
+// asks again. A covered or minimized window skips the wake; becoming visible renders anyway.
+static double g_render_after_deadline_ms = 0;
+
+void diri_os_request_render_after(double delay_ms) {
+    if (delay_ms < 1.0) delay_ms = 1.0;
+    double now = now_ms();
+    double at = now + delay_ms;
+    if (g_render_after_deadline_ms > now && g_render_after_deadline_ms <= at + 0.5) return;
+    g_render_after_deadline_ms = at;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
+        if (g_render_after_deadline_ms != at) return; // superseded by an earlier wake
+        g_render_after_deadline_ms = 0;
+        DiriMetalView *v = g_active_view;
+        if (v && ![v isOffScreen]) [v requestFrame];
+    });
+}
+
+bool diri_os_window_is_key(void) {
+    NSWindow *w = g_main_window;
+    if (!w) return true; // headless / tests: behave as the focused window
+    return w.isKeyWindow;
+}
+
 // Browser snapshot texture: browser_bridge.m hands over a WKWebView snapshot when an overlay opens
 // over it, Odin draws it as a kind-4 quad where the live view was, and the live view is hidden so
 // Metal overlays stay on top. One texture: the snapshot of the most recently covered browser.
@@ -3745,6 +3770,11 @@ static void setup_menu(NSString *app_name) {
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     position_traffic_lights((NSWindow *)n.object);
+    diri_os_request_render(); // caret blink restarts / shows
+}
+- (void)windowDidResignKey:(NSNotification *)n {
+    (void)n;
+    diri_os_request_render(); // carets hide while another window is key
 }
 - (void)windowDidChangeScreen:(NSNotification *)n {
     NSWindow *w = (NSWindow *)n.object;
