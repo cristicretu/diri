@@ -4137,7 +4137,8 @@ app_frame :: proc "c" (
 	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	ws_art_count := (!is_home && behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)) ? workspace_collect_session_artifacts(&g_app, g_app.active_agent, &ws_arts) : 0
 	ws_vis_arts := min(ws_art_count, 6)
-	ws_git_h: f32 = g_app.ws_inspect.is_git_repo ? (g_app.ws_inspect.has_pr ? 114.0 : 94.0) : 0.0
+	if ws_art_count > 0 do pr_meta_request(ws_arts[:ws_art_count])
+	_, _, ws_git_h := ws_git_rows(&g_app.ws_inspect)
 	ws_art_h: f32 = 30.0 + f32(max(1, ws_vis_arts)) * 28.0 + 6.0
 	ws_popup_w: f32 = 296.0
 	ws_popup_h: f32 = min(height - 72.0, 134.0 + ws_git_h + ws_art_h + 12.0)
@@ -5385,28 +5386,28 @@ app_frame :: proc "c" (
 						// Live Notion-style toggle (keep popover open so you watch width glide smoothly!)
 						toggle_full_width(&g_app)
 					} else if rect_contains(ed_r, ev.x, ev.y) {
-						ed_app := (g_app.ws_inspect.editor_app_len > 0) ? string(g_app.ws_inspect.editor_app_buf[:g_app.ws_inspect.editor_app_len]) : "Cursor"
-						workspace_open_in_editor(ed_app, ws_cwd)
-						behavior_dismiss_top(&g_app.beh)
+						wi := &g_app.ws_inspect
+						if wi.editor_app_len > 0 || wi.editor_id_len > 0 {
+							workspace_open_in_editor(string(wi.editor_app_buf[:wi.editor_app_len]), string(wi.editor_id_buf[:wi.editor_id_len]), ws_cwd)
+							behavior_dismiss_top(&g_app.beh)
+						}
 					} else if rect_contains(fi_r, ev.x, ev.y) {
 						workspace_open_in_finder(ws_cwd)
 						behavior_dismiss_top(&g_app.beh)
 					} else {
 						gy := ws_popup_r.y + 140.0
-						if g_app.ws_inspect.is_git_repo {
-							pr_y := gy + 30.0
-							pr_h: f32 = g_app.ws_inspect.has_pr ? 48.0 : 28.0
-							pr_r := Rect{ws_popup_r.x + 8, pr_y, ws_popup_r.w - 16, pr_h}
-							if rect_contains(pr_r, ev.x, ev.y) {
-								if g_app.ws_inspect.has_pr && g_app.ws_inspect.pr_url_len > 0 {
-									cu := strings.clone_to_cstring(string(g_app.ws_inspect.pr_url_buf[:g_app.ws_inspect.pr_url_len]), context.temp_allocator)
-									diri_os_open_url(cu)
-									behavior_dismiss_top(&g_app.beh)
-								} else if !g_app.ws_inspect.has_pr && g_app.ws_inspect.compare_url_len > 0 {
-									cu := strings.clone_to_cstring(string(g_app.ws_inspect.compare_url_buf[:g_app.ws_inspect.compare_url_len]), context.temp_allocator)
-									diri_os_open_url(cu)
-									behavior_dismiss_top(&g_app.beh)
-								}
+						wi := &g_app.ws_inspect
+						if wi.is_git_repo {
+							pr_h, cr_h, _ := ws_git_rows(wi)
+							ry := gy + WS_ROW_H
+							if pr_h > 0 && rect_contains(Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 46}, ev.x, ev.y) && wi.pr_url_len > 0 {
+								diri_os_open_url(strings.clone_to_cstring(string(wi.pr_url_buf[:wi.pr_url_len]), context.temp_allocator))
+								behavior_dismiss_top(&g_app.beh)
+							}
+							ry += pr_h
+							if cr_h > 0 && rect_contains(Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}, ev.x, ev.y) {
+								diri_os_open_url(strings.clone_to_cstring(string(wi.compare_url_buf[:wi.compare_url_len]), context.temp_allocator))
+								behavior_dismiss_top(&g_app.beh)
 							}
 							gy += ws_git_h
 						}
@@ -7608,7 +7609,7 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, pr)
 
 			// 1. Header: Device Name + Worktree badge
-			dev_lbl := (g_app.ws_inspect.device_len > 0) ? string(g_app.ws_inspect.device_buf[:g_app.ws_inspect.device_len]) : "Mac"
+			dev_lbl := (g_app.ws_inspect.device_len > 0) ? string(g_app.ws_inspect.device_buf[:g_app.ws_inspect.device_len]) : (g_app.ws_inspect.loading ? "…" : "This Mac")
 			hdr_r := Rect{ws_popup_r.x + 12, ws_popup_r.y + 8, ws_popup_r.w - 24, 24}
 			draw_text_ellipsized(&dl, dev_lbl, hdr_r.x, hdr_r, 170.0, 12.0, th.text_secondary, .Medium)
 			ws_cwd := active_session_cwd(&g_app)
@@ -7625,7 +7626,7 @@ app_frame :: proc "c" (
 			draw_rect(&dl, Rect{ws_popup_r.x + 12, ws_popup_r.y + 70, ws_popup_r.w - 24, 1.0}, th.border)
 
 			// 2. Open in Editor & Open in Finder actions
-			ed_lbl := (g_app.ws_inspect.editor_label_len > 0) ? string(g_app.ws_inspect.editor_label_buf[:g_app.ws_inspect.editor_label_len]) : "Open in Cursor"
+			ed_lbl := (g_app.ws_inspect.editor_label_len > 0) ? string(g_app.ws_inspect.editor_label_buf[:g_app.ws_inspect.editor_label_len]) : "No editor found"
 			ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 74, ws_popup_r.w - 16, 28}
 			if rect_contains(ed_r, mx, my) do draw_rect(&dl, ed_r, th.hover_fill, 8.0)
 			draw_agent_logo(&dl, 5, ed_r.x + 14, ed_r.y + 14, 13.0, th.text_secondary)
@@ -7637,62 +7638,67 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, "Open in Finder", fi_r.x + 28, fi_r, fi_r.w - 38, 12.5, th.text_secondary, .Regular)
 
 			gy := ws_popup_r.y + 140.0
-			// 3. Git Branch, Live PR + CI Checks, and +N -M Diff Changes (T3 Code!)
-			if g_app.ws_inspect.is_git_repo {
+			// 3. Branch, PR + CI checks, Create PR, Changes (T3 Code thread details semantics)
+			wi := &g_app.ws_inspect
+			if wi.is_git_repo {
+				pr_h, cr_h, _ := ws_git_rows(wi)
 				draw_rect(&dl, Rect{ws_popup_r.x + 12, gy - 4, ws_popup_r.w - 24, 1.0}, th.border)
 				br_r := Rect{ws_popup_r.x + 8, gy, ws_popup_r.w - 16, 28}
-				br_lbl := (g_app.ws_inspect.branch_len > 0) ? string(g_app.ws_inspect.branch_buf[:g_app.ws_inspect.branch_len]) : "HEAD"
+				br_lbl := wi.detached ? "Detached HEAD" : string(wi.branch_buf[:wi.branch_len])
 				draw_ui_icon(&dl, .Git_Branch_02, br_r.x + 14, br_r.y + 14, 13.0, th.text_muted)
 				draw_text_ellipsized(&dl, br_lbl, br_r.x + 28, br_r, br_r.w - 36, 12.5, th.text, .Regular)
+				ry := gy + WS_ROW_H
 
-				pr_y := gy + 30.0
-				if g_app.ws_inspect.has_pr {
-					pr_r := Rect{ws_popup_r.x + 8, pr_y, ws_popup_r.w - 16, 48}
+				if pr_h > 0 {
+					pr_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 46}
 					if rect_contains(pr_r, mx, my) do draw_rect(&dl, pr_r, th.hover_fill, 8.0)
-					draw_ui_icon(&dl, .Git_Branch_02, pr_r.x + 14, pr_r.y + 14, 13.0, rgba_hex(0xA78BFA))
-					pr_ttl := (g_app.ws_inspect.pr_title_len > 0) ? string(g_app.ws_inspect.pr_title_buf[:g_app.ws_inspect.pr_title_len]) : "Pull Request"
+					pst := string(wi.pr_state_buf[:wi.pr_state_len])
+					draw_agent_logo(&dl, 7, pr_r.x + 14, pr_r.y + 14, 13.0, agent_logo_tint(7, &th))
+					nbuf: [160]u8
+					pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
 					draw_text_ellipsized(&dl, pr_ttl, pr_r.x + 28, Rect{pr_r.x, pr_r.y + 2, pr_r.w, 22}, pr_r.w - 36, 12.0, th.text, .Regular)
-					nbuf: [24]u8
-					nstr := fmt.bprintf(nbuf[:], "#%d", g_app.ws_inspect.pr_number)
-					sub_r := Rect{pr_r.x + 28, pr_r.y + 24, pr_r.w - 36, 20}
-					draw_text_ellipsized(&dl, nstr, sub_r.x, sub_r, 64, 11.0, th.text_muted, .Mono)
-					if g_app.ws_inspect.pr_checks_failed > 0 {
+					sub_r := Rect{pr_r.x + 28, pr_r.y + 22, pr_r.w - 36, 20}
+					sl := ws_pr_state_label(pst)
+					draw_text_ellipsized(&dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, &th), .Regular)
+					cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
+					if wi.pr_checks_failed > 0 {
 						fbuf: [32]u8
-						fs := fmt.bprintf(fbuf[:], "%d failed", g_app.ws_inspect.pr_checks_failed)
-						draw_text_ellipsized(&dl, fs, sub_r.x + 56, sub_r, 110, 11.0, rgba_hex(0xEF4444), .Regular)
-					} else if g_app.ws_inspect.pr_checks_pend > 0 {
+						draw_text_ellipsized(&dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, 130, 11.0, rgba_hex(0xEF4444), .Regular)
+					} else if wi.pr_checks_pend > 0 {
 						pbuf: [32]u8
-						ps := fmt.bprintf(pbuf[:], "%d running", g_app.ws_inspect.pr_checks_pend)
-						draw_text_ellipsized(&dl, ps, sub_r.x + 56, sub_r, 110, 11.0, rgba_hex(0xF59E0B), .Regular)
-					} else if g_app.ws_inspect.pr_checks_passed > 0 {
-						draw_text_ellipsized(&dl, "Checks passed", sub_r.x + 56, sub_r, 110, 11.0, th.status_active, .Regular)
+						draw_text_ellipsized(&dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, 130, 11.0, rgba_hex(0xF59E0B), .Regular)
+					} else if wi.pr_checks_passed > 0 {
+						draw_text_ellipsized(&dl, "Checks passed", cx, sub_r, 130, 11.0, th.status_active, .Regular)
 					}
-					ch_y := pr_y + 52.0
-					ch_r := Rect{ws_popup_r.x + 8, ch_y, ws_popup_r.w - 16, 28}
-					draw_notes_icon(&dl, ch_r.x + 14, ch_r.y + 14, th.text_muted, 13.0)
-					draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 80, 12.5, th.text_secondary, .Regular)
-					dbuf: [24]u8
-					abuf: [24]u8
-					dstr := fmt.bprintf(dbuf[:], "-%d", g_app.ws_inspect.deletions)
-					astr := fmt.bprintf(abuf[:], "+%d", g_app.ws_inspect.additions)
-					dw := measure_text(dstr, 11.5, .Mono)
-					draw_text_right(&dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
-					draw_text_right(&dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
-				} else {
-					pr_r := Rect{ws_popup_r.x + 8, pr_y, ws_popup_r.w - 16, 28}
-					if g_app.ws_inspect.compare_url_len > 0 && rect_contains(pr_r, mx, my) {
-						draw_rect(&dl, pr_r, th.hover_fill, 8.0)
-					}
-					draw_ui_icon(&dl, .Git_Branch_02, pr_r.x + 14, pr_r.y + 14, 13.0, th.text_muted)
-					draw_text_ellipsized(&dl, "Create PR", pr_r.x + 28, pr_r, pr_r.w - 36, 12.5, th.text_secondary, .Regular)
+					ry += pr_h
+				}
+				if cr_h > 0 {
+					cr_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}
+					if rect_contains(cr_r, mx, my) do draw_rect(&dl, cr_r, th.hover_fill, 8.0)
+					draw_ui_icon(&dl, .Git_Branch_02, cr_r.x + 14, cr_r.y + 14, 13.0, th.text_muted)
+					draw_text_ellipsized(&dl, "Create PR", cr_r.x + 28, cr_r, 90, 12.5, th.text_secondary, .Regular)
+					abuf: [40]u8
+					draw_text_right(&dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), cr_r, 8.0, 11.0, th.text_muted, .Regular)
+					ry += cr_h
+				}
 
-					ch_r := Rect{ws_popup_r.x + 8, pr_y + 30.0, ws_popup_r.w - 16, 28}
-					draw_notes_icon(&dl, ch_r.x + 14, ch_r.y + 14, th.text_muted, 13.0)
-					draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 80, 12.5, th.text_secondary, .Regular)
+				ch_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}
+				draw_notes_icon(&dl, ch_r.x + 14, ch_r.y + 14, th.text_muted, 13.0)
+				draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
+				basis_buf: [120]u8
+				basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
+				if wi.untracked > 0 {
+					ub: [160]u8
+					basis = fmt.bprintf(ub[:], "%s · %d untracked", basis, wi.untracked)
+				}
+				draw_text_ellipsized(&dl, basis, ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0, ch_r, 128, 11.0, th.text_muted, .Regular)
+				if wi.additions + wi.deletions == 0 {
+					draw_text_right(&dl, "None", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+				} else {
 					dbuf: [24]u8
 					abuf: [24]u8
-					dstr := fmt.bprintf(dbuf[:], "-%d", g_app.ws_inspect.deletions)
-					astr := fmt.bprintf(abuf[:], "+%d", g_app.ws_inspect.additions)
+					dstr := fmt.bprintf(dbuf[:], "-%d", wi.deletions)
+					astr := fmt.bprintf(abuf[:], "+%d", wi.additions)
 					dw := measure_text(dstr, 11.5, .Mono)
 					draw_text_right(&dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
 					draw_text_right(&dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
@@ -7700,17 +7706,17 @@ app_frame :: proc "c" (
 				gy += ws_git_h
 			}
 
-			// 4. Diri 1.0 Captured Links & Artifacts (PRs, Linear, Slack, Previews, Links!)
+			// 4. Links found in this thread's messages; PRs show their live GitHub number, title and state.
 			draw_rect(&dl, Rect{ws_popup_r.x + 12, gy - 2, ws_popup_r.w - 24, 1.0}, th.border)
 			albl_r := Rect{ws_popup_r.x + 12, gy + 4, ws_popup_r.w - 24, 22}
-			draw_text_ellipsized(&dl, "Captured links", albl_r.x, albl_r, 150, 11.0, th.text_muted, .Medium)
+			draw_text_ellipsized(&dl, "Links in this thread", albl_r.x, albl_r, 170, 11.0, th.text_muted, .Medium)
 			if ws_art_count > 0 {
 				cbuf: [12]u8
 				draw_text_right(&dl, fmt.bprintf(cbuf[:], "%d", ws_art_count), albl_r, 0, 11.0, th.text_muted, .Mono)
 			}
 			ay := gy + 28.0
 			if ws_vis_arts == 0 {
-				draw_text_ellipsized(&dl, "No links captured yet", ws_popup_r.x + 12, Rect{ws_popup_r.x + 12, ay, ws_popup_r.w - 24, 24}, ws_popup_r.w - 24, 11.5, th.text_muted, .Regular)
+				draw_text_ellipsized(&dl, "No links yet", ws_popup_r.x + 12, Rect{ws_popup_r.x + 12, ay, ws_popup_r.w - 24, 24}, ws_popup_r.w - 24, 11.5, th.text_muted, .Regular)
 			} else {
 				for ai in 0 ..< ws_vis_arts {
 					art := &ws_arts[ai]
@@ -7720,25 +7726,24 @@ app_frame :: proc "c" (
 					lid := artifact_brand_logo_id(art)
 					if lid >= 7 {
 						draw_agent_logo(&dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, &th))
+					} else if art.kind == .Preview {
+						draw_browser_icon(&dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
 					} else {
-						switch art.kind {
-						case .Pull_Request:
-							draw_agent_logo(&dl, 7, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(7, &th))
-						case .Linear_Issue:
-							draw_agent_logo(&dl, 9, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(9, &th))
-						case .Slack_Thread:
-							draw_agent_logo(&dl, 8, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(8, &th))
-						case .Notion_Doc:
-							draw_agent_logo(&dl, 10, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(10, &th))
-						case .Figma_File:
-							draw_agent_logo(&dl, 11, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(11, &th))
-						case .Preview:
-							draw_browser_icon(&dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
-						case .Link:
-							draw_browser_icon(&dl, ar.x + 14, ar.y + 13, ahov ? th.text : th.text_muted, 12.5)
+						draw_browser_icon(&dl, ar.x + 14, ar.y + 13, ahov ? th.text : th.text_muted, 12.5)
+					}
+					lbl := artifact_label(art)
+					state_w: f32 = 0
+					if art.kind == .Pull_Request {
+						if pm := pr_meta_find(artifact_url(art)); pm != nil && pm.ok {
+							lb: [180]u8
+							lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
+							st := pr_meta_state(pm)
+							sl := ws_pr_state_label(st)
+							state_w = measure_text(sl, 11.0, .Regular) + 10.0
+							draw_text_right(&dl, sl, ar, 8.0, 11.0, ws_pr_state_color(st, &th), .Regular)
 						}
 					}
-					draw_text_ellipsized(&dl, artifact_label(art), ar.x + 28, ar, ar.w - 36, 12.0, ahov ? th.text : th.text_secondary, .Regular)
+					draw_text_ellipsized(&dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)
 				}
 			}
 			dl.clip = old

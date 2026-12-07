@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -336,33 +337,127 @@ Workspace_Inspect_State :: struct {
 	pr_checks_pend:   int,
 	compare_url_buf:  [256]u8,
 	compare_url_len:  int,
+	editor_id_buf:    [24]u8,
+	editor_id_len:    int,
+	detached:         bool,
+	base_buf:         [96]u8, // comparison base, e.g. "origin/main"
+	base_len:         int,
+	changes_vs_base:  bool,   // false: totals are uncommitted changes against HEAD
+	is_default:       bool,   // current branch is the base branch
+	ahead:            int,    // commits on HEAD not in base
+	can_create_pr:    bool,
+	pr_state_buf:     [16]u8, // OPEN / MERGED / CLOSED
+	pr_state_len:     int,
+	untracked:        int,    // untracked files, shown separately from the line counts
 	scanned_at_sec:   f32,
 	loading:          bool,
 }
 
-workspace_detect_editor :: proc(out_label: []u8, out_app: []u8) -> (int, int) {
-	cands := [3][2]string{
-		{"Open in Cursor", "Cursor"},
-		{"Open in VS Code", "Visual Studio Code"},
-		{"Open in Zed", "Zed"},
+// ── Editors (mirrors T3 Code's catalog + discovery: PATH, /Applications, ~/Applications) ──
+
+Editor_Spec :: struct {
+	id:    string,
+	label: string,
+	app:   string, // macOS bundle name without .app
+	cli:   string, // command-line launcher
+}
+
+EDITOR_CATALOG := [?]Editor_Spec{
+	{"cursor", "Cursor", "Cursor", "cursor"},
+	{"trae", "Trae", "Trae", "trae"},
+	{"kiro", "Kiro", "Kiro", "kiro"},
+	{"vscode", "VS Code", "Visual Studio Code", "code"},
+	{"vscode-insiders", "VS Code Insiders", "Visual Studio Code - Insiders", "code-insiders"},
+	{"vscodium", "VSCodium", "VSCodium", "codium"},
+	{"zed", "Zed", "Zed", ""}, // PATH `zed` is often OpenZFS's daemon: trust the bundle only
+	{"antigravity", "Antigravity", "Antigravity", "antigravity"},
+	{"windsurf", "Windsurf", "Windsurf", "windsurf"},
+	{"idea", "IntelliJ IDEA", "IntelliJ IDEA", "idea"},
+	{"webstorm", "WebStorm", "WebStorm", "webstorm"},
+	{"pycharm", "PyCharm", "PyCharm", "pycharm"},
+	{"goland", "GoLand", "GoLand", "goland"},
+	{"rustrover", "RustRover", "RustRover", "rustrover"},
+	{"clion", "CLion", "CLion", "clion"},
+	{"xcode", "Xcode", "Xcode", ""},
+}
+
+workspace_find_app_bundle :: proc(app: string) -> string {
+	if len(app) == 0 do return ""
+	home := os.get_env("HOME", context.temp_allocator)
+	for dir in ([2]string{"/Applications", fmt.tprintf("%s/Applications", home)}) {
+		p := fmt.tprintf("%s/%s.app", dir, app)
+		if os.exists(p) do return p
 	}
-	for c in cands {
-		app_path := fmt.tprintf("/Applications/%s.app", c[1])
-		if os.exists(app_path) {
-			ln := min(len(c[0]), len(out_label))
-			an := min(len(c[1]), len(out_app))
-			copy(out_label[:ln], c[0][:ln])
-			copy(out_app[:an], c[1][:an])
-			return ln, an
+	return ""
+}
+
+// Full path of a CLI. A GUI app started from Finder has a minimal PATH, so search the usual
+// install dirs too; a bare name would silently fail to spawn.
+workspace_find_bin :: proc(bin: string) -> string {
+	if len(bin) == 0 do return ""
+	home := os.get_env("HOME", context.temp_allocator)
+	dirs := [7]string{
+		"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+		fmt.tprintf("%s/.local/bin", home), fmt.tprintf("%s/.bun/bin", home), fmt.tprintf("%s/.cargo/bin", home),
+	}
+	for dir in dirs {
+		p := fmt.tprintf("%s/%s", dir, bin)
+		if os.exists(p) && !os.is_dir(p) do return p
+	}
+	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
+		for seg in strings.split_iterator(&path_env, ":") {
+			if len(seg) == 0 do continue
+			p := fmt.tprintf("%s/%s", seg, bin)
+			if os.exists(p) && !os.is_dir(p) do return p
 		}
 	}
-	lbl := "Open in Finder"
-	app := "Finder"
-	ln := min(len(lbl), len(out_label))
-	an := min(len(app), len(out_app))
-	copy(out_label[:ln], lbl[:ln])
-	copy(out_app[:an], app[:an])
-	return ln, an
+	return ""
+}
+
+workspace_editor_installed :: proc(e: Editor_Spec) -> bool {
+	if len(workspace_find_app_bundle(e.app)) > 0 do return true
+	bin := workspace_find_bin(e.cli)
+	if len(bin) == 0 do return false
+	// A launcher symlinked into some other app's bundle is not this editor
+	// (e.g. /usr/local/bin/cursor -> "Grok Build.app/.../bin/code").
+	real, err := os.get_absolute_path(bin, context.temp_allocator)
+	if err == nil {
+		if lnk, lerr := os.read_link(bin, context.temp_allocator); lerr == nil do real = lnk
+	}
+	if i := strings.index(real, ".app/"); i >= 0 {
+		return strings.has_suffix(real[:i + 4], fmt.tprintf("/%s.app", e.app))
+	}
+	return true
+}
+
+workspace_last_editor_path :: proc() -> string {
+	return fmt.tprintf("%s/last-editor", diri_ensure_data_dir())
+}
+
+workspace_remember_editor :: proc(id: string) {
+	if len(id) == 0 do return
+	_ = os.write_entire_file(workspace_last_editor_path(), transmute([]u8)id)
+}
+
+// Preferred editor: the last one used if still installed, else the first installed in catalog order.
+workspace_detect_editor :: proc(out_label: []u8, out_app: []u8, out_id: []u8) -> (int, int, int) {
+	last := ""
+	if raw, err := os.read_entire_file_from_path(workspace_last_editor_path(), context.temp_allocator); err == nil {
+		last = strings.trim_space(string(raw))
+	}
+	pick := -1
+	for e, i in EDITOR_CATALOG {
+		if !workspace_editor_installed(e) do continue
+		if e.id == last { pick = i; break }
+		if pick < 0 do pick = i
+	}
+	if pick < 0 do return 0, 0, 0
+	e := EDITOR_CATALOG[pick]
+	lbl := fmt.tprintf("Open in %s", e.label)
+	ln := min(len(lbl), len(out_label)); copy(out_label[:ln], lbl[:ln])
+	an := min(len(e.app), len(out_app)); copy(out_app[:an], e.app[:an])
+	idn := min(len(e.id), len(out_id)); copy(out_id[:idn], e.id[:idn])
+	return ln, an, idn
 }
 
 // Parses `git diff --shortstat` output (" 4 files changed, 128 insertions(+), 19 deletions(-)")
@@ -404,128 +499,330 @@ workspace_normalize_github_remote :: proc(raw: string, out_buf: []u8) -> string 
 	return ""
 }
 
-// Runs OFF the main thread (GCD background queue!) to gather git diff stats, remote compare URL, and GitHub PR + CI checks.
+// Sums `git diff-index --numstat` output. Binary files ("-\t-") count as 0, like T3 Code.
+workspace_parse_numstat :: proc(out_txt: string) -> (files, adds, dels: int) {
+	rest := out_txt
+	for line in strings.split_lines_iterator(&rest) {
+		f1 := strings.index_byte(line, '\t')
+		if f1 <= 0 do continue
+		f2 := strings.index_byte(line[f1 + 1:], '\t')
+		if f2 < 0 do continue
+		files += 1
+		if a, ok := strconv.parse_int(line[:f1]); ok do adds += a
+		if d, ok := strconv.parse_int(line[f1 + 1:f1 + 1 + f2]); ok do dels += d
+	}
+	return
+}
+
+ws_run :: proc(cwd: string, cmd: []string, env: []string = nil) -> (string, bool) {
+	st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = cwd, command = cmd, env = env}, context.temp_allocator)
+	if err != nil || !st.exited || st.exit_code != 0 do return "", false
+	return strings.trim_right(string(stdout), "\r\n"), true
+}
+
+ws_set :: proc(buf: []u8, n: ^int, v: string) {
+	k := min(len(v), len(buf))
+	copy(buf[:k], v[:k])
+	n^ = k
+}
+
+// Runs OFF the main thread. Mirrors T3 Code's thread details card: every value comes from the
+// thread's own working directory (its worktree when it has one).
 workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	out^ = {}
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	cn := min(len(clean), len(out.cwd_buf))
-	if cn > 0 do copy(out.cwd_buf[:cn], clean[:cn])
-	out.cwd_len = cn
+	ws_set(out.cwd_buf[:], &out.cwd_len, clean)
 
-	when ODIN_OS == .Darwin {
-		dn := int(diri_os_device_name(raw_data(out.device_buf[:]), i32(len(out.device_buf))))
-		if dn > 0 do out.device_len = min(dn, len(out.device_buf))
-	}
-	if out.device_len == 0 {
-		copy(out.device_buf[:], "Mac")
-		out.device_len = 3
-	}
-	out.editor_label_len, out.editor_app_len = workspace_detect_editor(out.editor_label_buf[:], out.editor_app_buf[:])
-	if len(clean) == 0 do return
-
-	// 1. Instant git branch check (pure filesystem!)
-	cs: Checkout_State
-	checkout_sync_for_path(&cs, clean)
-	out.is_git_repo = cs.is_git_repo
-	if br := checkout_current_branch(&cs); len(br) > 0 {
-		bn := min(len(br), len(out.branch_buf))
-		copy(out.branch_buf[:bn], br[:bn])
-		out.branch_len = bn
-	}
-	if !out.is_git_repo do return
-
-	// 2. Unstaged + staged diff shortstat
-	for cached in ([2]bool{false, true}) {
-		cmd := cached ? []string{"git", "-C", clean, "diff", "--cached", "--shortstat"} : []string{"git", "-C", clean, "diff", "--shortstat"}
-		st, stdout, _, err := os.process_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
-		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
-			f, a, d := workspace_parse_git_shortstat(string(stdout))
-			out.changed_files += f
-			out.additions += a
-			out.deletions += d
+	// 1. Machine name: the friendly ComputerName ("MacBook Pro"), not the network hostname.
+	if name, ok := ws_run("", {"/usr/sbin/scutil", "--get", "ComputerName"}); ok && len(name) > 0 {
+		ws_set(out.device_buf[:], &out.device_len, name)
+	} else {
+		when ODIN_OS == .Darwin {
+			dn := int(diri_os_device_name(raw_data(out.device_buf[:]), i32(len(out.device_buf))))
+			if dn > 0 do out.device_len = min(dn, len(out.device_buf))
 		}
 	}
 
-	// 3. Remote URL -> GitHub compare URL for 1-click "Create PR"
-	{
-		st, stdout, _, err := os.process_exec(
-			os.Process_Desc{command = {"git", "-C", clean, "remote", "get-url", "origin"}},
-			context.temp_allocator,
-		)
-		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
-			rbuf: [200]u8
-			gh := workspace_normalize_github_remote(string(stdout), rbuf[:])
-			if len(gh) > 0 && out.branch_len > 0 {
-				br := string(out.branch_buf[:out.branch_len])
-				cu := fmt.bprintf(out.compare_url_buf[:], "%s/compare/%s?expand=1", gh, br)
-				out.compare_url_len = len(cu)
+	// 2. Preferred installed editor.
+	out.editor_label_len, out.editor_app_len, out.editor_id_len = workspace_detect_editor(out.editor_label_buf[:], out.editor_app_buf[:], out.editor_id_buf[:])
+	if len(clean) == 0 || !os.exists(clean) do return
+
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return
+
+	// 3. Branch: `git status --porcelain=2 --branch` (detached HEAD -> no branch).
+	status, ok := ws_run(clean, {git, "status", "--porcelain=2", "--branch", "--untracked-files=normal"})
+	if !ok do return
+	out.is_git_repo = true
+	rest := status
+	for line in strings.split_lines_iterator(&rest) {
+		if strings.has_prefix(line, "# branch.head ") {
+			head := line[len("# branch.head "):]
+			if head == "(detached)" || head == "(unknown)" {
+				out.detached = true
+			} else {
+				ws_set(out.branch_buf[:], &out.branch_len, head)
+			}
+		}
+	}
+	branch := string(out.branch_buf[:out.branch_len])
+
+	// 4. PR for this branch via the gh CLI (full path: Finder-launched apps lack Homebrew on PATH).
+	pr_base := ""
+	gh := workspace_find_bin("gh")
+	if len(gh) > 0 && len(branch) > 0 {
+		if js, jok := ws_run(clean, {gh, "pr", "view", "--json", "number,title,url,state,baseRefName,statusCheckRollup"}); jok && len(js) > 2 {
+			if val, jerr := json.parse(transmute([]u8)js); jerr == .None {
+				defer json.destroy_value(val)
+				if obj, is_o := val.(json.Object); is_o {
+					workspace_apply_pr_json(obj, out)
+					if out.has_pr do pr_base = strings.clone(json_obj_str(obj, "baseRefName", ""), context.temp_allocator)
+				}
 			}
 		}
 	}
 
-	// 4. Optional `gh pr view` for current branch PR title, number, URL, and CI check rollup
-	{
-		st, stdout, _, err := os.process_exec(
-			os.Process_Desc{
-				working_dir = clean,
-				command = {"gh", "pr", "view", "--json", "number,title,url,statusCheckRollup"},
-			},
-			context.temp_allocator,
-		)
-		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 2 {
-			if val, jerr := json.parse(stdout); jerr == .None {
-				defer json.destroy_value(val)
-				if obj, is_o := val.(json.Object); is_o {
-					num := json_obj_int(obj, "number", 0)
-					ttl := json_obj_str(obj, "title", "")
-					url := json_obj_str(obj, "url", "")
-					if num > 0 {
-						out.has_pr = true
-						out.pr_number = num
-						tn := min(len(ttl), len(out.pr_title_buf))
-						if tn > 0 do copy(out.pr_title_buf[:tn], ttl[:tn])
-						out.pr_title_len = tn
-						un := min(len(url), len(out.pr_url_buf))
-						if un > 0 do copy(out.pr_url_buf[:un], url[:un])
-						out.pr_url_len = un
+	// 5. Base branch: the PR's base, else origin/HEAD, else origin/main|master, else main|master.
+	base := ""
+	if len(pr_base) > 0 {
+		for cand in ([2]string{fmt.tprintf("origin/%s", pr_base), pr_base}) {
+			if _, vok := ws_run(clean, {git, "rev-parse", "--verify", "--quiet", cand}); vok { base = cand; break }
+		}
+	}
+	if len(base) > 0 {
+	} else if sym, sok := ws_run(clean, {git, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}); sok && strings.has_prefix(sym, "refs/remotes/") {
+		base = sym[len("refs/remotes/"):]
+	} else {
+		for cand in ([4]string{"origin/main", "origin/master", "main", "master"}) {
+			if _, vok := ws_run(clean, {git, "rev-parse", "--verify", "--quiet", cand}); vok { base = cand; break }
+		}
+	}
+	ws_set(out.base_buf[:], &out.base_len, base)
+	base_short := base
+	if sl := strings.index_byte(base, '/'); sl >= 0 do base_short = base[sl + 1:]
+	out.is_default = len(branch) > 0 && branch == base_short
 
-						if cv, has_c := obj["statusCheckRollup"]; has_c {
-							if carr, is_a := cv.(json.Array); is_a {
-								for item in carr {
-									cobj, is_co := item.(json.Object)
-									if !is_co do continue
-									conc := strings.to_upper(json_obj_str(cobj, "conclusion", ""), context.temp_allocator)
-									state := strings.to_upper(json_obj_str(cobj, "state", ""), context.temp_allocator)
-									status := strings.to_upper(json_obj_str(cobj, "status", ""), context.temp_allocator)
-									if conc == "FAILURE" || conc == "TIMED_OUT" || conc == "CANCELLED" || state == "FAILURE" || state == "ERROR" {
-										out.pr_checks_failed += 1
-									} else if conc == "SUCCESS" || conc == "NEUTRAL" || conc == "SKIPPED" || state == "SUCCESS" {
-										out.pr_checks_passed += 1
-									} else if status == "IN_PROGRESS" || status == "QUEUED" || state == "PENDING" {
-										out.pr_checks_pend += 1
-									}
-								}
-							}
-						}
-					}
+	merge_base := "HEAD"
+	head_sha, _ := ws_run(clean, {git, "rev-parse", "HEAD"})
+	if len(base) > 0 {
+		// A merge-base equal to HEAD (e.g. on main itself) means only uncommitted work differs.
+		if mb, mok := ws_run(clean, {git, "merge-base", base, "HEAD"}); mok && len(mb) > 0 && mb != head_sha do merge_base = mb
+		if cnt, cok := ws_run(clean, {git, "rev-list", "--count", fmt.tprintf("%s..HEAD", base)}); cok {
+			out.ahead, _ = strconv.parse_int(cnt)
+		}
+	}
+
+	// 6. Changes since the merge-base (committed + staged + unstaged, tracked files). Untracked
+	//    files are counted separately: agent output folders would otherwise swamp the totals.
+	if ns, nok := ws_run(clean, {git, "diff-index", "-M", "--numstat", merge_base, "--"}); nok {
+		out.changed_files, out.additions, out.deletions = workspace_parse_numstat(ns)
+		out.changes_vs_base = merge_base != "HEAD"
+	}
+	if out.additions + out.deletions == 0 && merge_base != "HEAD" {
+		if ns, nok := ws_run(clean, {git, "diff-index", "-M", "--numstat", "HEAD", "--"}); nok {
+			out.changed_files, out.additions, out.deletions = workspace_parse_numstat(ns)
+			out.changes_vs_base = false
+		}
+	}
+	rest2 := status
+	for line in strings.split_lines_iterator(&rest2) {
+		if strings.has_prefix(line, "? ") do out.untracked += 1
+	}
+
+	// 7. Remote -> compare URL (used by Create PR).
+	if remote, rok := ws_run(clean, {git, "remote", "get-url", "origin"}); rok && len(branch) > 0 {
+		rbuf: [200]u8
+		gh_url := workspace_normalize_github_remote(remote, rbuf[:])
+		if len(gh_url) > 0 {
+			cu := len(base_short) > 0 ? fmt.bprintf(out.compare_url_buf[:], "%s/compare/%s...%s?expand=1", gh_url, base_short, branch) : fmt.bprintf(out.compare_url_buf[:], "%s/compare/%s?expand=1", gh_url, branch)
+			out.compare_url_len = len(cu)
+		}
+	}
+
+	// On the default branch only an open PR is meaningful (T3 Code rule).
+	if out.has_pr && out.is_default && string(out.pr_state_buf[:out.pr_state_len]) != "OPEN" {
+		out.has_pr = false
+	}
+	open_pr := out.has_pr && string(out.pr_state_buf[:out.pr_state_len]) == "OPEN"
+	// Create PR only where it can succeed: a named non-default branch, ahead of base, no open PR.
+	out.can_create_pr = !out.detached && len(branch) > 0 && !out.is_default && out.ahead > 0 && !open_pr && out.compare_url_len > 0
+}
+
+workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State) {
+	num := json_obj_int(obj, "number", 0)
+	if num <= 0 do return
+	out.has_pr = true
+	out.pr_number = num
+	ws_set(out.pr_title_buf[:], &out.pr_title_len, json_obj_str(obj, "title", ""))
+	ws_set(out.pr_url_buf[:], &out.pr_url_len, json_obj_str(obj, "url", ""))
+	ws_set(out.pr_state_buf[:], &out.pr_state_len, strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator))
+	if cv, has_c := obj["statusCheckRollup"]; has_c {
+		if carr, is_a := cv.(json.Array); is_a {
+			for item in carr {
+				cobj, is_co := item.(json.Object)
+				if !is_co do continue
+				conc := strings.to_upper(json_obj_str(cobj, "conclusion", ""), context.temp_allocator)
+				cst := strings.to_upper(json_obj_str(cobj, "state", ""), context.temp_allocator)
+				status_s := strings.to_upper(json_obj_str(cobj, "status", ""), context.temp_allocator)
+				if conc == "FAILURE" || conc == "TIMED_OUT" || conc == "CANCELLED" || cst == "FAILURE" || cst == "ERROR" {
+					out.pr_checks_failed += 1
+				} else if conc == "SUCCESS" || conc == "NEUTRAL" || conc == "SKIPPED" || cst == "SUCCESS" {
+					out.pr_checks_passed += 1
+				} else if status_s == "IN_PROGRESS" || status_s == "QUEUED" || cst == "PENDING" {
+					out.pr_checks_pend += 1
 				}
 			}
 		}
 	}
 }
 
-workspace_open_in_editor :: proc(app_name, cwd: string) {
+workspace_open_in_editor :: proc(app_name, editor_id, cwd: string) {
 	if len(cwd) == 0 do return
-	if len(app_name) > 0 && app_name != "Finder" {
-		_, _ = os.process_start(os.Process_Desc{command = {"open", "-a", app_name, cwd}})
+	if len(app_name) > 0 && len(workspace_find_app_bundle(app_name)) > 0 {
+		_, _ = os.process_start(os.Process_Desc{command = {"/usr/bin/open", "-a", app_name, cwd}})
 	} else {
-		_, _ = os.process_start(os.Process_Desc{command = {"open", cwd}})
+		for e in EDITOR_CATALOG {
+			if e.id != editor_id do continue
+			if bin := workspace_find_bin(e.cli); len(bin) > 0 {
+				_, _ = os.process_start(os.Process_Desc{command = {bin, cwd}})
+				break
+			}
+		}
 	}
+	workspace_remember_editor(editor_id)
+}
+
+// Row heights of the popover's git section, shared by geometry, drawing and hit-testing.
+WS_ROW_H :: 30.0
+WS_PR_ROW_H :: 50.0
+
+ws_git_rows :: proc(w: ^Workspace_Inspect_State) -> (pr_h, create_h, total: f32) {
+	if !w.is_git_repo do return 0, 0, 0
+	pr_h = w.has_pr ? WS_PR_ROW_H : 0
+	create_h = w.can_create_pr ? WS_ROW_H : 0
+	total = WS_ROW_H + pr_h + create_h + WS_ROW_H + 6.0 // branch + PR + create + changes
+	return
+}
+
+ws_pr_state_color :: proc(state: string, th: ^Theme) -> Color {
+	switch state {
+	case "OPEN":   return th.status_active
+	case "MERGED": return rgba_hex(0xA78BFA)
+	case "CLOSED": return rgba_hex(0xEF4444)
+	}
+	return th.text_muted
+}
+
+ws_pr_state_label :: proc(state: string) -> string {
+	switch state {
+	case "OPEN":   return "Open"
+	case "MERGED": return "Merged"
+	case "CLOSED": return "Closed"
+	case "DRAFT":  return "Draft"
+	}
+	return ""
+}
+
+// ── Live PR metadata for links in the thread ─────────────────────────────────
+// A PR URL in a message is only a claim; `gh pr view <url>` supplies its real number, title and
+// state (open/merged/closed/draft). Fetched off the main thread, cached for the session.
+
+PR_META_CAP :: 48
+PR_META_BATCH :: 8
+
+PR_Meta :: struct {
+	url_buf:   [256]u8,
+	url_len:   int,
+	number:    int,
+	title_buf: [120]u8,
+	title_len: int,
+	state_buf: [12]u8, // OPEN / MERGED / CLOSED / DRAFT
+	state_len: int,
+	done:      bool,   // fetched (ok or not)
+	ok:        bool,
+}
+
+g_pr_meta:           [PR_META_CAP]PR_Meta
+g_pr_meta_count:     int
+g_pr_bg_jobs:        [PR_META_BATCH]PR_Meta
+g_pr_bg_job_count:   int
+g_pr_bg_in_flight:   bool
+
+pr_meta_find :: proc(url: string) -> ^PR_Meta {
+	for i in 0 ..< g_pr_meta_count {
+		m := &g_pr_meta[i]
+		if string(m.url_buf[:m.url_len]) == url do return m
+	}
+	return nil
+}
+
+pr_meta_title :: proc(m: ^PR_Meta) -> string { return string(m.title_buf[:m.title_len]) }
+pr_meta_state :: proc(m: ^PR_Meta) -> string { return string(m.state_buf[:m.state_len]) }
+
+// Queue PR URLs that have no metadata yet; starts one background batch at a time.
+pr_meta_request :: proc(arts: []Captured_Artifact) {
+	if g_pr_bg_in_flight || len(workspace_find_bin("gh")) == 0 do return
+	g_pr_bg_job_count = 0
+	for &a in arts {
+		if a.kind != .Pull_Request do continue
+		u := artifact_url(&a)
+		if pr_meta_find(u) != nil do continue
+		if g_pr_bg_job_count >= PR_META_BATCH do break
+		j := &g_pr_bg_jobs[g_pr_bg_job_count]
+		j^ = {}
+		ws_set(j.url_buf[:], &j.url_len, u)
+		g_pr_bg_job_count += 1
+	}
+	if g_pr_bg_job_count == 0 do return
+	// Reserve cache slots now so the same URLs are not queued again while in flight.
+	for i in 0 ..< g_pr_bg_job_count {
+		if g_pr_meta_count >= PR_META_CAP {
+			copy(g_pr_meta[:PR_META_CAP - 1], g_pr_meta[1:]) // drop oldest
+			g_pr_meta_count -= 1
+		}
+		g_pr_meta[g_pr_meta_count] = g_pr_bg_jobs[i]
+		g_pr_meta_count += 1
+	}
+	g_pr_bg_in_flight = true
+	diri_os_dispatch_async_bg(pr_meta_bg_work, pr_meta_bg_done, nil)
+}
+
+pr_meta_bg_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	gh := workspace_find_bin("gh")
+	for i in 0 ..< g_pr_bg_job_count {
+		j := &g_pr_bg_jobs[i]
+		j.done = true
+		js, ok := ws_run("", {gh, "pr", "view", string(j.url_buf[:j.url_len]), "--json", "number,title,state,isDraft"})
+		if !ok do continue
+		val, jerr := json.parse(transmute([]u8)js)
+		if jerr != .None do continue
+		defer json.destroy_value(val)
+		obj, is_o := val.(json.Object)
+		if !is_o do continue
+		j.number = json_obj_int(obj, "number", 0)
+		ws_set(j.title_buf[:], &j.title_len, json_obj_str(obj, "title", ""))
+		state := strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator)
+		if state == "OPEN" && json_obj_bool(obj, "isDraft", false) do state = "DRAFT"
+		ws_set(j.state_buf[:], &j.state_len, state)
+		j.ok = j.number > 0
+	}
+}
+
+pr_meta_bg_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	for i in 0 ..< g_pr_bg_job_count {
+		j := &g_pr_bg_jobs[i]
+		if m := pr_meta_find(string(j.url_buf[:j.url_len])); m != nil do m^ = j^
+	}
+	g_pr_bg_in_flight = false
+	diri_os_request_render()
 }
 
 workspace_open_in_finder :: proc(cwd: string) {
 	if len(cwd) == 0 do return
-	_, _ = os.process_start(os.Process_Desc{command = {"open", cwd}})
+	_, _ = os.process_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
 }
 
 // ── Automated Workspace & Diri 1.0 Artifact Capture Proofs ─────────────────────
@@ -562,4 +859,52 @@ test_workspace_artifacts_and_git_shortstat :: proc(t: ^testing.T) {
 	// GitHub remote normalizer
 	rbuf: [128]u8
 	testing.expect_value(t, workspace_normalize_github_remote("git@github.com:anaralabs/anara.git\n", rbuf[:]), "https://github.com/anaralabs/anara")
+}
+
+@(test)
+test_workspace_inspect_real_repo :: proc(t: ^testing.T) {
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return
+	root := fmt.tprintf("%s/diri-ws-test-%d-%d", os.get_env("TMPDIR", context.temp_allocator), os.get_pid(), diri_now_unix())
+	defer os.remove_all(root)
+	_ = os.make_directory_all(root)
+	run :: proc(cwd: string, cmd: []string) { _, _ = ws_run(cwd, cmd) }
+	run(root, {git, "init", "-q", "-b", "main"})
+	run(root, {git, "config", "user.email", "t@t"})
+	run(root, {git, "config", "user.name", "t"})
+	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", root), transmute([]u8)string("one\ntwo\n"))
+	run(root, {git, "add", "."})
+	run(root, {git, "commit", "-q", "-m", "init"})
+
+	// On main with an uncommitted edit: changes are "uncommitted", no Create PR.
+	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", root), transmute([]u8)string("one\ntwo\nthree\n"))
+	w: Workspace_Inspect_State
+	workspace_inspect_cwd_bg(root, &w)
+	testing.expect(t, w.is_git_repo, "repo detected")
+	testing.expect_value(t, string(w.branch_buf[:w.branch_len]), "main")
+	testing.expect(t, w.is_default, "main is the base branch")
+	testing.expect(t, !w.changes_vs_base, "on main the diff is uncommitted work")
+	testing.expect_value(t, w.additions, 1)
+	testing.expect(t, !w.can_create_pr, "never offer a PR from the default branch")
+
+	// Feature branch: one commit + one untracked file, all counted against main.
+	run(root, {git, "checkout", "-q", "-b", "feat"})
+	run(root, {git, "commit", "-q", "-am", "three"})
+	_ = os.write_entire_file(fmt.tprintf("%s/new.txt", root), transmute([]u8)string("x\ny\n"))
+	workspace_inspect_cwd_bg(root, &w)
+	testing.expect_value(t, string(w.branch_buf[:w.branch_len]), "feat")
+	testing.expect(t, w.changes_vs_base, "branch changes are measured from the merge-base")
+	testing.expect_value(t, string(w.base_buf[:w.base_len]), "main")
+	testing.expect_value(t, w.additions, 1) // the committed line; untracked files are counted apart
+	testing.expect_value(t, w.untracked, 1)
+	testing.expect_value(t, w.ahead, 1)
+	testing.expect(t, !w.can_create_pr, "no GitHub remote -> no Create PR")
+	// The real index must not pick up the untracked file.
+	staged, _ := ws_run(root, {git, "diff", "--cached", "--name-only"})
+	testing.expect_value(t, staged, "")
+
+	f, a, d := workspace_parse_numstat("3\t1\tsrc/a.odin\n-\t-\timg.png\n")
+	testing.expect_value(t, f, 2)
+	testing.expect_value(t, a, 3)
+	testing.expect_value(t, d, 1)
 }
