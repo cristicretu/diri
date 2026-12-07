@@ -706,6 +706,9 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 
+	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
+	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	sid := thread_provider_sid(th, spec.provider)
 	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:])
@@ -1747,6 +1750,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
+	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
 
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
@@ -1882,6 +1886,7 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 }
 
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx >= 0 {
 		th := &d.state.threads[tidx]

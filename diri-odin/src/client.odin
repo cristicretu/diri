@@ -315,6 +315,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "agent_event":
+		if agent_events_ingest_wire(obj) {
+			c.dirty_version += 1
+			return true
+		}
+
 	case "events_state":
 		if evv, ok := obj["events"]; ok {
 			if eobj, is_eo := evv.(json.Object); is_eo {
