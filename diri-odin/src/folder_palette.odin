@@ -863,7 +863,9 @@ draw_folder_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	if i < 0 || i >= g_folders.result_count do return
 	r := &g_folders.results[i]
 	icon_c := sel ? th.text : th.text_muted
-	draw_ui_icon(dl, (r.flags & FOLDER_FLAG_GIT) != 0 ? .Git_Branch_02 : .Folder, ir.x + 16, ir.y + 16, 13.0, icon_c)
+	if !draw_project_icon(dl, folder_result_path(r), ir.x + 16, ir.y + 16, 14, th, 1, false) { // known project icon (project_icons.odin)
+		draw_ui_icon(dl, (r.flags & FOLDER_FLAG_GIT) != 0 ? .Git_Branch_02 : .Folder, ir.x + 16, ir.y + 16, 13.0, icon_c)
+	}
 	name := folder_result_name(r)
 	label_x := ir.x + 32
 	avail := max(0, ir.w - (label_x - ir.x) - 12)

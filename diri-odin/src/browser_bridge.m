@@ -766,8 +766,12 @@ static void favicon_finish(int32_t req, int32_t st) {
 
 // Decodes any ImageIO format (ICO picks its largest frame up to 256 px), falling back to NSImage
 // for SVG, then writes a 64x64 aspect-fit PNG atomically. Runs on a background queue.
+static bool favicon_decode_and_store_max(NSData *data, NSString *path, NSUInteger max_bytes);
 static bool favicon_decode_and_store(NSData *data, NSString *path) {
-    if (!data || data.length == 0 || data.length > DIRI_FAVICON_MAX_BYTES) return false;
+    return favicon_decode_and_store_max(data, path, DIRI_FAVICON_MAX_BYTES);
+}
+static bool favicon_decode_and_store_max(NSData *data, NSString *path, NSUInteger max_bytes) {
+    if (!data || data.length == 0 || data.length > max_bytes) return false;
     CGImageRef img = NULL;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (src) {
@@ -815,7 +819,7 @@ static bool favicon_decode_and_store(NSData *data, NSString *path) {
     CGContextRelease(ctx);
     if (!out) return false;
 
-    NSString *dir = favicon_dir();
+    NSString *dir = [path stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES
                                                attributes:@{NSFilePosixPermissions: @(0700)}
@@ -918,6 +922,64 @@ int32_t diri_os_favicon_request(int32_t slot, const char *key) {
         });
     });
     return req;
+}
+
+// ── Project icons (project_icons.odin) ──────────────────────────────────────
+// Local files only; called from diri_os_dispatch_async_bg work procs (never the main thread).
+
+// Pixel size of a local image without decoding it: the largest frame for ICO/ICNS, the declared
+// size for SVG via NSImage. Returns 1 when known, 0 when unreadable.
+int32_t diri_os_image_file_size(const char *path, int32_t *out_w, int32_t *out_h) {
+    if (!path || !path[0]) return 0;
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        if (!url) return 0;
+        double bw = 0.0, bh = 0.0;
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (src) {
+            size_t count = CGImageSourceGetCount(src);
+            for (size_t i = 0; i < count && i < 16; i++) {
+                CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, i, NULL);
+                if (!props) continue;
+                double w = 0.0, h = 0.0;
+                CFNumberRef wn = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+                CFNumberRef hn = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+                if (wn) CFNumberGetValue(wn, kCFNumberDoubleType, &w);
+                if (hn) CFNumberGetValue(hn, kCFNumberDoubleType, &h);
+                CFRelease(props);
+                if (w * h > bw * bh) { bw = w; bh = h; }
+            }
+            CFRelease(src);
+        }
+        if (bw <= 0.0 && [[url.pathExtension lowercaseString] isEqualToString:@"svg"]) {
+            NSData *d = [NSData dataWithContentsOfURL:url];
+            NSImage *ns = (d && d.length <= DIRI_FAVICON_MAX_BYTES) ? [[NSImage alloc] initWithData:d] : nil;
+            if (ns) { bw = ns.size.width; bh = ns.size.height; }
+        }
+        if (bw <= 0.0 || bh <= 0.0) return 0;
+        if (out_w) *out_w = (int32_t)bw;
+        if (out_h) *out_h = (int32_t)bh;
+        return 1;
+    }
+}
+
+// Decodes a local image (PNG/ICO/ICNS/JPEG/SVG...) into a 64x64 aspect-fit PNG at dst (atomic
+// rename; dst's directory is created 0700). Returns 1 on success.
+int32_t diri_os_icon_file_to_png(const char *src_path, const char *dst_path) {
+    if (!src_path || !src_path[0] || !dst_path || !dst_path[0]) return 0;
+    @autoreleasepool {
+        NSData *d = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:src_path]];
+        return favicon_decode_and_store_max(d, [NSString stringWithUTF8String:dst_path], 16u * 1024u * 1024u) ? 1 : 0;
+    }
+}
+
+// Same, for image bytes already in memory (a decoded data: URI from an index.html icon link).
+int32_t diri_os_icon_bytes_to_png(const uint8_t *bytes, int32_t len, const char *dst_path) {
+    if (!bytes || len <= 0 || !dst_path || !dst_path[0]) return 0;
+    @autoreleasepool {
+        NSData *d = [NSData dataWithBytes:bytes length:(NSUInteger)len];
+        return favicon_decode_and_store(d, [NSString stringWithUTF8String:dst_path]) ? 1 : 0;
+    }
 }
 
 // 0 = pending, 1 = ready (PNG on disk), -1 = failed, -2 = page not ready (ask again later).
