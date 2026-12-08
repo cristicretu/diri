@@ -644,6 +644,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		followup_mode         = int(app.followup_mode),
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
+		theme_auto            = g_themes.builtin_auto,
+		theme_id              = themes_selected_id(),
 	}
 }
 
@@ -681,6 +683,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.dark_mode = st.prefs.dark_mode
 		app.theme_preset = Theme_Preset(clamp(st.prefs.theme_preset, 0, 5))
 		app.tint_surfaces = st.prefs.tint_surfaces
+		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
 		app.full_width_sp = spring_init(app.full_width ? 1.0 : 0.0)
 		app.ui_zoom = clamp(st.prefs.ui_zoom > 0 ? st.prefs.ui_zoom : 1.0, 0.70, 1.60)
@@ -2131,6 +2134,7 @@ toggle_sidebar_open :: proc(app: ^App_State) {
 }
 
 toggle_dark_mode :: proc(app: ^App_State) {
+	if themes_toggle_mode(app) do return // custom / auto themes (themes.odin)
 	app.dark_mode = !app.dark_mode
 	persist_prefs_to_daemon(app)
 }
@@ -3073,7 +3077,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
 		out[1] = tr(loc, .Theme_Dark)
-		return 2, g_app.dark_mode ? 1 : 0
+		out[2] = te_tr(loc, .Auto)
+		return 3, themes_mode_index(&g_app)
 	case .Palette:
 		out[0] = tr(loc, .Preset_Neutral)
 		out[1] = tr(loc, .Preset_Rose_Pine)
@@ -3117,9 +3122,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Followup_Mode:
 		app.followup_mode = (idx == 1) ? .Steer : .Queue
 	case .Theme:
-		app.dark_mode = (idx == 1)
+		themes_set_mode_index(app, idx)
 	case .Palette:
-		if idx >= 0 && idx < 6 do app.theme_preset = Theme_Preset(idx)
+		if idx >= 0 && idx < 6 do themes_select_builtin(app, Theme_Preset(idx))
 	case .Surface_Tint:
 		app.tint_surfaces = (idx == 0)
 	case .Density:
@@ -3905,7 +3910,7 @@ app_frame :: proc "c" (
 	if g_app.onboarding.active {
 		onboarding_handle_events(&g_app, events, event_count, width, height)
 		if g_app.onboarding.active {
-			th := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+			th := theme_current(&g_app)
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -4108,7 +4113,7 @@ app_frame :: proc "c" (
 		if !active_no_composer && has_click {
 		cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 		if active_live != nil {
-			th_tmp := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+			th_tmp := theme_current(&g_app)
 			for &m, mi in active_live.messages {
 				if m.from_user {
 					max_bw := min(col_w * 0.74, 680.0)
@@ -4202,6 +4207,7 @@ app_frame :: proc "c" (
 	for ei in 0 ..< event_count {
 		ev := events[ei]
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
+		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
 		#partial switch ev.kind {
@@ -5458,6 +5464,10 @@ app_frame :: proc "c" (
 						for ri in 0 ..< set_g.row_count {
 							rk := set_g.row_kinds[ri]
 							rr := set_g.row_sel_r[ri]
+							if rk == .Palette {
+								if theme_swatches_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
 								settings_toggle_switch(&g_app, rk)
 								clicked_sel = true
@@ -6005,7 +6015,7 @@ app_frame :: proc "c" (
 
 	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
-	th := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+	th := theme_current(&g_app)
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 
@@ -7334,6 +7344,8 @@ app_frame :: proc "c" (
 					s_hov := is_top && rect_contains(sr, mx, my)
 					if settings_kind_is_switch(rk) {
 						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
+					} else if rk == .Palette {
+						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
@@ -7717,6 +7729,7 @@ app_frame :: proc "c" (
 	}
 
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
@@ -8283,6 +8296,7 @@ main :: proc() {
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
+	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)

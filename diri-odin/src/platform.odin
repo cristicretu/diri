@@ -298,6 +298,7 @@ when ODIN_OS == .Darwin {
 		diri_os_headless_quad_buf  :: proc(out_cap: ^i32) -> [^]Quad ---
 		diri_os_headless_frame_tick :: proc() ---
 		diri_os_headless_render_png :: proc(path: cstring, quad_count: i32, logical_w, logical_h: f32, bg: [^]f32) -> bool ---
+		diri_os_system_is_dark     :: proc() -> bool --- // macOS appearance, cached; changes request a frame
 		diri_sleep_ms              :: proc(ms: i32) ---
 		diri_term_raw_enter        :: proc() -> i32 ---
 		diri_term_raw_exit         :: proc() ---

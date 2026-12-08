@@ -690,12 +690,12 @@ diff_colors :: proc(th: ^Theme) -> Diff_Colors {
 	c.add_fg = green
 	c.del_fg = red
 	c.sel_bg = th.dark ? Color{0.38, 0.58, 1.0, 0.20} : Color{0.20, 0.45, 0.95, 0.14}
-	c.kw = th.dark ? Color{0.78, 0.57, 0.96, 1.0} : Color{0.53, 0.22, 0.74, 1.0}
-	c.str = th.dark ? Color{0.56, 0.84, 0.62, 1.0} : Color{0.11, 0.50, 0.25, 1.0}
-	c.num = th.dark ? Color{0.93, 0.72, 0.45, 1.0} : Color{0.72, 0.36, 0.08, 1.0}
-	c.typ = th.dark ? Color{0.52, 0.78, 0.97, 1.0} : Color{0.10, 0.42, 0.72, 1.0}
-	c.fn = th.dark ? Color{0.95, 0.83, 0.55, 1.0} : Color{0.55, 0.36, 0.02, 1.0}
-	c.tag = th.dark ? Color{0.96, 0.55, 0.55, 1.0} : Color{0.72, 0.16, 0.16, 1.0}
+	c.kw = theme_tok(th, .Kw)
+	c.str = theme_tok(th, .Str)
+	c.num = theme_tok(th, .Num)
+	c.typ = theme_tok(th, .Typ)
+	c.fn = theme_tok(th, .Fn)
+	c.tag = theme_tok(th, .Tag)
 	return c
 }
 

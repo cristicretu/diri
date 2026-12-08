@@ -292,6 +292,9 @@ typedef struct {
     float progress;
     char error_text[256];
 } DiriBrowserState;
+/* macOS system appearance (cached; an appearance change requests a frame). */
+bool diri_os_system_is_dark(void);
+
 #endif
 
 int32_t diri_os_browser_create(const char *initial_url);
@@ -354,5 +357,8 @@ int32_t diri_slack_socket_poll_event(char *out_buf, int32_t cap);
 int32_t diri_slack_socket_status(char *out_err_buf, int32_t err_cap);
 
 int32_t diri_http_post_json(const char *url, const char *auth_header, const char *extra_headers, const char *body, int32_t body_len, char *out_resp, int32_t resp_cap);
+
+/* macOS system appearance (cached; an appearance change requests a frame). */
+bool diri_os_system_is_dark(void);
 
 #endif

@@ -4483,3 +4483,29 @@ void diri_os_set_dock_badge(int32_t count) {
 bool diri_os_app_is_active(void) {
     return diri_alerts_live() && NSApp.isActive;
 }
+
+// ── System appearance (themes.odin "Auto") ───────────────────────────────────
+// Read once, then kept current by the distributed theme-change notification, which also wakes
+// the render loop: no polling, no frames while nothing changes.
+static int g_sys_dark = -1;
+
+static int diri_read_sys_dark(void) {
+    NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+    return (style != nil && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) ? 1 : 0;
+}
+
+bool diri_os_system_is_dark(void) {
+    if (g_sys_dark < 0) {
+        g_sys_dark = diri_read_sys_dark();
+        [[NSDistributedNotificationCenter defaultCenter]
+            addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        g_sys_dark = diri_read_sys_dark();
+                        diri_os_request_render();
+                    }];
+    }
+    return g_sys_dark == 1;
+}
