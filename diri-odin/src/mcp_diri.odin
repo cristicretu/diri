@@ -1238,8 +1238,12 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		json_write_str(&sb, txt)
 		if include_steps {
 			strings.write_string(&sb, ",\"steps\":[")
-			for st, si in m.steps {
-				if si > 0 do strings.write_byte(&sb, ',')
+			first_st := true
+			for st0 in m.steps {
+				st := subagent_step_plain(st0)
+				if len(st) == 0 do continue
+				if !first_st do strings.write_byte(&sb, ',')
+				first_st = false
 				json_write_str(&sb, st)
 			}
 			strings.write_byte(&sb, ']')

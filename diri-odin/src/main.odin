@@ -3708,13 +3708,15 @@ measure_chat_content_height :: proc(
 				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 					cy += 26.0
 				}
-				if !in_split && len(m.steps) > 0 {
+				ps_n := len(subagents_parent_steps(&m, live.id, mi)) // subagents.odin
+				if !in_split && ps_n > 0 {
 					is_last := (mi == len(live.messages) - 1)
 					is_open := msg_steps_is_open(&m, live.running && is_last)
-					sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+					sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
 					cy += sh + 10.0
 					if is_last do last_had_steps = true
 				}
+				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, col_w, live.running && mi == len(live.messages) - 1, th)
 				if len(m.text) > 0 {
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, col_w, sm, th, false, "", "", 0, 0, true) + 8.0
@@ -4116,12 +4118,14 @@ app_frame :: proc "c" (
 					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 						cy += 26.0
 					}
-					if len(m.steps) > 0 {
+					ps_n := len(subagents_parent_steps(&m, active_live.id, mi)) // subagents.odin
+					if ps_n > 0 {
 						is_last := (mi == len(active_live.messages) - 1)
 						is_open := msg_steps_is_open(&m, active_live.running && is_last)
-						sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+						sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
 						cy += sh + 10.0
 					}
+					cy += subagents_height(&m, active_live.id, mi, col_x, cy, col_w, active_live.running && mi == len(active_live.messages) - 1, &th_tmp)
 					if len(m.text) > 0 {
 						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
 						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
@@ -5932,6 +5936,10 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
+					g_app.chat_scroll.content_h = 0
+					handled_chat = true
+				}
 				// 2c. Clickable iMessage cross-agent reply quote bar -> jump to indented child session!
 				if !handled_chat {
 					for ri in 0 ..< g_app.reply_hit_count {
@@ -6779,6 +6787,7 @@ app_frame :: proc "c" (
 					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
+					subagents_frame_begin() // subagents.odin
 					last_had_steps := false
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					for &m, mi in active_live.messages {
@@ -6788,6 +6797,7 @@ app_frame :: proc "c" (
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := active_live.running && m_is_last
 						m_key := chat_msg_height_key(&m, col_w, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
@@ -6798,7 +6808,7 @@ app_frame :: proc "c" (
 								}
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, true, "You", m.text, paired)
 							} else {
-								if m_is_last && len(m.steps) > 0 do last_had_steps = true
+								if m_is_last && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
 								mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, false, mspec.label, m.text)
 							}
@@ -6885,17 +6895,19 @@ app_frame :: proc "c" (
 
 							is_last := (mi == len(active_live.messages) - 1)
 							is_live_run := active_live.running && is_last
-							if len(m.steps) > 0 {
+							psteps := subagents_parent_steps(&m, active_live.id, mi) // subagents.odin
+							if len(psteps) > 0 {
 								if is_last do last_had_steps = true
 								is_open := msg_steps_is_open(&m, is_live_run)
-								sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+								sh, _ := measure_ff_thinking_steps_live(is_open, len(psteps))
+								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
 								act_buf: [32]u8
 								act_lbl, act_meta: string
 								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{col_x, cy, col_w, sh},
-									m.worked_secs, m.steps[:], is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
-									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta,
+									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
+									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, steps_sa,
 								)
 								if g_app.steps_hit_count < len(g_app.steps_hits) {
 									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
@@ -6908,6 +6920,10 @@ app_frame :: proc "c" (
 								}
 								if is_live_run do ambient_anim = true
 								cy += sh + 10.0
+							}
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, col_x, cy, col_w, is_live_run, &th, mx, my, blocked); sa_h > 0 {
+								cy += sa_h
+								if sa_anim do ambient_anim = true
 							}
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0

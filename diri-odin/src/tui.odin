@@ -102,7 +102,9 @@ tui_render :: proc(t: ^TUI_State) {
 			} else {
 				mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : th.model_id)
 				append(&chat_lines, fmt.tprintf("\x1b[33m%s:\x1b[0m", mspec.label))
-				for st in m.steps {
+				for st0 in m.steps {
+					st := subagent_step_plain(st0)
+					if len(st) == 0 do continue
 					append(&chat_lines, fmt.tprintf("\x1b[2m  · %s\x1b[0m", tui_truncate(st, right_w - 5)))
 				}
 				is_streaming := th.running && (mi == len(th.messages) - 1)

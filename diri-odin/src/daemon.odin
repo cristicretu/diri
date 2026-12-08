@@ -1721,7 +1721,8 @@ daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemo
 	daemon_broadcast_replace_text(d, th.id, job.msg_idx, "")
 }
 
-daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, tu: Stream_Tool_Use) {
+daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, tu_in: Stream_Tool_Use) {
+	tu := tu_in
 	if len(tu.label) == 0 do return
 	// If this tool_use ID was already added at content_block_start, upgrade it in-place with rich details!
 	if len(tu.id) > 0 {
@@ -1729,6 +1730,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 			ref := &job.tool_steps[i]
 			if ref.id_len == len(tu.id) && string(ref.id_buf[:ref.id_len]) == tu.id {
 				if ref.step_idx >= 0 && ref.step_idx < len(msg.steps) {
+					tu.label = subagent_keep_stamp(tu.label, msg.steps[ref.step_idx], diri_now_unix()) // subagents.odin
 					if msg.steps[ref.step_idx] != tu.label {
 						delete(msg.steps[ref.step_idx])
 						msg.steps[ref.step_idx] = strings.clone(tu.label)
@@ -1739,6 +1741,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 			}
 		}
 	}
+	tu.label = subagent_keep_stamp(tu.label, "", diri_now_unix()) // subagents.odin
 	// Avoid consecutive duplicate identical step labels
 	if len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == tu.label {
 		return
@@ -1782,7 +1785,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	// Tool activity detected: fold any pre-tool narration cleanly into `steps` and record/upgrade every tool step!
 	if ev.has_tool_use || ev.tool_use_count > 0 {
 		job.had_tool_steps = true
-		if len(msg.text) > 0 {
+		if len(msg.text) > 0 && !ev.subagent_only {
 			daemon_demote_text_into_steps(d, th, job, msg)
 		}
 		for ti in 0 ..< ev.tool_use_count {
@@ -1798,6 +1801,8 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 			daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label)
 		}
 	}
+
+	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, msg, ev.subagent_result) // subagents.odin
 
 	if len(ev.text_delta) > 0 {
 		job.got_text_delta = true
@@ -2264,6 +2269,7 @@ daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Messag
 
 daemon_message_needs_timeline_migration :: proc(m: ^Store_Message) -> bool {
 	if m.from_user || len(m.steps) < 2 do return false
+	if subagent_steps_have_records(m.steps[:]) do return false // the flat transcript backfill would drop them
 	if m.worked_secs == 0 do return true
 	for s in m.steps {
 		if s == "Reasoning through response" || strings.has_prefix(s, "Using Bash") || strings.has_prefix(s, "Using ToolSearch") {

@@ -197,6 +197,7 @@ activity_derive :: proc(provider: Agent_Provider, steps: []string, text: string,
 // Gemini parsers in agent_runner.odin) to a present-tense activity.
 activity_from_steps :: proc(provider: Agent_Provider, steps: []string, loc: Locale, buf: []u8) -> (Activity_Kind, string) {
 	s := steps[len(steps) - 1]
+	if subagent_record_kind(s) != 0 do return subagent_activity(steps, loc, buf) // subagents.odin
 
 	if s == "Run command" do return .Command, "Running a command"
 	if rest, ok := activity_cut(s, "Run "); ok {
