@@ -340,7 +340,8 @@ test_default_access_cmd_t_picks_survive :: proc(t: ^testing.T) {
 	fds: [2]posix.FD
 	testing.expect(t, posix.pipe(&fds) == .OK)
 	defer posix.close(fds[0])
-	defer posix.close(fds[1])
+	// The client owns the write end: daemon_client_destroy closes it. Closing it here too closed
+	// the fd number a second time, after another test had reused it (an ACP agent's pipe).
 	app.client.fd = i32(fds[1])
 	app.client.connected = true
 	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)

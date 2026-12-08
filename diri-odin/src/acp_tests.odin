@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -86,6 +87,8 @@ acp_test_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: i
 				}
 			}
 			if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
+				delete(g_acp_test_last_exit, runtime.heap_allocator())
+				g_acp_test_last_exit = fmt.aprintf("exit %d, stderr %q", d.jobs[ji].exit_code, string(d.jobs[ji].err_buf[:]), allocator = runtime.heap_allocator())
 				_ = daemon_finish_job(d, &d.jobs[ji])
 				daemon_job_destroy(&d.jobs[ji])
 				ordered_remove(&d.jobs, ji)
@@ -100,6 +103,7 @@ acp_test_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: i
 }
 
 @(private = "file") g_acp_test_asked: [dynamic]string
+@(thread_local, private = "file") g_acp_test_last_exit: string // the last finished job, for failure output
 @(private = "file") g_acp_test_withdrawn: int
 
 @(private = "file")
@@ -146,7 +150,10 @@ test_acp_full_turn_permission_and_resume :: proc(t: ^testing.T) {
 	defer acp_test_cleanup(&d)
 
 	acp_test_turn(t, &d, "full")
-	testing.expect(t, acp_test_pump(&d, acp_test_has_perm), "permission reaches the approval seam")
+	if !testing.expect(t, acp_test_pump(&d, acp_test_has_perm), "permission reaches the approval seam") {
+		th := &d.state.threads[0]
+		fmt.eprintfln("acp full: no permission; jobs=%d asked=%d last_error=%q %s log=%q", len(d.jobs), len(g_acp_test_asked), th.last_error, g_acp_test_last_exit, acp_test_read(log))
+	}
 	testing.expect_value(t, len(g_acp_test_asked), 1)
 	if len(g_acp_test_asked) == 1 do testing.expect_value(t, g_acp_test_asked[0], "acp-1|execute|Run npm test|npm test|3")
 	testing.expect(t, len(d.jobs) == 1 && !d.jobs[0].exited, "turn waits for the answer")
@@ -240,7 +247,7 @@ test_acp_cancel_and_default_permission :: proc(t: ^testing.T) {
 	acp_test_turn(t, &d, "cancel")
 	if !testing.expect(t, acp_test_pump(&d, acp_test_streaming), "streams before the stop") {
 		th := &d.state.threads[0]
-		fmt.eprintfln("acp cancel: never streamed; jobs=%d last_error=%q log=%q", len(d.jobs), th.last_error, acp_test_read(log))
+		fmt.eprintfln("acp cancel: never streamed; jobs=%d last_error=%q %s log=%q", len(d.jobs), th.last_error, g_acp_test_last_exit, acp_test_read(log))
 	}
 	daemon_stop_thread(&d, "t-acp")
 	testing.expect(t, len(d.jobs) == 1 && !d.jobs[0].acp.killed, "cancel, not kill")
