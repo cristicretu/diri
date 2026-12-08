@@ -1646,7 +1646,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
-	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen": // schedules_daemon.odin
+	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)

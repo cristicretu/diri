@@ -3,6 +3,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
@@ -92,6 +93,7 @@ Schedule :: struct {
 	last_due:   i64, // newest occurrence already handled (run, skipped or missed)
 	next_due:   i64, // derived
 	runs:       [dynamic]Sched_Run, // oldest first
+	note:       string, // a quiet line under "Paused", e.g. why an imported schedule waits
 }
 
 Sched_Launch_Fn :: proc(d: ^Daemon, tidx: int, s: ^Schedule)
@@ -198,6 +200,7 @@ schedule_destroy :: proc(s: ^Schedule) {
 	delete(s.host)
 	delete(s.remote_cwd)
 	delete(s.origin)
+	delete(s.note)
 	for &r in s.runs do sched_run_destroy(&r)
 	delete(s.runs)
 	s^ = {}
@@ -237,7 +240,20 @@ sched_thread_schedule_id :: proc(th: ^Store_Thread) -> string {
 // ── JSON ────────────────────────────────────────────────────────────────────
 
 sched_write_rule :: proc(sb: ^strings.Builder, r: Sched_Rule) {
-	fmt.sbprintf(sb, `{{"kind":"%s","days":%d,"minute":%d,"every":%d,"phase":%d,"at":%d}}`, sched_kind_str(r.kind), r.days, r.minute, r.every_min, r.phase_min, r.at)
+	fmt.sbprintf(sb, `{{"kind":"%s","days":%d,"minute":%d,"every":%d,"phase":%d,"at":%d`, sched_kind_str(r.kind), r.days, r.minute, r.every_min, r.phase_min, r.at)
+	if r.hours != 0 do fmt.sbprintf(sb, `,"hours":%d`, r.hours)
+	if r.mins != 0 {
+		// A list, not a number: 60 bits don't survive a JSON float.
+		strings.write_string(sb, `,"mins":"`)
+		k := 0
+		for m in 0 ..< 60 do if r.mins & (1 << uint(m)) != 0 {
+			if k > 0 do strings.write_byte(sb, ',')
+			fmt.sbprintf(sb, "%d", m)
+			k += 1
+		}
+		strings.write_byte(sb, '"')
+	}
+	strings.write_byte(sb, '}')
 }
 
 sched_rule_from_obj :: proc(o: json.Object) -> Sched_Rule {
@@ -252,6 +268,11 @@ sched_rule_from_obj :: proc(o: json.Object) -> Sched_Rule {
 	r.every_min = json_obj_int(o, "every", 0)
 	r.phase_min = json_obj_int(o, "phase", 0)
 	r.at = json_obj_i64(o, "at", 0)
+	r.hours = u32(json_obj_i64(o, "hours", 0))
+	for part in strings.split(json_obj_str(o, "mins", ""), ",", context.temp_allocator) {
+		m, ok := strconv.parse_int(strings.trim_space(part), 10)
+		if ok && m >= 0 && m < 60 do r.mins |= 1 << uint(m)
+	}
 	return r
 }
 
@@ -314,6 +335,10 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 	strings.write_string(sb, `,"rule":`)
 	sched_write_rule(sb, s.rule)
 	fmt.sbprintf(sb, `,"paused":%v,"wake_mac":%v,"created":%d,"last_due":%d`, s.paused, s.wake_mac, s.created, s.last_due)
+	if len(s.note) > 0 {
+		strings.write_string(sb, `,"note":`)
+		json_write_str(sb, s.note)
+	}
 }
 
 sched_from_obj :: proc(o: json.Object) -> Schedule {
@@ -331,6 +356,7 @@ sched_from_obj :: proc(o: json.Object) -> Schedule {
 		wake_mac   = json_obj_bool(o, "wake_mac", false),
 		created    = json_obj_i64(o, "created", 0),
 		last_due   = json_obj_i64(o, "last_due", 0),
+		note       = strings.clone(json_obj_str(o, "note", "")),
 	}
 	if rv, ok := o["rule"]; ok {
 		if ro, is_o := rv.(json.Object); is_o do s.rule = sched_rule_from_obj(ro)
@@ -1030,6 +1056,7 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 		paused     = json_obj_bool(o, "paused", prev != nil ? prev.paused : false),
 		wake_mac   = json_obj_bool(o, "wake_mac", prev != nil ? prev.wake_mac : false),
 		created    = prev != nil ? prev.created : now,
+		note       = strings.clone(prev != nil ? prev.note : ""),
 	}
 	e.seq += 1
 	if prev != nil {
@@ -1073,6 +1100,8 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 		return sched_build_state_json(e, json_obj_bool(obj, "mcp", false) ? "mcp_result" : "sched_state", json_obj_int(obj, "runs", 20))
 	case "sched_upsert":
 		return sched_op_upsert(d, obj)
+	case "sched_import":
+		return sched_op_import(d, obj) // diri1_schedules.odin
 	case "sched_delete":
 		i := sched_find(e, id)
 		if i < 0 do return sched_reply(false, "No schedule with that id")
@@ -1095,6 +1124,13 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 		was_paused := s.paused
 		s.paused = json_obj_bool(obj, "paused", s.paused)
 		s.wake_mac = json_obj_bool(obj, "wake_mac", s.wake_mac)
+		if nv, has := obj["note"].(json.String); has {
+			delete(s.note)
+			s.note = strings.clone(nv)
+		} else if was_paused && !s.paused && len(s.note) > 0 {
+			delete(s.note) // the note explained the pause
+			s.note = ""
+		}
 		// Resuming starts from now: no catch-up for the time it was paused.
 		if was_paused && !s.paused && s.rule.kind != .Once do s.last_due = sched_now(e)
 		sched_journal_schedule(e, s)
@@ -1150,4 +1186,96 @@ daemon_sched_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 
 daemon_sched_send_state :: proc(d: ^Daemon, fd: i32) {
 	daemon_send_line(fd, sched_build_state_json(&d.schedules, "sched_state", 20))
+}
+
+// ── Import (Diri 1.0, diri1_schedules.odin) ────────────────────────────────
+
+// The model a 1.0 agent kind runs as here: the person's default when it is that agent's, else the
+// agent's first model. Claude falls back to Odin's built-in default; others can't be guessed.
+sched_import_model :: proc(d: ^Daemon, agent: string) -> (string, bool) {
+	prov := Agent_Provider.Acp
+	known := true
+	switch agent {
+	case "claude": prov = .Claude
+	case "codex":  prov = .Codex
+	case "gemini": prov = .Gemini
+	case:          known = false
+	}
+	if known {
+		def := d.state.prefs.default_model
+		if len(def) > 0 && model_spec_by_id(def).id == def && model_spec_by_id(def).provider == prov do return def, true
+	}
+	if spec, ok := mention_resolve_model(agent); ok && (!known || spec.provider == prov) do return spec.id, true
+	if known && prov == .Claude do return DEFAULT_MODEL_ID, true
+	return "", false
+}
+
+// sched_import: {schedule:{id,name,prompt,agent,cwd,host?,remote_cwd?,rule,paused,wake_mac,
+// created,note?,runs:[…]}}. Adds it once; an id already here is left exactly as it is.
+sched_op_import :: proc(d: ^Daemon, obj: json.Object) -> string {
+	e := &d.schedules
+	now := sched_now(e)
+	o := obj
+	if sv, ok := obj["schedule"].(json.Object); ok do o = sv
+	id := strings.trim_space(json_obj_str(o, "id", ""))
+	if !sched_id_ok(id) do return sched_reply(false, "Bad id")
+	if sched_find(e, id) >= 0 {
+		return sched_reply(true, "", fmt.tprintf(`,"id":"%s","added":false`, id))
+	}
+	rule: Sched_Rule
+	if ro, ok := o["rule"].(json.Object); ok do rule = sched_rule_from_obj(ro)
+	if !sched_rule_valid(rule) do return sched_reply(false, "Unsupported time")
+	prompt := strings.trim_space(json_obj_str(o, "prompt", ""))
+	if len(prompt) == 0 do return sched_reply(false, "Missing prompt")
+	model, mok := sched_import_model(d, json_obj_str(o, "agent", ""))
+	if !mok do return sched_reply(false, "No model for that agent")
+	cwd := json_obj_str(o, "cwd", "")
+	host := json_obj_str(o, "host", "")
+	group := -1
+	if len(host) == 0 && len(cwd) > 0 {
+		for &g, gi in d.state.groups do if g.path == cwd || strings.has_prefix(cwd, fmt.tprintf("%s/", g.path)) {group = gi; break}
+	}
+	name := json_obj_str(o, "name", "")
+	if len(name) == 0 do name = clean_provisional_title(prompt)
+	s := Schedule{
+		id         = strings.clone(id),
+		name       = strings.clone(name),
+		prompt     = strings.clone(prompt),
+		model_id   = strings.clone(model),
+		cwd        = strings.clone(cwd),
+		group_idx  = group,
+		host       = strings.clone(host),
+		remote_cwd = strings.clone(json_obj_str(o, "remote_cwd", "")),
+		origin     = strings.clone(json_obj_str(o, "origin", "")),
+		rule       = rule,
+		paused     = json_obj_bool(o, "paused", true),
+		wake_mac   = json_obj_bool(o, "wake_mac", false),
+		created    = json_obj_i64(o, "created", now),
+		note       = strings.clone(json_obj_str(o, "note", "")),
+	}
+	if ra, ok := o["runs"].(json.Array); ok {
+		for it in ra {
+			ro, is_o := it.(json.Object)
+			if !is_o do continue
+			r := sched_run_from_obj(ro)
+			if r.state == .Running do r.state = .Done // a 1.0 session, never one of ours
+			if r.why != .Manual && r.due > s.last_due do s.last_due = r.due
+			append(&s.runs, r)
+		}
+	}
+	// Nothing it missed while it lived in 1.0 fires here: it counts from now.
+	if rule.kind != .Once {
+		s.last_due = max(s.last_due, now)
+	} else if rule.at <= now {
+		s.last_due = rule.at
+	}
+	append(&e.list, s)
+	sp := &e.list[len(e.list) - 1]
+	sched_trim_runs(sp)
+	sched_journal_schedule(e, sp)
+	for &r in sp.runs do sched_journal_run(e, sp, &r)
+	sched_recompute(e)
+	e.dirty = true
+	e.wake_dirty = true
+	return sched_reply(true, "", fmt.tprintf(`,"id":"%s","added":true`, id))
 }

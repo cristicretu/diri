@@ -47,6 +47,7 @@ Sched_C :: struct {
 	paused, wake_mac:                             bool,
 	next_due:                                     i64,
 	runs:                                         []Sched_C_Run, // newest first
+	note:                                         string, // shown instead of "Paused"
 }
 
 Sched_Page :: enum u8 {
@@ -116,6 +117,10 @@ Sched_UI :: struct {
 	chip_x_r:     Rect,
 	editing:      [64]u8,
 	editing_len:  int,
+	sample_r:     Rect, // empty List page: the sample time that starts one
+	edit_fixed:   bool,       // editing a schedule whose time the words can't say: it stays as is
+	edit_rule:    Sched_Rule,
+	det_fixed:    bool,       // the chip shows edit_rule, read-only
 }
 
 g_sched_ui: Sched_UI
@@ -168,6 +173,7 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 		s.paused = json_obj_bool(o, "paused", false)
 		s.wake_mac = json_obj_bool(o, "wake_mac", false)
 		s.next_due = json_obj_i64(o, "next_due", 0)
+		s.note = strings.clone(json_obj_str(o, "note", ""), al)
 		if rv, has := o["rule"]; has {
 			if ro, is_ro := rv.(json.Object); is_ro do s.rule = sched_rule_from_obj(ro)
 		}
@@ -196,6 +202,7 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 		}
 	}
 	u.list = out[:n]
+	if !u.loaded do d1_sched_auto_import() // diri1_move_ui.odin
 	u.loaded = true
 	u.version += 1
 	g_app.sbg.dirty = true // run threads move out of the project folders
@@ -516,12 +523,8 @@ sched_page_active :: proc(app: ^App_State) -> bool {
 		sched_page_close()
 		return false
 	}
-	if u.page == .Detail && u.loaded && sched_ui_find(sched_ui_page_id()) < 0 && len(u.list) > 0 {
+	if u.page == .Detail && u.loaded && sched_ui_find(sched_ui_page_id()) < 0 {
 		u.page = .List
-	}
-	if u.page == .List && u.loaded && len(u.list) == 0 {
-		sched_page_close()
-		return false
 	}
 	return true
 }
@@ -567,6 +570,21 @@ sched_draw_list :: proc(dl: ^Draw_List, app: ^App_State, x, y_in, w: f32, body: 
 	y := y_in
 	draw_text(dl, "Scheduled", x, y + 22, 20, th.text, .Semibold)
 	y += 48
+	u.sample_r = {}
+	if len(u.list) == 0 {
+		// The only thing to say: how one starts. The sample goes into the composer.
+		draw_text(dl, "Start a message with when it should run:", x, y + 14, 13.5, th.text_secondary, .Regular)
+		y += 30
+		sample := "every weekday at 9:00"
+		r := Rect{x - 10, y, measure_text(sample, 13.5, .Regular) + 52, 32}
+		u.sample_r = r
+		hov := live && rect_contains(r, mx, my) && rect_contains(body, mx, my)
+		draw_rect(dl, r, hov ? th.active_fill : th.hover_fill, 16)
+		draw_ui_icon(dl, .Clock, r.x + 19, r.y + 16, 12.5, th.text_secondary)
+		draw_text_centered_y(dl, sample, r.x + 32, r, 13.5, th.text, .Regular)
+		u.content_h = y + 32 - y_in + 40
+		return false
+	}
 	row_h: f32 = 58
 	for &s, si in u.list {
 		r := Rect{x - 12, y, w + 24, row_h}
@@ -578,7 +596,7 @@ sched_draw_list :: proc(dl: ^Draw_List, app: ^App_State, x, y_in, w: f32, body: 
 		}
 		draw_text_ellipsized(dl, s.name, x, Rect{x, y + 8, w - 160, 20}, w - 160, 13.5, s.paused ? th.text_muted : th.text, .Medium)
 		nb: [48]u8
-		sub := s.paused ? fmt.tprintf("%s · Paused", s.label) : fmt.tprintf("%s · Next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE))
+		sub := s.paused ? fmt.tprintf("%s · %s", s.label, sched_paused_words(&s)) : fmt.tprintf("%s · Next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE))
 		if s.rule.kind == .Once && s.next_due <= 0 && !s.paused do sub = s.label
 		draw_text_ellipsized(dl, sub, x, Rect{x, y + 29, w - 160, 18}, w - 160, 12, th.text_muted, .Regular)
 		if len(s.runs) > 0 {
@@ -633,7 +651,7 @@ sched_draw_detail :: proc(dl: ^Draw_List, app: ^App_State, s: ^Sched_C, x, y_in,
 	nb: [48]u8
 	when_line := s.label
 	if s.paused {
-		when_line = fmt.tprintf("%s · Paused", s.label)
+		when_line = fmt.tprintf("%s · %s", s.label, sched_paused_words(s))
 	} else if s.next_due > 0 {
 		when_line = fmt.tprintf("%s · Next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE))
 	}
@@ -738,6 +756,10 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Mouse_Down:
 		if !rect_contains(sr, ev.x, ev.y) || rect_contains(u.toggle_r, ev.x, ev.y) do return false
 		if u.page == .List {
+			if u.sample_r.w > 0 && rect_contains(u.sample_r, ev.x, ev.y) {
+				sched_cmd_execute(app, Cmd_Entry{kind = .Schedule, agent_idx = -1, search_idx = 0})
+				return true
+			}
 			for k in 0 ..< u.list_hit_n {
 				if rect_contains(u.list_hits[k].r, ev.x, ev.y) {
 					si := u.list_hits[k].run
@@ -802,6 +824,12 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	if h != u.det_hash {
 		u.det_hash = h
 		u.det = sched_detect(text, diri_now_unix(), SCHED_LOCAL_ZONE, in_chat)
+		u.det_fixed = false
+		if !u.det.ok && u.editing_len > 0 && u.edit_fixed && len(strings.trim_space(text)) > 0 {
+			// The schedule's own time, read-only; typing a new time in front replaces it.
+			u.det = Sched_Detect{ok = true, rule = u.edit_rule, task = text}
+			u.det_fixed = true
+		}
 		// The task points into the text: keep a copy that survives this frame.
 		put_buf(u.det_text[:], &u.det_len, u.det.task)
 		u.det.task = ""
@@ -892,10 +920,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	editing := string(u.editing[:u.editing_len])
 	id := editing
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"op":"sched_upsert","schedule":{"rule":`)
-	sched_write_rule(&sb, det.rule)
-	strings.write_string(&sb, `,"prompt":`)
-	json_write_str(&sb, task)
+	sched_upsert_head(&sb, det.rule, len(editing) > 0 && u.det_fixed, task)
 	if len(editing) > 0 {
 		strings.write_string(&sb, `,"id":`)
 		json_write_str(&sb, editing)
@@ -929,11 +954,28 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	return true
 }
 
-// Edit = the schedule back in the composer as words, on the home screen of its project.
+// `{"op":"sched_upsert","schedule":{"prompt":…,"rule":…` — without the rule when an edit keeps the
+// schedule's time (the daemon then leaves it exactly as it was).
+sched_upsert_head :: proc(sb: ^strings.Builder, rule: Sched_Rule, keep_rule: bool, task: string) {
+	strings.write_string(sb, `{"op":"sched_upsert","schedule":{"prompt":`)
+	json_write_str(sb, task)
+	if !keep_rule {
+		strings.write_string(sb, `,"rule":`)
+		sched_write_rule(sb, rule)
+	}
+}
+
+// Edit = the schedule back in the composer as words, on the home screen of its project. A time
+// the words can't say (an hour window, exact minutes) isn't turned into words: the chip shows it
+// read-only and saving keeps it.
 sched_edit_in_composer :: proc(app: ^App_State, s: ^Sched_C) {
 	u := &g_sched_ui
 	id := strings.clone(s.id, context.temp_allocator)
-	text := fmt.tprintf("%s, %s", sched_rule_phrase(s.rule, diri_now_unix(), SCHED_LOCAL_ZONE), s.prompt)
+	now := diri_now_unix()
+	u.edit_fixed = !sched_rule_phrasable(s.rule, now, SCHED_LOCAL_ZONE)
+	u.edit_rule = s.rule
+	u.det_hash = 0
+	text := u.edit_fixed ? s.prompt : fmt.tprintf("%s, %s", sched_rule_phrase(s.rule, now, SCHED_LOCAL_ZONE), s.prompt)
 	sched_page_close()
 	start_new_chat_home(app, s.group_idx >= 0 && s.group_idx < app.group_count ? s.group_idx : -2)
 	sched_composer_set(app, text)
@@ -960,7 +1002,7 @@ sched_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n_
 		out[n] = Cmd_Entry{kind = .Schedule, agent_idx = -1, label = lbl, search_idx = 0}
 		n += 1
 	}
-	if lbl := "Scheduled"; len(g_sched_ui.list) > 0 && n < len(out) && contains_ci(lbl, query) {
+	if lbl := "Scheduled tasks"; n < len(out) && contains_ci(lbl, query) {
 		out[n] = Cmd_Entry{kind = .Schedule, agent_idx = -1, label = lbl, search_idx = 1}
 		n += 1
 	}
@@ -976,6 +1018,11 @@ sched_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 	g_sched_ui.editing_len = 0
 	start_new_chat_home(app)
 	sched_composer_set(app, "every weekday at 9:00, ")
+}
+
+// What a paused schedule's line says: its note when it has one ("Paused: still running in …").
+sched_paused_words :: proc(s: ^Sched_C) -> string {
+	return len(s.note) > 0 ? s.note : "Paused"
 }
 
 _ :: mem

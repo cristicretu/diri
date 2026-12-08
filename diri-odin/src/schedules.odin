@@ -36,6 +36,8 @@ Sched_Rule :: struct {
 	every_min: int, // Interval: minutes between runs
 	phase_min: int, // Interval: offset inside each period ("every hour at :15")
 	at:        i64, // Once: unix seconds
+	hours:     u32, // Interval: local hours it may run in (bit h = hour h); 0 = every hour
+	mins:      u64, // Interval: exact minutes of each hour (bit m = :m), as cron's "*/25" = :00 :25 :50; 0 = every_min/phase
 }
 
 SCHED_EVERY_DAY :: u8(0x7f)
@@ -159,18 +161,128 @@ sched_next_after :: proc(r: Sched_Rule, t: i64, z: Sched_Zone) -> i64 {
 		}
 		return 0
 	case .Interval:
-		p := i64(max(r.every_min, 1)) * 60
-		ph := i64(r.phase_min) * 60
-		if 86400 % p == 0 {
-			// Aligned to the local clock: every hour runs on the hour, also across a DST change.
-			lt := t + sched_zone_offset(z, t)
-			n := sched_floor_div(lt - ph, p) + 1
-			return t + (n * p + ph - lt)
+		if r.mins != 0 do return sched_minutes_next(r, t, z)
+		c := sched_interval_next(r, t, z)
+		if r.hours & 0xFFFFFF == 0 do return c
+		// Only inside the allowed hours: skip to the end of each local hour that isn't one.
+		for _ in 0 ..< 64 {
+			if c <= 0 do return 0
+			l := sched_local(z, c)
+			if r.hours & (1 << uint(l.hour)) != 0 do return c
+			c = sched_interval_next(r, c + i64(3600 - (l.sod % 3600)) - 1, z)
 		}
-		n := sched_floor_div(t - ph, p) + 1
-		return n * p + ph
+		return 0
 	}
 	return 0
+}
+
+sched_interval_next :: proc(r: Sched_Rule, t: i64, z: Sched_Zone) -> i64 {
+	p := i64(max(r.every_min, 1)) * 60
+	ph := i64(r.phase_min) * 60
+	if 86400 % p == 0 {
+		// Aligned to the local clock: every hour runs on the hour, also across a DST change.
+		lt := t + sched_zone_offset(z, t)
+		n := sched_floor_div(lt - ph, p) + 1
+		return t + (n * p + ph - lt)
+	}
+	n := sched_floor_div(t - ph, p) + 1
+	return n * p + ph
+}
+
+// An Interval with exact minutes: the first listed minute of an allowed local hour after t.
+sched_minutes_next :: proc(r: Sched_Rule, t: i64, z: Sched_Zone) -> i64 {
+	l := sched_local(z, t)
+	for k in 0 ..< 50 {
+		hh := l.hour + k
+		day := l.day + i64(hh / 24)
+		h := hh % 24
+		if r.hours & 0xFFFFFF != 0 && r.hours & (1 << uint(h)) == 0 do continue
+		for m in 0 ..< 60 {
+			if r.mins & (1 << uint(m)) == 0 || (k == 0 && m <= l.minute) do continue
+			if c := sched_local_to_utc(z, day, h * 3600 + m * 60); c > t do return c
+		}
+	}
+	return 0
+}
+
+// ":00, :25 and :50"
+sched_mins_words :: proc(mins: u64) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	n := 0
+	for m in 0 ..< 60 do if mins & (1 << uint(m)) != 0 do n += 1
+	k := 0
+	for m in 0 ..< 60 {
+		if mins & (1 << uint(m)) == 0 do continue
+		if k > 0 do strings.write_string(&sb, k == n - 1 ? " and " : ", ")
+		fmt.sbprintf(&sb, ":%02d", m)
+		k += 1
+	}
+	return strings.to_string(sb)
+}
+
+sched_hours_contiguous :: proc(hours: u32) -> bool {
+	h := hours & 0xFFFFFF
+	if h == 0 do return true
+	for h & 1 == 0 do h >>= 1
+	return h & (h + 1) == 0
+}
+
+// The hour window of an Interval, as words after its base: " from 0:00 to 9:30", or for an hourly
+// run on scattered hours " at 9:00, 13:00 and 17:00". Empty when it runs every hour.
+sched_hours_words :: proc(r: Sched_Rule) -> string {
+	h := r.hours & 0xFFFFFF
+	if r.kind != .Interval || h == 0 || h == 0xFFFFFF do return ""
+	every := max(r.every_min, 1)
+	if r.mins != 0 {
+		// Exact minutes: name the hours they run in.
+		if sched_hours_contiguous(h) {
+			a, b := -1, -1
+			for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 {if a < 0 do a = i; b = i}
+			return fmt.tprintf(", %d:00 to %d:59", a, b)
+		}
+		sbh := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sbh, ", in the hours of ")
+		k := 0
+		for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 {
+			if k > 0 do strings.write_string(&sbh, ", ")
+			fmt.sbprintf(&sbh, "%d:00", i)
+			k += 1
+		}
+		return strings.to_string(sbh)
+	}
+	first_in :: proc(lo, hi, phase, every: int) -> int {
+		for m in lo ..< hi do if (m - phase) %% every == 0 do return m
+		return -1
+	}
+	last_in :: proc(lo, hi, phase, every: int) -> int {
+		for m := hi - 1; m >= lo; m -= 1 do if (m - phase) %% every == 0 do return m
+		return -1
+	}
+	tb1, tb2: [16]u8
+	if sched_hours_contiguous(h) {
+		a, b := -1, -1
+		for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 {if a < 0 do a = i; b = i}
+		f := first_in(a * 60, (b + 1) * 60, r.phase_min, every)
+		l := last_in(a * 60, (b + 1) * 60, r.phase_min, every)
+		if f < 0 do return ""
+		return fmt.tprintf(" from %s to %s", sched_hhmm(tb1[:], f), sched_hhmm(tb2[:], l))
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	n := 0
+	for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 do n += 1
+	k := 0
+	strings.write_string(&sb, every == 60 ? " at " : " in the hours of ")
+	for i in 0 ..< 24 {
+		if h & (1 << uint(i)) == 0 do continue
+		if k > 0 do strings.write_string(&sb, k == n - 1 ? " and " : ", ")
+		if every == 60 {
+			strings.write_string(&sb, sched_hhmm(tb1[:], i * 60 + r.phase_min % 60))
+		} else {
+			fmt.sbprintf(&sb, "%d:00", i)
+		}
+		k += 1
+	}
+	return strings.to_string(sb)
 }
 
 sched_rule_recurs :: proc(r: Sched_Rule) -> bool {
@@ -180,7 +292,7 @@ sched_rule_recurs :: proc(r: Sched_Rule) -> bool {
 sched_rule_valid :: proc(r: Sched_Rule) -> bool {
 	switch r.kind {
 	case .Weekly:   return r.days & SCHED_EVERY_DAY != 0 && r.minute >= 0 && r.minute < 1440
-	case .Interval: return r.every_min >= SCHED_MIN_EVERY && r.every_min <= 7 * 1440 && r.phase_min >= 0 && r.phase_min < r.every_min
+	case .Interval: return r.every_min >= SCHED_MIN_EVERY && r.every_min <= 7 * 1440 && r.phase_min >= 0 && r.phase_min < r.every_min && r.hours < 1 << 24 && r.mins < 1 << 60
 	case .Once:     return r.at > 0
 	}
 	return false
@@ -206,6 +318,7 @@ sched_rule_label :: proc(r: Sched_Rule, z: Sched_Zone, allocator := context.temp
 		days := sched_days_words(r.days, false)
 		return fmt.aprintf("Every %s at %s", days, t, allocator = allocator)
 	case .Interval:
+		if r.mins != 0 do return fmt.aprintf("Every hour at %s%s", sched_mins_words(r.mins), sched_hours_words(r), allocator = allocator)
 		base := ""
 		if r.every_min % 60 == 0 {
 			h := r.every_min / 60
@@ -219,7 +332,12 @@ sched_rule_label :: proc(r: Sched_Rule, z: Sched_Zone, allocator := context.temp
 		} else {
 			base = fmt.tprintf("Every %d minutes", r.every_min)
 		}
+		if w := sched_hours_words(r); len(w) > 0 do return fmt.aprintf("%s%s", r.every_min == 60 && !sched_hours_contiguous(r.hours) ? "Every day" : base, w, allocator = allocator)
 		if r.phase_min > 0 && r.every_min == 60 do return fmt.aprintf("%s at :%02d", base, r.phase_min, allocator = allocator)
+		if r.phase_min > 0 && r.every_min > 60 && 1440 % r.every_min == 0 {
+			pb: [16]u8
+			return fmt.aprintf("%s from %s", base, sched_hhmm(pb[:], r.phase_min), allocator = allocator)
+		}
 		return strings.clone(base, allocator)
 	case .Once:
 		l := sched_local(z, r.at)
@@ -308,6 +426,14 @@ sched_rule_phrase :: proc(r: Sched_Rule, now: i64, z: Sched_Zone, allocator := c
 		return fmt.aprintf("in %d minutes", mins, allocator = allocator)
 	}
 	return ""
+}
+
+// Whether the composer's words can say this rule exactly. When they can't (an hour window, cron's
+// exact minutes), editing keeps the rule as it is instead of simplifying it.
+sched_rule_phrasable :: proc(r: Sched_Rule, now: i64, z: Sched_Zone) -> bool {
+	toks := sched_tokenize(sched_rule_phrase(r, now, z))
+	p := sched_parse_phrase(toks, 0, now, z)
+	return p.ok && p.end == len(toks) && p.rule == r
 }
 
 // ── Cron (for agents that speak it: "M H * * DOW", "*/N * * * *", "M */N * * *") ──

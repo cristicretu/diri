@@ -507,3 +507,12 @@ wl_import_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, dt: f32) -> bool
 	draw_text_centered_y(dl, label, sheet.x + (sheet.w - tw) * 0.5, Rect{sheet.x, sheet.y + sheet.h - 30, sheet.w, 20}, 12, col)
 	return true
 }
+
+// Diri 1.0 only (projects, sessions, hosts, notes), for "Move from Diri 1.0" (diri1_move_ui.odin).
+wl_plan_scan_diri1 :: proc(home: string) -> Wl_Plan {
+	p: Wl_Plan
+	h := strings.trim_right(home, "/")
+	if len(h) > 0 do wl_scan_diri1(&p, h)
+	p.scanned = true
+	return p
+}

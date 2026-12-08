@@ -4318,6 +4318,7 @@ app_frame :: proc "c" (
 			continue
 		}
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
+		if d1m_event(&g_app, ev) do continue // Move from Diri 1.0 sheet (diri1_move_ui.odin)
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
@@ -5525,6 +5526,7 @@ app_frame :: proc "c" (
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
 					} else if g_app.settings_tab == 0 && bext_settings_click(ev.x, ev.y) { // cua_ask.odin
+					} else if g_app.settings_tab == 0 && d1m_settings_click(&g_app, ev.x, ev.y) { // diri1_move_ui.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
@@ -7507,7 +7509,8 @@ app_frame :: proc "c" (
 						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
 					anim |= bext_settings_draw(&dl, px, cy + SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // cua_ask.odin
-					perm_settings_draw(&dl, &g_app, px, cy + 2 * SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // approvals_ui.odin
+					d1_h := d1m_settings_draw(&dl, &g_app, px, cy + 2 * SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // diri1_move_ui.odin
+					perm_settings_draw(&dl, &g_app, px, cy + 2 * SETTINGS_ROW_PITCH + d1_h, pw, &th, mx, my, is_top) // approvals_ui.odin
 				}
 			}
 			dl.clip = old
@@ -7688,6 +7691,7 @@ app_frame :: proc "c" (
 
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
+	anim |= d1m_draw(&dl, &g_app, &th, width, height) // Move from Diri 1.0 (diri1_move_ui.odin)
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
