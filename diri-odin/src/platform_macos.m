@@ -3022,10 +3022,21 @@ void diri_os_wake_counts(int32_t *render, int32_t *after) {
 // ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
 // Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
 // opacity keyframe animation in the window server, phase-locked to a shared clock, so the app
-// draws no frames for it. Containers are reused by index and rebuilt only when a mark's look
-// changes; a frame only moves them.
+// draws no frames for it. Containers are keyed by the mark's owner (a sidebar row's thread id) and
+// rebuilt only when its look changes; a frame only moves them, to the absolute position it drew.
+//
+// Coordinates: Odin's are top-left in view points / ui zoom. The Metal view is flipped, and AppKit
+// already flips a flipped view's backing layer (layer.geometryFlipped = YES), so the host layer
+// must NOT flip again: a second flip mirrored every mark vertically (y -> height - y), which put
+// spinners in empty space while the working rows showed none (their quads are hidden).
 static CALayer *g_marks_host = nil;
-static NSMutableArray<CALayer *> *g_mark_layers = nil;
+static NSMutableDictionary<NSNumber *, CALayer *> *g_mark_layers = nil; // key -> container
+static NSView *g_marks_test_view = nil; // tests: a real DiriMetalView outside any window
+static int32_t g_marks_builds = 0;      // containers (re)built since launch, for tests
+
+static NSView *marks_view(void) {
+    return g_marks_test_view ? g_marks_test_view : (NSView *)g_active_view;
+}
 
 bool diri_os_marks_supported(void) {
     DiriMetalView *v = g_active_view;
@@ -3063,45 +3074,88 @@ static void mark_build(CALayer *box, const DiriMark *m, float z) {
 }
 
 void diri_os_marks_set(const DiriMark *marks, int32_t n) {
-    DiriMetalView *v = g_active_view;
-    if (!v) return;
+    NSView *v = marks_view();
+    if (!v || !v.layer) return;
     if (n <= 0 && g_mark_layers.count == 0) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (!g_marks_host) {
+    if (!g_marks_host || g_marks_host.superlayer != v.layer) {
+        [g_marks_host removeFromSuperlayer];
         g_marks_host = [CALayer layer];
-        g_marks_host.geometryFlipped = YES; // Odin's coordinates are top-left
+        g_marks_host.anchorPoint = CGPointMake(0, 0);
         g_marks_host.zPosition = 1;
-        g_mark_layers = [NSMutableArray array];
+        g_mark_layers = [NSMutableDictionary dictionary];
         [v.layer addSublayer:g_marks_host];
     }
-    g_marks_host.frame = v.layer.bounds;
+    // The view's layer space is the view's space (top-left for a flipped view). Flip the host only
+    // when the view itself isn't flipped.
+    g_marks_host.geometryFlipped = !v.isFlipped;
+    g_marks_host.bounds = CGRectMake(0, 0, v.bounds.size.width, v.bounds.size.height);
+    g_marks_host.position = CGPointMake(0, 0);
     float z = g_ui_zoom;
+    NSMutableDictionary<NSNumber *, CALayer *> *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)(n > 0 ? n : 1)];
     for (int32_t i = 0; i < n; i++) {
         const DiriMark *m = &marks[i];
-        CALayer *box = i < (int32_t)g_mark_layers.count ? g_mark_layers[i] : nil;
-        if (!box) {
+        uint64_t k = m->key;
+        while (next[@(k)]) k = k * 1099511628211ull + 1; // the same owner drawn twice (drag ghost)
+        NSNumber *key = @(k);
+        CALayer *box = g_mark_layers[key];
+        if (box) {
+            [g_mark_layers removeObjectForKey:key];
+        } else {
             box = [CALayer layer];
             box.anchorPoint = CGPointMake(0, 0);
-            [g_mark_layers addObject:box];
             [g_marks_host addSublayer:box];
         }
-        NSString *key = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z];
-        if (![box.name isEqualToString:key]) {
-            box.name = key;
+        next[key] = box;
+        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z];
+        if (![box.name isEqualToString:look]) {
+            box.name = look;
             mark_build(box, m, z);
+            g_marks_builds++;
         }
         float total = (m->dot * 3 + m->gap * 2) * z;
         box.bounds = CGRectMake(0, 0, total, total);
         box.position = CGPointMake(m->cx * z - total * 0.5f, m->cy * z - total * 0.5f);
         box.hidden = NO;
     }
-    // Unused containers go: a hidden layer keeps its animation running in the window server.
-    while ((int32_t)g_mark_layers.count > n) {
-        [g_mark_layers.lastObject removeFromSuperlayer];
-        [g_mark_layers removeLastObject];
-    }
+    // Marks not drawn this frame go: a hidden layer keeps its animation running in the window server.
+    for (CALayer *box in g_mark_layers.allValues) [box removeFromSuperlayer];
+    g_mark_layers = next;
     [CATransaction commit];
+}
+
+// Tests: host marks on a real (flipped) DiriMetalView of w x h points that is in no window, or
+// drop it (w <= 0) together with every mark layer.
+void diri_os_marks_test_attach(float w, float h) {
+    [g_marks_host removeFromSuperlayer];
+    g_marks_host = nil;
+    g_mark_layers = nil;
+    g_marks_test_view = w > 0 ? [[DiriMetalView alloc] initWithFrame:NSMakeRect(0, 0, w, h)] : nil;
+}
+
+// Tests: each live mark container's frame in the view's coordinates (top-left, logical points),
+// converted through the real layer tree, plus its key. Returns the count.
+int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds) {
+    if (out_builds) *out_builds = g_marks_builds;
+    NSView *v = marks_view();
+    if (!v || !g_marks_host) return 0;
+    int32_t n = 0;
+    float z = g_ui_zoom > 0 ? g_ui_zoom : 1.0f;
+    for (NSNumber *key in g_mark_layers) {
+        if (n >= cap) break;
+        CALayer *box = g_mark_layers[key];
+        CGRect r = [box convertRect:box.bounds toLayer:v.layer];
+        // Layer space -> view space: identical for a flipped view's backing layer; flip otherwise.
+        if (!v.isFlipped) r.origin.y = v.bounds.size.height - r.origin.y - r.size.height;
+        out_xywh[n * 4 + 0] = (float)r.origin.x / z;
+        out_xywh[n * 4 + 1] = (float)r.origin.y / z;
+        out_xywh[n * 4 + 2] = (float)r.size.width / z;
+        out_xywh[n * 4 + 3] = (float)r.size.height / z;
+        if (out_keys) out_keys[n] = key.unsignedLongLongValue;
+        n++;
+    }
+    return n;
 }
 
 // One main-queue block per burst: background threads (PTY drain, workers) may ask thousands of
