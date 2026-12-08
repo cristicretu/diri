@@ -106,6 +106,25 @@ out({"type": "item.completed", "item": {"id": "item_2", "type": "agent_message",
 out({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}})
 '''
 
+FAKE_AGY = r'''#!/usr/bin/env python3
+import json, os, sys, time
+if len(sys.argv) > 1 and sys.argv[1] == "models":
+    print("gemini-3-pro-high\tGemini 3 Pro"); sys.exit(0)
+D = os.environ["FAKE_DIR"]
+open(os.path.join(D, "agent.pid"), "w").write(str(os.getpid()))
+def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+out({"type": "init", "session_id": "gem-e2e"})
+out({"type": "message", "role": "assistant", "content": "part one ", "delta": True})
+open(os.path.join(D, "m1"), "w").close()
+t0 = time.time()
+while not os.path.exists(os.path.join(D, "g1")):
+    if time.time() - t0 > 60: sys.exit(3)
+    time.sleep(0.01)
+out({"type": "message", "role": "assistant", "content": "part two", "delta": True})
+out({"type": "result", "status": "success"})
+'''
+
+
 
 def now_ms():
     return int(time.time() * 1000)
@@ -193,7 +212,7 @@ class Env:
         os.makedirs(self.fake)
         self.work = os.path.join(self.root, "w")
         os.makedirs(self.work)
-        for name_, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
+        for name_, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("agy", FAKE_AGY)):
             p = os.path.join(self.home, ".local", "bin", name_)
             open(p, "w").write(body)
             os.chmod(p, 0o755)
@@ -203,6 +222,17 @@ class Env:
         self.env = dict(os.environ, HOME=self.home, FAKE_DIR=self.fake)
         self.bins = bins
         self.proc = None
+
+    def seed_big_state(self, threads=120):
+        """A state file the size of a long-used install (~700 KB): the daemon sends all of it to
+        every new connection, which once starved the CLI's answer timeout."""
+        body = "lorem ipsum dolor sit amet " * 200
+        st = {"version": 1, "groups": [], "threads": [
+            {"id": "t-old-%d" % i, "group_idx": 0, "title": "old %d" % i, "model_id": "claude-opus-5-5",
+             "updated_at": 1700000000 + i,
+             "messages": [{"from_user": True, "text": "q %d" % i}, {"from_user": False, "text": body}]}
+            for i in range(threads)]}
+        json.dump(st, open(self.state, "w"))
 
     def start(self, binary):
         self.proc = subprocess.Popen(
@@ -231,6 +261,15 @@ class Env:
             if time.time() > end:
                 raise AssertionError("agent never reached marker %d" % n)
             time.sleep(0.01)
+
+    def marker_pumping(self, n, c, timeout=20):
+        """marker() while the client keeps reading, like a real app."""
+        p = os.path.join(self.fake, "m%d" % n)
+        end = time.time() + timeout
+        while not os.path.exists(p):
+            if time.time() > end:
+                raise AssertionError("agent never reached marker %d" % n)
+            c.pump(0.02)
 
     def go(self, n):
         open(os.path.join(self.fake, "g%d" % n), "w").close()
@@ -509,6 +548,109 @@ def run_hello_upgrade(env, disrupt):
     return m["text"], m.get("steps", [])
 
 
+def caps_build(binary):
+    return subprocess.run([binary, "--handoff-caps"], capture_output=True, text=True).stdout.split()[2]
+
+
+def run_install_sequence(env, disrupt):
+    """The owner's install on 2026-12-08: a Gemini chat running, a big state file, the app quits,
+    the bundle is swapped, `--daemon-upgrade` runs, the app reopens. Every step must keep the
+    agent, and nothing may ever take the "replace" path while it runs."""
+    a, b = env.bins
+    installed = os.path.join(env.root, "app-bin")
+    shutil.copy(a, installed)
+    env.seed_big_state()
+    env.start(installed)
+    daemon_pid = env.proc.pid
+    app = Client(env.sock)
+    app.send({"op": "hello", "build": caps_build(a), "exe": os.path.realpath(installed)})
+    tid = "t-1796730000-c1e2e"
+    send_prompt(app, tid, "INSTALL_SEQ go", model="gemini-3-pro-high", cwd=env.work)
+    env.marker_pumping(1, app)
+    apid = env.agent_pid()
+    if disrupt:
+        app.close()  # install.sh quits the app
+        for nxt in (b, a, b):  # N -> N+1 -> N+2 (builds alternate; each is a different build)
+            os.remove(installed)
+            shutil.copy(nxt, installed)
+            rc, out = env.cli(installed, "--daemon-upgrade")
+            assert rc == 0 and "now runs build " + caps_build(nxt) in out, "upgrade execs in place: %d %s" % (rc, out)
+            assert "Replaced" not in out and "too old" not in out, out
+            assert env.proc.poll() is None and alive(apid), "same daemon process, agent alive"
+            rc, out = env.cli(installed, "--daemon-status")
+            assert rc == 0 and str(apid) in out and "gemini" in out, "status lists the adopted agent: " + out
+            rc, out = env.cli(installed, "--daemon-stop")
+            assert rc == 1 and alive(apid), "stop refused while it runs: " + out
+        app = Client(env.sock)  # install.sh reopens the app: same build now, nothing to do
+        app.send({"op": "get_state"})
+        app.send({"op": "hello", "build": caps_build(b), "exe": os.path.realpath(installed)})
+        app.pump(0.5)
+        assert not any(e.get("ev") == "daemon_upgraded" for e in app.events)
+        assert env.proc.pid == daemon_pid and alive(apid)
+        assert env.disk_running(tid) is True, "the record is on disk, marked running"
+    env.go(1)
+    wait_done(app, tid)
+    m = final_message(app, tid)
+    app.close()
+    return m["text"], m.get("steps", [])
+
+
+def run_stalled_client(env, disrupt):
+    """A connection that never reads while state broadcasts fill its socket: the daemon drops it
+    and keeps serving (it used to index a removed client and crash, taking the agents' pipes)."""
+    a, _ = env.bins
+    env.seed_big_state()
+    env.start(a)
+    stalled = []
+    if disrupt:
+        for _ in range(3):
+            s_ = socket.socket(socket.AF_UNIX)
+            s_.connect(env.sock)
+            s_.send(b'{"op":"get_state"}\n{"op":"get_state"}\n{"op":"get_state"}\n')
+            stalled.append(s_)
+    c = Client(env.sock)
+    send_prompt(c, "", "SCEN_SLOW go", cwd=env.work)
+    tid = thread_id_for(c, "SCEN_SLOW")
+    env.marker_pumping(1, c)
+    for _ in range(4):
+        c.send({"op": "set_thread_flags", "thread_id": tid, "pinned": True})
+        c.pump(0.3)
+    assert env.proc.poll() is None, "daemon still running"
+    env.go(1)
+    wait_done(c, tid)
+    m = final_message(c, tid)
+    for s_ in stalled:
+        s_.close()
+    c.close()
+    return m["text"], m.get("steps", [])
+
+
+def run_closed_survives_upgrade(env, disrupt):
+    """A closed session can be reopened (⌘⇧T) after the daemon switched builds."""
+    a, b = env.bins
+    env.start(a)
+    c = Client(env.sock)
+    send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+    tid = thread_id_for(c, "SCEN_QUIT")
+    env.marker(1)
+    env.go(1)
+    env.marker(2)
+    env.go(2)
+    wait_done(c, tid)
+    want = final_message(c, tid)
+    c.send({"op": "delete_thread", "thread_id": tid})
+    c.wait(lambda: c.thread(tid) is None, 5, "thread closed")
+    if disrupt:
+        c.send({"op": "daemon_upgrade", "exe": b})
+        c.wait(lambda: any(e.get("ev") == "daemon_upgraded" for e in c.events), 15, "upgraded")
+    c.send({"op": "restore_closed"})
+    c.wait(lambda: c.thread(tid) is not None, 5, "thread reopened")
+    m = final_message(c, tid)
+    assert m["text"] == want["text"], "reopened with its messages"
+    c.close()
+    return m["text"], m.get("steps", [])
+
+
 SCENARIOS = {
     "hello_upgrade": run_hello_upgrade,
     "app_quit_claude": run_app_quit,
@@ -517,6 +659,9 @@ SCENARIOS = {
     "upgrade_codex": run_codex_upgrade,
     "exec_failure": run_exec_failure,
     "stop_refusal": run_stop_refusal,
+    "install_sequence": run_install_sequence,
+    "stalled_client": run_stalled_client,
+    "closed_survives_upgrade": run_closed_survives_upgrade,
 }
 
 
