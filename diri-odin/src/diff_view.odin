@@ -1213,7 +1213,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	dl.clip = bold
 	if p.truncated {
-		draw_text_right(dl, "Patch truncated at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
+		draw_text_right(dl, "Diff cut off at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
 	}
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
 	return anim

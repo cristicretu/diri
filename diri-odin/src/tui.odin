@@ -69,7 +69,7 @@ tui_render :: proc(t: ^TUI_State) {
 
 	cur_spec := tui_current_model(t)
 	active_running := false
-	active_title := "New conversation"
+	active_title := "New session"
 	if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) {
 		th := &t.client.state.threads[t.active_idx]
 		active_running = th.running
@@ -130,7 +130,7 @@ tui_render :: proc(t: ^TUI_State) {
 	for row in 0 ..< body_h {
 		// Left sidebar column
 		if row == 0 {
-			lbl := "Threads"
+			lbl := "Sessions"
 			strings.write_string(&sb, "\x1b[2m ")
 			strings.write_string(&sb, lbl)
 			strings.write_string(&sb, "\x1b[0m")

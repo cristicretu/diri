@@ -450,7 +450,7 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	r := Rect{comp_r.x + 14, comp_r.y - 30, comp_r.w - 28, 26}
 	draw_surface(dl, r, 2, 9.0, th, 0)
 	draw_ui_icon(dl, .Edit_03, r.x + 14, r.y + 13, 12.0, th.text_secondary)
-	draw_text_ellipsized(dl, "Editing message · sending rewinds the thread to before it", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
+	draw_text_ellipsized(dl, "Editing · sending rewinds the session to this message", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
 	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
 	hov := !blocked && rect_contains(xr, mx, my)
 	if hov do draw_rect(dl, xr, th.hover_fill, 6.0)

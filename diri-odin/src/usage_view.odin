@@ -152,16 +152,16 @@ draw_usage_settings_page :: proc(
 	sub_buf: [160]u8
 	sub_str: string
 	if !s.scanned {
-		sub_str = "Reading local agent transcripts…"
+		sub_str = "Loading…"
 	} else if uv.range_mode == 0 {
 		db: [24]u8
-		sub_str = fmt.bprintf(sub_buf[:], "Today (%s) · 24h local · This Mac", usage_format_day_label(s.day_start_unix, db[:]))
+		sub_str = fmt.bprintf(sub_buf[:], "%s", usage_format_day_label(s.day_start_unix, db[:]))
 	} else {
 		d0: [24]u8
 		d1: [24]u8
 		sub_str = fmt.bprintf(
 			sub_buf[:],
-			"%s — %s · Local · This Mac",
+			"%s – %s",
 			usage_format_day_label(agg.bar_unix[0], d0[:]),
 			usage_format_day_label(agg.bar_unix[max(0, agg.bar_count - 1)], d1[:]),
 		)
@@ -169,7 +169,7 @@ draw_usage_settings_page :: proc(
 	if skipped := usage_summary_files_skipped(s); s.scanned && skipped > 0 {
 		// The per-provider file budget keeps scans fast; say so instead of dropping history silently.
 		full_b: [200]u8
-		sub_str = fmt.bprintf(full_b[:], "%s · %d files over scan limit", sub_str, skipped)
+		sub_str = fmt.bprintf(full_b[:], "%s · %d files skipped", sub_str, skipped)
 		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
 	} else {
 		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
@@ -218,17 +218,17 @@ draw_usage_settings_page :: proc(
 
 	// Left Hero Stat
 	tot_toks := usage_bucket_total_tokens(agg.total)
-	hero_lbl := uv.show_tokens ? "Processed tokens" : "Estimated API cost"
+	hero_lbl := uv.show_tokens ? "Tokens" : "Estimated cost"
 	draw_text_ellipsized(dl, hero_lbl, px, Rect{px, hero_y, left_w, 16}, left_w, 12.0, th.text_secondary, .Regular)
 
 	val_buf: [32]u8
 	hero_val := uv.show_tokens ? usage_format_tokens(val_buf[:], tot_toks) : usage_format_bucket_cost(val_buf[:], agg.total)
 	draw_text_ellipsized(dl, hero_val, px, Rect{px, hero_y + 20, left_w, 36}, left_w, 30.0, th.text, .Medium)
 	hero_note_b: [64]u8
-	hero_note := "At API list rates, not subscription"
+	hero_note := "At API prices, not your plan"
 	if agg.total.unpriced_tokens > 0 {
 		ub: [20]u8
-		hero_note = s.prices_count == 0 ? "No price list yet, cost unknown" : fmt.bprintf(hero_note_b[:], "Excludes %s unpriced tokens", usage_format_tokens(ub[:], agg.total.unpriced_tokens))
+		hero_note = s.prices_count == 0 ? "Prices not loaded yet" : fmt.bprintf(hero_note_b[:], "Excludes %s tokens with no known price", usage_format_tokens(ub[:], agg.total.unpriced_tokens))
 	}
 	draw_text_ellipsized(dl, hero_note, px, Rect{px, hero_y + 56, left_w, 16}, left_w, 10.5, th.text_muted, .Regular)
 
@@ -425,9 +425,9 @@ draw_usage_settings_page :: proc(
 
 	kpis := [5]struct { title, val, sub: string }{
 		{
-			"Processed tokens",
+			"Tokens",
 			usage_format_tokens(k_b0[:], tot_toks),
-			fmt.bprintf(s_b0[:], "%s / active day", usage_format_tokens(tmp_b0[:], tot_toks / i64(max(1, agg.active_days)))),
+			fmt.bprintf(s_b0[:], "%s per active day", usage_format_tokens(tmp_b0[:], tot_toks / i64(max(1, agg.active_days)))),
 		},
 		{
 			"Cached input",
@@ -435,9 +435,9 @@ draw_usage_settings_page :: proc(
 			fmt.bprintf(s_b1[:], "%.1f%% of input", cache_pct),
 		},
 		{
-			"Uncached input",
+			"Input",
 			usage_format_tokens(k_b2[:], agg.total.input_tokens),
-			fmt.bprintf(s_b2[:], "%s cache writes", usage_format_tokens(tmp_b2[:], agg.total.cache_write_tokens)),
+			fmt.bprintf(s_b2[:], "%s written to cache", usage_format_tokens(tmp_b2[:], agg.total.cache_write_tokens)),
 		},
 		{
 			"Output",
@@ -445,9 +445,9 @@ draw_usage_settings_page :: proc(
 			fmt.bprintf(s_b3[:], "%d turns", agg.total.turns),
 		},
 		{
-			"Cache savings",
+			"Saved by caching",
 			usage_format_cost(k_b4[:], agg.total.cache_read_savings_usd),
-			fmt.bprintf(s_b4[:], "Est. vs uncached"),
+			fmt.bprintf(s_b4[:], "Estimated"),
 		},
 	}
 
@@ -468,10 +468,10 @@ draw_usage_settings_page :: proc(
 	draw_text_ellipsized(dl, "Breakdown by model", px, Rect{px, tbl_y, 200, 18}, 200, 12.5, th.text, .Medium)
 	{
 		src_b: [64]u8
-		src_s := "Prices: none cached yet"
+		src_s := "Prices not loaded yet"
 		if s.prices_count > 0 && s.prices_updated_unix > 0 {
 			db: [24]u8
-			src_s = fmt.bprintf(src_b[:], "Prices: LiteLLM, %s", usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:]))
+			src_s = fmt.bprintf(src_b[:], "Prices updated %s", usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:]))
 		}
 		draw_text_right(dl, src_s, Rect{px + 200, tbl_y, pw - 200, 18}, 0, 10.5, th.text_muted, .Regular)
 	}
@@ -523,7 +523,7 @@ draw_usage_settings_page :: proc(
 	ry := hdr_y + 24.0
 	max_rows := min(r_cnt, max(1, int((pane.y + pane.h - ry - 12.0) / 30.0)))
 	if r_cnt == 0 {
-		draw_text_ellipsized(dl, "No usage recorded in this period yet.", px, Rect{px, ry + 6.0, pw, 18}, pw, 12.0, th.text_muted, .Regular)
+		draw_text_ellipsized(dl, "No usage in this period", px, Rect{px, ry + 6.0, pw, 18}, pw, 12.0, th.text_muted, .Regular)
 	} else {
 		for ri in 0 ..< min(r_cnt, max_rows) {
 			rm := ranked[ri]
