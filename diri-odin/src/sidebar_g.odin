@@ -1255,6 +1255,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		sbg_open_scope_menu(app, g.scope_r, true)
 		return true
 	}
+	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
@@ -1304,7 +1305,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 // Project icon (project_icons.odin), or its letter tile until one is found.
 sbg_draw_tile :: proc(dl: ^Draw_List, app: ^App_State, grp: int, cx, cy: f32, th: ^Theme, alpha: f32) {
 	if grp < 0 || grp >= app.group_count do return
-	if pg := &app.groups[grp]; draw_project_icon(dl, string(pg.path_buf[:pg.path_len]), cx, cy, 14, th, alpha) do return
+	if pg := &app.groups[grp]; draw_project_icon(dl, string(pg.path_buf[:pg.path_len]), cx, cy, 14, th, alpha, label = group_label(pg, app.locale)) do return
 	r := Rect{cx - 7, cy - 7, 14, 14}
 	fill := th.text
 	fill[3] = (th.dark ? 0.10 : 0.08) * alpha
@@ -1414,6 +1415,7 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 	g := &sg.sbg
 	if hov do draw_rect(dl, hr, th.hover_fill, 8.0)
 	mid := hr.y + hr.h * 0.5
+	project_style_draw_trigger(dl, app, grp, hr, mx, my, hov, th) // project_style.odin
 	sbg_draw_tile(dl, app, grp, hr.x + 16, mid, th, 1.0)
 	collapsed := app.groups[grp].collapsed
 	right_w: f32 = 28

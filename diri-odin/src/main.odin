@@ -4425,6 +4425,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_hover(&g_app, ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -4799,6 +4801,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
@@ -5355,6 +5358,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_click(&g_app, ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -7500,6 +7505,9 @@ app_frame :: proc "c" (
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
+		case ID_PROJECT_STYLE:
+			project_style_popover_draw(&dl, &g_app, &th, sc)
 
 		case ID_BC_MENU:
 			bc_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
