@@ -510,6 +510,7 @@ alerts_tick :: proc(app: ^App_State) {
 			if kind == .None do continue
 			a := &app.agents[i]
 			if kind == .Finished && alert_run_failed(app, i) do kind = .Failed
+			if kind == .Finished && sched_agent_is_run(app, i) do continue // schedules_ui.odin: a finished run waits in the sidebar
 			d := notify_decide(Notify_View{
 				master     = app.alerts_on,
 				bg_only    = app.notify.bg_only,

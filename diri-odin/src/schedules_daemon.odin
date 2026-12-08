@@ -1,0 +1,1153 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sys/posix"
+import "core:time"
+
+// Schedules live in the daemon, so they fire with the app closed.
+//
+// Durable the way thread_journal.odin is: <state dir>/journal/schedules.jsonl, one JSON record per
+// line, appended with one write(2) and fsynced. Boot replays it; a torn last line is skipped.
+//   {"k":"s", ...schedule}           create or edit (the whole schedule)
+//   {"k":"d","id"}                   delete (its runs' sessions stay)
+//   {"k":"r","id","run":{...}}       a run started, or was skipped / missed (state in the run)
+//   {"k":"f","id","rid",...}         a run ended: done or failed, with its one-line result
+//   {"k":"v","id","rid"}             you opened that run (it leaves the review list)
+//   {"k":"w","t":[...]}              the Mac wake times this daemon asked for
+// A new daemon (upgrade handoff) replays the same file; a run whose session is still working
+// keeps waiting for it. When the file passes SCHED_COMPACT_BYTES the boot rewrites it as one
+// snapshot (temp file + rename).
+//
+// Firing (sched_tick, once per daemon loop pass, nothing to do until the earliest due time):
+//   on time      within SCHED_GRACE_S of the due time
+//   late         the newest missed occurrence runs once (never N times) if it is within
+//                SCHED_CATCH_UP_S, and the run says why: the Mac was asleep, Diri wasn't running
+//   missed       older than that: recorded, not run
+//   skipped      the previous run's session is still working (one run at a time per schedule)
+// Each run is a new session, a normal thread tagged event_route_id = "sched:<id>", titled with
+// the schedule's name, in its project, on its host. Failures alert through the app's existing
+// alerts (Failed sound); finished runs wait in the sidebar until opened.
+//
+// Waking the Mac takes root. Diri's wake helper (installed and approved once by Diri 1.0, socket
+// /var/run/com.dirijor.diri.wake.sock) schedules the wakes; it replaces the whole wake list of the
+// user, so the daemon keeps every wake it didn't ask for and only adds or removes its own.
+
+SCHED_FILE          :: "schedules.jsonl"
+SCHED_GRACE_S       :: i64(90)
+SCHED_CATCH_UP_S    :: i64(12 * 3600)
+SCHED_RUNS_KEPT     :: 50
+SCHED_COMPACT_BYTES :: 512 * 1024
+SCHED_WAKE_LEAD_S   :: i64(120)
+SCHED_WAKE_SOCK     :: "/var/run/com.dirijor.diri.wake.sock"
+SCHED_ROUTE_PREFIX  :: "sched:"
+
+Sched_Run_State :: enum u8 {
+	Running,
+	Done,
+	Failed,
+	Skipped,
+	Missed,
+}
+
+Sched_Why :: enum u8 {
+	On_Time,
+	Asleep,
+	Closed, // the daemon wasn't running
+	Late,
+	Manual,
+}
+
+Sched_Run :: struct {
+	rid:    string,
+	due:    i64,
+	at:     i64,
+	end:    i64,
+	tid:    string,
+	state:  Sched_Run_State,
+	why:    Sched_Why,
+	missed: int,    // earlier occurrences this run stands in for
+	err:    string,
+	result: string, // first line of the reply, for the review list
+	seen:   bool,
+	awake_pid: i32, // caffeinate holding the Mac awake for this run (memory only)
+}
+
+Schedule :: struct {
+	id:         string,
+	name:       string,
+	prompt:     string,
+	model_id:   string,
+	cwd:        string,
+	group_idx:  int,
+	host:       string,
+	remote_cwd: string,
+	origin:     string,
+	rule:       Sched_Rule,
+	paused:     bool,
+	wake_mac:   bool,
+	created:    i64,
+	last_due:   i64, // newest occurrence already handled (run, skipped or missed)
+	next_due:   i64, // derived
+	runs:       [dynamic]Sched_Run, // oldest first
+}
+
+Sched_Launch_Fn :: proc(d: ^Daemon, tidx: int, s: ^Schedule)
+
+Sched_Engine :: struct {
+	path:         string,
+	fd:           i32,
+	list:         [dynamic]Schedule,
+	seq:          i64,
+	next_check:   i64, // earliest next_due of an active schedule; 0 = none
+	boot_at:      i64,
+	last_wall:    i64,
+	last_mono:    time.Tick,
+	sleep_from:   i64,
+	sleep_to:     i64,
+	running_n:    int,
+	finish_check: i64,
+	dirty:        bool,
+	zone:         Sched_Zone,
+	// Waking the Mac
+	wake_sock:    string, // "" = never touch the helper (tests)
+	wake_ours:    [dynamic]i64,
+	wake_ok:      bool,   // last call worked
+	wake_err:     string,
+	wake_sync_at: i64,
+	wake_dirty:   bool,
+	// Tests
+	now_override: i64,
+	launch_hook:  Sched_Launch_Fn,
+	no_fsync:     bool,
+}
+
+sched_now :: proc(e: ^Sched_Engine) -> i64 {
+	return e.now_override != 0 ? e.now_override : diri_now_unix()
+}
+
+sched_run_state_str :: proc(s: Sched_Run_State) -> string {
+	switch s {
+	case .Running: return "running"
+	case .Done:    return "done"
+	case .Failed:  return "failed"
+	case .Skipped: return "skipped"
+	case .Missed:  return "missed"
+	}
+	return "done"
+}
+
+sched_run_state_from :: proc(s: string) -> Sched_Run_State {
+	switch s {
+	case "running": return .Running
+	case "failed":  return .Failed
+	case "skipped": return .Skipped
+	case "missed":  return .Missed
+	}
+	return .Done
+}
+
+sched_why_str :: proc(w: Sched_Why) -> string {
+	switch w {
+	case .On_Time: return "on_time"
+	case .Asleep:  return "asleep"
+	case .Closed:  return "closed"
+	case .Late:    return "late"
+	case .Manual:  return "manual"
+	}
+	return "on_time"
+}
+
+sched_why_from :: proc(s: string) -> Sched_Why {
+	switch s {
+	case "asleep": return .Asleep
+	case "closed": return .Closed
+	case "late":   return .Late
+	case "manual": return .Manual
+	}
+	return .On_Time
+}
+
+sched_kind_str :: proc(k: Sched_Kind) -> string {
+	switch k {
+	case .Weekly:   return "weekly"
+	case .Interval: return "interval"
+	case .Once:     return "once"
+	}
+	return "weekly"
+}
+
+// ── Memory ──────────────────────────────────────────────────────────────────
+
+sched_run_destroy :: proc(r: ^Sched_Run) {
+	delete(r.rid)
+	delete(r.tid)
+	delete(r.err)
+	delete(r.result)
+	r^ = {}
+}
+
+schedule_destroy :: proc(s: ^Schedule) {
+	delete(s.id)
+	delete(s.name)
+	delete(s.prompt)
+	delete(s.model_id)
+	delete(s.cwd)
+	delete(s.host)
+	delete(s.remote_cwd)
+	delete(s.origin)
+	for &r in s.runs do sched_run_destroy(&r)
+	delete(s.runs)
+	s^ = {}
+}
+
+sched_engine_destroy :: proc(e: ^Sched_Engine) {
+	if e.fd > 0 do posix.close(posix.FD(e.fd))
+	e.fd = -1
+	for &s in e.list {
+		for &r in s.runs do if r.awake_pid > 0 do diri_proc_kill_group(r.awake_pid)
+		schedule_destroy(&s)
+	}
+	delete(e.list)
+	delete(e.wake_ours)
+	delete(e.path)
+	delete(e.wake_sock)
+	delete(e.wake_err)
+	e^ = {}
+}
+
+sched_find :: proc(e: ^Sched_Engine, id: string) -> int {
+	for &s, i in e.list do if s.id == id do return i
+	return -1
+}
+
+sched_find_run :: proc(s: ^Schedule, rid: string) -> int {
+	for &r, i in s.runs do if r.rid == rid do return i
+	return -1
+}
+
+// The schedule a thread is a run of ("" when it isn't one).
+sched_thread_schedule_id :: proc(th: ^Store_Thread) -> string {
+	if th == nil || !strings.has_prefix(th.event_route_id, SCHED_ROUTE_PREFIX) do return ""
+	return th.event_route_id[len(SCHED_ROUTE_PREFIX):]
+}
+
+// ── JSON ────────────────────────────────────────────────────────────────────
+
+sched_write_rule :: proc(sb: ^strings.Builder, r: Sched_Rule) {
+	fmt.sbprintf(sb, `{{"kind":"%s","days":%d,"minute":%d,"every":%d,"phase":%d,"at":%d}}`, sched_kind_str(r.kind), r.days, r.minute, r.every_min, r.phase_min, r.at)
+}
+
+sched_rule_from_obj :: proc(o: json.Object) -> Sched_Rule {
+	r: Sched_Rule
+	switch json_obj_str(o, "kind", "weekly") {
+	case "interval": r.kind = .Interval
+	case "once":     r.kind = .Once
+	case:            r.kind = .Weekly
+	}
+	r.days = u8(json_obj_int(o, "days", 0))
+	r.minute = json_obj_int(o, "minute", 0)
+	r.every_min = json_obj_int(o, "every", 0)
+	r.phase_min = json_obj_int(o, "phase", 0)
+	r.at = json_obj_i64(o, "at", 0)
+	return r
+}
+
+sched_write_run :: proc(sb: ^strings.Builder, r: ^Sched_Run) {
+	strings.write_string(sb, `{"rid":`)
+	json_write_str(sb, r.rid)
+	fmt.sbprintf(sb, `,"due":%d,"at":%d,"end":%d,"st":"%s","why":"%s","missed":%d,"seen":%v`, r.due, r.at, r.end, sched_run_state_str(r.state), sched_why_str(r.why), r.missed, r.seen)
+	if len(r.tid) > 0 {
+		strings.write_string(sb, `,"tid":`)
+		json_write_str(sb, r.tid)
+	}
+	if len(r.err) > 0 {
+		strings.write_string(sb, `,"err":`)
+		json_write_str(sb, r.err)
+	}
+	if len(r.result) > 0 {
+		strings.write_string(sb, `,"result":`)
+		json_write_str(sb, r.result)
+	}
+	strings.write_byte(sb, '}')
+}
+
+sched_run_from_obj :: proc(o: json.Object) -> Sched_Run {
+	return Sched_Run{
+		rid    = strings.clone(json_obj_str(o, "rid", "")),
+		due    = json_obj_i64(o, "due", 0),
+		at     = json_obj_i64(o, "at", 0),
+		end    = json_obj_i64(o, "end", 0),
+		tid    = strings.clone(json_obj_str(o, "tid", "")),
+		state  = sched_run_state_from(json_obj_str(o, "st", "done")),
+		why    = sched_why_from(json_obj_str(o, "why", "")),
+		missed = json_obj_int(o, "missed", 0),
+		err    = strings.clone(json_obj_str(o, "err", "")),
+		result = strings.clone(json_obj_str(o, "result", "")),
+		seen   = json_obj_bool(o, "seen", false),
+	}
+}
+
+// The schedule's own fields (no runs). `wire` adds what the app shows: next_due and the label.
+sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
+	strings.write_string(sb, `"id":`)
+	json_write_str(sb, s.id)
+	strings.write_string(sb, `,"name":`)
+	json_write_str(sb, s.name)
+	strings.write_string(sb, `,"prompt":`)
+	json_write_str(sb, s.prompt)
+	strings.write_string(sb, `,"model_id":`)
+	json_write_str(sb, s.model_id)
+	strings.write_string(sb, `,"cwd":`)
+	json_write_str(sb, s.cwd)
+	fmt.sbprintf(sb, `,"group_idx":%d`, s.group_idx)
+	if len(s.host) > 0 {
+		strings.write_string(sb, `,"host":`)
+		json_write_str(sb, s.host)
+		strings.write_string(sb, `,"remote_cwd":`)
+		json_write_str(sb, s.remote_cwd)
+		strings.write_string(sb, `,"origin":`)
+		json_write_str(sb, s.origin)
+	}
+	strings.write_string(sb, `,"rule":`)
+	sched_write_rule(sb, s.rule)
+	fmt.sbprintf(sb, `,"paused":%v,"wake_mac":%v,"created":%d,"last_due":%d`, s.paused, s.wake_mac, s.created, s.last_due)
+}
+
+sched_from_obj :: proc(o: json.Object) -> Schedule {
+	s := Schedule{
+		id         = strings.clone(json_obj_str(o, "id", "")),
+		name       = strings.clone(json_obj_str(o, "name", "")),
+		prompt     = strings.clone(json_obj_str(o, "prompt", "")),
+		model_id   = strings.clone(json_obj_str(o, "model_id", "")),
+		cwd        = strings.clone(json_obj_str(o, "cwd", "")),
+		group_idx  = json_obj_int(o, "group_idx", -1),
+		host       = strings.clone(json_obj_str(o, "host", "")),
+		remote_cwd = strings.clone(json_obj_str(o, "remote_cwd", "")),
+		origin     = strings.clone(json_obj_str(o, "origin", "")),
+		paused     = json_obj_bool(o, "paused", false),
+		wake_mac   = json_obj_bool(o, "wake_mac", false),
+		created    = json_obj_i64(o, "created", 0),
+		last_due   = json_obj_i64(o, "last_due", 0),
+	}
+	if rv, ok := o["rule"]; ok {
+		if ro, is_o := rv.(json.Object); is_o do s.rule = sched_rule_from_obj(ro)
+	}
+	if rv, ok := o["runs"]; ok {
+		if arr, is_a := rv.(json.Array); is_a {
+			for it in arr {
+				if ro, is_o := it.(json.Object); is_o do append(&s.runs, sched_run_from_obj(ro))
+			}
+		}
+	}
+	return s
+}
+
+// `{"ev":"sched_state","wake_ok":..,"schedules":[...]}` — runs newest first, at most `runs_n`.
+sched_build_state_json :: proc(e: ^Sched_Engine, ev_name: string, runs_n: int, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	strings.write_string(&sb, `{"ev":`)
+	json_write_str(&sb, ev_name)
+	fmt.sbprintf(&sb, `,"ok":true,"now":%d,"wake_ok":%v,"wake_helper":%v,"schedules":[`, sched_now(e), e.wake_ok, sched_wake_helper_present(e))
+	for &s, i in e.list {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_byte(&sb, '{')
+		sched_write_fields(&sb, &s)
+		fmt.sbprintf(&sb, `,"next_due":%d,"label":`, s.paused ? 0 : s.next_due)
+		json_write_str(&sb, sched_rule_label(s.rule, e.zone))
+		strings.write_string(&sb, `,"runs":[`)
+		k := 0
+		for ri := len(s.runs) - 1; ri >= 0 && k < runs_n; ri -= 1 {
+			if k > 0 do strings.write_byte(&sb, ',')
+			sched_write_run(&sb, &s.runs[ri])
+			k += 1
+		}
+		strings.write_string(&sb, "]}")
+	}
+	strings.write_string(&sb, "]}")
+	return strings.to_string(sb)
+}
+
+// ── Journal ─────────────────────────────────────────────────────────────────
+
+sched_append :: proc(e: ^Sched_Engine, line: string) {
+	if e.fd <= 0 && len(e.path) > 0 {
+		dir := e.path[:max(0, strings.last_index_byte(e.path, '/'))]
+		e.fd = journal_open(dir, SCHED_FILE)
+	}
+	if e.fd <= 0 do return
+	_ = journal_append(e.fd, line, e.no_fsync ? .None : .Fsync)
+}
+
+sched_journal_schedule :: proc(e: ^Sched_Engine, s: ^Schedule) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"k":"s",`)
+	sched_write_fields(&sb, s)
+	strings.write_byte(&sb, '}')
+	sched_append(e, strings.to_string(sb))
+}
+
+sched_journal_run :: proc(e: ^Sched_Engine, s: ^Schedule, r: ^Sched_Run) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"k":"r","id":`)
+	json_write_str(&sb, s.id)
+	strings.write_string(&sb, `,"run":`)
+	sched_write_run(&sb, r)
+	strings.write_byte(&sb, '}')
+	sched_append(e, strings.to_string(sb))
+}
+
+sched_journal_finish :: proc(e: ^Sched_Engine, s: ^Schedule, r: ^Sched_Run) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"k":"f","id":`)
+	json_write_str(&sb, s.id)
+	strings.write_string(&sb, `,"rid":`)
+	json_write_str(&sb, r.rid)
+	fmt.sbprintf(&sb, `,"st":"%s","end":%d`, sched_run_state_str(r.state), r.end)
+	if len(r.err) > 0 {
+		strings.write_string(&sb, `,"err":`)
+		json_write_str(&sb, r.err)
+	}
+	if len(r.result) > 0 {
+		strings.write_string(&sb, `,"result":`)
+		json_write_str(&sb, r.result)
+	}
+	strings.write_byte(&sb, '}')
+	sched_append(e, strings.to_string(sb))
+}
+
+sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
+	id := json_obj_str(o, "id", "")
+	switch json_obj_str(o, "k", "") {
+	case "s":
+		s := sched_from_obj(o)
+		if len(s.id) == 0 {
+			schedule_destroy(&s)
+			return
+		}
+		if i := sched_find(e, s.id); i >= 0 {
+			old := &e.list[i]
+			s.runs = old.runs // runs come from their own records
+			old.runs = {}
+			if s.last_due < old.last_due do s.last_due = old.last_due
+			schedule_destroy(old)
+			e.list[i] = s
+		} else {
+			append(&e.list, s)
+		}
+	case "d":
+		if i := sched_find(e, id); i >= 0 {
+			schedule_destroy(&e.list[i])
+			ordered_remove(&e.list, i)
+		}
+	case "r":
+		i := sched_find(e, id)
+		if i < 0 do return
+		rv, ok := o["run"]
+		if !ok do return
+		ro, is_o := rv.(json.Object)
+		if !is_o do return
+		r := sched_run_from_obj(ro)
+		s := &e.list[i]
+		if j := sched_find_run(s, r.rid); j >= 0 {
+			sched_run_destroy(&s.runs[j])
+			s.runs[j] = r
+		} else {
+			append(&s.runs, r)
+		}
+		if r.due > s.last_due && r.why != .Manual do s.last_due = r.due
+		sched_trim_runs(s)
+	case "f":
+		i := sched_find(e, id)
+		if i < 0 do return
+		s := &e.list[i]
+		j := sched_find_run(s, json_obj_str(o, "rid", ""))
+		if j < 0 do return
+		r := &s.runs[j]
+		r.state = sched_run_state_from(json_obj_str(o, "st", "done"))
+		r.end = json_obj_i64(o, "end", 0)
+		delete(r.err)
+		r.err = strings.clone(json_obj_str(o, "err", ""))
+		delete(r.result)
+		r.result = strings.clone(json_obj_str(o, "result", ""))
+	case "v":
+		i := sched_find(e, id)
+		if i < 0 do return
+		rid := json_obj_str(o, "rid", "")
+		for &r in e.list[i].runs do if len(rid) == 0 || r.rid == rid do r.seen = true
+	case "w":
+		clear(&e.wake_ours)
+		if tv, ok := o["t"]; ok {
+			if arr, is_a := tv.(json.Array); is_a {
+				for it in arr {
+					#partial switch v in it {
+					case json.Integer: append(&e.wake_ours, i64(v))
+					case json.Float:   append(&e.wake_ours, i64(v))
+					}
+				}
+			}
+		}
+	}
+}
+
+sched_trim_runs :: proc(s: ^Schedule) {
+	for len(s.runs) > SCHED_RUNS_KEPT {
+		// Never drop a run that is still working.
+		if s.runs[0].state == .Running do break
+		sched_run_destroy(&s.runs[0])
+		ordered_remove(&s.runs, 0)
+	}
+}
+
+sched_load :: proc(e: ^Sched_Engine, path: string) -> (bytes: int) {
+	data, err := os.read_entire_file_from_path(path, context.allocator)
+	if err != nil do return 0
+	defer delete(data)
+	start := 0
+	for i in 0 ..= len(data) {
+		if i < len(data) && data[i] != '\n' do continue
+		line := strings.trim_space(string(data[start:i]))
+		start = i + 1
+		if len(line) < 2 do continue
+		v, perr := json.parse_string(line, allocator = context.temp_allocator)
+		if perr != .None do continue // torn line
+		if o, is_o := v.(json.Object); is_o do sched_apply_record(e, o)
+	}
+	return len(data)
+}
+
+// The whole state as fresh records, replacing the file.
+sched_compact :: proc(e: ^Sched_Engine) -> bool {
+	if len(e.path) == 0 do return false
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	for &s in e.list {
+		strings.write_string(&sb, `{"k":"s",`)
+		sched_write_fields(&sb, &s)
+		strings.write_string(&sb, "}\n")
+		for &r in s.runs {
+			strings.write_string(&sb, `{"k":"r","id":`)
+			json_write_str(&sb, s.id)
+			strings.write_string(&sb, `,"run":`)
+			sched_write_run(&sb, &r)
+			strings.write_string(&sb, "}\n")
+		}
+	}
+	if len(e.wake_ours) > 0 {
+		strings.write_string(&sb, `{"k":"w","t":[`)
+		for t, i in e.wake_ours do fmt.sbprintf(&sb, i > 0 ? ",%d" : "%d", t)
+		strings.write_string(&sb, "]}\n")
+	}
+	bytes := transmute([]u8)strings.to_string(sb)
+	if e.fd > 0 do posix.close(posix.FD(e.fd))
+	e.fd = -1
+	return diri_atomic_write_file(strings.clone_to_cstring(e.path, context.temp_allocator), raw_data(bytes), i32(len(bytes))) == 0
+}
+
+// ── Boot ────────────────────────────────────────────────────────────────────
+
+sched_engine_init :: proc(e: ^Sched_Engine, journal_dir: string, wake_sock := SCHED_WAKE_SOCK) {
+	e.fd = -1
+	if e.zone.offset == nil do e.zone = SCHED_LOCAL_ZONE
+	if len(journal_dir) > 0 do e.path = fmt.aprintf("%s/%s", journal_dir, SCHED_FILE)
+	e.wake_sock = strings.clone(wake_sock)
+	e.boot_at = sched_now(e)
+	if len(e.path) > 0 {
+		if sched_load(e, e.path) > SCHED_COMPACT_BYTES do _ = sched_compact(e)
+	}
+	for &s in e.list {
+		e.seq = max(e.seq, i64(len(s.runs)))
+		for &r in s.runs do if r.state == .Running do e.running_n += 1
+	}
+	sched_recompute(e)
+	e.wake_dirty = true
+}
+
+// Every schedule's next due time and the earliest of them.
+sched_recompute :: proc(e: ^Sched_Engine) {
+	e.next_check = 0
+	now := sched_now(e)
+	for &s in e.list {
+		base := s.last_due > 0 ? s.last_due : (s.created > 0 ? s.created : now)
+		if s.rule.kind == .Once && s.last_due > 0 {
+			s.next_due = 0 // ran (or was missed) already
+		} else if s.rule.kind == .Once {
+			s.next_due = s.rule.at
+		} else {
+			s.next_due = sched_next_after(s.rule, base, e.zone)
+		}
+		if s.paused || s.next_due <= 0 do continue
+		if e.next_check == 0 || s.next_due < e.next_check do e.next_check = s.next_due
+	}
+}
+
+daemon_sched_boot :: proc(d: ^Daemon) {
+	sched_engine_init(&d.schedules, journal_dir_for_state(d.state_path, context.temp_allocator))
+}
+
+// ── Firing ──────────────────────────────────────────────────────────────────
+
+sched_new_run :: proc(e: ^Sched_Engine, s: ^Schedule, due, now: i64, state: Sched_Run_State, why: Sched_Why, missed: int) -> ^Sched_Run {
+	e.seq += 1
+	append(&s.runs, Sched_Run{
+		rid    = fmt.aprintf("r%d-%d", now, e.seq),
+		due    = due,
+		at     = now,
+		state  = state,
+		why    = why,
+		missed = missed,
+		seen   = state == .Skipped || state == .Missed,
+	})
+	return &s.runs[len(s.runs) - 1]
+}
+
+sched_last_run_working :: proc(d: ^Daemon, s: ^Schedule) -> bool {
+	for ri := len(s.runs) - 1; ri >= 0; ri -= 1 {
+		r := &s.runs[ri]
+		if r.state != .Running do continue
+		if len(r.tid) == 0 do continue
+		if ti := store_find_thread(&d.state, r.tid); ti >= 0 && d.state.threads[ti].running do return true
+		if daemon_find_job(d, r.tid) >= 0 do return true
+	}
+	return false
+}
+
+// Opens the run's session and starts the agent. Returns the run.
+sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: int) -> ^Sched_Run {
+	e := &d.schedules
+	s := &e.list[si]
+	run := sched_new_run(e, s, due, now, .Running, why, missed)
+
+	spec := model_spec_by_id(s.model_id)
+	d.next_seq += 1
+	tid := fmt.aprintf("t-%d-%d", now, d.next_seq)
+	th := Store_Thread{
+		id             = tid,
+		group_idx      = s.group_idx,
+		title          = strings.clone(s.name),
+		cwd            = strings.clone(s.cwd),
+		model_id       = strings.clone(spec.id),
+		updated_at     = now,
+		event_route_id = fmt.aprintf("%s%s", SCHED_ROUTE_PREFIX, s.id),
+	}
+	if len(s.host) > 0 && remote_valid_target(s.host) {
+		th.host = strings.clone(s.host)
+		th.remote_cwd = strings.clone(s.remote_cwd)
+		th.origin = strings.clone(s.origin)
+	}
+	inject_at(&d.state.threads, 0, th)
+	run.tid = strings.clone(tid)
+	e.running_n += 1
+	sched_journal_run(e, s, run)
+
+	if e.launch_hook != nil {
+		e.launch_hook(d, 0, s)
+	} else {
+		// A run is not the person choosing a model: keep their default.
+		keep := strings.clone(d.state.prefs.default_model, context.temp_allocator)
+		daemon_launch_thread_turn(d, 0, spec, s.prompt, s.cwd, nil, false)
+		if d.state.prefs.default_model != keep {
+			delete(d.state.prefs.default_model)
+			d.state.prefs.default_model = strings.clone(keep)
+		}
+		s = &e.list[si]
+		run = &s.runs[len(s.runs) - 1]
+		if s.wake_mac do run.awake_pid = sched_keep_awake()
+	}
+	e.dirty = true
+	return run
+}
+
+// Why a run is late: asleep through the due time, the daemon not running then, or just late.
+sched_late_reason :: proc(e: ^Sched_Engine, due, now: i64) -> Sched_Why {
+	if now - due <= SCHED_GRACE_S do return .On_Time
+	if e.sleep_to > 0 && due >= e.sleep_from - SCHED_GRACE_S && due <= e.sleep_to do return .Asleep
+	if due < e.boot_at do return .Closed
+	return .Late
+}
+
+sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
+	e := &d.schedules
+	s := &e.list[si]
+	latest := s.next_due
+	missed := 0
+	if sched_rule_recurs(s.rule) {
+		for _ in 0 ..< 100_000 {
+			n := sched_next_after(s.rule, latest, e.zone)
+			if n <= 0 || n > now do break
+			latest = n
+			missed += 1
+		}
+	}
+	why := sched_late_reason(e, latest, now)
+	if now - latest > SCHED_CATCH_UP_S {
+		r := sched_new_run(e, s, latest, now, .Missed, why, missed)
+		sched_journal_run(e, s, r)
+	} else if sched_last_run_working(d, s) {
+		r := sched_new_run(e, s, latest, now, .Skipped, why, missed)
+		sched_journal_run(e, s, r)
+	} else {
+		_ = sched_fire(d, si, latest, now, why, missed)
+		s = &e.list[si]
+	}
+	s.last_due = latest
+	sched_trim_runs(s)
+	e.dirty = true
+	e.wake_dirty = true
+}
+
+// One-line result for the review list: the reply's first non-empty line.
+sched_result_line :: proc(th: ^Store_Thread, allocator := context.allocator) -> string {
+	for mi := len(th.messages) - 1; mi >= 0; mi -= 1 {
+		m := &th.messages[mi]
+		if m.from_user do break
+		text := strings.trim_space(m.text)
+		if len(text) == 0 do continue
+		for line in strings.split_lines_iterator(&text) {
+			l := strings.trim(line, " \t#*>-`")
+			if len(l) == 0 do continue
+			if len(l) > 160 {
+				k := 160
+				for k > 0 && (l[k] & 0xC0) == 0x80 do k -= 1
+				l = l[:k]
+			}
+			return strings.clone(l, allocator)
+		}
+	}
+	return ""
+}
+
+sched_check_finished :: proc(d: ^Daemon, now: i64) {
+	e := &d.schedules
+	n := 0
+	for &s in e.list {
+		for &r in s.runs {
+			if r.state != .Running do continue
+			ti := len(r.tid) > 0 ? store_find_thread(&d.state, r.tid) : -1
+			if ti >= 0 && (d.state.threads[ti].running || daemon_find_job(d, r.tid) >= 0) {
+				n += 1
+				continue
+			}
+			r.end = now
+			r.state = .Done
+			if ti >= 0 {
+				th := &d.state.threads[ti]
+				if len(th.last_error) > 0 {
+					r.state = .Failed
+					r.err = strings.clone(th.last_error)
+				}
+				r.result = sched_result_line(th)
+			}
+			if r.awake_pid > 0 {
+				diri_proc_kill_group(r.awake_pid)
+				r.awake_pid = 0
+			}
+			sched_journal_finish(e, &s, &r)
+			e.dirty = true
+		}
+	}
+	e.running_n = n
+}
+
+// Called once per daemon loop pass.
+sched_tick :: proc(d: ^Daemon) {
+	e := &d.schedules
+	now := sched_now(e)
+	mono := time.tick_now()
+	if e.last_wall > 0 && e.now_override == 0 {
+		// The monotonic clock stops while the Mac sleeps; the wall clock doesn't.
+		wall_d := now - e.last_wall
+		mono_d := i64(time.duration_seconds(time.tick_diff(e.last_mono, mono)))
+		if wall_d - mono_d > 20 {
+			e.sleep_from = e.last_wall
+			e.sleep_to = now
+		}
+	}
+	e.last_wall = now
+	e.last_mono = mono
+
+	if e.running_n > 0 && now >= e.finish_check {
+		e.finish_check = now + 1
+		sched_check_finished(d, now)
+	}
+	if e.next_check > 0 && now >= e.next_check {
+		for i := 0; i < len(d.schedules.list); i += 1 {
+			s := &d.schedules.list[i]
+			if s.paused || s.next_due <= 0 || s.next_due > now do continue
+			sched_handle_due(d, i, now)
+		}
+		sched_recompute(e)
+	}
+	if e.wake_dirty || (e.wake_sync_at > 0 && now - e.wake_sync_at > 600 && sched_any_wake(e)) {
+		e.wake_dirty = false
+		sched_wake_sync(e, now)
+	}
+	if e.dirty {
+		e.dirty = false
+		line := sched_build_state_json(e, "sched_state", 20)
+		daemon_broadcast_line(d, line)
+	}
+}
+
+// ── Waking the Mac ──────────────────────────────────────────────────────────
+
+sched_any_wake :: proc(e: ^Sched_Engine) -> bool {
+	for &s in e.list do if s.wake_mac && !s.paused do return true
+	return false
+}
+
+sched_wake_helper_present :: proc(e: ^Sched_Engine) -> bool {
+	return len(e.wake_sock) > 0 && os.exists(e.wake_sock)
+}
+
+// One request line, one reply line.
+sched_wake_call :: proc(sock, req: string) -> (reply: json.Object, ok: bool) {
+	fd := diri_uds_connect(strings.clone_to_cstring(sock, context.temp_allocator))
+	if fd < 0 do return nil, false
+	defer diri_fd_close(fd)
+	if !daemon_send_line(fd, req) do return nil, false
+	// The helper answers in well under a second; give up after 1.5 s.
+	buf: [8192]u8
+	n := 0
+	for _ in 0 ..< 15 {
+		fds := [1]i32{fd}
+		ready := [1]u8{0}
+		if diri_fd_poll(raw_data(fds[:]), 1, 100, raw_data(ready[:])) <= 0 do continue
+		k := diri_fd_read_nonblock(fd, raw_data(buf[n:]), i32(len(buf) - n))
+		if k < 0 do break
+		n += int(k)
+		if n > 0 && (buf[n - 1] == '\n' || n == len(buf)) do break
+	}
+	line := strings.trim_space(string(buf[:n]))
+	if len(line) == 0 do return nil, false
+	v, err := json.parse_string(line, allocator = context.temp_allocator)
+	if err != .None do return nil, false
+	o, is_o := v.(json.Object)
+	return o, is_o && json_obj_bool(o, "ok", false)
+}
+
+// Our wake times: 2 minutes before each waking schedule's next run, at most 35 days out.
+sched_wake_wanted :: proc(e: ^Sched_Engine, now: i64, out: ^[dynamic]i64) {
+	for &s in e.list {
+		if !s.wake_mac || s.paused || s.next_due <= 0 do continue
+		t := s.next_due - SCHED_WAKE_LEAD_S
+		if t <= now + 60 || t > now + 35 * 86400 do continue
+		append(out, t * 1000)
+	}
+}
+
+// The helper keeps one list per user: keep every wake we didn't ask for, swap ours.
+sched_wake_merge :: proc(existing, ours_before, wanted: []i64, out: ^[dynamic]i64) {
+	for t in existing {
+		mine := false
+		for o in ours_before do if o == t {mine = true; break}
+		if !mine do append(out, t)
+	}
+	for t in wanted {
+		dup := false
+		for x in out do if x == t {dup = true; break}
+		if !dup do append(out, t)
+	}
+}
+
+sched_wake_sync :: proc(e: ^Sched_Engine, now: i64) {
+	e.wake_sync_at = now
+	wanted := make([dynamic]i64, 0, 8, context.temp_allocator)
+	sched_wake_wanted(e, now, &wanted)
+	if len(wanted) == 0 && len(e.wake_ours) == 0 do return
+	if !sched_wake_helper_present(e) {
+		e.wake_ok = false
+		return
+	}
+	st, ok := sched_wake_call(e.wake_sock, `{"op":"status"}`)
+	if !ok {
+		e.wake_ok = false
+		e.dirty = true
+		return
+	}
+	existing := make([dynamic]i64, 0, 8, context.temp_allocator)
+	if wv, has := st["wakesMs"]; has {
+		if arr, is_a := wv.(json.Array); is_a {
+			for it in arr {
+				#partial switch v in it {
+				case json.Integer: append(&existing, i64(v))
+				case json.Float:   append(&existing, i64(v))
+				}
+			}
+		}
+	}
+	merged := make([dynamic]i64, 0, 16, context.temp_allocator)
+	sched_wake_merge(existing[:], e.wake_ours[:], wanted[:], &merged)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"setWakes","timesMs":[`)
+	for t, i in merged do fmt.sbprintf(&sb, i > 0 ? ",%d" : "%d", t)
+	strings.write_string(&sb, "]}")
+	_, ok2 := sched_wake_call(e.wake_sock, strings.to_string(sb))
+	was := e.wake_ok
+	e.wake_ok = ok2
+	if ok2 {
+		clear(&e.wake_ours)
+		for t in wanted do append(&e.wake_ours, t)
+		wsb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&wsb, `{"k":"w","t":[`)
+		for t, i in e.wake_ours do fmt.sbprintf(&wsb, i > 0 ? ",%d" : "%d", t)
+		strings.write_string(&wsb, "]}")
+		sched_append(e, strings.to_string(wsb))
+	}
+	if was != e.wake_ok do e.dirty = true
+}
+
+// Hold off idle sleep while a waking schedule's run works (killed when the run ends).
+sched_keep_awake :: proc() -> i32 {
+	argv := [?]cstring{"/usr/bin/caffeinate", "-i", "-t", "7200", nil}
+	pid, ofd, efd: i32 = -1, -1, -1
+	if diri_proc_spawn_argv(raw_data(argv[:]), "", &pid, &ofd, &efd) != 0 do return 0
+	if ofd >= 0 do diri_fd_close(ofd)
+	if efd >= 0 do diri_fd_close(efd)
+	return pid
+}
+
+// ── Ops (app and MCP) ───────────────────────────────────────────────────────
+
+sched_reply :: proc(ok: bool, err := "", extra := "") -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"ev":"mcp_result","ok":%v`, ok)
+	if len(err) > 0 {
+		strings.write_string(&sb, `,"error":`)
+		json_write_str(&sb, err)
+	}
+	strings.write_string(&sb, extra)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+// When in an op: "when" (words), "cron", "in_minutes", "at_ms", or a "rule" object.
+sched_rule_from_op :: proc(o: json.Object, now: i64, z: Sched_Zone) -> (r: Sched_Rule, ok: bool, err: string) {
+	if w := strings.trim_space(json_obj_str(o, "when", "")); len(w) > 0 {
+		toks := sched_tokenize(w)
+		p := sched_parse_phrase(toks, 0, now, z)
+		if !p.ok || p.end < len(toks) do return {}, false, fmt.tprintf("Couldn't read the time \"%s\". Try \"every weekday at 9:00\", \"every 2 hours\" or \"tomorrow at 8:00\".", w)
+		return p.rule, true, ""
+	}
+	if c := strings.trim_space(json_obj_str(o, "cron", "")); len(c) > 0 {
+		rr, okc := sched_rule_from_cron(c)
+		if !okc do return {}, false, "Unsupported cron. Use \"M H * * DOW\", \"*/N * * * *\" or pass when in words."
+		return rr, true, ""
+	}
+	if _, has := o["in_minutes"]; has {
+		m := json_obj_i64(o, "in_minutes", 0)
+		if m < 1 do return {}, false, "in_minutes must be at least 1"
+		return Sched_Rule{kind = .Once, at = now + m * 60}, true, ""
+	}
+	if _, has := o["at_ms"]; has {
+		at := json_obj_i64(o, "at_ms", 0) / 1000
+		if at <= now do return {}, false, "at_ms is in the past"
+		return Sched_Rule{kind = .Once, at = at}, true, ""
+	}
+	if rv, has := o["rule"]; has {
+		if ro, is_o := rv.(json.Object); is_o {
+			rr := sched_rule_from_obj(ro)
+			if sched_rule_valid(rr) do return rr, true, ""
+		}
+	}
+	return {}, false, "Say when: when (e.g. \"every weekday at 9:00\"), cron, in_minutes or at_ms"
+}
+
+// An id the app proposes for a new schedule, so it can show the schedule before the reply.
+sched_id_ok :: proc(id: string) -> bool {
+	if len(id) < 2 || len(id) > 48 do return false
+	for b in transmute([]u8)id {
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-') do return false
+	}
+	return true
+}
+
+// sched_upsert: {schedule:{...}} from the app, or flat MCP arguments. Returns the reply line.
+sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
+	e := &d.schedules
+	now := sched_now(e)
+	o := obj
+	if sv, ok := obj["schedule"]; ok {
+		if so, is_o := sv.(json.Object); is_o do o = so
+	}
+	id := strings.trim_space(json_obj_str(o, "id", json_obj_str(o, "schedule_id", "")))
+	idx := len(id) > 0 ? sched_find(e, id) : -1
+	if len(id) > 0 && idx < 0 do return sched_reply(false, "No schedule with that id")
+
+	rule, rok, rerr := sched_rule_from_op(o, now, e.zone)
+	if !rok && idx >= 0 && !("when" in o) && !("cron" in o) && !("in_minutes" in o) && !("at_ms" in o) && !("rule" in o) {
+		rule, rok = e.list[idx].rule, true
+	}
+	if !rok do return sched_reply(false, rerr)
+	if rule.kind == .Interval && rule.every_min < SCHED_MIN_EVERY do return sched_reply(false, "Runs need at least 5 minutes between them")
+
+	// Defaults come from the calling session (MCP) or the schedule being edited.
+	caller: ^Store_Thread
+	if cid := json_obj_str(obj, "caller_session_id", ""); len(cid) > 0 {
+		if ti := store_find_thread(&d.state, cid); ti >= 0 do caller = &d.state.threads[ti]
+	}
+	prev: ^Schedule = idx >= 0 ? &e.list[idx] : nil
+	pick :: proc(o: json.Object, key, prev_v, caller_v: string) -> string {
+		if v, ok := o[key]; ok {
+			if s, is_s := v.(json.String); is_s do return strings.trim_space(s)
+		}
+		if len(prev_v) > 0 do return prev_v
+		return caller_v
+	}
+	prompt := pick(o, "prompt", prev != nil ? prev.prompt : "", "")
+	if len(prompt) == 0 do return sched_reply(false, "Missing prompt")
+	model := pick(o, "model_id", prev != nil ? prev.model_id : "", caller != nil ? caller.model_id : "")
+	if len(model) > 0 {
+		if spec, matched := mention_resolve_model(model); matched do model = spec.id
+	}
+	if len(model) == 0 do model = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	cwd := pick(o, "cwd", prev != nil ? prev.cwd : "", caller != nil ? caller.cwd : "")
+	host := pick(o, "host", prev != nil ? prev.host : "", caller != nil ? caller.host : "")
+	if host == "local" || host == "This Mac" do host = ""
+	if len(host) > 0 && !remote_valid_target(host) do return sched_reply(false, "Unknown host")
+	name := pick(o, "name", prev != nil ? prev.name : "", "")
+	if len(name) == 0 do name = clean_provisional_title(prompt)
+	group := json_obj_int(o, "group_idx", prev != nil ? prev.group_idx : (caller != nil ? caller.group_idx : -1))
+	if !("group_idx" in o) && prev == nil && caller == nil && len(cwd) > 0 {
+		for &g, gi in d.state.groups do if g.path == cwd || strings.has_prefix(cwd, fmt.tprintf("%s/", g.path)) {group = gi; break}
+	}
+
+	new_id := strings.trim_space(json_obj_str(o, "new_id", ""))
+	if idx >= 0 || !sched_id_ok(new_id) || sched_find(e, new_id) >= 0 do new_id = ""
+	s := Schedule{
+		id         = idx >= 0 ? strings.clone(id) : (len(new_id) > 0 ? strings.clone(new_id) : fmt.aprintf("s%d-%d", now, d.next_seq + 1 + e.seq)),
+		name       = strings.clone(name),
+		prompt     = strings.clone(prompt),
+		model_id   = strings.clone(model),
+		cwd        = strings.clone(cwd),
+		group_idx  = group,
+		host       = strings.clone(host),
+		remote_cwd = strings.clone(pick(o, "remote_cwd", prev != nil ? prev.remote_cwd : "", caller != nil ? caller.remote_cwd : "")),
+		origin     = strings.clone(pick(o, "origin", prev != nil ? prev.origin : "", caller != nil ? caller.origin : "")),
+		rule       = rule,
+		paused     = json_obj_bool(o, "paused", prev != nil ? prev.paused : false),
+		wake_mac   = json_obj_bool(o, "wake_mac", prev != nil ? prev.wake_mac : false),
+		created    = prev != nil ? prev.created : now,
+	}
+	e.seq += 1
+	if prev != nil {
+		// A new time starts counting from now, so an edit never fires a burst of "missed" runs.
+		s.last_due = prev.rule == rule ? prev.last_due : now
+		if prev.rule != rule && rule.kind == .Once do s.last_due = 0
+		s.runs = prev.runs
+		prev.runs = {}
+		schedule_destroy(prev)
+		e.list[idx] = s
+	} else {
+		append(&e.list, s)
+		idx = len(e.list) - 1
+	}
+	sp := &e.list[idx]
+	if sp.rule.kind != .Once && sp.last_due == 0 do sp.last_due = now
+	sched_journal_schedule(e, sp)
+	sched_recompute(e)
+	e.dirty = true
+	e.wake_dirty = true
+
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `,"id":`)
+	json_write_str(&sb, sp.id)
+	strings.write_string(&sb, `,"name":`)
+	json_write_str(&sb, sp.name)
+	strings.write_string(&sb, `,"label":`)
+	json_write_str(&sb, sched_rule_label(sp.rule, e.zone))
+	nb: [48]u8
+	strings.write_string(&sb, `,"next":`)
+	json_write_str(&sb, sched_when_label(nb[:], sp.next_due, now, e.zone))
+	fmt.sbprintf(&sb, `,"next_due_ms":%d`, sp.next_due * 1000)
+	return sched_reply(true, "", strings.to_string(sb))
+}
+
+sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
+	e := &d.schedules
+	id := strings.trim_space(json_obj_str(obj, "id", json_obj_str(obj, "schedule_id", "")))
+	switch op {
+	case "sched_state":
+		return sched_build_state_json(e, json_obj_bool(obj, "mcp", false) ? "mcp_result" : "sched_state", json_obj_int(obj, "runs", 20))
+	case "sched_upsert":
+		return sched_op_upsert(d, obj)
+	case "sched_delete":
+		i := sched_find(e, id)
+		if i < 0 do return sched_reply(false, "No schedule with that id")
+		for &r in e.list[i].runs do if r.awake_pid > 0 do diri_proc_kill_group(r.awake_pid)
+		schedule_destroy(&e.list[i])
+		ordered_remove(&e.list, i)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"k":"d","id":`)
+		json_write_str(&sb, id)
+		strings.write_byte(&sb, '}')
+		sched_append(e, strings.to_string(sb))
+		sched_recompute(e)
+		e.dirty = true
+		e.wake_dirty = true
+		return sched_reply(true)
+	case "sched_set":
+		i := sched_find(e, id)
+		if i < 0 do return sched_reply(false, "No schedule with that id")
+		s := &e.list[i]
+		was_paused := s.paused
+		s.paused = json_obj_bool(obj, "paused", s.paused)
+		s.wake_mac = json_obj_bool(obj, "wake_mac", s.wake_mac)
+		// Resuming starts from now: no catch-up for the time it was paused.
+		if was_paused && !s.paused && s.rule.kind != .Once do s.last_due = sched_now(e)
+		sched_journal_schedule(e, s)
+		sched_recompute(e)
+		e.dirty = true
+		e.wake_dirty = true
+		return sched_reply(true)
+	case "sched_run_now":
+		i := sched_find(e, id)
+		if i < 0 do return sched_reply(false, "No schedule with that id")
+		if sched_last_run_working(d, &e.list[i]) do return sched_reply(false, "The last run is still working")
+		now := sched_now(e)
+		r := sched_fire(d, i, now, now, .Manual, 0)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `,"session_id":`)
+		json_write_str(&sb, r.tid)
+		return sched_reply(true, "", strings.to_string(sb))
+	case "sched_seen":
+		i := sched_find(e, id)
+		if i < 0 do return sched_reply(false)
+		rid := json_obj_str(obj, "rid", "")
+		changed := false
+		for &r in e.list[i].runs {
+			if (len(rid) == 0 || r.rid == rid) && !r.seen && r.state != .Running {
+				r.seen = true
+				changed = true
+			}
+		}
+		if changed {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"k":"v","id":`)
+			json_write_str(&sb, id)
+			strings.write_string(&sb, `,"rid":`)
+			json_write_str(&sb, rid)
+			strings.write_byte(&sb, '}')
+			sched_append(e, strings.to_string(sb))
+			e.dirty = true
+		}
+		return sched_reply(true)
+	}
+	return sched_reply(false, "Unknown op")
+}
+
+// daemon.odin calls this for every sched_* op; the reply goes back to the asking client.
+daemon_sched_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object) {
+	reply := sched_handle_op(d, op, obj)
+	if client_fd >= 0 do daemon_send_line(client_fd, reply)
+	if d.schedules.dirty {
+		d.schedules.dirty = false
+		daemon_broadcast_line(d, sched_build_state_json(&d.schedules, "sched_state", 20))
+	}
+}
+
+daemon_sched_send_state :: proc(d: ^Daemon, fd: i32) {
+	daemon_send_line(fd, sched_build_state_json(&d.schedules, "sched_state", 20))
+}

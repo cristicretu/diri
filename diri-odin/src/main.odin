@@ -301,6 +301,7 @@ Cmd_Item_Kind :: enum {
 	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
+	Schedule,         // schedules_ui.odin
 }
 
 Cmd_Entry :: struct {
@@ -2243,6 +2244,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
+	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	composer_quotes_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
@@ -2998,6 +3000,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		}
 	}
 	n = remote_cmd_append(app, query, out, n)
+	n = sched_cmd_append(app, query, out, n)
 	if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
@@ -3093,6 +3096,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		remote_palette_execute(app, entry)
 	case .Open_Closed_Note:
 		notes_reopen_closed(app, entry.search_idx)
+	case .Schedule:
+		sched_cmd_execute(app, entry)
 	}
 }
 
@@ -3219,6 +3224,7 @@ Sidebar_Geom :: struct {
 	settings_r:   Rect,
 	content_h:    f32,
 	sbg:          Sbg_Geom, // sidebar_g.odin
+	sched:        Sched_Side_Geom, // schedules_ui.odin
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3548,6 +3554,7 @@ draw_sidebar_contents :: proc(
 		vp_top := sg.list_vp_r.y - 4.0
 		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
 		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+		if !is_floating do ambient_anim |= sched_sidebar_draw(dl, app, &sg.sched, th, sm, mx, my, blocked, vp_top, vp_bot) // schedules_ui.odin
 
 		// 1b. Collapsible "Archived" header at bottom of sidebar list
 		if sg.archived_count > 0 && sg.archived_hdr_r.y + sg.archived_hdr_r.h >= vp_top && sg.archived_hdr_r.y <= vp_bot {
@@ -4283,6 +4290,7 @@ app_frame :: proc "c" (
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
+		if sched_event(&g_app, ev) do continue // schedules_ui.odin
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			prev_mx := g_app.mouse_x
@@ -7142,6 +7150,7 @@ app_frame :: proc "c" (
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
+			sched_draw_composer_chip(&dl, &g_app, drawn_mode_r, c_send_r, &th, mx, my, blocked) // schedules_ui.odin
 			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
@@ -7153,6 +7162,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Sheet)
+	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, sb_toggle_r, &th, sm, mx, my, blocked) // schedules_ui.odin
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!

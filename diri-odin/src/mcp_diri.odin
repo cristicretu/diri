@@ -2141,6 +2141,12 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_events_replay(srv, args, allocator)
 	case "diri_events_reply":
 		return mcp_tool_events_reply(srv, args, allocator)
+	case "diri_schedule_agent", "schedule_agent": // schedules_mcp.odin
+		return mcp_tool_schedule_agent(srv, args, allocator)
+	case "diri_list_schedules", "list_schedules":
+		return mcp_tool_list_schedules(srv, args, allocator)
+	case "diri_delete_schedule", "delete_schedule":
+		return mcp_tool_delete_schedule(srv, args, allocator)
 	}
 	return fmt.aprintf("Unknown Diri MCP tool: %s", tool_name, allocator = allocator), true
 }
@@ -2249,6 +2255,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_events_log","description":"Inspect recent events from the unified reactive event log with outcomes (dispatched, debounced, throttled, filtered_when, bad_signature, rate_limited, no_route).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Maximum number of log entries to return (default 30)."},"source":{"type":"string","description":"Optional source name filter."},"outcome":{"type":"string","description":"Optional outcome filter."}}}},` +
 		`{"name":"diri_events_replay","description":"Replay a historical event from the event log by log_id through the active pre-filter routes.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"Event log entry ID to replay."}},"required":["log_id"]}},` +
 		`{"name":"diri_events_reply","description":"Propose or send an external reply (Slack message, GitHub comment, Linear comment, or Webhook POST). When the thread is tainted by an untrusted event or uses review_before_send, creates a Pending Approval card for owner review instead of sending directly.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"],"description":"Outbound reply channel type."},"source_name":{"type":"string","description":"Configured source name holding credentials."},"target_label":{"type":"string","description":"Short human-readable destination label (e.g. Reply to Slack #eng-bugs)."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL, or Webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string","description":"Draft reply text to propose or send."},"thread_id":{"type":"string","description":"Optional Diri thread ID override (defaults to calling session)."}},"required":["text"]}}` +
+		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }

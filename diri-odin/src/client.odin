@@ -340,6 +340,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "sched_state":
+		return sched_client_apply(obj) // schedules_ui.odin
+
 	case "events_state":
 		if evv, ok := obj["events"]; ok {
 			if eobj, is_eo := evv.(json.Object); is_eo {
