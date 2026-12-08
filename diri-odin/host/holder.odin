@@ -45,6 +45,9 @@ Holder :: struct {
 	fg_exe:     string,
 	fg_argv:    [dynamic]string,
 	fg_cwd:     string,
+	// FLAG_PIPE_STDIN: the agent's stdin (-1 = the PTY)
+	stdin_r:    posix.FD,
+	stdin_w:    posix.FD,
 }
 
 g_sig_w: posix.FD = -1
@@ -138,7 +141,8 @@ holder_spawn_child :: proc(h: ^Holder, argv: []string) -> bool {
 		fd := posix.open(h.slave, {.RDWR})
 		if fd < 0 do posix._exit(126)
 		ioctl(c.int(fd), TIOCSCTTY, rawptr(uintptr(0)))
-		posix.dup2(fd, 0)
+		posix.dup2(h.stdin_r >= 0 ? h.stdin_r : fd, 0)
+		if h.stdin_r >= 0 do posix.close(h.stdin_r)
 		posix.dup2(fd, 1)
 		posix.dup2(fd, 2)
 		if fd > 2 do posix.close(fd)
@@ -254,8 +258,9 @@ holder_on_frame :: proc(h: ^Holder, t: rp.Msg, payload: []u8) {
 		_ = rp.get_str(&r)
 		_ = rp.get_u64(&r)
 		b := rp.get_bytes(&r)
-		if r.ok && h.child > 0 {
-			write_all(h.master, b)
+		// A stdin pipe keeps input sent before the agent has started (a chat prompt).
+		if r.ok && (h.child > 0 || h.stdin_w >= 0) {
+			write_all(h.stdin_w >= 0 ? h.stdin_w : h.master, b)
 			holder_fg_note(h)
 		}
 	case .Resize:
@@ -322,6 +327,13 @@ holder_main :: proc() -> int {
 	set_nonblock(h.master)
 	h.slave = strings.clone_to_cstring(string(posix.ptsname(h.master)))
 	set_winsize(h.master, spec.cols, spec.rows)
+	h.stdin_r, h.stdin_w = -1, -1
+	if (spec.flags & rp.FLAG_PIPE_STDIN) != 0 {
+		p: [2]posix.FD
+		if posix.pipe(&p) != .OK do return fail("pipe")
+		h.stdin_r, h.stdin_w = p[0], p[1]
+		set_cloexec(h.stdin_w)
+	}
 
 	mkdir_0700(root_dir())
 	mkdir_0700(sock_dir())

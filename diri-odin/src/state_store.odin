@@ -67,6 +67,8 @@ Store_Prefs :: struct {
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
+	theme_id:              string, // selected custom theme id; empty = built-in preset
 }
 
 Store_Group :: struct {
@@ -87,6 +89,7 @@ Store_Message :: struct {
 	steps_user_toggled: bool,
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
+	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 }
 
 Queued_Message :: struct {
@@ -213,6 +216,7 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
+	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 }
 
 Store_State :: struct {
@@ -246,6 +250,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.default_model = ""
 	delete(p.last_active_thread_id)
 	p.last_active_thread_id = ""
+	delete(p.theme_id)
+	p.theme_id = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -256,6 +262,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	for a in m.attachments do delete(a)
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
+	ask_message_destroy(m)
 	m^ = {}
 }
 
@@ -278,6 +285,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.host)
 	delete(t.remote_cwd)
 	delete(t.origin)
+	pending_ask_destroy(&t.pending_ask)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -413,6 +421,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		strings.write_string(sb, ",\"last_active_thread_id\":")
 		json_write_str(sb, p.last_active_thread_id)
 	}
+	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
+	if len(p.theme_id) > 0 {
+		strings.write_string(sb, ",\"theme_id\":")
+		json_write_str(sb, p.theme_id)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -502,6 +515,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"origin\":")
 			json_write_str(sb, t.origin)
 		}
+		ask_write_thread_json(sb, &t)
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
 			if mi > 0 do strings.write_byte(sb, ',')
@@ -535,6 +549,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				strings.write_string(sb, ",\"mention\":")
 				message_mention_info_write_json(sb, &m.mention)
 			}
+			ask_write_message_json(sb, &m)
 			strings.write_byte(sb, '}')
 		}
 		strings.write_byte(sb, ']')
@@ -673,6 +688,12 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 		delete(p.last_active_thread_id)
 		p.last_active_thread_id = strings.clone(lat)
 	}
+	p.theme_auto = json_obj_bool(obj, "theme_auto", false)
+	tid := json_obj_str(obj, "theme_id", "")
+	if tid != p.theme_id {
+		delete(p.theme_id)
+		p.theme_id = strings.clone(tid)
+	}
 }
 
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
@@ -733,6 +754,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 					}
+					ask_parse_thread_json(tobj, &th)
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {
@@ -767,6 +789,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 											msg.mention = message_mention_info_from_json(mnobj)
 										}
 									}
+									ask_parse_message_json(mobj, &msg)
 									append(&th.messages, msg)
 								}
 							}

@@ -9,6 +9,12 @@ package diri
 // config or attachment path is sent.
 //
 // The Holder runs the CLI in a PTY, so lines end in "\r\n"; remote_chat_clean_line strips that.
+//
+// Claude reads its prompt and AskUserQuestion answers as stream-json on stdin (ask_user.odin), here
+// written into the same session stream; the Holder feeds them to a stdin pipe (FLAG_PIPE_STDIN),
+// since Claude refuses stream-json from a terminal. The protocol has no end-of-input, so where a
+// local turn closes stdin on `result`, a remote one ends its Holder REMOTE_CHAT_EOF_GRACE_S later
+// and counts as a clean exit.
 
 import "core:encoding/json"
 import "core:strings"
@@ -18,7 +24,8 @@ import "core:time"
 import rp "../rproto"
 
 REMOTE_CHAT_IDLE_S    :: 120
-REMOTE_CHAT_OFFLINE_S :: 45 // a turn whose host stays unreachable this long fails with ssh's error
+REMOTE_CHAT_OFFLINE_S :: 45
+REMOTE_CHAT_EOF_GRACE_S :: 1.5 // a turn whose host stays unreachable this long fails with ssh's error
 
 Remote_Exit :: struct {
 	sid:  string,
@@ -60,7 +67,7 @@ remote_chat_conn :: proc(host: string) -> ^Remote_Conn {
 // Starts one turn: `argv` is exactly what would run locally; `cwd` is the host-side checkout
 // ("" = the clone of `origin` the host finds under $HOME, else $HOME). Returns the read end of
 // the turn's output stream (non-blocking).
-remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string) -> (fd: posix.FD, ok: bool) {
+remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string, pipe_stdin := false) -> (fd: posix.FD, ok: bool) {
 	cn := remote_chat_conn(host)
 	if cn == nil do return -1, false
 	sv: [2]posix.FD
@@ -73,7 +80,7 @@ remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, 
 	frame := make([dynamic]u8)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = agent, title = title, argv = argv, cwd = cwd, origin = origin,
-		env = env[:], cols = 400, rows = 50,
+		env = env[:], cols = 400, rows = 50, flags = pipe_stdin ? rp.FLAG_PIPE_STDIN : 0,
 	})
 	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
 	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 400, rows = 50, chat = true})
@@ -145,6 +152,8 @@ remote_chat_gc :: proc(jobs: []Daemon_Job) {
 }
 
 remote_chat_shutdown :: proc() {
+	// A Kill queued for a finished turn must reach the host before its link goes (up to 1 s).
+	for l in g_rchat do remote_chat_flush(l.cn, 1000)
 	for l in g_rchat {
 		remote_conn_stop(l.cn)
 		delete(l.host)
@@ -228,4 +237,39 @@ remote_row_host :: proc(a: ^Agent_Thread) -> string {
 		if h, ok := g_rchat_hosts[string(a.id_buf[:a.id_len])]; ok do return h
 	}
 	return ""
+}
+
+// ask_job_close_stdin on a remote job: the turn is over once the CLI has had a moment to finish.
+remote_chat_stdin_closed :: proc(job: ^Daemon_Job) {
+	if job.remote_eof_at == {} do job.remote_eof_at = time.tick_now()
+}
+
+// Daemon loop, per running remote job: ends the Holder once the grace after `result` has passed.
+// True when it did (the job is then over; a killed session reports no exit of its own).
+remote_chat_eof_tick :: proc(job: ^Daemon_Job) -> bool {
+	if job.remote_eof_at == {} || job.remote_eof_kill do return false
+	if time.duration_seconds(time.tick_since(job.remote_eof_at)) < REMOTE_CHAT_EOF_GRACE_S do return false
+	job.remote_eof_kill = true
+	remote_chat_kill(job.remote_host, job.remote_sid)
+	return true
+}
+
+// The turn's stdin: a second descriptor on the stream, so closing it leaves the output readable.
+remote_chat_dup :: proc(fd: posix.FD) -> posix.FD {
+	d := posix.dup(fd)
+	if d >= 0 do posix.fcntl(d, .SETFD, posix.FD_CLOEXEC)
+	return d
+}
+
+@(private = "file")
+remote_chat_flush :: proc(cn: ^Remote_Conn, ms: int) {
+	if remote_conn_state(cn) != .Online do return
+	for _ in 0 ..< ms / 10 {
+		sync.mutex_lock(&cn.mu)
+		n := len(cn.cmds)
+		sync.mutex_unlock(&cn.mu)
+		if n == 0 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	time.sleep(50 * time.Millisecond) // one more pass of the link loop writes what it took
 }

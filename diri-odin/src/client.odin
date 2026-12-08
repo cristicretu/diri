@@ -37,6 +37,7 @@ Daemon_Client :: struct {
 	streamed_thread_id: string,
 	pending_split:      Pending_Split_Req,
 	pending_tool_tab:   Pending_Tool_Tab_Req,
+	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
 }
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
@@ -67,6 +68,8 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.pending_tool_tab.target_session_id)
 	store_state_destroy(&c.state)
 	events_client_snapshot_destroy(&c.events)
+	for len(c.provisional) > 0 do send_instant_forget(c, c.provisional[0].id)
+	delete(c.provisional)
 	c^ = {fd = -1}
 }
 
@@ -162,6 +165,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
 				store_state_parse_obj(sobj, &c.state)
+				send_instant_overlay(c)
 				c.has_state = true
 				c.dirty_version += 1
 				c.roster_version += 1
@@ -402,6 +406,7 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 }
 
 daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}) -> bool {
+	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"send\",\"thread_id\":")

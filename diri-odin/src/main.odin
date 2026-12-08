@@ -45,6 +45,7 @@ Settings_Select_Kind :: enum {
 	Alerts,
 	Sounds,
 	Auto_Speak,
+	Share_Usage,
 }
 
 Message :: struct {
@@ -646,6 +647,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		followup_mode         = int(app.followup_mode),
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
+		theme_auto            = g_themes.builtin_auto,
+		theme_id              = themes_selected_id(),
 	}
 }
 
@@ -675,6 +678,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	if !app.client.has_state do return
 	st := &app.client.state
 	remote_chat_sync_hosts(app) // remote_chat.odin: which chat rows run on a host
+	send_instant_before_sync(app) // resolved provisional sessions (send_instant.odin)
 
 	// Apply saved preferences on initial boot (skipping onboarding if already completed!)
 	first_boot := !app.prefs_synced_once
@@ -684,6 +688,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.dark_mode = st.prefs.dark_mode
 		app.theme_preset = Theme_Preset(clamp(st.prefs.theme_preset, 0, 5))
 		app.tint_surfaces = st.prefs.tint_surfaces
+		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
 		app.full_width_sp = spring_init(app.full_width ? 1.0 : 0.0)
 		app.ui_zoom = clamp(st.prefs.ui_zoom > 0 ? st.prefs.ui_zoom : 1.0, 0.70, 1.60)
@@ -856,7 +861,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				group          = dt.group_idx,
 				filled_dot      = dt.running || len(dt.messages) > 0,
 				is_thinking     = dt.running,
-				needs_attention = store_thread_has_pending_approval(st, dt.id),
+				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask),
 				has_reply       = false,
 				seen_msg_count = len(dt.messages),
 				pinned         = dt.pinned,
@@ -1940,6 +1945,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
 		dispatch_async_worktree_term(app, id_str, base_cwd)
+		analytics_record_session(.Terminal, agent)
 		return idx
 	}
 
@@ -1983,6 +1989,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 
 	expand_project_if_valid(app, gidx)
 	select_agent(app, idx)
+	analytics_record_session(.Terminal, agent)
 	return idx
 }
 
@@ -2136,6 +2143,7 @@ toggle_sidebar_open :: proc(app: ^App_State) {
 }
 
 toggle_dark_mode :: proc(app: ^App_State) {
+	if themes_toggle_mode(app) do return // custom / auto themes (themes.odin)
 	app.dark_mode = !app.dark_mode
 	persist_prefs_to_daemon(app)
 }
@@ -2210,6 +2218,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
+	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	composer_quotes_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
@@ -2241,34 +2250,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
 			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
-				// 0ms instant response (zero main-thread beachball!):
-				// Show optimistic chat view immediately & create git worktree on GCD background queue!
-				if app.agent_count < MAX_AGENTS {
-					for i := app.agent_count; i > 0; i -= 1 {
-						app.agents[i] = app.agents[i - 1]
-					}
-					app.agent_count += 1
-					oa := &app.agents[0]
-					oa^ = Agent_Thread{
-						kind        = .Chat,
-						term_slot   = -1,
-						group       = gidx,
-						filled_dot  = true,
-						is_thinking = true,
-						wt_pending  = true,
-					}
-					prov := clean_provisional_title(prompt, context.temp_allocator)
-					tn := min(len(prov), len(oa.title_buf))
-					if tn > 0 do copy(oa.title_buf[:tn], prov[:tn])
-					oa.title_len = tn
-					agent_push_custom_msg(oa, true, prompt)
-					app.active_agent = 0
-					app_set_active_thread_id(app, "")
-				}
-				app.pending_select_newest = true
-				app.pending_split_anc_len = 0
+				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
+				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				app.auto_scroll_chat = true
-				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd)
+				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
+				composer_clear_attachments(app)
 				field_clear(&app.composer_field)
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				return
@@ -2276,7 +2262,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		}
 
 		cwd := base_cwd
-		if len(tid) == 0 {
+		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
+		new_tid := ""
+		if len(tid) == 0 && len(mentions) == 0 {
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+		} else if len(tid) == 0 {
 			app.pending_select_newest = true
 			app.pending_split_anc_len = 0
 			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
@@ -2300,8 +2290,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.auto_scroll_chat = false
 		}
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
-		if len(mentions) > 0 {
+		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
+			// already sent by send_instant_start, or held until its worktree exists
+		} else if len(mentions) > 0 {
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
 		} else {
@@ -2394,6 +2385,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			tid = app.client.state.threads[idx].id
 		}
 		if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
+		send_instant_forget(&app.client, tid)
 	}
 	if app.active_agent == idx {
 		app.active_agent = -1
@@ -3088,7 +3080,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
 		out[1] = tr(loc, .Theme_Dark)
-		return 2, g_app.dark_mode ? 1 : 0
+		out[2] = te_tr(loc, .Auto)
+		return 3, themes_mode_index(&g_app)
 	case .Palette:
 		out[0] = tr(loc, .Preset_Neutral)
 		out[1] = tr(loc, .Preset_Rose_Pine)
@@ -3117,6 +3110,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.voice.auto_speak_enabled ? 0 : 1
+	case .Share_Usage:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, analytics_sharing_on() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3132,9 +3129,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Followup_Mode:
 		app.followup_mode = (idx == 1) ? .Steer : .Queue
 	case .Theme:
-		app.dark_mode = (idx == 1)
+		themes_set_mode_index(app, idx)
 	case .Palette:
-		if idx >= 0 && idx < 6 do app.theme_preset = Theme_Preset(idx)
+		if idx >= 0 && idx < 6 do themes_select_builtin(app, Theme_Preset(idx))
 	case .Surface_Tint:
 		app.tint_surfaces = (idx == 0)
 	case .Density:
@@ -3145,6 +3142,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sounds_on = (idx == 0)
 	case .Auto_Speak:
 		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
+	case .Share_Usage:
+		analytics_set_sharing(idx == 0)
+		return // analytics.json, not daemon prefs
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3673,7 +3673,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[0] = .Sidebar_Side
 		sg.row_kinds[1] = .Language
 		sg.row_kinds[2] = .Followup_Mode
-		sg.row_count = 3
+		sg.row_kinds[3] = .Share_Usage
+		sg.row_count = 4
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3732,17 +3733,20 @@ measure_chat_content_height :: proc(
 				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 					cy += 26.0
 				}
-				if !in_split && len(m.steps) > 0 {
+				ps_n := len(subagents_parent_steps(&m, live.id, mi)) // subagents.odin
+				if !in_split && ps_n > 0 {
 					is_last := (mi == len(live.messages) - 1)
 					is_open := msg_steps_is_open(&m, live.running && is_last)
-					sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+					sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
 					cy += sh + 10.0
 					if is_last do last_had_steps = true
 				}
+				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, col_w, live.running && mi == len(live.messages) - 1, th)
 				if len(m.text) > 0 {
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, col_w, sm, th, false, "", "", 0, 0, true) + 8.0
 				}
+				cy += ask_answered_rows(nil, &m, 0, cy, col_w, th, .EN) // ask_ui.odin
 				if !in_split do cy += reply_meta_h(r_live)
 			}
 		}
@@ -3812,6 +3816,7 @@ app_frame :: proc "c" (
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
 	dt := min(dt_in, f32(0.05))
+	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
@@ -3819,6 +3824,9 @@ app_frame :: proc "c" (
 	if g_app.client.connected {
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
+	}
+	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
+	if g_app.client.connected {
 		if g_app.client.roster_version != g_app.daemon_sync_ver {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
@@ -3936,7 +3944,7 @@ app_frame :: proc "c" (
 	if g_app.onboarding.active {
 		onboarding_handle_events(&g_app, events, event_count, width, height)
 		if g_app.onboarding.active {
-			th := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+			th := theme_current(&g_app)
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -4104,6 +4112,7 @@ app_frame :: proc "c" (
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 6.0 : 0.0)
+		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 	}
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -4135,7 +4144,7 @@ app_frame :: proc "c" (
 		if !active_no_composer && has_click {
 		cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 		if active_live != nil {
-			th_tmp := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+			th_tmp := theme_current(&g_app)
 			for &m, mi in active_live.messages {
 				if m.from_user {
 					u_att_h, u_bub_h, _, _ := chat_user_block_h(&m, col_w, sm.body_pt) // msg_header.odin
@@ -4145,16 +4154,19 @@ app_frame :: proc "c" (
 					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 						cy += 26.0
 					}
-					if len(m.steps) > 0 {
+					ps_n := len(subagents_parent_steps(&m, active_live.id, mi)) // subagents.odin
+					if ps_n > 0 {
 						is_last := (mi == len(active_live.messages) - 1)
 						is_open := msg_steps_is_open(&m, active_live.running && is_last)
-						sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+						sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
 						cy += sh + 10.0
 					}
+					cy += subagents_height(&m, active_live.id, mi, col_x, cy, col_w, active_live.running && mi == len(active_live.messages) - 1, &th_tmp)
 					if len(m.text) > 0 {
 						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
 						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
 					}
+					cy += ask_answered_rows(nil, &m, col_x, cy, col_w, &th_tmp, .EN) // ask_ui.odin
 					cy += reply_meta_h(active_live.running && mi == len(active_live.messages) - 1)
 				}
 			}
@@ -4228,6 +4240,7 @@ app_frame :: proc "c" (
 	for ei in 0 ..< event_count {
 		ev := events[ei]
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
+		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
 		#partial switch ev.kind {
@@ -4413,6 +4426,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_hover(&g_app, ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -4787,10 +4802,12 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5241,6 +5258,7 @@ app_frame :: proc "c" (
 
 		case .Text, .IME_Marked:
 			if settings_events_text(&g_app, ev) do continue
+			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5291,6 +5309,7 @@ app_frame :: proc "c" (
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
+			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5340,6 +5359,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_click(&g_app, ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -5495,6 +5516,10 @@ app_frame :: proc "c" (
 						for ri in 0 ..< set_g.row_count {
 							rk := set_g.row_kinds[ri]
 							rr := set_g.row_sel_r[ri]
+							if rk == .Palette {
+								if theme_swatches_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
 								settings_toggle_switch(&g_app, rk)
 								clicked_sel = true
@@ -5776,6 +5801,7 @@ app_frame :: proc "c" (
 				if g_app.client.connected {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
 				}
+			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
 				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
 			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
@@ -5960,6 +5986,10 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
+					g_app.chat_scroll.content_h = 0
+					handled_chat = true
+				}
 				// 2c. Clickable iMessage cross-agent reply quote bar -> jump to indented child session!
 				if !handled_chat {
 					for ri in 0 ..< g_app.reply_hit_count {
@@ -6034,7 +6064,7 @@ app_frame :: proc "c" (
 
 	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
-	th := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
+	th := theme_current(&g_app)
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 
@@ -6186,6 +6216,7 @@ app_frame :: proc "c" (
 		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 6.0
+		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 
@@ -6328,6 +6359,7 @@ app_frame :: proc "c" (
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
+	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
 	if !blocked && active_si >= 0 {
@@ -6580,6 +6612,7 @@ app_frame :: proc "c" (
 								is_streaming_msg := p_live.running && (mi == len(p_live.messages) - 1)
 								cy += words_layout_or_draw_metal(&dl, m.text, is_streaming_msg, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
 							}
+							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
 					}
 					if p_live.running {
@@ -6796,7 +6829,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old := clip_push(&dl, chat_vp)
 				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
@@ -6809,6 +6842,7 @@ app_frame :: proc "c" (
 					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
+					subagents_frame_begin() // subagents.odin
 					last_had_steps := false
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					for &m, mi in active_live.messages {
@@ -6820,6 +6854,7 @@ app_frame :: proc "c" (
 						m_key := chat_msg_height_key(&m, col_w, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
 						if !m.from_user do m_key = reply_head_key(m_key, r_head)
+						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
@@ -6830,7 +6865,7 @@ app_frame :: proc "c" (
 								}
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, true, "You", m.text, paired)
 							} else {
-								if m_is_last && len(m.steps) > 0 do last_had_steps = true
+								if m_is_last && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
 								mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, false, mspec.label, m.text)
 							}
@@ -6898,17 +6933,19 @@ app_frame :: proc "c" (
 
 							is_last := (mi == len(active_live.messages) - 1)
 							is_live_run := active_live.running && is_last
-							if len(m.steps) > 0 {
+							psteps := subagents_parent_steps(&m, active_live.id, mi) // subagents.odin
+							if len(psteps) > 0 {
 								if is_last do last_had_steps = true
 								is_open := msg_steps_is_open(&m, is_live_run)
-								sh, _ := measure_ff_thinking_steps_live(is_open, len(m.steps))
+								sh, _ := measure_ff_thinking_steps_live(is_open, len(psteps))
+								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
 								act_buf: [32]u8
 								act_lbl, act_meta: string
 								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{col_x, cy, col_w, sh},
-									m.worked_secs, m.steps[:], is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
-									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue,
+									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
+									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue, steps_sa,
 								)
 								if g_app.steps_hit_count < len(g_app.steps_hits) {
 									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
@@ -6922,9 +6959,14 @@ app_frame :: proc "c" (
 								if is_live_run do ambient_anim = true
 								cy += sh + 10.0
 							}
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, col_x, cy, col_w, is_live_run, &th, mx, my, blocked); sa_h > 0 {
+								cy += sa_h
+								if sa_anim do ambient_anim = true
+							}
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
+							cy += ask_answered_rows(&dl, &m, col_x, cy, col_w, &th, g_app.locale) // ask_ui.odin
 							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
 							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, cy - REPLY_META_H, col_x, col_w, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
@@ -6971,7 +7013,8 @@ app_frame :: proc "c" (
 						er := Rect{col_x, cy, col_w, 34.0}
 						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
 						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
-						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0), 12.5, th.text_secondary, .Regular)
+						retry_w := send_instant_draw_retry(&dl, &g_app, er, &th, mx, my) // unconfirmed new session
+						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0 - retry_w), 12.5, th.text_secondary, .Regular)
 						cy += 44.0
 					}
 				} else {
@@ -7096,12 +7139,17 @@ app_frame :: proc "c" (
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
 				draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect)
+				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
+				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 6.0 : 0.0)
+				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked) do ambient_anim = true // ask_ui.odin
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
+				g_ask_ui.card_r = {}
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
@@ -7382,6 +7430,8 @@ app_frame :: proc "c" (
 					if settings_kind_is_switch(rk) {
 						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
 						anim |= settings_preview_draw(&g_app, &dl, rk, sr, &th, mx, my, is_top, dt)
+					} else if rk == .Palette {
+						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
@@ -7456,6 +7506,9 @@ app_frame :: proc "c" (
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
+		case ID_PROJECT_STYLE:
+			project_style_popover_draw(&dl, &g_app, &th, sc)
 
 		case ID_BC_MENU:
 			bc_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
@@ -7736,6 +7789,7 @@ app_frame :: proc "c" (
 	}
 
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
@@ -7920,6 +7974,7 @@ Async_Wt_Job :: struct {
 	wt_seq:      int,
 	wt_path:     string,
 	wt_ok:       bool,
+	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
 }
 
 bg_wt_launch_work :: proc "c" (ctx: rawptr) {
@@ -7942,6 +7997,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_path)
 		delete(job.base_branch)
 		delete(job.wt_path)
+		delete(job.tid)
 		free(job)
 	}
 
@@ -7960,6 +8016,8 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 				break
 			}
 		}
+	} else if len(job.tid) > 0 {
+		send_instant_ready(&g_app.client, job.tid, final_cwd)
 	} else if g_app.client.connected {
 		g_app.pending_select_newest = true
 		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
@@ -7967,7 +8025,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	diri_os_request_render()
 }
 
-dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string) {
+dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string, tid := "") {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
@@ -7978,6 +8036,7 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		tid         = strings.clone(tid),
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
@@ -8302,6 +8361,7 @@ main :: proc() {
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
+	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)
@@ -8317,6 +8377,7 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
+		analytics_start(updater_current_version(&g_app.updater), updater_current_build(&g_app.updater)) // analytics.odin
 		lbuf: [64]u8
 		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)

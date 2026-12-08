@@ -889,7 +889,9 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 		append(&pfds, posix.pollfd{fd = cn.wake_r, events = {.IN}})
 		for s in cn.sess {
 			e: posix.Poll_Event = {}
-			if !s.exited do e += {.IN}
+			// Input waits in the socket until the host has the session attached: Data for a session
+			// it is not attached to is dropped (a chat prompt written while the link was connecting).
+			if !s.exited && s.attached do e += {.IN}
 			if rp.queue_len(&s.pending) > 0 do e += {.OUT}
 			append(&pfds, posix.pollfd{fd = s.mux_fd, events = e})
 		}

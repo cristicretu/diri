@@ -1364,7 +1364,7 @@ words_layout_or_draw_spans :: proc(
 	cx := x
 	cy := start_y
 	line_count := 1
-	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.34} : Color{0.20, 0.50, 0.96, 0.24}
+	sel_col := theme_tok(th, .Selection)
 
 	// Merge contiguous selection hits on each visual line into ONE seamless rectangle
 	// drawn behind the line's glyphs (eliminates scalloped per-word rounded boxes & gaps!).
@@ -1417,7 +1417,7 @@ words_layout_or_draw_spans :: proc(
 		fstyle := words_span_font(sp.flags, base_style)
 		fpt := is_code ? max(11.0, size_pt - 1.0) : size_pt
 		col := base_col
-		if is_link do col = th.dark ? Color{0.46, 0.72, 0.99, 1.0} : Color{0.12, 0.44, 0.86, 1.0}
+		if is_link do col = theme_tok(th, .Link)
 		else if is_strike do col = th.text_muted
 
 		// 1. <kbd>Keycap</kbd> pill (subtle elevated surface + hairline + bottom bevel!)
@@ -1509,7 +1509,7 @@ words_layout_or_draw_spans :: proc(
 			if dl != nil {
 				fr := Rect{cx + 1.0, cy + 1.0, pw, 13.0}
 				draw_rect(dl, fr, th.hover_fill, 6.5, th.border, 1.0)
-				fn_col := th.dark ? Color{0.46, 0.72, 0.99, 1.0} : Color{0.12, 0.44, 0.86, 1.0}
+				fn_col := theme_tok(th, .Link)
 				draw_text_center(dl, sp.text, fr, fn_pt, fn_col, .Medium)
 			}
 			cx += pw + 2.0
@@ -1630,11 +1630,11 @@ is_code_keyword :: proc(tok: string) -> bool {
 
 draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0) {
 	if len(line) == 0 do return
-	col_kw  := th.dark ? Color{0.78, 0.57, 0.96, 1.0} : Color{0.53, 0.22, 0.74, 1.0}
-	col_str := th.dark ? Color{0.56, 0.84, 0.62, 1.0} : Color{0.11, 0.50, 0.25, 1.0}
-	col_num := th.dark ? Color{0.93, 0.72, 0.45, 1.0} : Color{0.72, 0.36, 0.08, 1.0}
+	col_kw  := theme_tok(th, .Kw)
+	col_str := theme_tok(th, .Str)
+	col_num := theme_tok(th, .Num)
 	col_cmt := th.text_muted
-	col_typ := th.dark ? Color{0.52, 0.78, 0.97, 1.0} : Color{0.10, 0.42, 0.72, 1.0}
+	col_typ := theme_tok(th, .Typ)
 	col_def := th.text_secondary
 
 	cx := x
@@ -1774,7 +1774,7 @@ words_layout_or_draw_metal :: proc(
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
 	doc := words_parse(raw_src, streaming, context.temp_allocator)
-	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.34} : Color{0.20, 0.50, 0.96, 0.24}
+	sel_col := theme_tok(th, .Selection)
 
 	y := start_y
 	for &blk, bi in doc.blocks {
@@ -1872,7 +1872,7 @@ words_layout_or_draw_metal :: proc(
 				cr := Rect{x, y, w, card_h}
 				if dl != nil {
 					draw_surface(dl, cr, 2, 10.0, th, 0)
-					lcol := th.dark ? Color{0.46, 0.72, 0.99, 1.0} : Color{0.12, 0.44, 0.86, 1.0}
+					lcol := theme_tok(th, .Link)
 					tag := (st == 0) ? "Loading image…" : "Image ↗"
 					draw_text_ellipsized(dl, tag, x + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
 					draw_text_ellipsized(dl, alt_lbl, x + 114.0, cr, max(40.0, w - 126.0), 12.0, th.text_secondary, .Regular)

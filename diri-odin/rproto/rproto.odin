@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(2) // 1: Fg frames, branch in Repo_Found; 2: Stats
+MINOR :: u16(3) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -58,6 +58,9 @@ Err :: enum u16 {
 }
 
 FLAG_RETURN_SHELL :: u8(1) // when the agent exits, the holder starts a login shell in the same PTY
+// The agent's stdin is a pipe fed with the session's input, not the PTY: a chat CLI reads
+// stream-json from it (Claude refuses stream-json input from a terminal). Output stays on the PTY.
+FLAG_PIPE_STDIN :: u8(2)
 
 // ── Writer ───────────────────────────────────────────────────────────────────
 

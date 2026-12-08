@@ -776,8 +776,10 @@ test_settings_hosts_remove_confirms_live_sessions :: proc(t: ^testing.T) {
 
 @(private = "file")
 FAKE_CLAUDE_OK :: `#!/bin/sh
-# Fake agent CLI: Claude-style stream JSON, 300 deltas over ~0.5 s, one stderr line.
-for a; do last=$a; done
+# Fake agent CLI: the prompt as a stream-json line on stdin, then Claude-style stream JSON,
+# 300 deltas over ~0.5 s, a result, and (like the real CLI) waiting on stdin until the end.
+IFS= read -r first
+last=$(printf '%s' "$first" | sed 's/.*"text":"\([^"]*\)".*/\1/')
 echo '{"type":"system","subtype":"init","session_id":"sess-remote-1"}'
 i=0
 while [ $i -lt 300 ]; do
@@ -786,6 +788,8 @@ while [ $i -lt 300 ]; do
   [ $((i % 30)) -eq 0 ] && sleep 0.05
 done
 printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"[%s|%s]"}}}\n' "$PWD" "$last"
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-remote-1"}'
+cat > /dev/null
 `
 
 @(private = "file")
@@ -868,7 +872,8 @@ test_remote_chat_turn_streams_and_survives_link_drop :: proc(t: ^testing.T) {
 	for i in 1 ..= 300 do fmt.sbprintf(&sb, "w%d ", i)
 	testing.expectf(t, strings.has_prefix(text, strings.to_string(sb)), "deltas intact (got %q)", text[:min(len(text), 200)])
 	testing.expectf(t, strings.contains(text, fmt.tprintf("%s|", f.home[strings.last_index_byte(f.home[:len(f.home) - 5], '/'):])), "ran in the host checkout (%q)", text[max(0, len(text) - 120):])
-	testing.expect(t, strings.has_suffix(text, "hello there]"), "prompt passed as the last argument")
+	testing.expectf(t, strings.has_suffix(text, "hello there]"), "prompt read from stdin (%q)", text[max(0, len(text) - 60):])
+	testing.expect(t, !strings.contains(text, `"type":"user"`), "input is not echoed back")
 
 	// The finished turn's Holder is gone.
 	gone := false
@@ -1020,4 +1025,59 @@ test_remote_fact_words :: proc(t: ^testing.T) {
 	// last_seen survives hosts.json.
 	hs := remote_parse_hosts(transmute([]u8)remote_hosts_json([]Remote_Host_Entry{{name = "forge", added = 1, last_seen = 1700000000}}), context.temp_allocator)
 	testing.expect_value(t, hs[0].last_seen, i64(1700000000))
+}
+
+@(private = "file")
+FAKE_CLAUDE_ASK :: `#!/bin/sh
+# Fake agent CLI asking AskUserQuestion over the stdio control protocol (ask_user.odin).
+IFS= read -r first
+echo '{"type":"system","subtype":"init","session_id":"sess-ask"}'
+echo '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Pick a color?","header":"Color","options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}],"multiSelect":false}]},"tool_use_id":"toolu_1"}}'
+IFS= read -r answer
+printf '%s\n' "$answer" > "$HOME/answer.json"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Blue it is."}]},"session_id":"sess-ask"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Blue it is.","session_id":"sess-ask"}'
+cat > /dev/null
+`
+
+// An AskUserQuestion from Claude on a host raises the same card and takes the same answer.
+@(test)
+test_remote_chat_ask_user_round_trip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_ASK)
+	defer chat_fixture_end()
+
+	d: Daemon
+	d.listen_fd = -1
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "ask me", "", nil, false)
+	if !testing.expect_value(t, len(d.jobs), 1) do return
+	asked := false
+	for _ in 0 ..< 1500 {
+		daemon_poll_jobs(&d)
+		if pending_ask_active(&d.state.threads[0].pending_ask) {asked = true; break}
+		time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, asked, "question arrives from the host") do return
+	pa := &d.state.threads[0].pending_ask
+	testing.expect_value(t, pa.id, "req-1")
+	testing.expect_value(t, pa.questions[0].options[1].label, "Blue")
+	testing.expect(t, len(d.jobs) == 1, "turn waits for the person")
+
+	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"t-remote","id":"req-1","answers":["Blue"]}`)
+	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask), "answer clears the card")
+	testing.expect(t, chat_run(&d, 30_000), "turn finishes after the answer")
+
+	ans, _ := os.read_entire_file_from_path(strings.concatenate({f.home, "/answer.json"}, context.temp_allocator), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(ans), `"answers":{"Pick a color?":"Blue"}`), "answer reached the host CLI (%q)", string(ans))
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expectf(t, len(th.last_error) == 0, "clean exit after result (got %q)", th.last_error)
+	testing.expect_value(t, th.messages[1].text, "Blue it is.")
+	testing.expect_value(t, len(th.messages[1].asked), 1)
+	testing.expect_value(t, th.claude_sid, "sess-ask")
 }

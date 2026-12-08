@@ -91,6 +91,8 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 		if a.is_thinking do return {kind = .Working, label = tr(app.locale, .Activity_Working)}
 		return {}
 	case .Chat:
+		// Waiting on the person (an agent question or an approval) outranks the running turn.
+		if a.needs_attention do return {kind = .Awaiting_Input, label = tr(app.locale, .Activity_Needs_Input)}
 	case .Browser, .Note, .Diff:
 		return {}
 	}
@@ -197,6 +199,7 @@ activity_derive :: proc(provider: Agent_Provider, steps: []string, text: string,
 // Gemini parsers in agent_runner.odin) to a present-tense activity.
 activity_from_steps :: proc(provider: Agent_Provider, steps: []string, loc: Locale, buf: []u8) -> (Activity_Kind, string) {
 	s := steps[len(steps) - 1]
+	if subagent_record_kind(s) != 0 do return subagent_activity(steps, loc, buf) // subagents.odin
 
 	if s == "Run command" do return .Command, "Running a command"
 	if rest, ok := activity_cut(s, "Run "); ok {

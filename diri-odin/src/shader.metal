@@ -53,6 +53,37 @@ static inline float fast_erf(float x) {
     return s * y;
 }
 
+
+// ── Theme editor (themes.odin / theme_editor.odin) ──────────────────────────
+// OKLCH -> sRGB with chroma reduced (bisection) until it fits sRGB, matching oklch_color on the CPU.
+static inline float3 diri_oklab_to_lin(float L, float a, float b) {
+    float l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    float m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    float s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+    float l = l_ * l_ * l_, m = m_ * m_ * m_, s = s_ * s_ * s_;
+    return float3(
+         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+static inline bool diri_in_gamut(float3 v) {
+    return all(v >= float3(-0.0005)) && all(v <= float3(1.0005));
+}
+static inline float3 diri_oklch_srgb(float L, float C, float h) {
+    float ca = cos(h), sa = sin(h);
+    float3 lin = diri_oklab_to_lin(L, C * ca, C * sa);
+    if (!diri_in_gamut(lin)) {
+        float lo = 0.0, hi = C;
+        for (int i = 0; i < 10; i++) {
+            float mid = (lo + hi) * 0.5;
+            if (diri_in_gamut(diri_oklab_to_lin(L, mid * ca, mid * sa))) lo = mid; else hi = mid;
+        }
+        lin = diri_oklab_to_lin(L, lo * ca, lo * sa);
+    }
+    lin = saturate(lin);
+    return select(1.055 * pow(lin, float3(1.0 / 2.4)) - 0.055, 12.92 * lin, lin <= float3(0.0031308));
+}
+
 vertex VSOut diri_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -121,6 +152,60 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 9: theme canvas field. x = hue 0..360, y = chroma (uv.y at the top) .. 0, lightness uv.x.
+    if (in.kind > 8.5 && in.kind < 9.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float2 t = saturate((in.local_pos + in.half_size) / max(in.half_size * 2.0, float2(1.0)));
+        float3 rgb = diri_oklch_srgb(in.uv.x, (1.0 - t.y) * in.uv.y, t.x * 6.28318531);
+        float a = in.color.a * cov;
+        return float4(rgb * a, a);
+    }
+
+    // Kind 10: sine stroke (intensity slider). uv.x = amplitude, uv.y = wavelength, border_width =
+    // stroke; the wave is anchored at the quad's right edge so it always meets the thumb at zero.
+    if (in.kind > 9.5 && in.kind < 10.5) {
+        float k = 6.28318531 / max(in.uv.y, 1.0);
+        float xr = in.local_pos.x - in.half_size.x;
+        float y = in.uv.x * sin(k * xr);
+        float slope = in.uv.x * k * cos(k * xr);
+        float d = abs(in.local_pos.y - y) / sqrt(1.0 + slope * slope) - in.border_width * 0.5;
+        float aa = max(fwidth(in.local_pos.y), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float a = in.color.a * cov;
+        return float4(in.color.rgb * a, a);
+    }
+
+    // Kind 11: film grain (theme_harmony.odin). Static integer-hash noise, triangular -1..1.
+    // uv.x = strength, uv.y = cell size in points (0 = one device pixel, retina-exact).
+    // shadow_blur > 0 = overlay: light and dark specks over whatever is below; else the fill colour
+    // itself is speckled (the grain slider's track).
+    if (in.kind > 10.5 && in.kind < 11.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = in.radius > 0.0 ? 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d) : 1.0;
+        if (cov < 0.002) discard_fragment();
+        float2 cell = in.uv.y > 0.0 ? floor(in.screen_pos / in.uv.y) : floor(in.position.xy);
+        uint2 q = uint2(int2(cell) + int2(32768));
+        uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+        h = (h ^ (h >> 16)) * 0x45d9f3bu;
+        h ^= h >> 16;
+        uint h2 = h * 0x2c1b3c6du;
+        h2 ^= h2 >> 15;
+        float n = float(h & 0xffffu) * (1.0 / 65535.0) + float(h2 >> 16) * (1.0 / 65535.0) - 1.0;
+        if (in.shadow_blur > 0.0) {
+            float a = abs(n) * in.uv.x * cov * in.color.a;
+            float c = n > 0.0 ? 1.0 : 0.0;
+            return float4(c * a, c * a, c * a, a);
+        }
+        float3 rgb = saturate(in.color.rgb + n * in.uv.x);
+        float a = in.color.a * cov;
+        return float4(rgb * a, a);
     }
 
     // Kind 4: Browser snapshot (premultiplied RGBA), shown while an overlay covers a WKWebView

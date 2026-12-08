@@ -320,10 +320,12 @@ test_remote_real_host :: proc(t: ^testing.T) {
 //     for the test and removed after. Checks nesting, output, and that nothing is left running.
 @(private = "file")
 RH_FAKE_AGENT :: `#!/bin/sh
-for a; do last=$a; done
+IFS= read -r first
+last=$(printf '%s' "$first" | sed 's/.*"text":"\([^"]*\)".*/\1/')
 echo '{"type":"system","subtype":"init","session_id":"fake-'$$'"}'
 i=0; while [ $i -lt 40 ]; do i=$((i+1)); printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"w%d "}}}\n' $i; done
 printf '{"type":"result","is_error":false,"duration_ms":10,"result":"done: %s"}\n' "$last"
+cat > /dev/null
 `
 
 @(private = "file")

@@ -571,6 +571,7 @@ term_write_str :: proc(ts: ^Term_Session, s: string) {
 
 term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
 	i := clamp(idx, 0, 255)
+	if i < 16 && g_term_ansi_on do return g_term_ansi[i] // custom theme palette (themes.odin)
 	if i < 16 {
 		// Exact `DIRIJOR_DARK` and `DIRIJOR_LIGHT` ANSI-16 palettes from Diri 1.0!
 		dark_pal := [16]u32{
@@ -1949,7 +1950,7 @@ draw_terminal_pane :: proc(
 	font_pt := m.font_pt
 	default_fg := th.text
 	default_bg := surface_color(th, 1)
-	sel_col := th.dark ? Color{0.28, 0.42, 0.62, 0.38} : Color{0.18, 0.45, 0.82, 0.24}
+	sel_col := theme_tok(th, .Term_Selection)
 
 	sel_start, sel_end, has_sel := term_selection_normalized(ts.selection)
 

@@ -374,7 +374,6 @@ format_worked_duration :: proc(secs: int, buf: []u8) -> string {
 	return fmt.bprintf(buf, "Worked for %dh %dm", hrs, rem_m)
 }
 
-@(private = "file")
 classify_step_icon :: proc(step: string) -> (icon: UI_Icon, is_narration: bool) {
 	if strings.has_prefix(step, "Edited ") || strings.has_prefix(step, "Wrote ") {
 		return .Edit_03, false
@@ -429,6 +428,7 @@ draw_ff_thinking_steps_live :: proc(
 	live_label: string = "", // current activity while running (agent_activity.odin)
 	live_meta: string = "",  // elapsed run time while running
 	show_loader := true,     // false when the reply's breathing logo already marks the work (msg_header.odin)
+	sa: ^Scroll_Area = nil,  // list scroll state for the shared overlay scrollbar (subagents.odin steps_list_follow)
 ) -> (toggle_r: Rect, list_r: Rect, max_scroll_y: f32) {
 	sm := size_metrics(tier)
 	pt := sm.cap_pt + 0.5
@@ -486,6 +486,9 @@ draw_ff_thinking_steps_live :: proc(
 		list_r = Rect{r.x, r.y + 30.0, r.w, vis_h}
 		old := clip_push(dl, list_r)
 		defer dl.clip = old
+		// Edges fade only where more rows sit beyond them (scroll_fade.odin), never a hard cut.
+		old_fade := scroll_fade_push(dl, list_r, clamped_sy, content_h)
+		defer dl.fade = old_fade
 
 		// Continuous 1px vertical timeline rail along the left icon column
 		rail_x := r.x + 7.0
@@ -524,8 +527,13 @@ draw_ff_thinking_steps_live :: proc(
 			draw_text_ellipsized(dl, st, r.x + 22.0, sr, max(0, sr.w - 26.0), sm.cap_pt, tcol, .Regular)
 		}
 
-		// Subtle scrollbar thumb when steps exceed 312px viewport
-		if max_scroll_y > 1.0 && content_h > 1.0 {
+		if sa != nil {
+			dl.fade = old_fade // the scrollbar stays crisp
+			sa.offset = clamped_sy
+			sa.content_h = content_h
+			if draw_overlay_scrollbar(dl, list_r, sa, mx, my, th, g_subagents.dt) do diri_os_request_render_after(16)
+		} else if max_scroll_y > 1.0 && content_h > 1.0 {
+			// Subtle scrollbar thumb when steps exceed 312px viewport
 			frac := clamp(list_r.h / content_h, 0.12, 1.0)
 			th_h := max(20.0, list_r.h * frac)
 			ty := list_r.y + (clamped_sy / max_scroll_y) * (list_r.h - th_h)

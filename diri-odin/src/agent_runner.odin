@@ -23,6 +23,8 @@ Stream_Event :: struct {
 	error_text:         string,
 	new_block:          bool,
 	is_done:            bool,
+	subagent_only:      bool,   // frames of a subagent (subagents.odin): never main-thread text
+	subagent_result:    string, // a subagent result record for the daemon to apply
 }
 
 attachment_is_image :: proc(path: string) -> bool {
@@ -306,6 +308,7 @@ build_provider_argv :: proc(
 	allocator := context.temp_allocator,
 	attachments: []string = nil,
 	extra_args: []string = nil,
+	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -331,8 +334,16 @@ build_provider_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
-		append(&argv, cstring("--"))
-		append(&argv, strings.clone_to_cstring(prompt, allocator))
+		if stdin_prompt {
+			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
+			append(&argv, cstring("--input-format"))
+			append(&argv, cstring("stream-json"))
+			append(&argv, cstring("--permission-prompt-tool"))
+			append(&argv, cstring("stdio"))
+		} else {
+			append(&argv, cstring("--"))
+			append(&argv, strings.clone_to_cstring(prompt, allocator))
+		}
 
 	case .Codex:
 		append(&argv, cstring("codex"))
@@ -431,6 +442,7 @@ parse_provider_stream_line :: proc(
 		if sid := json_obj_str(obj, "session_id", ""); len(sid) > 0 {
 			ev.session_id = strings.clone(sid, allocator)
 		}
+		if subagent_route_claude(obj, &ev, allocator) do return ev, true // subagents.odin
 		switch typ {
 		case "stream_event":
 			if inner_v, has_ev := obj["event"]; has_ev {
@@ -457,6 +469,7 @@ parse_provider_stream_line :: proc(
 									tname := json_obj_str(cb, "name", "")
 									tid := json_obj_str(cb, "id", "")
 									lbl := format_claude_tool_step(tname, nil, false, allocator)
+									lbl = subagent_launch_label(tname, tid, nil, false, lbl, allocator)
 									if len(lbl) > 0 {
 										ev.has_tool_use = true
 										ev.step_label = lbl
@@ -496,6 +509,7 @@ parse_provider_stream_line :: proc(
 											}
 										}
 										lbl := format_claude_tool_step(tname, in_obj, has_in, allocator)
+										lbl = subagent_launch_label(tname, tid, in_obj, has_in, lbl, allocator)
 										if len(lbl) > 0 {
 											ev.has_tool_use = true
 											if len(ev.step_label) == 0 do ev.step_label = lbl
