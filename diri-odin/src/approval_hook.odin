@@ -45,6 +45,8 @@ Approval_Hook_Request :: struct {
 	// Set by `ask` when it decides at once (returns false): the driver answers with this choice.
 	decided:    bool,
 	choice:     Approval_Hook_Choice,
+	reason:     string, // the agent's own words for why it asks ("" = none)
+	no_always:  bool,   // the card offers Allow once / Deny only
 }
 
 Approval_Hooks :: struct {
@@ -58,8 +60,10 @@ g_approval_hooks: Approval_Hooks
 
 // The person's answer. `option_id` picks an exact option and wins over `choice` when it matches.
 // Returns false when the request is no longer open.
-approval_hook_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice: Approval_Hook_Choice, option_id := "") -> bool {
-	return acp_permission_answer(d, thread_id, request_id, choice, option_id) // acp_driver.odin
+// `note` is the person's words with a denial; drivers that can pass it on do (codex_server.odin).
+approval_hook_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice: Approval_Hook_Choice, option_id := "", note := "") -> bool {
+	if acp_permission_answer(d, thread_id, request_id, choice, option_id) do return true // acp_driver.odin
+	return codex_server_permission_answer(d, thread_id, request_id, choice, note) // codex_server.odin
 }
 
 approval_hook_choice_parse :: proc(s: string) -> (Approval_Hook_Choice, bool) {
