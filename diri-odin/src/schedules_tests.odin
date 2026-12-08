@@ -639,3 +639,51 @@ test_sched_mcp_tools :: proc(t: ^testing.T) {
 	testing.expect(t, !del_err, "deleted")
 	testing.expect_value(t, len(d.schedules.list), 0)
 }
+
+// The Scheduled page's switch: the line it sends turns a schedule off and on, and that survives a
+// daemon restart.
+@(test)
+test_sched_toggle_persists :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("toggle")
+	defer os.remove_all(dir)
+	id: string
+	{
+		d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+		defer test_daemon_free(d)
+		_ = op(d, `{"op":"sched_upsert","when":"every weekday at 9","prompt":"Check CI","name":"CI check"}`)
+		s := &d.schedules.list[0]
+		id = strings.clone(s.id, context.temp_allocator)
+		c := Sched_C{id = s.id, paused = s.paused}
+		kind, line := sched_toggle_plan(&c)
+		testing.expect_value(t, kind, Sched_Toggle.Send)
+		daemon_handle_client_line(d, -1, line)
+		testing.expect(t, d.schedules.list[0].paused, "switched off")
+	}
+	{
+		d := test_daemon(dir, utc(2026, 12, 8, 8, 30))
+		defer test_daemon_free(d)
+		s := &d.schedules.list[sched_find(&d.schedules, id)]
+		testing.expect(t, s.paused, "still off after a restart")
+		c := Sched_C{id = s.id, paused = s.paused}
+		_, line := sched_toggle_plan(&c)
+		daemon_handle_client_line(d, -1, line)
+		testing.expect(t, !s.paused, "switched on")
+		testing.expect_value(t, s.next_due, utc(2026, 12, 8, 9, 0))
+	}
+	{
+		d := test_daemon(dir, utc(2026, 12, 8, 8, 40))
+		defer test_daemon_free(d)
+		s := &d.schedules.list[sched_find(&d.schedules, id)]
+		testing.expect(t, !s.paused, "still on after a restart")
+	}
+	// A schedule Diri 1.0 still runs asks first instead of sending anything.
+	c := Sched_C{id = "diri1-x", paused = true, note = D1_NOTE_RUNNING}
+	kind, line := sched_toggle_plan(&c)
+	testing.expect_value(t, kind, Sched_Toggle.Ask_D1)
+	testing.expect_value(t, line, "")
+	// Turning such a row off is an ordinary pause.
+	c2 := Sched_C{id = "diri1-y", paused = true, note = "Paused"}
+	kind2, _ := sched_toggle_plan(&c2)
+	testing.expect_value(t, kind2, Sched_Toggle.Send)
+}

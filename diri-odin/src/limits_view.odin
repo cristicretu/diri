@@ -68,21 +68,28 @@ Ctx_Meter_State :: struct {
 
 g_ctx_meter: Ctx_Meter_State
 
-// Quiet meter right of the composer model pill: a short track plus "42%" (or "84k" with no known
-// window). Only real token counts from the agent's own stream are shown.
-draw_context_meter :: proc(dl: ^Draw_List, mode_r, comp_r: Rect, t: ^Store_Thread, th: ^Theme) {
-	if t == nil || t.ctx_used_tokens <= 0 do return
+// Width of the quiet meter beside the composer model pill: a short track plus "42%" (or "84k"
+// with no known window). 0 when there is nothing real to show. Only real token counts from the
+// agent's own stream are shown.
+ctx_meter_w :: proc(t: ^Store_Thread) -> f32 {
+	if t == nil || t.ctx_used_tokens <= 0 do return 0
+	sbuf: [24]u8
+	short := limits_ctx_short(sbuf[:], t.ctx_used_tokens, t.ctx_window_tokens)
+	if len(short) == 0 do return 0
+	tw := measure_text(short, 11.0, .Mono)
+	return (t.ctx_window_tokens > 0 ? 18.0 + 6.0 : 0.0) + tw
+}
+
+// Draws the meter in the slot the composer footer gave it (composer_footer.odin).
+draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme) {
+	if r.w <= 0 || t == nil || t.ctx_used_tokens <= 0 do return
 	sbuf: [24]u8
 	short := limits_ctx_short(sbuf[:], t.ctx_used_tokens, t.ctx_window_tokens)
 	if len(short) == 0 do return
 	has_window := t.ctx_window_tokens > 0
 	track_w: f32 = has_window ? 18.0 : 0.0
 	tw := measure_text(short, 11.0, .Mono)
-	w := (has_window ? track_w + 6.0 : 0.0) + tw
-	x := mode_r.x + mode_r.w + 8.0
-	// Keep clear of the voice / queue / send controls on the right.
-	if x + w > comp_r.x + comp_r.w - 250.0 do return
-	r := Rect{x, mode_r.y, w, mode_r.h}
+	x := r.x
 	frac: f32 = has_window ? min(1.0, f32(t.ctx_used_tokens) / f32(t.ctx_window_tokens)) : 0
 	col := frac >= 0.85 ? th.status_waiting : th.text_muted
 	if has_window {

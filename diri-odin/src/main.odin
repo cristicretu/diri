@@ -7205,9 +7205,7 @@ app_frame :: proc "c" (
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
-			sched_draw_composer_chip(&dl, &g_app, drawn_mode_r, c_send_r, &th, mx, my, blocked) // schedules_ui.odin
-			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
-			perm_ui_draw_control(&dl, &g_app, drawn_mode_r, comp_r, active_live, cur_model.provider, &th, mx, my, blocked) // approvals_ui.odin
+			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
