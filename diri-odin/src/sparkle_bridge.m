@@ -34,6 +34,78 @@ static void *g_sparkle_handle = NULL;
 static id g_sparkle_controller = nil;
 static bool g_sparkle_ready = false;
 static bool g_sparkle_init_attempted = false;
+static id g_sparkle_delegate = nil;
+
+// An update Sparkle downloaded, verified (EdDSA + code signature) and staged. It installs when the
+// app quits; `g_install_now` installs it now and reopens the app (the "Restart to update" button).
+static volatile bool g_update_staged = false;
+static char g_update_version[64];
+static void (^g_install_now)(void) = nil;
+
+void diri_os_request_render(void);
+
+// DIRI_UPDATE_FEED_URL: tests point a build at a local feed. Only https, or http on this Mac.
+static NSString *feed_override(void) {
+    const char *env = getenv("DIRI_UPDATE_FEED_URL");
+    if (!env || env[0] == '\0') return nil;
+    NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:env]];
+    if (!u) return nil;
+    NSString *scheme = u.scheme.lowercaseString, *host = u.host.lowercaseString;
+    bool ok = [scheme isEqualToString:@"https"] ||
+              ([scheme isEqualToString:@"http"] && ([host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"]));
+    return ok ? u.absoluteString : nil;
+}
+
+static NSString *item_version(id item) {
+    SEL s = NSSelectorFromString(@"displayVersionString");
+    if (item && [item respondsToSelector:s]) {
+        typedef id (*GetFn)(id, SEL);
+        id v = ((GetFn)objc_msgSend)(item, s);
+        if ([v isKindOfClass:[NSString class]]) return v;
+    }
+    return @"";
+}
+
+// SPUUpdaterDelegate, by selector: Sparkle is loaded at run time, so there is no protocol to adopt.
+@interface DiriSparkleDelegate : NSObject
+@end
+
+@implementation DiriSparkleDelegate
+- (NSString *)feedURLStringForUpdater:(id)updater {
+    (void)updater;
+    return feed_override(); // nil: Info.plist SUFeedURL
+}
+- (void)updater:(id)updater didFindValidUpdate:(id)item {
+    (void)updater;
+    fprintf(stderr, "diri updater: found %s\n", item_version(item).UTF8String);
+}
+- (void)updater:(id)updater didDownloadUpdate:(id)item {
+    (void)updater;
+    fprintf(stderr, "diri updater: downloaded %s\n", item_version(item).UTF8String);
+}
+- (void)updater:(id)updater failedToDownloadUpdate:(id)item error:(NSError *)error {
+    (void)updater;
+    fprintf(stderr, "diri updater: download of %s failed: %s\n", item_version(item).UTF8String, error.localizedDescription.UTF8String);
+}
+- (void)updater:(id)updater didAbortWithError:(NSError *)error {
+    (void)updater;
+    fprintf(stderr, "diri updater: stopped: %s\n", error.localizedDescription.UTF8String);
+}
+// Sparkle calls this once the update is extracted and its signatures check out. Returning YES
+// keeps Sparkle quiet: it installs on quit, and the app offers "Restart to update" meanwhile.
+// Agents and terminals live in the daemon (its own launchd job), so quitting the app never ends
+// them; the reopened app's hello makes the daemon exec the new binary in place (daemon_handoff.odin).
+- (BOOL)updater:(id)updater willInstallUpdateOnQuit:(id)item immediateInstallationBlock:(void (^)(void))block {
+    (void)updater;
+    NSString *v = item_version(item);
+    strlcpy(g_update_version, v.UTF8String ? v.UTF8String : "", sizeof(g_update_version));
+    g_install_now = [block copy];
+    g_update_staged = true;
+    fprintf(stderr, "diri updater: staged %s, installs on quit\n", g_update_version);
+    diri_os_request_render();
+    return YES;
+}
+@end
 
 static int32_t copy_nsstring_utf8(NSString *str, const char *fallback, char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
@@ -100,6 +172,13 @@ static void sparkle_init_on_main_thread(void) {
             return;
         }
 
+        // No feed (local installs, dev builds): leave Sparkle unloaded. Started without one, it
+        // shows an error alert on every launch.
+        NSString *feed = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SUFeedURL"];
+        if (feed_override() == nil && (![feed isKindOfClass:[NSString class]] || feed.length == 0)) {
+            return;
+        }
+
         void *handle = dlopen(fw_path, RTLD_LAZY | RTLD_LOCAL);
         if (!handle) {
             return;
@@ -116,8 +195,9 @@ static void sparkle_init_on_main_thread(void) {
             typedef id (*AllocFn)(Class, SEL);
             typedef id (*InitControllerFn)(id, SEL, BOOL, id, id);
 
+            g_sparkle_delegate = [[DiriSparkleDelegate alloc] init];
             id allocated = ((AllocFn)objc_msgSend)(controller_cls, @selector(alloc));
-            id controller = ((InitControllerFn)objc_msgSend)(allocated, init_sel, YES, nil, nil);
+            id controller = ((InitControllerFn)objc_msgSend)(allocated, init_sel, YES, g_sparkle_delegate, nil);
             if (controller) {
                 g_sparkle_handle = handle;
                 g_sparkle_controller = controller;
@@ -182,6 +262,25 @@ void diri_os_updater_check_for_updates(void) {
     } else {
         dispatch_async(dispatch_get_main_queue(), invoke);
     }
+}
+
+// Length of the staged update's version (0 when none is waiting). Cheap: read every frame.
+int32_t diri_os_updater_staged(char *out_buf, int32_t cap) {
+    if (!g_update_staged) return 0;
+    if (!out_buf || cap <= 1) return 1;
+    size_t n = strlen(g_update_version);
+    if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+    memcpy(out_buf, g_update_version, n);
+    out_buf[n] = '\0';
+    return n > 0 ? (int32_t)n : 1;
+}
+
+// "Restart to update": Sparkle quits the app, installs, and reopens it.
+void diri_os_updater_install_now(void) {
+    if (!g_update_staged || !g_install_now) return;
+    void (^block)(void) = g_install_now;
+    g_install_now = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{ block(); });
 }
 
 int32_t diri_os_app_version(char *out_buf, int32_t cap) {

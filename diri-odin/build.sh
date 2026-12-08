@@ -32,12 +32,14 @@ fi
 
 opt_flag="-o:minimal"
 build_app=0
+release_build=0
 release_define="-define:DIRI_RELEASE=false" # analytics.odin: only release builds send usage counts
 for arg in "$@"; do
     case "${arg}" in
         --release)
             opt_flag="-o:speed"
             build_app=1
+            release_build=1
             release_define="-define:DIRI_RELEASE=true"
             ;;
         --app)
@@ -79,9 +81,13 @@ if [[ "${build_app}" -eq 1 ]]; then
     rm -rf "${app_dir}/Contents/Resources/cua"
     cp -R build/cua "${app_dir}/Contents/Resources/cua"
     chmod +x "${app_dir}/Contents/MacOS/diri-odin" "${app_dir}/Contents/Resources/cua/diri-cua"
-    if [[ -d "build/Sparkle.framework" ]]; then
-        rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
-        cp -R "build/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
+    # Sparkle (the updater): release builds fetch the pinned, checksummed copy when it's missing.
+    if [[ "${release_build}" -eq 1 ]]; then
+        scripts/fetch_sparkle.sh
+    fi
+    rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
+    if [[ -d "build/sparkle/Sparkle.framework" ]]; then
+        ditto "build/sparkle/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
     fi
     # The app icon: Diri's ribbon d, compiled from diri/assets/diri.icon by diri/scripts/build-icons.sh.
     cp ../diri/assets/icon.icns "${app_dir}/Contents/Resources/AppIcon.icns"
@@ -93,6 +99,28 @@ if [[ "${build_app}" -eq 1 ]]; then
         echo "DIRI_BUILD_NUMBER must be an integer, got '${build_number}'" >&2
         exit 1
     fi
+    # Automatic updates only for packaged releases (DIRI_UPDATES=1, scripts/package_beta.sh): a local
+    # install (scripts/install.sh) has no feed, so Sparkle never replaces a build made from a branch.
+    # The feed is Odin's own (tags odin-v*), never Diri 1.0's. DIRI_UPDATE_FEED_URL overrides it.
+    update_keys=""
+    if [[ "${DIRI_UPDATES:-}" == "1" ]]; then
+        feed_url="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/odin-appcast.xml}"
+        ed_key="$(tr -d '[:space:]' < scripts/sparkle_ed_public_key.txt)"
+        update_keys="    <key>SUFeedURL</key>
+    <string>${feed_url}</string>
+    <key>SUPublicEDKey</key>
+    <string>${ed_key}</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <true/>
+    <key>SUAllowsAutomaticUpdates</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>21600</integer>
+"
+    fi
+    bundle_id="${DIRI_BUNDLE_ID:-com.diri.odin}" # tests use another id so they never share the app's prefs
     cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -107,7 +135,7 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.diri.odin</string>
+    <string>${bundle_id}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -128,9 +156,7 @@ if [[ "${build_app}" -eq 1 ]]; then
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>SUEnableAutomaticChecks</key>
-    <false/>
-    <key>NSMicrophoneUsageDescription</key>
+${update_keys}    <key>NSMicrophoneUsageDescription</key>
     <string>Diri Odin uses the microphone so you can dictate prompts and speak with your agents.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Diri Odin uses Apple Speech Recognition to transcribe your voice prompts locally.</string>

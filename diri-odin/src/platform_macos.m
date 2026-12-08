@@ -4925,7 +4925,13 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         });
 
         [NSApplication sharedApplication];
-        if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+        // DIRI_OFFSCREEN=1 (tests, e.g. the updater rehearsal): no Dock icon, never takes focus,
+        // window fully transparent and click-through. Nothing appears on the person's screen.
+        const char *offscreen_env = getenv("DIRI_OFFSCREEN");
+        bool offscreen = offscreen_env && strcmp(offscreen_env, "1") == 0;
+        if (offscreen) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        } else if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         }
         // Opt out of macOS App Nap so returning after idle & immediately scrolling has ZERO cold-wake lag!
@@ -4960,6 +4966,10 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         g_win_delegate = [[DiriWindowDelegate alloc] init];
         win.delegate = g_win_delegate;
         g_main_window = win;
+        if (offscreen) {
+            win.alphaValue = 0.0;
+            win.ignoresMouseEvents = YES;
+        }
 
         // Restore exact saved window size & position clamped onto connected displays (skip center if saved!)
         DiriScreenRect saved_rect = {0};

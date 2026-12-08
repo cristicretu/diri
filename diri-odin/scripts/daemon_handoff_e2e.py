@@ -727,6 +727,59 @@ def run_install_script_legacy(env, legacy_bin):
     c.close()
 
 
+def sparkle_swap(staged, dest):
+    """What Sparkle's installer does once the app has quit: one atomic swap of the staged bundle
+    with the installed one (renamex_np RENAME_SWAP, so the path is never empty), then the old
+    bundle, now at the staging path, is deleted."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renamex_np(staged.encode(), dest.encode(), 0x2) != 0:
+        raise OSError(ctypes.get_errno(), "renamex_np")
+    shutil.rmtree(staged)
+
+
+def run_sparkle_update(env, disrupt):
+    """A Sparkle update with an agent running: the app quits, Sparkle swaps the bundle, the new
+    app opens and its hello makes the daemon exec the new binary (the --daemon-upgrade handoff).
+    Same daemon process, agent alive throughout, and the next update works the same way."""
+    a, b = env.bins
+    dest = os.path.join(env.root, "Diri Odin.app")
+    os.makedirs(os.path.join(dest, "Contents", "MacOS"))
+    installed = os.path.join(dest, "Contents", "MacOS", "diri-odin")
+    shutil.copy(a, installed)
+    env.start(installed)
+    daemon_pid = env.proc.pid
+    app = Client(env.sock)
+    app.send({"op": "hello", "build": caps_build(a), "exe": os.path.realpath(installed)})
+    send_prompt(app, "", "SCEN_SLOW go", cwd=env.work)
+    tid = thread_id_for(app, "SCEN_SLOW")
+    env.marker_pumping(1, app)
+    apid = env.agent_pid()
+    if disrupt:
+        for nxt in (b, a):  # two updates in a row
+            app.close()  # install on quit / "Restart to update": the app quits first
+            staged = os.path.join(env.root, "Installation", "Diri Odin.app")
+            os.makedirs(os.path.join(staged, "Contents", "MacOS"))
+            shutil.copy(nxt, os.path.join(staged, "Contents", "MacOS", "diri-odin"))
+            sparkle_swap(staged, dest)
+            assert env.proc.poll() is None and alive(apid), "the swap leaves daemon and agent alone"
+            exe, build = daemon_exe(env)
+            assert build != caps_build(nxt), "no app yet: the daemon still runs the old build"
+            app = Client(env.sock)  # Sparkle reopens the app (or the person does)
+            app.send({"op": "get_state"})
+            app.send({"op": "hello", "build": caps_build(nxt), "exe": os.path.realpath(installed)})
+            r = app.wait(lambda: next((e for e in app.events if e.get("ev") == "daemon_upgraded"), None), 15, "handoff")
+            assert r["build"] == caps_build(nxt) and r["agents"] == 1 and r["pid"] == daemon_pid, r
+            exe, build = daemon_exe(env)
+            assert build == caps_build(nxt) and os.path.realpath(exe) == os.path.realpath(installed), (exe, build)
+            assert env.proc.poll() is None and alive(apid), "same daemon process, agent alive"
+    env.go(1)
+    wait_done(app, tid)
+    m = final_message(app, tid)
+    app.close()
+    return m["text"], m.get("steps", [])
+
+
 SCENARIOS = {
     "hello_upgrade": run_hello_upgrade,
     "app_quit_claude": run_app_quit,
@@ -739,6 +792,7 @@ SCENARIOS = {
     "stalled_client": run_stalled_client,
     "closed_survives_upgrade": run_closed_survives_upgrade,
     "install_script": run_install_script,
+    "sparkle_update": run_sparkle_update,
 }
 
 

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Builds, signs, notarizes and packages Diri Odin beta <n> with CFBundleVersion <build>:
+#   <out>/Diri-Odin-2.0.0-beta.<n>.dmg   first install (drag to Applications)
+#   <out>/Diri-Odin-2.0.0-beta.<n>.zip   the update Sparkle downloads
+#   <out>/odin-appcast.xml               the feed, with a signed entry for the zip
+# It publishes nothing; it prints the commands that do.
+#
+# usage: scripts/package_beta.sh <n> <build-number>      (from diri-odin/)
+# env:   DIRI_BETA_OUT     output dir (default dist/beta<n>)
+#        DIRI_SIGN_IDENTITY, NOTARY_PROFILE (default dirijor-notary)
+#        SKIP_BUILD=1      reuse build/Diri Odin.app (it must be a DIRI_UPDATES=1 build)
+#        SKIP_NOTARIZE=1   local rehearsal: sign only
+#        DIRI_APPCAST_BASE feed to extend (default: the published one)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+N="${1:?usage: package_beta.sh <n> <build-number>}"
+BN="${2:?build number}"
+[[ "${BN}" =~ ^[0-9]+$ ]] || { echo "build number must be an integer" >&2; exit 1; }
+OUT="${DIRI_BETA_OUT:-dist/beta${N}}"
+ID="${DIRI_SIGN_IDENTITY:-Developer ID Application: CRISTIAN EMANUEL CRETU (A56RVNJ69X)}"
+NOTARY="${NOTARY_PROFILE:-dirijor-notary}"
+SHA="$(git rev-parse --short HEAD)"
+FULL_SHA="$(git rev-parse HEAD)"
+VERSION="2.0.0-beta.${N}"
+TAG="odin-v${VERSION}"
+
+if [[ -z "${SKIP_BUILD:-}" ]]; then
+    DIRI_UPDATES=1 DIRI_BUILD_NUMBER="${BN}" ./build.sh --release
+fi
+
+rm -rf "${OUT}"; mkdir -p "${OUT}"
+APP="${OUT}/Diri Odin.app"
+ditto "build/Diri Odin.app" "${APP}"
+P="${APP}/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${BN}" "${P}"
+plutil -replace DiriBuildLabel -string "beta ${N} (${SHA})" "${P}"
+/usr/libexec/PlistBuddy -c "Print :SUFeedURL" "${P}" >/dev/null 2>&1 || { echo "error: no SUFeedURL; build with DIRI_UPDATES=1" >&2; exit 1; }
+
+# Inside out, hardened runtime, secure timestamp; never --deep (it drops nested entitlements).
+sign() { codesign --force --options runtime --timestamp --sign "${ID}" "$@"; }
+FW="${APP}/Contents/Frameworks/Sparkle.framework"
+[[ -d "${FW}" ]] || { echo "error: no Sparkle.framework in the app" >&2; exit 1; }
+B="${FW}/Versions/B"
+sign "${B}/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "${B}/XPCServices/Downloader.xpc"
+sign "${B}/Autoupdate"
+sign "${B}/Updater.app"
+sign "${FW}"
+# Bundled executables: remote host helpers (only the Mach-O ones; the Linux ones are data here),
+# Computer use and the browser extension's native messaging host (both diri-cua).
+for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-cua"; do
+    if file -b "${f}" | grep -q '^Mach-O'; then sign "${f}"; fi
+done
+sign --entitlements ../diri/assets/diri.entitlements "${APP}"
+codesign --verify --deep --strict "${APP}"
+
+if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
+    ditto -c -k --keepParent "${APP}" "${OUT}/notarize.zip"
+    xcrun notarytool submit "${OUT}/notarize.zip" --keychain-profile "${NOTARY}" --wait
+    rm -f "${OUT}/notarize.zip"
+    xcrun stapler staple "${APP}"
+    spctl -a -t exec -v "${APP}"
+fi
+
+# The update: the stapled app, zipped the way Sparkle expects (ditto keeps symlinks and xattrs).
+ZIP="${OUT}/Diri-Odin-${VERSION}.zip"
+ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ZIP}"
+
+DMG="${OUT}/Diri-Odin-${VERSION}.dmg"
+mkdir "${OUT}/dmgroot"; ditto "${APP}" "${OUT}/dmgroot/Diri Odin.app"; ln -s /Applications "${OUT}/dmgroot/Applications"
+hdiutil create -volname "Diri Odin" -srcfolder "${OUT}/dmgroot" -ov -format UDZO "${DMG}" >/dev/null
+rm -rf "${OUT}/dmgroot"
+codesign --force --timestamp --sign "${ID}" "${DMG}"
+if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
+    xcrun notarytool submit "${DMG}" --keychain-profile "${NOTARY}" --wait
+    xcrun stapler staple "${DMG}"
+    spctl -a -t open --context context:primary-signature -v "${DMG}"
+fi
+
+DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/odin-appcast.xml"
+cp "${OUT}/odin-appcast.xml" "${OUT}/appcast.xml"
+(cd "${OUT}" && shasum -a 256 "$(basename "${DMG}")" "$(basename "${ZIP}")" odin-appcast.xml > SHA256SUMS)
+
+cat <<EOF
+
+Diri Odin ${VERSION} (build ${BN}) is in ${OUT}. Nothing was published. To publish:
+
+  # once: the fixed release that holds the feed (prerelease, never "latest": Diri 1.0 owns latest)
+  gh release view odin-latest --repo cristicretu/diri >/dev/null 2>&1 || \\
+    gh release create odin-latest --repo cristicretu/diri --prerelease --latest=false \\
+      --title "Diri Odin updates" --notes "Update feed for Diri Odin betas."
+  # the tag goes on the built commit (${SHA}); push it first: git push origin ${FULL_SHA}:refs/heads/odin/beta-${N}
+  gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} --prerelease --latest=false \\
+    --title "Diri Odin ${VERSION}" --notes "Diri Odin beta ${N}." \\
+    "${DMG}" "${ZIP}" "${OUT}/SHA256SUMS"
+  # last, so the feed never names a file that isn't there yet
+  gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/odin-appcast.xml"
+EOF

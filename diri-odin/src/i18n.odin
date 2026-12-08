@@ -401,6 +401,7 @@ Str_Id :: enum {
 	History_Closed,
 	History_Still_Working,
 	Sbg_Needs_You,
+	Update_Restart,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -798,6 +799,7 @@ STRINGS := [Locale][Str_Id]string{
 		.History_Closed = "closed",
 		.History_Still_Working = "closed, still working",
 		.Sbg_Needs_You = "Needs you",
+		.Update_Restart = "Restart to update",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1192,6 +1194,7 @@ STRINGS := [Locale][Str_Id]string{
 		.History_Closed = "cerrada",
 		.History_Still_Working = "cerrada, sigue trabajando",
 		.Sbg_Needs_You = "Te necesita",
+		.Update_Restart = "Reiniciar para actualizar",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1586,6 +1589,7 @@ STRINGS := [Locale][Str_Id]string{
 		.History_Closed = "已关闭",
 		.History_Still_Working = "已关闭，仍在运行",
 		.Sbg_Needs_You = "需要你",
+		.Update_Restart = "重新启动以更新",
 	},
 }
 

@@ -3239,6 +3239,7 @@ Sidebar_Geom :: struct {
 	content_h:    f32,
 	sbg:          Sbg_Geom, // sidebar_g.odin
 	sched:        Sched_Side_Geom, // schedules_ui.odin
+	update_r:     Rect, // update_ready.odin: "Restart to update", only once one is staged
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3258,6 +3259,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	fy := sg.footer_r.y + (footer_h - btn_sz) * 0.5
 	sg.settings_r = Rect{inner_x + inner_w - btn_sz, fy, btn_sz, btn_sz}
 	sg.usage_r = Rect{inner_x, fy, max(60.0, sg.settings_r.x - inner_x - 8.0), btn_sz}
+	update_ready_layout(&sg, app.locale, update_staged()) // update_ready.odin
 
 	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0)}
 
@@ -3671,6 +3673,7 @@ draw_sidebar_contents :: proc(
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
 	if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
+	update_ready_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
 	tip_hov(u_hov && !u_open, sg.usage_r, tr(app.locale, .Tip_Usage))
 	tip_hov(set_hov, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
 	return fast_anim, ambient_anim
@@ -5586,6 +5589,7 @@ app_frame :: proc "c" (
 			}
 
 			// 3. Sidebar clicks (works identically whether pinned OR peeking!)
+			if sb_interactive && update_ready_click(&sg, ev.x, ev.y) do continue // update_ready.odin
 			if sb_interactive && rect_contains(sg.settings_r, ev.x, ev.y) {
 				g_app.sidebar_peeking = false
 				g_app.peek_sp.target = 0
