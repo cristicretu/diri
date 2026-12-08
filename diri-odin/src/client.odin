@@ -628,6 +628,7 @@ daemon_client_tag_agent :: proc(
 	prompt: string,
 	cwd: string,
 	attachments: []string = nil,
+	all_model_ids: []string = nil, // every tagged agent, in mention order (group_chat.odin)
 ) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
@@ -641,6 +642,14 @@ daemon_client_tag_agent :: proc(
 	json_write_str(&sb, prompt)
 	strings.write_string(&sb, ",\"cwd\":")
 	json_write_str(&sb, cwd)
+	if len(all_model_ids) > 1 {
+		strings.write_string(&sb, ",\"agents\":[")
+		for id, i in all_model_ids {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, id)
+		}
+		strings.write_byte(&sb, ']')
+	}
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

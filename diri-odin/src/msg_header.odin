@@ -20,6 +20,7 @@ Reply_Head :: enum u8 {
 	Continue, // same model as the reply just above, no prompt between: no logo
 	First,    // first reply after a prompt (or of the thread): logo
 	Switch,   // the model changed: "Switched to X" line, then logo
+	Named,    // group chat: a tagged agent's block, or the main agent right after one: name row, logo beside it
 }
 
 REPLY_GUTTER_DX :: f32(18.0) // logo centre, left of the text column
@@ -31,6 +32,8 @@ REPLY_SWITCH_H  :: f32(30.0) // the "Switched to X" line
 REPLY_META_H    :: f32(24.0) // hover row under a settled reply (actions, model, time)
 REPLY_META_UP   :: f32(12.0) // the row sits this far up into the reply's trailing paragraph gap
 REPLY_THINK_H   :: f32(26.0)
+REPLY_NAME_H    :: f32(24.0) // group chat author name row (its centre is level with REPLY_LINE_CY of the logo)
+REPLY_NAME_PT   :: f32(12.5)
 
 USER_BUBBLE_R   :: f32(18.0)
 USER_THUMB      :: f32(64.0)
@@ -54,6 +57,7 @@ reply_same_author :: proc(a, b: string) -> bool {
 // normal alternating thread.
 reply_head_kind :: proc(msgs: []Store_Message, mi: int, thread_model: string) -> Reply_Head {
 	if mi < 0 || mi >= len(msgs) || msgs[mi].from_user do return .First
+	if group_is_block(&msgs[mi]) do return .Named // group_chat.odin
 	return reply_head_for(msgs[:mi], reply_model_id(&msgs[mi], thread_model), thread_model)
 }
 
@@ -67,6 +71,7 @@ reply_head_for :: proc(before: []Store_Message, model, thread_model: string) -> 
 			saw_prompt = true
 			continue
 		}
+		if group_is_block(p) do return reply_same_author(reply_model_id(p, thread_model), model) && !saw_prompt ? .Continue : .Named
 		if !reply_same_author(reply_model_id(p, thread_model), model) do return .Switch
 		return saw_prompt ? .First : .Continue
 	}
@@ -78,6 +83,7 @@ reply_head_h :: proc(k: Reply_Head) -> f32 {
 	case .Continue: return 0
 	case .First:    return REPLY_LEAD
 	case .Switch:   return REPLY_LEAD + REPLY_SWITCH_H
+	case .Named:    return REPLY_LEAD + REPLY_NAME_H
 	}
 	return 0
 }
@@ -85,7 +91,7 @@ reply_head_h :: proc(k: Reply_Head) -> f32 {
 // Extra pad before the content so the first line's centre lands on REPLY_LINE_CY.
 reply_content_pad :: proc(m: ^Store_Message, steps_drawn: bool) -> f32 {
 	if steps_drawn || len(m.text) == 0 do return 0 // empty: the thinking line takes the slot
-	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 do return 0
+	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) do return 0
 	return REPLY_TEXT_PAD
 }
 
@@ -109,6 +115,10 @@ reply_logos_begin :: #force_inline proc() { g_reply_logo_n = 0 }
 
 // The "Switched to X" line (when k == .Switch). Returns the y the logo row starts at.
 draw_reply_head :: proc(dl: ^Draw_List, k: Reply_Head, y, col_x, col_w: f32, label: string, loc: Locale, th: ^Theme) -> f32 {
+	if k == .Named {
+		draw_text_centered_y(dl, label, col_x, Rect{col_x, y + REPLY_LEAD + 1.0, col_w, REPLY_NAME_H}, REPLY_NAME_PT, th.text_secondary, .Medium)
+		return y + reply_head_h(k)
+	}
 	if k != .Switch do return y + reply_head_h(k)
 	b: [128]u8
 	txt := fmt.bprintf(b[:], "%s %s", tr(loc, .Reply_Switched_To), label)
@@ -376,8 +386,7 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 	max_bw := user_bubble_max_w(col_w)
 	has_text := len(m.text) > 0
 	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
-	lh = 20.0
-	for i in 0 ..< len(m.text) do if m.text[i] == '@' { lh = 22.0; break }
+	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {
 		used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), body_pt, lh, .Regular)
 		bubble_h = th_h + 18.0

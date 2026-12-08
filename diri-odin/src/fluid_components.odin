@@ -1084,7 +1084,7 @@ draw_ff_multiline_input :: proc(
 		end_x := r.x
 		if visible {
 			if len(marked) == 0 {
-				if len(seg) > 0 {
+				if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
 					end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 				}
 			} else {

@@ -388,6 +388,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		d.jobs[ji].stopped_by_user = true
 		diri_proc_kill_group(d.jobs[ji].pid)
 	}
+	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 }
 
 // Immediately supersedes a running job for T3 Code-style live Steering:
@@ -612,6 +613,7 @@ daemon_launch_thread_turn :: proc(
 	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
+	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
 
 	// Update thread metadata
@@ -730,6 +732,8 @@ daemon_launch_thread_turn :: proc(
 	if spawn_rc != 0 {
 		th.running = false
 		th.last_error = strings.clone(fmt.tprintf("Failed to launch %s CLI", spec.label))
+		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
+		th = &d.state.threads[store_find_thread(&d.state, th.id)]
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, msg_idx)
 		daemon_broadcast_state(d)
@@ -1309,152 +1313,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_send_line(client_fd, strings.to_string(rb))
 
 	case "tag_agent":
-		parent_id := json_obj_str(obj, "parent_session_id", "")
-		prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
-		atts := daemon_extract_attachments(obj, context.temp_allocator)
-		if len(prompt) == 0 && len(atts) == 0 do return
-		if len(prompt) == 0 do prompt = "Review the attached files."
-		req_model := json_obj_str(obj, "model_id", "")
-		if len(req_model) == 0 do req_model = json_obj_str(obj, "agent", "")
-		sender_mid := json_obj_str(obj, "sender_model_id", "user")
-		req_cwd := json_obj_str(obj, "cwd", "")
-		gidx := json_obj_int(obj, "group_idx", 0)
-		split := json_obj_str(obj, "split", "none")
-
-		spec: Model_Spec
-		if resolved, ok_m := mention_resolve_model(req_model); ok_m {
-			spec = resolved
-		} else {
-			spec = model_spec_by_id(req_model)
-		}
-
-		// Ensure parent thread exists (if invoked from Launchpad without an existing thread, create one!)
-		pidx := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
-		if pidx < 0 {
-			d.next_seq += 1
-			pid_new := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
-			pth := Store_Thread{
-				id         = pid_new,
-				group_idx  = gidx,
-				title      = clean_provisional_title(prompt, context.allocator),
-				cwd        = strings.clone(req_cwd),
-				model_id   = strings.clone(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID),
-				updated_at = diri_now_unix(),
-			}
-			inject_at(&d.state.threads, 0, pth)
-			pidx = 0
-		}
-		parent_id_owned := strings.clone(d.state.threads[pidx].id, context.temp_allocator)
-		gidx = d.state.threads[pidx].group_idx
-		if len(req_cwd) == 0 do req_cwd = d.state.threads[pidx].cwd
-
-		// Prompt-cache optimization: if user tagged the SAME model already active on this thread,
-		// run directly inside the warm cached parent session instead of paying a cold 65k cache write!
-		if (sender_mid == "user" || len(sender_mid) == 0) && d.state.threads[pidx].model_id == spec.id && split == "none" {
-			daemon_launch_thread_turn(d, pidx, spec, prompt, req_cwd, atts, false)
-			rb: strings.Builder
-			strings.builder_init(&rb, context.temp_allocator)
-			strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
-			json_write_str(&rb, parent_id_owned)
-			strings.write_byte(&rb, '}')
-			daemon_send_line(client_fd, strings.to_string(rb))
-			return
-		}
-
-		// Reuse existing child session for (parent_id, spec.id) if one exists, else spawn a fresh indented child!
-		cidx := -1
-		for &et, ei in d.state.threads {
-			if et.parent_id == parent_id_owned && et.model_id == spec.id {
-				cidx = ei
-				break
-			}
-		}
-		is_new_child := false
-		if cidx < 0 {
-			is_new_child = true
-			d.next_seq += 1
-			cid := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
-			handle := mention_canonical_handle(spec, context.temp_allocator)
-			// Strip leading `@Handle ` so sidebar title reads `@Haiku · can u say hi` instead of `@Haiku · @Haiku can u say hi`!
-			title_src := prompt
-			if strings.has_prefix(title_src, "@") {
-				if sp := strings.index_byte(title_src, ' '); sp > 0 && sp + 1 < len(title_src) {
-					title_src = strings.trim_space(title_src[sp + 1:])
-				}
-			}
-			ctitle := fmt.aprintf("%s · %s", handle, clean_provisional_title(title_src, context.temp_allocator))
-			cth := Store_Thread{
-				id         = cid,
-				parent_id  = strings.clone(parent_id_owned),
-				kind       = strings.clone("chat"),
-				group_idx  = gidx,
-				title      = ctitle,
-				cwd        = strings.clone(req_cwd),
-				model_id   = strings.clone(spec.id),
-				updated_at = diri_now_unix(),
-			}
-			// Insert child right after parent so sidebar keeps parent/child adjacent!
-			ins := clamp(pidx + 1, 0, len(d.state.threads))
-			inject_at(&d.state.threads, ins, cth)
-			cidx = ins
-			// Refresh pidx in case of reallocation
-			pidx = store_find_thread(&d.state, parent_id_owned)
-		}
-		child_id := strings.clone(d.state.threads[cidx].id, context.temp_allocator)
-
-		// Build cache-efficient parent context delta BEFORE appending the new tag message!
-		// Turn 1 gets compact bounded parent context; Turn 2+ gets ONLY new delta (0 bytes if unchanged!).
-		cli_prompt := prompt
-		if pidx >= 0 {
-			cp, _ := build_mention_context_prompt(
-				&d.state.threads[pidx],
-				child_id,
-				d.state.threads[cidx].parent_synced_msg_count,
-				prompt,
-				context.temp_allocator,
-			)
-			cli_prompt = cp
-		}
-
-		// Post the tagged message right inside the parent iMessage-style chat!
-		if pidx >= 0 {
-			sender_lbl := "You"
-			if sender_mid != "user" && len(sender_mid) > 0 {
-				sender_lbl = mention_canonical_handle(model_spec_by_id(sender_mid), context.temp_allocator)
-			}
-			pmsg := Store_Message{
-				from_user = (sender_mid == "user" || len(sender_mid) == 0),
-				model_id  = strings.clone(sender_mid == "user" ? spec.id : sender_mid),
-				text      = strings.clone(prompt),
-				mention   = Message_Mention_Info{
-					sender_model_id  = strings.clone(sender_mid),
-					target_model_id  = strings.clone(spec.id),
-					reply_to_sender  = strings.clone(sender_lbl),
-					child_thread_id  = strings.clone(child_id),
-					parent_thread_id = strings.clone(parent_id_owned),
-					is_cross_agent   = true,
-				},
-			}
-			for att in atts do append(&pmsg.attachments, strings.clone(att))
-			append(&d.state.threads[pidx].messages, pmsg)
-			d.state.threads[pidx].updated_at = diri_now_unix()
-		}
-
-		// Launch the child session turn with cache-preserving context delta!
-		cidx = store_find_thread(&d.state, child_id)
-		if pidx >= 0 && cidx >= 0 {
-			d.state.threads[cidx].parent_synced_msg_count = len(d.state.threads[pidx].messages)
-		}
-		daemon_launch_thread_turn(d, cidx, spec, prompt, req_cwd, atts, is_new_child, {}, cli_prompt)
-		if split != "none" && len(split) > 0 {
-			daemon_broadcast_split_pane(d, split, child_id, parent_id_owned)
-		}
-		rb: strings.Builder
-		strings.builder_init(&rb, context.temp_allocator)
-		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
-		json_write_str(&rb, child_id)
-		strings.write_byte(&rb, '}')
-		daemon_send_line(client_fd, strings.to_string(rb))
+		daemon_tag_agent_op(d, client_fd, obj) // group_chat.odin
 
 	case "report_to_parent":
 		parent_id := json_obj_str(obj, "parent_session_id", "")
@@ -1954,7 +1813,12 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 
 			// Multi-agent iMessage workflow: if this is an indented child session with a parent,
 			// automatically deliver the child's final reply back into the parent chat!
-			if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
+			// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
+			if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? th.last_error : "") {
+				tidx = store_find_thread(&d.state, job.thread_id)
+				th = &d.state.threads[tidx]
+				msg = &th.messages[job.msg_idx]
+			} else if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
 				parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
 				child_id_copy := strings.clone(th.id, context.temp_allocator)
 				child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
@@ -2372,6 +2236,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
+		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 	}
 

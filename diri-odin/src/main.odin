@@ -2287,7 +2287,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			// already sent by send_instant_start, or held until its worktree exists
 		} else if len(mentions) > 0 {
 			tgt := mentions[0]
-			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
+			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)))
 		}
@@ -3727,9 +3727,10 @@ measure_chat_content_height :: proc(
 				r_live := live.running && mi == len(live.messages) - 1
 				if !in_split do cy += chat_reply_pre_h(&m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
 				if in_split do cy += 20.0
-				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
+				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
 					cy += 26.0
 				}
+				if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
 				ps_n := len(subagents_parent_steps(&m, live.id, mi)) // subagents.odin
 				if !in_split && ps_n > 0 {
 					is_last := (mi == len(live.messages) - 1)
@@ -3755,7 +3756,7 @@ measure_chat_content_height :: proc(
 		}
 		if !in_split && app != nil && app.client.has_state {
 			for &ct in app.client.state.threads {
-				if ct.parent_id == live.id && ct.running {
+				if ct.parent_id == live.id && ct.running && !group_has_pending(live, ct.id) {
 					cy += 60.0
 				}
 			}
@@ -4144,7 +4145,7 @@ app_frame :: proc "c" (
 					cy += u_att_h + u_bub_h + USER_TURN_GAP
 				} else {
 					cy += chat_reply_pre_h(&m, reply_head_kind(active_live.messages[:], mi, active_live.model_id), len(m.steps) > 0)
-					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
+					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
 						cy += 26.0
 					}
 					ps_n := len(subagents_parent_steps(&m, active_live.id, mi)) // subagents.odin
@@ -5226,7 +5227,9 @@ app_frame :: proc "c" (
 					diri_os_tts_stop()
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-				field_handle_event(&g_app.composer_field, ev)
+				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
+				if !mt_used do field_handle_event(&g_app.composer_field, ev)
+				composer_mentions_after(&g_app.composer_field, mt_prev)
 				mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 			}
 
@@ -5761,7 +5764,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
-				if active_running {
+				if active_running || (g_app.composer_field.len == 0 && len(g_app.composer_attachments) == 0 && group_any_typing(&g_app, active_live)) { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
 				} else {
 					txt := field_str(&g_app.composer_field)
@@ -6741,13 +6744,17 @@ app_frame :: proc "c" (
 					subagents_frame_begin() // subagents.odin
 					last_had_steps := false
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
+					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
+					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
 					for &m, mi in active_live.messages {
 						msg_y_start := cy
 						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
 						m_is_last := (mi == len(active_live.messages) - 1)
-						m_live := active_live.running && m_is_last
+						m_live := mi == grp_live
+						_ = m_is_last
 						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
 						if !m.from_user do m_key = reply_head_key(m_key, r_head)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
@@ -6761,7 +6768,7 @@ app_frame :: proc "c" (
 								}
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, true, "You", m.text, paired)
 							} else {
-								if m_is_last && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
+								if m_live && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
 								mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
 								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, false, mspec.label, m.text)
 							}
@@ -6770,6 +6777,7 @@ app_frame :: proc "c" (
 						}
 						defer {
 							total := cy - msg_y_start
+							if m_live || m.mention.pending do cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
 							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
 						}
 						if m.from_user {
@@ -6789,7 +6797,7 @@ app_frame :: proc "c" (
 								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
 								u_body := user_bubble_body(m.text)
 								if has_m {
-									draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
+									draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th) // measured width (msg_header.odin)
 								} else {
 									user_sp := [1]Words_Span{{text = u_body}}
 									words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
@@ -6808,14 +6816,15 @@ app_frame :: proc "c" (
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
 							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
-							r_live := active_live.running && mi == len(active_live.messages) - 1
+							r_live := m_live || m.mention.pending
 							if r_head != .Continue {
-								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, cy, r_live, g_app.elapsed_sec, &th, blocked)
+								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, r_live, g_app.elapsed_sec, &th, blocked)
 							}
+							if r_head == .Named do group_register_name_hit(&g_app, &m, col_x, cy, mspec.label)
 							cy += reply_content_pad(&m, len(m.steps) > 0)
 
 							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
-							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
+							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
 								rbar_r, rbar_h, _ := draw_reply_quote_bar(&dl, rx, cy, rw, &m.mention, &th, mx, my, blocked)
 								if g_app.reply_hit_count < len(g_app.reply_hits) && len(m.mention.child_thread_id) > 0 {
 									rh := &g_app.reply_hits[g_app.reply_hit_count]
@@ -6828,8 +6837,8 @@ app_frame :: proc "c" (
 								cy += rbar_h + 4.0
 							}
 
-							is_last := (mi == len(active_live.messages) - 1)
-							is_live_run := active_live.running && is_last
+							is_last := m_live
+							is_live_run := m_live
 							psteps := subagents_parent_steps(&m, active_live.id, mi) // subagents.odin
 							if len(psteps) > 0 {
 								if is_last do last_had_steps = true
@@ -6863,13 +6872,21 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
+							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
+								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
+								if gb_anim do ambient_anim = true
+							}
+							if grp_inline && m_live && !last_had_steps {
+								cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), rx, cy, rw, false, &th, blocked) + 8.0
+								ambient_anim = true
+							}
 							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
 							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
 							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
 					}
-					if active_live.running && !last_had_steps {
+					if active_live.running && !last_had_steps && !grp_inline {
 						// Working line in the reply's gutter slot; before the reply exists it carries the logo.
 						lm := len(active_live.messages) > 0 ? &active_live.messages[len(active_live.messages) - 1] : nil
 						pend := lm == nil || lm.from_user
@@ -6883,7 +6900,7 @@ app_frame :: proc "c" (
 					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
 					if g_app.client.has_state {
 						for &ct in g_app.client.state.threads {
-							if ct.parent_id == active_live.id && ct.running {
+							if ct.parent_id == active_live.id && ct.running && !group_has_pending(active_live, ct.id) {
 								cspec := model_spec_by_id(ct.model_id)
 								cur_step := ""
 								if len(ct.messages) > 0 {
@@ -7048,7 +7065,7 @@ app_frame :: proc "c" (
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
-				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
+				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running || (g_app.composer_field.len == 0 && len(g_app.composer_attachments) == 0 && group_any_typing(&g_app, active_live)),
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
 				g_app.send_btn_scale.value,

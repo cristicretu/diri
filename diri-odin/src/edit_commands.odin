@@ -447,6 +447,8 @@ composer_pointer_event :: proc(app: ^App_State, ev: Event, surface: Edit_Surface
 		g_edit.drag_field = nil
 		return
 	}
+	mt_prev := field_cursor(f)
+	defer composer_mentions_after(f, mt_prev) // caret never rests inside an @ token (mention_tokens.odin)
 	#partial switch ev.kind {
 	case .Mouse_Down:
 		if !rect_contains(g_edit.hit_r, ev.x, ev.y) {
