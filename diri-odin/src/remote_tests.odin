@@ -32,7 +32,7 @@ case "$host" in
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
   noisy*) echo "Welcome to the fixture host"; echo "motd line" ;;
 esac
-if [ -n "$FAKE_SSH_CORRUPT" ] && [ "${1#*DIRI-INSTALLED}" != "$1" ]; then
+if [ -f "$HOME/../corrupt" ] && [ "${1#*DIRI-INSTALLED}" != "$1" ]; then
   LC_ALL=C tr 'A' 'B' | /bin/sh -c "$*"
   exit $?
 fi
@@ -323,7 +323,10 @@ test_remote_bootstrap_corrupt_artifact_and_transit :: proc(t: ^testing.T) {
 	{
 		f, ok := fixture_make(t)
 		if !ok do return
-		os.set_env("FAKE_SSH_CORRUPT", "1")
+		// A marker file, not os.set_env: setenv races with fork/exec on other test threads, whose
+		// children then start with a torn environment (and die before printing anything).
+		corrupt := strings.concatenate({f.root, "/corrupt"}, context.temp_allocator)
+		_ = os.write_entire_file(corrupt, []u8{})
 		cn := remote_conn_start("fixture")
 		got := false
 		for _ in 0 ..< 1500 {
@@ -335,7 +338,7 @@ test_remote_bootstrap_corrupt_artifact_and_transit :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, got)
 		remote_conn_stop(cn)
-		os.unset_env("FAKE_SSH_CORRUPT")
+		_ = os.remove(corrupt)
 		helpers, temps := bin_dir_entries(&f)
 		testing.expect_value(t, helpers, 0)
 		testing.expect_value(t, temps, 0)

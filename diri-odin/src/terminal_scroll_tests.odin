@@ -127,10 +127,23 @@ test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^tes
 
 	_ = diri_fd_write_all(w, raw_data(string("bye")), 3)
 	diri_fd_close(w)
-	_ = diri_os_fd_watch_pump(r) // reads "bye" then EOF
-	n := term_pty_read(r, buf[:])
-	testing.expect_value(t, string(buf[:max(n, 0)]), "bye")
-	testing.expect_value(t, term_pty_read(r, buf[:]), -1)
+	// EOF needs every copy of the write end closed. A test on another thread that is mid-fork holds
+	// a copy until its child closes inherited fds, so EOF can arrive a moment after our close.
+	// Keep pumping like the source handler would on the next wake; bytes must still come first.
+	tail := strings.builder_make(context.temp_allocator)
+	last: i32 = 0
+	for _ in 0 ..< 2000 {
+		_ = diri_os_fd_watch_pump(r)
+		last = term_pty_read(r, buf[:])
+		if last > 0 {
+			strings.write_bytes(&tail, buf[:last])
+			continue
+		}
+		if last < 0 do break
+		time.sleep(time.Millisecond)
+	}
+	testing.expect_value(t, strings.to_string(tail), "bye")
+	testing.expect_value(t, last, -1)
 	diri_fd_close(r)
 }
 

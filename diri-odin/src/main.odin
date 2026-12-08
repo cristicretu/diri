@@ -3824,6 +3824,7 @@ app_frame :: proc "c" (
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
+	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
 		if g_app.client.roster_version != g_app.daemon_sync_ver {
@@ -7668,6 +7669,7 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 		g_app.client.connected = true
 		clear(&g_app.client.rx_buf)
 		daemon_client_write_line(&g_app.client, `{"op":"get_state"}`)
+		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin: newer install upgrades the daemon
 		diri_os_watch_fd(fd)
 		diri_os_request_render()
 	} else if fd >= 0 {
@@ -8060,6 +8062,10 @@ main :: proc() {
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
 		}
+		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
+			daemon_handoff_print_caps()
+			os.exit(0)
+		}
 	}
 	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]
@@ -8068,6 +8074,13 @@ main :: proc() {
 			is_daemon = true
 		case "--daemon-stop":
 			is_daemon_stop = true
+		case "--daemon-status", "--daemon-upgrade", "--force", "--wait": // daemon_handoff.odin
+			daemon_cli_flags[arg] = true
+		case "--resume-handoff":
+			if i + 1 < len(os.args) {
+				i += 1
+				g_daemon_resume_handoff = os.args[i]
+			}
 		case "--tui":
 			is_tui = true
 		case "--mcp":
@@ -8099,20 +8112,8 @@ main :: proc() {
 		delete(sock_path); delete(state_path); delete(log_path)
 		os.exit(code)
 	}
-	if is_daemon_stop {
-		c: Daemon_Client
-		daemon_client_init(&c, sock_path, state_path, log_path)
-		csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
-		fd := diri_uds_connect(csock)
-		if fd >= 0 {
-			c.fd = fd
-			c.connected = true
-			daemon_client_shutdown(&c)
-			diri_sleep_ms(60)
-		}
-		daemon_client_destroy(&c)
-		delete(sock_path); delete(state_path); delete(log_path)
-		os.exit(0)
+	if is_daemon_stop || daemon_cli_flags["--daemon-status"] || daemon_cli_flags["--daemon-upgrade"] {
+		os.exit(daemon_cli_main(is_daemon_stop, sock_path, state_path, log_path))
 	}
 	if is_tui {
 		code := tui_run(sock_path, state_path, log_path)
@@ -8156,6 +8157,7 @@ main :: proc() {
 	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),
 	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!
 	if daemon_client_try_connect_fast(&g_app.client, 20) {
+		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
 		diri_os_watch_fd(g_app.client.fd)
 		if g_app.client.has_state {
 			g_app.daemon_sync_ver = g_app.client.roster_version
@@ -8164,6 +8166,7 @@ main :: proc() {
 		}
 	} else {
 		if store_state_load(state_path, &g_app.client.state) {
+			store_state_clear_running(&g_app.client.state) // no daemon answered: nothing is running
 			g_app.client.has_state = true
 			sync_app_from_daemon(&g_app)
 		} else if !os.exists(state_path) {

@@ -46,7 +46,10 @@ for arg in "$@"; do
     esac
 done
 
-odin build src "${opt_flag}" "${release_define}" \
+# Names the build in `--handoff-caps` / `--daemon-status` (daemon_handoff.odin).
+build_tag="${DIRI_BUILD_TAG:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
+
+odin build src "${opt_flag}" "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
     -minimum-os-version:14.0 \
     -out:build/diri-odin \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"

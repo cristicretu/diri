@@ -123,6 +123,9 @@ static void webhook_set_nonblock(int fd) {
     }
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    // Not inherited by agents, and closed when the daemon execs a new build (daemon_handoff.odin):
+    // a leaked listener would keep the port and the new daemon could not bind it.
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
 static void webhook_conn_reset(WebhookConn *c) {
