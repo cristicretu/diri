@@ -27,6 +27,7 @@ Size_Metrics :: struct {
 	body_pt:   f32, // 13.5 or 12.5
 	cap_pt:    f32, // 12.0 or 11.5
 	micro_pt:  f32, // 11.0 or 10.5
+	code_pt:   f32, // code block text; 0 = 12.0 (composer_quotes.odin sets it smaller)
 }
 
 size_metrics :: proc(tier: Size_Tier) -> Size_Metrics {

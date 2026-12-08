@@ -228,8 +228,9 @@ composer_quotes_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 cq_metrics :: proc() -> Size_Metrics {
-	sm := size_metrics(g_app.size_tier)
-	sm.body_pt -= 1.0
+	sm := size_metrics(g_app.size_tier) // one step down from the chat, code included
+	sm.body_pt -= 1.5
+	sm.code_pt = 11.0
 	return sm
 }
 
@@ -285,8 +286,7 @@ composer_quotes_draw :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, mx, my: f32, b
 		y += 20.0
 	}
 	sm := cq_metrics()
-	qth := th^
-	qth.text = th.text_secondary
+	qth := cq_quote_theme(th)
 	for i in start ..< g_cq.n {
 		q := &g_cq.q[i]
 		full := cq_full_h(q, iw)
@@ -333,6 +333,15 @@ composer_quotes_draw :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, mx, my: f32, b
 	return y + 4.0 - r.y
 }
 
+// Quoted content reads as secondary: body, headers and table cells in the muted colour.
+@(private = "file")
+cq_quote_theme :: proc(th: ^Theme) -> Theme {
+	q := th^
+	q.text = th.text_muted
+	q.text_secondary = th.text_muted
+	return q
+}
+
 // ── Sent user bubble ────────────────────────────────────────────────────────
 
 // The typed text of a prompt, without its leading quotes.
@@ -370,8 +379,7 @@ user_bubble_draw_quotes :: proc(dl: ^Draw_List, text: string, x, y, w: f32, th: 
 	if len(text) == 0 || text[0] != '>' do return 0
 	qs, body := prompt_split_quotes(text)
 	sm := cq_metrics()
-	qth := th^
-	qth.text = th.text_secondary
+	qth := cq_quote_theme(th)
 	cy := y
 	for q, i in qs {
 		full := cq_md_h(q, w - 12.0)
