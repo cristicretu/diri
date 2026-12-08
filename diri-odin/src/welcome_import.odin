@@ -341,6 +341,9 @@ wl_import_run :: proc(app: ^App_State) {
 				}
 			}
 			for n in p.diri1_notes do append(&wl_import.notes, strings.clone(n))
+			if home, hok := os.lookup_env("HOME", context.temp_allocator); hok && !wl.headless {
+				_ = diri1_prefs_apply(app, diri1_prefs_read(home, p.diri1_dir)) // diri1_prefs.odin: alerts, sounds, sidebar
+			}
 		}
 	}
 
