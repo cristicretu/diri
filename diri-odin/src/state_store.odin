@@ -67,6 +67,8 @@ Store_Prefs :: struct {
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
+	theme_id:              string, // selected custom theme id; empty = built-in preset
 }
 
 Store_Group :: struct {
@@ -241,6 +243,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.default_model = ""
 	delete(p.last_active_thread_id)
 	p.last_active_thread_id = ""
+	delete(p.theme_id)
+	p.theme_id = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -404,6 +408,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.last_active_thread_id) > 0 {
 		strings.write_string(sb, ",\"last_active_thread_id\":")
 		json_write_str(sb, p.last_active_thread_id)
+	}
+	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
+	if len(p.theme_id) > 0 {
+		strings.write_string(sb, ",\"theme_id\":")
+		json_write_str(sb, p.theme_id)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -656,6 +665,12 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 		lat := json_obj_str(obj, "last_active_thread_id", "")
 		delete(p.last_active_thread_id)
 		p.last_active_thread_id = strings.clone(lat)
+	}
+	p.theme_auto = json_obj_bool(obj, "theme_auto", false)
+	tid := json_obj_str(obj, "theme_id", "")
+	if tid != p.theme_id {
+		delete(p.theme_id)
+		p.theme_id = strings.clone(tid)
 	}
 }
 

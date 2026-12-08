@@ -108,6 +108,11 @@ Theme :: struct {
 	status_ready:   Color,
 	banner_bg:      Color,
 	banner_border:  Color,
+	// Derived (custom) themes only, themes.odin: read through theme_tok, which keeps the
+	// built-ins on their original literals.
+	tok:            [Theme_Tok]Color,
+	term_ansi:      [16]u32,
+	custom:         bool,
 }
 
 Theme_Preset :: enum {
