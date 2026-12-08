@@ -1719,9 +1719,17 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	} else if sbg_slot_shows(kind) == .Indicator {
 		// Owner: no status words in the sidebar, only the indicator, in the age column. The status name
 		// lives in the row hover card (row_card.odin).
-		cx := r.x + r.w - SBG_SLOT_DOT_INSET
-		anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
-		slot_w = SBG_SLOT_DOT_INSET + 14
+		if kind == .Approval {
+			// The one status word: an agent is blocked on the person (approvals.odin, ask_user.odin).
+			lbl := tr(app.locale, .Sbg_Needs_You)
+			lw := measure_text(lbl, slot_pt, .Regular)
+			draw_text_centered_y(dl, lbl, right - lw, r, slot_pt, dim(th.status_waiting, row_a), .Regular)
+			slot_w = lw + 20
+		} else {
+			cx := r.x + r.w - SBG_SLOT_DOT_INSET
+			anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
+			slot_w = SBG_SLOT_DOT_INSET + 14
+		}
 	} else {
 		ts := m.section == .Settled ? c.settled_at[idx] : a.sort_ts
 		age := sbg_age_label(buf[:], now, ts, app.locale)
@@ -1735,7 +1743,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 
 	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, th, sm, hov) // remote.odin: server glyph + link trouble
 	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise (T3).
-	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input
+	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input || kind == .Approval
 	tcol := th.text
 	if !emph {
 		if m.section == .Settled || a.archived || term_end_row_ended(app, idx) { // term_end.odin

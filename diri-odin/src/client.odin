@@ -439,6 +439,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		json_write_str(&sb, effort_wire(effort))
 	}
 	remote_chat_target_write(&sb, remote)
+	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

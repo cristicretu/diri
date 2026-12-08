@@ -745,7 +745,7 @@ daemon_launch_thread_turn :: proc(
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
-	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt)
+	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))
 	ask_apply_bin_override(spec.provider, argv)
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
@@ -785,7 +785,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, nil, stdin_prompt)[:])
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, nil, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {
@@ -866,6 +866,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 			updated_at = diri_now_unix(),
 		}
 		remote_chat_thread_target(&th, obj, nil)
+		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -918,6 +919,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)
+
+	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove": // approvals.odin
+		_ = approvals_daemon_handle_op(d, op, obj)
 
 	case "steer_queued":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -2306,6 +2310,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		}
 	}
 	journal_daemon_tick(d) // thread_journal.odin
+	if len(d.jobs) > 0 do approvals_daemon_tick(d) // approvals.odin: stale requests time out
 }
 
 daemon_run :: proc(sock_path, state_path: string) -> int {
@@ -2352,6 +2357,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
+		_ = approvals_daemon_boot(&d)
 	}
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)

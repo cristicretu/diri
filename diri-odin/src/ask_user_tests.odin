@@ -125,6 +125,9 @@ echo eof > "$D/eof"
 
 	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"t-ask","id":"req-1","answers":["Blue"]}`)
 	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask), "answer clears the card")
+	// Bash is an ordinary approval now (approvals.odin): the person denies it.
+	testing.expect(t, ask_test_pump(&d, proc(d: ^Daemon) -> bool {return len(d.state.threads[0].tool_approvals) > 0}), "approval queued")
+	daemon_handle_client_line(&d, -1, `{"op":"approval_decide","thread_id":"t-ask","id":"req-2","decision":"deny"}`)
 	testing.expect(t, ask_test_pump(&d, nil), "turn finishes")
 
 	ans := ask_test_read(fmt.tprintf("%s/answer.json", dir))
@@ -143,8 +146,9 @@ echo eof > "$D/eof"
 	th := &d.state.threads[0]
 	testing.expect(t, !th.running)
 	testing.expect_value(t, th.messages[1].text, "Blue it is.")
-	testing.expect_value(t, len(th.messages[1].asked), 1)
-	if len(th.messages[1].asked) == 1 {
+	testing.expect_value(t, len(th.messages[1].asked), 2) // the question, then the denied command
+	if len(th.messages[1].asked) == 2 {
+		testing.expect(t, th.messages[1].asked[1].denied)
 		testing.expect_value(t, th.messages[1].asked[0].header, "Color")
 		testing.expect_value(t, th.messages[1].asked[0].answer, "Blue")
 	}
