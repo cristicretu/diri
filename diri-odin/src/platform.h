@@ -14,6 +14,7 @@ typedef struct {
     float kind; // 0 = sdf rect, 1 = r8 glyph, 2 = analytical sdf shadow
     float u0, v0, u1, v1;
     float clip_x, clip_y, clip_w, clip_h;
+    float fade_y0, fade_y1, fade_size, fade_ab; // scroll-edge alpha mask
 } DiriQuad;
 
 enum {

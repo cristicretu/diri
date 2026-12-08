@@ -13,6 +13,8 @@ Quad :: struct {
 	kind:                         f32, // 0 = sdf rect, 1 = r8 glyph, 2 = sdf shadow
 	u0, v0, u1, v1:               f32,
 	clip_x, clip_y, clip_w, clip_h: f32,
+	// Scroll-edge alpha mask (scroll_fade.odin): band y0..y1, ramp size, packed edge strengths.
+	fade_y0, fade_y1, fade_size, fade_ab: f32,
 }
 
 Event_Kind :: enum i32 {
@@ -388,6 +390,7 @@ Draw_List :: struct {
 	count: i32,
 	cap:   i32,
 	clip:  Rect,
+	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
 }
 
 draw_push :: proc(dl: ^Draw_List, q: Quad) {
@@ -407,6 +410,9 @@ draw_push :: proc(dl: ^Draw_List, q: Quad) {
 		item.clip_y = dl.clip.y
 		item.clip_w = dl.clip.w
 		item.clip_h = dl.clip.h
+	}
+	if item.fade_size == 0 && dl.fade.size > 0 {
+		item.fade_y0, item.fade_y1, item.fade_size, item.fade_ab = dl.fade.y0, dl.fade.y1, dl.fade.size, dl.fade.ab
 	}
 	dl.quads[dl.count] = item
 	dl.count += 1

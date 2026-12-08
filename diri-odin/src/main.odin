@@ -3456,6 +3456,7 @@ draw_sidebar_contents :: proc(
 	{
 		lv_old := clip_push(dl, sg.list_vp_r)
 		defer dl.clip = lv_old
+		sb_fade := scroll_fade_push(dl, sg.list_vp_r, app.sidebar_scroll.offset, app.sidebar_scroll.content_h)
 
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
@@ -3511,6 +3512,7 @@ draw_sidebar_contents :: proc(
 			}
 		}
 
+		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
 		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
@@ -7161,6 +7163,8 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, folder_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
+				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
+				defer dl.fade = cmd_fade
 				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
 				draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
 				for row_i in 0 ..< cmd_count {

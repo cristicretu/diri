@@ -11,6 +11,7 @@ struct DiriQuad {
     float kind; // 0 = sdf rect, 1 = r8 glyph, 2 = analytical sdf shadow
     float u0, v0, u1, v1;
     float clip_x, clip_y, clip_w, clip_h;
+    float fade_y0, fade_y1, fade_size, fade_ab; // scroll-edge alpha mask (scroll_fade.odin)
 };
 
 struct Uniforms {
@@ -28,6 +29,8 @@ struct VSOut {
     float4 color;
     float4 border_color;
     float4 clip_rect;
+    float4 fade [[flat]]; // y0, y1, size (0 = off), unused
+    float2 fade_k [[flat]]; // top / bottom edge strength 0..1
     float radius;
     float border_width;
     float shadow_blur;
@@ -92,6 +95,9 @@ vertex VSOut diri_vs(
     out.color = float4(q.r, q.g, q.b, q.a);
     out.border_color = float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
+    out.fade = float4(q.fade_y0, q.fade_y1, q.fade_size, 0.0);
+    float ab = q.fade_ab;
+    out.fade_k = float2(floor(ab / 256.0), fmod(ab, 256.0)) / 255.0;
     out.radius = q.corner_radius;
     out.border_width = q.border_width;
     out.shadow_blur = q.shadow_blur;
@@ -99,13 +105,13 @@ vertex VSOut diri_vs(
     return out;
 }
 
-fragment float4 diri_fs(
-    VSOut in [[stage_in]],
-    texture2d<float> atlas [[texture(0)]],
-    sampler samp [[sampler(0)]],
-    texture2d<float> img_atlas [[texture(1)]],
-    sampler img_samp [[sampler(1)]],
-    texture2d<float> snap_tex [[texture(2)]]
+static inline float4 diri_shade(
+    VSOut in,
+    texture2d<float> atlas,
+    sampler samp,
+    texture2d<float> img_atlas,
+    sampler img_samp,
+    texture2d<float> snap_tex
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -186,4 +192,25 @@ fragment float4 diri_fs(
         return float4(border_pm + fill_pm * (1.0 - ba), out_a);
     }
     return float4(col.rgb * col.a, col.a);
+}
+
+// Scroll-edge mask (Fluid Functionalism scroll-fade): content dissolves linearly toward an edge
+// with more to scroll, edge alpha = 1 - strength, reaching full opacity `size` points in.
+// Premultiplied output, so scaling all four channels fades over any backdrop, glass included.
+fragment float4 diri_fs(
+    VSOut in [[stage_in]],
+    texture2d<float> atlas [[texture(0)]],
+    sampler samp [[sampler(0)]],
+    texture2d<float> img_atlas [[texture(1)]],
+    sampler img_samp [[sampler(1)]],
+    texture2d<float> snap_tex [[texture(2)]]
+) {
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex);
+    if (in.fade.z > 0.0) {
+        float y = in.screen_pos.y;
+        float t0 = saturate((y - in.fade.x) / in.fade.z);
+        float t1 = saturate((in.fade.y - y) / in.fade.z);
+        c *= (1.0 - in.fade_k.x * (1.0 - t0)) * (1.0 - in.fade_k.y * (1.0 - t1));
+    }
+    return c;
 }

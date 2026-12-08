@@ -656,6 +656,8 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 
 	list_clip := clip_push(dl, Rect{g.list.x, g.list.y - 4, g.list.w, g.list.h + 4})
 	defer dl.clip = list_clip
+	hist_fade := scroll_fade_push(dl, g.list, g_hist.scroll, g_hist.view.content_h)
+	defer dl.fade = hist_fade
 
 	// Section headers
 	for hi in 0 ..< len(v.hdr_y) {
