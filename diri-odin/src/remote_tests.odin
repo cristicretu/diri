@@ -6,6 +6,7 @@ package diri
 // run against a throwaway directory. Every holder a test starts is killed before it returns.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -769,4 +770,314 @@ test_settings_hosts_remove_confirms_live_sessions :: proc(t: ^testing.T) {
 	testing.expect(t, remote_settings_escape())
 	testing.expect(t, !g_rset.menu_open && !g_rset.confirm)
 	testing.expect_value(t, len(g_remote.hosts), 1)
+}
+
+// ── Chat turns on a host (remote_chat.odin) ──────────────────────────────────
+
+@(private = "file")
+FAKE_CLAUDE_OK :: `#!/bin/sh
+# Fake agent CLI: the prompt as a stream-json line on stdin, then Claude-style stream JSON,
+# 300 deltas over ~0.5 s, a result, and (like the real CLI) waiting on stdin until the end.
+IFS= read -r first
+last=$(printf '%s' "$first" | sed 's/.*"text":"\([^"]*\)".*/\1/')
+echo '{"type":"system","subtype":"init","session_id":"sess-remote-1"}'
+i=0
+while [ $i -lt 300 ]; do
+  i=$((i+1))
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"w%d "}}}\n' $i
+  [ $((i % 30)) -eq 0 ] && sleep 0.05
+done
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"[%s|%s]"}}}\n' "$PWD" "$last"
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-remote-1"}'
+cat > /dev/null
+`
+
+@(private = "file")
+FAKE_CLAUDE_FAIL :: `#!/bin/sh
+echo "Not logged in. Run claude login." >&2
+exit 3
+`
+
+@(private = "file")
+chat_fixture :: proc(f: ^Fixture, script: string) {
+	bin := strings.concatenate({f.root, "/bin"}, context.temp_allocator)
+	_ = os.make_directory_all(bin)
+	p := strings.concatenate({bin, "/claude"}, context.temp_allocator)
+	_ = os.write_entire_file(p, transmute([]u8)script)
+	posix.chmod(strings.clone_to_cstring(p, context.temp_allocator), posix.S_IRWXU)
+	g_remote_chat_env = make([]string, 1)
+	g_remote_chat_env[0] = strings.concatenate({"PATH=", bin, ":/usr/bin:/bin"})
+}
+
+@(private = "file")
+chat_fixture_end :: proc() {
+	remote_chat_shutdown()
+	for e in g_remote_chat_env do delete(e)
+	delete(g_remote_chat_env)
+	g_remote_chat_env = nil
+}
+
+@(private = "file")
+chat_daemon :: proc(d: ^Daemon, f: ^Fixture) {
+	store_state_init(&d.state)
+	append(&d.state.threads, Store_Thread{
+		id = strings.clone("t-remote"), model_id = strings.clone("claude-opus-5-5"),
+		host = strings.clone("fixture"), remote_cwd = strings.clone(f.home),
+	})
+}
+
+@(private = "file")
+chat_run :: proc(d: ^Daemon, ms: int, kill_link_at := "") -> bool {
+	killed := false
+	for _ in 0 ..< ms / 10 {
+		daemon_poll_jobs(d)
+		if len(d.jobs) == 0 do return true
+		if len(kill_link_at) > 0 && !killed && len(d.state.threads[0].messages) > 1 &&
+		   strings.contains(d.state.threads[0].messages[1].text, kill_link_at) && len(g_rchat) > 0 {
+			if pid := g_rchat[0].cn.ssh_pid; pid > 1 do posix.kill(-pid, .SIGKILL)
+			killed = true
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+@(test)
+test_remote_chat_turn_streams_and_survives_link_drop :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_OK)
+	defer chat_fixture_end()
+	g_remote_cfg.ping_ms = 200
+	g_remote_cfg.dead_ms = 1500
+
+	d: Daemon
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "hello there", "", nil, false)
+	if !testing.expect_value(t, len(d.jobs), 1) do return
+	testing.expect_value(t, d.jobs[0].pid, i32(-1))
+	testing.expect(t, chat_run(&d, 30_000, "w60 "), "turn finished")
+
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expectf(t, len(th.last_error) == 0, "no error (got %q)", th.last_error)
+	testing.expect_value(t, th.claude_sid, "sess-remote-1") // resume id comes back from the host
+	testing.expect(t, g_rchat[0].cn.stat_connects >= 2, "the link was dropped and came back")
+	text := th.messages[1].text
+	// Every delta exactly once, in order, across the drop; then where it ran and the prompt.
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 300 do fmt.sbprintf(&sb, "w%d ", i)
+	testing.expectf(t, strings.has_prefix(text, strings.to_string(sb)), "deltas intact (got %q)", text[:min(len(text), 200)])
+	testing.expectf(t, strings.contains(text, fmt.tprintf("%s|", f.home[strings.last_index_byte(f.home[:len(f.home) - 5], '/'):])), "ran in the host checkout (%q)", text[max(0, len(text) - 120):])
+	testing.expectf(t, strings.has_suffix(text, "hello there]"), "prompt read from stdin (%q)", text[max(0, len(text) - 60):])
+	testing.expect(t, !strings.contains(text, `"type":"user"`), "input is not echoed back")
+
+	// The finished turn's Holder is gone.
+	gone := false
+	for _ in 0 ..< 100 {
+		fis, _ := os.read_directory_by_path(strings.concatenate({f.home, "/.diri-odin-host/s"}, context.temp_allocator), -1, context.temp_allocator)
+		socks := 0
+		for fi in fis do if strings.has_suffix(fi.name, ".sock") do socks += 1
+		if socks == 0 {gone = true; break}
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, gone, "holder removed after the turn")
+}
+
+@(test)
+test_remote_chat_turn_reports_host_cli_error :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_FAIL)
+	defer chat_fixture_end()
+
+	d: Daemon
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "hi", "", nil, false)
+	testing.expect(t, chat_run(&d, 30_000))
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expectf(t, strings.contains(th.last_error, "Not logged in"), "the CLI's own words (got %q)", th.last_error)
+}
+
+@(test)
+test_remote_chat_thread_target_and_line_cleanup :: proc(t: ^testing.T) {
+	obj := json.Object{}
+	defer delete(obj)
+	obj["host"] = json.String("forge")
+	obj["remote_cwd"] = json.String("/home/me/src/app")
+	th: Store_Thread
+	remote_chat_thread_target(&th, obj, nil)
+	testing.expect_value(t, th.host, "forge")
+	testing.expect_value(t, th.remote_cwd, "/home/me/src/app")
+	// A child of a remote chat runs beside it unless told otherwise.
+	child: Store_Thread
+	remote_chat_thread_target(&child, json.Object{}, &th)
+	testing.expect_value(t, child.host, "forge")
+	// Never an ssh option or a shell word.
+	bad := json.Object{}
+	defer delete(bad)
+	bad["host"] = json.String("-oProxyCommand=x")
+	evil: Store_Thread
+	remote_chat_thread_target(&evil, bad, nil)
+	testing.expect_value(t, evil.host, "")
+	store_thread_destroy(&th)
+	store_thread_destroy(&child)
+
+	// Host fields survive the state file.
+	st: Store_State
+	store_state_init(&st)
+	append(&st.threads, Store_Thread{id = strings.clone("t-1"), host = strings.clone("forge"), remote_cwd = strings.clone("/srv/x"), origin = strings.clone("github.com/a/b")})
+	jsb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&jsb, &st)
+	back: Store_State
+	store_state_init(&back)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(jsb), &back))
+	testing.expect_value(t, back.threads[0].host, "forge")
+	testing.expect_value(t, back.threads[0].remote_cwd, "/srv/x")
+	testing.expect_value(t, back.threads[0].origin, "github.com/a/b")
+	store_state_destroy(&st)
+	store_state_destroy(&back)
+
+	testing.expect_value(t, remote_chat_clean_line("{\"a\":1}\r"), "{\"a\":1}")
+	testing.expect_value(t, remote_chat_clean_line("\x1b]0;t\x07{\"a\":1}"), "{\"a\":1}")
+}
+
+@(test)
+test_mcp_host_checks_and_list :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fmt.tprintf("/tmp/drt%d-mcp", posix.getpid())
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	g_mcp_hosts_path = fmt.tprintf("%s/hosts.json", dir)
+	defer g_mcp_hosts_path = ""
+	_ = os.write_entire_file(g_mcp_hosts_path, transmute([]u8)remote_hosts_json([]Remote_Host_Entry{{name = "forge"}, {name = "gpu-box"}}))
+	testing.expect_value(t, mcp_remote_check_host("", "claude"), "")
+	testing.expect_value(t, mcp_remote_check_host("forge", "chat"), "")
+	testing.expect_value(t, mcp_remote_check_host("nope", "chat"), "No host named nope. Hosts: forge, gpu-box.")
+	testing.expect_value(t, mcp_remote_check_host("forge", "shell"), "On a host, kind must be chat (got shell).")
+	srv := Mcp_Server{sock_path = fmt.tprintf("%s/none.sock", dir)}
+	res, is_err := mcp_tool_list_hosts(&srv, {}, context.temp_allocator)
+	testing.expect(t, !is_err)
+	testing.expect(t, strings.contains(res, `{"name":"forge","chat_sessions":0,"running":0}`))
+	testing.expect(t, strings.contains(res, `{"name":"gpu-box"`))
+	// A bad host stops the whole batch before anything opens.
+	args := json.Object{}
+	defer delete(args)
+	args["count"] = json.Integer(3)
+	args["host"] = json.String("nope")
+	res2, err2 := mcp_tool_open_sessions(&srv, args, context.temp_allocator)
+	testing.expect(t, err2)
+	testing.expect(t, strings.has_prefix(res2, "Session 1: No host named nope."))
+	args["count"] = json.Integer(21)
+	args["host"] = json.String("forge")
+	_, err3 := mcp_tool_open_sessions(&srv, args, context.temp_allocator)
+	testing.expect(t, err3)
+}
+
+// ── Host facts (remote_stats.odin, host/stats.odin) ──────────────────────────
+
+@(test)
+test_remote_host_stats_from_helper :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+	testing.expect(t, cn.host_minor >= 2)
+	remote_conn_push(cn, Remote_Cmd{kind = .Stats})
+	remote_conn_wake(cn)
+	s: Remote_Stats
+	for _ in 0 ..< 200 {
+		s = remote_conn_stats(cn)
+		if s.have do break
+		time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, s.have, "stats answered") do return
+	testing.expect(t, s.h.cores > 0)
+	testing.expect(t, s.h.mem_total > 0)
+	testing.expect(t, s.h.disk_total > 0 && s.h.disk_free <= s.h.disk_total)
+	testing.expect(t, s.h.uptime_s > 0)
+	testing.expect(t, s.rtt_ms >= 0 && s.rtt_ms < 5000)
+	testing.expect(t, sync.atomic_load(&cn.last_seen) > 0)
+}
+
+@(test)
+test_remote_fact_words :: proc(t: ^testing.T) {
+	testing.expect_value(t, remote_fmt_bytes(16 << 30), "16.0 GB")
+	testing.expect_value(t, remote_fmt_bytes(400 << 30), "400 GB")
+	testing.expect_value(t, remote_fmt_bytes(512 << 20), "512 MB")
+	testing.expect_value(t, remote_fmt_bytes(4031 << 30), "3.9 TB")
+	testing.expect_value(t, remote_fmt_ago(.EN, 30), "just now")
+	testing.expect_value(t, remote_fmt_ago(.EN, 7200), "2 h ago")
+	testing.expect_value(t, remote_fmt_span(.EN, 86400 * 12), "12 days")
+	testing.expect_value(t, remote_fmt_span(.EN, 90000), "1 day")
+	testing.expect_value(t, remote_fmt_system("linux", "amd64"), "Linux x86_64")
+	testing.expect_value(t, remote_fmt_agents("claude 2.1.332\ncodex 0.154.0\n"), "claude 2.1.332, codex 0.154.0")
+	// last_seen survives hosts.json.
+	hs := remote_parse_hosts(transmute([]u8)remote_hosts_json([]Remote_Host_Entry{{name = "forge", added = 1, last_seen = 1700000000}}), context.temp_allocator)
+	testing.expect_value(t, hs[0].last_seen, i64(1700000000))
+}
+
+@(private = "file")
+FAKE_CLAUDE_ASK :: `#!/bin/sh
+# Fake agent CLI asking AskUserQuestion over the stdio control protocol (ask_user.odin).
+IFS= read -r first
+echo '{"type":"system","subtype":"init","session_id":"sess-ask"}'
+echo '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Pick a color?","header":"Color","options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}],"multiSelect":false}]},"tool_use_id":"toolu_1"}}'
+IFS= read -r answer
+printf '%s\n' "$answer" > "$HOME/answer.json"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Blue it is."}]},"session_id":"sess-ask"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Blue it is.","session_id":"sess-ask"}'
+cat > /dev/null
+`
+
+// An AskUserQuestion from Claude on a host raises the same card and takes the same answer.
+@(test)
+test_remote_chat_ask_user_round_trip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_ASK)
+	defer chat_fixture_end()
+
+	d: Daemon
+	d.listen_fd = -1
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "ask me", "", nil, false)
+	if !testing.expect_value(t, len(d.jobs), 1) do return
+	asked := false
+	for _ in 0 ..< 1500 {
+		daemon_poll_jobs(&d)
+		if pending_ask_active(&d.state.threads[0].pending_ask) {asked = true; break}
+		time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, asked, "question arrives from the host") do return
+	pa := &d.state.threads[0].pending_ask
+	testing.expect_value(t, pa.id, "req-1")
+	testing.expect_value(t, pa.questions[0].options[1].label, "Blue")
+	testing.expect(t, len(d.jobs) == 1, "turn waits for the person")
+
+	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"t-remote","id":"req-1","answers":["Blue"]}`)
+	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask), "answer clears the card")
+	testing.expect(t, chat_run(&d, 30_000), "turn finishes after the answer")
+
+	ans, _ := os.read_entire_file_from_path(strings.concatenate({f.home, "/answer.json"}, context.temp_allocator), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(ans), `"answers":{"Pick a color?":"Blue"}`), "answer reached the host CLI (%q)", string(ans))
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expectf(t, len(th.last_error) == 0, "clean exit after result (got %q)", th.last_error)
+	testing.expect_value(t, th.messages[1].text, "Blue it is.")
+	testing.expect_value(t, len(th.messages[1].asked), 1)
+	testing.expect_value(t, th.claude_sid, "sess-ask")
 }

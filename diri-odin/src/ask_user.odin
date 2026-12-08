@@ -337,6 +337,7 @@ ask_job_write :: proc(job: ^Daemon_Job, line: string) -> bool {
 }
 
 ask_job_close_stdin :: proc(job: ^Daemon_Job) {
+	if len(job.remote_host) > 0 do remote_chat_stdin_closed(job) // no end-of-input on a host (remote_chat.odin)
 	if job.stdin_fd > 0 do diri_fd_close(job.stdin_fd)
 	job.stdin_fd = -1
 }

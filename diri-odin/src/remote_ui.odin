@@ -44,6 +44,27 @@ Remote_Str :: enum {
 	Tip_Offline_Bare, // %s host
 	Keep_Running_1,   // %s host
 	Keep_Running_N,   // %d, %s host
+	// Settings › Hosts facts (remote_stats.odin)
+	F_System,
+	F_Cpu,
+	F_Memory,
+	F_Disk,
+	F_Sessions,
+	F_Agents,
+	Latency,     // %s state, %d ms
+	Last_Seen,   // %s state, %s ago
+	Up,          // %s span
+	Cores_Load,  // %d cores, %s load
+	Mem_Used,    // %s used, %s total
+	Mem_Total,   // %s total
+	Disk_Free,   // %s free, %s total
+	Running,     // %d
+	Dur_Min,
+	Dur_H,
+	Dur_D1,
+	Dur_D,
+	Ago,
+	Just_Now,
 }
 
 @(rodata)
@@ -74,6 +95,26 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_Offline_Bare = "%s is offline",
 		.Keep_Running_1 = "1 session keeps running on %s.",
 		.Keep_Running_N = "%d sessions keep running on %s.",
+		.F_System = "System",
+		.F_Cpu = "CPU",
+		.F_Memory = "Memory",
+		.F_Disk = "Disk",
+		.F_Sessions = "Sessions",
+		.F_Agents = "Agents",
+		.Latency = "%s · %d ms",
+		.Last_Seen = "%s · last seen %s",
+		.Up = "up %s",
+		.Cores_Load = "%d cores · load %s",
+		.Mem_Used = "%s of %s used",
+		.Mem_Total = "%s",
+		.Disk_Free = "%s free of %s",
+		.Running = "%d running",
+		.Dur_Min = "%d min",
+		.Dur_H = "%d h",
+		.Dur_D1 = "1 day",
+		.Dur_D = "%d days",
+		.Ago = "%s ago",
+		.Just_Now = "just now",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
@@ -101,6 +142,26 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_Offline_Bare = "%s sin conexión",
 		.Keep_Running_1 = "1 sesión sigue en marcha en %s.",
 		.Keep_Running_N = "%d sesiones siguen en marcha en %s.",
+		.F_System = "Sistema",
+		.F_Cpu = "CPU",
+		.F_Memory = "Memoria",
+		.F_Disk = "Disco",
+		.F_Sessions = "Sesiones",
+		.F_Agents = "Agentes",
+		.Latency = "%s · %d ms",
+		.Last_Seen = "%s · visto %s",
+		.Up = "activo %s",
+		.Cores_Load = "%d núcleos · carga %s",
+		.Mem_Used = "%s de %s en uso",
+		.Mem_Total = "%s",
+		.Disk_Free = "%s libres de %s",
+		.Running = "%d en marcha",
+		.Dur_Min = "%d min",
+		.Dur_H = "%d h",
+		.Dur_D1 = "1 día",
+		.Dur_D = "%d días",
+		.Ago = "hace %s",
+		.Just_Now = "ahora mismo",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -128,6 +189,26 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_Offline_Bare = "%s 离线",
 		.Keep_Running_1 = "%s 上的 1 个会话会继续运行。",
 		.Keep_Running_N = "%d 个会话会继续在 %s 上运行。",
+		.F_System = "系统",
+		.F_Cpu = "CPU",
+		.F_Memory = "内存",
+		.F_Disk = "磁盘",
+		.F_Sessions = "会话",
+		.F_Agents = "智能体",
+		.Latency = "%s · %d 毫秒",
+		.Last_Seen = "%s · 上次在线 %s",
+		.Up = "已运行 %s",
+		.Cores_Load = "%d 核 · 负载 %s",
+		.Mem_Used = "已用 %s / 共 %s",
+		.Mem_Total = "%s",
+		.Disk_Free = "可用 %s / 共 %s",
+		.Running = "%d 个运行中",
+		.Dur_Min = "%d 分钟",
+		.Dur_H = "%d 小时",
+		.Dur_D1 = "1 天",
+		.Dur_D = "%d 天",
+		.Ago = "%s前",
+		.Just_Now = "刚刚",
 	},
 }
 
@@ -483,9 +564,8 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 // unreachable (the only state the user must act on). Host, state and ssh's own error live in the
 // glyph's tooltip. Draws right-aligned ending at `right`; returns the width used (0 for local rows).
 remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics, hov := false) -> f32 {
-	a := &app.agents[idx]
-	if !remote_agent_is(a) do return 0
-	host := remote_agent_host(a)
+	host := remote_row_host(&app.agents[idx])
+	if len(host) == 0 do return 0
 	st := remote_host_state(host)
 	x := right
 	mid := r.y + r.h * 0.5

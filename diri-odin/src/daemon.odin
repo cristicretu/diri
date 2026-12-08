@@ -6,6 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 Daemon_Client_Conn :: struct {
 	fd:     i32,
@@ -41,6 +42,12 @@ Daemon_Job :: struct {
 	exited:              bool,
 	exit_code:           i32,
 	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
+	// Turn running on a host (remote_chat.odin); pid is -1 then
+	remote_host:         string,
+	remote_sid:          string,
+	offline_since:       i64,
+	remote_eof_at:       time.Tick, // `result` seen: stdin is "closed" (remote_chat.odin)
+	remote_eof_kill:     bool,
 }
 
 Daemon_Title_Job :: struct {
@@ -210,6 +217,8 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	delete(j.model_id)
 	delete(j.out_buf)
 	delete(j.err_buf)
+	delete(j.remote_host)
+	delete(j.remote_sid)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
 }
 
@@ -386,7 +395,13 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
-		diri_proc_kill_group(d.jobs[ji].pid)
+		if len(d.jobs[ji].remote_host) > 0 {
+			remote_chat_kill(d.jobs[ji].remote_host, d.jobs[ji].remote_sid)
+			d.jobs[ji].exited = true
+			d.jobs[ji].exit_code = -1
+		} else {
+			diri_proc_kill_group(d.jobs[ji].pid)
+		}
 	}
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 }
@@ -413,6 +428,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 			msg.text = strings.clone("(Steered)")
 		}
 	}
+	if len(job.remote_host) > 0 do remote_chat_kill(job.remote_host, job.remote_sid)
 	if job.pid > 0 {
 		diri_proc_kill_group(job.pid)
 		ec: i32 = 0
@@ -675,6 +691,11 @@ daemon_launch_thread_turn :: proc(
 		daemon_spawn_title_job(d, th.id, prompt)
 	}
 
+	if len(th.host) > 0 {
+		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
+		return
+	}
+
 	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
 	inj := mcp_inject_env_and_args(
 		mcp_target_from_provider(spec.provider),
@@ -754,6 +775,40 @@ daemon_launch_thread_turn :: proc(
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
 }
 
+// The same CLI turn on th.host (remote_chat.odin): no local MCP config, computer use, attachment
+// paths or work-tree checkpoint, since none of them exist there.
+daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
+	sid := thread_provider_sid(th, spec.provider)
+	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
+	stdin_prompt := spec.provider == .Claude
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, nil, stdin_prompt)[:])
+	rsid := remote_new_sid()
+	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
+	if !ok {
+		delete(rsid)
+		th.running = false
+		th.last_error = fmt.aprintf("Could not reach %s", th.host)
+		daemon_save_state(d)
+		daemon_broadcast_done(d, th, msg_idx)
+		daemon_broadcast_state(d)
+		return
+	}
+	append(&d.jobs, Daemon_Job{
+		thread_id   = strings.clone(th.id),
+		msg_idx     = msg_idx,
+		provider    = spec.provider,
+		model_id    = strings.clone(spec.id),
+		pid         = -1,
+		stdout_fd   = i32(fd),
+		stderr_fd   = -1,
+		started_at  = now,
+		remote_host = strings.clone(th.host),
+		remote_sid  = rsid,
+		stdin_fd    = stdin_prompt ? i32(remote_chat_dup(fd)) : -1,
+	})
+	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt)
+}
+
 daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
 	atts := make([dynamic]string, 0, 4, allocator)
 	if av, ok := obj["attachments"]; ok {
@@ -805,6 +860,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 			model_id   = strings.clone(spec.id),
 			updated_at = diri_now_unix(),
 		}
+		remote_chat_thread_target(&th, obj, nil)
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -1280,6 +1336,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			model_id   = strings.clone(spec.id),
 			updated_at = diri_now_unix(),
 		}
+		{
+			pi := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
+			remote_chat_thread_target(&th, obj, pi >= 0 ? &d.state.threads[pi] : nil)
+		}
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
@@ -1632,7 +1692,19 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	}
 }
 
-daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
+daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
+	line := raw_line
+	if len(job.remote_host) > 0 {
+		line = remote_chat_clean_line(raw_line)
+		// The PTY carries stderr too: keep the CLI's own words for the error line.
+		if !strings.has_prefix(line, "{") {
+			if t := strings.trim_space(line); len(t) > 0 && len(job.err_buf) < 4096 {
+				if len(job.err_buf) > 0 do append(&job.err_buf, '\n')
+				append(&job.err_buf, ..transmute([]u8)t[:min(len(t), 4096 - len(job.err_buf))])
+			}
+			return
+		}
+	}
 	if job.provider == .Claude && ask_daemon_claude_line(d, job, line) do return
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
@@ -2200,6 +2272,52 @@ daemon_repair_legacy_messages :: proc(d: ^Daemon) {
 	}
 }
 
+// Drains every running turn's output and finishes the ones that ended (local pid or host).
+daemon_poll_jobs :: proc(d: ^Daemon) {
+	ji := 0
+	for ji < len(d.jobs) {
+		daemon_drain_job_pipes(d, &d.jobs[ji])
+		if !d.jobs[ji].exited && len(d.jobs[ji].remote_host) > 0 {
+			j := &d.jobs[ji]
+			if remote_chat_eof_tick(j) {
+				// Ended by Diri after `result`: everything the turn said is already read.
+				j.exited = true
+				j.exit_code = 0
+				if j.stdout_fd >= 0 {diri_fd_close(j.stdout_fd); j.stdout_fd = -1}
+			} else if done, code, msg := remote_chat_poll(j.remote_host, j.remote_sid, &j.offline_since); done {
+				j.exited = true
+				j.exit_code = code
+				if len(msg) > 0 && len(j.err_buf) == 0 do append(&j.err_buf, ..transmute([]u8)msg)
+				remote_chat_kill(j.remote_host, j.remote_sid)
+				// A turn that never connected has no stream to drain.
+				if code == -1 && j.stdout_fd >= 0 && j.offline_since != 0 {
+					diri_fd_close(j.stdout_fd)
+					j.stdout_fd = -1
+				}
+			}
+		} else if !d.jobs[ji].exited {
+			ec: i32 = 0
+			wr := diri_proc_wait_nonblock(d.jobs[ji].pid, &ec)
+			if wr != 0 {
+				d.jobs[ji].exited = true
+				d.jobs[ji].exit_code = ec
+				// Final pipe drain after child exit
+				daemon_drain_job_pipes(d, &d.jobs[ji])
+			}
+		}
+		if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
+			drain_tid := daemon_finish_job(d, &d.jobs[ji])
+			daemon_job_destroy(&d.jobs[ji])
+			ordered_remove(&d.jobs, ji)
+			if len(drain_tid) > 0 {
+				_ = daemon_maybe_drain_next_queued(d, drain_tid)
+			}
+		} else {
+			ji += 1
+		}
+	}
+}
+
 daemon_run :: proc(sock_path, state_path: string) -> int {
 	diri_posix_ignore_sigpipe()
 
@@ -2231,6 +2349,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		delete(d.closed_redo)
 		if d.listen_fd >= 0 do diri_fd_close(d.listen_fd)
 		store_state_destroy(&d.state)
+		remote_chat_shutdown()
 	}
 
 	if len(state_path) > 0 {
@@ -2356,30 +2475,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		// 3. Poll running agent jobs
-		ji := 0
-		for ji < len(d.jobs) {
-			daemon_drain_job_pipes(&d, &d.jobs[ji])
-			if !d.jobs[ji].exited {
-				ec: i32 = 0
-				wr := diri_proc_wait_nonblock(d.jobs[ji].pid, &ec)
-				if wr != 0 {
-					d.jobs[ji].exited = true
-					d.jobs[ji].exit_code = ec
-					// Final pipe drain after child exit
-					daemon_drain_job_pipes(&d, &d.jobs[ji])
-				}
-			}
-			if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
-				drain_tid := daemon_finish_job(&d, &d.jobs[ji])
-				daemon_job_destroy(&d.jobs[ji])
-				ordered_remove(&d.jobs, ji)
-				if len(drain_tid) > 0 {
-					_ = daemon_maybe_drain_next_queued(&d, drain_tid)
-				}
-			} else {
-				ji += 1
-			}
-		}
+		daemon_poll_jobs(&d)
+		remote_chat_gc(d.jobs[:])
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)
 		ri := 0

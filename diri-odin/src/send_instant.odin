@@ -48,6 +48,7 @@ Provisional_Send :: struct {
 	created_unix: i64,
 	sent_at:      time.Tick,
 	followups:    [dynamic]string, // typed into the session while its worktree was still being made
+	remote:       Remote_Chat_Target, // runs on a host (remote_chat.odin); strings owned
 }
 
 @(private = "file")
@@ -94,6 +95,9 @@ si_destroy :: proc(p: ^Provisional_Send) {
 	delete(p.attachments)
 	for f in p.followups do delete(f)
 	delete(p.followups)
+	delete(p.remote.host)
+	delete(p.remote.remote_cwd)
+	delete(p.remote.origin)
 	p^ = {}
 }
 
@@ -109,6 +113,9 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		running    = !failed,
 		last_error = strings.clone(failed ? tr(g_app.locale, .Send_Not_Started) : ""),
 		updated_at = p.created_unix,
+		host       = strings.clone(p.remote.host),
+		remote_cwd = strings.clone(p.remote.remote_cwd),
+		origin     = strings.clone(p.remote.origin),
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
@@ -165,7 +172,7 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
-	ok := c.connected && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort)
+	ok := c.connected && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort, p.remote)
 	if ok {
 		for f in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd)
 		for f in p.followups do delete(f)
@@ -179,8 +186,9 @@ si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 // Registers the send and puts its thread in the store. `defer_send` waits for send_instant_ready
 // (new worktree); otherwise the prompt goes out now.
-send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool) -> string {
+send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool, remote: Remote_Chat_Target = {}) -> string {
 	p := Provisional_Send{
+		remote       = {strings.clone(remote.host), strings.clone(remote.remote_cwd), strings.clone(remote.origin)},
 		id           = send_instant_new_id(),
 		group        = group,
 		model_id     = strings.clone(model_id),
@@ -272,14 +280,14 @@ send_instant_before_sync :: proc(app: ^App_State) {
 // ── GUI entry (submit_prompt) ───────────────────────────────────────────────
 
 // Creates the session and shows it now: the row where the draft was, the prompt, the thinking state.
-send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, open_in_split, defer_send: bool) -> string {
+send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, open_in_split, defer_send: bool, remote: Remote_Chat_Target = {}) -> string {
 	anc_id := ""
 	if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
 		anc_id = strings.clone(agent_id(&app.agents[app.prev_active_agent]), context.temp_allocator)
 	}
 	app.pending_select_newest = false
 	app.pending_split_anc_len = 0
-	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send)
+	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote)
 	sync_app_from_daemon(app)
 	app.daemon_sync_ver = app.client.roster_version
 	app.daemon_stream_ver = app.client.dirty_version

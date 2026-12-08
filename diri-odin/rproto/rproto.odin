@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(1) // 1: Fg frames, branch in Repo_Found
+MINOR :: u16(3) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -43,6 +43,8 @@ Msg :: enum u8 {
 	Repo_Find = 17, // req u32, origin key str
 	Repo_Found = 18, // req u32, path str ("" = none), branch str (minor >= 1; "" = detached / unknown)
 	Fg        = 19, // sid str, pid i32, exe str, argc u16, argv str..., cwd str (holder -> client, on change)
+	Stats_Req = 20, // (empty) (minor >= 2; older helpers ignore it)
+	Stats     = 21, // Host_Stats
 }
 
 Err :: enum u16 {
@@ -56,6 +58,9 @@ Err :: enum u16 {
 }
 
 FLAG_RETURN_SHELL :: u8(1) // when the agent exits, the holder starts a login shell in the same PTY
+// The agent's stdin is a pipe fed with the session's input, not the PTY: a chat CLI reads
+// stream-json from it (Claude refuses stream-json input from a terminal). Output stays on the PTY.
+FLAG_PIPE_STDIN :: u8(2)
 
 // ── Writer ───────────────────────────────────────────────────────────────────
 
@@ -501,4 +506,50 @@ read_fg :: proc(p: []u8, allocator := context.temp_allocator) -> (f: Fg_Info, ok
 	f.cwd = get_str(&r)
 	ok = r.ok && valid_sid(f.sid)
 	return
+}
+
+// Cheap facts about the host for Settings › Hosts (minor 2). 0 = unknown. `agents` is one
+// "name version" per line for the agent CLIs found on the host's login PATH ("" while still
+// being looked up the first time).
+Host_Stats :: struct {
+	cores:        u16,
+	load_milli:   u32, // 1-minute load average × 1000
+	mem_total:    u64, // bytes
+	mem_avail:    u64,
+	disk_free:    u64, // bytes free to this user on the home directory's file system
+	disk_total:   u64,
+	uptime_s:     u64,
+	sessions:     u32, // running Holders
+	agents:       string,
+	agents_ready: bool,
+}
+
+write_stats :: proc(buf: ^[dynamic]u8, h: Host_Stats) {
+	w, st := begin(buf, .Stats)
+	put_u16(w, h.cores)
+	put_u32(w, h.load_milli)
+	put_u64(w, h.mem_total)
+	put_u64(w, h.mem_avail)
+	put_u64(w, h.disk_free)
+	put_u64(w, h.disk_total)
+	put_u64(w, h.uptime_s)
+	put_u32(w, h.sessions)
+	put_str(w, h.agents)
+	put_u8(w, h.agents_ready ? 1 : 0)
+	end(w, st)
+}
+
+read_stats :: proc(payload: []u8) -> (h: Host_Stats, ok: bool) {
+	r := reader(payload)
+	h.cores = get_u16(&r)
+	h.load_milli = get_u32(&r)
+	h.mem_total = get_u64(&r)
+	h.mem_avail = get_u64(&r)
+	h.disk_free = get_u64(&r)
+	h.disk_total = get_u64(&r)
+	h.uptime_s = get_u64(&r)
+	h.sessions = get_u32(&r)
+	h.agents = get_str(&r) // borrows payload
+	h.agents_ready = get_u8(&r) != 0
+	return h, r.ok
 }

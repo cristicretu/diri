@@ -508,7 +508,6 @@ mcp_uds_read_line :: proc(fd: i32, rx_buf: ^[dynamic]u8, timeout_ms: i32, alloca
 	}
 }
 
-@(private = "file")
 mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, timeout_ms: i32 = 2500) -> (ok: bool, err_msg: string) {
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	fd := diri_uds_connect(csock)
@@ -698,7 +697,6 @@ mcp_tool_list_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	return strings.to_string(sb), false
 }
 
-@(private = "file")
 mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	kind := strings.trim_space(json_obj_str(args, "kind", "chat"))
 	if len(kind) == 0 do kind = "chat"
@@ -761,6 +759,8 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		strings.write_byte(&out, '}')
 		return strings.to_string(out), false
 	}
+	host := strings.trim_space(json_obj_str(args, "host", "")) // mcp_remote.odin
+	if msg := mcp_remote_check_host(host, kind); len(msg) > 0 do return strings.clone(msg, allocator), true
 	worktree := json_obj_bool(args, "worktree", false)
 	branch := strings.trim_space(json_obj_str(args, "branch", ""))
 	base := strings.trim_space(json_obj_str(args, "base", ""))
@@ -802,6 +802,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, branch)
 	strings.write_string(&op_sb, ",\"base\":")
 	json_write_str(&op_sb, base)
+	remote_chat_target_write(&op_sb, Remote_Chat_Target{host = host})
 	strings.write_byte(&op_sb, '}')
 
 	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 450, context.temp_allocator)
@@ -827,6 +828,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		json_write_str(&send_sb, prompt)
 		strings.write_string(&send_sb, ",\"cwd\":")
 		json_write_str(&send_sb, cwd)
+		remote_chat_target_write(&send_sb, Remote_Chat_Target{host = host})
 		strings.write_byte(&send_sb, '}')
 		c2, _, s2, g2, _ := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(send_sb), 450, context.temp_allocator)
 		defer mcp_state_snapshot_destroy(&s2)
@@ -2087,6 +2089,10 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_list_sessions(srv, args, allocator)
 	case "diri_open_session", "spawn_agent":
 		return mcp_tool_open_session(srv, args, allocator)
+	case "diri_list_hosts":
+		return mcp_tool_list_hosts(srv, args, allocator)
+	case "diri_open_sessions":
+		return mcp_tool_open_sessions(srv, args, allocator)
 	case "diri_close_session", "release_agent":
 		return mcp_tool_close_session(srv, args, allocator)
 	case "diri_split_pane":
@@ -2216,7 +2222,9 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 	TOOLS_JSON :: `{"tools":[` +
 		`{"name":"diri_list_sessions","description":"List all Diri projects and active, pinned, or archived GUI chat and TUI terminal sessions with parent/child links, models, working directories, and running status.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean","description":"Include archived sessions (default false)."},"running_only":{"type":"boolean","description":"Return only currently running sessions."},"project":{"type":"string","description":"Filter by project name or path substring."},"parent_session_id":{"type":"string","description":"Filter to direct children of this parent session ID."}}}},` +
-		`{"name":"diri_open_session","description":"Spawn a new GUI chat, TUI agent, native Browser tab, or Notion-style Note tab, optionally indented under parent_session_id and optionally opened side-by-side in a split pane.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"],"description":"Session kind (defaults to chat)."},"url":{"type":"string","description":"Initial URL when kind is browser."},"note_id":{"type":"string","description":"Existing note ID to open when kind is note."},"model_id":{"type":"string","description":"Model ID or @mention alias (e.g. @Opus, @Codex, @Astra, @Neon, @Carbon)."},"cwd":{"type":"string","description":"Working directory for the new session."},"project":{"type":"string","description":"Project name or root path."},"group_idx":{"type":"integer","description":"Explicit sidebar project group index."},"title":{"type":"string","description":"Optional initial session title."},"prompt":{"type":"string","description":"Optional initial prompt to run immediately."},"parent_session_id":{"type":"string","description":"Parent session ID to indent this child session under."},"worktree":{"type":"boolean","description":"Create a fresh git worktree for isolated parallel work."},"branch":{"type":"string","description":"Branch name when worktree is true."},"base":{"type":"string","description":"Starting git ref when worktree is true."},"split":{"type":"string","enum":["none","left","right","bottom"],"description":"Optionally open the new session directly in a split pane."}}}},` +
+		`{"name":"diri_open_session","description":"Spawn a new GUI chat, TUI agent, native Browser tab, or Notion-style Note tab, optionally indented under parent_session_id and optionally opened side-by-side in a split pane.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"],"description":"Session kind (defaults to chat)."},"url":{"type":"string","description":"Initial URL when kind is browser."},"note_id":{"type":"string","description":"Existing note ID to open when kind is note."},"model_id":{"type":"string","description":"Model ID or @mention alias (e.g. @Opus, @Codex, @Astra, @Neon, @Carbon)."},"cwd":{"type":"string","description":"Working directory for the new session."},"project":{"type":"string","description":"Project name or root path."},"group_idx":{"type":"integer","description":"Explicit sidebar project group index."},"title":{"type":"string","description":"Optional initial session title."},"prompt":{"type":"string","description":"Optional initial prompt to run immediately."},"parent_session_id":{"type":"string","description":"Parent session ID to indent this child session under."},"worktree":{"type":"boolean","description":"Create a fresh git worktree for isolated parallel work."},"branch":{"type":"string","description":"Branch name when worktree is true."},"base":{"type":"string","description":"Starting git ref when worktree is true."},"split":{"type":"string","enum":["none","left","right","bottom"],"description":"Optionally open the new session directly in a split pane."},"host":{"type":"string","description":"Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login."}}}},` +
+		`{"name":"diri_list_hosts","description":"List the hosts connected in Diri (SSH machines) and how many chat sessions run on each.","inputSchema":{"type":"object","properties":{}}},` +
+		`{"name":"diri_open_sessions","description":"Open several chat sessions at once, nested under the calling session (e.g. ten agents on one host). Pass sessions (an array of diri_open_session arguments) or count with shared arguments; {n} in prompt or title becomes the 1-based index.","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"},"description":"Per-session diri_open_session arguments; shared arguments fill what an item leaves out."},"count":{"type":"integer","description":"Number of sessions when sessions is omitted (max 20)."},"host":{"type":"string","description":"Host for every session (from diri_list_hosts)."},"model_id":{"type":"string","description":"Model ID or @mention alias."},"prompt":{"type":"string","description":"Prompt for every session; {n} is the index."},"title":{"type":"string","description":"Title for every session; {n} is the index."},"cwd":{"type":"string","description":"Working directory (the project on this Mac)."},"parent_session_id":{"type":"string","description":"Parent session ID (defaults to the calling session)."}}}},` +
 		`{"name":"diri_close_session","description":"Cleanly stop and close a Diri session by session_id (the calling session is protected from self-closing).","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"ID of the session to close."},"force":{"type":"boolean","description":"Force stop if currently running."}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Split the current workspace left, right, or bottom with an existing session_id or a newly opened session.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"],"description":"Side of the workspace to place the split pane."},"session_id":{"type":"string","description":"Existing session ID to place in the split pane."},"target_session_id":{"type":"string","description":"Anchor session ID to split alongside (defaults to active/caller session)."},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"],"description":"Kind of new session to open if session_id is omitted."},"model_id":{"type":"string","description":"Model ID or @mention alias for a newly opened split session."},"cwd":{"type":"string","description":"Working directory for a newly opened split session."},"prompt":{"type":"string","description":"Initial prompt for a newly opened split session."}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt from one agent or user to an existing Diri session, optionally attributing the sender and relaying replies back to the parent thread.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Target session ID."},"prompt":{"type":"string","description":"Prompt text to send."},"model_id":{"type":"string","description":"Optional model ID or @mention alias override for this turn."},"post_to_parent":{"type":"boolean","description":"Relay the reply inline into the parent chat thread."},"reply_to_preview":{"type":"string","description":"Optional short preview quote shown above cross-agent replies."}},"required":["session_id","prompt"]}},` +

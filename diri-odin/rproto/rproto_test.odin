@@ -106,3 +106,19 @@ test_fg_roundtrip :: proc(t: ^testing.T) {
 	_, bad := read_fg(payload[:len(payload) - 3], context.temp_allocator)
 	testing.expect(t, !bad)
 }
+
+@(test)
+test_stats_roundtrip :: proc(t: ^testing.T) {
+	buf: [dynamic]u8
+	defer delete(buf)
+	write_stats(&buf, Host_Stats{cores = 8, load_milli = 420, mem_total = 16 << 30, mem_avail = 9 << 30, disk_free = 120 << 30, disk_total = 400 << 30, uptime_s = 86400 * 12, sessions = 3, agents = "claude 2.1.332\ncodex 0.154.0", agents_ready = true})
+	tt, payload, _, st := next_frame(buf[:])
+	testing.expect_value(t, st, Parse.Ok)
+	testing.expect_value(t, tt, Msg.Stats)
+	h, ok := read_stats(payload)
+	testing.expect(t, ok)
+	testing.expect_value(t, h.cores, u16(8))
+	testing.expect_value(t, h.mem_avail, u64(9 << 30))
+	testing.expect_value(t, h.agents, "claude 2.1.332\ncodex 0.154.0")
+	testing.expect(t, h.agents_ready)
+}
