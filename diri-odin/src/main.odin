@@ -3889,6 +3889,7 @@ app_frame :: proc "c" (
 		g_app.clock_started = true
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
+	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
 	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 

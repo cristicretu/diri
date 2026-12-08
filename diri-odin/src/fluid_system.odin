@@ -1184,7 +1184,7 @@ draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Colo
 		4.9, 2.8, 2.1,
 		4.2, 3.5, 2.8,
 	}
-	t := elapsed_sec * 5.2 * speed
+	t := loader_phase(elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it
 	for r in 0 ..< 3 {
 		for c in 0 ..< 3 {
 			idx := r * 3 + c
