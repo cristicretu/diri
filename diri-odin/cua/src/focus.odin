@@ -1,0 +1,236 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// BACKGROUND-FIRST FOCUS POLICY
+//
+// Computer use runs while the person keeps working, so no tool activates an app or raises a
+// window. Reads go through AX / CDP / per-window ScreenCaptureKit; actions go through AX
+// press / set-value, CDP, or events posted to the target pid. Opening goes through
+// NSWorkspace with activates = NO, or a Chrome background tab over CDP.
+//
+// Some apps still activate themselves (on launch, or on a synthetic mouse-down). After every
+// action that could do that, the guard checks the frontmost app: if the TARGET took the front
+// from the person's app, the person's app is put back, and the tool result says so
+// (`foreground`). If the person switched apps themselves, the guard leaves it alone.
+// ═════════════════════════════════════════════════════════════════════════════
+
+// Injected so tests can fake the frontmost app without touching the real screen.
+Focus_Ops :: struct {
+	frontmost: proc() -> i32,
+	activate:  proc(pid: i32) -> bool,
+	app_name:  proc(pid: i32, allocator := context.temp_allocator) -> string,
+}
+
+focus_ops_native :: proc() -> Focus_Ops {
+	return Focus_Ops{
+		frontmost = proc() -> i32 { return cua_hal_frontmost_pid() },
+		activate  = proc(pid: i32) -> bool { return cua_hal_activate_pid(pid) },
+		app_name  = focus_native_app_name,
+	}
+}
+
+focus_native_app_name :: proc(pid: i32, allocator := context.temp_allocator) -> string {
+	buf: [128]u8
+	n := cua_hal_app_name(pid, &buf[0], i32(len(buf)))
+	if n <= 0 do return fmt.aprintf("pid %d", pid, allocator = allocator)
+	return strings.clone(string(buf[:n]), allocator)
+}
+
+Focus_Report :: struct {
+	taken:    bool, // the target came to the front during the action
+	restored: bool, // and the person's previous app is frontmost again
+	note:     string,
+}
+
+focus_frontmost :: proc() -> i32 {
+	return cua_hal_frontmost_pid()
+}
+
+// Watches the frontmost app for up to `watch_ms` after an action on `target_pid` that began
+// with `before` in front. Returns as soon as the target takes the front (and puts `before`
+// back), or after the window passes quietly.
+focus_guard_after :: proc(
+	before: i32,
+	target_pid: i32,
+	action: string,
+	watch_ms := 0,
+	allocator := context.temp_allocator,
+) -> Focus_Report {
+	return focus_guard_with(focus_ops_native(), before, target_pid, action, watch_ms, allocator)
+}
+
+focus_guard_with :: proc(
+	ops: Focus_Ops,
+	before: i32,
+	target_pid: i32,
+	action: string,
+	watch_ms := 0,
+	allocator := context.temp_allocator,
+) -> Focus_Report {
+	rep: Focus_Report
+	if before <= 0 || target_pid <= 0 || before == target_pid do return rep
+
+	deadline := time.tick_now()
+	after := ops.frontmost()
+	for after != target_pid && time.duration_milliseconds(time.tick_since(deadline)) < f64(watch_ms) {
+		time.sleep(40 * time.Millisecond)
+		after = ops.frontmost()
+	}
+	if after != target_pid do return rep
+
+	rep.taken = true
+	rep.restored = ops.activate(before)
+	target_name := ops.app_name(target_pid, context.temp_allocator)
+	prev_name := ops.app_name(before, context.temp_allocator)
+	if rep.restored {
+		rep.note = fmt.aprintf("%s came to the front during %s; %s was put back in front.", target_name, action, prev_name, allocator = allocator)
+	} else {
+		rep.note = fmt.aprintf("%s came to the front during %s and %s could not be put back in front.", target_name, action, prev_name, allocator = allocator)
+	}
+	return rep
+}
+
+// ── Open (URLs, files, apps) in the background ──────────────────────────────
+
+Open_Report :: struct {
+	ok:         bool,
+	error:      string,
+	surface:    string, // tab:<id> when opened as a Chrome background tab
+	app:        string,
+	pid:        i32,
+	via:        string,
+	foreground: string, // non-empty when an app came to the front (and whether it was undone)
+}
+
+open_is_web_url :: proc(s: string) -> bool {
+	l := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	return strings.has_prefix(l, "http://") || strings.has_prefix(l, "https://")
+}
+
+// Opens `url` and/or `app`. Background by default: a Chrome background tab when Chrome's
+// debugging port is reachable and no app was named, else LaunchServices with activates = NO,
+// followed by the focus guard. `foreground` = true only when the person asked to see it.
+open_target :: proc(
+	reg: ^Surface_Registry,
+	url: string,
+	app: string,
+	foreground := false,
+	allocator := context.allocator,
+) -> Open_Report {
+	rep: Open_Report
+	if len(url) == 0 && len(app) == 0 {
+		rep.error = strings.clone("pass url, app, or both", allocator)
+		return rep
+	}
+
+	if !foreground && len(app) == 0 && open_is_web_url(url) && reg != nil && !reg.mock_only {
+		if info, ok := cdp_spawn_background_tab(url, reg.cdp_port, context.temp_allocator); ok {
+			rep.ok = true
+			rep.surface = strings.clone(info.id, allocator)
+			rep.app = strings.clone("Chrome", allocator)
+			rep.via = strings.clone("background tab", allocator)
+			return rep
+		}
+	}
+
+	before := focus_frontmost()
+	r := cua_hal_open(
+		strings.clone_to_cstring(url, context.temp_allocator),
+		strings.clone_to_cstring(app, context.temp_allocator),
+		foreground,
+	)
+	if !r.ok {
+		rep.error = strings.clone(cstr_buf_to_string(r.error[:]), allocator)
+		return rep
+	}
+	rep.ok = true
+	rep.pid = r.pid
+	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
+	if foreground {
+		rep.via = strings.clone("opened in front, as asked", allocator)
+		rep.foreground = fmt.aprintf("%s was brought to the front because foreground was requested.", rep.app, allocator = allocator)
+		return rep
+	}
+	rep.via = strings.clone("opened behind the current app", allocator)
+	// Apps like Chrome and Safari may activate themselves after launch; watch long enough to
+	// catch that and undo it.
+	fr := focus_guard_after(before, r.pid, "open", 1500, allocator)
+	rep.foreground = fr.note
+	return rep
+}
+
+open_report_json :: proc(rep: Open_Report, allocator := context.allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, `{"ok":true`)
+	if len(rep.surface) > 0 {
+		strings.write_string(&sb, `,"surface":`)
+		write_json_string(&sb, rep.surface)
+	}
+	strings.write_string(&sb, `,"app":`)
+	write_json_string(&sb, rep.app)
+	if rep.pid > 0 do fmt.sbprintf(&sb, `,"pid":%d`, rep.pid)
+	strings.write_string(&sb, `,"how":`)
+	write_json_string(&sb, rep.via)
+	if len(rep.foreground) > 0 {
+		strings.write_string(&sb, `,"foreground":`)
+		write_json_string(&sb, rep.foreground)
+	} else {
+		strings.write_string(&sb, `,"foreground":false`)
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+// Creates a Chrome tab without selecting it or raising Chrome (`Target.createTarget`
+// background:true over the browser endpoint). `/json/new` would open it as the active tab.
+cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.temp_allocator) -> (Surface_Info, bool) {
+	p := port > 0 ? port : cdp_resolve_port()
+	body, _, ok := cdp_http_request("127.0.0.1", p, "GET", "/json/version", "", "", 300, context.temp_allocator)
+	if !ok || len(body) == 0 do return {}, false
+	val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if perr != .None do return {}, false
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return {}, false
+	browser_ws := cdp_json_str(obj, "webSocketDebuggerUrl")
+	if len(browser_ws) == 0 do return {}, false
+
+	conn, cok := cdp_connect(browser_ws, 1500)
+	if !cok do return {}, false
+	defer cdp_close(&conn)
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"url":`)
+	write_json_string(&sb, len(url) > 0 ? url : "about:blank")
+	strings.write_string(&sb, `,"background":true,"newWindow":false}`)
+	raw, rok := cdp_call(&conn, "Target.createTarget", strings.to_string(sb), context.temp_allocator)
+	if !rok do return {}, false
+	rv, rerr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if rerr != .None do return {}, false
+	robj, r_ok := rv.(json.Object)
+	if !r_ok do return {}, false
+	res, has_res := robj["result"].(json.Object)
+	if !has_res do return {}, false
+	tid := cdp_json_str(res, "targetId")
+	if len(tid) == 0 do return {}, false
+
+	// The tab's page websocket comes from /json/list.
+	for t in cdp_list_tabs(p, context.temp_allocator) {
+		if strings.has_prefix(tid, t.id[len("tab:"):]) {
+			out := t
+			out.id = strings.clone(t.id, allocator)
+			out.title = strings.clone(t.title, allocator)
+			out.app_or_url = strings.clone(t.app_or_url, allocator)
+			out.ws_url = strings.clone(t.ws_url, allocator)
+			return out, true
+		}
+	}
+	short := len(tid) > 12 ? tid[:12] : tid
+	return Surface_Info{id = fmt.aprintf("tab:%s", short, allocator = allocator), kind = .Browser_Tab, app_or_url = strings.clone(url, allocator)}, true
+}

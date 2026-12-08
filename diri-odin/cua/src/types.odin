@@ -13,6 +13,7 @@ import "core:strings"
 
 DIRI_CUA_VERSION :: "0.1.0"
 MAX_SESSIONS     :: 16
+DEFAULT_AGENT_ID :: "agent-0"
 MAX_NODES        :: 256
 SESSION_ARENA_KB :: 2048 // 2 MiB per ping-pong half => 4 MiB hard cap per agent
 

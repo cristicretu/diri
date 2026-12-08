@@ -4,6 +4,8 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
+import "core:thread"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -103,6 +105,10 @@ main :: proc() {
 	case "bench":
 		run_parallel_bench()
 		return
+
+	case "selftest-cursor":
+		run_cursor_selftest()
+		return
 	}
 
 	reg: Surface_Registry
@@ -112,11 +118,28 @@ main :: proc() {
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 
+	// Parallel chats each run their own `diri-cua mcp`; offset the palette by the parent so
+	// their cursors don't all share slot 0's colour.
+	sm.color_seed = u32(posix.getppid()) % len(AGENT_PALETTE)
+
 	ctx := Mcp_Context{reg = &reg, sm = &sm}
 
 	switch cmd {
 	case "mcp":
-		mcp_run_stdio(&ctx)
+		if cua_hal_gui_session_available() {
+			// AppKit (the agent cursor) needs the main thread's run loop; MCP stdio moves to a
+			// worker. The loop sleeps in the kernel while idle.
+			worker := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Mcp_Context) {
+				mcp_run_stdio(c)
+				cua_hal_overlay_quit_main_loop()
+			})
+			cua_hal_overlay_run_main_loop()
+			thread.join(worker)
+			thread.destroy(worker)
+		} else {
+			sm.overlay_on = false
+			mcp_run_stdio(&ctx)
+		}
 
 	case "call":
 		if len(args) < 3 {
