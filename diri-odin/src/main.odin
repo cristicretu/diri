@@ -3248,7 +3248,6 @@ Sidebar_Geom :: struct {
 	settings_r:   Rect,
 	content_h:    f32,
 	sbg:          Sbg_Geom, // sidebar_g.odin
-	sched:        Sched_Side_Geom, // schedules_ui.odin
 	update_r:     Rect, // update_ready.odin: "Restart to update", only once one is staged
 }
 
@@ -3580,7 +3579,6 @@ draw_sidebar_contents :: proc(
 		vp_top := sg.list_vp_r.y - 4.0
 		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
 		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
-		if !is_floating do ambient_anim |= sched_sidebar_draw(dl, app, &sg.sched, th, sm, mx, my, blocked, vp_top, vp_bot) // schedules_ui.odin
 
 		// 1b. Collapsible "Archived" header at bottom of sidebar list
 		if sg.archived_count > 0 && sg.archived_hdr_r.y + sg.archived_hdr_r.h >= vp_top && sg.archived_hdr_r.y <= vp_bot {
@@ -3615,7 +3613,7 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
-				tip(Rect{row.r.x, row.r.y, sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
+				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
 			case .Agent:
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
@@ -6335,6 +6333,7 @@ app_frame :: proc "c" (
 	}
 	_, _ = hov_split, hov_split_r // the row hover card (row_card.odin) covers split pills too
 	if sb_hit && rect_contains(active_sg.sbg.scope_r, mx, my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
+	if sb_hit && rect_contains(active_sg.sbg.sched_r, mx, my) do sb_hit_r = active_sg.sbg.sched_r // sched_button.odin
 	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
 	anim |= fluid_hover_step(&g_app.sb_hover, dt)
 

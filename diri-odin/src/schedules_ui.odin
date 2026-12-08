@@ -16,19 +16,16 @@ import "core:strings"
 //         "repeat this every morning" (or just "every morning") repeats that chat's task. ⌘K
 //         "Schedule a task" starts the same composer with "every weekday at 9:00, ". Agents use
 //         the diri_schedule_agent MCP tool.
-// Live    A "Scheduled" section at the top of the sidebar, only when there are schedules: one row
-//         per schedule with its next time; under it, runs that are working or finished unread,
-//         each with its one-line result (the review list). Opening a run marks it read.
-// Page    Clicking a schedule shows its page over the session: when, next, agent and project,
-//         the task, Run now / Pause / Edit / Delete, Wake the Mac, and every run. Each run is a
-//         normal session you can open. Edit puts the schedule back into the composer.
+// Live    A clock button beside the sidebar's filter button, only when there are schedules
+//         (sched_button.odin): the working mark while a run works, a red dot for an unread
+//         failure. Runs are normal chat rows in their project; opening one marks it read.
+// Page    The clock opens the list; picking a schedule shows its page over the session: when,
+//         next, agent and project, the task, Run now / Pause / Edit / Delete, Wake the Mac, and
+//         every run. Each run is a normal session you can open. Edit puts the schedule back into the composer.
 //
-// Runs belong to their schedule, so the project folders don't fill with a session per morning
-// (sbg_rebuild hides threads tagged "sched:<id>"). Finished runs don't ring; failed ones use the
-// Failed alert and its sound (alerts.odin).
+// Run threads are tagged "sched:<id>". Finished runs don't ring; failed ones use the Failed alert
+// and its sound (alerts.odin).
 
-SCHED_SIDEBAR_MAX  :: 5
-SCHED_SIDE_RUNS    :: 2 // unread runs under a schedule row
 SCHED_PAGE_W       :: f32(680)
 
 Sched_C_Run :: struct {
@@ -54,19 +51,6 @@ Sched_Page :: enum u8 {
 	None,
 	List,
 	Detail,
-}
-
-Sched_Side_Hit :: struct {
-	r:   Rect,
-	si:  int,
-	run: int, // -1 = the schedule row
-}
-
-// Per sidebar geometry (the pinned sidebar and the peek card each lay out their own).
-Sched_Side_Geom :: struct {
-	hdr_r:  Rect,
-	side:   [24]Sched_Side_Hit,
-	side_n: int,
 }
 
 Sched_Run_Hit :: struct {
@@ -205,7 +189,7 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 	if !u.loaded do d1_sched_auto_import() // diri1_move_ui.odin
 	u.loaded = true
 	u.version += 1
-	g_app.sbg.dirty = true // run threads move out of the project folders
+	g_app.sbg.dirty = true
 	return true
 }
 
@@ -293,16 +277,6 @@ sched_mid_sentence :: proc(s: string) -> string {
 	return strings.clone(s, context.temp_allocator)
 }
 
-// Sidebar child rows: "9:00" today, else the weekday.
-sched_run_when_short :: proc(buf: []u8, r: ^Sched_C_Run, now: i64) -> string {
-	t := r.due > 0 ? r.due : r.at
-	l := sched_local(SCHED_LOCAL_ZONE, t)
-	ln := sched_local(SCHED_LOCAL_ZONE, now)
-	if l.day == ln.day do return sched_hhmm(buf, l.hour * 60 + l.minute)
-	if ln.day - l.day < 7 do return fmt.bprintf(buf, "%s", SCHED_DAY_SHORT[l.wday])
-	return fmt.bprintf(buf, "%s %d", SCHED_MONTH_SHORT[l.month - 1], l.mday)
-}
-
 // What happened, in a few words: "Working", "Finished in 4 min", "Failed: ...", "Skipped, the 9:00
 // run was still working", "Ran late, the Mac was asleep", "Missed, Diri wasn't running".
 sched_run_summary :: proc(r: ^Sched_C_Run, now: i64) -> string {
@@ -341,17 +315,6 @@ run_dot_color :: proc(r: ^Sched_C_Run, th: ^Theme) -> Color {
 	return th.text_muted
 }
 
-// Short next time for the sidebar's right slot: "9:00", "Mon", "in 12 min", "Paused".
-sched_next_short :: proc(buf: []u8, s: ^Sched_C, now: i64) -> string {
-	if s.paused do return "Paused"
-	if s.next_due <= 0 do return ""
-	l := sched_local(SCHED_LOCAL_ZONE, s.next_due)
-	ln := sched_local(SCHED_LOCAL_ZONE, now)
-	if l.day == ln.day do return sched_hhmm(buf, l.hour * 60 + l.minute)
-	if l.day - ln.day < 7 do return fmt.bprintf(buf, "%s", SCHED_DAY_SHORT[l.wday])
-	return fmt.bprintf(buf, "%s %d", SCHED_MONTH_SHORT[l.month - 1], l.mday)
-}
-
 // "Claude Opus 4.5 · diri · on forge"
 sched_meta_line :: proc(app: ^App_State, s: ^Sched_C) -> string {
 	sb := strings.builder_make(context.temp_allocator)
@@ -365,141 +328,6 @@ sched_meta_line :: proc(app: ^App_State, s: ^Sched_C) -> string {
 	if len(proj) > 0 do fmt.sbprintf(&sb, " in %s", proj)
 	if len(s.host) > 0 do fmt.sbprintf(&sb, " on %s", s.host)
 	return strings.to_string(sb)
-}
-
-// ── Sidebar ─────────────────────────────────────────────────────────────────
-
-// Lays out the Scheduled section where sbg_layout calls it (after pinned rows). Returns the new y.
-sched_sidebar_layout :: proc(app: ^App_State, u_geom: ^Sched_Side_Geom, inner_x, inner_w, y_in, row_h, row_step: f32) -> f32 {
-	u := u_geom
-	u.hdr_r = {}
-	u.side_n = 0
-	list := g_sched_ui.list
-	if len(list) == 0 do return y_in
-	y := y_in + 6
-	u.hdr_r = Rect{inner_x, y, inner_w, SBG_FOLDER_H}
-	y += SBG_FOLDER_H + 2
-	shown := 0
-	for &s, si in list {
-		if shown >= SCHED_SIDEBAR_MAX do break
-		// A once-schedule that ran and was read has nothing left to show here.
-		if s.rule.kind == .Once && s.next_due <= 0 && !sched_has_unread(&s) do continue
-		shown += 1
-		if u.side_n < len(u.side) {
-			u.side[u.side_n] = Sched_Side_Hit{r = Rect{inner_x, y, inner_w, row_h}, si = si, run = -1}
-			u.side_n += 1
-		}
-		y += row_step
-		k := 0
-		for &r, ri in s.runs {
-			if k >= SCHED_SIDE_RUNS do break
-			if !(r.state == .Running || (!r.seen && (r.state == .Done || r.state == .Failed))) do continue
-			if u.side_n < len(u.side) {
-				u.side[u.side_n] = Sched_Side_Hit{r = Rect{inner_x, y, inner_w, row_h}, si = si, run = ri}
-				u.side_n += 1
-			}
-			y += row_step
-			k += 1
-		}
-	}
-	return y + 6
-}
-
-sched_has_unread :: proc(s: ^Sched_C) -> bool {
-	for &r in s.runs do if r.state == .Running || (!r.seen && (r.state == .Done || r.state == .Failed)) do return true
-	return false
-}
-
-sched_sidebar_draw :: proc(dl: ^Draw_List, app: ^App_State, geom: ^Sched_Side_Geom, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool, vp_top, vp_bot: f32) -> (anim: bool) {
-	u := &g_sched_ui
-	gm := geom
-	if gm.hdr_r.w <= 0 do return
-	visible :: proc(r: Rect, a, b: f32) -> bool {return r.y + r.h >= a && r.y <= b}
-	now := diri_now_unix()
-	if hr := gm.hdr_r; visible(hr, vp_top, vp_bot) {
-		hov := !blocked && rect_contains(hr, mx, my)
-		if hov || u.page == .List do draw_rect(dl, hr, u.page == .List ? th.active_fill : th.hover_fill, 8.0)
-		mid := hr.y + hr.h * 0.5
-		draw_ui_icon(dl, .Clock, hr.x + 16, mid, 13.0, th.text_muted)
-		name_col := th.text
-		name_col[3] *= 0.92
-		draw_text_ellipsized(dl, "Scheduled", hr.x + 32, hr, max(0, hr.w - 44), sm.body_pt - 0.5, name_col, .Medium)
-		tip_hov(hov, hr, "All schedules", "", 70)
-	}
-	active_tid := app.active_agent >= 0 && app.active_agent < app.agent_count ? agent_id(&app.agents[app.active_agent]) : ""
-	for k in 0 ..< gm.side_n {
-		h := gm.side[k]
-		r := h.r
-		if h.si >= len(u.list) do continue
-		if !visible(r, vp_top, vp_bot) do continue
-		s := &u.list[h.si]
-		hov := !blocked && rect_contains(r, mx, my)
-		mid := r.y + r.h * 0.5
-		rad := r.h * 0.5
-		buf: [48]u8
-		if h.run < 0 {
-			sel := u.page == .Detail && sched_ui_page_id() == s.id
-			if sel do draw_rect(dl, r, th.active_fill, rad)
-			else if hov do draw_rect(dl, r, th.hover_fill, rad)
-			// Left slot: the last finished run's failure is the one state worth a mark.
-			if len(s.runs) > 0 && s.runs[0].state == .Failed {
-				d: f32 = 6.5
-				draw_rect(dl, Rect{r.x + 16 - d * 0.5, mid - d * 0.5, d, d}, sbg_failed_color(th), d * 0.5)
-			}
-			col := s.paused ? th.text_muted : (sel ? th.text : th.text_secondary)
-			right := sched_next_short(buf[:], s, now)
-			rw := measure_text(right, sm.cap_pt - 0.5, .Regular)
-			draw_text_ellipsized(dl, s.name, r.x + 32, r, max(0, r.w - 32 - rw - 22), sm.body_pt - 0.5, col, .Regular)
-			if len(right) > 0 do draw_text_right(dl, right, r, 12, sm.cap_pt - 0.5, th.text_muted, .Regular)
-			if hov {
-				nb: [48]u8
-				tip_hov(true, r, fmt.tprintf("%s · next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE)), "", 71 + k)
-			}
-		} else {
-			run := &s.runs[h.run]
-			sel := len(run.tid) > 0 && run.tid == active_tid
-			if sel do draw_rect(dl, r, th.active_fill, rad)
-			else if hov do draw_rect(dl, r, th.hover_fill, rad)
-			// Tree elbow under the schedule, like a child thread.
-			ex := r.x + 32 + 5
-			lc := th.border
-			lc[3] = clamp(lc[3] * 1.3, 0.14, 0.55)
-			draw_rect(dl, Rect{ex, r.y - 1, 1, r.h * 0.5 + 1}, lc, 0.5)
-			draw_rect(dl, Rect{ex, mid, 7, 1}, lc, 0.5)
-			tx := ex + 12
-			if run.state == .Running {
-				anim |= draw_status_indicator(dl, .Working, tx + 4, mid, th, app.elapsed_sec, sel, 0.8)
-			} else {
-				d: f32 = 6
-				draw_rect(dl, Rect{tx + 4 - d * 0.5, mid - d * 0.5, d, d}, run_dot_color(run, th), d * 0.5)
-			}
-			when_s := sched_run_when_short(buf[:], run, now)
-			ww := measure_text(when_s, sm.cap_pt - 0.5, .Regular)
-			text := run.state == .Running ? "Working" : sched_run_summary(run, now)
-			draw_text_ellipsized(dl, text, tx + 14, r, max(0, r.x + r.w - (tx + 14) - ww - 20), sm.cap_pt, run.state == .Failed ? sbg_failed_color(th) : th.text_secondary, .Regular)
-			draw_text_right(dl, when_s, r, 12, sm.cap_pt - 0.5, th.text_muted, .Regular)
-		}
-	}
-	return
-}
-
-sched_sidebar_click :: proc(app: ^App_State, gm: ^Sched_Side_Geom, x, y: f32) -> bool {
-	u := &g_sched_ui
-	if gm.hdr_r.w > 0 && rect_contains(gm.hdr_r, x, y) {
-		sched_page_open(app, .List, "")
-		return true
-	}
-	for k in 0 ..< gm.side_n {
-		h := gm.side[k]
-		if !rect_contains(h.r, x, y) || h.si >= len(u.list) do continue
-		if h.run < 0 {
-			sched_page_open(app, .Detail, u.list[h.si].id)
-		} else {
-			sched_open_run(app, h.si, h.run)
-		}
-		return true
-	}
-	return false
 }
 
 // ── Page ────────────────────────────────────────────────────────────────────
@@ -537,6 +365,7 @@ sched_page_active :: proc(app: ^App_State) -> bool {
 // Draws the open page over the session in `sheet` (called after the sheet's own content).
 sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, toggle_r: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) -> (anim: bool) {
 	u := &g_sched_ui
+	sched_button_note_active(app) // sched_button.odin: an opened run reads it
 	if !sched_page_active(app) do return
 	u.sheet_r = sheet
 	u.toggle_r = toggle_r

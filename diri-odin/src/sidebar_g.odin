@@ -157,6 +157,7 @@ Sbg_Geom :: struct {
 	settled_more_n: i32,
 	meta:           [192]Sbg_Row_Meta,
 	act_r:          [192][2]Rect, // hover actions: [0] snooze / wake / un-settle, [1] settle
+	sched_r:        Rect, // sched_button.odin: clock left of the filter button, only with schedules
 }
 
 // ── Pure rules (unit tested) ────────────────────────────────────────────────
@@ -549,7 +550,6 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.settled_at[i] = 0
 		run_started: i64 = 0
 		c.logo[i] = -1
-		sched_run := false // schedules_ui.odin: runs live under their schedule
 		id := agent_id(a)
 		if a.kind == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
@@ -565,7 +565,6 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				ti = found + 1
 				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
 				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
-				sched_run = sched_thread_is_run(&st.threads[found])
 			}
 		}
 		if a.archived {
@@ -606,7 +605,6 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		}
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
-		if sched_run && !a.pinned do sec = .Hidden
 		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
@@ -1025,6 +1023,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		g.scope_r = Rect{inner_x + inner_w - 15 - SBG_SCOPE_BTN * 0.5, nr.y + (nr.h - SBG_SCOPE_BTN) * 0.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN}
 		break
 	}
+	g.sched_r = sched_button_rect(g.scope_r) // sched_button.odin
 
 	emitted_split: [MAX_SPLITS]bool
 	scroll := app.sidebar_scroll.offset
@@ -1064,7 +1063,6 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		}
 		if sl > 0 do y += 6
 	}
-	y = sched_sidebar_layout(app, &sg.sched, inner_x, inner_w, y, row_h, row_step) // schedules_ui.odin
 
 	// Project folders: active threads by your latest message, first 6 shown.
 	sg.group_count = min(app.group_count, MAX_GROUPS)
@@ -1265,7 +1263,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		sbg_open_scope_menu(app, g.scope_r, true)
 		return true
 	}
-	if sched_sidebar_click(app, &sg.sched, x, y) do return true // schedules_ui.odin
+	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
@@ -1374,6 +1372,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
+	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, th, mx, my, hov_ok) // sched_button.odin
 
 	// Folder headers
 	for grp in 0 ..< sg.group_count {
