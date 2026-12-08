@@ -1,0 +1,1215 @@
+package diri
+
+// Terminals owned by the daemon, so they outlive the app (quit, crash, force quit) and daemon
+// upgrades, and come back after a Mac restart.
+//
+// One thread in the daemon owns every terminal: its PTY master and process group, and a
+// headless Term_Session fed with the same bytes the app parses. The app connects to
+// `<daemon sock>.term`, says which terminal it wants, gets a snapshot, then live output; its
+// input and resizes come back the same way (dterm_wire.odin). One app connection per terminal;
+// a new one replaces the old.
+//
+// Footprint: no process per terminal. One thread for all of them, blocked in poll while idle (no
+// timers unless a save or a foreground check is due). Per terminal: the headless grid and full
+// scrollback, measured at ~7 MB for 100 columns and 2,000+ rows (the same as the app's copy),
+// and, while the app is behind, at most DTERM_TX_MAX of queued output (past that the output is
+// held back and the app gets one snapshot when it reads again). Disk: index.json plus one
+// snapshot per terminal under <state dir>/terms, written 1 s after output stops (every 10 s under
+// steady output) and on SIGTERM (shutdown).
+//
+// After an upgrade (exec) the new daemon adopts the masters and the saved snapshots. After a
+// crash or a reboot the terminals come back from disk: scrollback and cwd restored, a dim line
+// marks the earlier output, and the shell (or the agent, with its resume id) starts again when
+// the app first shows it.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+import "core:time"
+
+DTERM_READ_BUDGET   :: 64 * 1024 // per terminal per loop turn: other terminals and input stay responsive
+DTERM_TX_MAX        :: 8 << 20   // app this far behind: drop the queue, send a snapshot instead
+DTERM_SAVE_EVERY_MS :: 10_000 // under steady output
+DTERM_SAVE_QUIET_MS :: 1_000  // after output stops
+DTERM_FG_DEBOUNCE_MS :: 300
+DTERM_MAX           :: 64
+
+Dterm :: struct {
+	id:         string,
+	agent:      Tui_Agent_Kind,
+	launch_cwd: string,
+	resume:     string, // agent resume id (Claude: the --session-id we started it with)
+	meta:       string, // app's json: project, ts (kept verbatim for term_list)
+	created:    i64,
+	closed:     bool,   // closed in the app (undo still possible); ended when the app goes away
+	ts:         ^Term_Session,
+	running:    bool,   // a process runs in the PTY (false: restored from disk, starts on attach)
+	exited:     bool,
+	exit_code:  i32,
+	restore_note: string,
+	// app connection
+	conn:       i32,
+	rx:         [dynamic]u8,
+	tx:         [dynamic]u8,
+	tin:        [dynamic]u8, // input the PTY hasn't taken yet
+	tx_pos:     int,  // bytes of tx already written
+	tx_head:    int,  // bytes left of the frame being written at tx_pos (0 = at a frame boundary)
+	lagging:    bool, // the app fell behind: output is held back until a snapshot can go
+	// persistence / foreground
+	unsaved:    bool,
+	saved_ms:   i64,
+	unsaved_ms: i64, // first output not on disk yet
+	out_ms:     i64, // last output
+	fg_due_ms:  i64,
+	fg_sig:     string,
+	cwd:        string, // last known working directory of the shell / program
+}
+
+Dterm_Service :: struct {
+	mu:         sync.Mutex,
+	terms:      [dynamic]^Dterm,
+	listen_fd:  i32,
+	sock_path:  string,
+	dir:        string, // <state dir>/terms
+	boot_time:  i64,
+	prev_boot:  i64,
+	wake_r:     i32,
+	wake_w:     i32,
+	th:         ^thread.Thread,
+	stop:       bool,
+	park:       bool, // handoff: thread saves and parks
+	parked:     sync.Sema,
+	unpark:     sync.Sema,
+	index_dirty: bool,
+	started:    bool,
+}
+
+g_dterm: Dterm_Service
+
+// Test hook: argv to run instead of the shell (nil-terminated, static).
+g_dterm_test_argv: []cstring
+
+foreign import dterm_libc "system:c"
+@(default_calling_convention = "c")
+foreign dterm_libc {
+	@(link_name = "sysctlbyname") dterm_sysctlbyname :: proc(name: cstring, oldp: rawptr, oldlenp: ^uint, newp: rawptr, newlen: uint) -> i32 ---
+}
+
+g_dterm_boot_override: i64 // tests: a different boot = the Mac restarted
+
+dterm_boot_time :: proc() -> i64 {
+	if g_dterm_boot_override != 0 do return g_dterm_boot_override
+	if v, ok := os.lookup_env("DIRI_TEST_BOOT_TIME", context.temp_allocator); ok && len(v) > 0 { // e2e tests
+		n: i64
+		for c in transmute([]u8)v do if c >= '0' && c <= '9' do n = n * 10 + i64(c - '0')
+		if n > 0 do return n
+	}
+	tv: struct {
+		sec:  i64,
+		usec: i32,
+		_:    i32,
+	}
+	n := uint(size_of(tv))
+	if dterm_sysctlbyname("kern.boottime", &tv, &n, nil, 0) != 0 do return 0
+	return tv.sec
+}
+
+dterm_now_ms :: proc() -> i64 {
+	return time.tick_now()._nsec / 1_000_000
+}
+
+dterm_sock_path :: proc(daemon_sock: string, allocator := context.allocator) -> string {
+	return fmt.aprintf("%s.term", daemon_sock, allocator = allocator)
+}
+
+@(private = "file")
+dt_find :: proc(id: string) -> ^Dterm {
+	for t in g_dterm.terms do if t.id == id do return t
+	return nil
+}
+
+@(private = "file")
+dt_destroy :: proc(t: ^Dterm) {
+	if t.conn >= 0 do diri_fd_close(t.conn)
+	if t.ts != nil {
+		if t.ts.master_fd >= 0 {
+			diri_fd_close(t.ts.master_fd)
+			t.ts.master_fd = -1
+		}
+		if t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)
+		t.ts.pid = -1
+		term_session_destroy(t.ts)
+	}
+	delete(t.id)
+	delete(t.launch_cwd)
+	delete(t.resume)
+	delete(t.meta)
+	delete(t.restore_note)
+	delete(t.rx)
+	delete(t.tx)
+	delete(t.tin)
+	delete(t.fg_sig)
+	delete(t.cwd)
+	free(t)
+}
+
+dterm_agent_from_name :: proc(s: string) -> Tui_Agent_Kind {
+	for k in Tui_Agent_Kind do if fmt.tprint(k) == s do return k
+	return .Shell
+}
+
+// ── Persistence ───────────────────────────────────────────────────────────────
+
+@(private = "file")
+dt_snap_path :: proc(id: string) -> string {
+	return fmt.tprintf("%s/%s.snap", g_dterm.dir, id)
+}
+
+@(private = "file")
+dt_id_ok :: proc(id: string) -> bool {
+	if len(id) == 0 || len(id) > 64 do return false
+	for b in transmute([]u8)id {
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_') do return false
+	}
+	return true
+}
+
+dterm_live_cwd :: proc(t: ^Dterm) -> string {
+	if t.ts != nil {
+		if c := term_osc_cwd(t.ts); len(c) > 0 {
+			c2 := strings.trim_prefix(c, "file://")
+			if i := strings.index_byte(c2, '/'); i > 0 do c2 = c2[i:] // file://host/path
+			return c2
+		}
+	}
+	if len(t.cwd) > 0 do return t.cwd
+	return t.launch_cwd
+}
+
+@(private = "file")
+dt_write_index :: proc() {
+	if len(g_dterm.dir) == 0 do return
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"version":1,"boot":%d,"terms":[`, g_dterm.boot_time)
+	n := 0
+	for t in g_dterm.terms {
+		if n > 0 do strings.write_byte(&sb, ',')
+		n += 1
+		strings.write_string(&sb, `{"id":`)
+		json_write_str(&sb, t.id)
+		strings.write_string(&sb, `,"agent":`)
+		json_write_str(&sb, fmt.tprint(t.agent))
+		strings.write_string(&sb, `,"cwd":`)
+		json_write_str(&sb, dterm_live_cwd(t))
+		strings.write_string(&sb, `,"launch_cwd":`)
+		json_write_str(&sb, t.launch_cwd)
+		strings.write_string(&sb, `,"resume":`)
+		json_write_str(&sb, t.resume)
+		strings.write_string(&sb, `,"meta":`)
+		json_write_str(&sb, t.meta)
+		fmt.sbprintf(&sb, `,"created":%d,"closed":%v,"ended":%v}`, t.created, t.closed, t.exited && !t.running)
+	}
+	strings.write_string(&sb, "]}")
+	b := strings.to_string(sb)
+	_ = diri_atomic_write_file(strings.clone_to_cstring(fmt.tprintf("%s/index.json", g_dterm.dir), context.temp_allocator), raw_data(b), i32(len(b)))
+	g_dterm.index_dirty = false
+}
+
+@(private = "file")
+dt_save_snapshot :: proc(t: ^Dterm) {
+	if len(g_dterm.dir) == 0 || t.ts == nil do return
+	buf := make([dynamic]u8, 0, 64 * 1024, context.temp_allocator)
+	dterm_snapshot_encode(t.ts, &buf)
+	_ = diri_atomic_write_file(strings.clone_to_cstring(dt_snap_path(t.id), context.temp_allocator), raw_data(buf[:]), i32(len(buf)))
+	t.unsaved = false
+	t.saved_ms = dterm_now_ms()
+}
+
+@(private = "file")
+dt_save_due :: proc(t: ^Dterm) -> i64 {
+	return min(t.out_ms + DTERM_SAVE_QUIET_MS, t.unsaved_ms + DTERM_SAVE_EVERY_MS)
+}
+
+@(private = "file")
+dt_note_output :: proc(t: ^Dterm) {
+	now := dterm_now_ms()
+	if !t.unsaved do t.unsaved_ms = now
+	t.unsaved = true
+	t.out_ms = now
+}
+
+dterm_save_all :: proc() {
+	for t in g_dterm.terms do dt_save_snapshot(t)
+	dt_write_index()
+}
+
+// Loads <dir>/index.json: every terminal comes back stopped, with its saved screen and
+// scrollback and a line saying the output above is from before.
+@(private = "file")
+dt_load_index :: proc() {
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/index.json", g_dterm.dir), context.temp_allocator)
+	if err != nil do return
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return
+	root, is_obj := v.(json.Object)
+	if !is_obj do return
+	g_dterm.prev_boot = i64(json_obj_int(root, "boot", 0))
+	rebooted := g_dterm.prev_boot != 0 && g_dterm.boot_time != 0 && g_dterm.prev_boot != g_dterm.boot_time
+	arr, _ := root["terms"].(json.Array)
+	for e in arr {
+		o := e.(json.Object) or_continue
+		id := json_obj_str(o, "id", "")
+		if !dt_id_ok(id) || dt_find(id) != nil || len(g_dterm.terms) >= DTERM_MAX do continue
+		adopting := false
+		for &ad in g_dterm_adopt do if ad.id == id do adopting = true
+		// Closed (waiting on undo) and ended terminals only survive an upgrade, not a restart.
+		if !adopting && (json_obj_bool(o, "closed", false) || json_obj_bool(o, "ended", false)) do continue
+		t := new(Dterm)
+		t.closed = json_obj_bool(o, "closed", false)
+		t.id = strings.clone(id)
+		t.agent = dterm_agent_from_name(json_obj_str(o, "agent", "Shell"))
+		t.launch_cwd = strings.clone(json_obj_str(o, "launch_cwd", ""))
+		t.cwd = strings.clone(json_obj_str(o, "cwd", ""))
+		t.resume = strings.clone(json_obj_str(o, "resume", ""))
+		t.meta = strings.clone(json_obj_str(o, "meta", ""))
+		t.created = i64(json_obj_int(o, "created", 0))
+		t.conn = -1
+		t.ts = term_session_create(96, 30)
+		t.ts.headless = true
+		t.ts.launch_agent = t.agent
+		t.ts.agent_kind = t.agent
+		if snap, serr := os.read_entire_file_from_path(dt_snap_path(id), context.temp_allocator); serr == nil {
+			_ = dterm_snapshot_apply(t.ts, snap)
+		}
+		t.restore_note = strings.clone(rebooted ? "Restored after your Mac restarted. The output above is from before." : "Restored after Diri restarted. The output above is from before.")
+		append(&g_dterm.terms, t)
+	}
+}
+
+// Snapshots of terminals that are gone (ended while the daemon was down, or closed).
+@(private = "file")
+dt_remove_stray_snapshots :: proc() {
+	ents, err := os.read_all_directory_by_path(g_dterm.dir, context.temp_allocator)
+	if err != nil do return
+	for e in ents {
+		if !strings.has_suffix(e.name, ".snap") do continue
+		id := strings.trim_suffix(e.name, ".snap")
+		adopting := false
+		for &ad in g_dterm_adopt do if ad.id == id do adopting = true
+		if dt_find(id) == nil && !adopting do diri_unlink_file(strings.clone_to_cstring(fmt.tprintf("%s/%s", g_dterm.dir, e.name), context.temp_allocator))
+	}
+}
+
+// Puts a restored screen in a state a fresh shell can continue: primary screen, plain modes,
+// cursor on a new line, then the dim note.
+@(private = "file")
+dt_mark_restored :: proc(t: ^Dterm) {
+	ts := t.ts
+	ts.use_alt = false
+	ts.sync_output = false
+	ts.mouse_tracking = .Off
+	ts.mouse_sgr = false
+	ts.bracketed_paste = false
+	ts.app_cursor_keys = false
+	ts.origin_mode = false
+	ts.insert_mode = false
+	ts.focus_events = false
+	ts.cursor_visible = true
+	ts.parse_state = .Ground
+	ts.csi_len, ts.osc_len, ts.utf8_len, ts.utf8_need = 0, 0, 0, 0
+	ts.primary.scroll_top = 0
+	ts.primary.scroll_bottom = ts.primary.rows - 1
+	term_feed(ts, transmute([]u8)string("\x1b[0m"))
+	if ts.primary.cur_x > 0 do term_feed(ts, transmute([]u8)string("\r\n"))
+	note := fmt.tprintf("\x1b[2m%s\x1b[0m\r\n", t.restore_note)
+	term_feed(ts, transmute([]u8)note)
+	delete(t.restore_note)
+	t.restore_note = ""
+}
+
+// ── Spawning ──────────────────────────────────────────────────────────────────
+
+dterm_new_uuid :: proc(allocator := context.allocator) -> string {
+	b: [16]u8
+	if f, err := os.open("/dev/urandom"); err == nil {
+		_, _ = os.read(f, b[:])
+		os.close(f)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.aprintf("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], allocator = allocator)
+}
+
+// Claude writes ~/.claude/projects/<cwd slug>/<id>.jsonl once a conversation has a message; resuming
+// an id it never wrote fails ("No conversation found"), so check first.
+dterm_claude_transcript_exists :: proc(id: string) -> bool {
+	home := os.get_env("HOME", context.temp_allocator)
+	root := fmt.tprintf("%s/.claude/projects", home)
+	ents, err := os.read_all_directory_by_path(root, context.temp_allocator)
+	if err != nil do return false
+	for e in ents {
+		if e.type != .Directory do continue
+		if os.exists(fmt.tprintf("%s/%s/%s.jsonl", root, e.name, id)) do return true
+	}
+	return false
+}
+
+// The argv a restored agent terminal starts with: its resume id when the agent can resume it,
+// else a fresh start (Claude then gets a new --session-id so the next restore can resume it).
+// Returns use_resume=true when `resume` should be passed to term_session_spawn_with_resume.
+dterm_restore_plan :: proc(agent: Tui_Agent_Kind, resume: string, claude_transcript: bool) -> (use_resume: bool) {
+	if len(resume) == 0 || agent == .Shell || agent == .Generic do return false
+	if agent == .Claude do return claude_transcript
+	return true
+}
+
+@(private = "file")
+dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
+	ts := t.ts
+	ts.headless = true
+	ts.exited = false
+	if len(g_dterm_test_argv) > 0 {
+		ccwd := strings.clone_to_cstring(cwd, context.temp_allocator)
+		pid, mfd: i32 = -1, -1
+		if diri_pty_spawn(raw_data(g_dterm_test_argv), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 do return false
+		ts.pid, ts.master_fd = pid, mfd
+		ts.launch_agent, ts.agent_kind = t.agent, t.agent
+		ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], cwd)
+	} else {
+		use_resume := dterm_restore_plan(t.agent, t.resume, t.agent == .Claude && len(t.resume) > 0 && dterm_claude_transcript_exists(t.resume))
+		ok := false
+		if use_resume {
+			ok = term_session_spawn_with_resume(ts, t.agent, cwd, t.resume)
+		} else {
+			if t.agent == .Claude {
+				delete(t.resume)
+				t.resume = dterm_new_uuid()
+				ts.spawn_session_id = t.resume
+				g_dterm.index_dirty = true
+			}
+			ok = term_session_spawn(ts, t.agent, cwd)
+			ts.spawn_session_id = ""
+		}
+		if !ok do return false
+	}
+	t.running = true
+	t.exited = false
+	return true
+}
+
+// ── App connection ────────────────────────────────────────────────────────────
+
+@(private = "file")
+dt_send :: proc(t: ^Dterm, kind: Dterm_Frame, payload: []u8) {
+	if t.conn < 0 do return
+	dterm_frame_write(&t.tx, kind, payload)
+}
+
+// Drops every queued frame the app hasn't started reading (the one being written must finish).
+@(private = "file")
+dt_tx_cut :: proc(t: ^Dterm) {
+	keep := t.tx_head
+	copy(t.tx[:keep], t.tx[t.tx_pos:t.tx_pos + keep])
+	resize(&t.tx, keep)
+	t.tx_pos = 0
+}
+
+@(private = "file")
+dt_send_snapshot :: proc(t: ^Dterm) {
+	if t.conn < 0 do return
+	dt_tx_cut(t)
+	t.lagging = false
+	buf := make([dynamic]u8, 0, 64 * 1024, context.temp_allocator)
+	dterm_snapshot_encode(t.ts, &buf)
+	dt_send(t, .Snapshot, buf[:])
+	if t.exited && !t.running {
+		code := t.exit_code
+		dt_send(t, .Exit, ([^]u8)(&code)[:4])
+	}
+}
+
+@(private = "file")
+dt_flush :: proc(t: ^Dterm) {
+	if t.conn < 0 do return
+	for t.tx_pos < len(t.tx) {
+		w := posix.write(posix.FD(t.conn), raw_data(t.tx[t.tx_pos:]), uint(len(t.tx)) - uint(t.tx_pos))
+		if w <= 0 {
+			e := posix.errno()
+			if w < 0 && e == .EINTR do continue
+			if w < 0 && (e == .EAGAIN || e == .EWOULDBLOCK) do break
+			dt_drop_conn(t)
+			return
+		}
+		// Keep track of frame boundaries, so a cut never splits a frame.
+		left := int(w)
+		for left > 0 {
+			if t.tx_head == 0 {
+				h := t.tx[t.tx_pos:]
+				t.tx_head = DTERM_FRAME_HEADER + int(u32(h[1]) | u32(h[2]) << 8 | u32(h[3]) << 16 | u32(h[4]) << 24)
+			}
+			step := min(left, t.tx_head)
+			t.tx_head -= step
+			t.tx_pos += step
+			left -= step
+		}
+	}
+	if t.tx_pos == len(t.tx) {
+		clear(&t.tx)
+		t.tx_pos = 0
+		if t.lagging { // caught up: one snapshot of the screen as it is now, once the app reads again
+			pfd := posix.pollfd{fd = posix.FD(t.conn), events = {.OUT}}
+			if posix.poll(&pfd, 1, 0) > 0 && .OUT in pfd.revents do dt_send_snapshot(t)
+		}
+	} else if t.tx_pos > 1 << 20 && t.tx_pos > len(t.tx) / 2 {
+		remove_range(&t.tx, 0, t.tx_pos)
+		t.tx_pos = 0
+	}
+}
+
+@(private = "file")
+dt_drop_conn :: proc(t: ^Dterm) {
+	if t.conn >= 0 do diri_fd_close(t.conn)
+	t.conn = -1
+	clear(&t.rx)
+	clear(&t.tx)
+	t.tx_pos, t.tx_head = 0, 0
+	t.lagging = false
+}
+
+@(private = "file")
+dt_flush_input :: proc(t: ^Dterm) {
+	if len(t.tin) == 0 || t.ts == nil || t.ts.master_fd < 0 do return
+	n := 0
+	for n < len(t.tin) {
+		w := posix.write(posix.FD(t.ts.master_fd), raw_data(t.tin[n:]), uint(len(t.tin)) - uint(n))
+		if w > 0 {
+			n += int(w)
+			continue
+		}
+		e := posix.errno()
+		if e == .EINTR do continue
+		break
+	}
+	if n > 0 do remove_range(&t.tin, 0, n)
+}
+
+@(private = "file")
+dt_resize :: proc(t: ^Dterm, cols, rows: int) {
+	if cols < 10 || rows < 4 || cols > 1000 || rows > 1000 do return
+	ts := t.ts
+	if cols != ts.primary.cols || rows != ts.primary.rows {
+		// The same resize the app does, so both screens reflow identically.
+		ts.headless_resize = true
+		term_session_resize(ts, cols, rows)
+		ts.headless_resize = false
+		if ts.master_fd >= 0 do diri_pty_resize(ts.master_fd, i32(cols), i32(rows))
+	}
+	p := dterm_u16_pair(cols, rows)
+	dt_send(t, .Resize_Ack, p[:])
+}
+
+@(private = "file")
+dt_end :: proc(t: ^Dterm) {
+	if t.ts != nil && t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)
+	for i in 0 ..< len(g_dterm.terms) {
+		if g_dterm.terms[i] == t {
+			sync.mutex_lock(&g_dterm.mu)
+			ordered_remove(&g_dterm.terms, i)
+			sync.mutex_unlock(&g_dterm.mu)
+			break
+		}
+	}
+	if len(g_dterm.dir) > 0 do diri_unlink_file(strings.clone_to_cstring(dt_snap_path(t.id), context.temp_allocator))
+	if t.ts != nil && t.ts.pid > 0 {
+		code: i32
+		if diri_proc_wait_nonblock(t.ts.pid, &code) == 0 do dterm_reap_later(t.ts.pid)
+		t.ts.pid = -1
+	}
+	dt_destroy(t)
+	g_dterm.index_dirty = true
+}
+
+g_dterm_reap: [dynamic]i32
+
+dterm_reap_later :: proc(pid: i32) {
+	append(&g_dterm_reap, pid)
+}
+
+@(private = "file")
+dt_handle_frames :: proc(t: ^Dterm) {
+	for t.conn >= 0 {
+		kind, payload, used, ok, bad := dterm_frame_next(t.rx[:])
+		if bad {
+			dt_drop_conn(t)
+			return
+		}
+		if !ok do break
+		switch kind {
+		case .Input:
+			if t.running && t.ts.master_fd >= 0 {
+				append(&t.tin, ..payload)
+				dt_flush_input(t)
+				if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
+			}
+		case .Resize:
+			if c, r, ok2 := dterm_read_u16_pair(payload); ok2 do dt_resize(t, c, r)
+		case .Close:
+			remove_range(&t.rx, 0, used)
+			dt_end(t)
+			return
+		case .Meta:
+			dt_apply_meta(t, string(payload))
+		case .Restart:
+			dt_restart(t)
+		case .Snapshot, .Data, .Exit, .Fg, .Resize_Ack, .Info:
+		}
+		remove_range(&t.rx, 0, used)
+	}
+}
+
+// The pane's Restart on an ended terminal: a login shell where it was.
+@(private = "file")
+dt_restart :: proc(t: ^Dterm) {
+	if t.running do return
+	t.ts.headless = true
+	if !term_fallback_to_shell(t.ts) do return
+	t.agent = .Shell
+	delete(t.resume)
+	t.resume = ""
+	t.running = true
+	t.exited = false
+	g_dterm.index_dirty = true
+	dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`))
+	dt_send_snapshot(t)
+}
+
+@(private = "file")
+dt_apply_meta :: proc(t: ^Dterm, js: string) {
+	v, err := json.parse(transmute([]u8)js, allocator = context.temp_allocator)
+	if err != .None do return
+	o, is_obj := v.(json.Object)
+	if !is_obj do return
+	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
+	if _, has := o["dark"]; has do t.ts.dark_mode_hint = json_obj_bool(o, "dark", true)
+	if m := json_obj_str(o, "meta", ""); len(m) > 0 {
+		delete(t.meta)
+		t.meta = strings.clone(m)
+	}
+	if r := json_obj_str(o, "resume", ""); len(r) > 0 && r != t.resume {
+		delete(t.resume)
+		t.resume = strings.clone(r)
+	}
+	g_dterm.index_dirty = true
+}
+
+// New app connection: its first line says which terminal. Creates it when asked and missing;
+// starts a restored one; replaces any previous connection; sends the snapshot.
+@(private = "file")
+dt_attach :: proc(fd: i32, o: json.Object) -> bool {
+	id := json_obj_str(o, "id", "")
+	if !dt_id_ok(id) do return false
+	cols := clamp(json_obj_int(o, "cols", 96), 10, 1000)
+	rows := clamp(json_obj_int(o, "rows", 30), 4, 1000)
+	t := dt_find(id)
+	if t == nil {
+		if !json_obj_bool(o, "create", false) || len(g_dterm.terms) >= DTERM_MAX do return false
+		t = new(Dterm)
+		t.id = strings.clone(id)
+		t.agent = dterm_agent_from_name(json_obj_str(o, "agent", "Shell"))
+		t.launch_cwd = strings.clone(json_obj_str(o, "cwd", ""))
+		t.resume = strings.clone(json_obj_str(o, "resume", ""))
+		t.meta = strings.clone(json_obj_str(o, "meta", ""))
+		t.created = diri_now_unix()
+		t.conn = -1
+		t.ts = term_session_create(cols, rows, json_obj_bool(o, "dark", true))
+		t.ts.headless = true
+		if !dt_spawn(t, t.launch_cwd) {
+			term_session_destroy(t.ts)
+			t.ts = nil
+			dt_destroy(t)
+			return false
+		}
+		sync.mutex_lock(&g_dterm.mu)
+		append(&g_dterm.terms, t)
+		sync.mutex_unlock(&g_dterm.mu)
+		g_dterm.index_dirty = true
+	} else if !t.running && !t.exited {
+		if _, has := o["dark"]; has do t.ts.dark_mode_hint = json_obj_bool(o, "dark", true)
+		if len(t.restore_note) > 0 do dt_mark_restored(t)
+		if cols != t.ts.primary.cols || rows != t.ts.primary.rows {
+			t.ts.headless_resize = true
+			term_session_resize(t.ts, cols, rows)
+			t.ts.headless_resize = false
+		}
+		cwd := len(t.cwd) > 0 && os.exists(t.cwd) ? t.cwd : t.launch_cwd
+		if !dt_spawn(t, cwd) do return false
+		g_dterm.index_dirty = true
+	}
+	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
+	t.conn = fd
+	t.closed = false
+	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
+	dt_send_snapshot(t)
+	if t.running && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
+	delete(t.fg_sig)
+	t.fg_sig = ""
+	t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS // a program just started may not have exec'd yet
+	return true
+}
+
+// One-shot requests on the terminal socket that aren't attaches. Returns the reply line.
+@(private = "file")
+dt_request :: proc(o: json.Object) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	switch json_obj_str(o, "op", "") {
+	case "term_list":
+		strings.write_string(&sb, `{"ev":"term_list","terms":[`)
+		n := 0
+		for t in g_dterm.terms {
+			if t.closed do continue
+			if n > 0 do strings.write_byte(&sb, ',')
+			n += 1
+			strings.write_string(&sb, `{"id":`)
+			json_write_str(&sb, t.id)
+			strings.write_string(&sb, `,"agent":`)
+			json_write_str(&sb, fmt.tprint(t.agent))
+			strings.write_string(&sb, `,"cwd":`)
+			json_write_str(&sb, dterm_live_cwd(t))
+			strings.write_string(&sb, `,"resume":`)
+			json_write_str(&sb, t.resume)
+			strings.write_string(&sb, `,"meta":`)
+			json_write_str(&sb, t.meta)
+			fmt.sbprintf(&sb, `,"running":%v,"exited":%v,"pid":%d}`, t.running, t.exited, t.ts != nil ? t.ts.pid : -1)
+		}
+		fmt.sbprintf(&sb, `],"boot":%d,"prev_boot":%d}`, g_dterm.boot_time, g_dterm.prev_boot)
+	case "term_text": // tests and diagnostics: the terminal's text, scrollback first
+		t := dt_find(json_obj_str(o, "id", ""))
+		strings.write_string(&sb, `{"ev":"term_text","text":`)
+		json_write_str(&sb, t != nil ? dterm_plain_text(t.ts, context.temp_allocator) : "")
+		fmt.sbprintf(&sb, `,"pid":%d,"cols":%d,"rows":%d}`, t != nil && t.ts != nil ? t.ts.pid : -1, t != nil ? t.ts.primary.cols : 0, t != nil ? t.ts.primary.rows : 0)
+	case:
+		strings.write_string(&sb, `{"ev":"error"}`)
+	}
+	return strings.to_string(sb)
+}
+
+dterm_plain_text :: proc(ts: ^Term_Session, allocator := context.allocator) -> string {
+	if ts == nil do return ""
+	sb := strings.builder_make(allocator)
+	line_out :: proc(sb: ^strings.Builder, cells: []Term_Cell) {
+		end := len(cells)
+		for end > 0 && (cells[end - 1].ch == ' ' || cells[end - 1].ch == 0) do end -= 1
+		for c in cells[:end] {
+			if c.flags & TERM_FLAG_WIDE_CONT != 0 do continue
+			strings.write_rune(sb, c.ch == 0 ? ' ' : c.ch)
+		}
+		strings.write_byte(sb, '\n')
+	}
+	for &l in ts.sb_lines do line_out(&sb, l[:])
+	sc := &ts.primary
+	for r in 0 ..< sc.rows do line_out(&sb, sc.cells[r * sc.cols:(r + 1) * sc.cols])
+	return strings.to_string(sb)
+}
+
+// ── Foreground program ───────────────────────────────────────────────────────
+
+@(private = "file")
+dt_fg_check :: proc(t: ^Dterm) {
+	t.fg_due_ms = 0
+	if !t.running || t.ts.master_fd < 0 do return
+	cwd_buf: [1024]u8
+	args_buf := make([]u8, TERM_ARGS_MAX, context.temp_allocator)
+	argv: [32]string
+	target, exe, argc, cwd, ok := term_fg_raw(t.ts.master_fd, cwd_buf[:], args_buf, argv[:])
+	if !ok do return
+	if len(cwd) == 0 do cwd = term_pid_cwd(target, cwd_buf[:])
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"pid":%d,"exe":`, target)
+	json_write_str(&sb, exe)
+	strings.write_string(&sb, `,"argv":[`)
+	for a, i in argv[:argc] {
+		if i > 0 do strings.write_byte(&sb, ',')
+		json_write_str(&sb, a)
+	}
+	strings.write_string(&sb, `],"cwd":`)
+	json_write_str(&sb, cwd)
+	strings.write_byte(&sb, '}')
+	js := strings.to_string(sb)
+	if len(cwd) > 0 && cwd != t.cwd {
+		delete(t.cwd)
+		t.cwd = strings.clone(cwd)
+		g_dterm.index_dirty = true
+	}
+	if js == t.fg_sig do return
+	delete(t.fg_sig)
+	t.fg_sig = strings.clone(js)
+	dt_send(t, .Fg, transmute([]u8)js)
+}
+
+// ── PTY output and exit ──────────────────────────────────────────────────────
+
+@(private = "file")
+dt_read_pty :: proc(t: ^Dterm, buf: []u8) {
+	ts := t.ts
+	if ts.master_fd < 0 do return
+	got := 0
+	for got < DTERM_READ_BUDGET {
+		n := diri_fd_read_nonblock(ts.master_fd, raw_data(buf), i32(len(buf)))
+		if n > 0 {
+			term_feed(ts, buf[:n], 0)
+			got += int(n)
+			if t.conn >= 0 && !t.lagging {
+				if len(t.tx) - t.tx_pos > DTERM_TX_MAX {
+					dt_tx_cut(t) // the app fell behind: when it catches up it gets the screen as it is then
+					t.lagging = true
+				} else {
+					dt_send(t, .Data, buf[:n])
+				}
+			}
+		} else if n < 0 {
+			diri_fd_close(ts.master_fd)
+			ts.master_fd = -1
+			dt_child_ended(t)
+			break
+		} else {
+			break
+		}
+	}
+	if got > 0 {
+		dt_note_output(t)
+		if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
+	}
+}
+
+@(private = "file")
+dt_child_ended :: proc(t: ^Dterm) {
+	ts := t.ts
+	code: i32 = 0
+	if ts.pid > 0 {
+		for _ in 0 ..< 50 {
+			if diri_proc_wait_nonblock(ts.pid, &code) != 0 do break
+			diri_sleep_ms(2)
+		}
+		if diri_proc_wait_nonblock(ts.pid, &code) == 0 do dterm_reap_later(ts.pid)
+	}
+	ts.pid = -1
+	ts.exited = true
+	ts.exit_code = code
+	// An agent that quits drops back to a login shell in the same tab (never a dead pane).
+	if t.agent != .Shell && t.agent != .Generic && len(g_dterm_test_argv) == 0 {
+		ts.headless = true
+		if term_fallback_to_shell(ts) {
+			t.agent = .Shell
+			t.running = true
+			t.exited = false
+			delete(t.resume)
+			t.resume = ""
+			g_dterm.index_dirty = true
+			dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`))
+			dt_send_snapshot(t) // modes were reset here; the app takes the new state whole
+			return
+		}
+	}
+	t.running = false
+	t.exited = true
+	t.exit_code = code
+	c := code
+	dt_send(t, .Exit, ([^]u8)(&c)[:4])
+	g_dterm.index_dirty = true
+}
+
+// ── Thread ────────────────────────────────────────────────────────────────────
+
+Dterm_Pending_Conn :: struct {
+	fd:  i32,
+	buf: [dynamic]u8,
+	at:  i64,
+	eof: bool,
+}
+
+@(private = "file")
+dt_loop :: proc(_: ^thread.Thread) {
+	context = runtime.default_context()
+	pending := make([dynamic]Dterm_Pending_Conn)
+	buf := make([]u8, 16384)
+	defer delete(buf)
+	pfds := make([dynamic]posix.pollfd, 0, 256)
+	defer delete(pfds)
+	for !g_dterm.stop {
+		if g_dterm.park {
+			dterm_save_all()
+			for &p in pending do diri_fd_close(p.fd)
+			clear(&pending)
+			sync.sema_post(&g_dterm.parked)
+			sync.sema_wait(&g_dterm.unpark)
+			continue
+		}
+		clear(&pfds)
+		append(&pfds, posix.pollfd{fd = posix.FD(g_dterm.wake_r), events = {.IN}})
+		if g_dterm.listen_fd >= 0 do append(&pfds, posix.pollfd{fd = posix.FD(g_dterm.listen_fd), events = {.IN}})
+		for &p in pending do append(&pfds, posix.pollfd{fd = posix.FD(p.fd), events = {.IN}})
+		for t in g_dterm.terms {
+			if t.ts != nil && t.ts.master_fd >= 0 {
+				ev: posix.Poll_Event = {.IN}
+				if len(t.tin) > 0 do ev += {.OUT}
+				append(&pfds, posix.pollfd{fd = posix.FD(t.ts.master_fd), events = ev})
+			}
+			if t.conn >= 0 {
+				ev: posix.Poll_Event = {.IN}
+				if len(t.tx) > t.tx_pos || t.lagging do ev += {.OUT}
+				append(&pfds, posix.pollfd{fd = posix.FD(t.conn), events = ev})
+			}
+		}
+		now := dterm_now_ms()
+		timeout: i32 = -1
+		for t in g_dterm.terms {
+			if t.fg_due_ms > 0 do timeout = timeout < 0 ? i32(max(0, t.fg_due_ms - now)) : min(timeout, i32(max(0, t.fg_due_ms - now)))
+			if t.unsaved {
+				due := dt_save_due(t) - now
+				timeout = timeout < 0 ? i32(max(0, due)) : min(timeout, i32(max(0, due)))
+			}
+		}
+		if len(pending) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
+		if len(g_dterm_reap) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
+		_ = posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), timeout)
+
+		// wake pipe: drain
+		wb: [64]u8
+		for diri_fd_read_nonblock(g_dterm.wake_r, &wb[0], 64) > 0 {}
+
+		// new connections
+		if g_dterm.listen_fd >= 0 {
+			for {
+				cfd := diri_uds_accept(g_dterm.listen_fd)
+				if cfd < 0 do break
+				diri_fd_set_cloexec(cfd, 1)
+				append(&pending, Dterm_Pending_Conn{fd = cfd, at = now})
+			}
+		}
+		pi := 0
+		for pi < len(pending) {
+			p := &pending[pi]
+			done := false
+			for {
+				n := diri_fd_read_nonblock(p.fd, &buf[0], i32(len(buf)))
+				if n > 0 {
+					append(&p.buf, ..buf[:n])
+					if len(p.buf) > 64 * 1024 {
+						diri_fd_close(p.fd)
+						done = true
+						break
+					}
+					continue
+				}
+				if n < 0 do p.eof = true // a hello sent just before hanging up still counts
+				break
+			}
+			if !done {
+				if nl := strings.index_byte(string(p.buf[:]), '\n'); nl >= 0 {
+					line := string(p.buf[:nl])
+					rest := p.buf[nl + 1:]
+					done = true
+					v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+					o, is_o := v.(json.Object)
+					if err != .None || !is_o {
+						diri_fd_close(p.fd)
+					} else if json_obj_str(o, "op", "") == "term_attach" {
+						if dt_attach(p.fd, o) {
+							if t := dt_find(json_obj_str(o, "id", "")); t != nil do append(&t.rx, ..rest)
+						} else {
+							diri_fd_close(p.fd)
+						}
+					} else {
+						reply := dt_request(o)
+						bs := transmute([]u8)reply
+						_ = diri_fd_write_all(p.fd, raw_data(bs), i32(len(bs)))
+						nlb := u8('\n')
+						_ = diri_fd_write_all(p.fd, &nlb, 1)
+						diri_fd_close(p.fd)
+					}
+				} else if p.eof || now - p.at > 5000 {
+					diri_fd_close(p.fd)
+					done = true
+				}
+			}
+			if done {
+				delete(p.buf)
+				ordered_remove(&pending, pi)
+			} else {
+				pi += 1
+			}
+		}
+
+		// input first (latency), then output
+		ti := 0
+		for ti < len(g_dterm.terms) {
+			t := g_dterm.terms[ti]
+			if t.conn >= 0 {
+				eof := false
+				for {
+					n := diri_fd_read_nonblock(t.conn, &buf[0], i32(len(buf)))
+					if n > 0 {
+						append(&t.rx, ..buf[:n])
+						continue
+					}
+					eof = n < 0
+					break
+				}
+				dt_handle_frames(t) // a Close sent just before the app hung up still counts
+				if dt_find_index(t) < 0 do continue // ended: the list shifted
+				if eof {
+					dt_drop_conn(t)
+					if t.closed { // closed in the app and the app is gone: no undo left
+						dt_end(t)
+						continue
+					}
+				}
+			}
+			dt_flush_input(t)
+			ti += 1
+		}
+		for t in g_dterm.terms do dt_read_pty(t, buf)
+		now = dterm_now_ms()
+		for t in g_dterm.terms {
+			if t.fg_due_ms > 0 && now >= t.fg_due_ms do dt_fg_check(t)
+			dt_flush(t)
+			if t.unsaved && now >= dt_save_due(t) do dt_save_snapshot(t)
+		}
+		if g_dterm.index_dirty do dt_write_index()
+		ri := 0
+		for ri < len(g_dterm_reap) {
+			code: i32
+			if diri_proc_wait_nonblock(g_dterm_reap[ri], &code) != 0 {
+				unordered_remove(&g_dterm_reap, ri)
+			} else {
+				ri += 1
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+	for &p in pending do diri_fd_close(p.fd)
+	delete(pending)
+}
+
+@(private = "file")
+dt_find_index :: proc(t: ^Dterm) -> int {
+	for x, i in g_dterm.terms do if x == t do return i
+	return -1
+}
+
+@(private = "file")
+dt_wake :: proc() {
+	b := u8(1)
+	if g_dterm.wake_w >= 0 do posix.write(posix.FD(g_dterm.wake_w), &b, 1)
+}
+
+// ── Daemon integration ───────────────────────────────────────────────────────
+
+Dterm_Adopt :: struct {
+	id:        string,
+	master_fd: i32,
+	pid:       i32,
+	running:   bool,
+	exited:    bool,
+	exit_code: i32,
+}
+
+g_dterm_adopt: [dynamic]Dterm_Adopt // filled from a handoff file before dterm_service_start
+g_dterm_adopt_listen: i32 = -1
+
+// Starts the terminal thread. `state_path` decides where terminals are saved; empty = no disk.
+dterm_service_start :: proc(sock_path, state_path: string) -> bool {
+	context.allocator = runtime.heap_allocator() // the terminal thread frees what this allocates
+	if g_dterm.started do return true
+	g_dterm.sock_path = dterm_sock_path(sock_path)
+	g_dterm.boot_time = dterm_boot_time()
+	g_dterm.listen_fd = -1
+	g_dterm.wake_r, g_dterm.wake_w = -1, -1
+	if len(state_path) > 0 {
+		dir := state_path
+		if i := strings.last_index_byte(dir, '/'); i >= 0 do dir = dir[:i]
+		g_dterm.dir = fmt.aprintf("%s/terms", dir)
+		os.make_directory(g_dterm.dir)
+		dt_load_index()
+		dt_remove_stray_snapshots()
+	}
+	// Terminals handed over by the previous build keep running here.
+	for &a in g_dterm_adopt {
+		t := dt_find(a.id)
+		if t == nil {
+			t = new(Dterm)
+			t.id = strings.clone(a.id)
+			t.conn = -1
+			t.ts = term_session_create(96, 30)
+			t.ts.headless = true
+			append(&g_dterm.terms, t)
+		}
+		delete(t.restore_note)
+		t.restore_note = ""
+		t.ts.master_fd = a.master_fd
+		t.ts.pid = a.pid
+		t.running = a.running
+		t.exited = a.exited
+		t.exit_code = a.exit_code
+		t.ts.exited = a.exited
+		t.ts.launch_agent = t.agent
+		t.ts.agent_kind = t.agent
+		t.ts.launch_cwd_len = copy(t.ts.launch_cwd_buf[:], t.launch_cwd)
+		delete(a.id)
+	}
+	clear(&g_dterm_adopt)
+	if g_dterm_adopt_listen >= 0 {
+		g_dterm.listen_fd = g_dterm_adopt_listen
+		g_dterm_adopt_listen = -1
+	} else {
+		lfd := diri_uds_listen(strings.clone_to_cstring(g_dterm.sock_path, context.temp_allocator))
+		if lfd < 0 do return false
+		g_dterm.listen_fd = lfd
+	}
+	diri_fd_set_cloexec(g_dterm.listen_fd, 1)
+	fds: [2]posix.FD
+	if posix.pipe(&fds) != .OK do return false
+	g_dterm.wake_r, g_dterm.wake_w = i32(fds[0]), i32(fds[1])
+	for f in fds {
+		fl := posix.fcntl(f, .GETFL)
+		posix.fcntl(f, .SETFL, fl | posix.O_NONBLOCK)
+		diri_fd_set_cloexec(i32(f), 1)
+	}
+	g_dterm.index_dirty = true
+	g_dterm.th = thread.create(dt_loop)
+	if g_dterm.th == nil do return false
+	g_dterm.started = true
+	thread.start(g_dterm.th)
+	return true
+}
+
+// Daemon exit: save everything; with `kill`, end the processes too (forced stop). Without it the
+// shells get SIGHUP when the masters close, and come back from disk next time.
+dterm_service_stop :: proc(kill: bool) {
+	context.allocator = runtime.heap_allocator() // the terminal thread frees what this allocates
+	if !g_dterm.started do return
+	g_dterm.stop = true
+	dt_wake()
+	thread.join(g_dterm.th)
+	thread.destroy(g_dterm.th)
+	dterm_save_all()
+	for t in g_dterm.terms {
+		if kill && t.ts != nil && t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)
+		if t.conn >= 0 do diri_fd_close(t.conn)
+		t.conn = -1
+	}
+	if g_dterm.listen_fd >= 0 {
+		diri_fd_close(g_dterm.listen_fd)
+		diri_unlink_file(strings.clone_to_cstring(g_dterm.sock_path, context.temp_allocator))
+	}
+	if g_dterm.wake_r >= 0 do diri_fd_close(g_dterm.wake_r)
+	if g_dterm.wake_w >= 0 do diri_fd_close(g_dterm.wake_w)
+	for t in g_dterm.terms do dt_destroy(t)
+	delete(g_dterm.terms)
+	delete(g_dterm.dir)
+	delete(g_dterm.sock_path)
+	g_dterm = {}
+}
+
+// A Mac shutting down sends SIGTERM: the daemon then saves and exits like a stop, so the
+// restart finds every screen as it was.
+g_dterm_sigterm: i32
+
+@(private = "file")
+dt_on_sigterm :: proc "c" (sig: posix.Signal) {
+	g_dterm_sigterm = 1
+}
+
+dterm_catch_sigterm :: proc() {
+	posix.signal(.SIGTERM, dt_on_sigterm)
+}
+
+dterm_sigterm_seen :: proc() -> bool {
+	return sync.atomic_load(&g_dterm_sigterm) != 0
+}
+
+// Live terminals (a process runs in them), for the stop refusal and status.
+dterm_running_count :: proc() -> int {
+	if !g_dterm.started do return 0
+	sync.mutex_lock(&g_dterm.mu)
+	defer sync.mutex_unlock(&g_dterm.mu)
+	n := 0
+	for t in g_dterm.terms do if t.running do n += 1
+	return n
+}
+
+// Handoff, old daemon: park the thread (it saves every snapshot first), then list what the new
+// build must adopt. App connections are closed: the app reattaches and gets a snapshot.
+g_dterm_handoff_fds: [dynamic]i32
+
+dterm_handoff_park :: proc() {
+	if !g_dterm.started || g_dterm.park do return
+	g_dterm.park = true
+	dt_wake()
+	sync.sema_wait(&g_dterm.parked)
+}
+
+// Writes the parked terminals into the handoff file (nothing unless dterm_handoff_park ran).
+dterm_handoff_write :: proc(sb: ^strings.Builder, fds: ^[dynamic]i32) {
+	clear(fds)
+	if !g_dterm.started || !g_dterm.park do return
+	strings.write_string(sb, `,"terms":{"listen_fd":`)
+	fmt.sbprintf(sb, "%d", g_dterm.listen_fd)
+	append(fds, g_dterm.listen_fd)
+	strings.write_string(sb, `,"list":[`)
+	n := 0
+	for t in g_dterm.terms {
+		if t.ts == nil do continue
+		if n > 0 do strings.write_byte(sb, ',')
+		n += 1
+		strings.write_string(sb, `{"id":`)
+		json_write_str(sb, t.id)
+		fmt.sbprintf(sb, `,"master_fd":%d,"pid":%d,"running":%v,"exited":%v,"exit_code":%d}`,
+			t.ts.master_fd, t.ts.pid, t.running, t.exited, t.exit_code)
+		if t.ts.master_fd >= 0 do append(fds, t.ts.master_fd)
+	}
+	strings.write_string(sb, "]}")
+}
+
+// The exec failed: carry on.
+dterm_handoff_unpark :: proc() {
+	if !g_dterm.started || !g_dterm.park do return
+	g_dterm.park = false
+	sync.sema_post(&g_dterm.unpark)
+}
+
+// Handoff, about to exec: app connections are dropped (CLOEXEC), the app reattaches.
+dterm_handoff_close_conns :: proc() {
+	for t in g_dterm.terms do if t.conn >= 0 {
+		diri_fd_close(t.conn)
+		t.conn = -1
+	}
+}
+
+// Handoff, new daemon: read the "terms" object before dterm_service_start.
+dterm_handoff_adopt :: proc(root: json.Object, adopt_fd: proc(fd: int) -> i32) {
+	context.allocator = runtime.heap_allocator() // the terminal thread frees what this allocates
+	to, ok := root["terms"].(json.Object)
+	if !ok do return
+	g_dterm_adopt_listen = adopt_fd(json_obj_int(to, "listen_fd", -1))
+	arr, _ := to["list"].(json.Array)
+	for v in arr {
+		o := v.(json.Object) or_continue
+		id := json_obj_str(o, "id", "")
+		if !dt_id_ok(id) do continue
+		append(&g_dterm_adopt, Dterm_Adopt{
+			id        = strings.clone(id),
+			master_fd = adopt_fd(json_obj_int(o, "master_fd", -1)),
+			pid       = i32(json_obj_int(o, "pid", -1)),
+			running   = json_obj_bool(o, "running", false),
+			exited    = json_obj_bool(o, "exited", false),
+			exit_code = i32(json_obj_int(o, "exit_code", 0)),
+		})
+	}
+}

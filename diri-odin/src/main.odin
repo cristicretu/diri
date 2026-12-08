@@ -153,6 +153,8 @@ Agent_Thread :: struct {
 	status_forced_unread: bool,
 	last_viewed_at:       i64,
 	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
+	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
+	dterm_id_len:         int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -1437,6 +1439,7 @@ app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 }
 
 destroy_all_terminals :: proc(app: ^App_State) {
+	g_dterm_quitting = true // dterm_client.odin: the daemon keeps them
 	for i in 0 ..< MAX_TERM_SESSIONS {
 		if app.terms[i] != nil {
 			term_session_destroy(app.terms[i])
@@ -1865,6 +1868,11 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	}
 	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
 
+	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
+		app.terms[slot] = dts
+		a.term_slot = slot
+		return dts
+	}
 	ts := term_session_create(96, 30, app.dark_mode)
 	use_resume := (len(resume_id) > 0) || (a.diri1_source_len > 0)
 	ok := use_resume ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
@@ -1953,23 +1961,26 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		return idx
 	}
 
-	ts := term_session_create(96, 30, app.dark_mode)
-	if !term_session_spawn(ts, agent, base_cwd) {
-		term_session_destroy(ts)
-		return -1
+	ts: ^Term_Session
+	if len(g_dterm_sock) == 0 { // with a daemon, ensure_terminal_spawned below starts it there
+		ts = term_session_create(96, 30, app.dark_mode)
+		if !term_session_spawn(ts, agent, base_cwd) {
+			term_session_destroy(ts)
+			return -1
+		}
+		app.terms[slot] = ts
 	}
-	app.terms[slot] = ts
 
 	idx := alloc_agent_at_front(app)
 	if idx < 0 {
 		term_session_destroy(ts)
-		app.terms[slot] = nil
+		if ts != nil do app.terms[slot] = nil
 		return -1
 	}
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
 		kind         = .Terminal,
-		term_slot    = slot,
+		term_slot    = ts != nil ? slot : -1,
 		browser_slot = -1,
 		note_slot    = -1,
 		term_agent   = agent,
@@ -1991,6 +2002,10 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	copy(a.title_buf[:tn], title[:tn])
 	a.title_len = tn
 
+	if ts == nil && ensure_terminal_spawned(app, idx) == nil {
+		close_session_at(app, idx, false)
+		return -1
+	}
 	expand_project_if_valid(app, gidx)
 	select_agent(app, idx)
 	analytics_record_session(.Terminal, agent)
@@ -2380,6 +2395,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved}
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
+		dterm_client_mark_closed(app, &saved, true)
 	}
 	if app.client.connected && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
@@ -2434,6 +2450,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.agents[ins] = entry.agent
 		app.agent_count += 1
+		dterm_client_mark_closed(app, &app.agents[ins], false)
 		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
 		// Shift split indices above insertion point cleanly
 		for si in 0 ..< MAX_SPLITS {
@@ -2496,6 +2513,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	}
 	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
 	app.undo_closed_count += 1
+	dterm_client_mark_closed(app, &saved, true)
 
 	if app.client.connected && app.agents[target].kind == .Chat {
 		daemon_client_redo_close(&app.client)
@@ -8192,6 +8210,7 @@ main :: proc() {
 	}
 	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
 	defer daemon_client_destroy(&g_app.client)
+	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
 
 	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),
 	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!

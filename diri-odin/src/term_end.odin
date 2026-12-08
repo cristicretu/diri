@@ -418,6 +418,10 @@ term_end_close_row :: proc(app: ^App_State, idx: int) {
 }
 
 term_end_local_restart :: proc(ts: ^Term_Session) {
+	if ts.dterm {
+		dterm_client_restart(ts) // dterm_client.odin: the daemon starts the shell
+		return
+	}
 	if !term_fallback_to_shell(ts) {
 		ts.exited = true
 		term_end_set(ts, .Quick, 0)
