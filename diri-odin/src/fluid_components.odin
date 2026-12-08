@@ -351,6 +351,8 @@ agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
 	case 10: return th.text                       // Notion monochrome
 	case 11: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
 	case 12: return th.text                       // Vercel monochrome
+	case 13: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
+	case 14: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
 	}
 	return th.text
 }

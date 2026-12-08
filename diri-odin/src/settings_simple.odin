@@ -1,5 +1,6 @@
 package diri
 
+import "core:strings"
 import "core:testing"
 
 // Settings rows: booleans are switches (one click, no popover), everything else a select.
@@ -83,6 +84,19 @@ settings_events_escape :: proc(app: ^App_State) -> bool {
 	return events_view_close_menu(&app.events_view)
 }
 
+// Typing into an Events form field (add source / fix-it) while Settings › Events is on top.
+settings_events_key :: proc(app: ^App_State, ev: Event) -> bool {
+	top, ok := behavior_top_overlay(&app.beh)
+	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != 3 do return false
+	return events_flow_handle_key(&app.events_view, &app.client, ev)
+}
+
+settings_events_text :: proc(app: ^App_State, ev: Event) -> bool {
+	top, ok := behavior_top_overlay(&app.beh)
+	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != 3 do return false
+	return events_flow_handle_text(&app.events_view, ev)
+}
+
 // Label of the Computer use action, or "" when there is nothing to do.
 settings_cua_action :: proc(app: ^App_State) -> string {
 	switch app.computer_use.status {
@@ -107,4 +121,86 @@ test_settings_switch_geometry :: proc(t: ^testing.T) {
 	testing.expect_value(t, sg.row_sel_r[1], Rect{238, 117, 34, 20})
 	testing.expect(t, settings_kind_is_switch(.Sounds))
 	testing.expect(t, !settings_kind_is_switch(.Theme))
+}
+
+// ── Sound previews on Notifications ──
+// "Completion sound" gets a speaker button that plays the exact completion sound (even with the
+// switch off); "Read replies aloud" gets one that reads a sample line. One fixed sound earns no
+// picker: a list of system sounds would add a pref, a popover and a choice nobody asked for.
+
+Settings_Preview :: struct {
+	sound_r: Rect,
+	voice_r: Rect,
+	sound_t: f32, // > 0 while the completion sound plays; clicks then don't restack it
+	voice_t: f32, // grace while speech starts
+}
+
+g_settings_preview: Settings_Preview
+
+SETTINGS_SOUND_SECS :: f32(1.2)
+
+settings_preview_draw :: proc(app: ^App_State, dl: ^Draw_List, k: Settings_Select_Kind, sr: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
+	p := &g_settings_preview
+	#partial switch k {
+	case .Sounds:
+		p.sound_r = Rect{sr.x - 38, sr.y + sr.h * 0.5 - 13, 26, 26}
+		if p.sound_t > 0 {
+			p.sound_t = max(0, p.sound_t - dt)
+			anim = true
+		}
+		settings_preview_button(dl, p.sound_r, p.sound_t > 0, live, mx, my, th)
+		tip(p.sound_r, tr(app.locale, .Snd_Play), "", 41, !live)
+	case .Auto_Speak:
+		p.voice_r = Rect{sr.x - 38, sr.y + sr.h * 0.5 - 13, 26, 26}
+		speaking := p.voice_t > 0 || diri_os_tts_is_speaking()
+		if p.voice_t > 0 do p.voice_t = max(0, p.voice_t - dt)
+		if speaking do anim = true
+		settings_preview_button(dl, p.voice_r, speaking, live, mx, my, th)
+		tip(p.voice_r, tr(app.locale, .Snd_Preview_Voice), "", 42, !live)
+	}
+	return
+}
+
+@(private = "file")
+settings_preview_button :: proc(dl: ^Draw_List, r: Rect, playing, live: bool, mx, my: f32, th: ^Theme) {
+	hov := live && rect_contains(r, mx, my)
+	if playing {
+		draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	} else if hov {
+		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	}
+	draw_ui_icon(dl, .Volume_Max, r.x + r.w * 0.5, r.y + r.h * 0.5, 13.5, playing || hov ? th.text : th.text_muted)
+}
+
+settings_preview_click :: proc(loc: Locale, tts_rate: f32, x, y: f32) -> bool {
+	p := &g_settings_preview
+	if p.sound_r.w > 0 && rect_contains(p.sound_r, x, y) {
+		if p.sound_t <= 0 {
+			diri_os_play_alert_sound()
+			p.sound_t = SETTINGS_SOUND_SECS
+		}
+		return true
+	}
+	if p.voice_r.w > 0 && rect_contains(p.voice_r, x, y) {
+		if p.voice_t > 0 || diri_os_tts_is_speaking() {
+			diri_os_tts_stop()
+			p.voice_t = 0
+		} else {
+			diri_os_tts_speak(strings.clone_to_cstring(tr(loc, .Snd_Sample), context.temp_allocator), tts_rate)
+			p.voice_t = 0.4
+		}
+		return true
+	}
+	return false
+}
+
+@(test)
+test_settings_sound_preview_does_not_restack :: proc(t: ^testing.T) {
+	saved := g_settings_preview
+	defer g_settings_preview = saved
+	g_settings_preview = {}
+	g_settings_preview.sound_r = Rect{0, 0, 26, 26}
+	g_settings_preview.sound_t = 0.5 // already playing
+	testing.expect(t, settings_preview_click(.EN, 1.0, 10, 10))
+	testing.expect_value(t, g_settings_preview.sound_t, f32(0.5))
 }
