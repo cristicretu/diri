@@ -314,7 +314,7 @@ analytics_new_install :: proc(out: ^[36]u8) {
 	}
 }
 
-analytics_random_session_id :: proc(buf: []u8) -> string {
+analytics_random_session_id :: proc(buf: []u8, _: int) -> string {
 	raw: [6]u8
 	crypto.rand_bytes(raw[:])
 	return fmt.bprintf(buf, "s_%x", raw[:])
@@ -330,7 +330,7 @@ analytics_day_string :: proc(day: i64, buf: []u8) -> string {
 // itself. The first line is 1.0's batch header plus `app`; records keep the recorder's
 // key order (t, seq, p, pid, k, s, f) so they take the Worker's fast path.
 
-Analytics_Id_Fn :: #type proc(buf: []u8) -> string
+Analytics_Id_Fn :: #type proc(buf: []u8, n: int) -> string // n: the record's index in the batch
 
 analytics_build_batch :: proc(
 	s: ^Analytics_Store,
@@ -390,7 +390,7 @@ analytics_build_batch :: proc(
 					if emitted >= ANALYTICS_MAX_SESSION_RECS do break emit
 					rec_open(&recs, now_ms, &seq, "session.spawn")
 					strings.write_string(&recs, "\"session\":")
-					json_write_str(&recs, session_id(ibuf[:]))
+					json_write_str(&recs, session_id(ibuf[:], emitted + 1))
 					fmt.sbprintf(&recs, ",\"agent\":\"%s\",\"kind\":\"%s\",\"mode\":\"fresh\"}}}}\n", ANALYTICS_AGENT_IDS[a], ANALYTICS_KIND_NAMES[k])
 					emitted += 1
 					lines += 1
@@ -680,9 +680,7 @@ analytics_send_done :: proc "c" (_: rawptr) {
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 @(private = "file")
-test_session_id :: proc(buf: []u8) -> string {
-	@(static) n: int
-	n += 1
+test_session_id :: proc(buf: []u8, n: int) -> string {
 	return fmt.bprintf(buf, "s_%012d", n)
 }
 
@@ -768,9 +766,7 @@ test_analytics_env_and_build_gates :: proc(t: ^testing.T) {
 
 @(test)
 test_analytics_no_send_in_tests :: proc(t: ^testing.T) {
-	saved := g_analytics
-	defer g_analytics = saved
-	g_analytics = {}
+	// Every hook is a no-op under ODIN_TEST, so the global is only read here, never written.
 	analytics_start("2.0.0", "1")
 	testing.expect(t, !g_analytics.loaded && !g_analytics.live, "tests never read ~/.diri-odin or arm sending")
 	analytics_record_session(.Chat, .Claude)
