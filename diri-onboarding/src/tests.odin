@@ -269,16 +269,32 @@ test_writes_only_under_onboarding_dir :: proc(t: ^testing.T) {
 			testing.expect_value(t, diri.theme_editor_is_open(), s == .Look)
 		}
 	}
-	// The inline editor: drag the main colour, which makes the theme your own.
+	// Presets and your theme are either/or: a preset shows no editor; "Your theme" makes one from
+	// the last preset and reveals the editor; picking a preset again keeps it but doesn't use it.
 	set_section(.Look)
+	activate(ID_SWATCH + 1)
 	_ = frame_n(quads, qcap, nil, 30)
+	testing.expect(t, !g.choices.custom && g.choices.custom_count == 0)
+	testing.expect(t, g.editor_vis.h == 0, "no editor under a preset")
+	activate(ID_SWATCH_CUSTOM)
+	_ = frame_n(quads, qcap, nil, 30)
+	testing.expect(t, g.choices.custom && g.choices.custom_count == 1)
+	testing.expect(t, g.editor_vis.h > 0, "editor revealed for your theme")
+	testing.expect(t, diri.g_te.seed.grain > 0 && diri.g_te.seed.intensity >= LOOK_INTENSITY_MIN, "sliders start visible")
+	before_drag := g.choices.custom_theme.seed
 	v := g.editor_vis
 	x0 := v.x + 12 + diri.g_te.seed.pts[0][0] * (v.w - 24)
 	y0 := v.y + 10 + (1 - diri.g_te.seed.pts[0][1]) * diri.TE_CANVAS_H
 	_ = frame_n(quads, qcap, {{kind = .Mouse_Down, x = x0, y = y0}}, 1)
 	_ = frame_n(quads, qcap, {{kind = .Mouse_Move, x = v.x + 40, y = v.y + 60}}, 1)
 	_ = frame_n(quads, qcap, {{kind = .Mouse_Up, x = v.x + 40, y = v.y + 60}}, 1)
-	testing.expect(t, g.choices.custom && g.choices.custom_count == 1, "dragging in the editor makes a custom theme")
+	testing.expect(t, g.choices.custom_theme.seed.pts[0] != before_drag.pts[0], "dragging edits your theme")
+	activate(ID_SWATCH + 2)
+	_ = frame_n(quads, qcap, nil, 30)
+	testing.expect(t, !g.choices.custom && g.choices.preset == .Catppuccin && g.choices.custom_count == 1)
+	activate(ID_SWATCH_CUSTOM)
+	_ = frame_n(quads, qcap, nil, 30)
+	testing.expect(t, g.choices.custom)
 	go_chapter(1)
 	_ = frame_n(quads, qcap, nil, 2)
 	testing.expect(t, !diri.theme_editor_is_open())

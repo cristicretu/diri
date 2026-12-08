@@ -155,6 +155,8 @@ render_main :: proc(out: string) -> int {
 	g.choices.mode = .Dark
 	set_section(.Look)
 	r_settle(&r)
+	activate(ID_SWATCH_CUSTOM)
+	r_settle(&r)
 	{
 		v := g.editor_vis
 		x0 := v.x + 12 + diri.g_te.seed.pts[0][0] * (v.w - 24)
@@ -174,14 +176,46 @@ render_main :: proc(out: string) -> int {
 	set_section(.Layout)
 	r_settle(&r)
 
-	// The editor at its starting sliders on a coloured preset, both appearances.
+	// Look: a preset (no editor), then "Your theme" (the editor, starting from that preset).
 	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
+		mn := mode == .Dark ? "dark" : "light"
 		g.choices = choices_default()
 		g.choices.mode = mode
 		g.choices.preset = .Rose_Pine
-		r_section(&r, .Look, 0, fmt.tprintf("variant-look-defaults-rose-pine-%s", mode == .Dark ? "dark" : "light"))
+		r_section(&r, .Look, 0, fmt.tprintf("variant-look-preset-rose-pine-%s", mn))
+		activate(ID_SWATCH_CUSTOM)
+		for k in 0 ..< 3 {
+			dl, th := r_frame(&r, nil, k == 0 ? 0.0001 : 0.05)
+			r_png(&r, &dl, fmt.tprintf("variant-look-reveal-%d-%s", k, mn), RENDER_W, RENDER_H, &th)
+			free_all(context.temp_allocator)
+		}
+		r_settle(&r)
+		dl, th := r_frame(&r, nil, 0.0001)
+		r_png(&r, &dl, fmt.tprintf("variant-look-your-theme-%s", mn), RENDER_W, RENDER_H, &th)
+		free_all(context.temp_allocator)
 		set_section(.Layout)
 		r_settle(&r)
+	}
+
+	// Every sound from the first chapter to Done, as someone moving through would hear it.
+	{
+		rate := f32(SYNTH_RATE)
+		all := make([dynamic]f32)
+		defer delete(all)
+		put :: proc(all: ^[dynamic]f32, kind: Sfx, index: int, gap: f32) {
+			snd := synth_sfx(kind, index, 1)
+			for v in snd do append(all, v * SFX_VOL[kind])
+			delete(snd)
+			for _ in 0 ..< int(gap * f32(SYNTH_RATE)) * 2 do append(all, 0)
+		}
+		for k in 1 ..< len(Section) {
+			put(&all, .Next, k, 0.55)
+			if k == 2 do put(&all, .Back, 1, 0.55)
+			if k == 2 do put(&all, .Next, 2, 0.55)
+		}
+		put(&all, .Done, 0, 0.3)
+		_ = rate
+		_ = write_wav(fmt.tprintf("%s/sounds-chapters-to-done.wav", out), all[:], SYNTH_RATE)
 	}
 
 	// Other choices, seen where they matter.

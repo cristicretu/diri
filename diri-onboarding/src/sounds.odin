@@ -29,6 +29,10 @@ sfx_last: [Sfx]f32
 @(private = "file")
 PENTA := [7]f32{587.33, 659.26, 739.99, 880.0, 987.77, 1174.66, 1318.51}
 
+// One note per chapter, D5 up the D major scale to F#6 on the last one; Done's D major chord
+// then lands under it, so the climb resolves.
+SCALE := [10]f32{587.33, 659.26, 739.99, 783.99, 880.0, 987.77, 1108.73, 1174.66, 1318.51, 1479.98}
+
 sfx :: proc(kind: Sfx, index := 0) {
 	if g.muted || g.headless do return
 	if g.elapsed - sfx_last[kind] < SFX_GAP[kind] && sfx_last[kind] > 0 do return
@@ -49,11 +53,14 @@ synth_sfx :: proc(kind: Sfx, index: int, detune: f32, allocator := context.alloc
 	E6 :: f32(1318.51)
 	switch kind {
 	case .Next:
-		bell(out, rate, 0, A5 * detune, 0.16, -0.1, 0.05)
-		bell(out, rate, 0.045, D6 * detune, 0.14, 0.1, 0.06)
+		// Climbs the D major scale toward the finish: the step below, then this chapter's note.
+		k := clamp(index, 1, len(SCALE) - 1)
+		bell(out, rate, 0, SCALE[k - 1] * detune, 0.1, -0.15, 0.04)
+		bell(out, rate, 0.045, SCALE[k] * detune, 0.15, 0.1, 0.07)
 	case .Back:
-		bell(out, rate, 0, D6 * detune, 0.14, 0.1, 0.05)
-		bell(out, rate, 0.045, A5 * detune, 0.16, -0.1, 0.06)
+		k := clamp(index, 0, len(SCALE) - 2)
+		bell(out, rate, 0, SCALE[k + 1] * detune, 0.1, 0.15, 0.04)
+		bell(out, rate, 0.045, SCALE[k] * detune, 0.15, -0.1, 0.07)
 	case .Toggle:
 		bell(out, rate, 0, FS5 * detune, 0.16, 0, 0.04)
 	case .Swatch:
@@ -61,8 +68,10 @@ synth_sfx :: proc(kind: Sfx, index: int, detune: f32, allocator := context.alloc
 	case .Tick:
 		bell(out, rate, 0, E6 * detune, 0.12, 0.2, 0.025)
 	case .Done:
-		notes := [4]f32{D5, FS5, A5, D6}
-		for f, k in notes do bell(out, rate, f32(k) * 0.07, f * detune, 0.12, -0.3 + f32(k) * 0.2, 0.45)
+		// The tonic underneath, then the full chord up to where the last chapter left off.
+		bell(out, rate, 0, D5 * 0.25 * detune, 0.1, 0, 0.8)
+		notes := [5]f32{D5, FS5, A5, D6, 1479.98}
+		for f, k in notes do bell(out, rate, f32(k) * 0.06, f * detune, 0.11, -0.3 + f32(k) * 0.15, 0.5)
 		bell(out, rate, 0.28, D5 * 0.5 * detune, 0.08, 0, 0.6)
 		reverb(out, rate, 0.35)
 	}

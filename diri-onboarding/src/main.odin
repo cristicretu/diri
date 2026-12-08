@@ -75,7 +75,7 @@ App :: struct {
 	audio_fade:   bool,
 	audio_vol:    f32,
 
-	look_seed0:   diri.Theme_Seed, // what the inline editor opened with
+	look_t:       f32, // 0 = preset row showing .. 1 = editor revealed
 	editor_dy:    f32,
 	editor_vis:   diri.Rect,
 
@@ -214,8 +214,10 @@ sync_theme_store :: proc() {
 	g.dapp.locale = g.choices.locale
 }
 
+// Either a preset or your own theme, never a mix: the editor's live preview only shows while
+// "Your theme" is the choice.
 current_theme :: proc() -> diri.Theme {
-	if diri.theme_editor_is_open() {
+	if g.choices.custom && diri.theme_editor_is_open() {
 		return diri.theme_current(g.dapp) // the editor's live preview, sliders and all
 	}
 	if g.choices.custom && g.choices.custom_count > 0 {
@@ -225,28 +227,26 @@ current_theme :: proc() -> diri.Theme {
 	return diri.theme_build(g.choices.preset, resolved_dark(g.choices.mode), true)
 }
 
-@(private = "file")
-seed_key :: proc(s: diri.Theme_Seed) -> diri.Theme_Seed {
-	k := s
-	k.mode = .Auto
-	return k
-}
-
-// The Look chapter keeps Odin's editor open. It starts from the chosen theme: the custom one,
-// or the selected preset's harmony.
+// The editor only ever edits your theme. It opens on it when it exists; the first time, it starts
+// from the last preset picked, with the sliders at their defaults. Presets are never changed.
 look_editor_open :: proc() {
+	c := &g.choices
 	sync_theme_store()
-	fresh := !(g.choices.custom && g.choices.custom_count > 0)
-	diri.theme_editor_open(g.dapp, fresh ? -1 : 0)
-	diri.g_te.seed.mode = g.choices.mode
-	if fresh do look_slider_defaults(&diri.g_te.seed)
+	if c.custom_count > 0 {
+		diri.g_themes.selected = 0
+		diri.theme_editor_open(g.dapp, 0)
+	} else {
+		diri.g_themes.selected = -1
+		diri.theme_editor_open(g.dapp, -1)
+		diri.g_te.seed = diri.theme_preset_seed(int(c.preset), c.mode)
+		look_slider_defaults(&diri.g_te.seed)
+	}
 	diri.g_themes.preview = diri.g_te.seed
-	g.look_seed0 = diri.g_te.seed
 }
 
-// Where the three sliders start for a preset or a new theme, so none of them opens looking empty:
-// the colour visibly tints the window, the grain shows, and a little of the desktop comes through.
-// Presets that already ask for more colour keep theirs.
+// Where the three sliders start for a new theme, so none of them opens looking empty: the colour
+// visibly tints the window, the grain shows, and a little of the desktop comes through. Presets
+// whose seed already asks for more colour keep theirs.
 LOOK_INTENSITY_MIN :: f32(0.55)
 LOOK_GRAIN :: f32(0.3)
 LOOK_CLEAR :: f32(0.3)
@@ -255,6 +255,28 @@ look_slider_defaults :: proc(s: ^diri.Theme_Seed) {
 	s.intensity = max(s.intensity, LOOK_INTENSITY_MIN)
 	if s.grain <= 0 do s.grain = LOOK_GRAIN
 	s.clear = LOOK_CLEAR
+}
+
+// "Your theme" picked: create it on first pick (from the last preset), then edit it.
+look_pick_custom :: proc() {
+	c := &g.choices
+	if c.custom do return
+	look_editor_close()
+	look_editor_open()
+	c.custom = true
+	c.mode = diri.g_te.seed.mode
+	if c.custom_count == 0 {
+		c.custom_theme.seed = diri.g_te.seed
+		finalize_custom()
+	}
+}
+
+// A preset picked: the editor goes away; your theme is kept for later but not used.
+look_pick_preset :: proc(p: diri.Theme_Preset) {
+	c := &g.choices
+	if c.custom do finalize_custom()
+	c.custom = false
+	c.preset = p
 }
 
 look_editor_reopen :: proc() {
@@ -272,22 +294,14 @@ look_editor_close :: proc() {
 	if g.choices.custom do finalize_custom()
 }
 
-// Every frame in Look: the editor's appearance toggle is the appearance; moving anything else
-// makes the theme your own.
+// Every frame in Look while your theme is chosen: what the editor shows is your theme, and its
+// appearance toggle is the appearance.
 look_editor_sync :: proc() {
 	te := &diri.g_te
-	if !te.open do return
 	c := &g.choices
+	if !te.open || !c.custom do return
 	c.mode = te.seed.mode
-	if seed_key(te.seed) != seed_key(g.look_seed0) {
-		if !c.custom || c.custom_count == 0 {
-			c.custom = true
-			if c.custom_count == 0 do finalize_custom()
-		}
-		c.custom_theme.seed = te.seed
-	} else if c.custom {
-		c.custom_theme.seed.mode = te.seed.mode
-	}
+	c.custom_theme.seed = te.seed
 }
 
 // Gives the custom theme its id and generated name, exactly as Odin's theme store would.
@@ -497,7 +511,7 @@ set_section :: proc(s: Section) {
 
 go_to :: proc(s: Section) {
 	if s == g.section do return
-	sfx(int(s) > int(g.section) ? .Next : .Back)
+	sfx(int(s) > int(g.section) ? .Next : .Back, int(s))
 	set_section(s)
 }
 
@@ -542,7 +556,7 @@ handle_event :: proc(ev: diri.Event, w, h: f32) {
 
 	// The inline theme editor gets pointer events over itself, and all of them mid-drag.
 	te := &diri.g_te
-	if diri.theme_editor_is_open() {
+	if diri.theme_editor_is_open() && g.choices.custom {
 		dragging := te.drag_pt >= 0 || te.slider_drag > 0
 		over := diri.rect_contains(g.editor_vis, ev.x, ev.y)
 		fwd := false
@@ -601,6 +615,12 @@ handle_event :: proc(ev: diri.Event, w, h: f32) {
 
 step_springs :: proc(dt: f32) -> bool {
 	anim := false
+	// The editor's reveal: 0.2 s either way.
+	lt := f32(g.choices.custom ? 1 : 0)
+	if g.look_t != lt {
+		g.look_t = lt > g.look_t ? min(lt, g.look_t + dt / 0.2) : max(lt, g.look_t - dt / 0.2)
+		anim = true
+	}
 	g.wheel_quiet += dt
 	if g.wheel_locked && g.wheel_quiet > 0.25 {
 		g.wheel_locked = false

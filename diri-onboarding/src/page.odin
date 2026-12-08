@@ -44,6 +44,7 @@ scene_for :: proc(s: Section) -> Scene {
 }
 
 Seg :: enum u8 {
+	Mode,
 	Side,
 	Density,
 	Lang,
@@ -53,6 +54,7 @@ Seg :: enum u8 {
 seg_value :: proc(s: Seg) -> int {
 	c := &g.choices
 	switch s {
+	case .Mode:    return int(c.mode)
 	case .Side:    return c.sidebar_right ? 1 : 0
 	case .Density: return c.compact ? 1 : 0
 	case .Lang:    return int(c.locale)
@@ -92,20 +94,18 @@ activate :: proc(id: int) {
 		sfx(.Toggle)
 	case id >= ID_SWATCH && id < ID_SWATCH + 6:
 		sfx(.Swatch, id - ID_SWATCH)
-		c.preset = diri.Theme_Preset(id - ID_SWATCH)
-		c.custom = false
-		look_editor_reopen()
+		look_pick_preset(diri.Theme_Preset(id - ID_SWATCH))
 	case id == ID_SWATCH_CUSTOM:
 		if !c.custom {
 			sfx(.Swatch, 6)
-			c.custom = true
-			look_editor_reopen()
+			look_pick_custom()
 		}
 	case id >= ID_SEG && id < ID_SEG + len(Seg) * 4:
 		s := Seg((id - ID_SEG) / 4)
 		v := (id - ID_SEG) % 4
 		if v != seg_value(s) do sfx(.Toggle)
 		switch s {
+		case .Mode:    c.mode = diri.Theme_Mode(v)
 		case .Side:    c.sidebar_right = v == 1
 		case .Density: c.compact = v == 1
 		case .Lang:    c.locale = diri.Locale(v)
@@ -335,7 +335,18 @@ draw_chapter :: proc(c: ^Ctx, s: Section, y0: f32, live: bool) -> f32 {
 	case .Look:
 		y += heading(c, t(.Look_Title), y) + 16
 		y += swatch_row(c, y) + 14
-		y += look_editor(c, y, live)
+		// Below the swatches: a preset's appearance, or your theme's editor. Never both.
+		// One hands over to the other: the row leaves in the first 40%, the editor arrives after.
+		lt := look_reveal()
+		row_a := 1 - clamp(lt / 0.4, 0, 1)
+		ed_a := ease_out((lt - 0.3) / 0.7)
+		if row_a > 0 {
+			c0 := c.dl.count
+			_ = seg_row(c, .Mode, t(.Row_Mode), {t(.Mode_Auto), t(.Mode_Light), t(.Mode_Dark)}, y - 6)
+			quads_fade(c.dl, c0, row_a, -6 * (1 - row_a))
+			if lt > 0.2 do drop_hits(ID_SEG + int(Seg.Mode) * 4, 3)
+		}
+		y += look_editor(c, y, live, ed_a)
 
 	case .Layout:
 		y += heading(c, t(.Layout_Title), y) + 14
@@ -457,40 +468,60 @@ import_row :: proc(c: ^Ctx, src: Source, y: f32) -> f32 {
 	return h
 }
 
+// The six presets, then "Your theme": your own theme's swatch, or "+" before it exists.
 swatch_row :: proc(c: ^Ctx, y: f32) -> f32 {
 	th := c.th
 	dl := c.dl
 	row_h: f32 = 30
 	dark := th.dark
-	n := 6 + (g.choices.custom ? 1 : 0)
 	sw: f32 = 24
 	gap: f32 = 10
 	x := c.x + 1
-	label := ""
+	cc := &g.choices
 	preset_names := [6]diri.Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
-	if !g.choices.custom do label = diri.tr(g.choices.locale, preset_names[int(g.choices.preset)])
-	for i in 0 ..< n {
-		r := diri.Rect{x + f32(i) * (sw + gap), y + (row_h - sw) * 0.5, sw, sw}
+	label := cc.custom ? t(.Your_Theme) : diri.tr(cc.locale, preset_names[int(cc.preset)])
+	for i in 0 ..< 7 {
+		// A little more room before "Your theme", so the two kinds read as two groups.
+		r := diri.Rect{x + f32(i) * (sw + gap) + (i == 6 ? 8 : 0), y + (row_h - sw) * 0.5, sw, sw}
 		hr := diri.rect_inset(r, -4)
 		if i < 6 {
 			id := ID_SWATCH + i
 			hit_add(id, hr)
 			bt := diri.theme_build(diri.Theme_Preset(i), dark, true)
-			sel := !g.choices.custom && int(g.choices.preset) == i
+			sel := !cc.custom && int(cc.preset) == i
 			diri.theme_swatch_paint(dl, r, diri.opaque_color(bt.surfaces[1]), bt.primary_bg, sel, g.hover_id == id, th)
-			if g.hover_id == id do label = diri.tr(g.choices.locale, preset_names[i])
-		} else {
-			id := ID_SWATCH_CUSTOM
-			hit_add(id, hr)
-			seed := g.choices.custom_theme.seed
-			dt := diri.theme_derive(seed, resolved_dark(seed.mode))
-			diri.theme_swatch_paint(dl, r, diri.opaque_color(dt.surfaces[0]), dt.primary_bg, true, g.hover_id == id, th)
-			label = t(.Your_Theme)
+			if g.hover_id == id do label = diri.tr(cc.locale, preset_names[i])
+			continue
 		}
+		id := ID_SWATCH_CUSTOM
+		hit_add(id, hr)
+		hov := g.hover_id == id
+		if cc.custom_count > 0 {
+			seed := cc.custom_theme.seed
+			if cc.custom && diri.theme_editor_is_open() do seed = diri.g_te.seed
+			dt := diri.theme_derive(seed, resolved_dark(seed.mode))
+			diri.theme_swatch_paint(dl, r, diri.opaque_color(dt.surfaces[0]), dt.primary_bg, cc.custom, hov, th)
+		} else {
+			diri.draw_rect(dl, r, hov ? th.hover_fill : diri.Color{0, 0, 0, 0}, r.w * 0.5, hov ? th.border_strong : th.border, 1)
+			diri.draw_plus_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, hov ? th.text : th.text_muted, 4.5)
+		}
+		if hov do label = t(.Your_Theme)
 	}
-	lx := x + f32(n) * (sw + gap) + 6
+	lx := x + 7 * (sw + gap) + 8 + 6
 	diri.draw_text_centered_y(dl, label, lx, diri.Rect{lx, y, c.x + c.w - lx, row_h}, 13, th.text_muted)
 	return row_h
+}
+
+// Eased 0..1 of the editor's reveal.
+look_reveal :: proc() -> f32 {
+	return g.reduce ? (g.choices.custom ? 1 : 0) : g.look_t
+}
+
+// Removes hit targets (for controls faded out under the editor).
+drop_hits :: proc(first, n: int) {
+	for i in 0 ..< g.hit_n {
+		if g.hits[i].id >= first && g.hits[i].id < first + n do g.hits[i].id = -1
+	}
 }
 
 seg_row :: proc(c: ^Ctx, s: Seg, label: string, opts: []string, y: f32) -> f32 {
@@ -528,8 +559,9 @@ editor_space :: proc() -> (w, h: f32) {
 	return COL_X - diri.TE_PAD + diri.TE_W + 20, 4000
 }
 
-look_editor :: proc(c: ^Ctx, y: f32, live: bool) -> f32 {
-	if !live || g.measuring || !diri.theme_editor_is_open() do return LOOK_EDITOR_H
+look_editor :: proc(c: ^Ctx, y: f32, live: bool, reveal: f32) -> f32 {
+	g.editor_vis = {}
+	if !live || g.measuring || !diri.theme_editor_is_open() || reveal <= 0.001 do return LOOK_EDITOR_H
 	dl := c.dl
 	ew, eh := editor_space()
 	dy := y - TE_CANVAS_Y
@@ -539,7 +571,9 @@ look_editor :: proc(c: ^Ctx, y: f32, live: bool) -> f32 {
 	_ = diri.theme_editor_draw(dl, g.dapp, c.th, ew, eh, g.dt, &ime)
 	dl.clip = old
 	panel := diri.Rect{COL_X - diri.TE_PAD, TE_TOP_AT, diri.TE_W, 0}
-	vis := diri.Rect{COL_X - 12, y - 10, diri.TE_W - diri.TE_PAD * 2 + 24, LOOK_EDITOR_H + 14}
+	// Revealed top-down: the clip grows with the reveal, the content fades and rises 8 pt into place.
+	vis := diri.Rect{COL_X - 12, y - 10, diri.TE_W - diri.TE_PAD * 2 + 24, (LOOK_EDITOR_H + 14) * reveal}
+	dy += 8 * (1 - reveal)
 	for i in c0 ..< dl.count {
 		q := &dl.quads[i]
 		// The panel's own surface, shadow and underlay span the whole panel width.
@@ -548,6 +582,8 @@ look_editor :: proc(c: ^Ctx, y: f32, live: bool) -> f32 {
 			q.border_a = 0
 			continue
 		}
+		q.a *= reveal
+		q.border_a *= reveal
 		q.y += dy
 		q.fade_y0 += dy
 		q.fade_y1 += dy
