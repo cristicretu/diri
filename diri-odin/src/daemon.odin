@@ -9,8 +9,10 @@ import "core:testing"
 import "core:time"
 
 Daemon_Client_Conn :: struct {
-	fd:     i32,
-	rx_buf: [dynamic]u8,
+	fd:       i32,
+	rx_buf:   [dynamic]u8,
+	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet
+	out_dead: bool,
 }
 
 Daemon_Tool_Step_Ref :: struct {
@@ -227,6 +229,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 
 daemon_send_line :: proc(fd: i32, line: string) -> bool {
 	if fd < 0 do return false
+	if ok, handled := daemon_out_try_send(fd, line); handled do return ok // daemon_out.odin
 	bytes := transmute([]u8)line
 	if diri_fd_write_all(fd, raw_data(bytes), i32(len(bytes))) != 0 do return false
 	nl := u8('\n')
@@ -234,16 +237,9 @@ daemon_send_line :: proc(fd: i32, line: string) -> bool {
 }
 
 daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
-	i := 0
-	for i < len(d.clients) {
-		if !daemon_send_line(d.clients[i].fd, line) {
-			diri_fd_close(d.clients[i].fd)
-			delete(d.clients[i].rx_buf)
-			ordered_remove(&d.clients, i)
-		} else {
-			i += 1
-		}
-	}
+	// Never removes clients here (callers may be iterating them); daemon_out_reap closes the
+	// dead ones at the end of the loop turn.
+	for &c in d.clients do _ = daemon_send_line(c.fd, line)
 }
 
 daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
@@ -2324,6 +2320,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	d.listen_fd = -1
 	d.sock_path = sock_path
 	d.state_path = state_path
+	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
+	defer g_daemon_out = nil
 	store_state_init(&d.state)
 	events_engine_init(
 		&d.events,
@@ -2369,6 +2367,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		return 1
 	}
 	d.listen_fd = lfd
+	out_pending := false
 
 	poll_fds: [128]i32
 	poll_ready: [128]u8
@@ -2412,7 +2411,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
-		_ = diri_fd_poll(&poll_fds[0], nfds, timeout_ms, &poll_ready[0])
+		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
+		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
 
 		// 1. Accept any new GUI / TUI clients
 		if poll_ready[0] != 0 {
@@ -2436,7 +2436,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				continue
 			}
 			closed := false
-			for {
+			cfd := d.clients[ci].fd
+			read_loop: for {
 				n := diri_fd_read_nonblock(d.clients[ci].fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
 				if n > 0 {
 					append(&d.clients[ci].rx_buf, ..rx_tmp[:n])
@@ -2457,6 +2458,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 							clear(&d.clients[ci].rx_buf)
 						}
 						daemon_handle_client_line(&d, d.clients[ci].fd, line)
+						// A broadcast inside that line may have dropped clients (this one included):
+						// find this connection again before touching d.clients[ci].
+						if ci >= len(d.clients) || d.clients[ci].fd != cfd {
+							ci = daemon_client_index(&d, cfd)
+							if ci < 0 do break read_loop
+						}
 					}
 				} else if n < 0 {
 					closed = true
@@ -2468,6 +2475,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
+				delete(d.clients[ci].tx)
 				ordered_remove(&d.clients, ci)
 			} else {
 				ci += 1
@@ -2556,8 +2564,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			daemon_broadcast_events_state(&d)
 		}
 
+		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)
+		out_pending = daemon_out_flush(&d)
+		daemon_out_reap(&d)
+
 		free_all(context.temp_allocator)
 	}
+	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 
 	diri_unlink_file(csock)
 	return 0
