@@ -4,12 +4,12 @@ package diri
 // behind it while you drag). Opened from Settings › Appearance ("+" or the selected custom
 // swatch). Layout, top to bottom:
 //
-//   name field
-//   colour canvas: x = hue, y = vivid → grey; 1-3 draggable dots (first = accent and sheet,
-//                  second = sidebar, third = syntax keywords)
+//   name field (follows the colours until you type a name of your own)
+//   colour canvas: x = hue, y = vivid → grey; 1-3 linked dots (first = accent and sheet,
+//                  second = sidebar, third = syntax keywords). Dragging any dot moves the set.
 //   −  [auto | light | dark]  +
-//   ‹  six preset swatches  ›
-//   intensity: a wave whose amplitude is the value
+//   three sliders, each track drawn as what it does: intensity (a wave whose amplitude is the
+//   value), grain (a speckled stroke), transparency (a stroke that thins to an outline)
 //   Delete            Cancel  Done
 //
 // Pointer drags spring-follow (dots lag a touch and lift while held); keyboard changes apply
@@ -17,6 +17,7 @@ package diri
 // Every change re-derives the theme (themes.odin, ~30 us) through the preview seed.
 
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:testing"
 
@@ -24,7 +25,8 @@ TE_W :: f32(340)
 TE_PAD :: f32(16)
 TE_CANVAS_H :: f32(184)
 TE_DOT_R :: f32(9)
-TE_PRESETS_PER_PAGE :: 6
+TE_SL_H :: f32(24)
+TE_SL_GAP :: f32(4)
 
 Te_Focus :: enum u8 {
 	None,
@@ -33,11 +35,18 @@ Te_Focus :: enum u8 {
 	Remove,
 	Add,
 	Mode,
-	Presets,
 	Intensity,
+	Grain,
+	Clear,
 	Delete,
 	Cancel,
 	Done,
+}
+
+Te_Slider :: enum u8 {
+	Intensity,
+	Grain,
+	Clear,
 }
 
 Theme_Editor :: struct {
@@ -45,26 +54,22 @@ Theme_Editor :: struct {
 	editing:       int, // index in g_themes, -1 = new theme
 	seed:          Theme_Seed,
 	name:          Text_Field,
+	name_auto:     bool, // the field shows the generated name and follows the colours
 	focus:         Te_Focus,
 	focus_visible: bool, // keyboard navigation shows rings; a click hides them
 	active_pt:     int,
 	drag_pt:       int, // -1 = none
-	slider_drag:   bool,
+	drag_base:     [THEME_MAX_POINTS][2]f32, // the set when the drag began: moves are relative to it
+	slider_drag:   int, // Te_Slider + 1, 0 = none
 	dot_x, dot_y:  [THEME_MAX_POINTS]Spring,
 	dot_lift:      [THEME_MAX_POINTS]Spring,
-	preset_page:   int,
-	preset_sel:    int, // -1 = none (the seed was moved off the preset)
 	pressed:       Te_Focus,
 	scale:         Spring,
 	win_w, win_h:  f32,
 	mx, my:        f32,
-	// Preset swatch colours for the visible page, re-derived when the page or mode changes.
-	sw_key:        u32,
-	sw_bg:         [TE_PRESETS_PER_PAGE]Color,
-	sw_acc:        [TE_PRESETS_PER_PAGE]Color,
 }
 
-g_te := Theme_Editor{drag_pt = -1, preset_sel = -1}
+g_te := Theme_Editor{drag_pt = -1}
 
 // ── Copy (kept here so the shared i18n tables stay untouched) ────────────────
 
@@ -77,8 +82,8 @@ Te_Str :: enum u8 {
 	Add_Color,
 	Remove_Color,
 	Intensity,
-	Previous,
-	Next,
+	Grain,
+	Transparency,
 	Done,
 	Cancel,
 	Delete,
@@ -88,20 +93,20 @@ TE_STRINGS := [Locale][Te_Str]string{
 	.EN = {
 		.Auto = "Auto", .Match_System = "Match system", .New_Theme = "New theme", .Edit_Theme = "Edit theme",
 		.Name_Placeholder = "Theme name", .Add_Color = "Add color", .Remove_Color = "Remove color",
-		.Intensity = "Intensity", .Previous = "Previous", .Next = "Next", .Done = "Done", .Cancel = "Cancel",
-		.Delete = "Delete",
+		.Intensity = "Intensity", .Grain = "Grain", .Transparency = "Transparency",
+		.Done = "Done", .Cancel = "Cancel", .Delete = "Delete",
 	},
 	.ES = {
 		.Auto = "Automático", .Match_System = "Según el sistema", .New_Theme = "Nuevo tema", .Edit_Theme = "Editar tema",
 		.Name_Placeholder = "Nombre del tema", .Add_Color = "Añadir color", .Remove_Color = "Quitar color",
-		.Intensity = "Intensidad", .Previous = "Anterior", .Next = "Siguiente", .Done = "Listo", .Cancel = "Cancelar",
-		.Delete = "Eliminar",
+		.Intensity = "Intensidad", .Grain = "Grano", .Transparency = "Transparencia",
+		.Done = "Listo", .Cancel = "Cancelar", .Delete = "Eliminar",
 	},
 	.ZH = {
 		.Auto = "自动", .Match_System = "跟随系统", .New_Theme = "新建主题", .Edit_Theme = "编辑主题",
 		.Name_Placeholder = "主题名称", .Add_Color = "添加颜色", .Remove_Color = "移除颜色",
-		.Intensity = "强度", .Previous = "上一页", .Next = "下一页", .Done = "完成", .Cancel = "取消",
-		.Delete = "删除",
+		.Intensity = "强度", .Grain = "颗粒", .Transparency = "透明度",
+		.Done = "完成", .Cancel = "取消", .Delete = "删除",
 	},
 }
 
@@ -112,25 +117,22 @@ te_tr :: proc(loc: Locale, id: Te_Str) -> string {
 // ── Geometry ─────────────────────────────────────────────────────────────────
 
 Te_Geom :: struct {
-	panel:      Rect,
-	name:       Rect,
-	canvas:     Rect,
-	remove:     Rect,
-	add:        Rect,
-	mode:       Rect,
-	mode_seg:   [3]Rect,
-	prev:       Rect,
-	next:       Rect,
-	presets:    [TE_PRESETS_PER_PAGE]Rect,
-	slider:     Rect,
-	delete_r:   Rect,
-	cancel:     Rect,
-	done:       Rect,
+	panel:    Rect,
+	name:     Rect,
+	canvas:   Rect,
+	remove:   Rect,
+	add:      Rect,
+	mode:     Rect,
+	mode_seg: [3]Rect,
+	sliders:  [Te_Slider]Rect,
+	delete_r: Rect,
+	cancel:   Rect,
+	done:     Rect,
 }
 
 te_geom :: proc(win_w, win_h: f32, loc: Locale, editing: bool) -> Te_Geom {
 	g: Te_Geom
-	h := TE_PAD + 34 + 12 + TE_CANVAS_H + 12 + 32 + 14 + 28 + 14 + 28 + 18 + 32 + TE_PAD
+	h := TE_PAD + 34 + 12 + TE_CANVAS_H + 12 + 32 + 10 + TE_SL_H * 3 + TE_SL_GAP * 2 + 16 + 32 + TE_PAD
 	x := win_w - TE_W - 20
 	if x < 12 do x = max(12, (win_w - TE_W) * 0.5)
 	y := clamp(f32(56), 12, max(12, win_h - h - 12))
@@ -147,18 +149,13 @@ te_geom :: proc(win_w, win_h: f32, loc: Locale, editing: bool) -> Te_Geom {
 	mw: f32 = 3 * 34 + 6
 	g.mode = Rect{ix + (iw - mw) * 0.5, cy, mw, 32}
 	for i in 0 ..< 3 do g.mode_seg[i] = Rect{g.mode.x + 3 + f32(i) * 34, cy + 3, 34, 26}
-	cy += 32 + 14
-	g.prev = Rect{ix, cy, 28, 28}
-	g.next = Rect{ix + iw - 28, cy, 28, 28}
-	sw: f32 = 26
-	span := iw - 28 * 2 - 16
-	gap := (span - sw * TE_PRESETS_PER_PAGE) / (TE_PRESETS_PER_PAGE - 1)
-	for i in 0 ..< TE_PRESETS_PER_PAGE {
-		g.presets[i] = Rect{ix + 28 + 8 + f32(i) * (sw + gap), cy + 1, sw, sw}
+	cy += 32 + 10
+	// The sliders' thumbs (r 8) sit inside the content edge at both ends.
+	for s in Te_Slider {
+		g.sliders[s] = Rect{ix + 8, cy, iw - 16, TE_SL_H}
+		cy += TE_SL_H + TE_SL_GAP
 	}
-	cy += 28 + 14
-	g.slider = Rect{ix, cy, iw, 28}
-	cy += 28 + 18
+	cy += 16 - TE_SL_GAP
 	done_w := measure_text(te_tr(loc, .Done), 13.0, .Regular) + 32
 	cancel_w := measure_text(te_tr(loc, .Cancel), 13.0, .Regular) + 28
 	g.done = Rect{ix + iw - done_w, cy, done_w, 32}
@@ -170,8 +167,24 @@ te_geom :: proc(win_w, win_h: f32, loc: Locale, editing: bool) -> Te_Geom {
 	return g
 }
 
-te_preset_pages :: proc() -> int {
-	return (len(THEME_PRESET_SEEDS) + TE_PRESETS_PER_PAGE - 1) / TE_PRESETS_PER_PAGE
+@(private = "file")
+te_slider_value :: proc(s: Te_Slider) -> ^f32 {
+	switch s {
+	case .Intensity: return &g_te.seed.intensity
+	case .Grain:     return &g_te.seed.grain
+	case .Clear:     return &g_te.seed.clear
+	}
+	return &g_te.seed.intensity
+}
+
+@(private = "file")
+te_focus_slider :: proc(f: Te_Focus) -> (Te_Slider, bool) {
+	#partial switch f {
+	case .Intensity: return .Intensity, true
+	case .Grain:     return .Grain, true
+	case .Clear:     return .Clear, true
+	}
+	return .Intensity, false
 }
 
 // ── Open / close ─────────────────────────────────────────────────────────────
@@ -188,6 +201,7 @@ theme_editor_open :: proc(app: ^App_State, idx: int) {
 	if te.editing >= 0 {
 		ct := &g_themes.items[te.editing]
 		te.seed = ct.seed
+		te.name_auto = ct.name_auto
 		_ = field_append_text(&te.name, custom_theme_name(ct), false)
 	} else {
 		mode := theme_active_mode(app)
@@ -197,19 +211,15 @@ theme_editor_open :: proc(app: ^App_State, idx: int) {
 			te.seed = theme_preset_seed(int(app.theme_preset), mode)
 		}
 		te.seed.mode = mode
-		nb: [32]u8
-		_ = field_append_text(&te.name, themes_next_name(&g_themes, nb[:]), false)
+		te.name_auto = true
 	}
 	seed_sanitize(&te.seed)
 	te.focus = .Canvas
 	te.focus_visible = false
 	te.active_pt = 0
 	te.drag_pt = -1
-	te.slider_drag = false
+	te.slider_drag = 0
 	te.pressed = .None
-	te.preset_sel = -1
-	te.preset_page = 0
-	te.sw_key = 0
 	for i in 0 ..< THEME_MAX_POINTS {
 		te.dot_x[i] = spring_init(te.seed.pts[i][0])
 		te.dot_y[i] = spring_init(te.seed.pts[i][1])
@@ -217,16 +227,26 @@ theme_editor_open :: proc(app: ^App_State, idx: int) {
 	}
 	te.scale = spring_init(0.97)
 	te.scale.target = 1
+	te_refresh_name()
 	g_themes.preview = te.seed
 	g_themes.preview_on = true
 	themes_bump()
 }
 
 @(private = "file")
+te_refresh_name :: proc() {
+	te := &g_te
+	if !te.name_auto do return
+	nb: [48]u8
+	field_clear(&te.name)
+	_ = field_append_text(&te.name, theme_auto_name(te.seed, nb[:]), false)
+}
+
+@(private = "file")
 te_close :: proc(app: ^App_State) {
 	g_te.open = false
 	g_te.drag_pt = -1
-	g_te.slider_drag = false
+	g_te.slider_drag = 0
 	g_themes.preview_on = false
 	themes_bump()
 	// Back to where it was opened from.
@@ -244,9 +264,10 @@ te_close :: proc(app: ^App_State) {
 te_commit :: proc(app: ^App_State) {
 	te := &g_te
 	name := field_str(&te.name)
-	nb: [32]u8
-	if len(name) == 0 do name = themes_next_name(&g_themes, nb[:])
-	idx := themes_upsert(&g_themes, te.editing, name, te.seed)
+	auto := te.name_auto || len(name) == 0
+	nb: [48]u8
+	if auto do name = theme_auto_name(te.seed, nb[:])
+	idx := themes_upsert(&g_themes, te.editing, name, te.seed, auto)
 	if idx >= 0 do g_themes.selected = idx
 	te_close(app)
 	themes_save()
@@ -268,13 +289,18 @@ te_changed :: proc(snap: bool) {
 	te := &g_te
 	seed_sanitize(&te.seed)
 	for i in 0 ..< THEME_MAX_POINTS {
-		te.dot_x[i].target = te.seed.pts[i][0]
+		tx := te.seed.pts[i][0]
+		// A linked dot crossing the canvas edge wraps round the hue wheel: animate the short way.
+		if tx - te.dot_x[i].value > 0.5 do te.dot_x[i].value += 1
+		if tx - te.dot_x[i].value < -0.5 do te.dot_x[i].value -= 1
+		te.dot_x[i].target = tx
 		te.dot_y[i].target = te.seed.pts[i][1]
 		if snap {
-			te.dot_x[i] = spring_init(te.seed.pts[i][0])
+			te.dot_x[i] = spring_init(tx)
 			te.dot_y[i] = spring_init(te.seed.pts[i][1])
 		}
 	}
+	te_refresh_name()
 	g_themes.preview = te.seed
 	themes_bump()
 }
@@ -283,18 +309,14 @@ te_changed :: proc(snap: bool) {
 te_add_point :: proc(snap: bool) {
 	te := &g_te
 	s := &te.seed
-	if s.count >= THEME_MAX_POINTS do return
-	// A third of the way round the wheel from the last dot, same vividness.
-	src := s.pts[s.count - 1]
-	np := [2]f32{math.mod(src[0] + 0.33, 1.0), src[1]}
-	s.pts[s.count] = np
-	te.active_pt = s.count
-	s.count += 1
-	te.dot_x[te.active_pt] = spring_init(np[0])
-	te.dot_y[te.active_pt] = spring_init(np[1])
-	te.dot_lift[te.active_pt] = spring_init(snap ? 1 : 0.6)
-	te.dot_lift[te.active_pt].target = 1
-	te.preset_sel = -1
+	n := s.count
+	if !theme_harmony_add(s) do return
+	// The new dot grows out of the first one and springs to its place in the harmony.
+	te.active_pt = n
+	te.dot_x[n] = spring_init(snap ? s.pts[n][0] : s.pts[0][0])
+	te.dot_y[n] = spring_init(snap ? s.pts[n][1] : s.pts[0][1])
+	te.dot_lift[n] = spring_init(snap ? 1 : 0.6)
+	te.dot_lift[n].target = 1
 	te_changed(snap)
 }
 
@@ -312,20 +334,7 @@ te_remove_point :: proc() {
 	}
 	s.count -= 1
 	te.active_pt = min(te.active_pt, s.count - 1)
-	te.preset_sel = -1
 	te_changed(false)
-}
-
-@(private = "file")
-te_apply_preset :: proc(i: int, snap: bool) {
-	te := &g_te
-	if i < 0 || i >= len(THEME_PRESET_SEEDS) do return
-	mode := te.seed.mode
-	te.seed = theme_preset_seed(i, mode)
-	te.preset_sel = i
-	te.preset_page = i / TE_PRESETS_PER_PAGE
-	te.active_pt = 0
-	te_changed(snap)
 }
 
 @(private = "file")
@@ -370,6 +379,28 @@ te_activate :: proc(app: ^App_State, f: Te_Focus) {
 	}
 }
 
+// Name edits: typing takes the name over; clearing the field hands it back to the colours.
+@(private = "file")
+te_name_event :: proc(ev: Event) {
+	te := &g_te
+	before := hash.fnv32a(transmute([]u8)field_str(&te.name))
+	blen := te.name.len
+	if ev.kind == .Key_Down && (ev.mods & MOD_CMD) != 0 && ev.key == .V {
+		buf: [256]u8
+		pn := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
+		if pn > 0 do _ = field_append_text(&te.name, string(buf[:pn]), false)
+	} else {
+		_ = field_handle_event(&te.name, ev)
+	}
+	if te.name.len > THEME_NAME_CAP {
+		te.name.len = THEME_NAME_CAP
+		te.name.cursor = min(te.name.cursor, te.name.len)
+	}
+	if te.name.len != blen || hash.fnv32a(transmute([]u8)field_str(&te.name)) != before {
+		te.name_auto = te.name.len == 0
+	}
+}
+
 // ── Events ───────────────────────────────────────────────────────────────────
 
 theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
@@ -399,17 +430,7 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 			return true
 		}
 		if te.focus == .Name {
-			if cmd && ev.key == .V {
-				buf: [256]u8
-				pn := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
-				if pn > 0 do _ = field_append_text(&te.name, string(buf[:pn]), false)
-				return true
-			}
-			_ = field_handle_event(&te.name, ev)
-			if te.name.len > THEME_NAME_CAP {
-				te.name.len = THEME_NAME_CAP
-				te.name.cursor = min(te.name.cursor, te.name.len)
-			}
+			te_name_event(ev)
 			return true
 		}
 		if cmd do return true
@@ -448,44 +469,38 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		case:
 			return true
 		}
+		if sl, ok := te_focus_slider(te.focus); ok {
+			d := dx != 0 ? dx : -dy
+			v := te_slider_value(sl)
+			v^ = clamp(v^ + d * (shift ? 0.1 : 0.05), 0, 1)
+			te_changed(true)
+			return true
+		}
 		#partial switch te.focus {
 		case .Canvas:
 			k := clamp(te.active_pt, 0, te.seed.count - 1)
-			p := &te.seed.pts[k]
-			p[0] = math.mod(p[0] + dx * step + 1.0, 1.0)
-			p[1] = clamp(p[1] + dy * step, 0, 1)
-			te.preset_sel = -1
+			p := te.seed.pts[k]
+			to := [2]f32{math.mod(p[0] + dx * step + 1.0, 1.0), clamp(p[1] + dy * step, 0, 1)}
+			te.seed.pts = theme_harmony_move(te.seed.pts, te.seed.count, k, to)
 			te_changed(true)
 		case .Mode:
 			d := int(dx != 0 ? dx : dy)
 			te_set_mode(Theme_Mode((int(te.seed.mode) + d + 3) % 3))
-		case .Presets:
-			d := int(dx != 0 ? dx : dy)
-			cur := te.preset_sel >= 0 ? te.preset_sel : te.preset_page * TE_PRESETS_PER_PAGE - (d > 0 ? 1 : 0)
-			te_apply_preset(clamp(cur + d, 0, len(THEME_PRESET_SEEDS) - 1), true)
-		case .Intensity:
-			d := dx != 0 ? dx : -dy
-			te.seed.intensity = clamp(te.seed.intensity + d * (shift ? 0.1 : 0.05), 0, 1)
-			te.preset_sel = -1
-			te_changed(true)
 		}
 		return true
 
 	case .Text, .IME_Marked:
-		if te.focus == .Name {
-			_ = field_handle_event(&te.name, ev)
-			if te.name.len > THEME_NAME_CAP do te.name.len = THEME_NAME_CAP
-		}
+		if te.focus == .Name do te_name_event(ev)
 		return true
 
 	case .Mouse_Move:
-		inside := rect_contains(g.panel, ev.x, ev.y) || te.drag_pt >= 0 || te.slider_drag
+		inside := rect_contains(g.panel, ev.x, ev.y) || te.drag_pt >= 0 || te.slider_drag > 0
 		app.mouse_x, app.mouse_y = inside ? ev.x : -1000, inside ? ev.y : -1000
 		te.mx, te.my = ev.x, ev.y
 		if te.drag_pt >= 0 {
 			te_drag_point(&g, ev.x, ev.y)
-		} else if te.slider_drag {
-			te_slider_set(&g, ev.x)
+		} else if te.slider_drag > 0 {
+			te_slider_set(&g, Te_Slider(te.slider_drag - 1), ev.x)
 		}
 		return true
 
@@ -501,6 +516,7 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		case rect_contains(rect_inset(g.canvas, -TE_DOT_R), ev.x, ev.y):
 			te.focus = .Canvas
 			te.drag_pt = te_nearest_point(&g, ev.x, ev.y)
+			te.drag_base = te.seed.pts
 			te.active_pt = te.drag_pt
 			te.dot_lift[te.drag_pt].target = 1.18
 			te_drag_point(&g, ev.x, ev.y)
@@ -515,16 +531,6 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 			for i in 0 ..< 3 {
 				if rect_contains(g.mode_seg[i], ev.x, ev.y) do te_set_mode(Theme_Mode(i))
 			}
-		case rect_contains(g.prev, ev.x, ev.y):
-			te.focus = .Presets
-			te.preset_page = max(0, te.preset_page - 1)
-		case rect_contains(g.next, ev.x, ev.y):
-			te.focus = .Presets
-			te.preset_page = min(te_preset_pages() - 1, te.preset_page + 1)
-		case rect_contains(Rect{g.slider.x - 8, g.slider.y, g.slider.w + 16, g.slider.h}, ev.x, ev.y):
-			te.focus = .Intensity
-			te.slider_drag = true
-			te_slider_set(&g, ev.x)
 		case g.delete_r.w > 0 && rect_contains(g.delete_r, ev.x, ev.y):
 			te.pressed = .Delete
 		case rect_contains(g.cancel, ev.x, ev.y):
@@ -532,11 +538,12 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		case rect_contains(g.done, ev.x, ev.y):
 			te.pressed = .Done
 		case:
-			for i in 0 ..< TE_PRESETS_PER_PAGE {
-				pi := te.preset_page * TE_PRESETS_PER_PAGE + i
-				if pi < len(THEME_PRESET_SEEDS) && rect_contains(g.presets[i], ev.x, ev.y) {
-					te.focus = .Presets
-					te_apply_preset(pi, false)
+			for s in Te_Slider {
+				r := g.sliders[s]
+				if rect_contains(Rect{r.x - 10, r.y, r.w + 20, r.h}, ev.x, ev.y) {
+					te.focus = Te_Focus(int(Te_Focus.Intensity) + int(s))
+					te.slider_drag = int(s) + 1
+					te_slider_set(&g, s, ev.x)
 				}
 			}
 		}
@@ -547,7 +554,7 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 			te.dot_lift[te.drag_pt].target = 1
 			te.drag_pt = -1
 		}
-		te.slider_drag = false
+		te.slider_drag = 0
 		// Buttons act on release over the same button.
 		if te.pressed != .None {
 			p := te.pressed
@@ -571,12 +578,16 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 }
 
 @(private = "file")
+te_dot_pos :: proc(cv: Rect, x, y: f32) -> (f32, f32) {
+	return cv.x + math.mod(x + 2.0, 1.0) * cv.w, cv.y + y * cv.h
+}
+
+@(private = "file")
 te_nearest_point :: proc(g: ^Te_Geom, x, y: f32) -> int {
 	te := &g_te
 	best, best_d := 0, f32(1e9)
 	for i in 0 ..< te.seed.count {
-		px := g.canvas.x + te.seed.pts[i][0] * g.canvas.w
-		py := g.canvas.y + te.seed.pts[i][1] * g.canvas.h
+		px, py := te_dot_pos(g.canvas, te.seed.pts[i][0], te.seed.pts[i][1])
 		d := (px - x) * (px - x) + (py - y) * (py - y)
 		if d < best_d {
 			best, best_d = i, d
@@ -590,15 +601,15 @@ te_drag_point :: proc(g: ^Te_Geom, x, y: f32) {
 	te := &g_te
 	k := te.drag_pt
 	if k < 0 || k >= te.seed.count do return
-	te.seed.pts[k] = {clamp((x - g.canvas.x) / g.canvas.w, 0, 1), clamp((y - g.canvas.y) / g.canvas.h, 0, 1)}
-	te.preset_sel = -1
+	to := [2]f32{clamp((x - g.canvas.x) / g.canvas.w, 0, 1), clamp((y - g.canvas.y) / g.canvas.h, 0, 1)}
+	te.seed.pts = theme_harmony_move(te.drag_base, te.seed.count, k, to)
 	te_changed(false)
 }
 
 @(private = "file")
-te_slider_set :: proc(g: ^Te_Geom, x: f32) {
-	g_te.seed.intensity = clamp((x - g.slider.x) / g.slider.w, 0, 1)
-	g_te.preset_sel = -1
+te_slider_set :: proc(g: ^Te_Geom, s: Te_Slider, x: f32) {
+	r := g.sliders[s]
+	te_slider_value(s)^ = clamp((x - r.x) / r.w, 0, 1)
 	te_changed(true) // the thumb sits under the pointer: following it is the feedback
 }
 
@@ -641,6 +652,52 @@ te_auto_icon :: proc(dl: ^Draw_List, cx, cy: f32, col: Color) {
 	draw_rect(dl, Rect{cx - rr, cy - rr, rr * 2, rr * 2}, Color{0, 0, 0, 0}, rr, col, 1.4)
 }
 
+// One slider. The filled part of the track shows what the value does; the thumb is shared.
+@(private = "file")
+te_slider_draw :: proc(dl: ^Draw_List, s: Te_Slider, r: Rect, v: f32, th: ^Theme) {
+	knob_r: f32 = 8
+	tx := r.x + v * r.w
+	cy := r.y + r.h * 0.5
+	acc := th.primary_bg
+	fill_w := max(0, tx - knob_r - 3 - r.x)
+	if fill_w > 1 {
+		switch s {
+		case .Intensity:
+			// A wave whose amplitude is the value (shader kind 10).
+			amp := 0.6 + 4.4 * v
+			hh := amp * 2 + 4
+			draw_push(dl, Quad{
+				x = r.x, y = cy - hh * 0.5, w = fill_w, h = hh,
+				r = acc[0], g = acc[1], b = acc[2], a = 1,
+				border_width = 2,
+				kind = 10,
+				u0 = amp, u1 = amp, v0 = 15, v1 = 15,
+			})
+		case .Grain:
+			// A stroke speckled with the same noise the window gets, coarser so it reads at 5 pt.
+			draw_push(dl, Quad{
+				x = r.x, y = cy - 2.5, w = fill_w, h = 5,
+				r = acc[0], g = acc[1], b = acc[2], a = 1,
+				corner_radius = 2.5,
+				kind = 11,
+				u0 = 0.10 + 0.40 * v, u1 = 0.10 + 0.40 * v, v0 = 1, v1 = 1,
+			})
+		case .Clear:
+			// A stroke that empties to an outline as the window opens up.
+			fr := Rect{r.x, cy - 2.5, fill_w, 5}
+			draw_rect(dl, fr, Color{acc[0], acc[1], acc[2], 1 - 0.85 * v}, 2.5, acc, 1)
+		}
+	}
+	rest_x := tx + knob_r + 3
+	if rest_x < r.x + r.w do draw_rect(dl, Rect{rest_x, cy - 1, r.x + r.w - rest_x, 2}, th.border_strong, 1)
+	kr := Rect{tx - knob_r, cy - knob_r, knob_r * 2, knob_r * 2}
+	draw_shadow(dl, kr, knob_r, 4, 1, Color{0, 0, 0, th.dark ? 0.4 : 0.18})
+	draw_rect(dl, kr, Color{1, 1, 1, 1}, knob_r, Color{0, 0, 0, 0.12}, 0.5)
+	if g_te.focus == Te_Focus(int(Te_Focus.Intensity) + int(s)) && g_te.focus_visible {
+		draw_rect(dl, rect_inset(kr, -3), Color{0, 0, 0, 0}, knob_r + 3, th.focus_ring, 2)
+	}
+}
+
 theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height, dt: f32, out_ime_rect: ^[4]f32) -> bool {
 	te := &g_te
 	if !te.open do return false
@@ -664,8 +721,9 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 
-	// Name
-	draw_ff_text_input(dl, g.name, &te.name, te_tr(loc, .Name_Placeholder), te.focus == .Name, th, out_ime_rect, 10)
+	// Name: the generated name doubles as the placeholder once the field is cleared.
+	nb: [48]u8
+	draw_ff_text_input(dl, g.name, &te.name, theme_auto_name(te.seed, nb[:]), te.focus == .Name, th, out_ime_rect, 10)
 
 	// Canvas: the OKLCH field itself (shader kind 9), hairline on top.
 	cv := g.canvas
@@ -680,17 +738,17 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	if te.focus == .Canvas && te.focus_visible {
 		draw_rect(dl, rect_inset(cv, -2), Color{0, 0, 0, 0}, 14, th.focus_ring, 2)
 	}
-	// Dots: the accent dot is drawn last so it stays on top.
+	// Dots: the accent dot is drawn last so it stays on top; the followers are a touch smaller,
+	// so the lead reads as the one the set hangs off.
 	dclip := clip_push(dl, rect_inset(cv, -TE_DOT_R * 1.5))
 	for n := te.seed.count - 1; n >= 0; n -= 1 {
 		i := n
-		dx := cv.x + te.dot_x[i].value * cv.w
-		dy := cv.y + te.dot_y[i].value * cv.h
-		rad := TE_DOT_R * te.dot_lift[i].value
+		dx, dy := te_dot_pos(cv, te.dot_x[i].value, te.dot_y[i].value)
+		rad := (i == 0 ? TE_DOT_R : TE_DOT_R - 2) * te.dot_lift[i].value
 		dr := Rect{dx - rad, dy - rad, rad * 2, rad * 2}
 		draw_shadow(dl, dr, rad, 6, 1.5, Color{0, 0, 0, 0.30})
 		draw_rect(dl, dr, Color{1, 1, 1, 1}, rad)
-		inner := rect_inset(dr, 2.5)
+		inner := rect_inset(dr, i == 0 ? 2.5 : 2)
 		draw_rect(dl, inner, theme_point_color(te.seed.pts[i]), inner.w * 0.5)
 		if i == te.active_pt && te.focus == .Canvas && te.focus_visible {
 			draw_rect(dl, rect_inset(dr, -3), Color{0, 0, 0, 0}, rad + 3, Color{1, 1, 1, 0.9}, 1.5)
@@ -726,71 +784,15 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	}
 	te_focus_ring(dl, g.mode, g.mode.h * 0.5, th, .Mode)
 
-	// Presets: derived swatches (sheet colour ring, accent centre) for the visible page.
-	dark := th.dark
-	key := u32(te.preset_page) << 1 | u32(dark)
-	key |= 0x8000
-	if te.sw_key != key {
-		te.sw_key = key
-		for i in 0 ..< TE_PRESETS_PER_PAGE {
-			pi := te.preset_page * TE_PRESETS_PER_PAGE + i
-			if pi >= len(THEME_PRESET_SEEDS) do break
-			pt := theme_derive(theme_preset_seed(pi, .Auto), dark)
-			te.sw_bg[i] = opaque_color(pt.surfaces[0])
-			te.sw_acc[i] = pt.primary_bg
-		}
+	// Sliders
+	tips := [Te_Slider]Te_Str{.Intensity = .Intensity, .Grain = .Grain, .Clear = .Transparency}
+	for s in Te_Slider {
+		r := g.sliders[s]
+		te_slider_draw(dl, s, r, te_slider_value(s)^, th)
+		hit := Rect{r.x - 10, r.y, r.w + 20, r.h}
+		tip(hit, te_tr(loc, tips[s]), "", int(s), blocked || te.slider_drag > 0)
+		if rect_contains(hit, mx, my) do diri_os_set_cursor(i32(Cursor_Kind.Pointer))
 	}
-	pages := te_preset_pages()
-	for side in 0 ..< 2 {
-		r := side == 0 ? g.prev : g.next
-		enabled := side == 0 ? te.preset_page > 0 : te.preset_page < pages - 1
-		hov := enabled && rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
-		col := enabled ? (hov ? th.text : th.text_secondary) : Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], 0.35}
-		draw_ui_icon(dl, side == 0 ? .Arrow_Left : .Arrow_Right, r.x + r.w * 0.5, r.y + r.h * 0.5, 12.5, col)
-		if enabled do tip(r, te_tr(loc, side == 0 ? .Previous : .Next), "", 0, blocked)
-	}
-	for i in 0 ..< TE_PRESETS_PER_PAGE {
-		pi := te.preset_page * TE_PRESETS_PER_PAGE + i
-		if pi >= len(THEME_PRESET_SEEDS) do break
-		r := g.presets[i]
-		hov := rect_contains(r, mx, my)
-		theme_swatch_paint(dl, r, te.sw_bg[i], te.sw_acc[i], pi == te.preset_sel, hov, th)
-		tip(r, THEME_PRESET_SEEDS[pi].name, "", pi, blocked)
-	}
-	if te.focus == .Presets && te.focus_visible {
-		fr := Rect{g.prev.x, g.prev.y - 1, g.next.x + g.next.w - g.prev.x, g.prev.h + 2}
-		draw_rect(dl, rect_inset(fr, -2), Color{0, 0, 0, 0}, fr.h * 0.5 + 2, th.focus_ring, 2)
-	}
-
-	// Intensity: the stroke up to the thumb is a wave whose amplitude is the value (shader kind 10).
-	sl := g.slider
-	v := te.seed.intensity
-	tx := sl.x + v * sl.w
-	cy := sl.y + sl.h * 0.5
-	knob_r: f32 = 8
-	amp := 0.6 + 4.4 * v
-	wave_w := max(0, tx - knob_r - 3 - sl.x)
-	if wave_w > 1 {
-		hh := amp * 2 + 4
-		draw_push(dl, Quad{
-			x = sl.x, y = cy - hh * 0.5, w = wave_w, h = hh,
-			r = th.primary_bg[0], g = th.primary_bg[1], b = th.primary_bg[2], a = 1,
-			border_width = 2,
-			kind = 10,
-			u0 = amp, u1 = amp, v0 = 15, v1 = 15,
-		})
-	}
-	rest_x := tx + knob_r + 3
-	if rest_x < sl.x + sl.w do draw_rect(dl, Rect{rest_x, cy - 1, sl.x + sl.w - rest_x, 2}, th.border_strong, 1)
-	kr := Rect{tx - knob_r, cy - knob_r, knob_r * 2, knob_r * 2}
-	draw_shadow(dl, kr, knob_r, 4, 1, Color{0, 0, 0, th.dark ? 0.4 : 0.18})
-	draw_rect(dl, kr, Color{1, 1, 1, 1}, knob_r, Color{0, 0, 0, 0.12}, 0.5)
-	if te.focus == .Intensity && te.focus_visible {
-		draw_rect(dl, rect_inset(kr, -3), Color{0, 0, 0, 0}, knob_r + 3, th.focus_ring, 2)
-	}
-	tip(Rect{sl.x, sl.y, sl.w, sl.h}, te_tr(loc, .Intensity), "", 0, blocked || te.slider_drag)
-	if rect_contains(Rect{sl.x - 8, sl.y, sl.w + 16, sl.h}, mx, my) do diri_os_set_cursor(i32(Cursor_Kind.Pointer))
 
 	// Footer
 	if g.delete_r.w > 0 {
@@ -975,7 +977,7 @@ test_theme_editor_keyboard_snaps :: proc(t: ^testing.T) {
 		g_te = saved_e
 	}
 	te := &g_te
-	te^ = Theme_Editor{open = true, editing = -1, drag_pt = -1, preset_sel = -1, focus = .Canvas}
+	te^ = Theme_Editor{open = true, editing = -1, drag_pt = -1, focus = .Canvas, name_auto = true}
 	te.seed = seed_default()
 	te_changed(true)
 	before := te.seed.pts[0]
@@ -995,7 +997,22 @@ test_theme_editor_keyboard_snaps :: proc(t: ^testing.T) {
 	te.focus = .Canvas
 	te_focus_step(1)
 	testing.expect_value(t, te.focus, Te_Focus.Add) // Remove is disabled with one dot
-	te_apply_preset(7, true)
-	testing.expect_value(t, te.preset_page, 1)
-	testing.expect_value(t, te.preset_sel, 7)
+	// The name follows the colours until the user types one; clearing hands it back.
+	nb: [48]u8
+	testing.expect_value(t, field_str(&te.name), theme_auto_name(te.seed, nb[:]))
+	te.seed.pts[0][0] = 1.0 / 12.0
+	te_changed(true)
+	testing.expect_value(t, field_str(&te.name), theme_auto_name(te.seed, nb[:]))
+	te.focus = .Name
+	field_clear(&te.name)
+	tx := Event{kind = .Text, text_len = 1}
+	tx.text[0] = 'x'
+	te_name_event(tx)
+	testing.expect(t, !te.name_auto)
+	te.seed.pts[0][0] = 0.5
+	te_changed(true)
+	testing.expect_value(t, field_str(&te.name), "x")
+	te_name_event(Event{kind = .Key_Down, key = .Backspace})
+	testing.expect_value(t, te.name.len, 0)
+	testing.expect(t, te.name_auto)
 }

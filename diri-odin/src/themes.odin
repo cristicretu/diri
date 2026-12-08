@@ -27,6 +27,7 @@ THEME_MAX_CUSTOM :: 8
 THEME_MAX_POINTS :: 3
 THEME_CANVAS_CMAX :: f32(0.24) // OKLCH chroma at the top edge of the canvas
 THEME_NAME_CAP :: 40
+THEME_CLEAR_DEFAULT :: f32(0.25) // the frame alpha themes had before transparency was a control
 
 Theme_Mode :: enum u8 {
 	Auto,  // follow macOS
@@ -53,6 +54,8 @@ Theme_Seed :: struct {
 	count:     int,                       // 1..3 colour points
 	pts:       [THEME_MAX_POINTS][2]f32,  // canvas: x = hue (0..1), y = 0 vivid .. 1 grey
 	intensity: f32,                       // 0 = neutral glass with a coloured accent, 1 = deeply tinted
+	grain:     f32,                       // 0 = none .. 1 = visible film grain on the window tint
+	clear:     f32,                       // window transparency: 0 = nearly opaque .. 1 = most see-through
 }
 
 Custom_Theme :: struct {
@@ -61,6 +64,7 @@ Custom_Theme :: struct {
 	name:     [THEME_NAME_CAP]u8,
 	name_len: int,
 	seed:     Theme_Seed,
+	name_auto: bool, // the name follows the colours (theme_auto_name) until the user types one
 }
 
 Theme_Key :: struct {
@@ -232,7 +236,7 @@ theme_point_color :: proc(p: [2]f32) -> Color {
 THEME_CANVAS_L :: f32(0.72)
 
 seed_default :: proc() -> Theme_Seed {
-	return Theme_Seed{mode = .Auto, count = 1, pts = {{0.70, 0.35}, {0.85, 0.5}, {0.15, 0.4}}, intensity = 0.5}
+	return Theme_Seed{mode = .Auto, count = 1, pts = {{0.70, 0.35}, {0.85, 0.5}, {0.15, 0.4}}, intensity = 0.5, clear = THEME_CLEAR_DEFAULT}
 }
 
 seed_sanitize :: proc(s: ^Theme_Seed) {
@@ -242,6 +246,8 @@ seed_sanitize :: proc(s: ^Theme_Seed) {
 		s.pts[i][1] = clamp(s.pts[i][1], 0, 1)
 	}
 	s.intensity = clamp(s.intensity, 0, 1)
+	s.grain = clamp(s.grain, 0, 1)
+	s.clear = clamp(s.clear, 0, 1)
 	if int(s.mode) > int(Theme_Mode.Dark) do s.mode = .Auto
 }
 
@@ -272,7 +278,7 @@ THEME_PRESET_SEEDS := [?]Theme_Preset_Seed{
 
 theme_preset_seed :: proc(i: int, mode: Theme_Mode) -> Theme_Seed {
 	p := THEME_PRESET_SEEDS[clamp(i, 0, len(THEME_PRESET_SEEDS) - 1)]
-	s := Theme_Seed{mode = mode, count = 1, intensity = p.intensity}
+	s := Theme_Seed{mode = mode, count = 1, intensity = p.intensity, clear = THEME_CLEAR_DEFAULT}
 	s.pts[0] = theme_point_from_color(rgba_hex(p.accent))
 	if p.surface != 0 {
 		s.count = 2
@@ -317,6 +323,14 @@ theme_derive :: proc(seed_in: Theme_Seed, dark: bool) -> Theme {
 		L += (dark ? 0.035 : -0.05) * it * presence
 		th.surfaces[i] = oklch_color(L, tint_c, hh, base[3])
 	}
+	// Transparency: only the frame/sidebar (the window background) opens up to the desktop. The
+	// sheet over it gains opacity to match, so content keeps the see-through it always had.
+	a0 := theme_frame_alpha(seed.clear)
+	th.surfaces[0][3] = a0
+	sheet_a := th.surfaces[1][3]
+	keep := (1 - sheet_a) * (1 - theme_frame_alpha(THEME_CLEAR_DEFAULT)) // light leaking through the sheet today
+	th.surfaces[1][3] = clamp(1 - keep / max(1 - a0, 0.001), sheet_a, 1)
+	th.grain = seed.grain
 	surf: [8]Color
 	for i in 0 ..< 8 do surf[i] = opaque(th.surfaces[i])
 
@@ -418,6 +432,10 @@ theme_derive :: proc(seed_in: Theme_Seed, dark: bool) -> Theme {
 		th.term_ansi[9 + k] = term_rgb_pack(b)
 	}
 	return th
+}
+
+theme_frame_alpha :: proc(clear: f32) -> f32 {
+	return 0.97 - 0.57 * clamp(clear, 0, 1)
 }
 
 term_rgb_pack :: proc(c: Color) -> u32 {
@@ -613,7 +631,7 @@ themes_next_name :: proc(st: ^Theme_Store, buf: []u8) -> string {
 }
 
 // Adds a theme (or overwrites `idx`). Returns its index, -1 when full.
-themes_upsert :: proc(st: ^Theme_Store, idx: int, name: string, seed: Theme_Seed) -> int {
+themes_upsert :: proc(st: ^Theme_Store, idx: int, name: string, seed: Theme_Seed, name_auto := false) -> int {
 	i := idx
 	if i < 0 || i >= st.count {
 		if st.count >= THEME_MAX_CUSTOM do return -1
@@ -626,6 +644,7 @@ themes_upsert :: proc(st: ^Theme_Store, idx: int, name: string, seed: Theme_Seed
 	}
 	ct := &st.items[i]
 	custom_theme_set_name(ct, name)
+	ct.name_auto = name_auto
 	ct.seed = seed
 	seed_sanitize(&ct.seed)
 	st.rev += 1
@@ -673,7 +692,8 @@ themes_write_json :: proc(sb: ^strings.Builder, st: ^Theme_Store) {
 		json_write_str(sb, string(ct.id[:ct.id_len]))
 		strings.write_string(sb, `,"name":`)
 		json_write_str(sb, custom_theme_name(ct))
-		fmt.sbprintf(sb, `,"mode":"%s","intensity":%.3f,"points":[`, mode_name(ct.seed.mode), ct.seed.intensity)
+		fmt.sbprintf(sb, `,"auto_name":%s,"mode":"%s","intensity":%.3f,"grain":%.3f,"transparency":%.3f,"points":[`,
+			ct.name_auto ? "true" : "false", mode_name(ct.seed.mode), ct.seed.intensity, ct.seed.grain, ct.seed.clear)
 		for k in 0 ..< ct.seed.count {
 			if k > 0 do strings.write_byte(sb, ',')
 			fmt.sbprintf(sb, "[%.4f,%.4f]", ct.seed.pts[k][0], ct.seed.pts[k][1])
@@ -709,6 +729,8 @@ themes_parse :: proc(data: []u8, st: ^Theme_Store) -> bool {
 			case:         ct.seed.mode = .Auto
 			}
 			ct.seed.intensity = json_obj_f32(obj, "intensity", 0.5)
+			ct.seed.grain = json_obj_f32(obj, "grain", 0)
+			ct.seed.clear = json_obj_f32(obj, "transparency", THEME_CLEAR_DEFAULT)
 			defaults := seed_default()
 			ct.seed.pts = defaults.pts
 			if pts, has := obj["points"].(json.Array); has {
@@ -725,6 +747,12 @@ themes_parse :: proc(data: []u8, st: ^Theme_Store) -> bool {
 			}
 			if ct.seed.count == 0 do continue
 			seed_sanitize(&ct.seed)
+			// Files from before generated names: "Theme 3" and empty names follow the colours now.
+			ct.name_auto = json_obj_bool(obj, "auto_name", theme_name_is_placeholder(custom_theme_name(ct)))
+			if ct.name_auto {
+				nb: [48]u8
+				custom_theme_set_name(ct, theme_auto_name(ct.seed, nb[:]))
+			}
 			st.count += 1
 		}
 	}

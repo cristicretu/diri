@@ -181,6 +181,33 @@ static inline float4 diri_shade(
         return float4(in.color.rgb * a, a);
     }
 
+    // Kind 11: film grain (theme_harmony.odin). Static integer-hash noise, triangular -1..1.
+    // uv.x = strength, uv.y = cell size in points (0 = one device pixel, retina-exact).
+    // shadow_blur > 0 = overlay: light and dark specks over whatever is below; else the fill colour
+    // itself is speckled (the grain slider's track).
+    if (in.kind > 10.5 && in.kind < 11.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = in.radius > 0.0 ? 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d) : 1.0;
+        if (cov < 0.002) discard_fragment();
+        float2 cell = in.uv.y > 0.0 ? floor(in.screen_pos / in.uv.y) : floor(in.position.xy);
+        uint2 q = uint2(int2(cell) + int2(32768));
+        uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+        h = (h ^ (h >> 16)) * 0x45d9f3bu;
+        h ^= h >> 16;
+        uint h2 = h * 0x2c1b3c6du;
+        h2 ^= h2 >> 15;
+        float n = float(h & 0xffffu) * (1.0 / 65535.0) + float(h2 >> 16) * (1.0 / 65535.0) - 1.0;
+        if (in.shadow_blur > 0.0) {
+            float a = abs(n) * in.uv.x * cov * in.color.a;
+            float c = n > 0.0 ? 1.0 : 0.0;
+            return float4(c * a, c * a, c * a, a);
+        }
+        float3 rgb = saturate(in.color.rgb + n * in.uv.x);
+        float a = in.color.a * cov;
+        return float4(rgb * a, a);
+    }
+
     // Kind 4: Browser snapshot (premultiplied RGBA), shown while an overlay covers a WKWebView
     if (in.kind > 3.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);

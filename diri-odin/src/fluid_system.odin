@@ -113,6 +113,7 @@ Theme :: struct {
 	tok:            [Theme_Tok]Color,
 	term_ansi:      [16]u32,
 	custom:         bool,
+	grain:          f32, // film grain over the window background, 0 = none (themes.odin)
 }
 
 Theme_Preset :: enum {
