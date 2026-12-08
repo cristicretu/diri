@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -24,6 +25,7 @@ import "core:time"
 //   vt          terminal parse throughput on Diri 1.0's vt_workloads payloads
 //   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
 //   firstword   A4 against a private daemon: send to first reply token applied and drawn
+//   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 
 BENCH_W :: f32(1280)
 BENCH_H :: f32(800)
@@ -116,7 +118,7 @@ text_event :: proc(s: string) -> Event {
 }
 
 bench_main :: proc(args: []string) -> int {
-	case_name, state_path, dir, sock := "", "", "", ""
+	case_name, state_path, dir, sock, hold_s, secs_s := "", "", "", "", "", ""
 	for i := 0; i < len(args); i += 1 {
 		switch args[i] {
 		case "--bench":
@@ -129,7 +131,16 @@ bench_main :: proc(args: []string) -> int {
 			if i + 1 < len(args) { i += 1; sock = args[i] }
 		case "--png":
 			if i + 1 < len(args) { i += 1; g_bench.png = args[i] }
+		case "--secs":
+			if i + 1 < len(args) { i += 1; secs_s = args[i] }
+		case "--hold":
+			// Keeps the process alive after the case so `footprint`/`vmmap` can inspect it.
+			if i + 1 < len(args) { i += 1; hold_s = args[i] }
 		}
+	}
+	defer if len(hold_s) > 0 {
+		fmt.eprintfln("bench: holding pid %d", os.get_pid())
+		time.sleep(time.Duration(bench_atoi(hold_s)) * time.Second)
 	}
 	defer if len(g_bench.png) > 0 && g_bench.qc > 0 {
 		_ = diri_os_headless_render_png(strings.clone_to_cstring(g_bench.png), g_bench.qc, BENCH_W, BENCH_H, raw_data(g_bench.bg[:]))
@@ -144,6 +155,8 @@ bench_main :: proc(args: []string) -> int {
 	case "vt":        return bench_vt(dir)
 	case "firstword": return bench_firstword(state_path, sock)
 	case "memattr":   return bench_memattr(state_path)
+	case "cat":       return bench_cat(state_path, dir)
+	case "soak":      return bench_soak(state_path, secs_s)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -198,7 +211,8 @@ bench_idle :: proc(state_path: string) -> int {
 	_, _ = bench_settle(600)
 	views := [2]string{"home", "chat"}
 	for v in views {
-		if v == "chat" do _ = bench_select_thread("t-bench-0")
+		// Synthetic states have t-bench-0; a copied real state opens its most recent thread.
+		if v == "chat" && !bench_select_thread("t-bench-0") && g_app.agent_count > 0 do select_agent(&g_app, 0)
 		_, _ = bench_settle(600)
 		want := 0
 		costs := make([dynamic]f64, 0, 120)
@@ -542,4 +556,100 @@ bench_bg_arena_work :: proc "c" (_: rawptr) {
 	}
 	g_bench_bg_peak = diri_os_footprint_mb()
 	g_bench_bg_done = true // the trampoline releases this thread's arena right after we return
+}
+
+// ── cat: real PTY output through the app's frame loop ────────────────────────
+// A terminal tab running `/bin/cat <file>` is selected and frames run on a 120 Hz grid: each
+// frame is app_frame (poll + parse + draw), then the main run loop is serviced until the next
+// deadline, as the window's run loop does between vsyncs (PTY watch sources run there).
+// Value: spawn -> cat exited and every byte parsed. Also the worst frame and input-path gaps.
+@(private = "file")
+bench_cat :: proc(state_path, file: string) -> int {
+	if !bench_load(state_path) do return 1
+	fi, ferr := os.stat(file, context.temp_allocator)
+	if ferr != nil {
+		fmt.eprintln("bench cat: --dir must name the file to cat")
+		return 2
+	}
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return 1
+	ts := term_session_create(120, 40, g_app.dark_mode)
+	g_app.terms[slot] = ts
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	id := fmt.bprintf(a.id_buf[:], "term-bench")
+	a.id_len = len(id)
+	select_agent(&g_app, idx)
+	_, _ = bench_settle(30)
+
+	cpath := strings.clone_to_cstring(file, context.temp_allocator)
+	argv := []cstring{"/bin/cat", cpath, nil}
+	pid, mfd: i32 = -1, -1
+	t0 := time.tick_now()
+	if diri_pty_spawn(raw_data(argv), "/", 120, 40, &pid, &mfd) != 0 do return 1
+	ts.master_fd = mfd
+	ts.pid = pid
+	diri_os_watch_extra_fd(mfd)
+	FRAME :: 1.0 / 120.0
+	frames := 0
+	worst := 0.0
+	gaps := make([dynamic]f64, 0, 4096)
+	defer delete(gaps)
+	for frames < 120 * 60 {
+		ms, _ := bench_frame(nil)
+		worst = max(worst, ms)
+		append(&gaps, ms)
+		frames += 1
+		if ts.master_fd < 0 do break // EOF taken: every byte parsed
+		left := FRAME - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	secs := time.duration_seconds(time.tick_since(t0))
+	mb := f64(fi.size) / (1024 * 1024)
+	fmt.printf(`{{"case":"cat","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"exited":%v}}` + "\n",
+		mb, secs, mb / secs, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, ts.exited)
+	return 0
+}
+
+// ── soak: wall-clock run of the frame loop with the main run loop serviced ────
+// Frames on a 120 Hz grid for --hold seconds (deferred jobs, timers and background work all
+// run as in the app). Reports frames that asked for more and the process CPU time. Combine with
+// MallocStackLogging=1 and `leaks` to attribute memory.
+@(private = "file")
+bench_soak :: proc(state_path, secs_s: string) -> int {
+	if !bench_load(state_path) do return 1
+	secs := max(1, bench_atoi(secs_s))
+	// Startup work (deferred jobs, first scans) settles for 10 s; wakes are counted after that.
+	SETTLE :: 10.0
+	t0 := time.tick_now()
+	frames, want := 0, 0
+	r0, a0: i32 = -1, -1
+	for time.duration_seconds(time.tick_since(t0)) < f64(secs) {
+		if r0 < 0 && time.duration_seconds(time.tick_since(t0)) >= SETTLE {
+			diri_os_wake_counts(&r0, &a0)
+			frames, want = 0, 0
+		}
+		ms, more := bench_frame(nil)
+		frames += 1
+		if more do want += 1
+		free_all(context.temp_allocator)
+		left := 1.0 / 120.0 - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	r1, a1: i32
+	diri_os_wake_counts(&r1, &a1)
+	win := f64(secs) - SETTLE
+	fmt.printf(`{{"case":"soak","secs":%d,"frames":%d,"frames_wanting_more":%d,"render_requests_per_s":%.2f,"timed_wakes_per_s":%.2f,"footprint_mb":%.1f}}` + "\n",
+		secs, frames, want, f64(r1 - max(r0, 0)) / win, f64(a1 - max(a0, 0)) / win, diri_os_footprint_mb())
+	return 0
+}
+
+@(private = "file")
+bench_atoi :: proc(s: string) -> int {
+	v, _ := strconv.parse_int(s)
+	return v
 }
