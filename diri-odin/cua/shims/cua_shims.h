@@ -127,6 +127,8 @@ bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, flo
 // run loop: `diri-cua mcp` runs it on the main thread and MCP on a worker thread. Without
 // the loop (CLI `call`, tests) cursor events are dropped.
 bool    cua_hal_gui_session_available(void);
+// Path of the app that opens https:// links (the default browser); 0 when unknown.
+int32_t cua_hal_default_browser_path(char *out, int32_t cap);
 void    cua_hal_overlay_run_main_loop(void);   // main thread only; returns after quit
 void    cua_hal_overlay_quit_main_loop(void);  // any thread
 bool    cua_hal_overlay_loop_running(void);

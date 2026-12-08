@@ -44,6 +44,19 @@ odin build src "${opt_flag}" \
 
 chmod 700 ../build/cua/diri-cua
 
+# Browser extension: shipped unpacked next to diri-cua (browser-setup copies it from there)
+# and as the zip for the Chrome Web Store. store/ holds listing text, not extension files.
+rm -rf ../build/cua/browser-extension ../build/cua/diri-browser-extension.zip
+mkdir -p ../build/cua/browser-extension
+cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js ../build/cua/browser-extension/
+cp -R chrome-ext/icons ../build/cua/browser-extension/icons
+# The Web Store assigns its own id and rejects a "key", so the zip leaves it out.
+store_dir=$(mktemp -d)
+cp -R ../build/cua/browser-extension/. "${store_dir}/"
+python3 -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); m.pop("key",None); json.dump(m,open(p,"w"),indent=2)' "${store_dir}/manifest.json"
+(cd "${store_dir}" && zip -qrX - manifest.json background.js timers.js icons) > ../build/cua/diri-browser-extension.zip
+rm -rf "${store_dir}"
+
 t1=$(python3 -c 'import time; print(time.time())')
 elapsed=$(python3 -c "print(f'{$t1 - $t0:.2f}s')")
 size=$(du -h ../build/cua/diri-cua | awk '{print $1}')

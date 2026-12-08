@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Form</title>
+<style>body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0 auto; max-width: 720px; padding: 32px; }</style>
+</head>
+<body>
+<!-- Extension bridge fixture: a counter, a field echoed as you type, a button that only
+     reacts to trusted (real) input, and a rich-text editor. -->
+<h1>Fixture Form</h1>
+<p id="count">Count: 0</p>
+<button id="add" type="button">Add one</button>
+<p><label for="name">Your name</label> <input id="name" type="text"></p>
+<p id="hello">Hello, nobody</p>
+<p id="trusted">Trusted clicks: 0</p>
+<button id="real" type="button">Real clicks only</button>
+<div id="editor" contenteditable="true" aria-label="Notes" style="border:1px solid #ccc;min-height:40px;padding:6px"></div>
+<p id="notes">Notes: </p>
+<script>
+  let n = 0, tr = 0;
+  document.getElementById("add").addEventListener("click", () => { document.getElementById("count").textContent = "Count: " + (++n); });
+  document.getElementById("name").addEventListener("input", (e) => { document.getElementById("hello").textContent = "Hello, " + (e.target.value || "nobody"); });
+  document.getElementById("real").addEventListener("click", (e) => { if (e.isTrusted) document.getElementById("trusted").textContent = "Trusted clicks: " + (++tr); });
+  document.getElementById("editor").addEventListener("input", (e) => { document.getElementById("notes").textContent = "Notes: " + e.target.innerText; });
+</script>
+</body>
+</html>

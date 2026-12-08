@@ -34,6 +34,7 @@ Ab_Tab :: struct {
 	last_snap:  string, // previous snapshot lines, for diffs
 	last_url:   string,
 	opened:     bool,   // opened by this process; closed at exit
+	ext:        bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
 }
 
 Agent_Browser :: struct {

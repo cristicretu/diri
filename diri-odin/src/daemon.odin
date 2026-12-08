@@ -730,9 +730,10 @@ daemon_launch_thread_turn :: proc(
 		switch spec.provider {
 		case .Claude:
 			if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+				cua_json = cua_mcp_config_for_thread(cua_json, th.id, d.sock_path, th.title) // cua_ask.odin
 				if written, ok := mcp_write_config_file_atomic(
 					mcp_default_inject_dir(context.temp_allocator),
-					"cua-mcp.json",
+					cua_mcp_config_name(th.id),
 					cua_json,
 					context.temp_allocator,
 				); ok {
@@ -1630,6 +1631,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_broadcast_events_state(d)
 		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
+
+	case "cua_ask": // cua_ask.odin
+		cua_ask_daemon_op(d, client_fd, obj)
 
 	case "approval_hook_answer": // approval_hook.odin
 		daemon_handle_approval_hook_op(d, obj)
@@ -2535,6 +2539,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				}
 			}
 			if closed {
+				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)

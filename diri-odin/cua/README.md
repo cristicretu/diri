@@ -46,7 +46,9 @@ python3 bench/browser_bench.py --agent-browser                         # Vercel 
 
 ## Environment variables
 
-- `DIRI_CUA_CDP_PORT` — Attach web tasks to a browser you started with `--remote-debugging-port` instead of the agent browser. (Nothing serves the `chrome-ext/` bridge yet.)
+- `DIRI_CUA_CDP_PORT` — Attach web tasks to a browser you started with `--remote-debugging-port` instead of the agent browser.
+- `DIRI_CUA_BRIDGE_DIR` — Where the browser extension's host socket lives (default `~/Library/Application Support/Diri Odin/browser`). See `chrome-ext/README.md`.
+- `DIRI_CUA_LABEL`, `DIRI_CUA_AGENT`, `DIRI_SESSION_ID`, `DIRI_SOCKET` — Set per chat by Diri: the tab group name, the cursor label, the chat that owns the tabs, and where approval cards go.
 - `DIRI_CUA_BROWSER` — Chromium-family binary for the agent browser (default: first of Chrome, Chromium, Brave, Edge, Helium, Chrome Canary).
 - `DIRI_CUA_BROWSER_PROFILE` — Agent browser profile (default `~/Library/Application Support/Diri Odin/agent-browser`).
 - `DIRI_CUA_TRACE` — Append one JSON line per tool call (tool, ms, bytes, estimated tokens) to this file.

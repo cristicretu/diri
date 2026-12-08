@@ -672,7 +672,9 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	if qi < 0 || qi >= len(th.tool_approvals) do return
 	a := &th.tool_approvals[qi]
 	answer, to_agent, denied := approval_settle_words(dec, strings.trim_space(note))
-	if a.acp {
+	if cua_ask_is(a.tool) {
+		cua_ask_answer(d, th.id, a.id, !denied) // cua_ask.odin
+	} else if a.acp {
 		if dec != .Gone do approvals_acp_answer(d, th.id, a.id, dec, denied) // approvals_acp.odin
 	} else if dec != .Gone {
 		if ji := daemon_find_job(d, th.id); ji >= 0 {
@@ -737,6 +739,7 @@ Approval_Auto :: enum u8 {
 // Full access and Auto-edit allow what they promise (Claude still asks for those when its own
 // settings say so).
 approval_auto_decision :: proc(s: ^Store_State, project: string, mode: Perm_Mode, tool: string, input: json.Object) -> Approval_Auto {
+	if cua_ask_is(tool) do return .Ask // the person's browser is always their call (cua_ask.odin)
 	for &r in s.approval_rules do if approval_rule_matches(&r, project, tool, input) do return .Allow
 	#partial switch mode {
 	case .Plan:
