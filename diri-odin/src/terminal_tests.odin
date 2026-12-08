@@ -20,7 +20,7 @@ test_terminal_osc_sequences_and_agent_status_recognition :: proc(t: ^testing.T) 
 	testing.expect_value(t, ts.agent_kind, Tui_Agent_Kind.Claude)
 	testing.expect_value(t, ts.status, Term_Status.Working)
 	testing.expect_value(t, ts.primary.cells[0].ch, 'H')
-	testing.expect_value(t, ts.primary.cells[0].fg, u32(0xD97757))
+	testing.expect_value(t, term_cell_attrs(ts, ts.primary.cells[0]).fg, u32(0xD97757))
 
 	// 2. Permission prompt -> Needs_Attention
 	term_feed(ts, transmute([]u8)string("\r\nDo you want to proceed?\r\nEsc to cancel"), 1.2)
@@ -238,8 +238,8 @@ test_wide_char_and_combining_column_alignment :: proc(t: ^testing.T) {
 	sc := &ts.primary
 	testing.expect_value(t, sc.cells[0].ch, 'A')
 	testing.expect_value(t, sc.cells[1].ch, '中')
-	testing.expect(t, (sc.cells[1].flags & TERM_FLAG_WIDE_LEAD) != 0)
-	testing.expect(t, (sc.cells[2].flags & TERM_FLAG_WIDE_CONT) != 0)
+	testing.expect(t, sc.cells[1].wide_lead)
+	testing.expect(t, sc.cells[2].wide_cont)
 	testing.expect_value(t, sc.cells[3].ch, 'B')
 	testing.expect_value(t, sc.cells[4].ch, '⚠')
 	testing.expect_value(t, sc.cells[5].ch, '!')
@@ -250,7 +250,7 @@ test_wide_char_and_combining_column_alignment :: proc(t: ^testing.T) {
 	// Overwriting continuation cell (col 2) must cleanly blank orphaned lead cell (col 1)!
 	term_feed(ts, transmute([]u8)string("\x1b[1;3HX"), 1.1)
 	testing.expect_value(t, sc.cells[1].ch, ' ')
-	testing.expect(t, (sc.cells[1].flags & TERM_FLAG_WIDE_LEAD) == 0)
+	testing.expect(t, !sc.cells[1].wide_lead)
 	testing.expect_value(t, sc.cells[2].ch, 'X')
 }
 
@@ -306,14 +306,14 @@ test_colon_sgr_decscusr_csi_ops_and_osc_extras :: proc(t: ^testing.T) {
 
 	// 1. Colon SGR truecolor (`38:2::r:g:b`), curly underline (`4:3`), underline color (`58:2::r:g:b`), hidden (`8`)
 	term_feed(ts, transmute([]u8)string("\x1b[4:3;38:2::217:119:87;58:2::10:20:30mA\x1b[8mB\x1b[0m"), 1.0)
-	c0 := ts.primary.cells[0]
-	testing.expect_value(t, c0.ch, 'A')
+	c0 := term_cell_attrs(ts, ts.primary.cells[0])
+	testing.expect_value(t, ts.primary.cells[0].ch, 'A')
 	testing.expect_value(t, c0.fg, u32(0xD97757))
 	testing.expect_value(t, c0.ul_style, Term_Underline_Style.Curly)
 	testing.expect_value(t, c0.ul_color, u32(0x0A141E))
 	testing.expect(t, (c0.flags & TERM_FLAG_UNDERLINE) != 0)
 	testing.expect(t, (c0.flags & TERM_FLAG_ITALIC) == 0) // 4:3 must NOT leak 3 as italic!
-	testing.expect(t, (ts.primary.cells[1].flags & TERM_FLAG_HIDDEN) != 0)
+	testing.expect(t, (term_cell_attrs(ts, ts.primary.cells[1]).flags & TERM_FLAG_HIDDEN) != 0)
 
 	// 2. DECSCUSR cursor shapes
 	term_feed(ts, transmute([]u8)string("\x1b[5 q"), 1.1)

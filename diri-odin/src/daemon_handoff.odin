@@ -28,8 +28,8 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:testing"
 import "core:time"
+import "core:testing"
 
 when ODIN_OS == .Darwin {
 	foreign import handoff_lib "platform_macos.a"
@@ -115,10 +115,15 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 	fmt.sbprintf(sb, `{{"handoff":%d,"from_pid":%d,"from_build":`, HANDOFF_VERSION, diri_getpid())
 	json_write_str(sb, d.build_id)
 	fmt.sbprintf(sb, `,"listen_fd":%d,"next_seq":%d,"clients":[`, d.listen_fd, d.next_seq)
-	for &c, i in d.clients {
-		if i > 0 do strings.write_byte(sb, ',')
+	nc := 0
+	for &c in d.clients {
+		if c.out_dead do continue
+		if nc > 0 do strings.write_byte(sb, ',')
+		nc += 1
 		fmt.sbprintf(sb, `{{"fd":%d,"rx":`, c.fd)
 		hx_write(sb, c.rx_buf[:])
+		strings.write_string(sb, `,"tx":`)
+		hx_write(sb, c.tx[:])
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"jobs":[`)
@@ -177,7 +182,47 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 			n += 1
 		}
 	}
-	strings.write_string(sb, "]}")
+	strings.write_byte(sb, ']')
+	handoff_write_closed(d, sb)
+	dterm_handoff_write(sb, &g_dterm_handoff_fds) // dterm_daemon.odin: terminal masters + saved screens
+	strings.write_byte(sb, '}')
+}
+
+// Closed sessions (the ⌘⇧T undo list) live only in daemon memory: carry them over too.
+@(private = "file")
+handoff_write_closed :: proc(d: ^Daemon, sb: ^strings.Builder) {
+	if len(d.closed_undo) == 0 do return
+	tmp: Store_State
+	tmp.threads = make([dynamic]Store_Thread, 0, len(d.closed_undo), context.temp_allocator)
+	for u in d.closed_undo do append(&tmp.threads, u.thread) // shallow: written, never destroyed
+	strings.write_string(sb, `,"closed":`)
+	store_state_write_json(sb, &tmp, false)
+	strings.write_string(sb, `,"closed_idx":[`)
+	for u, i in d.closed_undo {
+		if i > 0 do strings.write_byte(sb, ',')
+		fmt.sbprintf(sb, "%d", u.orig_idx)
+	}
+	strings.write_byte(sb, ']')
+}
+
+@(private = "file")
+handoff_adopt_closed :: proc(d: ^Daemon, root: json.Object) {
+	co, ok := root["closed"].(json.Object)
+	if !ok do return
+	tmp: Store_State
+	store_state_init(&tmp)
+	defer store_state_destroy(&tmp)
+	if !store_state_parse_obj(co, &tmp) do return
+	idx, _ := root["closed_idx"].(json.Array)
+	for &th, i in tmp.threads {
+		oi := 0
+		if i < len(idx) {
+			if v, is_n := idx[i].(json.Integer); is_n do oi = int(v)
+			if v, is_f := idx[i].(json.Float); is_f do oi = int(v)
+		}
+		append(&d.closed_undo, Closed_Thread_Entry{orig_idx = oi, thread = th})
+		th = {} // moved
+	}
 }
 
 @(private = "file")
@@ -259,6 +304,8 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	daemon_save_state(d)
+	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
+	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
 	base := len(d.state_path) > 0 ? d.state_path : d.sock_path
 	path := fmt.tprintf("%s.handoff-%d.json", base, diri_getpid())
@@ -267,15 +314,18 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	daemon_handoff_write_json(d, &sb)
 	bytes := transmute([]u8)strings.to_string(sb)
 	if diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) != 0 {
+		dterm_handoff_unpark()
 		return "couldn't write the handoff file", false
 	}
 	if back, rerr := os.read_entire_file_from_path(path, context.temp_allocator); rerr != nil || string(back) != string(bytes) {
 		diri_unlink_file(cpath)
+		dterm_handoff_unpark()
 		return "handoff file didn't read back", false
 	}
 
 	fds := make([dynamic]i32, 0, 16, context.temp_allocator)
 	handoff_fds(d, &fds)
+	append(&fds, ..g_dterm_handoff_fds[:]) // parked by daemon_handoff_write_json
 	for fd in fds do diri_fd_set_cloexec(fd, 0)
 
 	target := len(g_handoff_exec_override) > 0 ? g_handoff_exec_override : exe
@@ -296,6 +346,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Still here: exec failed. Undo and keep serving.
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
+	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
 	return fmt.tprintf("couldn't start %s (errno %d)", target, errno), false
 }
@@ -334,6 +385,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	known := version >= 1 && version <= HANDOFF_VERSION
 
 	if fd := handoff_adopt_fd(json_obj_int(root, "listen_fd", -1)); fd >= 0 do d.listen_fd = fd
+	dterm_handoff_adopt(root, handoff_adopt_fd) // dterm_daemon.odin: terminals keep running
 	if known do d.next_seq = i64(json_obj_int(root, "next_seq", 0))
 
 	if cv, ok := root["clients"].(json.Array); ok {
@@ -342,7 +394,10 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			fd := handoff_adopt_fd(json_obj_int(o, "fd", -1))
 			if fd < 0 do continue
 			c := Daemon_Client_Conn{fd = fd}
-			if known do hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
+			if known {
+				hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
+				hx_read(json_obj_str(o, "tx", ""), &c.tx)
+			}
 			append(&d.clients, c)
 		}
 	}
@@ -365,6 +420,13 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			if j.stdin_fd == 0 do j.stdin_fd = -1
 			prov, prov_ok := provider_from_name(json_obj_str(o, "provider", ""))
 			tidx := store_find_thread(&d.state, j.thread_id)
+			if known && prov_ok && tidx < 0 && len(j.thread_id) > 0 && !json_obj_bool(o, "drain_only", false) {
+				// Its record didn't reach the state file: keep the reply in a new record instead
+				// of reading it into nothing.
+				tidx = handoff_recover_thread(d, j.thread_id, j.model_id)
+				o["msg_idx"] = json.Integer(0)
+				o["turn_text_start"] = json.Integer(0)
+			}
 			if !known || !prov_ok || tidx < 0 || json_obj_bool(o, "drain_only", false) {
 				// Unknown layout: keep the child alive, read its pipes to EOF, reap it.
 				j.drain_only = true
@@ -432,6 +494,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 		}
 	}
 
+	if known do handoff_adopt_closed(d, root)
 	if rv, ok := root["reap_pids"].(json.Array); ok {
 		for v in rv {
 			if p, is_n := v.(json.Integer); is_n && p > 0 do append(&d.reap_pids, i32(p))
@@ -525,7 +588,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			}
 		}
 	case "shutdown":
-		running := 0
+		running := dterm_running_count() // terminals end with the daemon too (dterm_daemon.odin)
 		for &j in d.jobs do if !j.exited do running += 1
 		if running > 0 && !json_obj_bool(obj, "force", false) {
 			daemon_send_line(client_fd, fmt.tprintf(`{{"ev":"shutdown","ok":false,"running":%d}`, running))
@@ -588,7 +651,10 @@ cli_close :: proc(c: ^Cli_Conn) {
 @(private = "file")
 cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Object, ok: bool, closed: bool) {
 	tmp: [65536]u8
-	waited := 0
+	// Real time: a big state event arrives in many small reads, and counting poll wakeups
+	// used to spend the whole budget before the answer came (an upgrade then took a handoff
+	// daemon for one that predates it).
+	start := time.tick_now()
 	for {
 		for {
 			nl := -1
@@ -601,18 +667,19 @@ cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Ob
 			if nl < 0 do break
 			line := strings.clone(string(c.buf[:nl]), context.temp_allocator)
 			remove_range(&c.buf, 0, nl + 1)
-			if !strings.contains(line, `"ev"`) do continue
+			wanted := false
+			for w in want do if strings.contains(line, fmt.tprintf(`"ev":"%s"`, w)) do wanted = true
+			if !wanted do continue
 			v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 			if err != .None do continue
 			o := v.(json.Object) or_continue
 			ev := json_obj_str(o, "ev", "")
 			for w in want do if w == ev do return o, true, false
 		}
-		if c.fd < 0 || waited >= timeout_ms do return nil, false, c.fd < 0
+		if c.fd < 0 || int(time.duration_milliseconds(time.tick_since(start))) >= timeout_ms do return nil, false, c.fd < 0
 		fds := [1]i32{c.fd}
 		ready := [1]u8{}
 		_ = diri_fd_poll(raw_data(fds[:]), 1, 50, raw_data(ready[:]))
-		waited += 50
 		for {
 			n := diri_fd_read_nonblock(c.fd, raw_data(tmp[:]), i32(len(tmp)))
 			if n > 0 {
@@ -643,7 +710,16 @@ Cli_Agent :: struct {
 cli_running :: proc(c: ^Cli_Conn) -> (agents: [dynamic]Cli_Agent, modern: bool, build: string, ok: bool) {
 	agents = make([dynamic]Cli_Agent, 0, 8, context.temp_allocator)
 	cli_send(c, `{"op":"daemon_status"}`)
-	if o, got, _ := cli_wait(c, {"daemon_status"}, 1500); got {
+	o, got, _ := cli_wait(c, {"daemon_status"}, 5000)
+	if !got && c.fd >= 0 {
+		// Busy or old. A late daemon_status still proves a handoff daemon.
+		cli_send(c, `{"op":"get_state"}`)
+		o, got, _ = cli_wait(c, {"daemon_status", "state"}, 5000)
+		if got && json_obj_str(o, "ev", "") == "state" {
+			return cli_legacy_running(o), false, "", true
+		}
+	}
+	if got {
 		if av, is_a := o["agents"].(json.Array); is_a {
 			for v in av {
 				a := v.(json.Object) or_continue
@@ -657,10 +733,13 @@ cli_running :: proc(c: ^Cli_Conn) -> (agents: [dynamic]Cli_Agent, modern: bool, 
 		}
 		return agents, true, json_obj_str(o, "build", ""), true
 	}
-	if c.fd < 0 do return agents, false, "", false
-	cli_send(c, `{"op":"get_state"}`)
-	o, got, _ := cli_wait(c, {"state"}, 3000)
-	if !got do return agents, false, "", false
+	return agents, false, "", false
+}
+
+// Running threads from a daemon that predates daemon_status (its state broadcast; no pids).
+@(private = "file")
+cli_legacy_running :: proc(o: json.Object) -> [dynamic]Cli_Agent {
+	agents := make([dynamic]Cli_Agent, 0, 8, context.temp_allocator)
 	if so, is_o := o["state"].(json.Object); is_o {
 		if tv, is_a := so["threads"].(json.Array); is_a {
 			for v in tv {
@@ -670,7 +749,7 @@ cli_running :: proc(c: ^Cli_Conn) -> (agents: [dynamic]Cli_Agent, modern: bool, 
 			}
 		}
 	}
-	return agents, false, "", true
+	return agents
 }
 
 cli_elapsed :: proc(secs: i64) -> string {
@@ -705,6 +784,7 @@ daemon_cli_status :: proc(sock: string) -> int {
 		fmt.eprintln("Daemon did not answer.")
 		return 1
 	}
+	if len(agents) == 0 do fmt.println("No agents running.")
 	cli_print_agents(agents[:])
 	return 0
 }
@@ -801,7 +881,14 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 			}
 		}
 	}
+	// Without "force": a daemon that can hand over refuses while any agent runs, adopted ones
+	// included, so this can never end an agent even if it was taken for an old daemon.
 	cli_send(&c, `{"op":"shutdown"}`)
+	if o, got_s, _ := cli_wait(&c, {"shutdown"}, 5000); got_s && !json_obj_bool(o, "ok", false) {
+		n := json_obj_int(o, "running", 0)
+		fmt.printfln("The daemon has %d agent%s running and was left as it was. Run --daemon-upgrade again to switch builds without stopping them.", n, n == 1 ? "" : "s")
+		return 2
+	}
 	if !cli_wait_closed(&c, 5000) {
 		fmt.eprintln("Old daemon did not stop within 5 s.")
 		return 1
@@ -815,7 +902,7 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 		}
 		break
 	}
-	if diri_spawn_detached_daemon(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 {
+	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 {
 		fmt.eprintln("Couldn't start the new daemon; the app starts one when it opens.")
 		return 1
 	}
@@ -1029,4 +1116,23 @@ test_handoff_exec_failure_keeps_old_daemon :: proc(t: ^testing.T) {
 		diri_sleep_ms(10)
 	}
 	testing.expect_value(t, ec, i32(0))
+}
+
+// Index of the connection with this fd, or -1 when it was dropped.
+daemon_client_index :: proc(d: ^Daemon, fd: i32) -> int {
+	for c, i in d.clients do if c.fd == fd do return i
+	return -1
+}
+
+@(private = "file")
+handoff_recover_thread :: proc(d: ^Daemon, id, model_id: string) -> int {
+	th := Store_Thread{
+		id         = strings.clone(id),
+		title      = strings.clone("Recovered conversation"),
+		model_id   = strings.clone(model_id),
+		updated_at = diri_now_unix(),
+	}
+	append(&th.messages, Store_Message{model_id = strings.clone(model_id), started_at = diri_now_unix()})
+	inject_at(&d.state.threads, 0, th)
+	return 0
 }

@@ -91,7 +91,7 @@ term_extract_screen_lines :: proc(sc: ^Term_Screen, allocator := context.temp_al
 		end_x := sc.cols
 		for end_x > 0 {
 			c := sc.cells[row_base + end_x - 1]
-			if c.ch == ' ' || c.ch == 0 || (c.flags & TERM_FLAG_WIDE_CONT) != 0 {
+			if c.ch == ' ' || c.ch == 0 || c.wide_cont {
 				end_x -= 1
 			} else {
 				break
@@ -105,7 +105,7 @@ term_extract_screen_lines :: proc(sc: ^Term_Screen, allocator := context.temp_al
 		strings.builder_init_len_cap(&sb, 0, end_x * 2, allocator)
 		for x in 0 ..< end_x {
 			c := sc.cells[row_base + x]
-			if (c.flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+			if c.wide_cont do continue
 			r := c.ch
 			if r == 0 do r = ' '
 			strings.write_rune(&sb, r)

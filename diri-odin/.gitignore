@@ -1,3 +1,3 @@
 build/
-src/platform_macos.a
+cua/build/
 src/platform_macos.a

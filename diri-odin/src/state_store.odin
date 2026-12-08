@@ -69,6 +69,8 @@ Store_Prefs :: struct {
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
+	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
+	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 }
 
 Store_Group :: struct {
@@ -90,6 +92,7 @@ Store_Message :: struct {
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
+	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 }
 
 Queued_Message :: struct {
@@ -100,9 +103,11 @@ Queued_Message :: struct {
 	attachments: [dynamic]string,
 	queued_at:   i64,
 	effort:      Effort_Level,
+	jid:         string, // journal id of the prompt (thread_journal.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
+	delete(q.jid)
 	delete(q.id)
 	delete(q.prompt)
 	delete(q.model_id)
@@ -217,6 +222,7 @@ Store_Thread :: struct {
 	remote_cwd:              string,
 	origin:                  string,
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
+	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 }
 
 Store_State :: struct {
@@ -252,6 +258,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.last_active_thread_id = ""
 	delete(p.theme_id)
 	p.theme_id = ""
+	delete(p.notify_sounds)
+	p.notify_sounds = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -263,6 +271,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
 	ask_message_destroy(m)
+	delete(m.jid)
 	m^ = {}
 }
 
@@ -343,6 +352,10 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
 
 diri_data_dir :: proc(allocator := context.allocator) -> string {
+	when ODIN_TEST { // tests never touch the person's ~/.diri-odin (MCP configs, journal, state)
+		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+		return fmt.aprintf("%s/diri-odin-test-data", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
+	}
 	home := os.get_env("HOME", context.temp_allocator)
 	if len(home) == 0 do return strings.clone("/tmp/.diri-odin", allocator)
 	return fmt.aprintf("%s/.diri-odin", home, allocator = allocator)
@@ -426,10 +439,15 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
 	}
+	if p.notify_bg_only do strings.write_string(sb, ",\"notify_bg_only\":true")
+	if len(p.notify_sounds) > 0 {
+		strings.write_string(sb, ",\"notify_sounds\":")
+		json_write_str(sb, p.notify_sounds)
+	}
 	strings.write_byte(sb, '}')
 }
 
-store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true) {
+store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false) {
 	strings.write_string(sb, "{\"version\":")
 	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
 	json_write_prefs(sb, &s.prefs)
@@ -445,9 +463,12 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 	}
 
 	strings.write_string(sb, "],\"threads\":[")
-	for &t, ti in s.threads {
-		if ti > 0 do strings.write_byte(sb, ',')
-		strings.write_string(sb, "{\"id\":")
+	n_written := 0
+	for &t in s.threads {
+		if for_clients && t.closed_bg do continue // closed: the apps no longer list it
+		if n_written > 0 do strings.write_byte(sb, ',')
+		n_written += 1
+		strings.write_string(sb, t.closed_bg ? "{\"closed_bg\":true,\"id\":" : "{\"id\":")
 		json_write_str(sb, t.id)
 		if len(t.parent_id) > 0 {
 			strings.write_string(sb, ",\"parent_id\":")
@@ -550,6 +571,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				message_mention_info_write_json(sb, &m.mention)
 			}
 			ask_write_message_json(sb, &m)
+			if len(m.jid) > 0 {
+				strings.write_string(sb, ",\"jid\":")
+				json_write_str(sb, m.jid)
+			}
 			strings.write_byte(sb, '}')
 		}
 		strings.write_byte(sb, ']')
@@ -581,6 +606,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				}
 				if q.queued_at > 0 {
 					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
+				}
+				if len(q.jid) > 0 {
+					strings.write_string(sb, ",\"jid\":")
+					json_write_str(sb, q.jid)
 				}
 				strings.write_byte(sb, '}')
 			}
@@ -694,6 +723,12 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 		delete(p.theme_id)
 		p.theme_id = strings.clone(tid)
 	}
+	p.notify_bg_only = json_obj_bool(obj, "notify_bg_only", false)
+	ns := json_obj_str(obj, "notify_sounds", "")
+	if ns != p.notify_sounds {
+		delete(p.notify_sounds)
+		p.notify_sounds = strings.clone(ns)
+	}
 }
 
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
@@ -753,6 +788,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						host                    = strings.clone(json_obj_str(tobj, "host", "")),
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
+						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 					}
 					ask_parse_thread_json(tobj, &th)
 					if mv, mok := tobj["messages"]; mok {
@@ -765,6 +801,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										text        = strings.clone(json_obj_str(mobj, "text", "")),
 										started_at  = json_obj_i64(mobj, "started_at", 0),
 										worked_secs = json_obj_int(mobj, "worked_secs", 0),
+										jid         = strings.clone(json_obj_str(mobj, "jid", "")),
 									}
 									if sv, sok := mobj["steps"]; sok {
 										if sarr, is_sa := sv.(json.Array); is_sa {
@@ -805,6 +842,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										model_id  = strings.clone(json_obj_str(qobj, "model_id", "")),
 										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
 										queued_at = json_obj_i64(qobj, "queued_at", 0),
+										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {

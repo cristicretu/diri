@@ -105,12 +105,12 @@ draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32
 		return false
 	case .Working:
 		draw_matrix_loader(dl, cx, cy, elapsed_sec, emphasized ? th.text : th.text_secondary, 2.0 * scale, 1.4 * scale)
-		return true
+		return false // animated by Core Animation, or by frames if it can't be (ca_marks.odin)
 	case .Connecting:
 		c := th.text_muted
 		c[3] *= 0.8
-		draw_matrix_loader(dl, cx, cy, elapsed_sec * 0.55, c, 2.0 * scale, 1.4 * scale)
-		return true
+		draw_matrix_loader(dl, cx, cy, elapsed_sec, c, 2.0 * scale, 1.4 * scale, 0.55)
+		return false
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready:
 		dot(dl, cx, cy, d, th.status_waiting)
 	case .Failed:

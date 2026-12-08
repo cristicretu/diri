@@ -364,7 +364,7 @@ term_end_tick :: proc(app: ^App_State) {
 			}
 			continue
 		}
-		if !ts.exited || ts.end.kind != .None do continue
+		if !ts.exited || ts.end.kind != .None || g_term_end_hold do continue
 		if ts.remote {
 			// The host reports every ending before the pane reads EOF; this only covers a link that
 			// closed without one.
@@ -372,6 +372,15 @@ term_end_tick :: proc(app: ^App_State) {
 			if ri := remote_record_index(remote_agent_sid(a)); ri >= 0 do g_remote.records[ri].end_kind = .Remote_Ended
 			sbg_mark_dirty(app, false)
 			continue
+		}
+		// Output still unparsed (a `cat` of a big file outruns the parser): read what the PTY
+		// holds and parse it all first; the poll asks for the next frame while bytes are pending.
+		if ts.master_fd >= 0 {
+			_ = diri_os_fd_watch_pump(ts.master_fd)
+			if diri_os_fd_pending(ts.master_fd) > 0 {
+				diri_os_request_render()
+				continue
+			}
 		}
 		now := term_end_now()
 		if ts.end.exit_s == 0 do ts.end.exit_s = now
@@ -405,6 +414,8 @@ term_end_tick :: proc(app: ^App_State) {
 }
 
 // Closes a row whose process is over, without an undo entry (like a shell's `exit` in Terminal).
+g_term_end_hold: bool // benches keep an ended pane to read its final screen
+
 term_end_close_row :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
@@ -418,6 +429,10 @@ term_end_close_row :: proc(app: ^App_State, idx: int) {
 }
 
 term_end_local_restart :: proc(ts: ^Term_Session) {
+	if ts.dterm {
+		dterm_client_restart(ts) // dterm_client.odin: the daemon starts the shell
+		return
+	}
 	if !term_fallback_to_shell(ts) {
 		ts.exited = true
 		term_end_set(ts, .Quick, 0)

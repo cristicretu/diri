@@ -1,0 +1,295 @@
+package cua
+
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// MULTI-AGENT SESSION MANAGER & HARD-CAPPED PING-PONG ARENAS
+//
+// Guarantees:
+// - Up to MAX_SESSIONS (16) agents run concurrently without interfering.
+// - Surface leases prevent two agents from fighting over the same tab/app/sim.
+// - Each session owns two fixed ping-pong arenas (prev + curr snapshot), reset
+//   in O(1) on every observe() — zero memory growth even over 10,000 steps.
+// - Atomic batch execution (`act_batch`) runs N form fields / clicks in one
+//   round-trip and emits compact cursor motion telemetry.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Agent_Session :: struct {
+	active:       bool,
+	slot:         u32,
+	agent_id:     string,
+	surface_id:   string,
+	rgba:         u32,
+	last_x, last_y: f32,
+	seq:          u64,
+
+	// Ping-pong snapshot arenas (hard memory ceiling, zero leak by design)
+	arena_backing: [2][]u8,
+	arenas:        [2]mem.Arena,
+	snaps:         [2]Ui_Snapshot,
+	curr_idx:      int,
+}
+
+Session_Manager :: struct {
+	sessions:    [MAX_SESSIONS]Agent_Session,
+	motion_log:  [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
+	overlay_on:  bool,
+}
+
+session_manager_init :: proc(sm: ^Session_Manager, enable_overlay := true) {
+	sm^ = {}
+	sm.overlay_on = enable_overlay
+	sm.motion_log = make([dynamic]Motion_Event, 0, 64)
+}
+
+session_manager_destroy :: proc(sm: ^Session_Manager) {
+	if sm == nil do return
+	for i := 0; i < MAX_SESSIONS; i += 1 {
+		session_release_slot(sm, u32(i))
+	}
+	for ev in sm.motion_log {
+		delete(ev.surface_id)
+		delete(ev.agent_name)
+		delete(ev.label)
+	}
+	delete(sm.motion_log)
+	sm^ = {}
+}
+
+session_find_by_surface :: proc(sm: ^Session_Manager, surface_id: string) -> ^Agent_Session {
+	for i := 0; i < MAX_SESSIONS; i += 1 {
+		if sm.sessions[i].active && sm.sessions[i].surface_id == surface_id {
+			return &sm.sessions[i]
+		}
+	}
+	return nil
+}
+
+session_owner_of :: proc(sm: ^Session_Manager, surface_id: string) -> string {
+	if s := session_find_by_surface(sm, surface_id); s != nil {
+		return s.agent_id
+	}
+	return ""
+}
+
+// Acquires an exclusive lease on `surface_id` for `agent_id`.
+// Idempotent if `agent_id` already owns `surface_id`; fails cleanly if leased by another agent.
+session_acquire :: proc(
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+) -> (sess: ^Agent_Session, err_msg: string) {
+	if len(surface_id) == 0 do return nil, "surface_id is required"
+	eff_agent := len(agent_id) > 0 ? agent_id : "agent-0"
+
+	if existing := session_find_by_surface(sm, surface_id); existing != nil {
+		if existing.agent_id == eff_agent {
+			return existing, ""
+		}
+		return nil, fmt.tprintf("surface %s is already leased by %s", surface_id, existing.agent_id)
+	}
+
+	free_slot := -1
+	for i := 0; i < MAX_SESSIONS; i += 1 {
+		if !sm.sessions[i].active {
+			free_slot = i
+			break
+		}
+	}
+	if free_slot < 0 {
+		return nil, fmt.tprintf("all %d concurrent agent session slots are in use", MAX_SESSIONS)
+	}
+
+	s := &sm.sessions[free_slot]
+	s^ = {}
+	s.active = true
+	s.slot = u32(free_slot)
+	s.agent_id = strings.clone(eff_agent)
+	s.surface_id = strings.clone(surface_id)
+	s.rgba = agent_color_for_slot(s.slot)
+	s.last_x = 0.5
+	s.last_y = 0.5
+
+	// Allocate fixed ping-pong arenas (compact 256 KiB per half = 512 KiB per active agent)
+	HALF_BYTES :: 256 * 1024
+	s.arena_backing[0] = make([]u8, HALF_BYTES)
+	s.arena_backing[1] = make([]u8, HALF_BYTES)
+	mem.arena_init(&s.arenas[0], s.arena_backing[0])
+	mem.arena_init(&s.arenas[1], s.arena_backing[1])
+	return s, ""
+}
+
+session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
+	if int(slot) >= MAX_SESSIONS do return
+	s := &sm.sessions[slot]
+	if !s.active do return
+	delete(s.agent_id)
+	delete(s.surface_id)
+	delete(s.arena_backing[0])
+	delete(s.arena_backing[1])
+	s^ = {}
+}
+
+session_release :: proc(sm: ^Session_Manager, surface_id: string, agent_id := "") -> bool {
+	s := session_find_by_surface(sm, surface_id)
+	if s == nil do return false
+	if len(agent_id) > 0 && s.agent_id != agent_id do return false
+	session_release_slot(sm, s.slot)
+	return true
+}
+
+session_active_count :: proc(sm: ^Session_Manager) -> int {
+	n := 0
+	for i := 0; i < MAX_SESSIONS; i += 1 {
+		if sm.sessions[i].active do n += 1
+	}
+	return n
+}
+
+session_curr_snapshot :: proc(s: ^Agent_Session) -> ^Ui_Snapshot {
+	if s == nil || s.seq == 0 do return nil
+	return &s.snaps[s.curr_idx]
+}
+
+session_prev_snapshot :: proc(s: ^Agent_Session) -> ^Ui_Snapshot {
+	if s == nil || s.seq < 2 do return nil
+	return &s.snaps[1 - s.curr_idx]
+}
+
+// Flips the ping-pong arena, wipes the stale half in O(1), and writes the new
+// compacted snapshot directly into the fresh arena.
+session_commit_snapshot :: proc(
+	s: ^Agent_Session,
+	kind: Surface_Kind,
+	title: string,
+	url_or_app: string,
+	raw_nodes: []Ui_Node,
+	max_nodes: int,
+) -> (prev: ^Ui_Snapshot, curr: ^Ui_Snapshot) {
+	prev_idx := s.curr_idx
+	next_idx := s.seq == 0 ? 0 : (1 - s.curr_idx)
+
+	mem.arena_free_all(&s.arenas[next_idx])
+	a := mem.arena_allocator(&s.arenas[next_idx])
+
+	s.seq += 1
+	dst := &s.snaps[next_idx]
+	dst^ = Ui_Snapshot{
+		seq        = s.seq,
+		surface_id = strings.clone(s.surface_id, a),
+		kind       = kind,
+		title      = strings.clone(title, a),
+		url_or_app = strings.clone(url_or_app, a),
+	}
+	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
+	s.curr_idx = next_idx
+
+	if s.seq >= 2 {
+		return &s.snaps[prev_idx], dst
+	}
+	return nil, dst
+}
+
+session_record_motion :: proc(sm: ^Session_Manager, s: ^Agent_Session, kind: Motion_Kind, to_x, to_y: f32, target: Rect, label: string) -> Motion_Event {
+	ev := Motion_Event{
+		agent_slot = s.slot,
+		kind       = kind,
+		from_x     = s.last_x,
+		from_y     = s.last_y,
+		to_x       = to_x,
+		to_y       = to_y,
+		target     = target,
+		rgba       = s.rgba,
+		surface_id = s.surface_id,
+		agent_name = s.agent_id,
+		label      = label,
+	}
+	s.last_x = to_x
+	s.last_y = to_y
+
+	// Bound telemetry history to 64 events
+	if len(sm.motion_log) >= 64 {
+		old := sm.motion_log[0]
+		delete(old.surface_id)
+		delete(old.agent_name)
+		delete(old.label)
+		ordered_remove(&sm.motion_log, 0)
+	}
+	stored := ev
+	stored.surface_id = strings.clone(ev.surface_id)
+	stored.agent_name = strings.clone(ev.agent_name)
+	stored.label = strings.clone(ev.label)
+	append(&sm.motion_log, stored)
+	return ev
+}
+
+Batch_Report :: struct {
+	executed:      int,
+	stopped_early: bool,
+	elapsed_ms:    f64,
+	diff_text:     string,
+	diff_stats:    Ui_Diff_Stats,
+	error_msg:     string,
+}
+
+// Executes an atomic batch of actions on `surface_id`, emitting cursor telemetry
+// for each step, settling cleanly, and returning a compact structural diff.
+session_act_batch :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+	actions: []Action,
+	stop_on_change := false,
+	allocator := context.allocator,
+) -> Batch_Report {
+	t0 := time.now()
+	report: Batch_Report
+
+	s, lerr := session_acquire(sm, surface_id, agent_id)
+	if lerr != "" {
+		report.error_msg = strings.clone(lerr, allocator)
+		return report
+	}
+
+	// Ensure we have at least one snapshot so @refs can resolve
+	if s.seq == 0 {
+		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
+			report.error_msg = strings.clone(oerr, allocator)
+			return report
+		}
+	}
+
+	for act in actions {
+		snap := session_curr_snapshot(s)
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act)
+		if !ok {
+			report.error_msg = strings.clone(aerr, allocator)
+			break
+		}
+		report.executed += 1
+
+		if stop_on_change && report.executed < len(actions) {
+			prev_hash := snap != nil ? snap.hash : 0
+			_, _ = registry_observe(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, context.temp_allocator)
+			after := session_curr_snapshot(s)
+			if after != nil && after.hash != prev_hash {
+				report.stopped_early = true
+				break
+			}
+		}
+	}
+
+	// Final compact diff after the batch settles
+	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+	if len(oerr) > 0 && len(report.error_msg) == 0 {
+		report.error_msg = strings.clone(oerr, allocator)
+	}
+	report.diff_text = diff_text
+	report.diff_stats = dstats
+	report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+	return report
+}

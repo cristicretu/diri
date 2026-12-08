@@ -514,8 +514,8 @@ term_pid_argv :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc:
 	return
 }
 
-// Foreground program of a PTY. ok=false when the PTY has no foreground group (closed / remote).
-term_fg_inspect :: proc(master_fd: i32, cwd_buf: []u8) -> (p: Term_Prog, pid: i32, cwd: string, ok: bool) {
+// Foreground program of a PTY, raw: pid, executable, argv (in args_buf) and shell cwd.
+term_fg_raw :: proc(master_fd: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
 	pgid := tn_tcgetpgrp(master_fd)
 	if pgid <= 0 do return
 	path_buf: [1024]u8
@@ -531,20 +531,31 @@ term_fg_inspect :: proc(master_fd: i32, cwd_buf: []u8) -> (p: Term_Prog, pid: i3
 			if kids[k] > 0 && pid_pgid(kids[k]) == pgid do target = kids[k]
 		}
 	}
-	args_buf := make([]u8, TERM_ARGS_MAX, context.temp_allocator)
-	argv: [32]string
-	exe, argc := term_pid_argv(target, args_buf, argv[:])
+	exe, argc = term_pid_argv(target, args_buf, argv)
 	if argc == 0 {
-		// Another user's process or a zombie: name only.
-		exe = pid_exe(target, path_buf[:])
-		if len(exe) == 0 do return
+		// Another user's process or a zombie: name only (copied into args_buf).
+		e := pid_exe(target, path_buf[:])
+		if len(e) == 0 || len(e) > len(args_buf) do return
+		n := copy(args_buf, e)
+		exe = string(args_buf[:n])
 		argv[0] = exe
 		argc = 1
 	}
-	p = term_prog_classify(exe, argv[:argc])
-	if p.at_shell && len(cwd) == 0 do cwd = term_pid_cwd(target, cwd_buf)
 	pid = target
 	ok = true
+	return
+}
+
+// Foreground program of a PTY. ok=false when the PTY has no foreground group (closed / remote).
+term_fg_inspect :: proc(master_fd: i32, cwd_buf: []u8) -> (p: Term_Prog, pid: i32, cwd: string, ok: bool) {
+	args_buf := make([]u8, TERM_ARGS_MAX, context.temp_allocator)
+	argv: [32]string
+	exe: string
+	argc: int
+	pid, exe, argc, cwd, ok = term_fg_raw(master_fd, cwd_buf, args_buf, argv[:])
+	if !ok do return
+	p = term_prog_classify(exe, argv[:argc])
+	if p.at_shell && len(cwd) == 0 do cwd = term_pid_cwd(pid, cwd_buf)
 	return
 }
 
@@ -558,6 +569,7 @@ term_fg_note_input :: proc(ts: ^Term_Session) {
 term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
 	if ts == nil do return false
 	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
+	if ts.dterm do return dterm_client_fg_tick(ts, now_sec) // the daemon reports it (dterm_client.odin)
 	fg := &ts.tn
 	if ts.master_fd < 0 || ts.exited do return false
 	out_act := ts.last_output_sec != fg.out_seen || fg.checks == 0

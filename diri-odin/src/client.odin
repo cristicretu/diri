@@ -38,6 +38,7 @@ Daemon_Client :: struct {
 	pending_split:      Pending_Split_Req,
 	pending_tool_tab:   Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
+	last_line_delta:    bool, // the last applied line only appended streamed text (client_pump.odin)
 }
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
@@ -132,7 +133,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	if fd < 0 {
 		clog := strings.clone_to_cstring(c.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(c.state_path, context.temp_allocator)
-		if diri_spawn_detached_daemon(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate) == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(25)
 				fd = diri_uds_connect(csock)
@@ -149,6 +150,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 }
 
 daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
+	c.last_line_delta = false
 	trimmed := strings.trim_space(line)
 	if len(trimmed) < 2 do return false
 
@@ -187,6 +189,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				delete(c.streamed_thread_id)
 				c.streamed_thread_id = strings.clone(tid)
 				c.dirty_version += 1
+				c.last_line_delta = true
 				return true
 			}
 		}
@@ -354,38 +357,39 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 }
 
 // Non-blocking drain of all pending daemon frames. Returns true if client state changed.
-daemon_client_poll :: proc(c: ^Daemon_Client) -> bool {
+// Reads and applies every complete line the daemon sent. `visible_changed`, when given, is set
+// when a line changed something on screen: anything but streamed text for a thread `is_visible`
+// says is off screen (client_pump.odin).
+daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_visible: proc(tid: string) -> bool = nil) -> bool {
 	if !c.connected || c.fd < 0 do return false
-	tmp: [4096]u8
+	tmp: [16384]u8
 	changed := false
 	for {
 		n := diri_fd_read_nonblock(c.fd, raw_data(tmp[:]), i32(len(tmp)))
 		if n > 0 {
+			scan := len(c.rx_buf)
 			append(&c.rx_buf, ..tmp[:n])
+			start := 0
 			for {
-				nl := -1
-				for b, bi in c.rx_buf {
-					if b == '\n' {
-						nl = bi
-						break
-					}
-				}
+				nl := strings.index_byte(string(c.rx_buf[scan:]), '\n')
 				if nl < 0 do break
-				line := strings.clone(string(c.rx_buf[:nl]), context.temp_allocator)
-				if nl + 1 < len(c.rx_buf) {
-					copy(c.rx_buf[:], c.rx_buf[nl + 1:])
-					resize(&c.rx_buf, len(c.rx_buf) - (nl + 1))
-				} else {
-					clear(&c.rx_buf)
-				}
+				nl += scan
+				line := string(c.rx_buf[start:nl])
+				start = nl + 1
+				scan = start
 				if daemon_client_apply_line(c, line) {
 					changed = true
+					if visible_changed != nil && !visible_changed^ {
+						if !c.last_line_delta || is_visible == nil || is_visible(c.streamed_thread_id) do visible_changed^ = true
+					}
 				}
 			}
+			if start > 0 do remove_range(&c.rx_buf, 0, start)
 		} else if n < 0 {
 			diri_fd_close(c.fd)
 			c.fd = -1
 			c.connected = false
+			if visible_changed != nil do visible_changed^ = true
 			break
 		} else {
 			break
@@ -405,12 +409,21 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 	return c.has_state
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}) -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
+	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
+	// `msg_id` journaled it already, at Enter.
+	jid := msg_id
+	if len(jid) == 0 {
+		jid = journal_new_jid(context.temp_allocator)
+		journal_gui_record_send(c, jid, thread_id, group_idx, model_id, prompt, cwd, attachments, remote)
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"send\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, ",\"msg_id\":")
+	json_write_str(&sb, jid)
 	fmt.sbprintf(&sb, ",\"group_idx\":%d,\"model_id\":", group_idx)
 	json_write_str(&sb, model_id)
 	strings.write_string(&sb, ",\"prompt\":")

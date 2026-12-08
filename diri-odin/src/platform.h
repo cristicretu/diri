@@ -120,6 +120,7 @@ typedef struct {
 #define DIRI_TICK_SKIP  1 /* ambient animation not due yet at this vsync */
 #define DIRI_TICK_INPUT 2 /* render: input or data arrived */
 #define DIRI_TICK_ANIM  3 /* render: animation frame due */
+int32_t diri_os_anim_fps(void);
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
@@ -146,6 +147,8 @@ typedef struct {
 void diri_os_last_frame_stats(DiriFrameStats *out);
 bool diri_os_headless_init(float backing_scale, float ui_zoom);
 void diri_os_headless_frame_tick(void);
+void diri_os_headless_run_loop(double seconds);
+void diri_os_wake_counts(int32_t *render, int32_t *after);
 float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
 double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
 void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)
@@ -174,6 +177,12 @@ typedef bool (*DiriFrameFn)(
     float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
 );
 
+typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; } DiriMark;
+bool diri_os_marks_supported(void);
+double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
+void diri_os_marks_set(const DiriMark *marks, int32_t n);
+typedef bool (*DiriPumpFn)(void);
+void diri_os_set_pump_fn(DiriPumpFn fn);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
 // font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
 int32_t diri_os_shape_text(
@@ -230,6 +239,8 @@ void diri_os_watch_extra_fd(int32_t fd);
 void diri_os_unwatch_extra_fd(int32_t fd);
 int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap);
 int32_t diri_os_fd_watch_pump(int32_t fd);
+int32_t diri_os_fd_pending(int32_t fd);
+int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len);
 void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
@@ -258,8 +269,15 @@ void diri_os_set_drop_accept(bool accept);
 
 // Agent alerts (no-ops unless running as the bundled app with a main window)
 bool diri_os_notify_setup(bool request_auth);
-void diri_os_notify_post(const char *thread_id, const char *title, const char *body);
-void diri_os_notify_remove(const char *thread_id);
+void diri_os_notify_post(const char *ident, const char *thread_id, const char *title, const char *body);
+void diri_os_notify_remove(const char *ident);
+void diri_os_notify_request_auth(void);
+void diri_os_notify_refresh_status(void);
+/* -2 unavailable (not the bundled app), -1 not read yet, else UNAuthorizationStatus */
+int32_t diri_os_notify_auth_status(void);
+bool diri_os_notify_sound_muted_by_system(void);
+void diri_os_open_notification_settings(void);
+void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);

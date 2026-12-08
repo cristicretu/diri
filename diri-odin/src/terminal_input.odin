@@ -460,6 +460,13 @@ term_window_to_abs_row :: proc(ts: ^Term_Session, window_row: int) -> i64 {
 	return i64(sb_cnt - sb_off + window_row)
 }
 
+// Whether abs_row names a scrollback or screen row (an empty scrollback row has no cells).
+term_abs_row_exists :: proc(ts: ^Term_Session, abs_row: i64) -> bool {
+	if ts == nil || abs_row < 0 do return false
+	sb_cnt := ts.use_alt ? 0 : i64(len(ts.sb_lines))
+	return abs_row < sb_cnt + i64(term_active_screen(ts).rows)
+}
+
 term_row_cells_at_abs :: proc(ts: ^Term_Session, abs_row: i64) -> []Term_Cell {
 	if ts == nil || abs_row < 0 do return nil
 	sc := term_active_screen(ts)
@@ -531,6 +538,16 @@ term_select_word :: proc(ts: ^Term_Session, col, window_row: int) {
 	if ts == nil do return
 	abs_row := term_window_to_abs_row(ts, window_row)
 	row := term_row_cells_at_abs(ts, abs_row)
+	width := max(len(row), term_active_screen(ts).cols)
+	if term_abs_row_exists(ts, abs_row) && col >= len(row) && col < width {
+		// Past a short scrollback row's last cell: the trailing blanks, as on a full row.
+		ts.selection = Term_Selection{
+			active = true,
+			anchor = Term_Sel_Point{row = abs_row, col = len(row)},
+			head   = Term_Sel_Point{row = abs_row, col = width},
+		}
+		return
+	}
 	if len(row) == 0 {
 		term_clear_selection(ts)
 		return
@@ -553,7 +570,7 @@ term_select_line :: proc(ts: ^Term_Session, window_row: int) {
 	if ts == nil do return
 	abs_row := term_window_to_abs_row(ts, window_row)
 	row := term_row_cells_at_abs(ts, abs_row)
-	if len(row) == 0 {
+	if !term_abs_row_exists(ts, abs_row) {
 		term_clear_selection(ts)
 		return
 	}
@@ -561,7 +578,7 @@ term_select_line :: proc(ts: ^Term_Session, window_row: int) {
 		active   = true,
 		dragging = false,
 		anchor   = Term_Sel_Point{row = abs_row, col = 0},
-		head     = Term_Sel_Point{row = abs_row, col = len(row)},
+		head     = Term_Sel_Point{row = abs_row, col = max(len(row), term_active_screen(ts).cols)},
 	}
 }
 
@@ -589,7 +606,7 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 		trim_e := e_col
 		for trim_e > s_col {
 			cell := row[trim_e - 1]
-			if cell.ch == ' ' || cell.ch == 0 || (cell.flags & TERM_FLAG_WIDE_CONT) != 0 {
+			if cell.ch == ' ' || cell.ch == 0 || cell.wide_cont {
 				trim_e -= 1
 			} else {
 				break
@@ -597,7 +614,7 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 		}
 		for c := s_col; c < trim_e; c += 1 {
 			cell := row[c]
-			if (cell.flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+			if cell.wide_cont do continue
 			r := cell.ch
 			if r == 0 do r = ' '
 			strings.write_rune(&sb, r)
@@ -648,7 +665,7 @@ term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := 
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, (e - s) * 2, allocator)
 	for i in s ..< e {
-		if (row[i].flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+		if row[i].wide_cont do continue
 		if row[i].ch != 0 do strings.write_rune(&sb, row[i].ch)
 	}
 	cand := strings.to_string(sb)

@@ -1419,6 +1419,7 @@ search_index_transcripts :: proc(db: Sqlite3, home: string, mu: ^sync.Mutex = ni
 	if info, err := os.stat(idx, context.temp_allocator); err == nil {
 		search_index_codex_titles(db, idx, time.time_to_unix(info.modification_time), info.size, mu)
 	}
+	search_index_gemini(db, home, mu, &stats) // gemini_history.odin
 	return stats
 }
 

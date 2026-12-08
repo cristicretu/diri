@@ -10,6 +10,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ImageIO/ImageIO.h>
 #include <stdatomic.h>
+#include <os/lock.h>
+#include <pthread.h>
+#include <signal.h>
+#include <fcntl.h>
 #import <CoreText/CoreText.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -23,6 +27,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <sqlite3.h>
+#include <dlfcn.h>
 #include "platform.h"
 #include "../build/shader_src.h"
 
@@ -72,6 +77,9 @@ static uint32_t g_frame_serial = 0;
 static float g_backing_scale = 2.0f;
 
 static DiriFrameFn g_frame_fn = NULL;
+// Applies daemon lines between frames; true when something on screen changed (client_pump.odin).
+static DiriPumpFn g_pump_fn = NULL;
+void diri_os_set_pump_fn(DiriPumpFn fn) { g_pump_fn = fn; }
 // >0 while app_frame runs. A modal (NSOpenPanel runModal) inside app_frame spins the run loop,
 // and the display link would re-enter app_frame with the same unconsumed events, replaying the click.
 static int g_frame_depth = 0;
@@ -114,12 +122,16 @@ void diri_os_set_anim_fps(int32_t fps) {
     g_anim_fps = fps;
 }
 
+int32_t diri_os_anim_fps(void) { return g_anim_fps; }
+
 // ── Frame pacing decisions (pure; unit-tested in pacing_tests.odin) ──
 // Input (scroll, pointer, drag) holds the display link at the display's full rate for this long
 // after the last event. Without it every input frame dropped the link back to the ambient rate
 // (20 Hz for the working spinner), and the next scroll event waited for that slow vsync grid:
 // scroll ran at 8 ms / 25-50 ms alternating intervals while an agent was working.
 #define DIRI_INPUT_HOLD_MS 250.0
+// Streamed data renders at most this often (60 Hz) outside an input hold.
+#define DIRI_DATA_FRAME_MS (1000.0 / 60.0)
 
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input) {
     if (!needs_frame && !want_anim) return 0; // idle: the link pauses on its next tick
@@ -2022,6 +2034,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
     BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
+    BOOL _data_frame;          // the pending frame is for streamed data only: at most 60 Hz
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
@@ -2192,6 +2205,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     }
     [self ensureLink];
     _needs_frame = YES;
+    _data_frame = NO;
     int32_t disp = [self displayFps];
     double delay = diri_pacing_input_delay_ms(_link_fps, !_link.paused, disp, now_ms() - _last_frame_ms);
     [self applyLinkRate:disp];
@@ -2215,6 +2229,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     if (!_needs_frame || g_frame_depth > 0) return; // the link already took it, or re-entered
     _trigger = DIRI_TRIGGER_INPUT;
     _needs_frame = NO;
+    _data_frame = NO;
     [self renderNow:now_ms()];
 }
 
@@ -2259,6 +2274,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     }
     _trigger = tick == DIRI_TICK_INPUT ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
     _needs_frame = NO;
+    _data_frame = NO;
     [self renderNow:t];
 }
 
@@ -2266,7 +2282,8 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     _anim_on = want_more;
     if (want_more) {
         [self ensureLink];
-        int32_t fps = diri_pacing_link_fps(_needs_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
+        int32_t fps = diri_pacing_link_fps(_needs_frame && !_data_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
+        if (_needs_frame && _data_frame && fps < 60) fps = [self displayFps] > 60 ? 60 : [self displayFps];
         [self applyLinkRate:fps];
         _link.paused = NO;
     }
@@ -2278,22 +2295,39 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 - (void)requestCoalescedRender {
     double now = now_ms();
     double elapsed = now - _last_frame_ms;
-    if (elapsed >= 15.0) {
+    if (elapsed >= DIRI_DATA_FRAME_MS) {
         _coalesce_pending = NO;
-        [self requestFrame];
+        [self requestDataFrame];
         return;
     }
     if (_coalesce_pending) return;
     _coalesce_pending = YES;
-    double delay_ms = 15.0 - elapsed;
+    double delay_ms = DIRI_DATA_FRAME_MS - elapsed;
     if (delay_ms < 2.0) delay_ms = 2.0;
     __weak DiriMetalView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
         DiriMetalView *s = weakSelf;
         if (!s || !s->_coalesce_pending) return;
         s->_coalesce_pending = NO;
-        [s requestFrame];
+        [s requestDataFrame];
     });
+}
+
+// Streamed data (daemon lines, PTY output): render on a vsync, but don't raise the link to the
+// display's full rate for it. A 120 Hz link while text streams cost a wake every 8 ms and a frame
+// whenever anything else asked; 60 Hz is the rate streamed text can be read at.
+- (void)requestDataFrame {
+    if ([self isOffScreen] || (_needs_frame && !_data_frame) || now_ms() - _last_input_ms < DIRI_INPUT_HOLD_MS) {
+        [self requestFrame];
+        return;
+    }
+    [self ensureLink];
+    _needs_frame = YES;
+    _data_frame = YES;
+    int32_t disp = [self displayFps];
+    int32_t fps = disp > 60 ? 60 : disp;
+    if (_link.paused || _link_fps < fps) [self applyLinkRate:fps];
+    _link.paused = NO;
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -2480,6 +2514,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
 
 - (void)keyDown:(NSEvent *)e {
     double t0 = now_ms();
+    _last_input_ms = t0; // a terminal's echo is data: render it at the full rate, not 60 Hz
     uint32_t mods = translate_mods(e.modifierFlags);
     int32_t key = translate_key(e.keyCode);
     if (key == DIRI_KEY_UNKNOWN && (mods & 8)) {
@@ -2786,8 +2821,60 @@ DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
 }
 
 void diri_os_headless_frame_tick(void) { g_frame_serial++; }
+// Headless benches: services the main run loop (dispatch sources, main-queue blocks) for up to
+// `seconds`, the way the window's run loop does between vsyncs.
+void diri_os_headless_run_loop(double seconds) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds > 0 ? seconds : 0, false);
+}
 float diri_os_footprint_mb(void) { return current_rss_mb(); }
 double diri_os_uptime_ms(void) { return elapsed_since_start_ms(); }
+
+// GPU time (median of `reps`, ms) to draw the quads in the shared quad buffer into a
+// logical_w x logical_h target at the backing scale: the whole target (sw <= 0), or only the
+// scissor rect (logical units, the rest of the target kept), as a partial redraw would.
+double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps) {
+    if (!g_device || quad_count <= 0 || reps <= 0) return -1;
+    @autoreleasepool {
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+        double *t = calloc((size_t)reps, sizeof(double));
+        for (int32_t i = 0; i < reps; i++) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = tex;
+            rp.colorAttachments[0].loadAction = sw > 0 ? MTLLoadActionLoad : MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            if (sw > 0) {
+                NSUInteger x = (NSUInteger)fmax(0, sx * sc), y = (NSUInteger)fmax(0, sy * sc);
+                NSUInteger w = (NSUInteger)fmin(W - x, sw * sc), h = (NSUInteger)fmin(H - y, sh * sc);
+                [enc setScissorRect:(MTLScissorRect){x, y, w, h}];
+            }
+            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            [enc setRenderPipelineState:g_pipeline];
+            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setFragmentTexture:g_atlas_tex atIndex:0];
+            [enc setFragmentSamplerState:g_sampler atIndex:0];
+            [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+            [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+            [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            t[i] = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+        }
+        for (int32_t i = 1; i < reps; i++) for (int32_t j = i; j > 0 && t[j] < t[j - 1]; j--) { double x = t[j]; t[j] = t[j - 1]; t[j - 1] = x; }
+        double med = t[reps / 2];
+        free(t);
+        return med;
+    }
+}
 
 // Draws the quads currently in the shared quad buffer into an offscreen texture and writes a PNG.
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
@@ -2925,8 +3012,107 @@ NSView *diri_os_get_metal_view(void) {
 static dispatch_source_t g_fd_source = nil;
 static int32_t g_watched_fd = -1;
 
+// Wake requests since launch, for the idle bench (diri-odin --bench soak).
+static int32_t g_wake_render_count = 0, g_wake_after_count = 0;
+void diri_os_wake_counts(int32_t *render, int32_t *after) {
+    if (render) *render = g_wake_render_count;
+    if (after) *after = g_wake_after_count;
+}
+
+// ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
+// Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
+// opacity keyframe animation in the window server, phase-locked to a shared clock, so the app
+// draws no frames for it. Containers are reused by index and rebuilt only when a mark's look
+// changes; a frame only moves them.
+static CALayer *g_marks_host = nil;
+static NSMutableArray<CALayer *> *g_mark_layers = nil;
+
+bool diri_os_marks_supported(void) {
+    DiriMetalView *v = g_active_view;
+    return v != nil && v.window != nil && ![v isOffScreen];
+}
+
+static void mark_build(CALayer *box, const DiriMark *m, float z) {
+    for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
+    double period = 2.0 * M_PI / (5.2 * (m->speed > 0.01f ? m->speed : 1.0));
+    double now = CACurrentMediaTime();
+    static const float phase[9] = {0.0f, 0.7f, 1.4f, 4.9f, 2.8f, 2.1f, 4.2f, 3.5f, 2.8f};
+    float step = (m->dot + m->gap) * z, d = m->dot * z;
+    CGColorRef col = CGColorCreateSRGB(m->r, m->g, m->b, 1.0);
+    for (int i = 0; i < 9; i++) {
+        CALayer *dot = [CALayer layer];
+        dot.frame = CGRectMake((i % 3) * step, (i / 3) * step, d, d);
+        dot.cornerRadius = 0.65f * z;
+        dot.backgroundColor = col;
+        CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        NSMutableArray *vals = [NSMutableArray arrayWithCapacity:33];
+        for (int k = 0; k <= 32; k++) {
+            double w = 0.5 + 0.5 * sin(2.0 * M_PI * k / 32.0 - phase[i] * 0.85);
+            [vals addObject:@((0.18 + 0.82 * w * w) * m->a)];
+        }
+        a.values = vals;
+        a.duration = period;
+        a.repeatCount = HUGE_VALF;
+        a.beginTime = now - fmod(now, period); // same phase as every other mark (and the Metal loader)
+        a.removedOnCompletion = NO;
+        dot.opacity = (float)(0.18 + 0.82 * 0.25) * m->a;
+        [dot addAnimation:a forKey:@"mark"];
+        [box addSublayer:dot];
+    }
+    CGColorRelease(col);
+}
+
+void diri_os_marks_set(const DiriMark *marks, int32_t n) {
+    DiriMetalView *v = g_active_view;
+    if (!v) return;
+    if (n <= 0 && g_mark_layers.count == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!g_marks_host) {
+        g_marks_host = [CALayer layer];
+        g_marks_host.geometryFlipped = YES; // Odin's coordinates are top-left
+        g_marks_host.zPosition = 1;
+        g_mark_layers = [NSMutableArray array];
+        [v.layer addSublayer:g_marks_host];
+    }
+    g_marks_host.frame = v.layer.bounds;
+    float z = g_ui_zoom;
+    for (int32_t i = 0; i < n; i++) {
+        const DiriMark *m = &marks[i];
+        CALayer *box = i < (int32_t)g_mark_layers.count ? g_mark_layers[i] : nil;
+        if (!box) {
+            box = [CALayer layer];
+            box.anchorPoint = CGPointMake(0, 0);
+            [g_mark_layers addObject:box];
+            [g_marks_host addSublayer:box];
+        }
+        NSString *key = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z];
+        if (![box.name isEqualToString:key]) {
+            box.name = key;
+            mark_build(box, m, z);
+        }
+        float total = (m->dot * 3 + m->gap * 2) * z;
+        box.bounds = CGRectMake(0, 0, total, total);
+        box.position = CGPointMake(m->cx * z - total * 0.5f, m->cy * z - total * 0.5f);
+        box.hidden = NO;
+    }
+    // Unused containers go: a hidden layer keeps its animation running in the window server.
+    while ((int32_t)g_mark_layers.count > n) {
+        [g_mark_layers.lastObject removeFromSuperlayer];
+        [g_mark_layers removeLastObject];
+    }
+    [CATransaction commit];
+}
+
+// One main-queue block per burst: background threads (PTY drain, workers) may ask thousands of
+// times a second, and each block is a main-thread wake.
+static _Atomic bool g_render_req_queued = false;
+
 void diri_os_request_render(void) {
+    g_wake_render_count++;
+    if (atomic_exchange(&g_render_req_queued, true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&g_render_req_queued, false);
         DiriMetalView *v = g_active_view;
         if (v) [v requestCoalescedRender];
     });
@@ -2943,6 +3129,7 @@ void diri_os_request_render_after(double delay_ms) {
     double at = now + delay_ms;
     if (g_render_after_deadline_ms > now && g_render_after_deadline_ms <= at + 0.5) return;
     g_render_after_deadline_ms = at;
+    g_wake_after_count++;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
         if (g_render_after_deadline_ms != at) return; // superseded by an earlier wake
         g_render_after_deadline_ms = 0;
@@ -3045,6 +3232,8 @@ static void attach_fd_watch_if_ready(void) {
             g_fd_source_suspended = YES;
             dispatch_suspend(g_fd_source);
         }
+        // Apply the lines now; draw only if something on screen changed (it re-arms the source).
+        if (g_pump_fn && g_frame_depth == 0 && !g_pump_fn()) return;
         [v requestCoalescedRender];
     });
     g_fd_source = src;
@@ -3058,32 +3247,46 @@ void diri_os_watch_fd(int32_t fd) {
 }
 
 // PTY watches. macOS PTYs hold only 1 KiB of unread output, so a writer blocks as soon as the
-// reader falls 1 KiB behind. Draining PTYs only inside frames capped terminal output at ~1 KiB
-// per frame (measured 99 KB/s at 120 Hz, 64 KB/s at the 15 ms coalesce), which throttled Claude
-// Code's fullscreen repaints while scrolling. The source handler now drains the PTY into a
-// per-fd buffer as soon as bytes arrive (one main-thread read per KiB, no spinning) and asks for
-// a frame; the frame parses the buffered bytes via diri_os_fd_take. The buffer is bounded: past
-// PTY_PENDING_CAP the source is suspended, which back-pressures the program until the frame
-// catches up.
+// reader falls 1 KiB behind. Each watched PTY is drained by a dispatch source on one background
+// serial queue (g_pty_q) into a per-fd buffer, so a program keeps writing at full speed while the
+// main thread is busy parsing or drawing (reading on the main queue held `cat` to what the frame
+// loop could drain between frames). The frame takes the buffered bytes with diri_os_fd_take.
+// The buffer is bounded: past PTY_PENDING_CAP the source is suspended, which back-pressures the
+// program until the frame catches up. Slot fields other than the buffer are written on the main
+// thread only; the buffer, `suspended` and `eof` are guarded by the slot lock.
 #define MAX_EXTRA_FD_WATCHES 32 // == MAX_TERM_SESSIONS (terminal_emu.odin)
 #define PTY_PENDING_CAP (4u << 20)
+#define PTY_READ_CHUNK 65536
 
 typedef struct {
     int32_t fd;
     dispatch_source_t src;
+    os_unfair_lock lock;
     BOOL suspended;
     BOOL eof;
     uint8_t *buf;
     size_t head, len, cap;
+    // Streaming reads (see extra_stream_main). `streaming` and `closing` are guarded by `lock`;
+    // `wlock` serializes the description's O_NONBLOCK flag between the reader and writers.
+    BOOL is_tty;
+    BOOL streaming;
+    BOOL closing;
+    uint32_t full_reads;
+    pthread_t reader;
+    pthread_mutex_t wlock;
 } DiriFdWatch;
 
 static DiriFdWatch g_extra[MAX_EXTRA_FD_WATCHES];
 static BOOL g_extra_init = NO;
+static dispatch_queue_t g_pty_q;
+static atomic_bool g_pty_notify_pending;
 
 static void extra_init_once(void) {
     if (g_extra_init) return;
     g_extra_init = YES;
     for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) g_extra[i].fd = -1;
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+    g_pty_q = dispatch_queue_create("diri.pty", attr);
 }
 
 static DiriFdWatch *extra_find(int32_t fd) {
@@ -3095,6 +3298,7 @@ static DiriFdWatch *extra_find(int32_t fd) {
     return NULL;
 }
 
+// Lock held.
 static void extra_suspend(DiriFdWatch *w) {
     if (w->src && !w->suspended) {
         w->suspended = YES;
@@ -3102,6 +3306,7 @@ static void extra_suspend(DiriFdWatch *w) {
     }
 }
 
+// Lock held.
 static void extra_resume(DiriFdWatch *w) {
     if (w->src && w->suspended) {
         w->suspended = NO;
@@ -3109,43 +3314,176 @@ static void extra_resume(DiriFdWatch *w) {
     }
 }
 
-// Reads everything the fd has right now into the watch buffer. Returns bytes appended.
-// Main thread only (the source runs on the main queue).
-static size_t extra_drain(DiriFdWatch *w) {
-    size_t added = 0;
-    while (!w->eof) {
-        size_t live = w->len - w->head;
-        if (live >= PTY_PENDING_CAP) {
-            extra_suspend(w); // back-pressure: resumes once diri_os_fd_take drains below half
-            break;
-        }
-        if (w->head > 0 && (w->head >= w->cap / 2 || w->len + 16384 > w->cap)) {
-            memmove(w->buf, w->buf + w->head, live);
-            w->len = live;
-            w->head = 0;
-        }
-        if (w->len + 16384 > w->cap) {
-            size_t nc = w->cap ? w->cap * 2 : 65536;
-            while (nc < w->len + 16384) nc *= 2;
-            uint8_t *nb = realloc(w->buf, nc);
-            if (!nb) break;
-            w->buf = nb;
-            w->cap = nc;
-        }
-        ssize_t n = read(w->fd, w->buf + w->len, 16384);
+// Lock held. Makes room for `need` more bytes at the end of the buffer.
+static BOOL extra_reserve(DiriFdWatch *w, size_t need) {
+    size_t live = w->len - w->head;
+    if (w->head > 0 && (w->head >= w->cap / 2 || w->len + need > w->cap)) {
+        memmove(w->buf, w->buf + w->head, live);
+        w->len = live;
+        w->head = 0;
+    }
+    if (w->len + need <= w->cap) return YES;
+    size_t nc = w->cap ? w->cap * 2 : 65536;
+    while (nc < w->len + need) nc *= 2;
+    uint8_t *nb = realloc(w->buf, nc);
+    if (!nb) return NO;
+    w->buf = nb;
+    w->cap = nc;
+    return YES;
+}
+
+// Streaming reads. A macOS PTY master hands over about a kilobyte per read: the writer sleeps
+// once the kernel's output queue reaches its high-water mark (~1 KiB at the default speed), and
+// each read wakes it for the next kilobyte. Waiting for those kilobytes through the read source
+// (kqueue, then read, then a read returning EAGAIN) wakes the reader later than a read sleeping
+// on the queue: a 100 MB `cat` drained in 0.86 s through the source against 0.65 s with plain
+// blocking reads (bench3/c/ptyread.c). Diri 1.0's Holder does the same (holder/pty_read.rs).
+//
+// So after PTY_STREAM_ENTER near-full reads in a row the source is suspended and a thread sleeps
+// in read() on the description made blocking, until a short read (output paused), EOF, the
+// buffer cap, or unwatch (which interrupts the read with SIGURG). Then the source takes over
+// again. A quiet terminal has no thread and no wakeups. Writers clear O_NONBLOCK's absence
+// around each write (diri_os_fd_write) so typing never blocks on a child that stopped reading.
+#define PTY_STREAM_READ_BYTES 512
+#define PTY_STREAM_ENTER 4
+
+static void extra_on_sigurg(int sig) { (void)sig; }
+
+static void extra_set_nonblock(int fd, BOOL on) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return;
+    int want = on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+    if (want != fl) fcntl(fd, F_SETFL, want);
+}
+
+static void extra_notify_main(void);
+
+int32_t diri_fd_write_all(int32_t fd, const uint8_t *buf, int32_t len); // daemon_posix.c
+
+// Lock held. Appends n bytes.
+static BOOL extra_append_locked(DiriFdWatch *w, const uint8_t *p, size_t n) {
+    if (!extra_reserve(w, n)) return NO;
+    memcpy(w->buf + w->len, p, n);
+    w->len += n;
+    return YES;
+}
+
+static void *extra_stream_main(void *arg) {
+    DiriFdWatch *w = arg;
+    pthread_setname_np("diri.pty.stream");
+    uint8_t *chunk = malloc(PTY_READ_CHUNK);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(w->fd, NO);
+    pthread_mutex_unlock(&w->wlock);
+    BOOL eof = NO, full = NO;
+    for (; chunk;) {
+        os_unfair_lock_lock(&w->lock);
+        BOOL closing = w->closing;
+        full = (w->len - w->head) >= PTY_PENDING_CAP;
+        os_unfair_lock_unlock(&w->lock);
+        if (closing || full) break;
+        ssize_t n = read(w->fd, chunk, PTY_READ_CHUNK);
         if (n > 0) {
-            w->len += (size_t)n;
+            os_unfair_lock_lock(&w->lock);
+            BOOL ok = extra_append_locked(w, chunk, (size_t)n);
+            os_unfair_lock_unlock(&w->lock);
+            extra_notify_main();
+            if (!ok || n < PTY_STREAM_READ_BYTES) break; // output paused: back to the source
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue; // unwatch's SIGURG: `closing` says so
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break; // a writer has it nonblocking
+        eof = YES;
+        break;
+    }
+    free(chunk);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(w->fd, YES);
+    pthread_mutex_unlock(&w->wlock);
+    os_unfair_lock_lock(&w->lock);
+    w->streaming = NO;
+    w->full_reads = 0;
+    if (eof) w->eof = YES;
+    // Source still suspended: resumed here, or by diri_os_fd_take once the buffer is below half.
+    if (!eof && !full && !w->closing) extra_resume(w);
+    os_unfair_lock_unlock(&w->lock);
+    if (eof) extra_notify_main();
+    return NULL;
+}
+
+// Lock held, on g_pty_q. Hands the fd to a streaming thread.
+static void extra_start_stream_locked(DiriFdWatch *w) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = extra_on_sigurg; // no SA_RESTART: a sleeping read returns EINTR
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGURG, &sa, NULL);
+    });
+    extra_suspend(w);
+    w->streaming = YES;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INITIATED, 0);
+    if (pthread_create(&w->reader, &at, extra_stream_main, w) != 0) {
+        w->streaming = NO;
+        extra_resume(w);
+    }
+    pthread_attr_destroy(&at);
+}
+
+// Reads everything the fd has right now into the watch buffer. Returns bytes appended.
+// Runs on g_pty_q (the source handler, or diri_os_fd_watch_pump through dispatch_sync).
+static size_t extra_drain(DiriFdWatch *w) {
+    uint8_t chunk[PTY_READ_CHUNK];
+    size_t added = 0;
+    for (;;) {
+        os_unfair_lock_lock(&w->lock);
+        if (w->streaming) { os_unfair_lock_unlock(&w->lock); break; } // the stream thread owns reads
+        BOOL stop = w->eof || (w->len - w->head) >= PTY_PENDING_CAP;
+        if (!w->eof && stop) extra_suspend(w); // back-pressure: diri_os_fd_take resumes below half
+        os_unfair_lock_unlock(&w->lock);
+        if (stop) break;
+        ssize_t n = read(w->fd, chunk, sizeof chunk);
+        if (n > 0) {
+            os_unfair_lock_lock(&w->lock);
+            BOOL ok = extra_append_locked(w, chunk, (size_t)n);
+            if (ok && w->is_tty && !w->closing) {
+                w->full_reads = n >= PTY_STREAM_READ_BYTES ? w->full_reads + 1 : 0;
+                if (w->full_reads >= PTY_STREAM_ENTER) {
+                    extra_start_stream_locked(w);
+                    os_unfair_lock_unlock(&w->lock);
+                    added += (size_t)n;
+                    break;
+                }
+            }
+            os_unfair_lock_unlock(&w->lock);
+            if (!ok) break;
             added += (size_t)n;
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
         // EOF / EIO: the child is gone. Stop watching; the frame reports the exit once the
         // buffered output is consumed.
+        os_unfair_lock_lock(&w->lock);
         w->eof = YES;
         extra_suspend(w);
+        os_unfair_lock_unlock(&w->lock);
         break;
     }
     return added;
+}
+
+// One main-queue block per burst, however many sources fire before the frame runs.
+static void extra_notify_main(void) {
+    if (atomic_exchange(&g_pty_notify_pending, true)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&g_pty_notify_pending, false);
+        DiriMetalView *v = g_active_view;
+        if (v) [v requestCoalescedRender];
+    });
 }
 
 void diri_os_watch_extra_fd(int32_t fd) {
@@ -3157,16 +3495,13 @@ void diri_os_watch_extra_fd(int32_t fd) {
         if (g_extra[i].fd < 0 && free_slot < 0) free_slot = i;
     }
     if (free_slot < 0) return; // unwatched fds are still read directly by the frame
-    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, g_pty_q);
     if (!src) return;
     DiriFdWatch *w = &g_extra[free_slot];
-    *w = (DiriFdWatch){ .fd = fd, .src = src };
+    *w = (DiriFdWatch){ .fd = fd, .src = src, .lock = OS_UNFAIR_LOCK_INIT, .is_tty = isatty(fd) ? YES : NO };
+    pthread_mutex_init(&w->wlock, NULL);
     dispatch_source_set_event_handler(src, ^{
-        DiriFdWatch *ww = extra_find(fd);
-        if (!ww) return;
-        size_t added = extra_drain(ww);
-        DiriMetalView *v = g_active_view;
-        if (v && (added > 0 || ww->eof)) [v requestCoalescedRender];
+        if (extra_drain(w) > 0 || w->eof) extra_notify_main(); // eof: only this queue writes it
     });
     dispatch_resume(src);
 }
@@ -3174,39 +3509,91 @@ void diri_os_watch_extra_fd(int32_t fd) {
 void diri_os_unwatch_extra_fd(int32_t fd) {
     DiriFdWatch *w = extra_find(fd);
     if (!w) return;
+    // A streaming thread may be asleep in read(): interrupt it until it has let go. The lock is
+    // held across pthread_kill, so the thread (which clears `streaming` under it) is alive.
+    for (;;) {
+        os_unfair_lock_lock(&w->lock);
+        w->closing = YES;
+        BOOL streaming = w->streaming;
+        if (streaming) pthread_kill(w->reader, SIGURG);
+        os_unfair_lock_unlock(&w->lock);
+        if (!streaming) break;
+        usleep(100);
+    }
     if (w->src) {
+        os_unfair_lock_lock(&w->lock);
         extra_resume(w);
+        os_unfair_lock_unlock(&w->lock);
         dispatch_source_cancel(w->src);
+        dispatch_sync(g_pty_q, ^{}); // a handler already running finishes before the slot is freed
         w->src = nil;
     }
     free(w->buf);
+    pthread_mutex_destroy(&w->wlock);
     *w = (DiriFdWatch){ .fd = -1 };
 }
 
 // Moves up to `cap` buffered bytes of a watched fd into `out`.
-// Returns n > 0 bytes, 0 when nothing is buffered (or the fd is not watched), -1 at EOF once the
-// buffered output has been consumed.
+// Returns n > 0 bytes, 0 when nothing is buffered, -1 at EOF once the buffered output has been
+// consumed, -2 when the fd is not watched (the caller may read it directly; a watched fd must
+// never be read directly: the background drain owns it and a direct read would reorder bytes).
 int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap) {
     DiriFdWatch *w = extra_find(fd);
-    if (!w || !out || cap <= 0) return 0;
+    if (!w) return -2;
+    if (!out || cap <= 0) return 0;
+    os_unfair_lock_lock(&w->lock);
     size_t live = w->len - w->head;
     if (live == 0) {
         w->head = w->len = 0;
-        return w->eof ? -1 : 0;
+        // A burst (cat of a big file) grew the buffer to megabytes: give it back once drained.
+        if (w->cap > (1u << 20)) { free(w->buf); w->buf = NULL; w->cap = 0; }
+        BOOL eof = w->eof;
+        os_unfair_lock_unlock(&w->lock);
+        return eof ? -1 : 0;
     }
     size_t n = live < (size_t)cap ? live : (size_t)cap;
     memcpy(out, w->buf + w->head, n);
     w->head += n;
     if (w->head == w->len) w->head = w->len = 0;
-    if (!w->eof && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
+    if (!w->eof && !w->streaming && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
+    os_unfair_lock_unlock(&w->lock);
     return (int32_t)n;
 }
 
-// Runs the watch's read path synchronously (tests; no main run loop there). Returns bytes read.
+// Writes all of buf to fd (diri_fd_write_all), with the description nonblocking for the write
+// when a streaming reader has made it blocking: input must never wait on a child that stopped
+// reading it.
+int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w || !w->is_tty) return diri_fd_write_all(fd, buf, len);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(fd, YES); // a no-op unless a stream thread cleared it
+    int32_t r = diri_fd_write_all(fd, buf, len);
+    os_unfair_lock_lock(&w->lock);
+    BOOL streaming = w->streaming;
+    os_unfair_lock_unlock(&w->lock);
+    if (streaming) extra_set_nonblock(fd, NO);
+    pthread_mutex_unlock(&w->wlock);
+    return r;
+}
+
+// Bytes buffered for a watched fd and not yet taken.
+int32_t diri_os_fd_pending(int32_t fd) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w) return 0;
+    os_unfair_lock_lock(&w->lock);
+    size_t live = w->len - w->head;
+    os_unfair_lock_unlock(&w->lock);
+    return (int32_t)live;
+}
+
+// Runs the watch's read path synchronously on the PTY queue (tests). Returns bytes read.
 int32_t diri_os_fd_watch_pump(int32_t fd) {
     DiriFdWatch *w = extra_find(fd);
     if (!w) return -1;
-    return (int32_t)extra_drain(w);
+    __block size_t added = 0;
+    dispatch_sync(g_pty_q, ^{ added = extra_drain(w); });
+    return (int32_t)added;
 }
 
 // Called by the frame after it has drained the daemon socket: lets the next byte wake us again.
@@ -4621,10 +5008,6 @@ static id diri_notify_center(void) {
     return [center_cls currentNotificationCenter];
 }
 
-static NSString *diri_notify_ident(const char *thread_id) {
-    return [NSString stringWithFormat:@"diri-thread-%s", thread_id ? thread_id : ""];
-}
-
 @implementation DiriNotifyDelegate
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
@@ -4680,6 +5063,70 @@ static void diri_alerts_watch_occlusion(void) {
     }];
 }
 
+// Authorization as macOS last reported it (diri_os_notify_auth_status). Read and written on the
+// main thread only; the settings query completes on a background queue and hops back.
+static int32_t g_notify_auth = -1; // -1 not asked yet; else UNAuthorizationStatus
+static BOOL g_notify_query_inflight = NO;
+static BOOL g_notify_sound_setting_off = NO;
+// One request posted while authorization is still undecided; delivered if the user allows.
+static UNNotificationRequest *g_notify_pending = nil;
+
+static void diri_notify_wake(void) {
+    DiriMetalView *v = g_active_view;
+    if (v) [v requestFrame];
+}
+
+static BOOL diri_notify_can_deliver(int32_t s) {
+    return s == UNAuthorizationStatusAuthorized || s == UNAuthorizationStatusProvisional || s == 4 /* ephemeral */;
+}
+
+void diri_os_notify_refresh_status(void) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || g_notify_query_inflight) return;
+    g_notify_query_inflight = YES;
+    [c getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+        int32_t s = (int32_t)st.authorizationStatus;
+        BOOL sound_off = st.soundSetting == UNNotificationSettingDisabled;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_notify_query_inflight = NO;
+            BOOL changed = s != g_notify_auth || sound_off != g_notify_sound_setting_off;
+            g_notify_auth = s;
+            g_notify_sound_setting_off = sound_off;
+            if (changed) diri_notify_wake();
+        });
+    }];
+}
+
+int32_t diri_os_notify_auth_status(void) {
+    if (!diri_notify_center()) return -2;
+    return g_notify_auth;
+}
+
+static void diri_notify_add(UNNotificationRequest *req) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || !req) return;
+    [c addNotificationRequest:req withCompletionHandler:^(NSError *error) {
+        // A refused post means the permission changed under us: re-read it so Settings says so.
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{ diri_os_notify_refresh_status(); });
+    }];
+}
+
+void diri_os_notify_request_auth(void) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || g_notify_auth_requested) return;
+    g_notify_auth_requested = YES;
+    [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                     completionHandler:^(BOOL granted, NSError *error) {
+        (void)error;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UNNotificationRequest *pending = g_notify_pending;
+            g_notify_pending = nil;
+            if (granted && pending) diri_notify_add(pending);
+            diri_os_notify_refresh_status();
+        });
+    }];
+}
+
 bool diri_os_notify_setup(bool request_auth) {
     diri_alerts_watch_occlusion();
     UNUserNotificationCenter *c = diri_notify_center();
@@ -4687,45 +5134,134 @@ bool diri_os_notify_setup(bool request_auth) {
     if (!g_notify_delegate) {
         g_notify_delegate = [DiriNotifyDelegate new];
         c.delegate = g_notify_delegate;
+        // Coming back to Diri is when a permission changed in System Settings shows up.
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            (void)note;
+            diri_os_notify_refresh_status();
+        }];
+        diri_os_notify_refresh_status();
     }
-    if (request_auth && !g_notify_auth_requested) {
-        g_notify_auth_requested = YES;
-        [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionBadge)
-                         completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
-    }
+    if (request_auth) diri_os_notify_request_auth();
     return true;
 }
 
-void diri_os_notify_post(const char *thread_id, const char *title, const char *body) {
+static NSString *diri_notify_str(const char *s) {
+    if (!s) return @"";
+    return [NSString stringWithUTF8String:s] ?: @"";
+}
+
+void diri_os_notify_post(const char *ident, const char *thread_id, const char *title, const char *body) {
     UNUserNotificationCenter *c = diri_notify_center();
-    if (!c || !thread_id) return;
+    if (!c || !ident || !ident[0]) return;
+    if (g_notify_auth == UNAuthorizationStatusDenied) return;
     Class content_cls = NSClassFromString(@"UNMutableNotificationContent");
     Class request_cls = NSClassFromString(@"UNNotificationRequest");
     if (!content_cls || !request_cls) return;
     UNMutableNotificationContent *content = [content_cls new];
-    content.title = title ? [NSString stringWithUTF8String:title] ?: @"" : @"";
-    content.body = body ? [NSString stringWithUTF8String:body] ?: @"" : @"";
-    content.userInfo = @{ @"thread_id": [NSString stringWithUTF8String:thread_id] ?: @"" };
-    content.threadIdentifier = diri_notify_ident(thread_id);
-    // Same identifier per thread: a newer alert replaces the older one instead of stacking.
-    UNNotificationRequest *req = [request_cls requestWithIdentifier:diri_notify_ident(thread_id) content:content trigger:nil];
-    [c addNotificationRequest:req withCompletionHandler:nil];
+    content.title = diri_notify_str(title);
+    content.body = diri_notify_str(body);
+    NSString *tid = diri_notify_str(thread_id);
+    content.userInfo = @{ @"thread_id": tid };
+    // Grouped per session in Notification Center. Diri plays its own sound (one per burst, chosen
+    // per event in Settings), so the banner itself is silent.
+    content.threadIdentifier = tid.length > 0 ? tid : diri_notify_str(ident);
+    // Same identifier per session: a newer alert replaces the older one instead of stacking.
+    UNNotificationRequest *req = [request_cls requestWithIdentifier:diri_notify_str(ident) content:content trigger:nil];
+    if (diri_notify_can_deliver(g_notify_auth)) {
+        diri_notify_add(req);
+    } else {
+        // Undecided (or not read yet): ask once, deliver the latest alert if allowed.
+        g_notify_pending = req;
+        if (!g_notify_auth_requested && g_notify_auth != -1) diri_os_notify_request_auth();
+        else if (g_notify_auth == -1) {
+            // Status not read yet: read it, then either deliver or ask.
+            UNUserNotificationCenter *cc = c;
+            [cc getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+                int32_t s = (int32_t)st.authorizationStatus;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    g_notify_auth = s;
+                    if (diri_notify_can_deliver(s)) {
+                        UNNotificationRequest *p = g_notify_pending;
+                        g_notify_pending = nil;
+                        diri_notify_add(p);
+                    } else if (s == UNAuthorizationStatusNotDetermined) {
+                        diri_os_notify_request_auth();
+                    } else {
+                        g_notify_pending = nil;
+                    }
+                    diri_notify_wake();
+                });
+            }];
+        }
+    }
 }
 
-void diri_os_notify_remove(const char *thread_id) {
+void diri_os_notify_remove(const char *ident) {
     UNUserNotificationCenter *c = diri_notify_center();
-    if (!c || !thread_id) return;
-    [c removeDeliveredNotificationsWithIdentifiers:@[ diri_notify_ident(thread_id) ]];
+    if (!c || !ident) return;
+    NSString *s = diri_notify_str(ident);
+    if (g_notify_pending && [g_notify_pending.identifier isEqualToString:s]) g_notify_pending = nil;
+    [c removeDeliveredNotificationsWithIdentifiers:@[ s ]];
+}
+
+bool diri_os_notify_sound_muted_by_system(void) {
+    return g_notify_sound_setting_off;
+}
+
+void diri_os_open_notification_settings(void) {
+    if (!diri_alerts_live()) return;
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+    NSString *u = [NSString stringWithFormat:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=%@", bid];
+    NSURL *url = [NSURL URLWithString:u];
+    if (!url || ![[NSWorkspace sharedWorkspace] openURL:url]) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension"]];
+    }
+}
+
+// System Sound Services: plays at the user's alert volume on the sound-effects output device,
+// like any macOS alert. AudioToolbox is resolved at runtime so nothing new is linked.
+typedef int32_t (*DiriCreateSoundFn)(CFURLRef, uint32_t *);
+typedef void (*DiriPlaySoundFn)(uint32_t);
+
+void diri_os_play_sound(const char *name) {
+    if (!diri_alerts_live() || !name || !name[0]) return;
+    static DiriCreateSoundFn create_fn = NULL;
+    static DiriPlaySoundFn play_fn = NULL;
+    static NSMutableDictionary<NSString *, NSNumber *> *ids = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+        if (h) {
+            create_fn = (DiriCreateSoundFn)dlsym(h, "AudioServicesCreateSystemSoundID");
+            play_fn = (DiriPlaySoundFn)dlsym(h, "AudioServicesPlaySystemSound");
+        }
+        ids = [NSMutableDictionary new];
+    });
+    NSString *n = diri_notify_str(name);
+    // Names only: never a path, so a pref can't point anywhere but the system sound folder.
+    if (n.length == 0 || n.length > 32 || [n rangeOfString:@"/"].location != NSNotFound || [n hasPrefix:@"."]) return;
+    if (!create_fn || !play_fn) {
+        NSSound *s = [NSSound soundNamed:n];
+        if (s) { [s stop]; [s play]; }
+        return;
+    }
+    NSNumber *sid = ids[n];
+    if (!sid) {
+        NSString *path = [NSString stringWithFormat:@"/System/Library/Sounds/%@.aiff", n];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+        uint32_t out = 0;
+        if (create_fn((__bridge CFURLRef)[NSURL fileURLWithPath:path], &out) != 0 || out == 0) return;
+        sid = @(out);
+        ids[n] = sid;
+    }
+    play_fn(sid.unsignedIntValue);
 }
 
 void diri_os_play_alert_sound(void) {
-    if (!diri_alerts_live()) return;
-    NSSound *s = [NSSound soundNamed:@"Glass"];
-    if (!s) s = [NSSound soundNamed:@"Tink"];
-    if (!s) return;
-    s.volume = 0.35f;
-    [s stop];
-    [s play];
+    diri_os_play_sound("Glass");
 }
 
 void diri_os_set_dock_badge(int32_t count) {

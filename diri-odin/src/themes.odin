@@ -27,6 +27,9 @@ THEME_MAX_CUSTOM :: 8
 THEME_MAX_POINTS :: 3
 THEME_CANVAS_CMAX :: f32(0.24) // OKLCH chroma at the top edge of the canvas
 THEME_NAME_CAP :: 40
+THEME_EDITOR_INTENSITY :: f32(0.55) // where the editor's sliders start for a new theme (matches onboarding)
+THEME_EDITOR_GRAIN     :: f32(0.3)
+THEME_EDITOR_CLEAR     :: f32(0.3)
 THEME_CLEAR_DEFAULT :: f32(0.25) // the frame alpha themes had before transparency was a control
 
 Theme_Mode :: enum u8 {
@@ -238,7 +241,7 @@ theme_point_color :: proc(p: [2]f32) -> Color {
 THEME_CANVAS_L :: f32(0.72)
 
 seed_default :: proc() -> Theme_Seed {
-	return Theme_Seed{mode = .Auto, count = 1, pts = {{0.70, 0.35}, {0.85, 0.5}, {0.15, 0.4}}, intensity = 0.5, clear = THEME_CLEAR_DEFAULT}
+	return Theme_Seed{mode = .Auto, count = 1, pts = {{0.70, 0.35}, {0.85, 0.5}, {0.15, 0.4}}, intensity = THEME_EDITOR_INTENSITY, grain = THEME_EDITOR_GRAIN, clear = THEME_EDITOR_CLEAR}
 }
 
 seed_sanitize :: proc(s: ^Theme_Seed) {
@@ -281,7 +284,8 @@ THEME_PRESET_SEEDS := [?]Theme_Preset_Seed{
 
 theme_preset_seed :: proc(i: int, mode: Theme_Mode) -> Theme_Seed {
 	p := THEME_PRESET_SEEDS[clamp(i, 0, len(THEME_PRESET_SEEDS) - 1)]
-	s := Theme_Seed{mode = mode, count = 1, intensity = p.intensity, clear = THEME_CLEAR_DEFAULT}
+	// A new theme opens with every slider visibly in play; at 0 the wave and grain tracks read as empty.
+	s := Theme_Seed{mode = mode, count = 1, intensity = max(p.intensity, THEME_EDITOR_INTENSITY), grain = THEME_EDITOR_GRAIN, clear = THEME_EDITOR_CLEAR}
 	s.pts[0] = theme_point_from_color(rgba_hex(p.accent))
 	if p.surface != 0 {
 		s.count = 2
@@ -878,7 +882,7 @@ test_theme_builtins_unchanged :: proc(t: ^testing.T) {
 	testing.expect_value(t, theme_tok(&th, .Kw), Color{0.78, 0.57, 0.96, 1.0})
 	testing.expect_value(t, theme_tok(&th, .Term_Selection), Color{0.28, 0.42, 0.62, 0.38})
 	rp := theme_build(.Rose_Pine, true, true)
-	testing.expect_value(t, rp.surfaces[1], Color{0x19 / 255.0, 0x17 / 255.0, 0x24 / 255.0, 0.88})
+	testing.expect_value(t, rp.surfaces[1], Color{0x19 / 255.0, 0x17 / 255.0, 0x24 / 255.0, 0.80})
 	testing.expect_value(t, rp.primary_bg, rgba_hex(0xEBBCBA))
 	lt := theme_build(.Gruvbox, false, false)
 	testing.expect_value(t, theme_tok(&lt, .Link), Color{0.12, 0.44, 0.86, 1.0})

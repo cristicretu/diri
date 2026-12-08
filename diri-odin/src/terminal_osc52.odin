@@ -37,6 +37,27 @@ term_osc_push_byte :: proc(ts: ^Term_Session, b: u8) {
 	}
 }
 
+// term_osc_push_byte for each byte of `span`, in bulk.
+term_osc_push_bytes :: proc(ts: ^Term_Session, span: []u8) {
+	rest := span
+	if len(ts.osc_big) == 0 {
+		n := min(len(ts.osc_buf) - 1 - ts.osc_len, len(rest))
+		if n > 0 {
+			copy(ts.osc_buf[ts.osc_len:], rest[:n])
+			ts.osc_len += n
+			rest = rest[n:]
+		}
+		if len(rest) == 0 do return
+		if !(ts.osc_len >= 3 && string(ts.osc_buf[:3]) == "52;") do return // full: dropped
+		reserve(&ts.osc_big, 2 * len(ts.osc_buf))
+		append(&ts.osc_big, ..ts.osc_buf[:ts.osc_len])
+		append(&ts.osc_big, rest[0])
+		rest = rest[1:]
+	}
+	room := TERM_OSC52_MAX - len(ts.osc_big)
+	if room > 0 do append(&ts.osc_big, ..rest[:min(room, len(rest))])
+}
+
 term_osc_payload :: proc(ts: ^Term_Session) -> string {
 	if len(ts.osc_big) > 0 do return string(ts.osc_big[:])
 	return string(ts.osc_buf[:ts.osc_len])

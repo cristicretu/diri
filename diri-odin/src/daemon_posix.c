@@ -3,6 +3,7 @@
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -138,10 +139,122 @@ int32_t diri_fd_read_nonblock(int32_t fd, uint8_t *buf, int32_t cap) {
     return -1;
 }
 
+// ── Streaming PTY reads ──────────────────────────────────────────────────────
+// A macOS PTY master hands over ~1 KiB per read and its writer sleeps until that read. A thread
+// sleeping in read() is woken straight by the writer; one sleeping in poll() takes an extra round
+// trip per kilobyte (100 MB cat: 0.65-0.70 s blocking vs 0.79-0.82 s poll+read on an M-series Mac,
+// see docs/bench.md). diri_fd_read_stream blocks in read() for at most `wait_ms`: a guard thread,
+// started on first use and asleep in pthread_cond_wait whenever no read is armed (no idle
+// wakeups), interrupts an overdue read with SIGURG (no-op handler, no SA_RESTART).
+
+static pthread_mutex_t g_rs_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rs_cv = PTHREAD_COND_INITIALIZER;
+static bool g_rs_started, g_rs_armed, g_rs_waiting_idle;
+static pthread_t g_rs_target;
+static struct timespec g_rs_deadline;
+
+static void rs_urg(int sig) { (void)sig; }
+
+static bool rs_before(const struct timespec *a, const struct timespec *b) {
+    return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
+}
+
+static void *rs_guard(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_rs_mu);
+    for (;;) {
+        if (!g_rs_armed) {
+            g_rs_waiting_idle = true;
+            pthread_cond_wait(&g_rs_cv, &g_rs_mu);
+            g_rs_waiting_idle = false;
+            continue;
+        }
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        if (!rs_before(&now, &g_rs_deadline)) {
+            pthread_kill(g_rs_target, SIGURG);
+            g_rs_armed = false;
+            continue;
+        }
+        struct timespec dl = g_rs_deadline;
+        pthread_cond_timedwait(&g_rs_cv, &g_rs_mu, &dl);
+    }
+    return NULL;
+}
+
+// fd must be in blocking mode (diri_fd_set_blocking). >0 bytes, 0 nothing within wait_ms (or
+// would block), -1 EOF / error.
+int32_t diri_fd_read_stream(int32_t fd, uint8_t *buf, int32_t cap, int32_t wait_ms) {
+    if (fd < 0 || !buf || cap <= 0) return -1;
+    pthread_mutex_lock(&g_rs_mu);
+    if (!g_rs_started) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = rs_urg; // no SA_RESTART: the read returns EINTR
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGURG, &sa, NULL);
+        pthread_t th;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &at, rs_guard, NULL) != 0) {
+            pthread_attr_destroy(&at);
+            pthread_mutex_unlock(&g_rs_mu);
+            return 0; // caller goes back to poll + nonblocking reads
+        }
+        pthread_attr_destroy(&at);
+        g_rs_started = true;
+    }
+    clock_gettime(CLOCK_REALTIME, &g_rs_deadline);
+    g_rs_deadline.tv_nsec += (long)wait_ms * 1000000L;
+    while (g_rs_deadline.tv_nsec >= 1000000000L) {
+        g_rs_deadline.tv_sec += 1;
+        g_rs_deadline.tv_nsec -= 1000000000L;
+    }
+    g_rs_target = pthread_self();
+    g_rs_armed = true;
+    if (g_rs_waiting_idle) pthread_cond_signal(&g_rs_cv);
+    pthread_mutex_unlock(&g_rs_mu);
+    ssize_t n = read(fd, buf, (size_t)cap);
+    int e = errno;
+    pthread_mutex_lock(&g_rs_mu);
+    g_rs_armed = false;
+    pthread_mutex_unlock(&g_rs_mu);
+    if (n > 0) return (int32_t)n;
+    if (n == 0) return -1;
+    if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK) return 0;
+    return -1;
+}
+
+// The fd diri_fd_set_blocking last made blocking (one streaming terminal at a time, set and
+// written from the same thread): diri_fd_write_all writes to it nonblocking, so a reply to a
+// terminal query can never block on a program that doesn't read its input.
+static _Thread_local int32_t g_blocking_fd = -1;
+
+static void fd_nonblock(int32_t fd, bool on) {
+    int fl = fcntl(fd, F_GETFL);
+    if (fl >= 0) fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+}
+
+void diri_fd_set_blocking(int32_t fd, int32_t blocking) {
+    if (fd < 0) return;
+    fd_nonblock(fd, !blocking);
+    if (blocking) g_blocking_fd = fd;
+    else if (g_blocking_fd == fd) g_blocking_fd = -1;
+}
+
 // Writes full buffer to non-blocking fd with bounded poll retries (500ms budget).
 // Returns 0 on success, -1 on broken pipe / timeout.
 int32_t diri_fd_write_all(int32_t fd, const uint8_t *buf, int32_t len) {
     if (fd < 0 || (!buf && len > 0)) return -1;
+    if (fd == g_blocking_fd) {
+        fd_nonblock(fd, true);
+        g_blocking_fd = -1;
+        int32_t r = diri_fd_write_all(fd, buf, len);
+        fd_nonblock(fd, false);
+        g_blocking_fd = fd;
+        return r;
+    }
     int32_t written = 0;
     int retries = 0;
     while (written < len) {

@@ -254,7 +254,7 @@ theme_light :: proc() -> Theme {
 		// Deep calibrated frosted glass: subtle ambient depth without desktop muddiness!
 		surfaces = {
 			0 = rgba_hex(0xF2F2F4, 0.80), // Outer frosted window frame / sidebar
-			1 = rgba_hex(0xFFFFFF, 0.88), // Inset floating workspace sheet (~0.976 combined!)
+			1 = rgba_hex(0xFFFFFF, 0.80), // Inset floating workspace sheet (~0.96 combined over the frame)
 			2 = rgba_hex(0xF7F7F9, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0xFFFFFF, 0.97), // Peeked sidebar / composer / dropdown
 			4 = rgba_hex(0xFFFFFF, 0.98), // Nested select dropdown
@@ -290,7 +290,7 @@ theme_dark :: proc() -> Theme {
 		// Deep smoked glass (velvety dark richness matching Diri 1.0, zero milky washout!)
 		surfaces = {
 			0 = rgba_hex(0x0F0F10, 0.82), // Outer smoked window frame / sidebar
-			1 = rgba_hex(0x161617, 0.88), // Inset floating workspace sheet (~0.978 combined!)
+			1 = rgba_hex(0x161617, 0.80), // Inset floating workspace sheet (~0.964 combined over the frame)
 			2 = rgba_hex(0x1E1E20, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0x252528, 0.97), // Peeked floating sidebar / popover / dropdown
 			4 = rgba_hex(0x2C2C30, 0.98), // Nested select dropdown
@@ -1166,7 +1166,9 @@ draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
 }
 
 // Crisp 3x3 Matrix Dot Loader (smooth diagonal wave brightness pulse, zero bitmaps!)
-draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6) {
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0) {
+	q0 := dl.count
+	defer ca_mark_record(dl, q0, cx, cy, dot_sz, gap, speed, color) // ca_marks.odin: Core Animation may take it over
 	step := dot_sz + gap
 	total := dot_sz * 3.0 + gap * 2.0
 	x0 := cx - total * 0.5
@@ -1177,7 +1179,7 @@ draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Colo
 		4.9, 2.8, 2.1,
 		4.2, 3.5, 2.8,
 	}
-	t := elapsed_sec * 5.2
+	t := elapsed_sec * 5.2 * speed
 	for r in 0 ..< 3 {
 		for c in 0 ..< 3 {
 			idx := r * 3 + c

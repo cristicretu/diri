@@ -9,8 +9,10 @@ import "core:testing"
 import "core:time"
 
 Daemon_Client_Conn :: struct {
-	fd:     i32,
-	rx_buf: [dynamic]u8,
+	fd:       i32,
+	rx_buf:   [dynamic]u8,
+	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet
+	out_dead: bool,
 }
 
 Daemon_Tool_Step_Ref :: struct {
@@ -82,6 +84,7 @@ Daemon :: struct {
 	quit_requested: bool,
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
+	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -227,6 +230,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 
 daemon_send_line :: proc(fd: i32, line: string) -> bool {
 	if fd < 0 do return false
+	if ok, handled := daemon_out_try_send(fd, line); handled do return ok // daemon_out.odin
 	bytes := transmute([]u8)line
 	if diri_fd_write_all(fd, raw_data(bytes), i32(len(bytes))) != 0 do return false
 	nl := u8('\n')
@@ -234,23 +238,16 @@ daemon_send_line :: proc(fd: i32, line: string) -> bool {
 }
 
 daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
-	i := 0
-	for i < len(d.clients) {
-		if !daemon_send_line(d.clients[i].fd, line) {
-			diri_fd_close(d.clients[i].fd)
-			delete(d.clients[i].rx_buf)
-			ordered_remove(&d.clients, i)
-		} else {
-			i += 1
-		}
-	}
+	// Never removes clients here (callers may be iterating them); daemon_out_reap closes the
+	// dead ones at the end of the loop turn.
+	for &c in d.clients do _ = daemon_send_line(c.fd, line)
 }
 
 daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
-	store_state_write_json(&sb, &d.state, true)
+	store_state_write_json(&sb, &d.state, true, for_clients = true)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -469,6 +466,7 @@ daemon_enqueue_message :: proc(
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
 	}
 	append(&th.queued, qm)
+	journal_daemon_queued(d, th, &th.queued[len(th.queued) - 1]) // thread_journal.odin
 	th.updated_at = diri_now_unix()
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
@@ -508,6 +506,8 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	if is_steer {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
+	delete(d.journal.pending_jid)
+	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
 	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false)
 	return true
 }
@@ -675,6 +675,7 @@ daemon_launch_thread_turn :: proc(
 		started_at = now,
 	})
 	msg_idx := len(th.messages) - 1
+	journal_daemon_turn_begin(d, th, msg_idx - 1, msg_idx) // on disk before state.json and the spawn
 
 	// Resolve working directory: explicit cwd -> thread saved cwd -> group path -> empty
 	cwd := req_cwd
@@ -845,6 +846,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
 	tidx := len(req_tid) > 0 ? store_find_thread(&d.state, req_tid) : -1
@@ -1058,25 +1060,21 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "delete_thread":
 		tid := json_obj_str(obj, "thread_id", "")
-		if ti := store_find_thread(&d.state, tid); ti >= 0 {
-			daemon_stop_thread(d, tid)
-			moved := d.state.threads[ti]
-			moved.running = false
-			ordered_remove(&d.state.threads, ti)
-			// Save full thread onto undo stack (capped at 16) so ⌘Z / ⌘⇧T restores full history!
-			if len(d.closed_undo) >= 16 {
-				store_thread_destroy(&d.closed_undo[0].thread)
-				ordered_remove(&d.closed_undo, 0)
-			}
-			append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
+		// Never deletes, never stops a working agent: on disk, in history, ⌘⇧T (thread_journal.odin).
+		if journal_daemon_close_thread(d, tid) {
 			for rid in d.closed_redo do delete(rid)
 			clear(&d.closed_redo)
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
 		}
 
+	case "journal_reopen": // history / search: a closed or lost conversation (thread_journal.odin)
+		journal_daemon_reopen(d, json_obj_str(obj, "thread_id", ""))
+
 	case "restore_closed":
-		if len(d.closed_undo) > 0 {
+		if journal_daemon_restore_closed(d) {
+			// a session still working, or the newest closed one on disk (thread_journal.odin)
+		} else if len(d.closed_undo) > 0 {
 			entry := pop(&d.closed_undo)
 			if entry.thread.group_idx >= 0 {
 				if len(d.state.groups) > 0 {
@@ -1093,6 +1091,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				ordered_remove(&d.closed_redo, 0)
 			}
 			append(&d.closed_redo, rid)
+			journal_daemon_closed(d, rid, false)
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
 		}
@@ -1101,16 +1100,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if len(d.closed_redo) > 0 {
 			rid := pop(&d.closed_redo)
 			defer delete(rid)
-			if ti := store_find_thread(&d.state, rid); ti >= 0 {
-				daemon_stop_thread(d, rid)
-				moved := d.state.threads[ti]
-				moved.running = false
-				ordered_remove(&d.state.threads, ti)
-				if len(d.closed_undo) >= 16 {
-					store_thread_destroy(&d.closed_undo[0].thread)
-					ordered_remove(&d.closed_undo, 0)
-				}
-				append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
+			if journal_daemon_close_thread(d, rid) {
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -1212,10 +1202,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			removed := false
 			i := 0
 			for i < len(d.state.threads) {
-				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived {
-					daemon_stop_thread(d, d.state.threads[i].id)
-					store_thread_destroy(&d.state.threads[i])
-					ordered_remove(&d.state.threads, i)
+				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived && !d.state.threads[i].closed_bg {
+					if journal_daemon_close_at(d, i) do i += 1 // closed, not stopped (thread_journal.odin)
 					removed = true
 				} else {
 					i += 1
@@ -1233,9 +1221,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			i := 0
 			for i < len(d.state.threads) {
 				if d.state.threads[i].group_idx == gidx {
-					daemon_stop_thread(d, d.state.threads[i].id)
-					store_thread_destroy(&d.state.threads[i])
-					ordered_remove(&d.state.threads, i)
+					if journal_daemon_close_at(d, i) { // still working: finishes without its project
+						d.state.threads[i].group_idx = -1
+						i += 1
+					}
 				} else {
 					if d.state.threads[i].group_idx > gidx {
 						d.state.threads[i].group_idx -= 1
@@ -1946,6 +1935,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
 		ask_codex_after_job(d, job)
+		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
@@ -2315,6 +2305,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			ji += 1
 		}
 	}
+	journal_daemon_tick(d) // thread_journal.odin
 }
 
 daemon_run :: proc(sock_path, state_path: string) -> int {
@@ -2324,6 +2315,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	d.listen_fd = -1
 	d.sock_path = sock_path
 	d.state_path = state_path
+	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
+	defer g_daemon_out = nil
 	store_state_init(&d.state)
 	events_engine_init(
 		&d.events,
@@ -2348,6 +2341,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		delete(d.closed_redo)
 		if d.listen_fd >= 0 do diri_fd_close(d.listen_fd)
 		store_state_destroy(&d.state)
+		journal_daemon_close(&d)
 		remote_chat_shutdown()
 	}
 
@@ -2355,6 +2349,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
+		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 	}
@@ -2369,12 +2364,21 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		return 1
 	}
 	d.listen_fd = lfd
+	if !dterm_service_start(sock_path, state_path) do fmt.eprintln("diri daemon: terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
+	defer dterm_service_stop(false)
+	dterm_catch_sigterm()
+	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
+	out_pending := false
 
 	poll_fds: [128]i32
 	poll_ready: [128]u8
 	rx_tmp: [4096]u8
 
 	for !d.quit_requested {
+		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
+			daemon_save_state(&d)
+			break
+		}
 		nfds: i32 = 0
 		poll_fds[nfds] = d.listen_fd
 		nfds += 1
@@ -2412,7 +2416,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
-		_ = diri_fd_poll(&poll_fds[0], nfds, timeout_ms, &poll_ready[0])
+		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
+		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
 
 		// 1. Accept any new GUI / TUI clients
 		if poll_ready[0] != 0 {
@@ -2436,7 +2441,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				continue
 			}
 			closed := false
-			for {
+			cfd := d.clients[ci].fd
+			read_loop: for {
 				n := diri_fd_read_nonblock(d.clients[ci].fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
 				if n > 0 {
 					append(&d.clients[ci].rx_buf, ..rx_tmp[:n])
@@ -2457,6 +2463,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 							clear(&d.clients[ci].rx_buf)
 						}
 						daemon_handle_client_line(&d, d.clients[ci].fd, line)
+						// A broadcast inside that line may have dropped clients (this one included):
+						// find this connection again before touching d.clients[ci].
+						if ci >= len(d.clients) || d.clients[ci].fd != cfd {
+							ci = daemon_client_index(&d, cfd)
+							if ci < 0 do break read_loop
+						}
 					}
 				} else if n < 0 {
 					closed = true
@@ -2468,6 +2480,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
+				delete(d.clients[ci].tx)
 				ordered_remove(&d.clients, ci)
 			} else {
 				ci += 1
@@ -2535,6 +2548,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 						if tidx := store_find_thread(&d.state, tj.thread_id); tidx >= 0 {
 							delete(d.state.threads[tidx].title)
 							d.state.threads[tidx].title = clean_t
+							journal_daemon_title(&d, tj.thread_id, clean_t)
 							daemon_save_state(&d)
 							daemon_broadcast_state(&d)
 						} else {
@@ -2556,8 +2570,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			daemon_broadcast_events_state(&d)
 		}
 
+		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)
+		out_pending = daemon_out_flush(&d)
+		daemon_out_reap(&d)
+
 		free_all(context.temp_allocator)
 	}
+	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 
 	diri_unlink_file(csock)
 	return 0

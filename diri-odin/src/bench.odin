@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -24,6 +25,7 @@ import "core:time"
 //   vt          terminal parse throughput on Diri 1.0's vt_workloads payloads
 //   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
 //   firstword   A4 against a private daemon: send to first reply token applied and drawn
+//   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 
 BENCH_W :: f32(1280)
 BENCH_H :: f32(800)
@@ -116,7 +118,7 @@ text_event :: proc(s: string) -> Event {
 }
 
 bench_main :: proc(args: []string) -> int {
-	case_name, state_path, dir, sock := "", "", "", ""
+	case_name, state_path, dir, sock, hold_s, secs_s := "", "", "", "", "", ""
 	for i := 0; i < len(args); i += 1 {
 		switch args[i] {
 		case "--bench":
@@ -129,7 +131,16 @@ bench_main :: proc(args: []string) -> int {
 			if i + 1 < len(args) { i += 1; sock = args[i] }
 		case "--png":
 			if i + 1 < len(args) { i += 1; g_bench.png = args[i] }
+		case "--secs":
+			if i + 1 < len(args) { i += 1; secs_s = args[i] }
+		case "--hold":
+			// Keeps the process alive after the case so `footprint`/`vmmap` can inspect it.
+			if i + 1 < len(args) { i += 1; hold_s = args[i] }
 		}
+	}
+	defer if len(hold_s) > 0 {
+		fmt.eprintfln("bench: holding pid %d", os.get_pid())
+		time.sleep(time.Duration(bench_atoi(hold_s)) * time.Second)
 	}
 	defer if len(g_bench.png) > 0 && g_bench.qc > 0 {
 		_ = diri_os_headless_render_png(strings.clone_to_cstring(g_bench.png), g_bench.qc, BENCH_W, BENCH_H, raw_data(g_bench.bg[:]))
@@ -142,8 +153,15 @@ bench_main :: proc(args: []string) -> int {
 	case "typing":    return bench_typing(state_path)
 	case "memory":    return bench_memory(state_path)
 	case "vt":        return bench_vt(dir)
+	case "dterm":     return bench_dterm(dir) // bench_dterm.odin
 	case "firstword": return bench_firstword(state_path, sock)
 	case "memattr":   return bench_memattr(state_path)
+	case "cat":       return bench_cat(state_path, dir)
+	case "catd":      return bench_cat_daemon(state_path, dir)
+	case "stream":    return bench_stream(state_path, secs_s)
+	case "working":   return bench_working(state_path)
+	case "partial":   return bench_partial(state_path)
+	case "soak":      return bench_soak(state_path, secs_s)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -198,7 +216,8 @@ bench_idle :: proc(state_path: string) -> int {
 	_, _ = bench_settle(600)
 	views := [2]string{"home", "chat"}
 	for v in views {
-		if v == "chat" do _ = bench_select_thread("t-bench-0")
+		// Synthetic states have t-bench-0; a copied real state opens its most recent thread.
+		if v == "chat" && !bench_select_thread("t-bench-0") && g_app.agent_count > 0 do select_agent(&g_app, 0)
 		_, _ = bench_settle(600)
 		want := 0
 		costs := make([dynamic]f64, 0, 120)
@@ -542,4 +561,287 @@ bench_bg_arena_work :: proc "c" (_: rawptr) {
 	}
 	g_bench_bg_peak = diri_os_footprint_mb()
 	g_bench_bg_done = true // the trampoline releases this thread's arena right after we return
+}
+
+// ── cat: real PTY output through the app's frame loop ────────────────────────
+// A terminal tab running `/bin/cat <file>` is selected and frames run on a 120 Hz grid: each
+// frame is app_frame (poll + parse + draw), then the main run loop is serviced until the next
+// deadline, as the window's run loop does between vsyncs (PTY watch sources run there).
+// Value: spawn -> cat exited and every byte parsed. Also the worst frame and input-path gaps.
+@(private = "file")
+bench_cat :: proc(state_path, file: string) -> int {
+	if !bench_load(state_path) do return 1
+	fi, ferr := os.stat(file, context.temp_allocator)
+	if ferr != nil {
+		fmt.eprintln("bench cat: --dir must name the file to cat")
+		return 2
+	}
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return 1
+	ts := term_session_create(160, 50, g_app.dark_mode) // Diri 1.0's catbench size
+	g_app.terms[slot] = ts
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	id := fmt.bprintf(a.id_buf[:], "term-bench")
+	a.id_len = len(id)
+	select_agent(&g_app, idx)
+	_, _ = bench_settle(30)
+
+	cpath := strings.clone_to_cstring(file, context.temp_allocator)
+	argv := []cstring{"/bin/cat", cpath, nil}
+	pid, mfd: i32 = -1, -1
+	t0 := time.tick_now()
+	if diri_pty_spawn(raw_data(argv), "/", 160, 50, &pid, &mfd) != 0 do return 1
+	ts.master_fd = mfd
+	ts.pid = pid
+	diri_os_watch_extra_fd(mfd)
+	FRAME :: 1.0 / 120.0
+	frames := 0
+	worst := 0.0
+	gaps := make([dynamic]f64, 0, 4096)
+	defer delete(gaps)
+	closed := false
+	exit_s := 0.0
+	for frames < 120 * 60 {
+		ms, _ := bench_frame(nil)
+		worst = max(worst, ms)
+		append(&gaps, ms)
+		frames += 1
+		if g_app.terms[slot] == ts && ts.exited && exit_s == 0 do exit_s = time.duration_seconds(time.tick_since(t0))
+		if g_app.terms[slot] != ts {closed = true; break} // the tab closed itself once everything was parsed (term_end.odin)
+		if ts.master_fd < 0 do break // EOF taken: every byte parsed
+		left := FRAME - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	secs := time.duration_seconds(time.tick_since(t0))
+	mb := f64(fi.size) / (1024 * 1024)
+	fmt.printf(`{{"case":"cat","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"cat_exit_s":%.3f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"done":%v}}` + "\n",
+		mb, secs, mb / secs, exit_s, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, closed || ts.master_fd < 0)
+	return 0
+}
+
+// ── soak: wall-clock run of the frame loop with the main run loop serviced ────
+// Frames on a 120 Hz grid for --hold seconds (deferred jobs, timers and background work all
+// run as in the app). Reports frames that asked for more and the process CPU time. Combine with
+// MallocStackLogging=1 and `leaks` to attribute memory.
+@(private = "file")
+bench_soak :: proc(state_path, secs_s: string) -> int {
+	if !bench_load(state_path) do return 1
+	secs := max(1, bench_atoi(secs_s))
+	// Startup work (deferred jobs, first scans) settles for 10 s; wakes are counted after that.
+	SETTLE :: 10.0
+	t0 := time.tick_now()
+	frames, want := 0, 0
+	r0, a0: i32 = -1, -1
+	for time.duration_seconds(time.tick_since(t0)) < f64(secs) {
+		if r0 < 0 && time.duration_seconds(time.tick_since(t0)) >= SETTLE {
+			diri_os_wake_counts(&r0, &a0)
+			frames, want = 0, 0
+		}
+		ms, more := bench_frame(nil)
+		frames += 1
+		if more do want += 1
+		free_all(context.temp_allocator)
+		left := 1.0 / 120.0 - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	r1, a1: i32
+	diri_os_wake_counts(&r1, &a1)
+	win := f64(secs) - SETTLE
+	fmt.printf(`{{"case":"soak","secs":%d,"frames":%d,"frames_wanting_more":%d,"render_requests_per_s":%.2f,"timed_wakes_per_s":%.2f,"footprint_mb":%.1f}}` + "\n",
+		secs, frames, want, f64(r1 - max(r0, 0)) / win, f64(a1 - max(a0, 0)) / win, diri_os_footprint_mb())
+	return 0
+}
+
+@(private = "file")
+bench_atoi :: proc(s: string) -> int {
+	v, _ := strconv.parse_int(s)
+	return v
+}
+
+// `--bench catd --dir <abs file>`: the app's real terminal path since terminals moved to the
+// daemon. The daemon's terminal service (dterm_daemon.odin, here on its thread in this process)
+// owns the PTY running `/bin/cat <file>`, parses it and forwards the bytes; the app's pane is
+// attached through dterm_client_attach with the platform watch on its socket, selected, and
+// drawn by app_frame on a 120 Hz grid with the main run loop serviced in between (as bench_cat).
+// Value: spawn -> the pane has parsed the daemon's Exit frame, which follows every output byte.
+
+
+@(private = "file")
+bench_cat_daemon :: proc(state_path, file: string) -> int {
+	if !bench_load(state_path) do return 1
+	fi, ferr := os.stat(file, context.temp_allocator)
+	if ferr != nil {
+		fmt.eprintln("bench catd: --dir must name the file to cat")
+		return 2
+	}
+	sock := fmt.aprintf("/tmp/diri-catd-%d.sock", diri_getpid())
+	argv := []cstring{"/bin/cat", strings.clone_to_cstring(file), nil}
+	g_dterm_test_argv = argv
+	if !dterm_service_start(sock, "") do return 1
+	defer dterm_service_stop(true)
+
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return 1
+	ts := term_session_create(160, 50, g_app.dark_mode)
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	id := fmt.bprintf(a.id_buf[:], "term-bench")
+	a.id_len = len(id)
+
+	g_term_end_hold = true // keep the pane after cat exits, to check its final screen
+	t0 := time.tick_now()
+	if !dterm_client_attach(ts, dterm_sock_path(sock), "catd", .Shell, "", "", "") do return 1
+	g_app.terms[slot] = ts
+	select_agent(&g_app, idx)
+
+	FRAME :: 1.0 / 120.0
+	frames := 0
+	worst := 0.0
+	gaps := make([dynamic]f64, 0, 4096)
+	defer delete(gaps)
+	done := false
+	for frames < 120 * 60 {
+		ms, _ := bench_frame(nil)
+		worst = max(worst, ms)
+		append(&gaps, ms)
+		frames += 1
+		if g_app.terms[slot] != ts || ts.exited {done = true; break} // Exit follows the last byte
+		left := FRAME - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	secs := time.duration_seconds(time.tick_since(t0))
+	mb := f64(fi.size) / (1024 * 1024)
+	// The file's last line must be on the pane's screen (the daemon may have replaced held-back
+	// output with a snapshot; either way the final grid has to be right).
+	end_ok := g_app.terms[slot] == ts && strings.contains(dterm_plain_text(ts, context.temp_allocator), "__BIGLOG_END__")
+	fmt.printf(`{{"case":"catd","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"done":%v,"last_line_on_screen":%v,"snapshots":%d}}` + "\n",
+		mb, secs, mb / secs, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, done, end_ok, g_bench_snapshots)
+	return 0
+}
+
+// `--bench stream [--secs N]`: what the app renders while agents stream. Two threads get 40 tokens
+// a second each for N seconds (default 5) while (1) a thread that is not streaming is shown and
+// (2) one of the streaming threads is shown. Frames follow the window's rules (platform_macos.m):
+// a frame when something on screen changed (coalesced to 60 Hz) or when the last frame asked for
+// animation, at the rate it asked for. Reports frames per second and CPU per second of frames.
+@(private = "file")
+bench_stream :: proc(state_path, secs_s: string) -> int {
+	if !bench_load(state_path) do return 1
+	secs := f64(max(1, bench_atoi(secs_s if len(secs_s) > 0 else "5")))
+	words := [?]string{"the ", "ledger ", "invoice ", "returns ", "a ", "total ", "`sum()` ", "for ", "each ", "line.\n\n"}
+	for view in ([?]string{"t-bench-12", "t-bench-10"}) {
+		_ = bench_select_thread(view)
+		_, _ = bench_settle(600)
+		TICK :: 1000.0 / 120.0
+		frames, anim_frames, data_frames := 0, 0, 0
+		cpu := 0.0
+		last_frame := -1000.0
+		want_anim := false
+		anim_fps: i32 = 0
+		pending := false
+		acc := 0.0
+		wi := 0
+		for t := 0.0; t < secs * 1000; t += TICK {
+			acc += 40.0 * TICK / 1000.0
+			for acc >= 1 {
+				acc -= 1
+				for s in 0 ..< 2 {
+					tid := fmt.tprintf("t-bench-%d", 10 + s)
+					line := fmt.tprintf(`{{"ev":"delta","thread_id":"%s","msg_idx":3,"text":"%s"}}`, tid, words[wi % len(words)])
+					if daemon_client_apply_line(&g_app.client, line) && (!g_app.client.last_line_delta || app_thread_on_screen(tid)) do pending = true // as app_daemon_pump
+					wi += 1
+				}
+			}
+			since := t - last_frame
+			data := pending && since >= 1000.0 / 60.0 - 0.5
+			anim := want_anim && (anim_fps >= 120 || since >= 1000.0 / f64(max(anim_fps, 1)) - TICK * 0.5)
+			if !data && !anim do continue
+			if data do data_frames += 1
+			else do anim_frames += 1
+			pending = false
+			ms, more := bench_frame(nil)
+			free_all(context.temp_allocator)
+			cpu += ms
+			frames += 1
+			last_frame = t
+			want_anim = more
+			anim_fps = diri_os_anim_fps()
+		}
+		fmt.printf(`{{"case":"stream","view":"%s","fps":%.1f,"data_fps":%.1f,"anim_fps":%.1f,"last_anim_rate":%d,"frame_cpu_ms_per_s":%.1f}}` + "\n",
+			view == "t-bench-12" ? "other thread" : "streaming thread", f64(frames) / secs, f64(data_frames) / secs, f64(anim_frames) / secs, want_anim ? anim_fps : 0, cpu / secs)
+	}
+	return 0
+}
+
+// `--bench working`: two agents running (working marks in the sidebar), neither on screen, no
+// output. Frames the window draws per second over 3 s, with the marks drawn by frames (as without
+// a window) and with Core Animation running them (ca_marks.odin, hosting forced headless).
+@(private = "file")
+bench_working :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0") // idle thread on screen
+	set_running :: proc() {
+		for ai in 0 ..< g_app.agent_count {
+			id := agent_id(&g_app.agents[ai])
+			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].is_thinking = true
+		}
+	}
+	for host in ([?]bool{false, true}) {
+		g_ca_marks_force = host
+		set_running()
+		_, _ = bench_settle(600)
+		TICK :: 1000.0 / 120.0
+		frames := 0
+		cpu := 0.0
+		last := -1000.0
+		want, fps := true, i32(120)
+		for t := 0.0; t < 3000; t += TICK {
+			if !want do continue
+			if fps < 120 && t - last < 1000.0 / f64(fps) - TICK * 0.5 do continue
+			set_running()
+			ms, more := bench_frame(nil)
+			free_all(context.temp_allocator)
+			cpu += ms
+			frames += 1
+			last = t
+			want, fps = more, diri_os_anim_fps()
+		}
+		fmt.printf(`{{"case":"working","marks_by":"%s","marks":%d,"hosted":%d,"unhosted":%d,"fps":%.1f,"frame_cpu_ms_per_s":%.2f}}` + "\n",
+			host ? "core animation" : "frames", g_ca_mark_count, g_ca_mark_hosted_last, g_ca_marks_unhosted, f64(frames) / 3, cpu / 3)
+	}
+	g_ca_marks_force = false
+	return 0
+}
+
+// `--bench partial`: what a partial redraw would save while text streams into the shown thread.
+// CPU: app_frame builds the whole window's draw list either way (it is immediate mode), so the
+// CPU cost of a frame is what bench_frame measures. GPU: the same frame's quads drawn into a
+// 2x target the size of the bench window, whole vs only a scissor over the streaming reply
+// (the bottom 320 pt of the chat column).
+@(private = "file")
+bench_partial :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-10")
+	_, _ = bench_settle(600)
+	cpu := make([dynamic]f64, 0, 120)
+	defer delete(cpu)
+	for i in 0 ..< 120 {
+		line := fmt.tprintf(`{{"ev":"delta","thread_id":"t-bench-10","msg_idx":3,"text":"word%d "}}`, i)
+		_ = daemon_client_apply_line(&g_app.client, line)
+		ms, _ := bench_frame(nil)
+		append(&cpu, ms)
+	}
+	full := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, 0, 0, 0, 0, 41)
+	part := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, BENCH_W * 0.3, BENCH_H - 320, BENCH_W * 0.6, 320, 41)
+	fmt.printf(`{{"case":"partial","quads":%d,"frame_cpu_ms_p50":%.3f,"gpu_full_ms":%.3f,"gpu_scissor_ms":%.3f}}` + "\n", g_bench.qc, pct(cpu[:], 0.5), full, part)
+	return 0
 }

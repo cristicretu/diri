@@ -210,8 +210,15 @@ when ODIN_OS == .Darwin {
 		diri_os_unwatch_extra_fd :: proc(fd: i32) ---
 		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
+		diri_os_fd_pending       :: proc(fd: i32) -> i32 ---
+		diri_os_fd_write         :: proc(fd: i32, buf: [^]u8, n: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
+		diri_os_anim_fps         :: proc() -> i32 ---
+		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
+		diri_os_marks_supported  :: proc() -> bool ---
+		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
+		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
@@ -225,8 +232,14 @@ when ODIN_OS == .Darwin {
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_notify_setup            :: proc(request_auth: bool) -> bool ---
-		diri_os_notify_post             :: proc(thread_id, title, body: cstring) ---
-		diri_os_notify_remove           :: proc(thread_id: cstring) ---
+		diri_os_notify_post             :: proc(ident, thread_id, title, body: cstring) ---
+		diri_os_notify_remove           :: proc(ident: cstring) ---
+		diri_os_notify_request_auth     :: proc() ---
+		diri_os_notify_refresh_status   :: proc() ---
+		diri_os_notify_auth_status      :: proc() -> i32 ---
+		diri_os_notify_sound_muted_by_system :: proc() -> bool ---
+		diri_os_open_notification_settings :: proc() ---
+		diri_os_play_sound              :: proc(name: cstring) ---
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
@@ -285,6 +298,8 @@ when ODIN_OS == .Darwin {
 		diri_uds_accept            :: proc(listen_fd: i32) -> i32 ---
 		diri_fd_close              :: proc(fd: i32) ---
 		diri_fd_read_nonblock      :: proc(fd: i32, buf: [^]u8, cap: i32) -> i32 ---
+		diri_fd_read_stream        :: proc(fd: i32, buf: [^]u8, cap: i32, wait_ms: i32) -> i32 --- // daemon_posix.c
+		diri_fd_set_blocking       :: proc(fd: i32, blocking: i32) ---
 		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
 		diri_spawn_detached_daemon :: proc(log_path, sock_path, state_path: cstring) -> i32 ---
@@ -301,6 +316,8 @@ when ODIN_OS == .Darwin {
 		diri_os_headless_init      :: proc(backing_scale, ui_zoom: f32) -> bool ---
 		diri_os_headless_quad_buf  :: proc(out_cap: ^i32) -> [^]Quad ---
 		diri_os_headless_frame_tick :: proc() ---
+		diri_os_headless_run_loop  :: proc(seconds: f64) ---
+		diri_os_wake_counts        :: proc(render, after: ^i32) ---
 		diri_os_footprint_mb       :: proc() -> f32 ---
 		diri_os_uptime_ms          :: proc() -> f64 ---
 		diri_vm_alloc              :: proc(size: uint) -> rawptr ---
@@ -657,7 +674,18 @@ wrap_text_lines :: proc(
 	out_lines: []Wrapped_Line,
 ) -> int {
 	if len(text) == 0 || max_w <= 0 || len(out_lines) == 0 do return 0
+	if n, hit := wrap_cache_get(text, max_w, size_pt, style, out_lines); hit do return n // wrap_cache.odin
+	n := wrap_text_lines_uncached(text, max_w, size_pt, style, out_lines)
+	wrap_cache_put(text, max_w, size_pt, style, out_lines[:n], len(out_lines))
+	return n
+}
 
+wrap_text_lines_uncached :: proc(
+	text: string,
+	max_w, size_pt: f32,
+	style: Font_Style,
+	out_lines: []Wrapped_Line,
+) -> int {
 	line_count := 0
 	pos := 0
 	n := len(text)

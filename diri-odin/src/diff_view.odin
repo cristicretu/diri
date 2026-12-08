@@ -226,6 +226,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 // Prefetch for the focused thread, so opening Changes paints at once. Mirrors ws_prefetch_tick:
 // runs when the focused thread changes or a run ends; waits while a run streams.
 diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
+	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
 	if a.kind != .Chat && a.kind != .Terminal {

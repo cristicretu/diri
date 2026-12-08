@@ -59,13 +59,24 @@ if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto -name '*.odin
     host/build.sh
 fi
 
+# Native Odin Computer Use engine (cua/build.sh): rebuilt when its sources change; bundled into the app.
+if [[ ! -f build/cua/diri-cua ]] || [[ -n "$(find cua/src cua/shims -type f -newer build/cua/diri-cua 2>/dev/null)" ]]; then
+    if [[ "${build_app}" -eq 1 ]]; then
+        cua/build.sh --release
+    else
+        cua/build.sh
+    fi
+fi
+
 if [[ "${build_app}" -eq 1 ]]; then
     app_dir="build/Diri Odin.app"
     mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Frameworks"
     cp build/diri-odin "${app_dir}/Contents/MacOS/diri-odin"
     rm -rf "${app_dir}/Contents/Resources/host"
     cp -R build/host "${app_dir}/Contents/Resources/host"
-    chmod +x "${app_dir}/Contents/MacOS/diri-odin"
+    rm -rf "${app_dir}/Contents/Resources/cua"
+    cp -R build/cua "${app_dir}/Contents/Resources/cua"
+    chmod +x "${app_dir}/Contents/MacOS/diri-odin" "${app_dir}/Contents/Resources/cua/diri-cua"
     if [[ -d "build/Sparkle.framework" ]]; then
         rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
         cp -R "build/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"

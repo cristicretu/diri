@@ -157,6 +157,7 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
 		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
 		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
+		if a.dterm_id_len > 0 do write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
 		url := ""
@@ -299,6 +300,7 @@ layout_store_restore_once :: proc(app: ^App_State) {
 	if len(ls.path) == 0 do return
 	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
 	if err == nil do layout_restore_from_bytes(app, data)
+	dterm_client_sync_rows(app) // dterm_client.odin: daemon terminals the layout didn't show
 	ls.last_sig = layout_signature(app)
 	sb := strings.builder_make(0, 2048, context.temp_allocator)
 	layout_serialize(app, &sb)
@@ -354,6 +356,9 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 			break
 		}
 	}
+	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 { // one row per daemon terminal
+		if di := dterm_agent_index(app, dt); di >= 0 do return strings.clone(agent_id(&app.agents[di]), context.temp_allocator)
+	}
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return ""
 	project := json_obj_str(o, "project", "")
@@ -378,6 +383,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.title_len = copy(a.title_buf[:], title)
 	a.term_resume_len = copy(a.term_resume_buf[:], resume)
 	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
+	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
 	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
 	a.id_len = len(id_str)
 	return strings.clone(id_str, context.temp_allocator)
@@ -401,6 +407,10 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 	ws_set(a.title_buf[:], &a.title_len, "Changes")
 	return DIFF_AGENT_ID
+}
+
+layout_make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
+	return make_terminal(app, o)
 }
 
 // Resolves one pane record to a session id, creating terminal / browser / diff sessions as needed.
