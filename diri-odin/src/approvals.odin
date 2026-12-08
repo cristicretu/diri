@@ -98,6 +98,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	case .Claude: return ""
 	case .Codex:  return "Codex can't stop to ask here, so it runs read-only"
 	case .Gemini: return "Gemini can't stop to ask here, so it runs read-only"
+	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
 	return ""
 }
@@ -138,6 +139,7 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 		case .Auto_Edit:          return PM_AGY_EDIT[:]
 		case .Full:               return PM_AGY_FULL[:]
 		}
+	case .Acp: // no CLI flags: ACP agents ask over the protocol (acp_driver.odin)
 	}
 	return nil
 }
