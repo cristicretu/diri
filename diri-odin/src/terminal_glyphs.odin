@@ -85,11 +85,23 @@ term_is_wide_rune :: proc(r: rune) -> bool {
 
 term_rune_width :: proc(r: rune) -> int {
 	if r >= 0x20 && r < 0x7F do return 1
-	if r >= 0 && r < 0x10000 {
+	if r >= 0 && r < TERM_WIDTH_TABLE_END {
 		if !intrinsics.atomic_load_explicit(&g_rune_width_ready, .Acquire) do term_rune_width_build()
 		return int((g_rune_width_bmp[r >> 2] >> (u32(r & 3) * 2)) & 3)
 	}
 	return term_rune_width_slow(r)
+}
+
+TERM_WIDTH_TABLE_END :: 0x20000
+
+// term_rune_width for a caller that called term_rune_width_prepare: no flag check per rune.
+term_rune_width_prepared :: #force_inline proc(r: rune) -> int {
+	if r >= 0 && r < TERM_WIDTH_TABLE_END do return int((g_rune_width_bmp[r >> 2] >> (u32(r & 3) * 2)) & 3)
+	return term_rune_width_slow(r)
+}
+
+term_rune_width_prepare :: proc() {
+	if !intrinsics.atomic_load_explicit(&g_rune_width_ready, .Acquire) do term_rune_width_build()
 }
 
 term_rune_width_slow :: proc(r: rune) -> int {
@@ -98,17 +110,17 @@ term_rune_width_slow :: proc(r: rune) -> int {
 	return 1
 }
 
-// Widths of the Basic Multilingual Plane, 2 bits each (16 KB), built on the first non-ASCII rune
+// Widths of U+0000..U+1FFFF (the BMP and the emoji plane), 2 bits each (32 KB), built on the first non-ASCII rune
 // from the range tables above: those walk lists per call and were the top cost of the unicode
 // parse bench. Two threads building at once write the same bytes; readers wait for the flag.
 @(private = "file")
-g_rune_width_bmp: [0x10000 / 4]u8
+g_rune_width_bmp: [TERM_WIDTH_TABLE_END / 4]u8
 @(private = "file")
 g_rune_width_ready: bool
 
 @(private = "file")
 term_rune_width_build :: proc() {
-	for cp in 0 ..< 0x10000 {
+	for cp in 0 ..< TERM_WIDTH_TABLE_END {
 		w := u8(term_rune_width_slow(rune(cp)))
 		g_rune_width_bmp[cp >> 2] |= w << (u32(cp & 3) * 2)
 	}

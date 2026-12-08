@@ -460,6 +460,13 @@ term_window_to_abs_row :: proc(ts: ^Term_Session, window_row: int) -> i64 {
 	return i64(sb_cnt - sb_off + window_row)
 }
 
+// Whether abs_row names a scrollback or screen row (an empty scrollback row has no cells).
+term_abs_row_exists :: proc(ts: ^Term_Session, abs_row: i64) -> bool {
+	if ts == nil || abs_row < 0 do return false
+	sb_cnt := ts.use_alt ? 0 : i64(len(ts.sb_lines))
+	return abs_row < sb_cnt + i64(term_active_screen(ts).rows)
+}
+
 term_row_cells_at_abs :: proc(ts: ^Term_Session, abs_row: i64) -> []Term_Cell {
 	if ts == nil || abs_row < 0 do return nil
 	sc := term_active_screen(ts)
@@ -531,6 +538,16 @@ term_select_word :: proc(ts: ^Term_Session, col, window_row: int) {
 	if ts == nil do return
 	abs_row := term_window_to_abs_row(ts, window_row)
 	row := term_row_cells_at_abs(ts, abs_row)
+	width := max(len(row), term_active_screen(ts).cols)
+	if term_abs_row_exists(ts, abs_row) && col >= len(row) && col < width {
+		// Past a short scrollback row's last cell: the trailing blanks, as on a full row.
+		ts.selection = Term_Selection{
+			active = true,
+			anchor = Term_Sel_Point{row = abs_row, col = len(row)},
+			head   = Term_Sel_Point{row = abs_row, col = width},
+		}
+		return
+	}
 	if len(row) == 0 {
 		term_clear_selection(ts)
 		return
@@ -553,7 +570,7 @@ term_select_line :: proc(ts: ^Term_Session, window_row: int) {
 	if ts == nil do return
 	abs_row := term_window_to_abs_row(ts, window_row)
 	row := term_row_cells_at_abs(ts, abs_row)
-	if len(row) == 0 {
+	if !term_abs_row_exists(ts, abs_row) {
 		term_clear_selection(ts)
 		return
 	}
@@ -561,7 +578,7 @@ term_select_line :: proc(ts: ^Term_Session, window_row: int) {
 		active   = true,
 		dragging = false,
 		anchor   = Term_Sel_Point{row = abs_row, col = 0},
-		head     = Term_Sel_Point{row = abs_row, col = len(row)},
+		head     = Term_Sel_Point{row = abs_row, col = max(len(row), term_active_screen(ts).cols)},
 	}
 }
 

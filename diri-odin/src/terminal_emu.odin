@@ -604,8 +604,13 @@ term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
 
 term_push_scrollback_row :: proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) {
 	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows do return
-	line := term_sb_take_line(ts, sc.cols)
-	copy(line[:], sc.cells[row_idx * sc.cols : (row_idx + 1) * sc.cols])
+	// Trailing default blanks are not stored: readers already treat a short row as blank past its
+	// end (rows keep their old width after a resize), and most lines are far shorter than the
+	// screen, so this halves the copy for typical output and shrinks history.
+	src := sc.cells[row_idx * sc.cols:][:sc.cols]
+	n := term_cells_trimmed_len(src)
+	line := term_sb_take_line(ts, n)
+	copy(line[:], src[:n])
 	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX + TERM_SCROLLBACK_TRIM do term_sb_trim(ts)
 	append(&ts.sb_lines, line)
 	if ts.scroll_offset > 0 {
@@ -1557,6 +1562,23 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 			i += n - 1
 			continue
 		}
+		// CSI parameter bytes up to the final byte, copied in one step (same rule as .CSI below).
+		if ts.parse_state == .CSI && !(b >= 0x40 && b <= 0x7E) && b != 0x1B && b != 0x18 && b != 0x1A {
+			j := i
+			for j < len(data) {
+				c := data[j]
+				if (c >= 0x40 && c <= 0x7E) || c == 0x1B || c == 0x18 || c == 0x1A do break
+				j += 1
+			}
+			span := data[i - 1:j]
+			k := min(len(span), len(ts.csi_buf) - 1 - ts.csi_len)
+			if k > 0 {
+				copy(ts.csi_buf[ts.csi_len:], span[:k])
+				ts.csi_len += k
+			}
+			i = j
+			continue
+		}
 		if b >= 0xC2 && ts.parse_state == .Ground && ts.utf8_need == 0 {
 			if n := term_put_text_run(ts, data[i - 1:]); n > 0 {
 				i += n - 1
@@ -1996,7 +2018,7 @@ draw_terminal_pane :: proc(
 				row_cells = sc.cells[grid_y * sc.cols : (grid_y + 1) * sc.cols]
 			}
 		}
-		if len(row_cells) == 0 do continue
+		// Scrollback rows end at their last non-blank cell; past it they read as blanks.
 		nc := min(sc.cols, len(row_cells))
 
 		// Pass 1: Coalesced integer-snapped cell backgrounds (zero subpixel seams!)
@@ -2036,8 +2058,9 @@ draw_terminal_pane :: proc(
 		if has_sel {
 			abs_row := term_window_to_abs_row(ts, vis_y)
 			if abs_row >= sel_start.row && abs_row <= sel_end.row {
-				sc0 := (abs_row == sel_start.row) ? clamp(sel_start.col, 0, nc) : 0
-				sc1 := (abs_row == sel_end.row) ? clamp(sel_end.col, 0, nc) : nc
+				sw := sc.cols // the full width, also on short scrollback rows
+				sc0 := (abs_row == sel_start.row) ? clamp(sel_start.col, 0, sw) : 0
+				sc1 := (abs_row == sel_end.row) ? clamp(sel_end.col, 0, sw) : sw
 				if sc0 < sc1 {
 					sb := term_cell_bounds(ox, oy, cell_w, cell_h, sc0, vis_y, sc1 - sc0)
 					draw_rect(dl, Rect{sb.x0, sb.y0, sb.x1 - sb.x0, sb.y1 - sb.y0}, sel_col)

@@ -98,11 +98,37 @@ test_text_run_matches_per_rune :: proc(t: ^testing.T) {
 
 @(test)
 test_rune_width_table_matches_ranges :: proc(t: ^testing.T) {
-	for cp in 0 ..< 0x10000 {
+	for cp in 0 ..< 0x30000 {
 		if term_rune_width(rune(cp)) != term_rune_width_slow(rune(cp)) {
 			testing.expectf(t, false, "U+%04X: table %d, ranges %d", cp, term_rune_width(rune(cp)), term_rune_width_slow(rune(cp)))
 			return
 		}
 	}
-	testing.expect_value(t, term_rune_width(0x1F642), 2) // outside the table
+	testing.expect_value(t, term_rune_width(0x1F642), 2)
+	testing.expect_value(t, term_rune_width(0x20000), 2) // CJK Ext B, past the table
+}
+
+@(test)
+test_short_scrollback_rows_read_as_full_width :: proc(t: ^testing.T) {
+	ts := term_session_create(10, 2)
+	defer term_session_destroy(ts)
+	term_feed(ts, transmute([]u8)string("ab\r\n\r\n\x1b[41m  \x1b[0m\r\nx\r\n"))
+	// "ab" is stored as 2 cells, the empty line as 0, the red blanks keep their color.
+	testing.expect_value(t, len(ts.sb_lines[0]), 2)
+	testing.expect_value(t, len(ts.sb_lines[1]), 0)
+	testing.expect_value(t, len(ts.sb_lines[2]), 2)
+	testing.expect(t, ts.sb_lines[2][0].style != 0)
+	// Triple-click on the empty row still selects a whole line; a click past "ab" selects blanks.
+	ts.scroll_offset = len(ts.sb_lines)
+	term_select_line(ts, 1)
+	testing.expect(t, ts.selection.active)
+	testing.expect_value(t, ts.selection.head.col, 10)
+	term_select_word(ts, 7, 0)
+	testing.expect_value(t, ts.selection.anchor.col, 2)
+	testing.expect_value(t, ts.selection.head.col, 10)
+	term_select_word(ts, 0, 0)
+	testing.expect_value(t, ts.selection.head.col, 2)
+	// A resize that pulls history back fills the rest of each row with blanks.
+	term_session_resize(ts, 10, 6)
+	testing.expect_value(t, ts.primary.cells[2].ch, ' ')
 }

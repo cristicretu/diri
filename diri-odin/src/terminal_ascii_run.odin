@@ -1,12 +1,11 @@
 package diri
 
 import "core:simd"
-import "core:unicode/utf8"
 
 // Writes a run of printable ASCII (0x20..0x7E) with the same effect as term_put_rune per byte,
 // a row segment at a time: one cell template, wide-char orphans cleared only at the segment
 // edges. Insert mode keeps the per-rune path (it shifts the row for every cell).
-term_put_ascii_run :: proc(ts: ^Term_Session, run: []u8) {
+term_put_ascii_run :: proc(ts: ^Term_Session, run: []u8) #no_bounds_check {
 	if len(run) == 0 do return
 	if ts.insert_mode {
 		for b in run do term_put_rune(ts, rune(b))
@@ -56,7 +55,7 @@ term_put_ascii_run :: proc(ts: ^Term_Session, run: []u8) {
 }
 
 // Length of the printable ASCII (0x20..0x7E) prefix of `data`, 16 bytes at a time.
-term_ascii_printable_len :: proc(data: []u8) -> int {
+term_ascii_printable_len :: proc(data: []u8) -> int #no_bounds_check {
 	j := 0
 	for j + 16 <= len(data) {
 		v := simd.from_slice(#simd[16]u8, data[j:j + 16])
@@ -73,13 +72,22 @@ term_ascii_printable_len :: proc(data: []u8) -> int {
 // state machine takes it from there, so a sequence split across reads still decodes) or anything
 // unusual, and returns the bytes consumed. A plain cell write needs no wrap pending, the cursor
 // in range and no wide character under it; everything else goes through term_put_rune.
-term_put_text_run :: proc(ts: ^Term_Session, data: []u8) -> int {
+term_put_text_run :: proc(ts: ^Term_Session, data: []u8) -> int #no_bounds_check {
 	if ts.insert_mode do return 0
+	term_rune_width_prepare()
 	sc := term_active_screen(ts)
-	cols := sc.cols
+	cols, rows := sc.cols, sc.rows
 	sid := term_pen_style(ts)
 	tmpl := Term_Cell{style = sid}
 	tmpl.link_id = ts.active_link_id
+	tw := transmute(u64)tmpl
+	lead_bit := u64(1) << 62
+	cont_bit := u64(1) << 63
+	// The cursor lives in locals while cells are written directly; it is stored back before any
+	// term_put_rune call (which may wrap, scroll or clear wide halves) and at the end.
+	x, y := sc.cur_x, sc.cur_y
+	wrap := sc.wrap_next
+	last := ts.last_printed_rune
 	i := 0
 	for i < len(data) {
 		b := data[i]
@@ -89,47 +97,61 @@ term_put_text_run :: proc(ts: ^Term_Session, data: []u8) -> int {
 			if b < 0x20 || b == 0x7F do break
 			r = rune(b)
 		} else {
-			r, n = utf8.decode_rune(data[i:])
-			if r == utf8.RUNE_ERROR do break
+			// Strict decode of complete sequences only; anything else is the state machine's.
+			rest := len(data) - i
+			if b >= 0xC2 && b < 0xE0 {
+				if rest < 2 || data[i + 1] & 0xC0 != 0x80 do break
+				r = rune(b & 0x1F) << 6 | rune(data[i + 1] & 0x3F)
+				n = 2
+			} else if b >= 0xE0 && b < 0xF0 {
+				if rest < 3 || data[i + 1] & 0xC0 != 0x80 || data[i + 2] & 0xC0 != 0x80 do break
+				r = rune(b & 0x0F) << 12 | rune(data[i + 1] & 0x3F) << 6 | rune(data[i + 2] & 0x3F)
+				if r < 0x800 || (r >= 0xD800 && r <= 0xDFFF) do break
+				n = 3
+			} else if b >= 0xF0 && b < 0xF5 {
+				if rest < 4 || data[i + 1] & 0xC0 != 0x80 || data[i + 2] & 0xC0 != 0x80 || data[i + 3] & 0xC0 != 0x80 do break
+				r = rune(b & 0x07) << 18 | rune(data[i + 1] & 0x3F) << 12 | rune(data[i + 2] & 0x3F) << 6 | rune(data[i + 3] & 0x3F)
+				if r < 0x10000 || r > 0x10FFFF do break
+				n = 4
+			} else {
+				break
+			}
 		}
-		w := term_rune_width(r)
+		w := term_rune_width_prepared(r)
 		i += n
 		if w == 0 do continue // zero-width marks do not advance (term_put_rune)
-		x, y := sc.cur_x, sc.cur_y
-		if sc.wrap_next || y < 0 || y >= sc.rows || x < 0 || x + w > cols {
-			term_put_rune(ts, r)
-			continue
-		}
+		cw := ([^]u64)(raw_data(sc.cells))
 		idx := y * cols + x
-		row := sc.cells[idx:]
-		if row[0].wide_lead || row[0].wide_cont || (w == 2 && (row[1].wide_lead || row[1].wide_cont)) {
+		if wrap || y < 0 || y >= rows || x < 0 || x + w > cols ||
+		   cw[idx] >> 62 != 0 || (w == 2 && cw[idx + 1] >> 62 != 0) {
+			sc.cur_x, sc.cur_y, sc.wrap_next = x, y, wrap
+			ts.last_printed_rune = last
 			term_put_rune(ts, r)
+			x, y, wrap = sc.cur_x, sc.cur_y, sc.wrap_next
+			last = ts.last_printed_rune
 			continue
 		}
-		c := tmpl
-		c.ch = r
 		if w == 2 {
-			c.wide_lead = true
-			row[0] = c
-			cont := tmpl
-			cont.wide_cont = true
-			row[1] = cont
+			cw[idx] = tw | u64(u32(r)) | lead_bit
+			cw[idx + 1] = tw | cont_bit
 		} else {
-			row[0] = c
+			cw[idx] = tw | u64(u32(r))
 		}
-		ts.last_printed_rune = r
+		last = r
 		if x + w >= cols {
-			sc.cur_x = cols - 1
-			sc.wrap_next = true
+			x = cols - 1
+			wrap = true
 		} else {
-			sc.cur_x = x + w
+			x += w
 		}
 	}
+	sc.cur_x, sc.cur_y, sc.wrap_next = x, y, wrap
+	ts.last_printed_rune = last
 	return i
 }
 
 // Index of the first byte that can end an OSC or DCS/APC string (BEL, CAN, SUB, ESC), or len.
-term_string_body_len :: proc(data: []u8) -> int {
+term_string_body_len :: proc(data: []u8) -> int #no_bounds_check {
 	j := 0
 	for j + 16 <= len(data) {
 		v := simd.from_slice(#simd[16]u8, data[j:j + 16])
@@ -143,4 +165,19 @@ term_string_body_len :: proc(data: []u8) -> int {
 		j += 1
 	}
 	return j
+}
+
+// Length of `cells` without its trailing default blanks (' ', style 0, no link), 8 cells a step.
+term_cells_trimmed_len :: proc(cells: []Term_Cell) -> int #no_bounds_check {
+	blank := transmute(u64)Term_Cell{ch = ' '}
+	words := ([^]u64)(raw_data(cells))
+	n := len(cells)
+	bv := #simd[8]u64{blank, blank, blank, blank, blank, blank, blank, blank}
+	for n >= 8 {
+		v := simd.from_slice(#simd[8]u64, words[n - 8:n])
+		if simd.reduce_or(simd.lanes_ne(v, bv)) != 0 do break
+		n -= 8
+	}
+	for n > 0 && words[n - 1] == blank do n -= 1
+	return n
 }
