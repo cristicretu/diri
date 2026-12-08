@@ -364,7 +364,7 @@ term_end_tick :: proc(app: ^App_State) {
 			}
 			continue
 		}
-		if !ts.exited || ts.end.kind != .None do continue
+		if !ts.exited || ts.end.kind != .None || g_term_end_hold do continue
 		if ts.remote {
 			// The host reports every ending before the pane reads EOF; this only covers a link that
 			// closed without one.
@@ -414,6 +414,8 @@ term_end_tick :: proc(app: ^App_State) {
 }
 
 // Closes a row whose process is over, without an undo entry (like a shell's `exit` in Terminal).
+g_term_end_hold: bool // benches keep an ended pane to read its final screen
+
 term_end_close_row :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]

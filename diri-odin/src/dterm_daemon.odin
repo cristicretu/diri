@@ -32,7 +32,12 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
-DTERM_READ_BUDGET   :: 64 * 1024 // per terminal per loop turn: other terminals and input stay responsive
+DTERM_READ_BUDGET   :: 256 * 1024 // per terminal per loop turn: other terminals and input stay responsive (~2 ms of a flood)
+DTERM_READ_CHUNK    :: 16 * 1024
+DTERM_SEND_BATCH    :: 16 * 1024 // bytes per Data frame while output streams
+DTERM_STREAM_READ   :: 512 // a read this long found the PTY's queue full: the writer is waiting on us
+DTERM_STREAM_ENTER  :: 4   // full reads in a row before sleeping in read() (diri_fd_read_stream)
+DTERM_STREAM_WAIT_MS :: 2
 DTERM_TX_MAX        :: 8 << 20   // app this far behind: drop the queue, send a snapshot instead
 DTERM_SAVE_EVERY_MS :: 10_000 // under steady output
 DTERM_SAVE_QUIET_MS :: 1_000  // after output stops
@@ -758,35 +763,95 @@ dt_fg_check :: proc(t: ^Dterm) {
 
 @(private = "file")
 dt_read_pty :: proc(t: ^Dterm, buf: []u8) {
+	// While output streams (a macOS PTY hands over ~1 KiB per read and the writer sleeps until
+	// that read), stay on this PTY instead of going around the whole loop (poll of every fd,
+	// accept, wake pipe) per kilobyte, and once the writer has filled the queue on several reads
+	// in a row, sleep in read() itself (diri_fd_read_stream: the writer wakes it directly, at most
+	// DTERM_STREAM_WAIT_MS). Each read is parsed right away, while the writer refills the queue;
+	// the app gets the bytes in Data frames of up to DTERM_SEND_BATCH. DTERM_READ_BUDGET bounds
+	// the turn so other terminals and input stay responsive.
 	ts := t.ts
 	if ts.master_fd < 0 do return
+	fd := ts.master_fd
+	frame_at := -1 // the Data frame being filled at the end of t.tx
 	got := 0
+	full_reads := 0
+	blocking := false
+	ended := false
+	rbuf := buf[:min(len(buf), DTERM_READ_CHUNK)]
 	for got < DTERM_READ_BUDGET {
-		n := diri_fd_read_nonblock(ts.master_fd, raw_data(buf), i32(len(buf)))
+		n := blocking ? diri_fd_read_stream(fd, raw_data(rbuf), i32(len(rbuf)), DTERM_STREAM_WAIT_MS) : diri_fd_read_nonblock(fd, raw_data(rbuf), i32(len(rbuf)))
 		if n > 0 {
-			term_feed(ts, buf[:n], 0)
-			got += int(n)
+			k := int(n)
+			got += k
+			full_reads = k >= DTERM_STREAM_READ ? full_reads + 1 : 0
 			if t.conn >= 0 && !t.lagging {
-				if len(t.tx) - t.tx_pos > DTERM_TX_MAX {
-					dt_tx_cut(t) // the app fell behind: when it catches up it gets the screen as it is then
-					t.lagging = true
-				} else {
-					dt_send(t, .Data, buf[:n])
+				if frame_at < 0 {
+					if len(t.tx) - t.tx_pos > DTERM_TX_MAX {
+						dt_tx_cut(t) // the app fell behind: when it catches up it gets the screen as it is then
+						t.lagging = true
+					} else {
+						frame_at = len(t.tx)
+						append(&t.tx, u8(Dterm_Frame.Data), 0, 0, 0, 0)
+					}
+				}
+				if frame_at >= 0 {
+					append(&t.tx, ..rbuf[:k])
+					if len(t.tx) - frame_at - DTERM_FRAME_HEADER >= DTERM_SEND_BATCH do dt_send_open_frame(t, &frame_at)
 				}
 			}
-		} else if n < 0 {
-			diri_fd_close(ts.master_fd)
-			ts.master_fd = -1
-			dt_child_ended(t)
-			break
-		} else {
+			term_feed(ts, rbuf[:k], 0)
+			if blocking && full_reads == 0 { // a short read: the writer is slowing down or done
+				diri_fd_set_blocking(fd, 0)
+				blocking = false
+			}
+			if !blocking && full_reads >= DTERM_STREAM_ENTER {
+				diri_fd_set_blocking(fd, 1)
+				blocking = true
+			}
+			continue
+		}
+		if n < 0 {
+			ended = true
 			break
 		}
+		dt_send_open_frame(t, &frame_at) // nothing to read right now: hand the app what came in
+		if blocking { // nothing within the wait: back to the loop's poll
+			diri_fd_set_blocking(fd, 0)
+			blocking = false
+			break
+		}
+		if full_reads < 2 do break
+		pfd := posix.pollfd{fd = posix.FD(fd), events = {.IN}}
+		if posix.poll(&pfd, 1, DTERM_STREAM_WAIT_MS) <= 0 do break
 	}
+	if blocking && !ended do diri_fd_set_blocking(fd, 0)
+	dt_send_open_frame(t, &frame_at)
 	if got > 0 {
 		dt_note_output(t)
 		if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
 	}
+	if ended {
+		diri_fd_close(ts.master_fd)
+		ts.master_fd = -1
+		dt_child_ended(t)
+	}
+}
+
+// Closes the Data frame at the end of t.tx (dropping it if empty) and starts writing it out.
+@(private = "file")
+dt_send_open_frame :: proc(t: ^Dterm, frame_at: ^int) {
+	at := frame_at^
+	if at < 0 do return
+	frame_at^ = -1
+	n := len(t.tx) - at - DTERM_FRAME_HEADER
+	if n <= 0 {
+		resize(&t.tx, at)
+		return
+	}
+	h := u32(n)
+	t.tx[at + 1], t.tx[at + 2], t.tx[at + 3], t.tx[at + 4] = u8(h), u8(h >> 8), u8(h >> 16), u8(h >> 24)
+	dt_flush(t)
 }
 
 @(private = "file")

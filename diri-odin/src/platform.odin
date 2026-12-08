@@ -293,6 +293,8 @@ when ODIN_OS == .Darwin {
 		diri_uds_accept            :: proc(listen_fd: i32) -> i32 ---
 		diri_fd_close              :: proc(fd: i32) ---
 		diri_fd_read_nonblock      :: proc(fd: i32, buf: [^]u8, cap: i32) -> i32 ---
+		diri_fd_read_stream        :: proc(fd: i32, buf: [^]u8, cap: i32, wait_ms: i32) -> i32 --- // daemon_posix.c
+		diri_fd_set_blocking       :: proc(fd: i32, blocking: i32) ---
 		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
 		diri_spawn_detached_daemon :: proc(log_path, sock_path, state_path: cstring) -> i32 ---

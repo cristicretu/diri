@@ -241,7 +241,12 @@ def run_upgrade_three(env):
     pids = {k: v["pid"] for k, v in env.terms().items()}
     assert all(p > 0 for p in pids.values()), pids
     t1.type("cat %s; echo CAT-DO''NE\n" % big)
-    t1.wait_data("00010000 the quick")  # mid-cat
+    # mid-cat: line 10000 arrived, or this (slow, Python) pane fell behind and the daemon held
+    # the output back for a snapshot, which also clears what it had received
+    end = time.time() + 15
+    while b"00010000 the quick" not in t1.data and t1.snapshots < 2 and time.time() < end:
+        t1.pump(0.02)
+    assert b"00010000 the quick" in t1.data or t1.snapshots >= 2, "cat started"
     for target in (b, a):
         rc, out = env.cli(target, "--daemon-upgrade")
         assert rc == 0, "upgrade failed: " + out

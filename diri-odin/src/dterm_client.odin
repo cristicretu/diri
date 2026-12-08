@@ -20,6 +20,7 @@ DTERM_MAX_FAILS :: 3 // connections refused before any snapshot: the daemon can'
 
 g_dterm_quitting: bool       // the app is quitting: leave every terminal running in the daemon
 g_dterm_client_watch := true // tests read the connection directly
+g_bench_snapshots: int // snapshots applied (benches: the first is the attach)
 g_dterm_sock: string         // "<daemon sock>.term"; empty = terminals run in the app (no daemon)
 
 dterm_client_set_daemon_sock :: proc(daemon_sock: string) {
@@ -230,6 +231,7 @@ dc_frames :: proc(ts: ^Term_Session, now_sec: f32) -> (got: bool) {
 			ts.dterm_feeding = false
 			got = true
 		case .Snapshot:
+			g_bench_snapshots += 1
 			_ = dterm_snapshot_apply(ts, payload)
 			ts.dterm_got_snap = true
 			ts.dterm_fails = 0

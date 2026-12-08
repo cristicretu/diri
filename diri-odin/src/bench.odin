@@ -157,6 +157,7 @@ bench_main :: proc(args: []string) -> int {
 	case "firstword": return bench_firstword(state_path, sock)
 	case "memattr":   return bench_memattr(state_path)
 	case "cat":       return bench_cat(state_path, dir)
+	case "catd":      return bench_cat_daemon(state_path, dir)
 	case "soak":      return bench_soak(state_path, secs_s)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
@@ -657,4 +658,69 @@ bench_soak :: proc(state_path, secs_s: string) -> int {
 bench_atoi :: proc(s: string) -> int {
 	v, _ := strconv.parse_int(s)
 	return v
+}
+
+// `--bench catd --dir <abs file>`: the app's real terminal path since terminals moved to the
+// daemon. The daemon's terminal service (dterm_daemon.odin, here on its thread in this process)
+// owns the PTY running `/bin/cat <file>`, parses it and forwards the bytes; the app's pane is
+// attached through dterm_client_attach with the platform watch on its socket, selected, and
+// drawn by app_frame on a 120 Hz grid with the main run loop serviced in between (as bench_cat).
+// Value: spawn -> the pane has parsed the daemon's Exit frame, which follows every output byte.
+
+
+@(private = "file")
+bench_cat_daemon :: proc(state_path, file: string) -> int {
+	if !bench_load(state_path) do return 1
+	fi, ferr := os.stat(file, context.temp_allocator)
+	if ferr != nil {
+		fmt.eprintln("bench catd: --dir must name the file to cat")
+		return 2
+	}
+	sock := fmt.aprintf("/tmp/diri-catd-%d.sock", diri_getpid())
+	argv := []cstring{"/bin/cat", strings.clone_to_cstring(file), nil}
+	g_dterm_test_argv = argv
+	if !dterm_service_start(sock, "") do return 1
+	defer dterm_service_stop(true)
+
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return 1
+	ts := term_session_create(160, 50, g_app.dark_mode)
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	id := fmt.bprintf(a.id_buf[:], "term-bench")
+	a.id_len = len(id)
+
+	g_term_end_hold = true // keep the pane after cat exits, to check its final screen
+	t0 := time.tick_now()
+	if !dterm_client_attach(ts, dterm_sock_path(sock), "catd", .Shell, "", "", "") do return 1
+	g_app.terms[slot] = ts
+	select_agent(&g_app, idx)
+
+	FRAME :: 1.0 / 120.0
+	frames := 0
+	worst := 0.0
+	gaps := make([dynamic]f64, 0, 4096)
+	defer delete(gaps)
+	done := false
+	for frames < 120 * 60 {
+		ms, _ := bench_frame(nil)
+		worst = max(worst, ms)
+		append(&gaps, ms)
+		frames += 1
+		if g_app.terms[slot] != ts || ts.exited {done = true; break} // Exit follows the last byte
+		left := FRAME - ms / 1000
+		if left > 0 do diri_os_headless_run_loop(left)
+	}
+	secs := time.duration_seconds(time.tick_since(t0))
+	mb := f64(fi.size) / (1024 * 1024)
+	// The file's last line must be on the pane's screen (the daemon may have replaced held-back
+	// output with a snapshot; either way the final grid has to be right).
+	end_ok := g_app.terms[slot] == ts && strings.contains(dterm_plain_text(ts, context.temp_allocator), "__BIGLOG_END__")
+	fmt.printf(`{{"case":"catd","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"done":%v,"last_line_on_screen":%v,"snapshots":%d}}` + "\n",
+		mb, secs, mb / secs, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, done, end_ok, g_bench_snapshots)
+	return 0
 }

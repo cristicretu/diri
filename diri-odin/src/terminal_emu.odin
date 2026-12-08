@@ -2175,7 +2175,7 @@ draw_terminal_pane :: proc(
 			start_x := x
 			for x < nc && run_len < len(run_buf) - 6 {
 				c2 := row_cells[x]
-				if c2.ch == 0 || c2.wide_cont || c2.wide_lead || (ts.styles[c2.style].flags & TERM_FLAG_HIDDEN) != 0 do break
+				if c2.ch == 0 || c2.wide_cont || c2.wide_lead || (term_cell_attrs(ts, c2).flags & TERM_FLAG_HIDDEN) != 0 do break
 				if term_is_geometric_glyph(c2.ch) do break
 				if x > start_x && (c2.style != c.style || c2.link_id != c.link_id) do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
