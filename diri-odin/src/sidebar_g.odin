@@ -1553,12 +1553,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		case .Diff:
 			draw_ui_icon(dl, .Git_Branch_02, icx, mid, 13.0, icon_col)
 		case .Terminal:
-			lid := tui_agent_logo_id(a.term_agent)
-			if lid >= 0 {
-				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
-			} else {
-				draw_terminal_icon(dl, icx, mid, icon_col, 13.0)
-			}
+			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, th)
 		}
 	}
 
