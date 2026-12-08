@@ -577,7 +577,7 @@ bench_cat :: proc(state_path, file: string) -> int {
 	}
 	idx := alloc_agent_at_front(&g_app)
 	if slot < 0 || idx < 0 do return 1
-	ts := term_session_create(120, 40, g_app.dark_mode)
+	ts := term_session_create(160, 50, g_app.dark_mode) // Diri 1.0's catbench size
 	g_app.terms[slot] = ts
 	a := &g_app.agents[idx]
 	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
@@ -590,7 +590,7 @@ bench_cat :: proc(state_path, file: string) -> int {
 	argv := []cstring{"/bin/cat", cpath, nil}
 	pid, mfd: i32 = -1, -1
 	t0 := time.tick_now()
-	if diri_pty_spawn(raw_data(argv), "/", 120, 40, &pid, &mfd) != 0 do return 1
+	if diri_pty_spawn(raw_data(argv), "/", 160, 50, &pid, &mfd) != 0 do return 1
 	ts.master_fd = mfd
 	ts.pid = pid
 	diri_os_watch_extra_fd(mfd)
