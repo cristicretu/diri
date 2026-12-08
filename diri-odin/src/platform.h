@@ -116,6 +116,14 @@ typedef struct {
 #define DIRI_TRIGGER_ANIM   1 /* display link tick while animating */
 #define DIRI_TRIGGER_INPUT  2 /* display link tick after scroll/pointer/data */
 
+#define DIRI_TICK_PAUSE 0 /* nothing to draw: pause the display link (0 Hz idle) */
+#define DIRI_TICK_SKIP  1 /* ambient animation not due yet at this vsync */
+#define DIRI_TICK_INPUT 2 /* render: input or data arrived */
+#define DIRI_TICK_ANIM  3 /* render: animation frame due */
+int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
+int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
+double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
+
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
 typedef struct {
     uint64_t serial;

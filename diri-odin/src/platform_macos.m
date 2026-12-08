@@ -78,6 +78,8 @@ static DiriMetrics g_metrics = {0};
 static DiriFrameStats g_last_stats = {0};
 static double g_prev_frame_start_ms = 0.0;
 static bool g_prev_frame_wanted_anim = false;
+static int32_t g_prev_frame_anim_fps = 0;  // rate the previous frame's animation asked for
+static int32_t g_prev_frame_trigger = 0;
 static _Atomic float g_last_gpu_ms = 0.0f;
 
 void diri_os_last_frame_stats(DiriFrameStats *out) {
@@ -109,6 +111,42 @@ void diri_os_set_anim_fps(int32_t fps) {
     if (fps < 8) fps = 8;
     if (fps > 120) fps = 120;
     g_anim_fps = fps;
+}
+
+// ── Frame pacing decisions (pure; unit-tested in pacing_tests.odin) ──
+// Input (scroll, pointer, drag) holds the display link at the display's full rate for this long
+// after the last event. Without it every input frame dropped the link back to the ambient rate
+// (20 Hz for the working spinner), and the next scroll event waited for that slow vsync grid:
+// scroll ran at 8 ms / 25-50 ms alternating intervals while an agent was working.
+#define DIRI_INPUT_HOLD_MS 250.0
+
+int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input) {
+    if (!needs_frame && !want_anim) return 0; // idle: the link pauses on its next tick
+    if (needs_frame || ms_since_input < DIRI_INPUT_HOLD_MS) return display_fps;
+    return anim_fps < display_fps ? anim_fps : display_fps;
+}
+
+int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame) {
+    if (needs_frame) return DIRI_TICK_INPUT;
+    if (!want_anim) return DIRI_TICK_PAUSE;
+    if (anim_fps < display_fps && anim_fps > 0) {
+        // The link may run at the full rate (input hold) while only an ambient animation wants
+        // frames: keep that animation at its own rate instead of rendering every vsync.
+        double period = 1000.0 / (double)anim_fps;
+        double half_vsync = 500.0 / (double)display_fps;
+        if (ms_since_frame < period - half_vsync) return DIRI_TICK_SKIP;
+    }
+    return DIRI_TICK_ANIM;
+}
+
+double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame) {
+    // A paused link resumes at the full rate and a full-rate link fires within one vsync.
+    if (!link_running || link_fps >= display_fps) return -1.0;
+    // A slow (ambient) link would make the input wait up to a whole ambient period, and a rate
+    // change only takes effect after its next tick. Render directly, at most once per vsync.
+    double vsync = 1000.0 / (double)(display_fps > 0 ? display_fps : 60);
+    if (ms_since_frame >= vsync) return 0.0;
+    return vsync - ms_since_frame;
 }
 
 __attribute__((constructor))
@@ -1836,8 +1874,12 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     NSString *_marked_text;
     BOOL _handled_ime_text;
     BOOL _hidden_tick_pending; // window off screen: run app_frame without presenting
+    double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
+    int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
+    BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
 }
 - (void)renderNow:(double)input_start_ms;
+- (void)renderPendingInput;
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
 @end
 
@@ -1903,7 +1945,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
         [self pushEvent:ev];
     }
     (void)t0;
-    [self requestFrame];
+    [self requestInputFrame];
     return NSDragOperationCopy;
 }
 
@@ -1961,6 +2003,14 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     _link_fps = 0;
 }
 
+- (int32_t)displayFps {
+    if (_display_fps <= 0) {
+        NSInteger hz = self.window.screen.maximumFramesPerSecond;
+        _display_fps = hz >= 60 ? (int32_t)hz : 60;
+    }
+    return _display_fps;
+}
+
 - (void)applyLinkRate:(int32_t)fps {
     if (fps < 8) fps = 8;
     if (_link_fps == fps) return;
@@ -1968,6 +2018,13 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     float f = (float)fps;
     // Ask for the display's full rate for motion (ProMotion goes to 120 Hz); ambient spinners stay low.
     _link.preferredFrameRateRange = CAFrameRateRangeMake(fps >= 60 ? 60.0f : f * 0.5f, f, f);
+}
+
+// Scroll, pointer or drag event: like requestFrame, and hold the full display rate while the
+// stream continues so a running ambient animation never paces it.
+- (void)requestInputFrame {
+    _last_input_ms = now_ms();
+    [self requestFrame];
 }
 
 // Input or data arrived: render on the next vsync at the display's full rate.
@@ -1989,8 +2046,30 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     }
     [self ensureLink];
     _needs_frame = YES;
-    [self applyLinkRate:120];
+    int32_t disp = [self displayFps];
+    double delay = diri_pacing_input_delay_ms(_link_fps, !_link.paused, disp, now_ms() - _last_frame_ms);
+    [self applyLinkRate:disp];
     _link.paused = NO;
+    if (delay < 0.0 || _input_render_pending) return;
+    if (delay == 0.0) {
+        [self renderPendingInput];
+        return;
+    }
+    _input_render_pending = YES;
+    __weak DiriMetalView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * 1000000.0)), dispatch_get_main_queue(), ^{
+        DiriMetalView *s = weakSelf;
+        if (!s) return;
+        s->_input_render_pending = NO;
+        [s renderPendingInput];
+    });
+}
+
+- (void)renderPendingInput {
+    if (!_needs_frame || g_frame_depth > 0) return; // the link already took it, or re-entered
+    _trigger = DIRI_TRIGGER_INPUT;
+    _needs_frame = NO;
+    [self renderNow:now_ms()];
 }
 
 - (BOOL)isOffScreen {
@@ -2019,20 +2098,30 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 }
 
 - (void)onLink:(CADisplayLink *)l {
-    if (!_needs_frame && !_anim_on) {
+    double t = now_ms();
+    int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
+    if (tick == DIRI_TICK_PAUSE) {
         l.paused = YES; // 0 Hz when idle
         return;
     }
-    _trigger = _needs_frame ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
+    if (tick == DIRI_TICK_SKIP) {
+        // Full-rate hold after input with only an ambient animation running: drop back to the
+        // ambient rate once the hold expires, without rendering in between.
+        int32_t fps = diri_pacing_link_fps(NO, YES, g_anim_fps, [self displayFps], t - _last_input_ms);
+        if (fps > 0) [self applyLinkRate:fps];
+        return;
+    }
+    _trigger = tick == DIRI_TICK_INPUT ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
     _needs_frame = NO;
-    [self renderNow:now_ms()];
+    [self renderNow:t];
 }
 
 - (void)scheduleAnimIfNeeded:(BOOL)want_more {
     _anim_on = want_more;
     if (want_more) {
         [self ensureLink];
-        [self applyLinkRate:(_needs_frame ? 120 : g_anim_fps)];
+        int32_t fps = diri_pacing_link_fps(_needs_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
+        [self applyLinkRate:fps];
         _link.paused = NO;
     }
     // Not animating: onLink pauses the link on its next tick unless new input arrived.
@@ -2092,7 +2181,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
         [self pushEvent:ev];
     }
     (void)t0;
-    [self requestFrame];
+    [self requestInputFrame];
 }
 
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
@@ -2220,7 +2309,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
     // Scroll streams render on the next vsync via the display link: even frame pacing at the
     // display's full rate (120 Hz on ProMotion) instead of an 8 ms gate + 15 ms coalesce timer.
     (void)t0;
-    [self requestFrame];
+    [self requestInputFrame];
 }
 
 // YES when keyboard focus is inside a native subview (a WKWebView browser pane).
@@ -2481,13 +2570,20 @@ static void perform_titlebar_double_click(NSWindow *win) {
         // Frame pacing facts for the Odin perf recorder (read at the start of the next frame).
         NSInteger hz = self.window.screen.maximumFramesPerSecond;
         if (hz <= 0) hz = 60;
+        _display_fps = hz >= 60 ? (int32_t)hz : 60;
         float budget = 1000.0f / (float)hz;
         float interval = (g_prev_frame_start_ms > 0.0) ? (float)(t_start - g_prev_frame_start_ms) : 0.0f;
         // Only frames inside a continuous stream (animation, scroll, pointer) can drop a vsync;
-        // the first frame after idle has a long interval by design.
-        bool continuous = g_prev_frame_wanted_anim || (_trigger == DIRI_TRIGGER_INPUT && interval > 0.0f && interval < 100.0f);
+        // the first frame after idle has a long interval by design. An ambient animation (the
+        // working spinner) is paced at its own lower rate, so its expected period is longer:
+        // judging it against the display budget logged every spinner tick as a 5-vsync drop.
+        bool full_anim = g_prev_frame_wanted_anim && g_prev_frame_anim_fps >= (int32_t)hz;
+        bool ambient_tick = g_prev_frame_wanted_anim && !full_anim && _trigger == DIRI_TRIGGER_ANIM;
+        bool input_stream = _trigger == DIRI_TRIGGER_INPUT && g_prev_frame_trigger == DIRI_TRIGGER_INPUT && interval > 0.0f && interval < 100.0f;
+        bool continuous = full_anim || ambient_tick || input_stream;
+        float period = ambient_tick && g_prev_frame_anim_fps > 0 ? 1000.0f / (float)g_prev_frame_anim_fps : budget;
         int32_t missed = 0;
-        if (continuous && interval > budget * 1.5f) missed = (int32_t)(interval / budget + 0.5f) - 1;
+        if (continuous && interval > period * 1.5f) missed = (int32_t)(interval / period + 0.5f) - 1;
         g_last_stats = (DiriFrameStats){
             .serial = g_frame_serial,
             .t_start_ms = t_start,
@@ -2507,6 +2603,8 @@ static void perform_titlebar_double_click(NSWindow *win) {
         };
         g_prev_frame_start_ms = t_start;
         g_prev_frame_wanted_anim = want_anim;
+        g_prev_frame_anim_fps = g_anim_fps;
+        g_prev_frame_trigger = _trigger;
         _trigger = DIRI_TRIGGER_DIRECT;
     }
     g_metrics.frame_ms = (float)(t_end - t_start);
