@@ -377,17 +377,24 @@ test_note_long_note_frame_cost :: proc(t: ^testing.T) {
 	vp := Rect{0, 0, 1000, 900}
 	note_bsel_set(&ed, 20, 40)
 	for _ in 0 ..< 3 do nt_frame(&ed, &dl, vp, &th, 300, 400)
-	frames := 240
-	sw: time.Stopwatch
-	time.stopwatch_start(&sw)
+	frames :: 240
+	samples: [frames]f64
+	total: f64
 	for f in 0 ..< frames {
 		ed.scroll.offset = f32(f % 120) * 37.0
+		t0 := time.tick_now()
 		nt_frame(&ed, &dl, vp, &th, 300 + f32(f % 7), 400)
+		samples[f] = time.duration_milliseconds(time.tick_since(t0))
+		total += samples[f]
 	}
-	time.stopwatch_stop(&sw)
-	per_ms := f32(time.duration_milliseconds(time.stopwatch_duration(sw))) / f32(frames)
+	defer free_all(context.temp_allocator)
+	per_ms := total / frames
+	median_ms := perf_median(samples[:])
 	// The app ships -o:speed (0.5 ms budget); the default test build is -o:minimal, about 3x slower.
-	budget: f32 = ODIN_OPTIMIZATION_MODE == .Speed || ODIN_OPTIMIZATION_MODE == .Aggressive ? 0.5 : 1.5
-	testing.expectf(t, per_ms < budget, "long note frame %.3f ms (budget %.1f)", per_ms, budget)
-	fmt.printf("NT long note (600 blocks, 60 tables): %.3f ms per frame\n", per_ms)
+	// The median always gates (perf_gate.odin); the mean, which a preempted frame can move, only
+	// in strict runs.
+	budget: f64 = ODIN_OPTIMIZATION_MODE == .Speed || ODIN_OPTIMIZATION_MODE == .Aggressive ? 0.5 : 1.5
+	testing.expectf(t, median_ms < budget, "long note frame median %.3f ms (budget %.1f)", median_ms, budget)
+	if perf_tests_strict() do testing.expectf(t, per_ms < budget, "long note frame %.3f ms (budget %.1f)", per_ms, budget)
+	fmt.printf("NT long note (600 blocks, 60 tables): %.3f ms median, %.3f ms mean per frame\n", median_ms, per_ms)
 }

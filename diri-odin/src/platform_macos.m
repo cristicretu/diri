@@ -3021,6 +3021,24 @@ void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (after) *after = g_wake_after_count;
 }
 
+// Tests only (idle_probe.odin): the suite runs tests on parallel threads, and another test's
+// render request or timed wake would count as the probed app's and fire its timer. While on,
+// requests from threads other than the one that turned it on are dropped.
+// Turning it on also drops a timed wake another test left pending.
+static pthread_t g_wake_owner;
+static _Atomic bool g_wake_owner_only = false;
+static double g_render_after_deadline_ms;
+void diri_os_wake_owner_only(bool on) {
+    if (on) {
+        g_wake_owner = pthread_self();
+        g_render_after_deadline_ms = 0;
+    }
+    atomic_store(&g_wake_owner_only, on);
+}
+static inline bool wake_foreign(void) {
+    return atomic_load(&g_wake_owner_only) && !pthread_equal(pthread_self(), g_wake_owner);
+}
+
 // ── Headless live mode (idle_probe.odin) ─────────────────────────────────────
 // Stands in for a visible window's scheduling without one: every path that would ask the view
 // for a frame (render requests, timed wakes, the daemon socket, PTY output) marks a frame
@@ -3223,6 +3241,7 @@ int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, i
 static _Atomic bool g_render_req_queued = false;
 
 void diri_os_request_render(void) {
+    if (wake_foreign()) return;
     g_wake_render_count++;
     if (atomic_exchange(&g_render_req_queued, true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -3239,6 +3258,7 @@ void diri_os_request_render(void) {
 static double g_render_after_deadline_ms = 0;
 
 void diri_os_request_render_after(double delay_ms) {
+    if (wake_foreign()) return;
     if (delay_ms < 1.0) delay_ms = 1.0;
     double now = now_ms();
     double at = now + delay_ms;

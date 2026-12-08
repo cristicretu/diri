@@ -110,7 +110,10 @@ test_terminal_wheel_without_mouse_tracking_sends_alt_scroll_arrows :: proc(t: ^t
 test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^testing.T) {
 	r, w := scroll_test_pipe()
 	diri_os_watch_extra_fd(r)
-	defer diri_os_unwatch_extra_fd(r)
+	// Unwatch, then close. Closed first, the fd number goes to the next pipe another test opens,
+	// and unwatch re-arms the read source on it: its handler then reads (and loses) that test's
+	// output, e.g. a fake agent's first lines.
+	defer {diri_os_unwatch_extra_fd(r); diri_fd_close(r)}
 
 	// The background source may drain on its own; pumping runs the same drain synchronously.
 	_ = diri_fd_write_all(w, raw_data(string("hello ")), 6)
@@ -146,7 +149,6 @@ test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^tes
 	}
 	testing.expect_value(t, strings.to_string(tail), "bye")
 	testing.expect_value(t, last, -1)
-	diri_fd_close(r)
 }
 
 // macOS PTYs hold 1 KiB of unread output. The watch drains the PTY on a background queue, so a

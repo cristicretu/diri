@@ -71,6 +71,9 @@ idle_test_frame :: proc(dt: f32) -> (ms: f64, wants_more: bool) {
 idle_test_start :: proc(t: ^testing.T, home: string, running: bool) -> bool {
 	// The app's state lives across frames, which run in the default context: allocate it there.
 	context.allocator = runtime.default_allocator()
+	// Other tests run beside this one: only this thread's render requests are the app's. Off in
+	// the test's defer.
+	diri_os_wake_owner_only(true)
 	os.set_env("HOME", home)
 	dir := fmt.tprintf("%s/.diri-odin", home)
 	_ = os.make_directory_all(dir)
@@ -99,6 +102,7 @@ test_idle_app_draws_nothing_once_settled :: proc(t: ^testing.T) {
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)
 	defer {
+		diri_os_wake_owner_only(false)
 		context.allocator = runtime.default_allocator()
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}
@@ -132,6 +136,7 @@ test_idle_working_thread_ticks_once_a_second :: proc(t: ^testing.T) {
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)
 	defer {
+		diri_os_wake_owner_only(false)
 		context.allocator = runtime.default_allocator()
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}

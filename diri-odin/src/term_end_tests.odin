@@ -129,15 +129,26 @@ test_term_end_tick_local_shell :: proc(t: ^testing.T) {
 	}
 }
 
+// zsh in a HOME without .zshrc opens its first-run setup prompt, which swallows `exit`. The
+// variable is set here, before the test runner starts its threads: setenv adding a variable
+// reallocates the environment, and a test forking at that moment on another thread passes the
+// freed array to its child, which then dies before printing anything.
+@(init, private = "file")
+term_end_test_zdotdir :: proc "contextless" () {
+	when ODIN_TEST {
+		context = runtime.default_context()
+		zdot :: "/tmp/diri-term-end-zdotdir"
+		os.make_directory(zdot)
+		_ = os.write_entire_file(zdot + "/.zshrc", nil)
+		os.set_env("ZDOTDIR", zdot)
+	}
+}
+
 // The real path: a login shell in a PTY exits with an error, Return restarts it in the same tab
 // (output kept), then a clean `exit` closes the tab.
 @(test)
 test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
-	// zsh in a HOME without .zshrc opens its first-run setup prompt, which swallows `exit`.
-	zdot :: "/tmp/diri-term-end-zdotdir"
-	os.make_directory(zdot)
-	_ = os.write_entire_file(zdot + "/.zshrc", nil)
-	os.set_env("ZDOTDIR", zdot)
+	// ZDOTDIR is set before any test thread starts (term_end_test_zdotdir).
 	ts := term_session_create(80, 24)
 	if !testing.expect(t, term_session_spawn(ts, .Shell, "/tmp")) do return
 	app := one_term_app(ts)

@@ -238,7 +238,10 @@ test_acp_cancel_and_default_permission :: proc(t: ^testing.T) {
 	defer acp_test_cleanup(&d)
 
 	acp_test_turn(t, &d, "cancel")
-	testing.expect(t, acp_test_pump(&d, acp_test_streaming), "streams before the stop")
+	if !testing.expect(t, acp_test_pump(&d, acp_test_streaming), "streams before the stop") {
+		th := &d.state.threads[0]
+		fmt.eprintfln("acp cancel: never streamed; jobs=%d last_error=%q log=%q", len(d.jobs), th.last_error, acp_test_read(log))
+	}
 	daemon_stop_thread(&d, "t-acp")
 	testing.expect(t, len(d.jobs) == 1 && !d.jobs[0].acp.killed, "cancel, not kill")
 	testing.expect(t, acp_test_pump(&d, nil), "turn ends after cancel")

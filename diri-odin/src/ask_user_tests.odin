@@ -185,6 +185,7 @@ CODEX_FAKE_LOG="@D@/log.jsonl" exec /usr/bin/python3 "@D@/fake.py"
 	testing.expect_value(t, len(d.jobs), 1)
 	testing.expect(t, ask_test_pump(&d, nil), "first turn finishes")
 	th := &d.state.threads[0]
+	if th.codex_sid != "thr-1" do fmt.eprintfln("codex round trip: no thread id; last_error=%q log=%q", th.last_error, ask_test_read(fmt.tprintf("%s/log.jsonl", dir)))
 	testing.expect_value(t, th.codex_sid, "thr-1")
 	testing.expect(t, pending_ask_active(&th.pending_ask), "async question raised after the turn")
 	testing.expect_value(t, th.pending_ask.provider, "codex")

@@ -58,6 +58,7 @@ when ODIN_OS == .Darwin {
 		diri_os_headless_take_timer  :: proc() -> bool ---
 		diri_os_headless_live_counts :: proc(out_wakes4: ^[4]i32, out_loop_wakes: ^i32) ---
 		diri_os_proc_usage           :: proc(out_cpu_ms: ^f64, out_idle_wakeups, out_interrupt_wakeups: ^u64) ---
+		diri_os_wake_owner_only      :: proc(on: bool) ---
 	}
 }
 

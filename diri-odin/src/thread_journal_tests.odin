@@ -433,8 +433,12 @@ test_journal_write_budget :: proc(t: ^testing.T) {
 	st: Journal_Stats
 	prompt := strings.repeat("A long prompt with pasted context. ", 60, context.temp_allocator) // ~2 KB
 	N :: 500
+	write_samples: [N]f64
 	for i in 0 ..< N {
-		_ = journal_append(fd, journal_user_line({tid = "t-b", jid = fmt.tprintf("m-%d", i), text = prompt, ts = 1}), .None, &st)
+		line := journal_user_line({tid = "t-b", jid = fmt.tprintf("m-%d", i), text = prompt, ts = 1})
+		w0 := st.write_ns
+		_ = journal_append(fd, line, .None, &st)
+		write_samples[i] = f64(st.write_ns - w0) / 1000
 	}
 	write_us := f64(st.write_ns) / f64(N) / 1000
 	fs: Journal_Stats
@@ -461,6 +465,7 @@ test_journal_write_budget :: proc(t: ^testing.T) {
 	worst: time.Duration
 	total: time.Duration
 	FL :: 200
+	flush_samples: [FL]f64
 	for i in 0 ..< FL {
 		m := &d.state.threads[0].messages[1]
 		nt := strings.concatenate({m.text, chunk})
@@ -473,14 +478,21 @@ test_journal_write_budget :: proc(t: ^testing.T) {
 		el := time.tick_since(t0)
 		total += el
 		worst = max(worst, el)
+		flush_samples[i] = time.duration_microseconds(el)
 	}
 	flush_us := f64(total) / FL / 1000
 	stream_bytes := len(jt_read(fmt.tprintf("%s/%s", dir, JOURNAL_STREAM_FILE)))
 	final_len := len(d.state.threads[0].messages[1].text)
 	fmt.printfln("journal budget: append %.1f us/record (2 KB), fsync %.0f us, F_FULLFSYNC %.0f us, stream flush %.1f us avg / %.0f us worst at %d KB, stream file %d B for a %d B reply",
 		write_us, fsync_us, full_us, flush_us, f64(worst) / 1000, final_len / 1024, stream_bytes, final_len)
-	testing.expect(t, write_us < 200, "Enter adds a sub-millisecond write")
-	testing.expect(t, flush_us < 2000, "a flush stays far under a frame")
+	// Medians always gate (perf_gate.odin); means, which one stalled write can move, only in
+	// strict runs.
+	testing.expectf(t, perf_median(write_samples[:]) < 200, "Enter adds a sub-millisecond write (median %.1f us)", perf_median(write_samples[:]))
+	testing.expectf(t, perf_median(flush_samples[:]) < 2000, "a flush stays far under a frame (median %.1f us)", perf_median(flush_samples[:]))
+	if perf_tests_strict() {
+		testing.expect(t, write_us < 200, "Enter adds a sub-millisecond write")
+		testing.expect(t, flush_us < 2000, "a flush stays far under a frame")
+	}
 	testing.expect(t, stream_bytes < final_len * 2, "deltas, not repeated snapshots")
 
 	// Replay of what was just written.
