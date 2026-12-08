@@ -1,0 +1,392 @@
+package diri
+
+import "core:fmt"
+import "core:math"
+import "core:testing"
+
+// ── Reply author gutter + sent-message attachments ──────────────────────────
+// Assistant replies read like a group chat: the provider logo sits in the left gutter,
+// level with the reply's first line, on the first reply of a run only. A run is broken by
+// the person's own message or by a model change; a change also gets one quiet centred
+// "Switched to X" line, because two models from one provider share a logo. The model name
+// and time are on hover (logo tooltip, meta row under the reply). While the agent works,
+// the logo in that same slot breathes and the line beside it reads "Thinking · 4s".
+//
+// Sent attachments follow Fluid Functionalism's ChatMessage: 64pt rounded thumbnails in a
+// right-aligned row above the bubble, files as compact chips in the same row, and an
+// attachment-only message has no text bubble.
+
+Reply_Head :: enum u8 {
+	Continue, // same model as the reply just above, no prompt between: no logo
+	First,    // first reply after a prompt (or of the thread): logo
+	Switch,   // the model changed: "Switched to X" line, then logo
+}
+
+REPLY_GUTTER_DX :: f32(18.0) // logo centre, left of the text column
+REPLY_LOGO_PT   :: f32(15.0)
+REPLY_LINE_CY   :: f32(13.0) // first-line centre below the content top (steps toggle = 26pt)
+REPLY_TEXT_PAD  :: f32(2.5)  // a 21pt text line starts this far down so its centre is on REPLY_LINE_CY
+REPLY_LEAD      :: f32(14.0) // room above the first reply of a run (the prompt's hover row lives here)
+REPLY_SWITCH_H  :: f32(30.0) // the "Switched to X" line
+REPLY_META_H    :: f32(24.0) // hover row under a settled reply (actions, model, time)
+REPLY_META_UP   :: f32(12.0) // the row sits this far up into the reply's trailing paragraph gap
+REPLY_THINK_H   :: f32(26.0)
+
+USER_BUBBLE_R   :: f32(18.0)
+USER_THUMB      :: f32(64.0)
+USER_THUMB_R    :: f32(14.0)
+USER_ATT_GAP    :: f32(6.0)
+USER_FILE_H     :: f32(36.0)
+USER_ATT_MAX    :: 12
+
+reply_model_id :: #force_inline proc(m: ^Store_Message, thread_model: string) -> string {
+	return len(m.model_id) > 0 ? m.model_id : thread_model
+}
+
+// Models count as the same author when the ids match or they show the same name.
+@(private = "file")
+reply_same_author :: proc(a, b: string) -> bool {
+	if a == b do return true
+	return model_spec_by_id(a).label == model_spec_by_id(b).label
+}
+
+// Head for the reply at `mi`. Looks back only to the previous reply, so it is O(1) for a
+// normal alternating thread.
+reply_head_kind :: proc(msgs: []Store_Message, mi: int, thread_model: string) -> Reply_Head {
+	if mi < 0 || mi >= len(msgs) || msgs[mi].from_user do return .First
+	return reply_head_for(msgs[:mi], reply_model_id(&msgs[mi], thread_model), thread_model)
+}
+
+// Head for a reply by `model` that would follow `before` (also used for the reply that has
+// not arrived yet, so the thinking line sits exactly where the reply will start).
+reply_head_for :: proc(before: []Store_Message, model, thread_model: string) -> Reply_Head {
+	saw_prompt := false
+	for j := len(before) - 1; j >= 0; j -= 1 {
+		p := &before[j]
+		if p.from_user {
+			saw_prompt = true
+			continue
+		}
+		if !reply_same_author(reply_model_id(p, thread_model), model) do return .Switch
+		return saw_prompt ? .First : .Continue
+	}
+	return .First
+}
+
+reply_head_h :: proc(k: Reply_Head) -> f32 {
+	switch k {
+	case .Continue: return 0
+	case .First:    return REPLY_LEAD
+	case .Switch:   return REPLY_LEAD + REPLY_SWITCH_H
+	}
+	return 0
+}
+
+// Extra pad before the content so the first line's centre lands on REPLY_LINE_CY.
+reply_content_pad :: proc(m: ^Store_Message, steps_drawn: bool) -> f32 {
+	if steps_drawn || len(m.text) == 0 do return 0 // empty: the thinking line takes the slot
+	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 do return 0
+	return REPLY_TEXT_PAD
+}
+
+reply_meta_h :: #force_inline proc(live: bool) -> f32 {
+	return live ? 0 : REPLY_META_H - REPLY_META_UP
+}
+
+// Height-cache key salt: the head changes the block height without changing the message.
+reply_head_key :: #force_inline proc(key: u64, k: Reply_Head) -> u64 {
+	return (key ~ (u64(k) + 1) * 0x9E3779B97F4A7C15) | 1
+}
+
+@(private = "file")
+g_reply_tip_buf: [160]u8
+
+// Logo centres drawn this frame (top to bottom), for headless checks.
+g_reply_logos: [16][2]f32
+g_reply_logo_n: int
+
+reply_logos_begin :: #force_inline proc() { g_reply_logo_n = 0 }
+
+// The "Switched to X" line (when k == .Switch). Returns the y the logo row starts at.
+draw_reply_head :: proc(dl: ^Draw_List, k: Reply_Head, y, col_x, col_w: f32, label: string, loc: Locale, th: ^Theme) -> f32 {
+	if k != .Switch do return y + reply_head_h(k)
+	b: [128]u8
+	txt := fmt.bprintf(b[:], "%s %s", tr(loc, .Reply_Switched_To), label)
+	r := Rect{col_x, y + 8.0, col_w, REPLY_SWITCH_H - 8.0}
+	draw_text_center(dl, txt, r, 11.5, th.text_muted, .Regular)
+	return y + reply_head_h(k)
+}
+
+// The author logo in the gutter, level with the first line at `top`. `pulse` breathes it
+// while the agent works (driven by the caller's existing working animation).
+draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f32, th: ^Theme, blocked: bool) {
+	cx := col_x - REPLY_GUTTER_DX
+	cy := top + REPLY_LINE_CY
+	col := agent_logo_tint(spec.logo_id, th)
+	if pulse {
+		w := 0.5 + 0.5 * math.sin(elapsed * 3.2)
+		col[3] *= 0.42 + 0.58 * w
+	}
+	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col)
+	if g_reply_logo_n < len(g_reply_logos) {
+		g_reply_logos[g_reply_logo_n] = {cx, cy}
+		g_reply_logo_n += 1
+	}
+	hr := Rect{cx - 11, cy - 11, 22, 22}
+	if blocked || !rect_contains(hr, g_tip.mx, g_tip.my) do return
+	tip(hr, reply_tip_label(spec.label, ts, g_reply_tip_buf[:]))
+}
+
+// "GPT-6.2-Sol · 3:42 PM" (name only when the time is unknown).
+reply_tip_label :: proc(label: string, ts: i64, buf: []u8) -> string {
+	if ts > 0 {
+		t, ok := msg_local_time(ts)
+		now, ok2 := msg_local_time(diri_now_unix())
+		if ok && ok2 {
+			tb: [32]u8
+			return fmt.bprintf(buf, "%s · %s", label, msg_time_short(t, now, tb[:]))
+		}
+	}
+	return fmt.bprintf(buf, "%s", label)
+}
+
+// The working line: "Thinking · 4s" level with the gutter slot. With `logo` it also draws
+// the breathing logo (no reply block yet); otherwise the reply above already carries it.
+draw_reply_thinking_row :: proc(dl: ^Draw_List, app: ^App_State, agent_idx: int, spec: Model_Spec, col_x, y, col_w: f32, logo: bool, th: ^Theme, blocked: bool) -> f32 {
+	if logo do draw_reply_logo(dl, spec, 0, col_x, y, true, app.elapsed_sec, th, blocked)
+	ebuf: [32]u8
+	mbuf: [40]u8
+	label, elapsed := agent_activity_display(app, agent_idx, ebuf[:])
+	meta := len(elapsed) > 0 ? fmt.bprintf(mbuf[:], "· %s", elapsed) : ""
+	pt := size_metrics(app.size_tier).cap_pt + 0.5
+	r := Rect{col_x, y, col_w, REPLY_THINK_H}
+	lw := min(measure_text(label, pt, .Regular), max(0, col_w - 80))
+	draw_text_ellipsized(dl, label, col_x, r, lw + 1, pt, th.text_secondary, .Regular)
+	if len(meta) > 0 {
+		mcol := th.text_muted
+		mcol[3] *= 0.85
+		draw_text_centered_y(dl, meta, col_x + lw + 6.0, r, pt - 0.5, mcol, .Regular)
+	}
+	return REPLY_THINK_H + 6.0
+}
+
+// ── Sent attachments ─────────────────────────────────────────────────────────
+
+User_Att_Item :: struct {
+	r:      Rect, // relative to the row's top-right corner (x <= 0)
+	is_img: bool,
+	idx:    int,
+}
+
+User_Att_Layout :: struct {
+	items: [USER_ATT_MAX]User_Att_Item,
+	count: int,
+	h:     f32, // rows only, without the gap to the bubble
+}
+
+// Case-insensitive image extension check without allocating.
+att_is_image_path :: proc(p: string) -> bool {
+	dot := -1
+	for i := len(p) - 1; i >= 0 && i >= len(p) - 6; i -= 1 {
+		if p[i] == '.' { dot = i; break }
+	}
+	if dot < 0 do return false
+	b: [5]u8
+	ext := p[dot + 1:]
+	if len(ext) > len(b) do return false
+	for i in 0 ..< len(ext) {
+		c := ext[i]
+		b[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c
+	}
+	switch string(b[:len(ext)]) {
+	case "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic":
+		return true
+	}
+	return false
+}
+
+att_base_name :: proc(p: string) -> string {
+	for i := len(p) - 1; i >= 0; i -= 1 {
+		if p[i] == '/' && i + 1 < len(p) do return p[i + 1:]
+	}
+	return p
+}
+
+// Right-aligned wrap layout of the attachment row within `max_w`.
+user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
+	n := min(len(atts), USER_ATT_MAX)
+	if n == 0 do return
+	has_img := false
+	for i in 0 ..< n do if att_is_image_path(atts[i]) { has_img = true; break }
+	row_h := has_img ? USER_THUMB : USER_FILE_H
+	// Lay out left-to-right per line, then shift each line flush right.
+	x: f32 = 0
+	y: f32 = 0
+	line_start := 0
+	flush :: proc(L: ^User_Att_Layout, from: int, line_w: f32) {
+		for k in from ..< L.count do L.items[k].r.x -= line_w
+	}
+	for i in 0 ..< n {
+		img := att_is_image_path(atts[i])
+		w := img ? USER_THUMB : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0, 80.0, min(220.0, max_w))
+		if x > 0 && x + w > max_w {
+			flush(&L, line_start, x - USER_ATT_GAP)
+			line_start = L.count
+			x = 0
+			y += row_h + USER_ATT_GAP
+		}
+		h := img ? USER_THUMB : USER_FILE_H
+		L.items[L.count] = User_Att_Item{r = Rect{x, y + (row_h - h) * 0.5, w, h}, is_img = img, idx = i}
+		L.count += 1
+		x += w + USER_ATT_GAP
+	}
+	flush(&L, line_start, x - USER_ATT_GAP)
+	L.h = y + row_h
+	return
+}
+
+// Vertical space the attachment row takes above the bubble (0 when none).
+user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool) -> f32 {
+	if len(atts) == 0 do return 0
+	L := user_att_layout(atts, max_w)
+	return L.h + (has_text ? USER_ATT_GAP : 0)
+}
+
+user_bubble_max_w :: #force_inline proc(col_w: f32) -> f32 {
+	return min(col_w * 0.80, 680.0)
+}
+
+// Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
+draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme) -> Rect {
+	L := user_att_layout(atts, max_w)
+	if L.count == 0 do return {}
+	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
+	min_x := right_x
+	for k in 0 ..< L.count {
+		it := L.items[k]
+		r := Rect{right_x + it.r.x, y + it.r.y, it.r.w, it.r.h}
+		min_x = min(min_x, r.x)
+		p := atts[it.idx]
+		if it.is_img {
+			draw_rect(dl, r, th.surfaces[2], USER_THUMB_R)
+			cbuf: [1024]u8
+			if len(p) < len(cbuf) {
+				copy(cbuf[:], p)
+				cbuf[len(p)] = 0
+				iw, ih, u0, v0, u1, v1: f32
+				if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
+					cu0, cv0, cu1, cv1 := cover_uv(iw, ih, u0, v0, u1, v1)
+					draw_image_rect(dl, r, cu0, cv0, cu1, cv1, USER_THUMB_R)
+				} else {
+					draw_ui_icon(dl, .File_06, r.x + r.w * 0.5, r.y + r.h * 0.5, 16.0, th.text_muted)
+				}
+			}
+			draw_rect(dl, r, Color{0, 0, 0, 0}, USER_THUMB_R, outline, 1.0)
+		} else {
+			draw_rect(dl, r, th.surfaces[2], 12.0, outline, 1.0)
+			draw_ui_icon(dl, .File_06, r.x + 15.0, r.y + r.h * 0.5, 12.5, th.text_muted)
+			draw_text_ellipsized(dl, att_base_name(p), r.x + 28.0, r, max(12.0, r.w - 38.0), 12.0, th.text_secondary, .Regular)
+		}
+	}
+	return Rect{min_x, y, right_x - min_x, L.h}
+}
+
+// UVs cropped to the centred square of the image (object-fit: cover for a square cell).
+cover_uv :: proc(iw, ih, u0, v0, u1, v1: f32) -> (f32, f32, f32, f32) {
+	if iw <= 0 || ih <= 0 do return u0, v0, u1, v1
+	if iw > ih {
+		d := (u1 - u0) * (1 - ih / iw) * 0.5
+		return u0 + d, v0, u1 - d, v1
+	}
+	d := (v1 - v0) * (1 - iw / ih) * 0.5
+	return u0, v0 + d, u1, v1 - d
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_reply_head_runs_and_switches :: proc(t: ^testing.T) {
+	U :: proc(model: string) -> Store_Message { return Store_Message{from_user = true, model_id = model} }
+	A :: proc(model: string) -> Store_Message { return Store_Message{from_user = false, model_id = model} }
+	msgs := []Store_Message{
+		U("claude-opus-5-5"),
+		A("claude-opus-5-5"), // 1 first of thread
+		A("claude-opus-5-5"), // 2 same model, no prompt between: continue
+		U("claude-opus-5-5"),
+		A("claude-opus-5-5"), // 4 after a prompt: first
+		U("gpt-6.2-sol"),
+		A("gpt-6.2-sol"),     // 6 model changed: switch
+		A(""),                // 7 empty id -> thread model (gpt): continue
+		A("claude-opus-5-5"), // 8 changed back mid-run: switch
+	}
+	thread := "gpt-6.2-sol"
+	want := [?]Reply_Head{.First, .First, .Continue, .First, .First, .First, .Switch, .Continue, .Switch}
+	for w, i in want {
+		if msgs[i].from_user do continue
+		testing.expectf(t, reply_head_kind(msgs, i, thread) == w, "msg %d: got %v want %v", i, reply_head_kind(msgs, i, thread), w)
+	}
+	// The pending reply (thinking line) uses the same rule as the reply it becomes.
+	testing.expect(t, reply_head_for(msgs[:6], "gpt-6.2-sol", thread) == .Switch)
+	testing.expect(t, reply_head_for(msgs[:4], "claude-opus-5-5", thread) == .First)
+	testing.expect(t, reply_head_for(nil, "claude-opus-5-5", thread) == .First)
+	// Heights: continue adds nothing; a switch adds its line on top of the lead.
+	testing.expect(t, reply_head_h(.Continue) == 0)
+	testing.expect(t, reply_head_h(.Switch) == reply_head_h(.First) + REPLY_SWITCH_H)
+	// Head is part of the height-cache key.
+	testing.expect(t, reply_head_key(42, .First) != reply_head_key(42, .Switch))
+}
+
+@(test)
+test_user_attachment_layout :: proc(t: ^testing.T) {
+	testing.expect(t, att_is_image_path("/a/b/Shot.PNG"))
+	testing.expect(t, att_is_image_path("x.jpeg"))
+	testing.expect(t, !att_is_image_path("/a/notes.md"))
+	testing.expect(t, !att_is_image_path("/a/png"))
+	testing.expect(t, att_base_name("/a/b/c.txt") == "c.txt")
+
+	one := user_att_layout([]string{"/x/a.png"}, 400)
+	testing.expect(t, one.count == 1 && one.h == USER_THUMB)
+	testing.expect(t, one.items[0].r.x == -USER_THUMB, "flush right")
+
+	three := user_att_layout([]string{"/x/a.png", "/x/b.jpg", "/x/c.webp"}, 400)
+	testing.expect(t, three.count == 3 && three.h == USER_THUMB)
+	testing.expect(t, three.items[2].r.x + three.items[2].r.w == 0, "last thumb ends at the right edge")
+	testing.expect(t, three.items[1].r.x + three.items[1].r.w + USER_ATT_GAP == three.items[2].r.x)
+
+	// Narrow: wraps to a second line, both lines flush right.
+	wrap := user_att_layout([]string{"/x/a.png", "/x/b.png", "/x/c.png"}, 140)
+	testing.expect(t, wrap.h == USER_THUMB * 2 + USER_ATT_GAP)
+	testing.expect(t, wrap.items[2].r.y > 0 && wrap.items[2].r.x == -USER_THUMB)
+
+	testing.expect(t, user_att_block_h(nil, 400, true) == 0)
+	testing.expect(t, user_att_block_h([]string{"/x/a.png"}, 400, true) == USER_THUMB + USER_ATT_GAP)
+	testing.expect(t, user_att_block_h([]string{"/x/a.png"}, 400, false) == USER_THUMB)
+
+	cu0, _, cu1, _ := cover_uv(200, 100, 0, 0, 1, 1)
+	testing.expect(t, abs(cu0 - 0.25) < 1e-5 && abs(cu1 - 0.75) < 1e-5)
+}
+
+// ── Shared block measurements (measure pass, click layout pass and draw pass agree) ──
+
+USER_TURN_GAP :: f32(16.0)
+
+// Height of a sent message: attachment row (+gap) and text bubble. The bubble is 0 when the
+// message is attachments only.
+chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bubble_h, lh, text_w: f32) {
+	max_bw := user_bubble_max_w(col_w)
+	has_text := len(m.text) > 0
+	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
+	lh = 20.0
+	for i in 0 ..< len(m.text) do if m.text[i] == '@' { lh = 22.0; break }
+	if has_text {
+		used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), body_pt, lh, .Regular)
+		bubble_h = th_h + 18.0
+		text_w = used_w
+	}
+	return
+}
+
+// Space above a reply's content: its head plus the pad that puts the first line on the logo.
+chat_reply_pre_h :: proc(m: ^Store_Message, k: Reply_Head, steps_drawn: bool) -> f32 {
+	return reply_head_h(k) + reply_content_pad(m, steps_drawn)
+}

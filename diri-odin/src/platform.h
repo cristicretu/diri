@@ -116,6 +116,14 @@ typedef struct {
 #define DIRI_TRIGGER_ANIM   1 /* display link tick while animating */
 #define DIRI_TRIGGER_INPUT  2 /* display link tick after scroll/pointer/data */
 
+#define DIRI_TICK_PAUSE 0 /* nothing to draw: pause the display link (0 Hz idle) */
+#define DIRI_TICK_SKIP  1 /* ambient animation not due yet at this vsync */
+#define DIRI_TICK_INPUT 2 /* render: input or data arrived */
+#define DIRI_TICK_ANIM  3 /* render: animation frame due */
+int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
+int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
+double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
+
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
 typedef struct {
     uint64_t serial;
@@ -292,6 +300,9 @@ typedef struct {
     float progress;
     char error_text[256];
 } DiriBrowserState;
+/* macOS system appearance (cached; an appearance change requests a frame). */
+bool diri_os_system_is_dark(void);
+
 #endif
 
 int32_t diri_os_browser_create(const char *initial_url);
@@ -354,5 +365,8 @@ int32_t diri_slack_socket_poll_event(char *out_buf, int32_t cap);
 int32_t diri_slack_socket_status(char *out_err_buf, int32_t err_cap);
 
 int32_t diri_http_post_json(const char *url, const char *auth_header, const char *extra_headers, const char *body, int32_t body_len, char *out_resp, int32_t resp_cap);
+
+/* macOS system appearance (cached; an appearance change requests a frame). */
+bool diri_os_system_is_dark(void);
 
 #endif

@@ -351,6 +351,8 @@ agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
 	case 10: return th.text                       // Notion monochrome
 	case 11: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
 	case 12: return th.text                       // Vercel monochrome
+	case 13: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
+	case 14: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
 	}
 	return th.text
 }
@@ -425,6 +427,7 @@ draw_ff_thinking_steps_live :: proc(
 	blocked: bool,
 	live_label: string = "", // current activity while running (agent_activity.odin)
 	live_meta: string = "",  // elapsed run time while running
+	show_loader := true,     // false when the reply's breathing logo already marks the work (msg_header.odin)
 	sa: ^Scroll_Area = nil,  // list scroll state for the shared overlay scrollbar (subagents.odin steps_list_follow)
 ) -> (toggle_r: Rect, list_r: Rect, max_scroll_y: f32) {
 	sm := size_metrics(tier)
@@ -444,7 +447,7 @@ draw_ff_thinking_steps_live :: proc(
 	}
 
 	mw := len(meta) > 0 ? (measure_text(meta, pt - 0.5, .Regular) + 6.0) : 0.0
-	lead_w: f32 = running ? 18.0 : 0.0
+	lead_w: f32 = running && show_loader ? 18.0 : 0.0
 	lw := min(measure_text(label, pt, .Regular), max(0, r.w - lead_w - mw - 22.0))
 	trig_w := min(r.w, lead_w + lw + mw + 22.0)
 	toggle_r = Rect{r.x, r.y, max(44.0, trig_w), 26.0}
@@ -452,7 +455,7 @@ draw_ff_thinking_steps_live :: proc(
 
 	// Subtle hover text brighten only (ZERO heavy box border, exact Fluid Functionalism restraint!)
 	tx := r.x
-	if running {
+	if running && show_loader {
 		draw_matrix_loader(dl, tx + 6.0, toggle_r.y + toggle_r.h * 0.5, phase_sec, th.text_secondary, 1.8, 1.3)
 		tx += 18.0
 	}

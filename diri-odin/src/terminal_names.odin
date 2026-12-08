@@ -557,6 +557,7 @@ term_fg_note_input :: proc(ts: ^Term_Session) {
 // once per debounce window, with a trailing check scheduled by a one-shot render wake.
 term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
 	if ts == nil do return false
+	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
 	fg := &ts.tn
 	if ts.master_fd < 0 || ts.exited do return false
 	out_act := ts.last_output_sec != fg.out_seen || fg.checks == 0

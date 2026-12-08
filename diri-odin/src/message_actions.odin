@@ -365,9 +365,9 @@ msg_actions_user_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 	_ = draw_time(dl, msg_timestamp(live.messages[:], mi), x - 6, row.y, MSG_ACT_BTN, alpha, th, mi)
 }
 
-// On the reply's header line (logo + model name), right-aligned; sticks to the top of the
-// viewport while a long reply's header is scrolled away.
-msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi: int, block: Rect, header_y: f32, col_x, col_w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
+// Under a settled reply, left-aligned in its reserved row (Fluid Functionalism ChatMessage):
+// actions, then "Model · time" so replies without a logo still say who wrote them.
+msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi: int, block: Rect, row_y: f32, col_x, col_w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
 	m := &live.messages[mi]
 	if a.row_count < len(a.rows) {
@@ -375,31 +375,38 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 		a.row_count += 1
 	}
 	streaming := live.running && mi == len(live.messages) - 1
+	if streaming do return
 	acts: [8]Msg_Action
 	n := msg_actions_for(m, mi, len(live.messages), live.running, streaming, a.git_ok, &acts)
-	ts := streaming ? i64(0) : msg_timestamp(live.messages[:], mi)
-	y := header_y - 4.0
-	sticky := false
-	if y < vp.y + 4 && block.y + block.h - MSG_ACT_BTN - 4 > vp.y + 4 {
-		y = min(vp.y + 4, block.y + block.h - MSG_ACT_BTN - 4)
-		sticky = true
-	}
-	tw: f32 = 0
-	if ts > 0 do tw = 96
-	row_w := f32(n) * (MSG_ACT_BTN + 2) + tw
-	row := Rect{col_x + col_w - row_w, y, row_w, MSG_ACT_BTN}
+	row := Rect{col_x - 6, row_y, col_w * 0.6, MSG_ACT_BTN}
 	alpha := row_alpha(mi, block, row, live.id, mx, my, blocked)
-	if alpha <= 0.01 || n == 0 do return
-	if sticky do draw_surface(dl, rect_inset(row, -3), 2, 10.0, th, 0)
-	x := col_x + col_w
-	if ts > 0 {
-		x = draw_time(dl, ts, x - 2, y, MSG_ACT_BTN, alpha, th, mi) - 6
+	if alpha <= 0.01 do return
+	x := col_x - 6
+	for i in 0 ..< n {
+		draw_act_btn(dl, Rect{x, row_y, MSG_ACT_BTN, MSG_ACT_BTN}, acts[i], mi, alpha, th, mx, my, blocked, live.id)
+		x += MSG_ACT_BTN + 2
 	}
-	for i := n - 1; i >= 0; i -= 1 {
-		x -= MSG_ACT_BTN
-		draw_act_btn(dl, Rect{x, y, MSG_ACT_BTN, MSG_ACT_BTN}, acts[i], mi, alpha, th, mx, my, blocked, live.id)
-		x -= 2
-	}
+	x += 6
+	label := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id).label
+	lw := measure_text(label, 11.0, .Regular)
+	draw_text_centered_y(dl, label, x, Rect{x, row_y, lw, MSG_ACT_BTN}, 11.0, fade(th.text_muted, alpha), .Regular)
+	x += lw
+	ts := msg_timestamp(live.messages[:], mi)
+	if ts <= 0 do return
+	t, ok := msg_local_time(ts)
+	now, ok2 := msg_local_time(diri_now_unix())
+	if !ok || !ok2 do return
+	b: [32]u8
+	tl := msg_time_short(t, now, b[:])
+	dot := " · "
+	dw := measure_text(dot, 11.0, .Regular)
+	draw_text_centered_y(dl, dot, x, Rect{x, row_y, dw, MSG_ACT_BTN}, 11.0, fade(th.text_muted, alpha), .Regular)
+	x += dw
+	tw := measure_text(tl, 11.0, .Regular)
+	r := Rect{x, row_y, tw, MSG_ACT_BTN}
+	draw_text_centered_y(dl, tl, x, r, 11.0, fade(th.text_muted, alpha), .Regular)
+	push_hit(r, .Time, mi)
+	_ = vp
 }
 
 // Quote / Copy / Read aloud bar above a transcript text selection.

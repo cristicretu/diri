@@ -49,10 +49,17 @@ odin build src "${opt_flag}" \
     -out:build/diri-odin \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
 
+# Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
+if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto -name '*.odin' -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
+    host/build.sh
+fi
+
 if [[ "${build_app}" -eq 1 ]]; then
     app_dir="build/Diri Odin.app"
     mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Frameworks"
     cp build/diri-odin "${app_dir}/Contents/MacOS/diri-odin"
+    rm -rf "${app_dir}/Contents/Resources/host"
+    cp -R build/host "${app_dir}/Contents/Resources/host"
     chmod +x "${app_dir}/Contents/MacOS/diri-odin"
     if [[ -d "build/Sparkle.framework" ]]; then
         rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
@@ -107,7 +114,20 @@ if [[ "${build_app}" -eq 1 ]]; then
 </plist>
 PLIST
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --deep --sign - "${app_dir}" >/dev/null 2>&1 || true
+        # macOS keys privacy grants (Documents, Desktop, microphone…) to the signature. An ad-hoc
+        # signature changes on every build, so each install asked again. Sign with a stable
+        # identity when one is available: DIRI_SIGN_IDENTITY, else the first Developer ID
+        # Application certificate in the keychain, else ad hoc.
+        sign_id="${DIRI_SIGN_IDENTITY:-}"
+        if [[ -z "${sign_id}" ]]; then
+            ids=$(security find-identity -v -p codesigning 2>/dev/null || true)
+            sign_id=$(printf '%s\n' "${ids}" | awk -F'"' '/Developer ID Application/ && !found {print $2; found=1}' || true)
+        fi
+        if [[ -n "${sign_id}" ]] && codesign --force --deep --timestamp=none --sign "${sign_id}" "${app_dir}" >/dev/null 2>&1; then
+            :
+        else
+            codesign --force --deep --sign - "${app_dir}" >/dev/null 2>&1 || true
+        fi
     fi
 fi
 

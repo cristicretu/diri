@@ -56,6 +56,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, m.from_user ? 2 : 3)
 	h = mix(h, live_run ? 5 : 7)
 	h = mix(h, steps_open ? 11 : 13)
+	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)
 	return h | 1 // never 0, so 0 means "not measured"
 }
 

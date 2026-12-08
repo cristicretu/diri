@@ -308,6 +308,7 @@ build_provider_argv :: proc(
 	allocator := context.temp_allocator,
 	attachments: []string = nil,
 	extra_args: []string = nil,
+	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -333,8 +334,16 @@ build_provider_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
-		append(&argv, cstring("--"))
-		append(&argv, strings.clone_to_cstring(prompt, allocator))
+		if stdin_prompt {
+			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
+			append(&argv, cstring("--input-format"))
+			append(&argv, cstring("stream-json"))
+			append(&argv, cstring("--permission-prompt-tool"))
+			append(&argv, cstring("stdio"))
+		} else {
+			append(&argv, cstring("--"))
+			append(&argv, strings.clone_to_cstring(prompt, allocator))
+		}
 
 	case .Codex:
 		append(&argv, cstring("codex"))
