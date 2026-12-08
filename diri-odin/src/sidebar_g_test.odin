@@ -288,3 +288,38 @@ test_sbg_ui_state_round_trip :: proc(t: ^testing.T) {
 	got2, _ := ui_view_get(&back, "t2")
 	testing.expect_value(t, got2, Ui_Thread_View{last_viewed_at = 5})
 }
+
+// Owner: status rows show only the indicator (no word, no elapsed time); other rows keep their age.
+// The status name moves to the indicator's tooltip, and each static dot colour stays distinct.
+@(test)
+test_sbg_status_slot_dots_only :: proc(t: ^testing.T) {
+	testing.expect_value(t, sbg_slot_shows(.None), Sbg_Slot_Show.Age)
+	for k in Sbg_Slot_Kind {
+		if k == .None do continue
+		testing.expect_value(t, sbg_slot_shows(k), Sbg_Slot_Show.Indicator)
+	}
+	testing.expect_value(t, sbg_slot_tip(.Approval), Str_Id.Tip_St_Approval)
+	testing.expect_value(t, sbg_slot_tip(.Failed), Str_Id.Tip_St_Failed)
+	testing.expect_value(t, sbg_slot_tip(.Done), Str_Id.Tip_St_Done)
+	testing.expect_value(t, sbg_slot_tip(.Working), Str_Id.Tip_St_Working)
+
+	// Waiting, failed and done read apart by colour alone, and against the sidebar, in both themes.
+	// Lightness differs too, so red/green colour blindness still separates failed from done.
+	lum :: proc(c: Color) -> f32 {return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]}
+	dist :: proc(a, b: Color) -> f32 {
+		d := [3]f32{a[0] - b[0], a[1] - b[1], a[2] - b[2]}
+		return d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+	}
+	for dark in ([2]bool{false, true}) {
+		th := theme_build(.Neutral, dark, false)
+		kinds := [3]Sbg_Slot_Kind{.Approval, .Failed, .Done}
+		for i in 0 ..< 3 {
+			ci := sbg_slot_color(kinds[i], &th)
+			testing.expectf(t, abs(lum(ci) - lum(th.surfaces[0])) > 0.15, "dot %v vs background (dark=%v)", kinds[i], dark)
+			for j in i + 1 ..< 3 {
+				testing.expectf(t, dist(ci, sbg_slot_color(kinds[j], &th)) > 0.1, "%v vs %v (dark=%v)", kinds[i], kinds[j], dark)
+			}
+		}
+		testing.expectf(t, abs(lum(sbg_slot_color(.Failed, &th)) - lum(sbg_slot_color(.Done, &th))) > 0.08, "failed vs done lightness (dark=%v)", dark)
+	}
+}

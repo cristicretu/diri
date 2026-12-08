@@ -35,26 +35,17 @@ test_settings_rows_without_description_center_title :: proc(t: ^testing.T) {
 }
 
 // The launchpad's split hint lives in the chips' tooltip instead of a permanent line.
-launchpad_split_tooltip :: proc(tip: ^Tooltip_State, app: ^App_State, lg: ^Launchpad_Geom, visible: bool, mx, my: f32, blocked: bool) {
-	if tip.active || blocked || !visible do return
+launchpad_split_tooltip :: proc(app: ^App_State, lg: ^Launchpad_Geom, visible: bool, blocked: bool) {
+	if blocked || !visible do return
 	if app.prev_active_agent < 0 || app.prev_active_agent >= app.agent_count do return
+	hint := tr(app.locale, .Launch_Shift_Hint)
 	for i in 0 ..< lg.row1_count {
 		if lg.row1[i].item.kind == .More_Agents do continue
-		if rect_contains(lg.row1[i].r, mx, my) {
-			tip.text = tr(app.locale, .Launch_Shift_Hint)
-			tip.anchor = lg.row1[i].r
-			tip.active = true
-			return
-		}
+		tip(lg.row1[i].r, hint, "", i)
 	}
 	for i in 0 ..< lg.row2_count {
 		if lg.row2[i].item.soon do continue
-		if rect_contains(lg.row2[i].r, mx, my) {
-			tip.text = tr(app.locale, .Launch_Shift_Hint)
-			tip.anchor = lg.row2[i].r
-			tip.active = true
-			return
-		}
+		tip(lg.row2[i].r, hint, "", 100 + i)
 	}
 }
 

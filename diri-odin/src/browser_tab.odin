@@ -618,6 +618,7 @@ draw_browser_toolbar :: proc(
 	url_hov := !blocked && rect_contains(geom.url_r, mx, my)
 	ext_hov := !blocked && rect_contains(geom.ext_r, mx, my)
 
+	tips_browser(geom, loading, blocked)
 	draw_browser_nav_btn(dl, geom.back_r, BROWSER_ICON_BACK, can_back, back_hov, th)
 	draw_browser_nav_btn(dl, geom.fwd_r, BROWSER_ICON_FORWARD, can_fwd, fwd_hov, th)
 	if loading {

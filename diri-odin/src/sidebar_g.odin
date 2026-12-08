@@ -1348,6 +1348,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 			h := menu_open || (hov_ok && rect_contains(r, mx, my))
 			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, h ? th.text_secondary : th.text_muted)
 		}
+		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
 
 	// Folder headers
@@ -1385,6 +1386,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		cs := fmt.bprintf(cbuf[:], "%d", g.shelf_n[si])
 		draw_text_right(dl, cs, r, 32, lbl_pt - 0.5, col, .Regular)
 		draw_ui_icon(dl, c.shelf_open[si] ? .Chevron_Down : .Chevron_Right, r.x + r.w - 15, r.y + r.h * 0.5, 11.0, col)
+		tip_hov(h, r, tr(app.locale, c.shelf_open[si] ? .Tip_Collapse : .Tip_Expand), "", 20 + si)
 	}
 	if r := g.settled_more_r; visible(r, vp_top, vp_bot) {
 		h := hov_ok && rect_contains(r, mx, my)
@@ -1426,6 +1428,8 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 			col = th.text_muted
 		}
 		draw_rect(dl, Rect{x - 3, mid - 3, 6, 6}, col, 3)
+		dr := Rect{x - 8, hr.y, 16, hr.h}
+		tip_hov(hov && rect_contains(dr, mx, my), dr, tr(app.locale, sbg_folder_dot_tip(d)), "", grp)
 		x += 12
 	}
 	if collapsed && g.folder_hidden[grp] > 0 {
@@ -1440,6 +1444,9 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 		p_hov := rect_contains(pr, mx, my)
 		if p_hov do draw_rect(dl, pr, th.hover_fill, 12.0)
 		draw_plus_icon(dl, pr.x + 12, pr.y + 12, p_hov ? th.text : th.text_muted, 4.0)
+		tip_hov(p_hov, pr, tr(app.locale, .Tip_New_In_Group), "", grp)
+		chev_r := Rect{hr.x + hr.w - 26, hr.y, 26, hr.h}
+		tip_hov(rect_contains(chev_r, mx, my), chev_r, tr(app.locale, collapsed ? .Tip_Expand : .Tip_Collapse), "", 40 + grp)
 	}
 	draw_ui_icon(dl, collapsed ? .Chevron_Right : .Chevron_Down, hr.x + hr.w - 15, mid, 11.0, th.text_muted)
 	return false
@@ -1500,6 +1507,90 @@ sbg_slot_kind :: proc(status: Thread_Status, woke: bool) -> Sbg_Slot_Kind {
 	return woke ? .Woke : .None
 }
 
+sbg_folder_dot_tip :: proc(d: Sbg_Dot) -> Str_Id {
+	switch d {
+	case .Attention, .None:
+		return .Tip_Fold_Attention
+	case .Failed:
+		return .Tip_Fold_Failed
+	case .Unread:
+		return .Tip_Fold_Unread
+	case .Working:
+		return .Tip_Fold_Working
+	}
+	return .Tip_Fold_Attention
+}
+
+SBG_SLOT_DOT_INSET :: f32(18) // indicator centre from the row's right edge: under the age's last digit
+
+Sbg_Slot_Show :: enum u8 {
+	Age,
+	Indicator,
+}
+
+// What the right slot shows at rest: a status row shows only its indicator (no word, no elapsed time),
+// every other row its age.
+sbg_slot_shows :: proc(kind: Sbg_Slot_Kind) -> Sbg_Slot_Show {
+	return kind == .None ? .Age : .Indicator
+}
+
+// The status name, for the indicator's tooltip.
+sbg_slot_tip :: proc(kind: Sbg_Slot_Kind) -> Str_Id {
+	switch kind {
+	case .None, .Done:
+		return .Tip_St_Done
+	case .Working:
+		return .Tip_St_Working
+	case .Setting_Up:
+		return .Tip_St_Setting_Up
+	case .Approval:
+		return .Tip_St_Approval
+	case .Input:
+		return .Tip_St_Input
+	case .Failed:
+		return .Tip_St_Failed
+	case .Woke:
+		return .Tip_St_Woke
+	}
+	return .Tip_St_Done
+}
+
+// Colour of a static dot; working / setting up animate in the text colour instead.
+sbg_slot_color :: proc(kind: Sbg_Slot_Kind, th: ^Theme) -> Color {
+	#partial switch kind {
+	case .Approval, .Input, .Woke:
+		return th.status_waiting
+	case .Failed:
+		return sbg_failed_color(th)
+	case .Done:
+		return th.status_active
+	}
+	return th.text_muted
+}
+
+sbg_action_tip :: proc(sec: Sbg_Section, k: int) -> Str_Id {
+	#partial switch sec {
+	case .Snoozed:
+		return .Sbg_Tip_Wake
+	case .Settled:
+		return .Sbg_Tip_Unsettle
+	}
+	return k == 0 ? .Sbg_Tip_Snooze : .Sbg_Tip_Settle
+}
+
+sbg_draw_slot_indicator :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f32, emph: bool, row_a: f32) -> bool {
+	#partial switch kind {
+	case .Working, .Setting_Up:
+		return draw_status_indicator(dl, status, cx, cy, th, elapsed, emph, 0.86)
+	case .Woke:
+		draw_ui_icon(dl, .Alarm_Clock, cx, cy, 11.0, th.status_waiting)
+	case:
+		d: f32 = 6.5
+		draw_rect(dl, Rect{cx - d * 0.5, cy - d * 0.5, d, d}, dim(sbg_slot_color(kind, th), row_a), d * 0.5)
+	}
+	return false
+}
+
 // Draws one thread row: optional tree elbow, left identity slot, title, and the right slot (status, age,
 // wake label) which hover swaps for the row's actions. One status indicator per row.
 sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [2]Rect, sel, hov: bool, lifted: f32, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (anim: bool) {
@@ -1553,12 +1644,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		case .Diff:
 			draw_ui_icon(dl, .Git_Branch_02, icx, mid, 13.0, icon_col)
 		case .Terminal:
-			lid := tui_agent_logo_id(a.term_agent)
-			if lid >= 0 {
-				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
-			} else {
-				draw_terminal_icon(dl, icx, mid, icon_col, 13.0)
-			}
+			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, th)
 		}
 	}
 
@@ -1590,13 +1676,17 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 			draw_ui_icon(dl, icon, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5, 12.5, ic)
 		}
 		slot_w = r.x + r.w - left
-		// A Woke label stays beside the buttons (T3), so they never slide under the pointer.
-		if kind == .Woke {
-			lw := measure_text(tr(app.locale, .Sbg_St_Woke), slot_pt, .Medium)
-			lx := left - 4 - lw
-			draw_text_centered_y(dl, tr(app.locale, .Sbg_St_Woke), lx, r, slot_pt, th.status_waiting, .Medium)
-			draw_ui_icon(dl, .Alarm_Clock, lx - 9, mid, 11.0, th.status_waiting)
-			slot_w += lw + 22
+		// The status indicator stays beside the buttons (T3), so they never slide under the pointer.
+		if kind != .None {
+			cx := left - 10
+			anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
+			dr := Rect{cx - 8, r.y, 16, r.h}
+			tip_hov(rect_contains(dr, mx, my), dr, tr(app.locale, sbg_slot_tip(kind)), "", idx)
+			slot_w += 20
+		}
+		for k in 0 ..< 2 {
+			if acts[k].w <= 0 do continue
+			tip_hov(rect_contains(acts[k], mx, my), acts[k], tr(app.locale, sbg_action_tip(m.section, k)), "", idx * 2 + k)
 		}
 	} else if m.section == .Snoozed {
 		lbl := sbg_wake_label(buf[:], now, c.snoozed_until[idx], app.locale)
@@ -1605,51 +1695,14 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		draw_text_centered_y(dl, lbl, right - lw, r, slot_pt, col, .Regular)
 		draw_ui_icon(dl, .Alarm_Clock, right - lw - 10, mid, 11.0, col)
 		slot_w = lw + 30
-	} else if kind != .None {
-		lbl: string
-		col := th.text_secondary
-		#partial switch kind {
-		case .Working:
-			lbl = tr(app.locale, .Sbg_St_Working)
-		case .Setting_Up:
-			lbl = tr(app.locale, .Sbg_St_Setting_Up)
-			col = th.text_muted
-		case .Approval:
-			lbl = tr(app.locale, .Sbg_St_Approval)
-			col = th.status_waiting
-		case .Input:
-			lbl = tr(app.locale, .Sbg_St_Input)
-			col = th.status_waiting
-		case .Failed:
-			lbl = tr(app.locale, .Sbg_St_Failed)
-			col = sbg_failed_color(th)
-		case .Woke:
-			lbl = tr(app.locale, .Sbg_St_Woke)
-			col = th.status_waiting
-		case .Done:
-			lbl = tr(app.locale, .Sbg_St_Done)
-			col = th.status_active
-		}
-		x := right
-		if kind == .Working {
-			if act := agent_activity(app, idx); act.started_at > 0 {
-				d := sbg_age_label(buf[:], now, act.started_at, app.locale)
-				dw := measure_text(d, slot_pt, .Regular)
-				x -= dw
-				draw_text_centered_y(dl, d, x, r, slot_pt, dim(th.text_muted, row_a), .Regular)
-				x -= 4
-			}
-		}
-		lw := measure_text(lbl, slot_pt, .Medium)
-		x -= lw
-		draw_text_centered_y(dl, lbl, x, r, slot_pt, dim(col, row_a), .Medium)
-		x -= 9
-		if kind == .Woke {
-			draw_ui_icon(dl, .Alarm_Clock, x - 1, mid, 11.0, col)
-		} else {
-			anim |= draw_status_indicator(dl, status, x - 1, mid, th, app.elapsed_sec, emph, 0.86)
-		}
-		slot_w = right - x + 18
+	} else if sbg_slot_shows(kind) == .Indicator {
+		// Owner: no status words in the sidebar, only the indicator, in the age column. The status name
+		// lives in the tooltip.
+		cx := r.x + r.w - SBG_SLOT_DOT_INSET
+		anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
+		dr := Rect{cx - 9, r.y, 18, r.h}
+		tip_hov(hov && rect_contains(dr, mx, my), dr, tr(app.locale, sbg_slot_tip(kind)), "", idx)
+		slot_w = SBG_SLOT_DOT_INSET + 14
 	} else {
 		ts := m.section == .Settled ? c.settled_at[idx] : a.sort_ts
 		age := sbg_age_label(buf[:], now, ts, app.locale)

@@ -19,7 +19,7 @@ import "core:encoding/json"
 import "core:strings"
 
 MAX_HOME_DRAFTS :: MAX_GROUPS + 1 // one per project, plus "no project"
-HOME_DRAFT_TEXT :: 4096
+HOME_DRAFT_TEXT :: 8192 // typed text plus quotes as markdown (composer_quotes.odin)
 
 Home_Draft :: struct {
 	used:       bool,
@@ -129,7 +129,7 @@ home_draft_remove :: proc(app: ^App_State, i: int) {
 @(private = "file")
 hd_store :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
-	txt := field_str(&app.composer_field)
+	txt := composer_quotes_compose(field_str(&app.composer_field)) // no copy without quotes
 	if len(txt) > HOME_DRAFT_TEXT do txt = txt[:HOME_DRAFT_TEXT]
 	if txt != hd_text(d) {
 		d.text_len = copy(d.text_buf[:], txt)
@@ -159,6 +159,7 @@ hd_apply :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
 	field_clear(&app.composer_field)
 	if d.text_len > 0 do _ = field_append_text(&app.composer_field, hd_text(d), true)
+	composer_quotes_absorb(app)
 	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
 	if p := hd_group_path(app, d.group); len(p) > 0 {
 		checkout_sync_for_path(&app.checkout, p)
@@ -223,6 +224,7 @@ home_draft_frame_sync :: proc(app: ^App_State) {
 // start_new_chat_home, before it changes anything: keep what the current draft holds.
 home_draft_stash :: proc(app: ^App_State) {
 	hd_reap(app)
+	defer composer_quotes_clear() // the caller clears the composer text next
 	if !hd_on_home(app) do return
 	if i := hd_current(app); i >= 0 && !app.home_drafts.d[i].pending do hd_store(app, i)
 }
@@ -235,6 +237,7 @@ home_draft_leave :: proc(app: ^App_State) {
 	if !app.home_drafts.d[i].pending do hd_store(app, i)
 	app.home_drafts.cur1 = 0
 	field_clear(&app.composer_field)
+	composer_quotes_clear()
 }
 
 // start_new_chat_home, after new_chat_group is resolved: enter this project's single draft.
@@ -292,6 +295,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	home_draft_remove(app, i)
 	if !shown do return
 	field_clear(&app.composer_field)
+	composer_quotes_clear()
 	if p := app.prev_active_agent; p >= 0 && p < app.agent_count do select_agent(app, p)
 }
 
@@ -321,12 +325,12 @@ home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collap
 	return y + row_step
 }
 
-// Draft row label: the composer's first line, else "New session".
+// Draft row label: the composer's first line, else "Untitled".
 home_draft_label :: proc(app: ^App_State, i: int) -> string {
 	d := &app.home_drafts.d[i]
-	s := strings.trim_space(hd_text(d))
+	s := strings.trim_space(user_bubble_body(hd_text(d))) // typed text, not its quotes
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
-	return len(s) > 0 ? s : tr(app.locale, .Split_New_Session)
+	return len(s) > 0 ? s : tr(app.locale, .Draft_Untitled)
 }
 
 home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
@@ -342,18 +346,29 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	hov := !blocked && !is_floating && rect_contains(rr, mx, my)
 	if sel do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
 	mid := rr.y + rr.h * 0.5
-	draw_plus_icon(dl, rr.x + 16, mid, sel ? th.text : th.text_muted, 4.0)
-	typed := app.home_drafts.d[i].text_len > 0
-	tcol := sel ? th.text : (typed ? th.text_secondary : th.text_muted)
-	right_w: f32 = hov ? 36 : 12
+	// An entry, not a button: the chosen model's logo, faded because nothing has been sent yet.
+	d := &app.home_drafts.d[i]
+	lid := sel ? model_current(app).logo_id : model_spec_by_id(string(d.model_buf[:d.model_len])).logo_id
+	logo_col := agent_logo_tint(lid, th)
+	logo_col[3] *= 0.45
+	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
+	typed := d.text_len > 0
+	tcol := typed ? th.text : th.text_muted
+	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
 	tx := rr.x + 32
-	draw_text_ellipsized(dl, home_draft_label(app, i), tx, rr, max(0, rr.x + rr.w - right_w - tx), sm.body_pt - 0.5, tcol, .Regular)
+	draw_text_ellipsized(dl, home_draft_label(app, i), tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
 	if hov {
 		cr := sg.row_close_r[ri]
 		cr.y = rr.y + (rr.h - cr.h) * 0.5
 		ch := rect_contains(cr, mx, my)
 		if ch do draw_rect(dl, cr, th.hover_fill, 6.0)
 		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, ch ? th.text : th.text_secondary)
+		tip_hov(ch, cr, tr(app.locale, .Tip_Discard_Draft), "", i)
+		tip_hov(!ch, rr, tr(app.locale, .Tip_Draft), "", i)
+	} else {
+		col := th.text_muted
+		col[3] *= 0.8
+		draw_text_right(dl, tr(app.locale, .Draft_Label), rr, 14, sm.cap_pt - 1.0, col, .Regular)
 	}
 }
 

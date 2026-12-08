@@ -858,6 +858,7 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 			draw_rect(dl, tr, th.hover_fill, tr.h * 0.5)
 		}
 		draw_text_center(dl, tabs[i], tr, 12.0, sel ? th.text : th.text_secondary, .Regular)
+		tip(tr, tip_tr(DIFF_SCOPE_TIPS[i]), "", 0, blocked)
 		x += ws[i]
 	}
 	return r.x
@@ -895,6 +896,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		hov := !blocked && rect_contains(v.refresh_r, mx, my)
 		if hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, hov ? th.text : th.text_muted)
+		tip_hov(hov, v.refresh_r, tip_tr(.Tip_Refresh))
 	}
 	rx -= 8
 	lbls := [2]string{"Unified", "Split"}
@@ -909,6 +911,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		on := Diff_Layout(i) == v.layout
 		if on do draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
 		draw_text_center(dl, lbls[i], r, 12.0, on ? th.text : th.text_secondary, .Regular)
+		tip(r, tip_tr(i == 0 ? .Tip_Diff_Unified : .Tip_Diff_Split), "", 0, blocked)
 		sx += lw[i]
 	}
 	rx = seg.x - 8
@@ -1198,6 +1201,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			ph := !blocked && rect_contains(v.plus_r, mx, my)
 			draw_rect(dl, v.plus_r, ph ? th.primary_bg : Color{dc.sel_bg[0], dc.sel_bg[1], dc.sel_bg[2], 0.9}, 5)
 			draw_plus_icon(dl, v.plus_r.x + 9, v.plus_r.y + 9, ph ? th.primary_fg : th.text, 4.0)
+			tip_hov(ph, v.plus_r, tip_tr(.Tip_Comment_Line))
 		}
 	}
 	// Sticky header for the file under the top edge.
