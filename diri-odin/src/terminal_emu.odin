@@ -217,6 +217,7 @@ Term_Session :: struct {
 	dirty:               bool,
 	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
 	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
+	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -547,7 +548,11 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 	}
 	term_clear_selection(ts)
 	if ts.master_fd >= 0 {
-		diri_pty_resize(ts.master_fd, i32(c), i32(r))
+		if ts.remote {
+			remote_term_resize(ts.master_fd, c, r)
+		} else {
+			diri_pty_resize(ts.master_fd, i32(c), i32(r))
+		}
 	}
 }
 
@@ -1858,7 +1863,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	}
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
-	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic {
+	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote {
 		if term_fallback_to_shell(ts) {
 			got_data = true
 		}

@@ -12,6 +12,9 @@ scroll_test_pipe :: proc() -> (r, w: i32) {
 	for fd in fds {
 		fl := posix.fcntl(fd, .GETFL)
 		posix.fcntl(fd, .SETFL, fl | i32(posix.O_Flags{.NONBLOCK}))
+		// CLOEXEC: a PTY spawned by a test on another thread must not inherit the write end (EOF
+		// would never arrive while that child lives).
+		posix.fcntl(fd, .SETFD, i32(posix.FD_CLOEXEC))
 	}
 	return i32(fds[0]), i32(fds[1])
 }

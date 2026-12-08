@@ -289,6 +289,8 @@ Cmd_Item_Kind :: enum {
 	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
 	Folder_Path,    // a folder on the ⌘P page
 	Toggle_Auto_Speak,
+	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
+	Host_Item,    // a host on that page
 }
 
 Cmd_Entry :: struct {
@@ -1223,6 +1225,7 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	if item.soon do return
+	if remote_launch_intercept(app, item, group_idx) do return // remote_ui.odin: machine chip set to a host
 	launchers_record_use(&app.launchers, item.id)
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
 	if item.kind != .Gui_Chat do home_draft_note_start(app)
@@ -1834,6 +1837,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
 		return app.terms[a.term_slot]
 	}
+	if remote_agent_is(a) do return remote_ensure_terminal(app, idx) // remote.odin: attach over the host link
 
 	// Lazy-spawn imported Diri 1.0 TUI session on first click (0 startup PTY explosion, 100% independent of old Diri 1.0!)
 	slot := -1
@@ -2352,6 +2356,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
+	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
+		close_session_at(app, idx, false)
+		return
+	}
 	if record_undo {
 		saved := app.agents[idx]
 		saved.is_thinking = false
@@ -2935,6 +2943,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
 	actions := [11]struct {
@@ -2961,6 +2970,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	n = remote_cmd_append(app, query, out, n)
 	if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
@@ -3049,6 +3059,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		folder_palette_execute(app, entry)
 	case .Toggle_Auto_Speak:
 		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
+	case .Connect_Host:
+		remote_palette_enter(app)
+	case .Host_Item:
+		remote_palette_execute(app, entry)
 	}
 }
 
@@ -3626,7 +3640,7 @@ Settings_Geom :: struct {
 	rail_r:      Rect,
 	pane_r:      Rect,
 	close_r:     Rect,
-	nav_rects:   [6]Rect,
+	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
 	row_sel_r:   [4]Rect,
 	row_kinds:   [4]Settings_Select_Kind,
 	row_count:   int,
@@ -3642,8 +3656,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
-	for i in 0 ..< 6 {
-		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(i) * 36, rail_w - 24, 32}
+	for i in 0 ..< SETTINGS_TAB_COUNT {
+		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(i)) * 36, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
@@ -3676,6 +3690,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 3
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
+	case SETTINGS_TAB_HOSTS:
+		sg.row_count = 0 // remote_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -3812,6 +3828,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
@@ -4003,9 +4020,8 @@ app_frame :: proc "c" (
 	proj_tgt_h := min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
 	proj_tgt_popup_r := anchor_popup(lg.project_pill_r, max(224.0, lg.project_pill_r.w + 36.0), proj_tgt_h, width, height)
 
-	checkout_item_count := 2 + g_app.checkout.branch_count
-	checkout_popup_h := min(height - 64.0, f32(checkout_item_count) * 30.0 + (g_app.checkout.branch_count > 0 ? 18.0 : 12.0))
-	checkout_popup_r := anchor_popup(lg.checkout_pill_r, max(216.0, lg.checkout_pill_r.w + 32.0), checkout_popup_h, width, height)
+	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
+	checkout_item_count := ckm.count
 
 	cmd_entries: [48]Cmd_Entry
 	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
@@ -4018,6 +4034,7 @@ app_frame :: proc "c" (
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
 	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
 	set_g := compute_settings_geom(&g_app, width, height)
 	sel_opts: [6]string
@@ -4411,8 +4428,7 @@ app_frame :: proc "c" (
 					}
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
-						iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-						ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 							break
@@ -4760,6 +4776,7 @@ app_frame :: proc "c" (
 		case .Key_Down:
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
+			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5069,7 +5086,7 @@ app_frame :: proc "c" (
 				continue
 			}
 
-			if folder_palette_handle_key(&g_app, ev) {
+			if folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
 				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				continue
@@ -5097,7 +5114,7 @@ app_frame :: proc "c" (
 				} else if oid == ID_PROJECT_TARGET_MENU && idx >= 0 && int(idx) < proj_tgt_count {
 					execute_project_target_entry(&g_app, proj_tgt_entries[idx])
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
-					execute_checkout_menu_choice(&g_app, int(idx))
+					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 				}
 				continue
 			}
@@ -5344,11 +5361,10 @@ app_frame :: proc "c" (
 					}
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
-						iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-						ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_dismiss_top(&g_app.beh)
-							execute_checkout_menu_choice(&g_app, i)
+							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 							break
 						}
 					}
@@ -5455,6 +5471,8 @@ app_frame :: proc "c" (
 						// Handled range / metric toggle inside Usage Graphs!
 					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
 						// Handled Sources / Routes / Log actions inside Events Settings!
+					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
+						// remote_settings.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -5482,7 +5500,7 @@ app_frame :: proc "c" (
 							}
 						}
 						if !clicked_sel {
-							for ni in 0 ..< 6 {
+							for ni in 0 ..< SETTINGS_TAB_COUNT {
 								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
 									g_app.settings_tab = ni
 									if ni == 3 && g_app.client.connected {
@@ -5805,7 +5823,9 @@ app_frame :: proc "c" (
 				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
-				if rect_contains(lg.project_pill_r, ev.x, ev.y) {
+				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
+					// remote_ui.odin: cycles This Mac / hosts
+				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
 					proj_tgt_count = build_project_target_entries(&g_app, &proj_tgt_entries)
 					proj_tgt_h = min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
@@ -5818,16 +5838,7 @@ app_frame :: proc "c" (
 						trigger_overlay_entrance(&g_app)
 					}
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
-					checkout_item_count = 2 + g_app.checkout.branch_count
-					checkout_popup_h = min(height - 64.0, f32(checkout_item_count) * 30.0 + (g_app.checkout.branch_count > 0 ? 18.0 : 12.0))
-					checkout_popup_r = anchor_popup(lg.checkout_pill_r, max(216.0, lg.checkout_pill_r.w + 32.0), checkout_popup_h, width, height)
-					if behavior_open_overlay(&g_app.beh, Overlay_Layer{
-						id = ID_CHECKOUT_MENU, kind = .Dropdown,
-						bounds = checkout_popup_r, trigger_bounds = lg.checkout_pill_r,
-						roving_count = i32(checkout_item_count), roving_index = (g_app.checkout.mode == .New_Worktree) ? 1 : 0,
-					}) {
-						trigger_overlay_entrance(&g_app)
-					}
+					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
 				} else {
 					clicked_chip := false
 					for i in 0 ..< lg.row1_count {
@@ -6249,7 +6260,7 @@ app_frame :: proc "c" (
 	snav_r: Rect
 	snav_on := false
 	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
-		for ni in 0 ..< 6 {
+		for ni in 0 ..< SETTINGS_TAB_COUNT {
 			if rect_contains(set_g.nav_rects[ni], mx, my) {
 				snav_r = set_g.nav_rects[ni]
 				snav_on = true
@@ -6733,6 +6744,7 @@ app_frame :: proc "c" (
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, p_open)
 					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
 
+					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
 						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
@@ -6742,9 +6754,9 @@ app_frame :: proc "c" (
 						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
 						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
-						clbl := checkout_pill_label(&g_app.checkout, g_app.locale, cbuf[:])
+						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
 						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
 						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
 						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
@@ -7171,7 +7183,8 @@ app_frame :: proc "c" (
 
 			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
 			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
-			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, folder_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
+			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
+			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
@@ -7180,7 +7193,7 @@ app_frame :: proc "c" (
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
-				draw_text_ellipsized(&dl, folder_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+				draw_text_ellipsized(&dl, remote_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
 				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
@@ -7200,6 +7213,10 @@ app_frame :: proc "c" (
 						draw_folder_cmd_row(&dl, e, ir, sel, &th)
 						continue
 					}
+					if e.kind == .Host_Item {
+						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						continue
+					}
 					if e.kind == .Select_Agent {
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
@@ -7216,6 +7233,8 @@ app_frame :: proc "c" (
 						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
 					} else if e.kind == .Open_Folder {
 						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Connect_Host {
+						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Launch_Tui {
 						lid := tui_agent_logo_id(e.tui_agent)
 						if lid >= 0 {
@@ -7247,15 +7266,16 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, .Medium)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, 16.0)
-			nav_titles := [6]string{
+			nav_titles := [SETTINGS_TAB_COUNT]string{
 				tr(g_app.locale, .Settings_General),
 				tr(g_app.locale, .Appearance),
 				tr(g_app.locale, .Settings_Usage),
 				tr(g_app.locale, .Settings_Events),
 				tr(g_app.locale, .Settings_Notifications),
 				tr(g_app.locale, .Settings_About),
+				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
 			}
-			for ni in 0 ..< 6 {
+			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
 				sel := (ni == g_app.settings_tab)
 				if sel {
@@ -7271,6 +7291,7 @@ app_frame :: proc "c" (
 				case 3: draw_ui_icon(&dl, .Switch_Horizontal_01, ix, iy, 13.5, ic)
 				case 4: draw_bell_icon(&dl, ix, iy, ic)
 				case 5: draw_info_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7283,7 +7304,7 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			tab_i := clamp(g_app.settings_tab, 0, 5)
+			tab_i := clamp(g_app.settings_tab, 0, SETTINGS_TAB_COUNT - 1)
 			draw_text_ellipsized(&dl, nav_titles[tab_i], px, Rect{px, set_g.pane_r.y + 18, pw - 36, 24}, pw - 36, 17.0, th.text, .Medium)
 			if sub := settings_tab_subtitle(tab_i); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
@@ -7296,6 +7317,10 @@ app_frame :: proc "c" (
 				g_app.settings_cua_btn_r = {}
 				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
 				anim |= ev_anim
+			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
 				shortcuts := [?]struct { l: Str_Id, k: string }{
@@ -7541,39 +7566,7 @@ app_frame :: proc "c" (
 			pr := rect_scale_center(checkout_popup_r, sc)
 			draw_surface(&dl, pr, 4, 12.0, &th, 2)
 			old := clip_push(&dl, pr)
-			cur_br := checkout_selected_branch(&g_app.checkout)
-			for i in 0 ..< checkout_item_count {
-				iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-				if i == 2 {
-					draw_rect(&dl, Rect{checkout_popup_r.x + 10, iy - 3.5, checkout_popup_r.w - 20, 1.0}, th.border)
-				}
-				ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
-				rov := (ov.roving_index == i32(i))
-				if rov do draw_rect(&dl, ir, th.hover_fill, 8.0)
-
-				lbl := ""
-				sel := false
-				if i == 0 {
-					lbl = tr(g_app.locale, .Checkout_Local)
-					sel = (g_app.checkout.mode == .Local)
-				} else if i == 1 {
-					lbl = tr(g_app.locale, .Checkout_New_Worktree)
-					sel = (g_app.checkout.mode == .New_Worktree)
-				} else {
-					lbl = checkout_branch_at(&g_app.checkout, i - 2)
-					sel = (lbl == cur_br)
-				}
-				ic := (sel || rov) ? th.text : th.text_muted
-				if i == 0 {
-					draw_files_icon(&dl, ir.x + 15.0, ir.y + 14.0, ic, 12.5)
-				} else {
-					draw_ui_icon(&dl, .Git_Branch_02, ir.x + 15.0, ir.y + 14.0, 12.5, (i == 1 && sel) ? th.status_active : ic)
-				}
-				draw_text_ellipsized(&dl, lbl, ir.x + 28.0, ir, max(16.0, ir.w - 48.0), 12.5, (sel || rov) ? th.text : th.text_secondary, .Regular)
-				if sel {
-					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 14.0, th.text_secondary)
-				}
-			}
+			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
 			dl.clip = old
 
 

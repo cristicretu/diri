@@ -1042,6 +1042,8 @@ UI_Icon :: enum i32 {
 	Package       = 83,
 	Activity      = 84,
 	Book_Open     = 85,
+	// Remote hosts (remote_ui.odin): Server above is shared
+	Laptop        = 86,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
