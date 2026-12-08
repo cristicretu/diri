@@ -1,6 +1,9 @@
-// Two things the shared platform layer (../diri-odin/src/platform_macos.m) does not offer and
-// that this program must not add there: the system's Reduce Motion setting, and quitting.
+// What the shared platform layer (../diri-odin/src/platform_macos.m) does not offer and this
+// program must not add there: the system's Reduce Motion setting, quitting, and playing the
+// intro's sound. The sound itself is synthesized in intro.odin; this only hands the samples to
+// AVAudioEngine.
 #import <Cocoa/Cocoa.h>
+#import <AVFoundation/AVFoundation.h>
 #include <stdbool.h>
 
 bool dob_reduce_motion(void) {
@@ -11,4 +14,47 @@ void dob_quit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp terminate:nil];
     });
+}
+
+static AVAudioEngine *g_engine;
+static AVAudioPlayerNode *g_player;
+
+// `samples` is interleaved stereo float32. Copied, so the caller may free it afterwards.
+bool dob_audio_play(const float *samples, int frames, double rate, float volume) {
+    if (frames <= 0) return false;
+    AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
+    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)frames];
+    if (!buf) return false;
+    buf.frameLength = (AVAudioFrameCount)frames;
+    float *l = buf.floatChannelData[0];
+    float *r = buf.floatChannelData[1];
+    for (int i = 0; i < frames; i++) {
+        l[i] = samples[i * 2];
+        r[i] = samples[i * 2 + 1];
+    }
+    g_engine = [[AVAudioEngine alloc] init];
+    g_player = [[AVAudioPlayerNode alloc] init];
+    [g_engine attachNode:g_player];
+    [g_engine connect:g_player to:g_engine.mainMixerNode format:fmt];
+    g_engine.mainMixerNode.outputVolume = volume;
+    NSError *err = nil;
+    if (![g_engine startAndReturnError:&err]) {
+        g_engine = nil;
+        g_player = nil;
+        return false;
+    }
+    [g_player scheduleBuffer:buf completionHandler:nil];
+    [g_player play];
+    return true;
+}
+
+void dob_audio_set_volume(float volume) {
+    if (g_engine) g_engine.mainMixerNode.outputVolume = volume;
+}
+
+void dob_audio_stop(void) {
+    if (g_player) [g_player stop];
+    if (g_engine) [g_engine stop];
+    g_player = nil;
+    g_engine = nil;
 }

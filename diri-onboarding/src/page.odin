@@ -5,14 +5,14 @@ import "core:math"
 import "core:strings"
 import diri "../../diri-odin/src"
 
-// The page: one column of sections you scroll through. Setup choices sit inline and apply at
-// once; the mini Diri beside the column shows whichever section is at the reading line, so
-// scrolling is the only navigation. Done stays in the top corner the whole way down.
+// Chapters: one at a time, setup on the left, the mini Diri on the right playing that chapter.
+// Continue is the way forward; arrows, scroll and the progress dots move too. Every chapter
+// can be passed without touching it, and Done (top right) finishes from anywhere.
 
 Section :: enum u8 {
-	Welcome,
 	Import,
 	Look,
+	Layout,
 	Start,
 	Computer_Use,
 	Tag,
@@ -23,16 +23,15 @@ Section :: enum u8 {
 }
 
 SECTION_NAME := [Section]string{
-	.Welcome = "welcome", .Import = "import", .Look = "look", .Start = "start",
+	.Import = "import", .Look = "look", .Layout = "layout", .Start = "start",
 	.Computer_Use = "computer-use", .Tag = "tag", .Many = "many", .Events = "events",
 	.Remote = "remote", .More = "more",
 }
 
 scene_for :: proc(s: Section) -> Scene {
 	switch s {
-	case .Welcome:      return .Home
 	case .Import:       return .Import
-	case .Look:         return .Home
+	case .Look, .Layout: return .Home
 	case .Start:        return .Start
 	case .Computer_Use: return .Computer_Use
 	case .Tag:          return .Tag
@@ -45,7 +44,6 @@ scene_for :: proc(s: Section) -> Scene {
 }
 
 Seg :: enum u8 {
-	Mode,
 	Side,
 	Density,
 	Lang,
@@ -55,7 +53,6 @@ Seg :: enum u8 {
 seg_value :: proc(s: Seg) -> int {
 	c := &g.choices
 	switch s {
-	case .Mode:    return int(c.mode)
 	case .Side:    return c.sidebar_right ? 1 : 0
 	case .Density: return c.compact ? 1 : 0
 	case .Lang:    return int(c.locale)
@@ -65,46 +62,46 @@ seg_value :: proc(s: Seg) -> int {
 }
 
 ID_DONE :: 1
-ID_DONE_BOTTOM :: 2
+ID_CONTINUE :: 2
+ID_BACK :: 3
+ID_MUTE :: 4
 ID_SRC :: 10 // + Source
 ID_SWATCH :: 20 // + preset 0..5
 ID_SWATCH_CUSTOM :: 26
-ID_SWATCH_PLUS :: 27
 ID_SEG :: 40 // + seg*4 + option
 ID_CU_SET_UP :: 70
 ID_CU_NOT_NOW :: 71
 ID_REPLAY :: 80 // + Section
+ID_DOT :: 100 // + Section
 
 activate :: proc(id: int) {
 	c := &g.choices
 	switch {
-	case id == ID_DONE || id == ID_DONE_BOTTOM:
+	case id == ID_DONE:
 		done()
+	case id == ID_CONTINUE:
+		if g.section == .More do done()
+		else do go_chapter(1)
+	case id == ID_BACK:
+		go_chapter(-1)
+	case id == ID_MUTE:
+		toggle_mute()
 	case id >= ID_SRC && id < ID_SRC + len(Source):
 		s := Source(id - ID_SRC)
 		c.import_on[s] = !c.import_on[s]
 	case id >= ID_SWATCH && id < ID_SWATCH + 6:
 		c.preset = diri.Theme_Preset(id - ID_SWATCH)
-		if c.custom {
-			c.custom = false
-			c.mode = .Auto
-		}
+		c.custom = false
+		look_editor_reopen()
 	case id == ID_SWATCH_CUSTOM:
-		if c.custom {
-			open_theme_editor()
-		} else {
+		if !c.custom {
 			c.custom = true
-			c.mode = c.custom_theme.seed.mode
+			look_editor_reopen()
 		}
-	case id == ID_SWATCH_PLUS:
-		open_theme_editor()
 	case id >= ID_SEG && id < ID_SEG + len(Seg) * 4:
 		s := Seg((id - ID_SEG) / 4)
 		v := (id - ID_SEG) % 4
 		switch s {
-		case .Mode:
-			c.mode = diri.Theme_Mode(v)
-			if c.custom do c.custom_theme.seed.mode = c.mode
 		case .Side:    c.sidebar_right = v == 1
 		case .Density: c.compact = v == 1
 		case .Lang:    c.locale = diri.Locale(v)
@@ -113,52 +110,48 @@ activate :: proc(id: int) {
 	case id == ID_CU_SET_UP:
 		c.computer_use = c.computer_use == .Set_Up ? .Unset : .Set_Up
 	case id == ID_CU_NOT_NOW:
-		c.computer_use = .Not_Now
+		c.computer_use = c.computer_use == .Not_Now ? .Unset : .Not_Now
 	case id >= ID_REPLAY && id < ID_REPLAY + len(Section):
-		s := Section(id - ID_REPLAY)
-		if s != g.section do jump_to(section_scroll_for(s))
-		set_section(s)
 		restart_scene()
+	case id >= ID_DOT && id < ID_DOT + len(Section):
+		go_to(Section(id - ID_DOT))
 	}
 }
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
 
-COL_X :: f32(56)
-SECTION_GAP :: f32(72)
+COL_X :: f32(64)
+NAV_H :: f32(36)
 
 col_w :: proc(w: f32) -> f32 {
-	return clamp(w * 0.34, 320, 392)
+	return clamp(w * 0.32, 320, 380)
+}
+
+nav_y :: proc(h: f32) -> f32 {
+	return h - 40 - NAV_H
 }
 
 stage_rect :: proc(w, h: f32) -> (diri.Rect, bool) {
-	x0 := COL_X + col_w(w) + 56
-	region := w - x0 - 36
+	x0 := COL_X + col_w(w) + 64
+	region := w - x0 - 40
 	if region < 340 do return {}, false
-	mw := min(region, 680)
+	mw := min(region, 700)
 	mh := math.round(mw * 0.66)
-	if mh > h - 120 {
-		mh = h - 120
+	if mh > h - 150 {
+		mh = h - 150
 		mw = math.round(mh / 0.66)
 	}
 	x := x0 + (region - mw) * 0.5
-	y := max(64, (h - mh) * 0.5 + 8)
+	y := max(64, (nav_y(h) - 12 - mh) * 0.5 + 20)
 	return diri.Rect{math.round(x), math.round(y), mw, mh}, true
 }
 
-// Odin's editor places its panel at (win_w - TE_W - 20). Handing it the stage's left edge as the
-// window width puts the panel over the setup column, so the whole mini Diri stays in view while
-// it recolours.
-editor_w :: proc(w: f32) -> f32 {
-	if sr, ok := stage_rect(w, g.view_h); ok && sr.x - diri.TE_W - 20 >= 12 do return sr.x
-	return w
-}
+// ── Drawing helpers ──────────────────────────────────────────────────────────
 
-// ── Drawing ──────────────────────────────────────────────────────────────────
-
-TITLE_PT :: f32(16)
-BODY_PT :: f32(13)
-BODY_LH :: f32(19.5)
+TITLE_PT :: f32(22)
+TITLE_LH :: f32(28)
+BODY_PT :: f32(14)
+BODY_LH :: f32(20)
 
 Ctx :: struct {
 	dl: ^diri.Draw_List,
@@ -172,8 +165,8 @@ para :: proc(c: ^Ctx, text: string, y: f32, col: diri.Color, pt := BODY_PT, lh :
 }
 
 heading :: proc(c: ^Ctx, text: string, y: f32) -> f32 {
-	diri.draw_text_wrapped(c.dl, text, c.x, y, c.w, TITLE_PT, 22, c.th.text, .Semibold)
-	_, h := diri.measure_text_wrapped(text, c.w, TITLE_PT, 22, .Semibold)
+	diri.draw_text_wrapped(c.dl, text, c.x, y, c.w, TITLE_PT, TITLE_LH, c.th.text, .Semibold)
+	_, h := diri.measure_text_wrapped(text, c.w, TITLE_PT, TITLE_LH, .Semibold)
 	return h
 }
 
@@ -181,43 +174,84 @@ pressed_scale :: proc(id: int) -> f32 {
 	return (g.pressed == id && g.hover_id == id) ? 0.97 : 1
 }
 
+// Fades and moves everything drawn since `from`. The page's own colours stay as the theme
+// made them; this is how a whole chapter crossfades without threading an alpha everywhere.
+quads_fade :: proc(dl: ^diri.Draw_List, from: i32, alpha, dy: f32) {
+	for i in from ..< dl.count {
+		q := &dl.quads[i]
+		q.y += dy
+		if q.clip_w != 0 do q.clip_y += dy
+		q.fade_y0 += dy
+		q.fade_y1 += dy
+		q.a *= alpha
+		q.border_a *= alpha
+	}
+}
+
+// ── The page ─────────────────────────────────────────────────────────────────
+
+CH_OUT :: f32(0.12)
+CH_IN :: f32(0.26)
+
 draw_page :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h: f32) -> bool {
 	anim := false
 	g.hover_id = -1
 	cw := col_w(w)
-	c := Ctx{dl = dl, th = th, x = COL_X, w = cw}
 
-	// Left column, scrolled. Content fades out under the top edge instead of being cut.
-	vp := diri.Rect{0, 40, COL_X + cw + 28, h - 40}
-	old_clip := diri.clip_push(dl, vp)
-	old_fade := diri.scroll_fade_push(dl, vp, g.scroll, g.content_h)
-	y := f32(92) - g.scroll
-	for s in Section {
-		g.section_top[s] = y + g.scroll
-		y += draw_section(&c, s, y)
-		if s != .More do y += SECTION_GAP
+	// Chapter content, vertically centred above the nav. The outgoing chapter leaves first,
+	// the new one rises in behind it (direction follows the way you went).
+	top := f32(72)
+	bottom := nav_y(h) - 24
+	ct := g.ch_t
+	if !g.reduce && ct < CH_OUT && g.ch_prev != g.section {
+		p := ease_out(ct / CH_OUT)
+		c0 := dl.count
+		hn := g.hit_n
+		draw_chapter_at(dl, th, g.ch_prev, cw, top, bottom, false)
+		g.hit_n = hn
+		quads_fade(dl, c0, 1 - p, -f32(g.ch_dir) * 10 * p)
+		anim = true
+	} else {
+		into := g.reduce ? f32(1) : ease_out((ct - CH_OUT) / CH_IN)
+		if g.ch_prev == g.section do into = 1
+		c0 := dl.count
+		draw_chapter_at(dl, th, g.section, cw, top, bottom, true)
+		if into < 1 {
+			quads_fade(dl, c0, into, f32(g.ch_dir) * 14 * (1 - into))
+			anim = true
+		}
 	}
-	dl.fade = old_fade
-	dl.clip = old_clip
-	g.content_h = y + g.scroll + h * 0.45
-
-	// Which section is at the reading line drives the stage.
-	line := g.scroll + h * 0.42
-	active := Section.Welcome
-	for s in Section do if g.section_top[s] <= line do active = s
-	if g.scroll >= max_scroll() - 1 && max_scroll() > 0 do active = .More
-	set_section(active)
 
 	if sr, ok := stage_rect(w, h); ok {
 		draw_stage(dl, th, sr)
+		draw_progress(dl, th, sr, h)
 	}
+	draw_nav(dl, th, h)
 
-	// Done, always in reach.
-	dw := diri.measure_text(t(.Done), 13) + 36
+	// Done, always in reach (on the last chapter Continue is Done).
+	if g.section == .More do return anim
+	dw := diri.measure_text(t(.Done), 13) + 32
 	dr := diri.Rect{w - 24 - dw, 14, dw, 30}
 	hit_add(ID_DONE, dr)
-	diri.draw_ff_button(dl, dr, t(.Done), .Primary, th, .Default, g.hover_id == ID_DONE, g.pressed == ID_DONE, false, pressed_scale(ID_DONE))
+	diri.draw_ff_button(dl, dr, t(.Done), .Ghost, th, .Default, g.hover_id == ID_DONE, g.pressed == ID_DONE, false, pressed_scale(ID_DONE))
 	return anim
+}
+
+// Measures the chapter on a scratch list, then draws it centred in [top, bottom].
+draw_chapter_at :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, s: Section, cw, top, bottom: f32, live: bool) {
+	scratch := make([]diri.Quad, 6000, context.temp_allocator)
+	mdl := diri.Draw_List{quads = raw_data(scratch), cap = i32(len(scratch))}
+	hn := g.hit_n
+	hov := g.hover_id
+	g.measuring = true
+	mc := Ctx{dl = &mdl, th = th, x = COL_X, w = cw}
+	hh := draw_chapter(&mc, s, 0, false)
+	g.measuring = false
+	g.hit_n = hn
+	g.hover_id = hov
+	y := math.round(max(top, (top + bottom - hh) * 0.5))
+	c := Ctx{dl = dl, th = th, x = COL_X, w = cw}
+	_ = draw_chapter(&c, s, y, live)
 }
 
 draw_stage :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, r: diri.Rect) {
@@ -233,110 +267,135 @@ draw_stage :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, r: diri.Rect) {
 	g_alpha = 1
 }
 
-draw_section :: proc(c: ^Ctx, s: Section, y0: f32) -> f32 {
+// Quiet dots under the preview: where you are, and a way to jump.
+draw_progress :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, sr: diri.Rect, h: f32) {
+	n := len(Section)
+	gap: f32 = 10
+	dot: f32 = 6
+	wide: f32 = 20
+	total := f32(n - 1) * (dot + gap) + wide
+	x := sr.x + (sr.w - total) * 0.5
+	cy := nav_y(h) + NAV_H * 0.5
+	for s in Section {
+		active := s == g.section
+		dw := active ? wide : dot
+		r := diri.Rect{x, cy - dot * 0.5, dw, dot}
+		id := ID_DOT + int(s)
+		hit_add(id, diri.Rect{x - 4, cy - 10, dw + 8, 20})
+		col := active ? th.text_secondary : (g.hover_id == id ? th.text_muted : th.border_strong)
+		diri.draw_rect(dl, r, col, dot * 0.5)
+		x += dw + gap
+	}
+}
+
+draw_nav :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, h: f32) {
+	y := nav_y(h)
+	label := g.section == .More ? t(.Done) : t(.Continue)
+	cw := max(diri.measure_text(label, 13.5) + 44, 112)
+	cr := diri.Rect{COL_X, y, cw, NAV_H}
+	hit_add(ID_CONTINUE, cr)
+	diri.draw_ff_button(dl, cr, label, .Primary, th, .Default, g.hover_id == ID_CONTINUE, g.pressed == ID_CONTINUE, false, pressed_scale(ID_CONTINUE))
+	if g.section != .Import {
+		bw := diri.measure_text(t(.Back), 13.5) + 32
+		br := diri.Rect{cr.x + cr.w + 8, y, bw, NAV_H}
+		hit_add(ID_BACK, br)
+		diri.draw_ff_button(dl, br, t(.Back), .Ghost, th, .Default, g.hover_id == ID_BACK, g.pressed == ID_BACK, false, pressed_scale(ID_BACK))
+	}
+}
+
+// One chapter at y. Returns its height. `live` is false for the outgoing copy and the measuring
+// pass: the inline theme editor only exists once, in the live chapter.
+draw_chapter :: proc(c: ^Ctx, s: Section, y0: f32, live: bool) -> f32 {
 	th := c.th
 	dl := c.dl
 	y := y0
 	switch s {
-	case .Welcome:
-		diri.draw_text_wrapped(dl, t(.Welcome_Title), c.x, y, c.w, 24, 30, th.text, .Semibold)
-		_, hh := diri.measure_text_wrapped(t(.Welcome_Title), c.w, 24, 30, .Semibold)
-		y += hh + 10
-		y += para(c, t(.Welcome_Body), y, th.text_secondary)
-
 	case .Import:
-		y += heading(c, t(.Import_Title), y) + 6
+		y += heading(c, t(.Import_Title), y) + 8
 		if !g.plan_ready {
-			y += para(c, t(.Import_Checking), y, th.text_muted)
+			y += para(c, t(.Import_Checking), y, th.text_secondary)
 			break
 		}
 		if !plan_any(&g.plan) {
 			y += para(c, t(.Import_None), y, th.text_secondary)
 			break
 		}
-		y += para(c, t(.Import_Body), y, th.text_secondary) + 12
+		y += para(c, t(.Import_Body), y, th.text_secondary) + 18
 		for src in Source {
 			if !plan_found(&g.plan, src) do continue
 			y += import_row(c, src, y)
 		}
 
 	case .Look:
-		y += heading(c, t(.Look_Title), y) + 10
-		y += swatch_row(c, y)
-		y += seg_row(c, .Mode, t(.Row_Mode), {t(.Mode_Auto), t(.Mode_Light), t(.Mode_Dark)}, y)
+		y += heading(c, t(.Look_Title), y) + 16
+		y += swatch_row(c, y) + 14
+		y += look_editor(c, y, live)
+
+	case .Layout:
+		y += heading(c, t(.Layout_Title), y) + 14
 		y += seg_row(c, .Side, t(.Row_Sidebar), {t(.Side_Left), t(.Side_Right)}, y)
 		y += seg_row(c, .Density, t(.Row_Density), {t(.Density_Comfortable), t(.Density_Compact)}, y)
 		y += seg_row(c, .Lang, t(.Row_Language), {"English", "Español", "中文"}, y)
 
 	case .Start:
-		y += heading(c, t(.Start_Title), y) + 6
-		y += para(c, t(.Start_Body), y, th.text_secondary) + 14
-		y += seg_control(c, .Start, {t(.Start_Chat), t(.Start_Terminal)}, diri.Rect{c.x, y, 200, 32})
+		y += heading(c, t(.Start_Title), y) + 8
+		y += para(c, t(.Start_Body), y, th.text_secondary) + 20
+		y += seg_control(c, .Start, {t(.Start_Chat), t(.Start_Terminal)}, diri.Rect{c.x, y, 220, 34})
 
 	case .Computer_Use:
-		y += heading(c, t(.Cu_Title), y) + 6
-		y += para(c, t(.Cu_Body), y, th.text_secondary) + 14
+		y += heading(c, t(.Cu_Title), y) + 8
+		y += para(c, t(.Cu_Body), y, th.text_secondary) + 20
 		set_up := g.choices.computer_use == .Set_Up
-		bw := diri.measure_text(t(.Cu_Set_Up), 13) + (set_up ? 52 : 36)
-		br := diri.Rect{c.x, y, bw, 32}
+		not_now := g.choices.computer_use == .Not_Now
+		bw := diri.measure_text(t(.Cu_Set_Up), 13.5) + (set_up ? 54 : 36)
+		br := diri.Rect{c.x, y, bw, 34}
 		hit_add(ID_CU_SET_UP, br)
 		if set_up {
 			sr := diri.rect_scale_center(br, pressed_scale(ID_CU_SET_UP))
 			diri.draw_rect(dl, sr, th.active_fill, sr.h * 0.5, th.border, 1)
 			diri.draw_check_icon(dl, sr.x + 18, sr.y + sr.h * 0.5, th.text)
-			diri.draw_text_centered_y(dl, t(.Cu_Set_Up), sr.x + 30, sr, 12.5, th.text)
+			diri.draw_text_centered_y(dl, t(.Cu_Set_Up), sr.x + 30, sr, 13, th.text)
 		} else {
 			diri.draw_ff_button(dl, br, t(.Cu_Set_Up), .Outline, th, .Default, g.hover_id == ID_CU_SET_UP, g.pressed == ID_CU_SET_UP, false, pressed_scale(ID_CU_SET_UP))
 		}
-		if !set_up {
-			nw := diri.measure_text(t(.Cu_Not_Now), 13) + 32
-			nr := diri.Rect{br.x + br.w + 8, y, nw, 32}
-			hit_add(ID_CU_NOT_NOW, nr)
-			if g.choices.computer_use == .Not_Now {
-				diri.draw_rect(dl, nr, th.hover_fill, nr.h * 0.5)
-				diri.draw_text_center(dl, t(.Cu_Not_Now), nr, 12.5, th.text)
-			} else {
-				diri.draw_ff_button(dl, nr, t(.Cu_Not_Now), .Ghost, th, .Default, g.hover_id == ID_CU_NOT_NOW, g.pressed == ID_CU_NOT_NOW, false, pressed_scale(ID_CU_NOT_NOW))
-			}
+		nw := diri.measure_text(t(.Cu_Not_Now), 13.5) + 32
+		nr := diri.Rect{br.x + br.w + 8, y, nw, 34}
+		hit_add(ID_CU_NOT_NOW, nr)
+		if not_now {
+			diri.draw_rect(dl, nr, th.hover_fill, nr.h * 0.5)
+			diri.draw_text_center(dl, t(.Cu_Not_Now), nr, 13, th.text)
+		} else {
+			diri.draw_ff_button(dl, nr, t(.Cu_Not_Now), .Ghost, th, .Default, g.hover_id == ID_CU_NOT_NOW, g.pressed == ID_CU_NOT_NOW, false, pressed_scale(ID_CU_NOT_NOW))
 		}
-		y += 32
+		y += 34
 		if set_up {
-			y += 10
-			y += para(c, t(.Cu_Will_Set_Up), y, th.text_muted, 12, 17)
+			y += 12
+			y += para(c, t(.Cu_Will_Set_Up), y, th.text_muted, 12.5, 18)
 		}
 
 	case .Tag, .Many, .Events, .Remote:
 		ts := [4]S{.Tag_Title, .Many_Title, .Events_Title, .Remote_Title}
 		bs := [4]S{.Tag_Body, .Many_Body, .Events_Body, .Remote_Body}
 		k := int(s) - int(Section.Tag)
-		y += heading(c, t(ts[k]), y) + 6
-		y += para(c, t(bs[k]), y, th.text_secondary) + 10
+		y += heading(c, t(ts[k]), y) + 8
+		y += para(c, t(bs[k]), y, th.text_secondary) + 14
 		y += replay_button(c, s, y)
 
 	case .More:
-		y += heading(c, t(.More_Title), y) + 12
+		y += heading(c, t(.More_Title), y) + 16
 		keys := [8]struct{ k: string, s: S }{
 			{"⌘K", .K_Palette}, {"⌘T", .K_New}, {"⌘J", .K_Terminal}, {"⌘D", .K_Split},
 			{"⌘P", .K_Folder}, {"⌘Y", .K_History}, {"⌘B", .K_Sidebar}, {"⌘/", .K_Shortcuts},
 		}
 		for it in keys {
-			kr := diri.Rect{c.x, y + 3, 34, 20}
-			diri.draw_rect(dl, kr, diri.Color{0, 0, 0, 0}, 5, th.border_strong, 1)
-			diri.draw_text_center(dl, it.k, kr, 11.5, th.text_secondary)
-			diri.draw_text_centered_y(dl, t(it.s), c.x + 46, diri.Rect{c.x, y, c.w, 26}, BODY_PT, th.text)
-			y += 28
+			kr := diri.Rect{c.x, y + 4, 36, 22}
+			diri.draw_rect(dl, kr, diri.Color{0, 0, 0, 0}, 6, th.border_strong, 1)
+			diri.draw_text_center(dl, it.k, kr, 12, th.text_secondary)
+			diri.draw_text_centered_y(dl, t(it.s), c.x + 50, diri.Rect{c.x, y, c.w, 30}, BODY_PT - 0.5, th.text)
+			y += 32
 		}
-		y += 16
-		for f in ([3]S{.Fact_Survive, .Fact_Panes, .Fact_Usage}) {
-			y += para(c, t(f), y, th.text_secondary) + 6
-		}
-		y += 8
-		y += para(c, t(.Replay_Later), y, th.text_muted, 12, 17) + 22
-		dw := diri.measure_text(t(.Done), 13) + 48
-		dr := diri.Rect{c.x, y, dw, 34}
-		hit_add(ID_DONE_BOTTOM, dr)
-		diri.draw_ff_button(dl, dr, t(.Done), .Primary, th, .Default, g.hover_id == ID_DONE_BOTTOM, g.pressed == ID_DONE_BOTTOM, false, pressed_scale(ID_DONE_BOTTOM))
-		y += 34
+		y += 14
+		y += para(c, t(.Replay_Later), y, th.text_muted, 12.5, 18)
 	}
 	return y - y0
 }
@@ -344,8 +403,8 @@ draw_section :: proc(c: ^Ctx, s: Section, y0: f32) -> f32 {
 replay_button :: proc(c: ^Ctx, s: Section, y: f32) -> f32 {
 	th := c.th
 	label := t(.Replay)
-	bw := diri.measure_text(label, 12.5) + 40
-	r := diri.Rect{c.x - 10, y, bw, 28}
+	bw := diri.measure_text(label, 13) + 40
+	r := diri.Rect{c.x - 10, y, bw, 30}
 	id := ID_REPLAY + int(s)
 	hit_add(id, r)
 	sr := diri.rect_scale_center(r, pressed_scale(id))
@@ -353,71 +412,57 @@ replay_button :: proc(c: ^Ctx, s: Section, y: f32) -> f32 {
 	if hov do diri.draw_rect(c.dl, sr, th.hover_fill, sr.h * 0.5)
 	col := hov ? th.text : th.text_secondary
 	diri.draw_ui_icon(c.dl, .Refresh_Cw_01, sr.x + 18, sr.y + sr.h * 0.5, 12, col)
-	diri.draw_text_centered_y(c.dl, label, sr.x + 30, sr, 12.5, col)
-	return 28
+	diri.draw_text_centered_y(c.dl, label, sr.x + 30, sr, 13, col)
+	return 30
 }
 
+// Name and one count. The count is this Mac's own; the preview never shows the names behind it.
 import_row :: proc(c: ^Ctx, src: Source, y: f32) -> f32 {
 	th := c.th
 	dl := c.dl
 	p := &g.plan
-	title: string
-	detail: string
-	note := ""
-	buf: [160]u8
+	title, count: string
 	switch src {
 	case .Diri1:
 		title = t(.Src_Diri1)
 		live := 0
 		for s in p.diri1.sessions do if !s.archived do live += 1
-		parts: [3]string
-		n := 0
-		if len(p.diri1.sessions) > 0 || len(p.diri1.projects) > 0 {
-			parts[n] = counts_swapped(.Diri1_Detail) ? fmt.tprintf(t(.Diri1_Detail), len(p.diri1.projects), live) : fmt.tprintf(t(.Diri1_Detail), live, len(p.diri1.projects))
-			n += 1
-		}
-		if len(p.diri1_hosts) > 0 { parts[n] = fmt.tprintf(t(.Diri1_Hosts), len(p.diri1_hosts)); n += 1 }
-		if len(p.diri1_notes) > 0 { parts[n] = fmt.tprintf(t(.Diri1_Notes), len(p.diri1_notes)); n += 1 }
-		sep := g.choices.locale == .ZH ? "，" : ", "
-		detail = n == 0 ? "" : parts[0]
-		for i in 1 ..< n do detail = fmt.tprintf("%s%s%s", detail, sep, parts[i])
+		count = fmt.tprintf(t(.Count_Sessions), live)
 	case .History:
 		title = t(.Src_History)
-		pc := p.history.project_count
-		detail = counts_swapped(.History_Detail) ? fmt.tprintf(t(.History_Detail), p.history_convs, pc) : fmt.tprintf(t(.History_Detail), pc, p.history_convs)
-		note = t(.History_Note)
+		count = fmt.tprintf(t(.Count_Convs), p.history_convs)
 	case .Herdr:
 		title = t(.Src_Herdr)
-		detail = counts_swapped(.Herdr_Detail) ? fmt.tprintf(t(.Herdr_Detail), p.herdr_spaces, len(p.herdr)) : fmt.tprintf(t(.Herdr_Detail), len(p.herdr), p.herdr_spaces)
+		count = fmt.tprintf(t(.Count_Panes), len(p.herdr))
 	}
-	_ = buf
-	detail = singular_ones(detail)
+	count = singular_ones(count)
 	on := g.choices.import_on[src]
-	h: f32 = 22 + 18 + (len(note) > 0 ? 17 : 0) + 12
+	h: f32 = 40
 	id := ID_SRC + int(src)
-	rr := diri.Rect{c.x - 10, y - 6, c.w + 20, h}
+	rr := diri.Rect{c.x - 10, y, c.w + 20, h - 4}
 	hit_add(id, rr)
 	if g.hover_id == id do diri.draw_rect(dl, rr, th.hover_fill, 10)
-	diri.draw_ff_checkbox(dl, diri.Rect{c.x, y + 3, 16, 16}, on, th)
+	diri.draw_ff_checkbox(dl, diri.Rect{c.x, y + (h - 4 - 16) * 0.5, 16, 16}, on, th)
+	cwid := diri.measure_text(count, 13)
+	row := diri.Rect{c.x, y, c.w, h - 4}
+	diri.draw_text_centered_y(dl, count, c.x + c.w - cwid, row, 13, th.text_muted)
 	tx := c.x + 28
-	diri.draw_text_centered_y(dl, title, tx, diri.Rect{tx, y, c.w, 22}, 13.5, on ? th.text : th.text_secondary, .Medium)
-	diri.draw_text_ellipsized(dl, detail, tx, diri.Rect{tx, y + 20, c.w - 28, 18}, c.w - 28, 12.5, th.text_secondary)
-	if len(note) > 0 do diri.draw_text_ellipsized(dl, note, tx, diri.Rect{tx, y + 37, c.w - 28, 17}, c.w - 28, 12, th.text_muted)
+	diri.draw_text_ellipsized(dl, title, tx, row, c.w - 28 - cwid - 12, 14, on ? th.text : th.text_secondary, .Medium)
 	return h
 }
 
 swatch_row :: proc(c: ^Ctx, y: f32) -> f32 {
 	th := c.th
 	dl := c.dl
-	row_h: f32 = 40
+	row_h: f32 = 30
 	dark := th.dark
-	n := 6 + (g.choices.custom_count > 0 ? 1 : 0) + 1
-	sw: f32 = 22
+	n := 6 + (g.choices.custom ? 1 : 0)
+	sw: f32 = 24
 	gap: f32 = 10
-	total := f32(n) * sw + f32(n - 1) * gap
-	x := c.x + c.w - total
-	label := t(.Row_Theme)
+	x := c.x + 1
+	label := ""
 	preset_names := [6]diri.Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
+	if !g.choices.custom do label = diri.tr(g.choices.locale, preset_names[int(g.choices.preset)])
 	for i in 0 ..< n {
 		r := diri.Rect{x + f32(i) * (sw + gap), y + (row_h - sw) * 0.5, sw, sw}
 		hr := diri.rect_inset(r, -4)
@@ -428,33 +473,27 @@ swatch_row :: proc(c: ^Ctx, y: f32) -> f32 {
 			sel := !g.choices.custom && int(g.choices.preset) == i
 			diri.theme_swatch_paint(dl, r, diri.opaque_color(bt.surfaces[1]), bt.primary_bg, sel, g.hover_id == id, th)
 			if g.hover_id == id do label = diri.tr(g.choices.locale, preset_names[i])
-		} else if i == 6 && g.choices.custom_count > 0 {
+		} else {
 			id := ID_SWATCH_CUSTOM
 			hit_add(id, hr)
 			seed := g.choices.custom_theme.seed
 			dt := diri.theme_derive(seed, resolved_dark(seed.mode))
-			diri.theme_swatch_paint(dl, r, diri.opaque_color(dt.surfaces[0]), dt.primary_bg, g.choices.custom, g.hover_id == id, th)
-			if g.hover_id == id do label = g.choices.custom ? t(.Edit_Theme) : diri.custom_theme_name(&g.choices.custom_theme)
-		} else {
-			id := ID_SWATCH_PLUS
-			hit_add(id, hr)
-			hov := g.hover_id == id
-			diri.draw_rect(dl, r, hov ? th.hover_fill : diri.Color{0, 0, 0, 0}, r.w * 0.5, hov ? th.border_strong : th.border, 1)
-			diri.draw_plus_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, hov ? th.text : th.text_muted, 4.0)
-			if hov do label = t(.New_Theme)
+			diri.theme_swatch_paint(dl, r, diri.opaque_color(dt.surfaces[0]), dt.primary_bg, true, g.hover_id == id, th)
+			label = t(.Your_Theme)
 		}
 	}
-	diri.draw_text_centered_y(dl, label, c.x, diri.Rect{c.x, y, x - c.x - 8, row_h}, BODY_PT, th.text_secondary)
-	return row_h + 4
+	lx := x + f32(n) * (sw + gap) + 6
+	diri.draw_text_centered_y(dl, label, lx, diri.Rect{lx, y, c.x + c.w - lx, row_h}, 13, th.text_muted)
+	return row_h
 }
 
 seg_row :: proc(c: ^Ctx, s: Seg, label: string, opts: []string, y: f32) -> f32 {
-	row_h: f32 = 44
+	row_h: f32 = 48
 	n := f32(len(opts))
 	widest: f32 = 0
 	for o in opts do widest = max(widest, diri.measure_text(o, 12.5))
-	sw := min(c.w * 0.66, max(n * 64, n * (widest + 22)) + 6)
-	r := diri.Rect{c.x + c.w - sw, y + 6, sw, 32}
+	sw := min(c.w * 0.68, max(n * 64, n * (widest + 24)) + 6)
+	r := diri.Rect{c.x + c.w - sw, y + 7, sw, 34}
 	diri.draw_text_centered_y(c.dl, label, c.x, diri.Rect{c.x, y, r.x - c.x - 8, row_h}, BODY_PT, c.th.text_secondary)
 	_ = seg_control(c, s, opts, r)
 	return row_h
@@ -467,6 +506,65 @@ seg_control :: proc(c: ^Ctx, s: Seg, opts: []string, r: diri.Rect) -> f32 {
 	}
 	diri.draw_ff_tabs(c.dl, r, opts, seg_value(s), g.seg[s].value, nil, c.th, .Default)
 	return r.h
+}
+
+// ── The theme editor, inline ─────────────────────────────────────────────────
+// Odin's own harmony editor, open whenever the Look chapter is. It draws as a floating panel
+// at a fixed spot; here it is drawn there, then moved into the column, with its name field,
+// panel background and Cancel/Done trimmed away. Touching it makes the theme your own.
+
+TE_TOP_AT :: f32(56) // te_geom's panel y when the window is tall
+TE_CANVAS_Y :: TE_TOP_AT + diri.TE_PAD + 34 + 12
+LOOK_EDITOR_H :: diri.TE_CANVAS_H + 12 + 32 + 10 + diri.TE_SL_H * 3 + diri.TE_SL_GAP * 2 + 4
+
+// The width/height handed to Odin's editor so its panel's content lines up with the column.
+editor_space :: proc() -> (w, h: f32) {
+	return COL_X - diri.TE_PAD + diri.TE_W + 20, 4000
+}
+
+look_editor :: proc(c: ^Ctx, y: f32, live: bool) -> f32 {
+	if !live || g.measuring || !diri.theme_editor_is_open() do return LOOK_EDITOR_H
+	dl := c.dl
+	ew, eh := editor_space()
+	dy := y - TE_CANVAS_Y
+	c0 := dl.count
+	ime: [4]f32
+	old := dl.clip
+	_ = diri.theme_editor_draw(dl, g.dapp, c.th, ew, eh, g.dt, &ime)
+	dl.clip = old
+	panel := diri.Rect{COL_X - diri.TE_PAD, TE_TOP_AT, diri.TE_W, 0}
+	vis := diri.Rect{COL_X - 12, y - 10, diri.TE_W - diri.TE_PAD * 2 + 24, LOOK_EDITOR_H + 14}
+	for i in c0 ..< dl.count {
+		q := &dl.quads[i]
+		// The panel's own surface, shadow and underlay span the whole panel width.
+		if q.w >= panel.w * 0.94 && q.x <= panel.x + 12 {
+			q.a = 0
+			q.border_a = 0
+			continue
+		}
+		q.y += dy
+		q.fade_y0 += dy
+		q.fade_y1 += dy
+		if q.clip_w != 0 {
+			q.clip_y += dy
+			r := rect_intersect(diri.Rect{q.clip_x, q.clip_y, q.clip_w, q.clip_h}, vis)
+			q.clip_x, q.clip_y, q.clip_w, q.clip_h = r.x, r.y, max(r.w, 0.01), max(r.h, 0.01)
+		} else {
+			q.clip_x, q.clip_y, q.clip_w, q.clip_h = vis.x, vis.y, vis.w, vis.h
+		}
+	}
+	g.editor_dy = dy
+	g.editor_vis = vis
+	return LOOK_EDITOR_H
+}
+
+@(private = "file")
+rect_intersect :: proc(a, b: diri.Rect) -> diri.Rect {
+	x0 := max(a.x, b.x)
+	y0 := max(a.y, b.y)
+	x1 := min(a.x + a.w, b.x + b.w)
+	y1 := min(a.y + a.h, b.y + b.h)
+	return diri.Rect{x0, y0, x1 - x0, y1 - y0}
 }
 
 // "1 hosts" → "1 host". The count templates are plural; English and Spanish need the singular

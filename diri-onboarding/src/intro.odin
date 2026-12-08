@@ -1,0 +1,348 @@
+package onboarding
+
+import "core:math"
+import "core:os"
+import diri "../../diri-odin/src"
+
+// The first launch: a field of dots. A ripple runs out from the middle, the dots under the
+// wordmark light up and settle, a chord lands as they lock, then the field dissolves into the
+// first chapter. About 4.7 s; any key or click skips to the dissolve. Reduce Motion gets a
+// plain fade of the settled mark. The sound is synthesized here, nothing is bundled.
+
+INTRO_RIPPLE :: f32(0.15) // ring leaves the centre
+INTRO_LOCK :: f32(2.3) // last mark dot settles; the chord lands
+INTRO_DISSOLVE :: f32(3.55)
+INTRO_LEN :: f32(4.75)
+INTRO_REDUCED_LEN :: f32(2.6)
+
+// "diri" on an 11-row dot grid: d, i, r, i with one empty column between letters.
+@(private = "file")
+MARK_ROWS := [11]string{
+	"....#.........",
+	"....#.........",
+	"....#.#......#",
+	"....#.........",
+	".####.#.#.##.#",
+	"#...#.#.##...#",
+	"#...#.#.#....#",
+	"#...#.#.#....#",
+	"#...#.#.#....#",
+	"#...#.#.#....#",
+	".####.#.#....#",
+}
+MARK_W :: 14
+MARK_H :: 11
+
+@(private = "file")
+mark_on :: proc(cx, cy: int) -> bool {
+	if cx < 0 || cy < 0 || cx >= MARK_W || cy >= MARK_H do return false
+	return MARK_ROWS[cy][cx] == '#'
+}
+
+// Stable per-dot noise in 0..1.
+@(private = "file")
+hash01 :: proc(x, y: int) -> f32 {
+	h := u32(x) * 374761393 + u32(y) * 668265263
+	h = (h ~ (h >> 13)) * 1274126177
+	h = h ~ (h >> 16)
+	return f32(h & 0xffff) / 65535
+}
+
+@(private = "file")
+smooth :: proc(x: f32) -> f32 {
+	c := clamp(x, 0, 1)
+	return c * c * (3 - 2 * c)
+}
+
+intro_len :: proc() -> f32 {
+	return g.reduce ? INTRO_REDUCED_LEN : INTRO_LEN
+}
+
+// When the page underneath starts to show.
+intro_reveal_at :: proc() -> f32 {
+	return g.reduce ? 1.7 : INTRO_DISSOLVE + 0.4
+}
+
+// Skipping lands at the start of the dissolve, so it never cuts.
+intro_skip :: proc() {
+	target := g.reduce ? f32(1.7) : INTRO_DISSOLVE
+	if g.intro_t < target do g.intro_t = target
+	g.audio_fade = true
+}
+
+// Draws the cover over the page (once the reveal starts) and the dots.
+intro_draw :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h, t: f32) {
+	bg := th.surfaces[0]
+	bg[3] = 1
+	reveal := intro_reveal_at()
+	veil := 1 - ease_out((t - reveal) / 0.7)
+	if veil > 0 {
+		c := bg
+		c[3] = veil
+		diri.draw_rect(dl, diri.Rect{-2, -2, w + 4, h + 4}, c, 0)
+	}
+
+	// The grid scales with the window so the dot count stays near 2300.
+	s := max(f32(20), math.round(math.sqrt(w * h / 2300)))
+	cols := int(w / s) + 2
+	rows := int(h / s) + 2
+	ox := (w - f32(cols - 1) * s) * 0.5
+	oy := (h - f32(rows - 1) * s) * 0.5
+	ccol := cols / 2
+	crow := rows / 2
+	mx0 := ccol - MARK_W / 2 // mark's top-left cell, slightly above centre
+	my0 := crow - MARK_H / 2 - 1
+	cx := ox + f32(ccol) * s
+	cy := oy + f32(crow) * s
+	maxd := math.sqrt(w * w + h * h) * 0.5
+	speed := maxd / 1.25
+	band := s * 4.5
+	ink := th.text
+
+	for j in 0 ..< rows {
+		for i in 0 ..< cols {
+			px := ox + f32(i) * s
+			py := oy + f32(j) * s
+			dx, dy := px - cx, py - cy
+			d := math.sqrt(dx * dx + dy * dy)
+			dn := d / maxd
+			in_mark := mark_on(i - mx0, j - my0)
+			n := hash01(i, j)
+
+			fa, fr: f32 // field alpha and radius
+			ma: f32 // mark progress
+			if g.reduce {
+				fa = 0.07 * smooth(t / 0.6)
+				fr = s * 0.07
+				if in_mark do ma = smooth(t / 0.6)
+				out := smooth((t - 1.6) / 0.6)
+				fa *= 1 - out
+				ma *= 1 - out
+			} else {
+				// First ring: lights the field as it passes.
+				r1 := (t - INTRO_RIPPLE) * speed
+				bump := math.exp(-((d - r1) / band) * ((d - r1) / band))
+				passed := clamp((r1 - d) / (s * 3), 0, 1)
+				// Second, softer ring when the mark locks.
+				r2 := (t - INTRO_LOCK) * speed * 1.3
+				bump2 := t > INTRO_LOCK ? math.exp(-((d - r2) / band) * ((d - r2) / band)) * 0.4 : 0
+				shimmer := 0.02 * math.sin(f32(i + j) * 0.55 - t * 3.2) * smooth((t - INTRO_LOCK) / 0.6)
+				fa = 0.075 * passed + 0.5 * bump + 0.28 * bump2 + shimmer
+				fr = s * (0.07 + 0.09 * bump + 0.05 * bump2)
+				if in_mark {
+					t0 := f32(0.95) + 0.65 * clamp(d / (s * 9), 0, 1) + 0.12 * n
+					ma = ease_out((t - t0) / 0.5)
+				}
+				// Dissolve: the field goes from the middle out, the mark a beat later.
+				fout := smooth((t - (INTRO_DISSOLVE + 0.1 + 0.4 * dn)) / 0.35)
+				fa *= 1 - fout
+				fr *= 1 - 0.5 * fout
+				if in_mark {
+					mout := ease_out((t - (INTRO_DISSOLVE + 0.22 * n)) / 0.32)
+					ma *= 1 - mout
+				}
+			}
+			a := fa + (1 - fa) * ma
+			r := fr + (s * 0.3 - fr) * ma
+			if a < 0.01 || r < 0.3 do continue
+			col := ink
+			col[3] *= clamp(a, 0, 1)
+			diri.draw_rect(dl, diri.Rect{px - r, py - r, r * 2, r * 2}, col, r)
+		}
+	}
+}
+
+// The speaker in the corner during the intro. Muted shows a dotted slash, in the intro's voice.
+intro_mute_rect :: proc(w, h: f32) -> diri.Rect {
+	return diri.Rect{w - 52, h - 52, 32, 32}
+}
+
+intro_draw_mute :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h: f32, a: f32) {
+	r := intro_mute_rect(w, h)
+	hov := g.hover_id == ID_MUTE
+	if hov do diri.draw_rect(dl, r, diri.Color{th.hover_fill[0], th.hover_fill[1], th.hover_fill[2], th.hover_fill[3] * a}, r.h * 0.5)
+	col := hov ? th.text : th.text_muted
+	col[3] *= a
+	diri.draw_ui_icon(dl, .Volume_Max, r.x + r.w * 0.5, r.y + r.h * 0.5, 14, col)
+	if g.muted {
+		for k in 0 ..< 5 {
+			f := f32(k) / 4
+			x := r.x + 9 + f * 14
+			y := r.y + 9 + f * 14
+			diri.draw_rect(dl, diri.Rect{x - 1.25, y - 1.25, 2.5, 2.5}, col, 1.25)
+		}
+	}
+}
+
+// ── Sound ────────────────────────────────────────────────────────────────────
+// A D major add9 world: bell notes climb with the ripple, a soft pad swells underneath, and a
+// strummed chord with a low D lands when the mark locks. A small Schroeder reverb gives it room.
+
+SYNTH_RATE :: 48000
+SYNTH_LEN :: f32(5.4)
+
+@(private = "file")
+TAU :: f32(math.TAU)
+
+@(private = "file")
+bell :: proc(out: []f32, rate: f32, at, f, gain, pan: f32, decay: f32 = 0.9) {
+	start := int(at * rate)
+	n := int(min(decay * 5, SYNTH_LEN - at) * rate)
+	gl := gain * math.sqrt(0.5 * (1 - pan))
+	gr := gain * math.sqrt(0.5 * (1 + pan))
+	for k in 0 ..< n {
+		i := start + k
+		if i * 2 + 1 >= len(out) do break
+		tt := f32(k) / rate
+		att := min(1, tt / 0.004)
+		v := math.sin(TAU * f * tt) * math.exp(-tt / decay)
+		v += 0.22 * math.sin(TAU * f * 2.76 * tt) * math.exp(-tt / (decay * 0.28))
+		v += 0.08 * math.sin(TAU * f * 5.4 * tt) * math.exp(-tt / (decay * 0.12))
+		v *= att
+		out[i * 2] += v * gl
+		out[i * 2 + 1] += v * gr
+	}
+}
+
+@(private = "file")
+pad :: proc(out: []f32, rate: f32, f, gain, from, rise, until: f32) {
+	n := len(out) / 2
+	for i in 0 ..< n {
+		tt := f32(i) / rate
+		if tt < from do continue
+		env := smooth((tt - from) / rise) * (1 - smooth((tt - until) / (SYNTH_LEN - until)))
+		if env <= 0 do continue
+		x := tt - from
+		l := math.sin(TAU * f * 0.9985 * x) + 0.3 * math.sin(TAU * f * 2 * x) + 0.1 * math.sin(TAU * f * 3 * x)
+		r := math.sin(TAU * f * 1.0015 * x + 0.7) + 0.3 * math.sin(TAU * f * 2 * x + 0.3) + 0.1 * math.sin(TAU * f * 3 * x)
+		out[i * 2] += l * gain * env
+		out[i * 2 + 1] += r * gain * env
+	}
+}
+
+@(private = "file")
+reverb :: proc(out: []f32, rate: f32, wet: f32) {
+	n := len(out) / 2
+	comb_ms := [2][4]f32{{29.7, 37.1, 41.1, 43.7}, {30.5, 36.3, 40.3, 44.9}}
+	for ch in 0 ..< 2 {
+		dry := make([]f32, n, context.temp_allocator)
+		acc := make([]f32, n, context.temp_allocator)
+		for i in 0 ..< n do dry[i] = out[i * 2 + ch]
+		for ms in comb_ms[ch] {
+			d := int(ms * 0.001 * rate)
+			buf := make([]f32, d, context.temp_allocator)
+			p := 0
+			for i in 0 ..< n {
+				y := buf[p]
+				buf[p] = dry[i] + y * 0.82
+				acc[i] += y * 0.25
+				p = (p + 1) % d
+			}
+		}
+		for ms in ([2]f32{5.0, 1.7}) {
+			d := int(ms * 0.001 * rate)
+			buf := make([]f32, d, context.temp_allocator)
+			p := 0
+			for i in 0 ..< n {
+				x := acc[i]
+				y := buf[p] - 0.7 * x
+				buf[p] = x + 0.7 * y
+				acc[i] = y
+				p = (p + 1) % d
+			}
+		}
+		for i in 0 ..< n do out[i * 2 + ch] = dry[i] + acc[i] * wet
+	}
+}
+
+// Interleaved stereo float32 at SYNTH_RATE. The timings match the dots above.
+synth_intro :: proc(allocator := context.allocator) -> []f32 {
+	rate := f32(SYNTH_RATE)
+	n := int(SYNTH_LEN * rate)
+	out := make([]f32, n * 2, allocator)
+
+	D2 :: f32(73.42)
+	D3 :: f32(146.83)
+	A3 :: f32(220.0)
+	D4 :: f32(293.66)
+	FS4 :: f32(369.99)
+	A4 :: f32(440.0)
+	D5 :: f32(587.33)
+	E5 :: f32(659.26)
+	FS5 :: f32(739.99)
+	A5 :: f32(880.0)
+	CS6 :: f32(1108.73)
+	D6 :: f32(1174.66)
+
+	// Pad under everything.
+	pad(out, rate, D3, 0.045, 0.15, 1.9, 3.9)
+	pad(out, rate, A3, 0.035, 0.3, 1.9, 3.9)
+	pad(out, rate, FS4, 0.018, INTRO_LOCK, 0.4, 3.9)
+	// The ripple: four bells climbing, alternating sides.
+	ripple := [4]f32{D5, FS5, A5, CS6}
+	for f, k in ripple {
+		bell(out, rate, 0.32 + f32(k) * 0.27, f, 0.10 - f32(k) * 0.012, k % 2 == 0 ? -0.45 : 0.45, 0.8)
+	}
+	// The lock: a strummed chord and a low D.
+	chord := [4]f32{D4, FS4, A4, E5}
+	for f, k in chord {
+		bell(out, rate, INTRO_LOCK + f32(k) * 0.018, f, 0.075, -0.3 + f32(k) * 0.2, 1.9)
+	}
+	bell(out, rate, INTRO_LOCK, D2, 0.16, 0, 2.2)
+	// The dissolve: two quiet high notes.
+	bell(out, rate, INTRO_DISSOLVE + 0.15, A5, 0.035, 0.5, 0.7)
+	bell(out, rate, INTRO_DISSOLVE + 0.42, D6, 0.03, -0.5, 0.7)
+
+	reverb(out, rate, 0.35)
+
+	// Fade the tail, soften peaks, normalise to about -7 dBFS.
+	peak: f32 = 0
+	for i in 0 ..< n {
+		tt := f32(i) / rate
+		fade := 1 - smooth((tt - (SYNTH_LEN - 0.8)) / 0.8)
+		for ch in 0 ..< 2 {
+			v := math.tanh(out[i * 2 + ch] * fade * 1.2)
+			out[i * 2 + ch] = v
+			peak = max(peak, abs(v))
+		}
+	}
+	if peak > 0 {
+		k := 0.45 / peak
+		for i in 0 ..< len(out) do out[i] *= k
+	}
+	free_all(context.temp_allocator)
+	return out
+}
+
+// 16-bit PCM WAV, for checking the sound outside the app (render mode only).
+write_wav :: proc(path: string, samples: []f32, rate: int) -> bool {
+	frames := len(samples) / 2
+	data := make([]u8, 44 + frames * 4, context.temp_allocator)
+	put32 :: proc(b: []u8, at: int, v: u32) {
+		b[at] = u8(v)
+		b[at + 1] = u8(v >> 8)
+		b[at + 2] = u8(v >> 16)
+		b[at + 3] = u8(v >> 24)
+	}
+	put16 :: proc(b: []u8, at: int, v: u16) {
+		b[at] = u8(v)
+		b[at + 1] = u8(v >> 8)
+	}
+	copy(data[0:], "RIFF")
+	put32(data, 4, u32(36 + frames * 4))
+	copy(data[8:], "WAVEfmt ")
+	put32(data, 16, 16)
+	put16(data, 20, 1)
+	put16(data, 22, 2)
+	put32(data, 24, u32(rate))
+	put32(data, 28, u32(rate * 4))
+	put16(data, 32, 4)
+	put16(data, 34, 16)
+	copy(data[36:], "data")
+	put32(data, 40, u32(frames * 4))
+	for i in 0 ..< len(samples) {
+		v := i16(clamp(samples[i], -1, 1) * 32767)
+		put16(data, 44 + i * 2, transmute(u16)v)
+	}
+	return os.write_entire_file(path, data) == nil
+}

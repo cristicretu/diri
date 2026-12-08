@@ -28,31 +28,32 @@ r_png :: proc(r: ^R, dl: ^diri.Draw_List, name: string, w, h: f32, th: ^diri.The
 	}
 }
 
+// One real frame of the app, through the same app_frame the window runs.
 @(private = "file")
-r_page :: proc(r: ^R, w, h: f32) -> (diri.Draw_List, diri.Theme) {
+r_frame :: proc(r: ^R, events: []diri.Event, dt: f32) -> (diri.Draw_List, diri.Theme) {
 	dl := diri.Draw_List{quads = r.quads, cap = r.cap}
-	th := current_theme()
-	g.hit_n = 0
-	_ = draw_page(&dl, &th, w, h)
-	if diri.theme_editor_is_open() {
-		ime: [4]f32
-		_ = diri.theme_editor_draw(&dl, g.dapp, &th, editor_w(w), h, 1, &ime)
-	}
-	return dl, th
+	ime: [4]f32
+	_ = app_frame(&dl, events, RENDER_W, RENDER_H, dt, &ime)
+	return dl, current_theme()
 }
 
-// Scrolls `s` to the reading line, settles the scene at `tt`, renders.
+// Lets transitions and springs finish.
 @(private = "file")
-r_section :: proc(r: ^R, s: Section, tt: f32, name: string) {
-	g.view_h = RENDER_H
-	_, _ = r_page(r, RENDER_W, RENDER_H) // layout
-	g.scroll = clamp(section_scroll_for(s), 0, max_scroll())
-	_, _ = r_page(r, RENDER_W, RENDER_H)
+r_settle :: proc(r: ^R) {
+	for _ in 0 ..< 40 do _, _ = r_frame(r, nil, 1.0 / 60)
+	free_all(context.temp_allocator)
+}
+
+// Goes to chapter `s`, settles, holds the scene at `tt`, renders.
+@(private = "file")
+r_section :: proc(r: ^R, s: Section, tt: f32, name_tmp: string) {
+	name := strings.clone(name_tmp)
+	defer delete(name)
 	set_section(s)
+	r_settle(r)
 	g.scene_t = tt
 	g.fade_t = 10
-	for sg in Seg do g.seg[sg] = diri.spring_init(f32(seg_value(sg)))
-	dl, th := r_page(r, RENDER_W, RENDER_H)
+	dl, th := r_frame(r, nil, 0.0001)
 	r_png(r, &dl, name, RENDER_W, RENDER_H, &th)
 	free_all(context.temp_allocator)
 }
@@ -79,28 +80,82 @@ render_main :: proc(out: string) -> int {
 	r.out = out
 	g.plan = plan_scan(g.home)
 	g.plan_ready = true
+	g.reduce = false
 
-	// Every section, dark and light.
+	g.intro_on = false
+	g.view_h = RENDER_H
+
+	// The intro, frame by frame at 25 fps, plus its sound.
+	{
+		g.choices.mode = .Dark
+		dir := fmt.aprintf("%s/frames-Intro", out)
+		defer delete(dir)
+		os.make_directory(dir)
+		set_section(.Import)
+		g.ch_prev = .Import
+		g.intro_on = true
+		g.intro_t = 0
+		i := 0
+		for g.intro_on {
+			dl, th := r_frame(&r, nil, i == 0 ? 0 : 1.0 / 25)
+			r_png(&r, &dl, fmt.tprintf("frames-Intro/f%03d", i), RENDER_W, RENDER_H, &th)
+			free_all(context.temp_allocator)
+			i += 1
+		}
+		samples := synth_intro()
+		_ = write_wav(fmt.tprintf("%s/intro.wav", out), samples, SYNTH_RATE)
+		delete(samples)
+	}
+
+	// Every chapter, dark and light.
 	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
 		g.choices.mode = mode
 		mn := mode == .Dark ? "dark" : "light"
 		for s in Section {
 			sc := scene_for(s)
-			tt := SCENE_LEN[sc] > 0 ? SCENE_KEYS[sc][2] : 0
-			r_section(&r, s, tt, fmt.tprintf("section-%s-%s", SECTION_NAME[s], mn))
+			tt := SCENE_LEN[sc] > 0 ? SCENE_KEYS[sc][2] : 3
+			r_section(&r, s, tt, fmt.tprintf("chapter-%02d-%s-%s", int(s) + 1, SECTION_NAME[s], mn))
+			if s == .Look do set_section(.Layout) // leave Look so its editor reopens in the new mode
 		}
+		set_section(.Import)
+		r_settle(&r)
 	}
 
-	// Variants of the setup choices.
+	// A theme made in the inline editor: drag the main colour across the canvas.
+	g.choices = choices_default()
+	g.choices.mode = .Dark
+	set_section(.Look)
+	r_settle(&r)
+	{
+		v := g.editor_vis
+		x0 := v.x + 12 + diri.g_te.seed.pts[0][0] * (v.w - 24)
+		y0 := v.y + 10 + (1 - diri.g_te.seed.pts[0][1]) * diri.TE_CANVAS_H
+		evs := [?]diri.Event{
+			{kind = .Mouse_Move, x = x0, y = y0},
+			{kind = .Mouse_Down, x = x0, y = y0},
+			{kind = .Mouse_Move, x = v.x + v.w * 0.18, y = v.y + 70},
+			{kind = .Mouse_Up, x = v.x + v.w * 0.18, y = v.y + 70},
+		}
+		for e in evs do _, _ = r_frame(&r, {e}, 1.0 / 60)
+		r_settle(&r)
+		dl, th := r_frame(&r, nil, 0.0001)
+		r_png(&r, &dl, "variant-look-own-theme-dark", RENDER_W, RENDER_H, &th)
+		free_all(context.temp_allocator)
+	}
+	set_section(.Layout)
+	r_settle(&r)
+
+	// Other choices, seen where they matter.
+	g.choices = choices_default()
 	g.choices.mode = .Dark
 	g.choices.preset = .Tokyo_Night
 	g.choices.sidebar_right = true
 	g.choices.compact = true
-	r_section(&r, .Look, 0, "variant-look-tokyo-right-compact-dark")
+	r_section(&r, .Layout, 0, "variant-layout-tokyo-right-compact-dark")
 	g.choices = choices_default()
 	g.choices.mode = .Light
 	g.choices.locale = .ES
-	r_section(&r, .Look, 0, "variant-look-es-light")
+	r_section(&r, .Layout, 0, "variant-layout-es-light")
 	g.choices.locale = .ZH
 	g.choices.mode = .Dark
 	r_section(&r, .Tag, SCENE_KEYS[.Tag][3], "variant-tag-zh-dark")
@@ -113,12 +168,15 @@ render_main :: proc(out: string) -> int {
 	r_section(&r, .Computer_Use, SCENE_KEYS[.Computer_Use][2], "variant-cu-set-up-dark")
 	g.choices.computer_use = .Unset
 
-	// The theme editor open over the page, previewing live.
-	open_theme_editor()
-	r_section(&r, .Look, 0, "variant-theme-editor-dark")
-	diri.g_te.open = false
-	diri.g_themes.preview_on = false
-	g.editor_open = false
+	// A chapter change caught mid-way.
+	set_section(.Tag)
+	r_settle(&r)
+	go_chapter(1)
+	for k in 0 ..< 5 {
+		dl, th := r_frame(&r, nil, k == 0 ? 0.0001 : 0.05)
+		r_png(&r, &dl, fmt.tprintf("transition-%d", k), RENDER_W, RENDER_H, &th)
+		free_all(context.temp_allocator)
+	}
 
 	// Still strips and frames of each demo.
 	strip_w := 4 * (MOCK_W + 24) + 24

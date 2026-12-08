@@ -8,6 +8,13 @@ import diri "../../diri-odin/src"
 
 S :: enum {
 	Done,
+	Continue,
+	Back,
+	Layout_Title,
+	Your_Theme,
+	Count_Sessions,     // "%d sessions"
+	Count_Convs,        // "%d conversations"
+	Count_Panes,        // "%d panes"
 	Welcome_Title,
 	Welcome_Body,
 
@@ -121,6 +128,7 @@ S :: enum {
 	M_Row_Signup,
 	M_Settings,
 	M_Ev_Reply,
+	M_Row_Mobile,
 }
 
 T :: [S]string
@@ -131,7 +139,7 @@ COPY_EN :: T{
 	.Welcome_Body = "Diri runs your coding agents side by side. Set it up below, or press Done and start. Everything here can be changed later in Settings.",
 
 	.Import_Title = "Bring your work over",
-	.Import_Body = "Found on this Mac. Nothing is moved or changed; Diri reads it and adds what you keep checked.",
+	.Import_Body = "Diri only reads these. Nothing there changes.",
 	.Import_None = "Nothing to bring over from this Mac.",
 	.Import_Checking = "Looking on this Mac…",
 	.Src_Diri1 = "Diri 1.0",
@@ -161,24 +169,24 @@ COPY_EN :: T{
 	.Edit_Theme = "Edit your theme",
 
 	.Start_Title = "Chats or terminals",
-	.Start_Body = "An agent can run in a chat, or in a terminal exactly as it runs in your shell. Pick what a new session opens as. The other is always one shortcut away.",
+	.Start_Body = "Pick what a new session opens as. The other is a shortcut away.",
 	.Start_Chat = "Chat",
 	.Start_Terminal = "Terminal",
 
 	.Cu_Title = "Let agents use your Mac",
-	.Cu_Body = "Any agent can look at the screen, click and type in the apps you allow. Setting it up downloads a small helper and asks macOS for Accessibility and Screen Recording.",
+	.Cu_Body = "Agents can see the screen, click and type in the apps you allow.",
 	.Cu_Set_Up = "Set up",
 	.Cu_Not_Now = "Not now",
-	.Cu_Will_Set_Up = "Diri sets this up when it next opens.",
+	.Cu_Will_Set_Up = "Diri downloads a small helper next time it opens, and macOS asks for Accessibility and Screen Recording.",
 
 	.Tag_Title = "Tag another agent",
-	.Tag_Body = "Type @ and a name. The agent you tag reads the thread and answers in it, like a group chat. Its own session sits under this one in the sidebar.",
+	.Tag_Body = "Type @ and a name. That agent answers in the same chat.",
 	.Many_Title = "One agent, many sessions",
-	.Many_Body = "Ask an agent to split the work. It opens sessions of its own, waits for them, and gets their results back.",
-	.Events_Title = "Start agents on a schedule or an event",
-	.Events_Body = "Run a command every half hour, watch a folder or a branch, or take webhooks from GitHub, Linear, Sentry, Vercel and Slack. When something changes, an agent starts with what happened. Settings › Events.",
+	.Many_Body = "Ask an agent to split the work. It runs the parts and reports back.",
+	.Events_Title = "Start agents on events",
+	.Events_Body = "Run a check every half hour, or listen for a webhook. When it fires, an agent starts.",
 	.Remote_Title = "Run on another machine",
-	.Remote_Body = "Add any host you can reach over ssh. Sessions there keep running when you close Diri or your Mac sleeps.",
+	.Remote_Body = "Any host you reach over ssh. Sessions keep running when your Mac sleeps.",
 	.Replay = "Replay",
 
 	.More_Title = "Worth knowing",
@@ -239,6 +247,14 @@ COPY_EN :: T{
 	.M_Row_Signup = "Signup form check",
 	.M_Settings = "Settings",
 	.M_Ev_Reply = "auth/callback.test.ts still expected the old redirect. Updated it; all 43 pass.",
+	.Continue = "Continue",
+	.Back = "Back",
+	.Layout_Title = "Layout and language",
+	.Count_Sessions = "%d sessions",
+	.Count_Convs = "%d conversations",
+	.Count_Panes = "%d panes",
+	.M_Row_Mobile = "Offline mode",
+	.Your_Theme = "Your theme",
 }
 
 COPY_ES :: T{
@@ -247,7 +263,7 @@ COPY_ES :: T{
 	.Welcome_Body = "Diri ejecuta tus agentes de programación uno al lado del otro. Configúralo aquí abajo o pulsa Listo y empieza. Todo se puede cambiar después en Ajustes.",
 
 	.Import_Title = "Trae tu trabajo",
-	.Import_Body = "Encontrado en este Mac. No se mueve ni se cambia nada; Diri lo lee y añade lo que dejes marcado.",
+	.Import_Body = "Diri solo los lee. No se cambia nada.",
 	.Import_None = "No hay nada que traer de este Mac.",
 	.Import_Checking = "Buscando en este Mac…",
 	.Src_Diri1 = "Diri 1.0",
@@ -277,24 +293,24 @@ COPY_ES :: T{
 	.Edit_Theme = "Editar tu tema",
 
 	.Start_Title = "Chats o terminales",
-	.Start_Body = "Un agente puede ejecutarse en un chat o en una terminal, tal como lo hace en tu shell. Elige cómo se abre una sesión nueva. La otra opción está siempre a un atajo.",
+	.Start_Body = "Elige cómo se abre una sesión nueva. La otra opción está a un atajo.",
 	.Start_Chat = "Chat",
 	.Start_Terminal = "Terminal",
 
 	.Cu_Title = "Deja que los agentes usen tu Mac",
-	.Cu_Body = "Cualquier agente puede mirar la pantalla, hacer clic y escribir en las apps que permitas. Configurarlo descarga un pequeño ayudante y pide a macOS Accesibilidad y Grabación de pantalla.",
+	.Cu_Body = "Los agentes pueden ver la pantalla, hacer clic y escribir en las apps que permitas.",
 	.Cu_Set_Up = "Configurar",
 	.Cu_Not_Now = "Ahora no",
-	.Cu_Will_Set_Up = "Diri lo configura la próxima vez que se abra.",
+	.Cu_Will_Set_Up = "Diri descargará un pequeño ayudante al abrirse, y macOS pedirá Accesibilidad y Grabación de pantalla.",
 
 	.Tag_Title = "Etiqueta a otro agente",
-	.Tag_Body = "Escribe @ y un nombre. El agente etiquetado lee el hilo y responde en él, como en un chat de grupo. Su propia sesión queda debajo de esta en la barra lateral.",
+	.Tag_Body = "Escribe @ y un nombre. Ese agente responde en el mismo chat.",
 	.Many_Title = "Un agente, muchas sesiones",
-	.Many_Body = "Pide a un agente que reparta el trabajo. Abre sus propias sesiones, las espera y recibe sus resultados.",
-	.Events_Title = "Inicia agentes con un horario o un evento",
-	.Events_Body = "Ejecuta un comando cada media hora, vigila una carpeta o una rama, o recibe webhooks de GitHub, Linear, Sentry, Vercel y Slack. Cuando algo cambia, un agente empieza con lo que pasó. Ajustes › Eventos.",
+	.Many_Body = "Pide a un agente que reparta el trabajo. Ejecuta las partes y te informa.",
+	.Events_Title = "Inicia agentes con eventos",
+	.Events_Body = "Ejecuta una comprobación cada media hora o escucha un webhook. Cuando salta, empieza un agente.",
 	.Remote_Title = "Ejecuta en otra máquina",
-	.Remote_Body = "Añade cualquier host al que llegues por ssh. Las sesiones allí siguen funcionando cuando cierras Diri o tu Mac se duerme.",
+	.Remote_Body = "Cualquier host al que llegues por ssh. Las sesiones siguen aunque tu Mac duerma.",
 	.Replay = "Repetir",
 
 	.More_Title = "Conviene saber",
@@ -355,6 +371,14 @@ COPY_ES :: T{
 	.M_Row_Signup = "Revisar el formulario de registro",
 	.M_Settings = "Ajustes",
 	.M_Ev_Reply = "auth/callback.test.ts aún esperaba la redirección antigua. Actualizada; pasan las 43.",
+	.Continue = "Continuar",
+	.Back = "Atrás",
+	.Layout_Title = "Diseño e idioma",
+	.Count_Sessions = "%d sesiones",
+	.Count_Convs = "%d conversaciones",
+	.Count_Panes = "%d paneles",
+	.M_Row_Mobile = "Modo sin conexión",
+	.Your_Theme = "Tu tema",
 }
 
 COPY_ZH :: T{
@@ -363,8 +387,8 @@ COPY_ZH :: T{
 	.Welcome_Body = "Diri 让你的编程智能体并排运行。在下面完成设置，或直接点“完成”开始。这里的一切以后都能在设置中更改。",
 
 	.Import_Title = "迁移你的工作",
-	.Import_Body = "在这台 Mac 上找到的内容。不会移动或修改任何东西；Diri 只读取，并添加你保留勾选的项目。",
-	.Import_None = "这台 Mac 上没有可迁移的内容。",
+	.Import_Body = "Diri 只读取这些内容，不做任何更改。",
+	.Import_None = "这台 Mac 上没有可导入的内容。",
 	.Import_Checking = "正在查找…",
 	.Src_Diri1 = "Diri 1.0",
 	.Src_History = "Claude Code、Codex 和 Pi",
@@ -393,24 +417,24 @@ COPY_ZH :: T{
 	.Edit_Theme = "编辑你的主题",
 
 	.Start_Title = "聊天还是终端",
-	.Start_Body = "智能体可以在聊天中运行，也可以在终端中运行，和在你的 shell 里完全一样。选择新会话默认打开哪一种，另一种随时一个快捷键就能打开。",
+	.Start_Body = "选择新会话的打开方式。另一种随时可用快捷键打开。",
 	.Start_Chat = "聊天",
 	.Start_Terminal = "终端",
 
 	.Cu_Title = "让智能体使用你的 Mac",
-	.Cu_Body = "任何智能体都可以查看屏幕，并在你允许的应用中点击和输入。设置时会下载一个小助手，并向 macOS 申请辅助功能和屏幕录制权限。",
+	.Cu_Body = "智能体可以查看屏幕，并在你允许的应用中点击和输入。",
 	.Cu_Set_Up = "设置",
 	.Cu_Not_Now = "以后再说",
-	.Cu_Will_Set_Up = "Diri 下次打开时会完成设置。",
+	.Cu_Will_Set_Up = "Diri 下次打开时会下载一个小助手，macOS 会请求辅助功能和屏幕录制权限。",
 
 	.Tag_Title = "@ 另一个智能体",
-	.Tag_Body = "输入“@”加名字。被提到的智能体会读取这个对话并在其中回复，就像群聊。它自己的会话显示在侧边栏中这个会话的下方。",
+	.Tag_Body = "输入“@”加名字。那个智能体会在同一个对话里回复。",
 	.Many_Title = "一个智能体，多个会话",
-	.Many_Body = "让智能体拆分工作。它会打开自己的会话，等待它们完成，并收回结果。",
-	.Events_Title = "按计划或事件启动智能体",
-	.Events_Body = "每半小时运行一个命令，监视文件夹或分支，或接收来自 GitHub、Linear、Sentry、Vercel 和 Slack 的 webhook。有变化时，智能体会带着发生的事情启动。设置 › 事件。",
+	.Many_Body = "让智能体拆分工作。它会运行各个部分并汇报结果。",
+	.Events_Title = "由事件启动智能体",
+	.Events_Body = "每半小时运行一次检查，或监听 webhook。触发时，智能体就会启动。",
 	.Remote_Title = "在另一台机器上运行",
-	.Remote_Body = "添加任何你能通过 ssh 访问的主机。关闭 Diri 或 Mac 睡眠时，那里的会话会继续运行。",
+	.Remote_Body = "任何能通过 ssh 访问的主机。Mac 睡眠时会话也会继续运行。",
 	.Replay = "重播",
 
 	.More_Title = "值得知道",
@@ -471,6 +495,14 @@ COPY_ZH :: T{
 	.M_Row_Signup = "检查注册表单",
 	.M_Settings = "设置",
 	.M_Ev_Reply = "auth/callback.test.ts 仍在期待旧的跳转。已更新，43 个全部通过。",
+	.Continue = "继续",
+	.Back = "返回",
+	.Layout_Title = "布局和语言",
+	.Count_Sessions = "%d 个会话",
+	.Count_Convs = "%d 次对话",
+	.Count_Panes = "%d 个窗格",
+	.M_Row_Mobile = "离线模式",
+	.Your_Theme = "你的主题",
 }
 
 COPY := [diri.Locale]T{

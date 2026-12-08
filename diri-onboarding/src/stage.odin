@@ -222,7 +222,9 @@ mock_sidebar :: proc(m: ^Mock, rs: ^Rows) {
 			h = (m.row_h + 4) * e
 			if e <= 0.01 do continue
 			gy := y + 4
-			diri.draw_ui_icon(dl, .Folder, x + 8.5, gy + m.row_h * 0.5, 12, ca(th.text_muted, e))
+			// A project with no session open (the new-session view) is the selected row itself.
+			if r.selected do diri.draw_rect(dl, diri.Rect{x, gy, w, m.row_h - 1}, ca(th.active_fill, e), (m.row_h - 1) * 0.5)
+			diri.draw_ui_icon(dl, .Folder, x + 8.5, gy + m.row_h * 0.5, 12, ca(r.selected ? th.text_secondary : th.text_muted, e))
 			diri.draw_text_ellipsized(dl, r.title, x + 20, diri.Rect{x + 20, gy, w - 24, m.row_h}, w - 28, m.pt, ca(th.text, e), .Medium)
 			y += h
 			continue
@@ -258,13 +260,18 @@ mock_sidebar :: proc(m: ^Mock, rs: ^Rows) {
 
 // The rows every scene starts from.
 base_rows :: proc(rs: ^Rows, selected_first: bool, first_icon := Row_Icon.Claude) {
-	row_add(rs, {kind = .Group, title = "diri"})
+	// Demo projects only: the preview never shows anything from this Mac.
+	row_add(rs, {kind = .Group, title = DEMO_PROJECT})
 	row_add(rs, {kind = .Session, icon = first_icon, title = t(.M_Thread_Title), selected = selected_first, meta = "2m"})
-	row_add(rs, {kind = .Session, icon = .Codex, title = t(.M_Row_Docs), meta = "1h"})
 	row_add(rs, {kind = .Session, icon = .Terminal, title = "npm run dev", meta = "3h"})
-	row_add(rs, {kind = .Group, title = "website"})
 	row_add(rs, {kind = .Session, icon = .Claude, title = t(.M_Row_Pricing), meta = "1d"})
+	row_add(rs, {kind = .Group, title = "api"})
+	row_add(rs, {kind = .Session, icon = .Codex, title = t(.M_Row_Docs), meta = "1h"})
+	row_add(rs, {kind = .Group, title = "mobile"})
+	row_add(rs, {kind = .Session, icon = .Claude, title = t(.M_Row_Mobile), meta = "2d"})
 }
+
+DEMO_PROJECT :: "website"
 
 // ── Sheet: header, chat, composer ────────────────────────────────────────────
 
@@ -501,7 +508,7 @@ draw_scene :: proc(m: ^Mock, sc: Scene, tt: f32) {
 	mock_frame(m)
 	switch sc {
 	case .Home:         scene_home(m)
-	case .Import:       scene_import(m)
+	case .Import:       scene_import(m, tt)
 	case .Start:
 		if g.choices.start_in == .Terminal {
 			scene_terminal(m)
@@ -525,7 +532,7 @@ scene_home :: proc(m: ^Mock) {
 	rs: Rows
 	base_rows(&rs, true)
 	mock_sidebar(m, &rs)
-	mock_header(m, "diri", t(.M_Thread_Title))
+	mock_header(m, DEMO_PROJECT, t(.M_Thread_Title))
 	col := mock_column(m, COMPOSER_H)
 	c: Chat
 	base_thread(&c)
@@ -533,78 +540,27 @@ scene_home :: proc(m: ^Mock) {
 	mock_composer(m, col, "")
 }
 
-// What the import would add: real names from this Mac's scan, a few sessions under each.
-scene_import :: proc(m: ^Mock) {
+// What importing adds, acted out with demo projects: each checked source brings a project in.
+// The counts on the page are this Mac's; the preview never shows its names.
+scene_import :: proc(m: ^Mock, tt: f32) {
 	rs: Rows
-	p := &g.plan
-	// One group per folder, whichever source found it first.
-	seen: [16]string
-	ns := 0
-	is_new :: proc(seen: ^[16]string, ns: ^int, path: string) -> bool {
-		for i in 0 ..< ns^ do if seen[i] == path do return false
-		if ns^ < len(seen) {
-			seen[ns^] = path
-			ns^ += 1
-		}
-		return true
+	row_add(&rs, {kind = .Group, title = DEMO_PROJECT, selected = true})
+	row_add(&rs, {kind = .Session, icon = .Claude, title = t(.M_Thread_Title), meta = "2m"})
+	row_add(&rs, {kind = .Session, icon = .Terminal, title = "npm run dev", meta = "3h"})
+	found := g.plan_ready && plan_any(&g.plan)
+	on := g.choices.import_on
+	k := 0
+	add :: proc(rs: ^Rows, src_on: bool, k: ^int, tt: f32, group: string, icon: Row_Icon, title: string, meta: string) {
+		a := src_on ? appear(tt, 0.25 + f32(k^) * 0.12) : f32(0)
+		row_add_a(rs, {kind = .Group, title = group}, a)
+		row_add_a(rs, {kind = .Session, icon = icon, title = title, meta = meta}, a)
+		if src_on do k^ += 1
 	}
-	added := 0
-	if g.plan_ready {
-		if g.choices.import_on[.Diri1] {
-			for pr in p.diri1.projects {
-				if added >= 4 do break
-				if !is_new(&seen, &ns, pr.path) do continue
-				row_add(&rs, {kind = .Group, title = pr.name})
-				k := 0
-				for s in p.diri1.sessions {
-					if k >= 2 do break
-					if s.project_source_id != pr.source_id || s.archived do continue
-					icon := Row_Icon.Terminal
-					#partial switch s.agent {
-					case .Claude: icon = .Claude
-					case .Codex:  icon = .Codex
-					}
-					row_add(&rs, {kind = .Session, icon = icon, title = len(s.title) > 0 ? s.title : s.cwd})
-					k += 1
-				}
-				added += 1
-			}
-		}
-		if g.choices.import_on[.Herdr] {
-			cur := ""
-			for h in p.herdr {
-				if added >= 6 do break
-				if h.cwd != cur {
-					cur = h.cwd
-					_ = is_new(&seen, &ns, h.cwd) // herdr panes keep their own group
-					row_add(&rs, {kind = .Group, title = len(h.workspace) > 0 ? h.workspace : h.cwd[strings.last_index_byte(h.cwd, '/') + 1:]})
-					added += 1
-				}
-				icon := Row_Icon.Terminal
-				title := h.label
-				switch h.agent {
-				case "claude":
-					icon = .Claude
-					if len(title) == 0 do title = "Claude"
-				case "codex":
-					icon = .Codex
-					if len(title) == 0 do title = "Codex"
-				}
-				if len(title) == 0 do title = h.cwd[strings.last_index_byte(h.cwd, '/') + 1:]
-				row_add(&rs, {kind = .Session, icon = icon, title = title})
-			}
-		}
-		if g.choices.import_on[.History] && p.history != nil {
-			for i in 0 ..< p.history.project_count {
-				if added >= 7 do break
-				pr := &p.history.projects[i]
-				if !is_new(&seen, &ns, diri.project_path(pr)) do continue
-				row_add(&rs, {kind = .Group, title = diri.project_name(pr)})
-				added += 1
-			}
-		}
+	if found {
+		add(&rs, on[.Diri1] && plan_found(&g.plan, .Diri1), &k, tt, "api", .Codex, t(.M_Row_Docs), "1h")
+		add(&rs, on[.History] && plan_found(&g.plan, .History), &k, tt, "mobile", .Claude, t(.M_Row_Mobile), "2d")
+		add(&rs, on[.Herdr] && plan_found(&g.plan, .Herdr), &k, tt, "docs", .Terminal, "npm run docs", "4d")
 	}
-	if rs.n == 0 do base_rows(&rs, false)
 	mock_sidebar(m, &rs)
 	home_view(m, "", 0, false)
 }
@@ -625,7 +581,7 @@ home_view :: proc(m: ^Mock, text: string, sending: f32, remote_chip: bool, chip_
 	m.sheet = saved
 	// Chips above the question.
 	chip_y := cy - 46
-	proj := "diri"
+	proj := DEMO_PROJECT
 	pw := diri.measure_text(proj, m.pt - 1) + 36
 	host := len(chip_host) > 0 ? chip_host : t(.M_This_Mac)
 	hw := diri.measure_text(host, m.pt - 1) + 38
@@ -653,7 +609,7 @@ scene_terminal :: proc(m: ^Mock) {
 	base_rows(&rs, true, .Terminal)
 	rs.items[1].title = "claude"
 	mock_sidebar(m, &rs)
-	mock_header(m, "diri", "claude")
+	mock_header(m, DEMO_PROJECT, "claude")
 	s := m.sheet
 	x := s.x + 16
 	y := s.y + SHEET_HDR + 16
@@ -694,7 +650,7 @@ scene_tag :: proc(m: ^Mock, tt: f32) {
 	if tt >= 4.7 do child.meta = "now"
 	insert_row(&rs, 2, child)
 	mock_sidebar(m, &rs)
-	mock_header(m, "diri", t(.M_Thread_Title))
+	mock_header(m, DEMO_PROJECT, t(.M_Thread_Title))
 	col := mock_column(m, COMPOSER_H)
 	c: Chat
 	base_thread(&c)
@@ -718,7 +674,7 @@ insert_row :: proc(rs: ^Rows, at: int, r: Mock_Row) {
 
 scene_many :: proc(m: ^Mock, tt: f32) {
 	rs: Rows
-	row_add(&rs, {kind = .Group, title = "diri"})
+	row_add(&rs, {kind = .Group, title = DEMO_PROJECT})
 	row_add(&rs, {kind = .Session, icon = .Claude, title = t(.M_Row_Dark), selected = true, status = tt < 6.4 ? .Working : .Idle, meta = "now"})
 	kids := [3]S{.M_Many_Child_1, .M_Many_Child_2, .M_Many_Child_3}
 	done_at := [3]f32{3.7, 4.5, 5.4}
@@ -727,11 +683,13 @@ scene_many :: proc(m: ^Mock, tt: f32) {
 		if k == 2 && tt >= done_at[k] do st = .Awaiting_Input
 		row_add_a(&rs, {kind = .Child, icon = .Claude, title = t(kids[k]), status = st}, appear(tt, 1.4 + f32(k) * 0.07))
 	}
+	row_add(&rs, {kind = .Session, icon = .Terminal, title = "npm run dev", meta = "3h"})
+	row_add(&rs, {kind = .Group, title = "api"})
 	row_add(&rs, {kind = .Session, icon = .Codex, title = t(.M_Row_Docs), meta = "1h"})
-	row_add(&rs, {kind = .Group, title = "website"})
-	row_add(&rs, {kind = .Session, icon = .Claude, title = t(.M_Row_Pricing), meta = "1d"})
+	row_add(&rs, {kind = .Group, title = "mobile"})
+	row_add(&rs, {kind = .Session, icon = .Claude, title = t(.M_Row_Mobile), meta = "2d"})
 	mock_sidebar(m, &rs)
-	mock_header(m, "diri", t(.M_Row_Dark))
+	mock_header(m, DEMO_PROJECT, t(.M_Row_Dark))
 	col := mock_column(m, COMPOSER_H)
 	c: Chat
 	chat_add(&c, {kind = .User, text = t(.M_Many_Prompt), a = appear(tt, 0.2)})
@@ -817,7 +775,7 @@ scene_events :: proc(m: ^Mock, tt: f32) {
 		ia := appear(tt, fire_at + 0.3)
 		saved := g_alpha
 		g_alpha *= ia
-		mock_header(m, "diri", t(.M_Ev_Fired))
+		mock_header(m, DEMO_PROJECT, t(.M_Ev_Fired))
 		col := mock_column(m, COMPOSER_H)
 		c: Chat
 		ev := Msg{kind = .Event, text = "npm test (exit 1)", n = 2, a = 1}
@@ -843,7 +801,7 @@ scene_cu :: proc(m: ^Mock, tt: f32) {
 	base_rows(&rs, false)
 	insert_row(&rs, 1, {kind = .Session, icon = .Claude, title = t(.M_Row_Signup), selected = true, status = tt < 5.6 ? .Working : .Idle, meta = "now"})
 	mock_sidebar(m, &rs)
-	mock_header(m, "website", t(.M_Row_Signup))
+	mock_header(m, DEMO_PROJECT, t(.M_Row_Signup))
 	col := mock_column(m, COMPOSER_H)
 	c: Chat
 	chat_add(&c, {kind = .User, text = t(.M_Cu_Prompt), a = appear(tt, 0.2)})
@@ -980,7 +938,7 @@ scene_remote :: proc(m: ^Mock, tt: f32) {
 	ia := appear(tt, send_at + 0.1)
 	saved := g_alpha
 	g_alpha *= ia
-	mock_header(m, "diri", t(.M_Remote_Title))
+	mock_header(m, DEMO_PROJECT, t(.M_Remote_Title))
 	// Where it runs, on the header's right.
 	hw := diri.measure_text(host, m.pt - 1)
 	hx := m.sheet.x + m.sheet.w - hw - 18

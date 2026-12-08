@@ -19,8 +19,11 @@ when ODIN_OS == .Darwin {
 	foreign import native "../build/obj/native.a"
 	@(default_calling_convention = "c")
 	foreign native {
-		dob_reduce_motion :: proc() -> bool ---
-		dob_quit          :: proc() ---
+		dob_reduce_motion    :: proc() -> bool ---
+		dob_quit             :: proc() ---
+		dob_audio_play       :: proc(samples: [^]f32, frames: i32, rate: f64, volume: f32) -> bool ---
+		dob_audio_set_volume :: proc(volume: f32) ---
+		dob_audio_stop       :: proc() ---
 	}
 }
 
@@ -38,21 +41,24 @@ App :: struct {
 	dapp:         ^diri.App_State, // Odin's app state, only for theme_current and the theme editor
 	headless:     bool,
 	reduce:       bool,
-
-	scroll:       f32,
-	content_h:    f32,
+	dt:           f32,
 	view_h:       f32,
-	jump:         diri.Spring, // keyboard section jumps
-	jumping:      bool,
 
 	mx, my:       f32,
 	pressed:      int,
 	hits:         [96]Hit,
 	hit_n:        int,
 	hover_id:     int,
+	measuring:    bool,
 
 	section:      Section,
-	section_top:  [Section]f32,
+	ch_prev:      Section,
+	ch_t:         f32, // since the last chapter change
+	ch_dir:       int, // +1 forward, -1 back
+	wheel:        f32, // accumulated scroll toward a chapter change
+	wheel_quiet:  f32, // seconds since the last scroll event
+	wheel_locked: bool, // one gesture moves one chapter
+
 	scene_t:      f32,
 	key_i:        int, // reduce motion: which still
 	key_clock:    f32,
@@ -61,8 +67,18 @@ App :: struct {
 	fade_t:       f32, // 0..FADE_LEN after a scene change
 	elapsed:      f32,
 
+	intro_on:     bool,
+	intro_t:      f32,
+	muted:        bool,
+	audio_on:     bool,
+	audio_fade:   bool,
+	audio_vol:    f32,
+
+	look_seed0:   diri.Theme_Seed, // what the inline editor opened with
+	editor_dy:    f32,
+	editor_vis:   diri.Rect,
+
 	seg:          [Seg]diri.Spring,
-	editor_open:  bool,
 	done:         bool,
 }
 
@@ -113,6 +129,7 @@ main :: proc() {
 	}
 
 	g.reduce = dob_reduce_motion()
+	g.intro_on = !replay
 	start_scan()
 	diri.diri_os_run("Diri Onboarding", 1180, 780, frame)
 }
@@ -195,7 +212,7 @@ sync_theme_store :: proc() {
 }
 
 current_theme :: proc() -> diri.Theme {
-	if diri.theme_editor_is_open() {
+	if g.choices.custom && diri.theme_editor_is_open() {
 		return diri.theme_current(g.dapp) // the editor's live preview
 	}
 	if g.choices.custom && g.choices.custom_count > 0 {
@@ -205,21 +222,72 @@ current_theme :: proc() -> diri.Theme {
 	return diri.theme_build(g.choices.preset, resolved_dark(g.choices.mode), true)
 }
 
-open_theme_editor :: proc() {
-	sync_theme_store()
-	diri.theme_editor_open(g.dapp, g.choices.custom_count > 0 && g.choices.custom ? 0 : -1)
-	g.editor_open = true
+@(private = "file")
+seed_key :: proc(s: diri.Theme_Seed) -> diri.Theme_Seed {
+	k := s
+	k.mode = .Auto
+	return k
 }
 
-// The editor closed: Done keeps what it made (Odin's te_commit selected it), Cancel keeps none.
-editor_closed :: proc() {
-	g.editor_open = false
-	st := &diri.g_themes
-	if st.selected >= 0 && st.selected < st.count {
-		g.choices.custom_theme = st.items[st.selected]
-		g.choices.custom_count = 1
-		g.choices.custom = true
-		g.choices.mode = g.choices.custom_theme.seed.mode
+// The Look chapter keeps Odin's editor open. It starts from the chosen theme: the custom one,
+// or the selected preset's harmony.
+look_editor_open :: proc() {
+	sync_theme_store()
+	diri.theme_editor_open(g.dapp, g.choices.custom && g.choices.custom_count > 0 ? 0 : -1)
+	diri.g_te.seed.mode = g.choices.mode
+	diri.g_themes.preview = diri.g_te.seed
+	g.look_seed0 = diri.g_te.seed
+}
+
+look_editor_reopen :: proc() {
+	if !diri.theme_editor_is_open() do return
+	look_editor_close()
+	look_editor_open()
+}
+
+look_editor_close :: proc() {
+	if !diri.theme_editor_is_open() do return
+	diri.g_te.open = false
+	diri.g_te.drag_pt = -1
+	diri.g_te.slider_drag = 0
+	diri.g_themes.preview_on = false
+	if g.choices.custom do finalize_custom()
+}
+
+// Every frame in Look: the editor's appearance toggle is the appearance; moving anything else
+// makes the theme your own.
+look_editor_sync :: proc() {
+	te := &diri.g_te
+	if !te.open do return
+	c := &g.choices
+	c.mode = te.seed.mode
+	if seed_key(te.seed) != seed_key(g.look_seed0) {
+		if !c.custom || c.custom_count == 0 {
+			c.custom = true
+			if c.custom_count == 0 do finalize_custom()
+		}
+		c.custom_theme.seed = te.seed
+	} else if c.custom {
+		c.custom_theme.seed.mode = te.seed.mode
+	}
+}
+
+// Gives the custom theme its id and generated name, exactly as Odin's theme store would.
+finalize_custom :: proc() {
+	c := &g.choices
+	st := new(diri.Theme_Store, context.temp_allocator)
+	idx := -1
+	if c.custom_count > 0 {
+		st.items[0] = c.custom_theme
+		st.count = 1
+		idx = 0
+	}
+	seed := diri.theme_editor_is_open() ? diri.g_te.seed : c.custom_theme.seed
+	nb: [48]u8
+	name := diri.theme_auto_name(seed, nb[:])
+	if diri.themes_upsert(st, idx, name, seed, true) >= 0 {
+		c.custom_theme = st.items[0]
+		c.custom_count = 1
 	}
 }
 
@@ -253,24 +321,72 @@ frame :: proc "c" (
 
 app_frame :: proc(dl: ^diri.Draw_List, events: []diri.Event, w, h, dt: f32, ime: ^[4]f32) -> bool {
 	g.elapsed += dt
+	g.dt = dt
 	g.view_h = h
-	if !g.editor_open do sync_theme_store()
+	in_look := g.section == .Look && !g.intro_on
+	if in_look && !diri.theme_editor_is_open() do look_editor_open()
+	if !in_look && diri.theme_editor_is_open() do look_editor_close()
+	if !diri.theme_editor_is_open() do sync_theme_store()
 	for ev in events do handle_event(ev, w, h)
-	if g.editor_open && !diri.theme_editor_is_open() do editor_closed()
+	look_editor_sync()
 
 	th := current_theme()
 	anim := false
 	anim |= step_clock(dt)
 	anim |= step_springs(dt)
+	anim |= step_intro(dt)
 
 	g.hit_n = 0
-	anim |= draw_page(dl, &th, w, h)
-	if diri.theme_editor_is_open() {
-		anim |= diri.theme_editor_draw(dl, g.dapp, &th, editor_w(w), h, dt, ime)
+	if g.intro_on && g.intro_t < intro_reveal_at() {
+		g.hover_id = -1
 	} else {
-		set_cursor()
+		anim |= draw_page(dl, &th, w, h)
 	}
+	if g.intro_on {
+		intro_draw(dl, &th, w, h, g.intro_t)
+		a := 1 - ease_out((g.intro_t - intro_reveal_at()) / 0.4)
+		if a > 0 {
+			hit_add(ID_MUTE, intro_mute_rect(w, h))
+			intro_draw_mute(dl, &th, w, h, a)
+		}
+		anim = true
+	}
+	set_cursor()
 	return anim
+}
+
+// Starts the sound with the first intro frame, fades it when the intro is skipped or ends.
+step_intro :: proc(dt: f32) -> bool {
+	if !g.intro_on {
+		if g.audio_on {
+			dob_audio_stop()
+			g.audio_on = false
+		}
+		return false
+	}
+	if !g.audio_on && g.intro_t == 0 && !g.headless {
+		samples := synth_intro(context.temp_allocator)
+		g.audio_vol = g.muted ? 0 : 1
+		g.audio_on = dob_audio_play(raw_data(samples), i32(len(samples) / 2), SYNTH_RATE, g.audio_vol)
+	}
+	g.intro_t += dt
+	if g.audio_on && g.audio_fade {
+		g.audio_vol = max(0, g.audio_vol - dt / 0.6)
+		dob_audio_set_volume(g.audio_vol)
+	}
+	if g.intro_t >= intro_len() {
+		g.intro_on = false
+		g.ch_t = 10
+	}
+	return true
+}
+
+toggle_mute :: proc() {
+	g.muted = !g.muted
+	if g.audio_on {
+		g.audio_vol = g.muted ? 0 : (g.audio_fade ? g.audio_vol : 1)
+		dob_audio_set_volume(g.audio_vol)
+	}
 }
 
 set_cursor :: proc() {
@@ -284,9 +400,20 @@ step_clock :: proc(dt: f32) -> bool {
 		g.fade_t += dt
 		anim = true
 	}
+	if g.ch_t < CH_OUT + CH_IN {
+		g.ch_t += dt
+		anim = true
+	}
 	sc := scene_for(g.section)
 	l := SCENE_LEN[sc]
-	if l <= 0 do return anim
+	if l <= 0 {
+		// Static scenes still play their entrance once (the import rows arriving).
+		if g.scene_t < 3 {
+			g.scene_t += dt
+			anim = true
+		}
+		return anim
+	}
 	if g.reduce {
 		g.key_clock += dt
 		if g.key_clock >= 2.6 {
@@ -325,13 +452,26 @@ set_section :: proc(s: Section) {
 	if s == g.section do return
 	old := scene_for(g.section)
 	g.prev_scene, g.prev_t = old, g.scene_t
+	g.ch_dir = int(s) > int(g.section) ? 1 : -1
+	g.ch_prev = g.section
+	g.ch_t = 0
 	g.section = s
-	if scene_for(s) != old {
-		g.fade_t = 0
+	if scene_for(s) != old || s == .Import {
+		g.fade_t = scene_for(s) != old ? 0 : 10
 		g.scene_t = 0
 		g.key_i = 0
 		g.key_clock = 0
 	}
+}
+
+go_to :: proc(s: Section) {
+	set_section(s)
+}
+
+go_chapter :: proc(dir: int) {
+	i := int(g.section) + dir
+	if i < 0 || i >= len(Section) do return
+	set_section(Section(i))
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────
@@ -350,15 +490,42 @@ hit_add :: proc(id: int, r: diri.Rect) {
 	if diri.rect_contains(r, g.mx, g.my) do g.hover_id = id
 }
 
-max_scroll :: proc() -> f32 {
-	return max(0, g.content_h - g.view_h)
-}
-
 handle_event :: proc(ev: diri.Event, w, h: f32) {
-	if diri.theme_editor_is_open() {
-		_ = diri.theme_editor_event(g.dapp, ev, editor_w(w), h)
+	if g.intro_on {
+		#partial switch ev.kind {
+		case .Mouse_Move:
+			g.mx, g.my = ev.x, ev.y
+		case .Mouse_Down:
+			if diri.rect_contains(intro_mute_rect(w, h), ev.x, ev.y) {
+				toggle_mute()
+			} else {
+				intro_skip()
+			}
+		case .Key_Down:
+			intro_skip()
+		}
 		return
 	}
+
+	// The inline theme editor gets pointer events over itself, and all of them mid-drag.
+	te := &diri.g_te
+	if diri.theme_editor_is_open() {
+		dragging := te.drag_pt >= 0 || te.slider_drag > 0
+		over := diri.rect_contains(g.editor_vis, ev.x, ev.y)
+		fwd := false
+		#partial switch ev.kind {
+		case .Mouse_Move, .Mouse_Up: fwd = true
+		case .Mouse_Down:            fwd = over
+		}
+		if fwd {
+			ew, eh := editor_space()
+			e := ev
+			e.y -= g.editor_dy
+			_ = diri.theme_editor_event(g.dapp, e, ew, eh)
+			if (ev.kind == .Mouse_Down && over) || dragging do return
+		}
+	}
+
 	#partial switch ev.kind {
 	case .Mouse_Move:
 		g.mx, g.my = ev.x, ev.y
@@ -371,51 +538,40 @@ handle_event :: proc(ev: diri.Event, w, h: f32) {
 		if id >= 0 && id == g.pressed do activate(id)
 		g.pressed = -1
 	case .Scroll:
-		g.jumping = false
-		g.scroll = clamp(g.scroll - ev.dy, 0, max_scroll())
+		// Scroll pages through chapters: one gesture, one chapter.
+		g.wheel_quiet = 0
+		if g.wheel_locked do return
+		g.wheel += ev.dy
+		if abs(g.wheel) > 50 {
+			go_chapter(g.wheel < 0 ? 1 : -1)
+			g.wheel = 0
+			g.wheel_locked = true
+		}
 	case .Key_Down:
+		shift := (ev.mods & diri.MOD_SHIFT) != 0
 		#partial switch ev.key {
-		case .Down, .Space:
-			if (ev.mods & diri.MOD_SHIFT) != 0 && ev.key == .Space {
-				jump_section(-1)
-			} else {
-				jump_section(1)
-			}
-		case .Up:
-			jump_section(-1)
+		case .Right, .Down:
+			go_chapter(1)
+		case .Space:
+			go_chapter(shift ? -1 : 1)
+		case .Left, .Up:
+			go_chapter(-1)
+		case .Enter:
+			activate(ID_CONTINUE)
 		case .Home:
-			jump_to(0)
+			go_to(.Import)
 		case .End:
-			jump_to(max_scroll())
-		case .Escape:
-			// nothing to dismiss on the page itself
+			go_to(.More)
 		}
 	}
 }
 
-jump_to :: proc(y: f32) {
-	g.jump = diri.spring_init(g.scroll)
-	g.jump.target = clamp(y, 0, max_scroll())
-	g.jumping = true
-}
-
-// Brings the next/previous section to the reading line.
-jump_section :: proc(dir: int) {
-	i := clamp(int(g.section) + dir, 0, len(Section) - 1)
-	jump_to(section_scroll_for(Section(i)))
-}
-
-section_scroll_for :: proc(s: Section) -> f32 {
-	return g.section_top[s] - 64
-}
-
 step_springs :: proc(dt: f32) -> bool {
 	anim := false
-	if g.jumping {
-		moving := diri.spring_step(&g.jump, dt, g.reduce ? 0.05 : 0.32)
-		g.scroll = clamp(g.jump.value, 0, max_scroll())
-		if !moving do g.jumping = false
-		anim = true
+	g.wheel_quiet += dt
+	if g.wheel_locked && g.wheel_quiet > 0.25 {
+		g.wheel_locked = false
+		g.wheel = 0
 	}
 	for s in Seg {
 		target := f32(seg_value(s))
@@ -430,6 +586,7 @@ step_springs :: proc(dt: f32) -> bool {
 }
 
 done :: proc() {
+	look_editor_close()
 	_ = result_write(g.ob_dir, &g.choices, &g.plan, true)
 	g.done = true
 }

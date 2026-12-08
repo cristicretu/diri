@@ -243,30 +243,46 @@ test_writes_only_under_onboarding_dir :: proc(t: ^testing.T) {
 	testing.expect(t, diri.diri_os_headless_init(2.0, 1.0), "Metal headless")
 	qcap: i32
 	quads := diri.diri_os_headless_quad_buf(&qcap)
-	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
-		g.choices.mode = mode
-		for s in Section {
-			g.view_h = 780
+	frame_n :: proc(quads: [^]diri.Quad, qcap: i32, events: []diri.Event, n: int) -> i32 {
+		count: i32
+		for _ in 0 ..< n {
 			dl := diri.Draw_List{quads = quads, cap = qcap}
-			th := current_theme()
-			_ = draw_page(&dl, &th, 1180, 780)
-			g.scroll = clamp(section_scroll_for(s), 0, max_scroll())
+			ime: [4]f32
+			_ = app_frame(&dl, events, 1180, 780, 1.0 / 60, &ime)
+			count = dl.count
+		}
+		return count
+	}
+	// The intro, played to the end.
+	g.intro_on = true
+	for g.intro_on do _ = frame_n(quads, qcap, nil, 1)
+	// Every chapter in both appearances, through the real frame.
+	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
+		for s in Section {
+			g.choices.mode = mode
+			set_section(s)
 			for k in 0 ..< 4 {
-				dl.count = 0
 				g.scene_t = SCENE_KEYS[scene_for(s)][k]
-				_ = draw_page(&dl, &th, 1180, 780)
-				testing.expect(t, dl.count > 50 && dl.count < qcap, "page draws within the quad budget")
+				n := frame_n(quads, qcap, nil, 20)
+				testing.expect(t, n > 50 && n < qcap, "page draws within the quad budget")
 			}
+			testing.expect_value(t, diri.theme_editor_is_open(), s == .Look)
 		}
 	}
-	// Theme editor: open, then Done through its own event path.
-	open_theme_editor()
-	testing.expect(t, diri.theme_editor_is_open())
-	ev := diri.Event{kind = .Key_Down, key = .Enter}
-	_ = diri.theme_editor_event(g.dapp, ev, editor_w(1180), 780)
+	// The inline editor: drag the main colour, which makes the theme your own.
+	set_section(.Look)
+	_ = frame_n(quads, qcap, nil, 30)
+	v := g.editor_vis
+	x0 := v.x + 12 + diri.g_te.seed.pts[0][0] * (v.w - 24)
+	y0 := v.y + 10 + (1 - diri.g_te.seed.pts[0][1]) * diri.TE_CANVAS_H
+	_ = frame_n(quads, qcap, {{kind = .Mouse_Down, x = x0, y = y0}}, 1)
+	_ = frame_n(quads, qcap, {{kind = .Mouse_Move, x = v.x + 40, y = v.y + 60}}, 1)
+	_ = frame_n(quads, qcap, {{kind = .Mouse_Up, x = v.x + 40, y = v.y + 60}}, 1)
+	testing.expect(t, g.choices.custom && g.choices.custom_count == 1, "dragging in the editor makes a custom theme")
+	go_chapter(1)
+	_ = frame_n(quads, qcap, nil, 2)
 	testing.expect(t, !diri.theme_editor_is_open())
-	editor_closed()
-	testing.expect(t, g.choices.custom && g.choices.custom_count == 1)
+	testing.expect(t, len(diri.custom_theme_name(&g.choices.custom_theme)) > 0)
 
 	testing.expect(t, result_write(g.ob_dir, &g.choices, &g.plan, true))
 	data, rerr := os.read_entire_file_from_path(fmt.tprintf("%s/.diri-onboarding/result.json", home), context.temp_allocator)
