@@ -56,6 +56,8 @@ Theme_Seed :: struct {
 	intensity: f32,                       // 0 = neutral glass with a coloured accent, 1 = deeply tinted
 	grain:     f32,                       // 0 = none .. 1 = visible film grain on the window tint
 	clear:     f32,                       // window transparency: 0 = nearly opaque .. 1 = most see-through
+	harmony:   Theme_Harmony,             // how dots 2-3 relate to the first (theme_harmony.odin)
+	mirror:    bool,                      // the harmony's other side (e.g. analogous at -30° not +30°)
 }
 
 Custom_Theme :: struct {
@@ -249,6 +251,7 @@ seed_sanitize :: proc(s: ^Theme_Seed) {
 	s.grain = clamp(s.grain, 0, 1)
 	s.clear = clamp(s.clear, 0, 1)
 	if int(s.mode) > int(Theme_Mode.Dark) do s.mode = .Auto
+	if int(s.harmony) > int(Theme_Harmony.Triadic) do s.harmony = .Free
 }
 
 // Editor presets: the six built-ins (their accent over their own surface hue) first, then a few
@@ -679,6 +682,9 @@ mode_name :: proc(m: Theme_Mode) -> string {
 	return "auto"
 }
 
+@(private = "file")
+HARMONY_KEYS := [Theme_Harmony]string{.Free = "free", .Analogous = "analogous", .Complementary = "complementary", .Split = "split", .Triadic = "triadic"}
+
 themes_write_json :: proc(sb: ^strings.Builder, st: ^Theme_Store) {
 	strings.write_string(sb, `{"version":1,"selected":`)
 	sel := ""
@@ -692,8 +698,9 @@ themes_write_json :: proc(sb: ^strings.Builder, st: ^Theme_Store) {
 		json_write_str(sb, string(ct.id[:ct.id_len]))
 		strings.write_string(sb, `,"name":`)
 		json_write_str(sb, custom_theme_name(ct))
-		fmt.sbprintf(sb, `,"auto_name":%s,"mode":"%s","intensity":%.3f,"grain":%.3f,"transparency":%.3f,"points":[`,
-			ct.name_auto ? "true" : "false", mode_name(ct.seed.mode), ct.seed.intensity, ct.seed.grain, ct.seed.clear)
+		fmt.sbprintf(sb, `,"auto_name":%s,"mode":"%s","intensity":%.3f,"grain":%.3f,"transparency":%.3f,"harmony":"%s","mirror":%s,"points":[`,
+			ct.name_auto ? "true" : "false", mode_name(ct.seed.mode), ct.seed.intensity, ct.seed.grain, ct.seed.clear,
+			HARMONY_KEYS[ct.seed.harmony], ct.seed.mirror ? "true" : "false")
 		for k in 0 ..< ct.seed.count {
 			if k > 0 do strings.write_byte(sb, ',')
 			fmt.sbprintf(sb, "[%.4f,%.4f]", ct.seed.pts[k][0], ct.seed.pts[k][1])
@@ -731,6 +738,9 @@ themes_parse :: proc(data: []u8, st: ^Theme_Store) -> bool {
 			ct.seed.intensity = json_obj_f32(obj, "intensity", 0.5)
 			ct.seed.grain = json_obj_f32(obj, "grain", 0)
 			ct.seed.clear = json_obj_f32(obj, "transparency", THEME_CLEAR_DEFAULT)
+			hk := json_obj_str(obj, "harmony", "free")
+			for h in Theme_Harmony do if HARMONY_KEYS[h] == hk do ct.seed.harmony = h
+			ct.seed.mirror = json_obj_bool(obj, "mirror", false)
 			defaults := seed_default()
 			ct.seed.pts = defaults.pts
 			if pts, has := obj["points"].(json.Array); has {
