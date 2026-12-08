@@ -89,6 +89,7 @@ Store_Message :: struct {
 	steps_user_toggled: bool,
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
+	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 }
 
 Queued_Message :: struct {
@@ -210,6 +211,7 @@ Store_Thread :: struct {
 	ctx_used_tokens:         i64,
 	ctx_window_tokens:       i64,
 	ctx_model:               string,
+	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 }
 
 Store_State :: struct {
@@ -255,6 +257,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	for a in m.attachments do delete(a)
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
+	ask_message_destroy(m)
 	m^ = {}
 }
 
@@ -274,6 +277,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.event_thread_key)
 	delete(t.taint_source)
 	delete(t.ctx_model)
+	pending_ask_destroy(&t.pending_ask)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -495,6 +499,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"ctx_model\":")
 			json_write_str(sb, t.ctx_model)
 		}
+		ask_write_thread_json(sb, &t)
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
 			if mi > 0 do strings.write_byte(sb, ',')
@@ -528,6 +533,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				strings.write_string(sb, ",\"mention\":")
 				message_mention_info_write_json(sb, &m.mention)
 			}
+			ask_write_message_json(sb, &m)
 			strings.write_byte(sb, '}')
 		}
 		strings.write_byte(sb, ']')
@@ -729,6 +735,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						ctx_window_tokens       = json_obj_i64(tobj, "ctx_window", 0),
 						ctx_model               = strings.clone(json_obj_str(tobj, "ctx_model", "")),
 					}
+					ask_parse_thread_json(tobj, &th)
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {
@@ -763,6 +770,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 											msg.mention = message_mention_info_from_json(mnobj)
 										}
 									}
+									ask_parse_message_json(mobj, &msg)
 									append(&th.messages, msg)
 								}
 							}

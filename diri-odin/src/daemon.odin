@@ -40,6 +40,7 @@ Daemon_Job :: struct {
 	superseded_by_steer: bool,
 	exited:              bool,
 	exit_code:           i32,
+	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
 }
 
 Daemon_Title_Job :: struct {
@@ -202,6 +203,7 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 }
 
 daemon_job_destroy :: proc(j: ^Daemon_Job) {
+	if j.stdin_fd > 0 do diri_fd_close(j.stdin_fd)
 	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
 	delete(j.thread_id)
@@ -417,6 +419,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 			append(&d.reap_pids, job.pid)
 		}
 	}
+	ask_on_job_gone(d, job)
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
 	return true
@@ -713,13 +716,18 @@ daemon_launch_thread_turn :: proc(
 
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	sid := thread_provider_sid(th, spec.provider)
-	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:])
+	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
+	stdin_prompt := spec.provider == .Claude
+	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt)
+	ask_apply_bin_override(spec.provider, argv)
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd) != 0 {
+	in_fd: i32 = -1
+	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
+	if spawn_rc != 0 {
 		th.running = false
 		th.last_error = strings.clone(fmt.tprintf("Failed to launch %s CLI", spec.label))
 		daemon_save_state(d)
@@ -737,7 +745,9 @@ daemon_launch_thread_turn :: proc(
 		stdout_fd  = out_fd,
 		stderr_fd  = err_fd,
 		started_at = now,
+		stdin_fd   = in_fd,
 	})
+	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
 }
 
 daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
@@ -839,6 +849,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
 		daemon_stop_thread(d, tid)
+
+	case "ask_answer", "ask_dismiss": // ask_user.odin
+		_ = ask_daemon_handle_op(d, op, obj)
 
 	case "steer_queued":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -1757,6 +1770,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 }
 
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
+	if job.provider == .Claude && ask_daemon_claude_line(d, job, line) do return
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
 	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
@@ -1989,6 +2003,8 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 			}
 		}
 		daemon_usage_on_job_finish(d, th, job.provider)
+		ask_on_job_gone(d, job)
+		ask_codex_after_job(d, job)
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
@@ -2349,6 +2365,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
+		ask_daemon_boot(&d)
 	}
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)

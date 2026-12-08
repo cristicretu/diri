@@ -251,18 +251,25 @@ int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, 
 
 // Direct argv exec (NEVER shell concatenation!). Runs child in its own process group.
 // Captures non-blocking stdout and stderr pipes separately so stderr never corrupts JSONL stdout.
-int32_t diri_proc_spawn_argv(
+static int32_t proc_spawn_impl(
     const char *const *argv,
     const char *cwd,
     int32_t *out_pid,
+    int32_t *out_stdin_fd,
     int32_t *out_stdout_fd,
     int32_t *out_stderr_fd
 ) {
     if (!argv || !argv[0]) return -1;
+    int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
-    if (pipe(out_pipe) != 0) return -1;
+    if (out_stdin_fd && pipe(in_pipe) != 0) return -1;
+    if (pipe(out_pipe) != 0) {
+        if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
+        return -1;
+    }
     if (pipe(err_pipe) != 0) {
+        if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
         close(out_pipe[0]);
         close(out_pipe[1]);
         return -1;
@@ -270,6 +277,7 @@ int32_t diri_proc_spawn_argv(
 
     pid_t pid = fork();
     if (pid < 0) {
+        if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
         close(out_pipe[0]); close(out_pipe[1]);
         close(err_pipe[0]); close(err_pipe[1]);
         return -1;
@@ -279,10 +287,16 @@ int32_t diri_proc_spawn_argv(
         setsid();
         signal(SIGPIPE, SIG_DFL);
 
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            close(devnull);
+        if (in_pipe[0] >= 0) {
+            // Interactive stdin (Claude stream-json control protocol answers).
+            dup2(in_pipe[0], STDIN_FILENO);
+            close(in_pipe[0]); close(in_pipe[1]);
+        } else {
+            int devnull = open("/dev/null", O_RDONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                close(devnull);
+            }
         }
         dup2(out_pipe[1], STDOUT_FILENO);
         dup2(err_pipe[1], STDERR_FILENO);
@@ -312,6 +326,13 @@ int32_t diri_proc_spawn_argv(
     // Parent
     close(out_pipe[1]);
     close(err_pipe[1]);
+    if (in_pipe[0] >= 0) {
+        close(in_pipe[0]);
+        int fi = fcntl(in_pipe[1], F_GETFL, 0);
+        if (fi >= 0) fcntl(in_pipe[1], F_SETFL, fi | O_NONBLOCK);
+        fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
+        if (out_stdin_fd) *out_stdin_fd = in_pipe[1];
+    }
 
     int f1 = fcntl(out_pipe[0], F_GETFL, 0);
     if (f1 >= 0) fcntl(out_pipe[0], F_SETFL, f1 | O_NONBLOCK);
@@ -325,6 +346,28 @@ int32_t diri_proc_spawn_argv(
     if (out_stdout_fd) *out_stdout_fd = out_pipe[0];
     if (out_stderr_fd) *out_stderr_fd = err_pipe[0];
     return 0;
+}
+
+int32_t diri_proc_spawn_argv(
+    const char *const *argv,
+    const char *cwd,
+    int32_t *out_pid,
+    int32_t *out_stdout_fd,
+    int32_t *out_stderr_fd
+) {
+    return proc_spawn_impl(argv, cwd, out_pid, NULL, out_stdout_fd, out_stderr_fd);
+}
+
+// Same as diri_proc_spawn_argv, plus a non-blocking write end of the child's stdin.
+int32_t diri_proc_spawn_argv_stdin(
+    const char *const *argv,
+    const char *cwd,
+    int32_t *out_pid,
+    int32_t *out_stdin_fd,
+    int32_t *out_stdout_fd,
+    int32_t *out_stderr_fd
+) {
+    return proc_spawn_impl(argv, cwd, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd);
 }
 
 // Returns 0 if still running, 1 if exited (out_exit_code populated), -1 on error.

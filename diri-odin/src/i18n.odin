@@ -381,6 +381,11 @@ Str_Id :: enum {
 	Snd_Preview_Voice,
 	Snd_Sample,
 	Ev_Copy,
+	Ask_Own_Answer,
+	Ask_Dismiss,
+	Ask_Question,
+	Ask_Back,
+	Ask_No_Answer,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -758,6 +763,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "Hear a sample",
 		.Snd_Sample = "Your agent is done. This is how replies will sound.",
 		.Ev_Copy = "Copy",
+		.Ask_Own_Answer = "Type your own answer...",
+		.Ask_Dismiss = "Dismiss question",
+		.Ask_Question = "Question",
+		.Ask_Back = "Back",
+		.Ask_No_Answer = "No answer",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1132,6 +1142,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "Escuchar un ejemplo",
 		.Snd_Sample = "Tu agente ha terminado. Así sonarán las respuestas.",
 		.Ev_Copy = "Copiar",
+		.Ask_Own_Answer = "Escribe tu propia respuesta...",
+		.Ask_Dismiss = "Descartar pregunta",
+		.Ask_Question = "Pregunta",
+		.Ask_Back = "Atrás",
+		.Ask_No_Answer = "Sin respuesta",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1506,6 +1521,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "试听",
 		.Snd_Sample = "你的智能体已完成。回复将这样朗读。",
 		.Ev_Copy = "复制",
+		.Ask_Own_Answer = "输入你自己的回答...",
+		.Ask_Dismiss = "关闭问题",
+		.Ask_Question = "问题",
+		.Ask_Back = "返回",
+		.Ask_No_Answer = "未回答",
 	},
 }
 
