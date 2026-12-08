@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"sess-lim","model":"claude-opus-5-5"}
+{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Reading the parser first."}]},"session_id":"sess-lim"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796734800,"rateLimitType":"five_hour","utilization":1.0,"isUsingOverage":false},"session_id":"sess-lim"}
+{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit · resets 3pm (Europe/Bucharest)"}]},"error":"rate_limit","session_id":"sess-lim"}
+{"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit · resets 3pm (Europe/Bucharest)","session_id":"sess-lim"}

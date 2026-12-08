@@ -270,6 +270,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			if lp := json_obj_str(obj, "last_provider", ""); len(lp) > 0 {
 				delete(th.last_provider); th.last_provider = strings.clone(lp)
 			}
+			limit_parse_thread_json(obj, th) // usage_limit.odin
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true
@@ -339,6 +340,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	case "agent_event":
 		if agent_events_ingest_wire(obj) {
+			c.dirty_version += 1
+			return true
+		}
+
+	case "accounts", "account_signin": // accounts.odin
+		if accounts_client_apply(obj) {
 			c.dirty_version += 1
 			return true
 		}

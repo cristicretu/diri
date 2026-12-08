@@ -223,6 +223,7 @@ Store_Thread :: struct {
 	origin:                  string,
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 }
 
 Store_State :: struct {
@@ -537,6 +538,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.origin)
 		}
 		ask_write_thread_json(sb, &t)
+		limit_write_thread_json(sb, &t) // usage_limit.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
 			if mi > 0 do strings.write_byte(sb, ',')
@@ -791,6 +793,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 					}
 					ask_parse_thread_json(tobj, &th)
+					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {

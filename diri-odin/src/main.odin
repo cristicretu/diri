@@ -155,6 +155,7 @@ Agent_Thread :: struct {
 	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
 	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
 	dterm_id_len:         int,
+	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -737,6 +738,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			if ti := store_find_thread(st, aid); ti >= 0 {
 				dt := &st.threads[ti]
 				app.agents[ai].is_thinking = dt.running
+				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
 				if app.agents[ai].kind == .Chat {
 					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
 				}
@@ -889,6 +891,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			idn := min(len(dt.id), len(a.id_buf))
 			if idn > 0 do copy(a.id_buf[:idn], dt.id[:idn])
 			a.id_len = idn
+			a.limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
 			if len(dt.parent_id) > 0 {
 				pidn := min(len(dt.parent_id), len(a.parent_id_buf))
 				copy(a.parent_id_buf[:pidn], dt.parent_id[:pidn])
@@ -3732,6 +3735,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // About & Shortcuts
 	case SETTINGS_TAB_HOSTS:
 		sg.row_count = 0 // remote_settings.odin
+	case SETTINGS_TAB_ACCOUNTS:
+		sg.row_count = 0 // accounts_view.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -3805,6 +3810,7 @@ measure_chat_content_height :: proc(
 			}
 		}
 		if !in_split && len(live.last_error) > 0 do cy += 44.0
+		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 	} else if a != nil {
 		for mi in 0 ..< a.msg_count {
 			m := &a.msgs[mi]
@@ -4215,6 +4221,7 @@ app_frame :: proc "c" (
 			if active_live.running {
 				cy += 34.0
 			}
+			cy += limit_banner_h(active_live) // usage_limit.odin
 			if len(active_live.last_error) > 0 {
 				cy += 42.0
 			}
@@ -5351,6 +5358,7 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
+			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5490,6 +5498,8 @@ app_frame :: proc "c" (
 						// Handled range / metric toggle inside Usage Graphs!
 					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
 						// Handled Sources / Routes / Log actions inside Events Settings!
+					} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS && accounts_settings_click(&g_app, ev.x, ev.y) {
+						// accounts_view.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
 						// remote_settings.odin
 					} else {
@@ -6992,6 +7002,7 @@ app_frame :: proc "c" (
 							}
 						}
 					}
+					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					if len(active_live.last_error) > 0 {
 						er := Rect{col_x, cy, col_w, 34.0}
 						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
@@ -7307,6 +7318,7 @@ app_frame :: proc "c" (
 				tr(g_app.locale, .Settings_Notifications),
 				tr(g_app.locale, .Settings_About),
 				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
+				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -7325,6 +7337,7 @@ app_frame :: proc "c" (
 				case 4: draw_bell_icon(&dl, ix, iy, ic)
 				case 5: draw_info_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
+				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7350,6 +7363,10 @@ app_frame :: proc "c" (
 				g_app.settings_cua_btn_r = {}
 				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
 				anim |= ev_anim
+			} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
