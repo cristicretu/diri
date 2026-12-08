@@ -77,6 +77,7 @@ Events_View_State :: struct {
 	src_hit_count:   int,
 	rt_hits:         [EVENTS_MAX_UI_ROWS]Events_Row_Hit,
 	rt_hit_count:    int,
+	flow:            Events_Add_Flow, // events_add_flow.odin
 }
 
 events_view_init :: proc(ev: ^Events_View_State) {
@@ -84,6 +85,7 @@ events_view_init :: proc(ev: ^Events_View_State) {
 		sub_tab = 0,
 	}
 	ev.approval_hit.approval_idx = -1
+	ev.flow.focus = -1
 }
 
 events_view_editing_id :: proc(ev: ^Events_View_State) -> string {
@@ -323,13 +325,16 @@ events_view_handle_scroll :: proc(ev_ui: ^Events_View_State, mx, my, dy: f32) ->
 }
 
 events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Client) {
-	src: Event_Source
-	rt: Event_Route
+	src, rt := events_preset_build(preset_idx, daemon)
 	defer {
 		event_source_destroy(&src)
 		event_route_destroy(&rt)
 	}
+	events_upsert_source_with_route(daemon, &src, &rt)
+}
 
+// Starter source + route for a kind (heap-owned; the caller destroys both).
+events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Event_Source, rt: Event_Route) {
 	switch preset_idx {
 	case 0: // Slack Socket Mode
 		src = Event_Source{
@@ -476,7 +481,11 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 		}
 	}
 
-	_ = daemon_client_events_upsert_source(daemon, &src)
+	return
+}
+
+events_upsert_source_with_route :: proc(daemon: ^Daemon_Client, src: ^Event_Source, rt: ^Event_Route) {
+	_ = daemon_client_events_upsert_source(daemon, src)
 	// Also create starter route if no route exists yet for this source
 	has_rt := false
 	for &er in daemon.events.routes {
@@ -486,6 +495,6 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 		}
 	}
 	if !has_rt {
-		_ = daemon_client_events_upsert_route(daemon, &rt)
+		_ = daemon_client_events_upsert_route(daemon, rt)
 	}
 }

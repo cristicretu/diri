@@ -23,19 +23,25 @@ Events_Menu_Action :: enum u8 {
 	Delete_Source,
 	Toggle_Route,
 	Delete_Route,
+	Pick_Model,    // arg = model bank index
+	Pick_Group,    // arg = project index, -1 = no project
+	Pick_Repo,     // arg = project index
+	Pick_Git_Mode, // arg = 0 both, 1 commits, 2 branches
+	Pick_Interval, // arg = EVENTS_FLOW_INTERVALS index
 }
 
 Events_Menu_Item :: struct {
-	action: Events_Menu_Action,
-	arg:    int,
-	r:      Rect,
+	action:     Events_Menu_Action,
+	arg:        int,
+	r:          Rect,
+	sep_before: bool, // quiet hairline above this item
 }
 
 Events_Menu :: struct {
 	open:   bool,
 	anchor: Rect,
 	r:      Rect,
-	items:  [9]Events_Menu_Item,
+	items:  [24]Events_Menu_Item,
 	count:  int,
 	target: int, // source / route index the menu acts on (unused for Add source)
 	is_add: bool,
@@ -49,24 +55,47 @@ Events_Row_Hit :: struct {
 }
 
 events_view_close_menu :: proc(ev: ^Events_View_State) -> bool {
-	if !ev.menu.open do return false
-	ev.menu = {}
-	return true
+	if ev.menu.open {
+		ev.menu = {}
+		return true
+	}
+	if ev.flow.open {
+		events_flow_close(&ev.flow)
+		return true
+	}
+	return false
 }
 
 events_source_icon :: proc(k: Event_Source_Kind) -> UI_Icon {
-	switch k {
-	case .Slack:   return .Message_Chat_Circle
-	case .GitHub:  return .Code_Brackets
-	case .Linear:  return .Hexagon
-	case .Sentry:  return .Alert_Circle
-	case .Vercel:  return .Server
+	#partial switch k {
 	case .Webhook: return .Globe_02
 	case .Folder:  return .Folder
-	case .Git:     return .Git_Branch_02
 	case .Command: return .Terminal_Square
 	}
 	return .Globe_02
+}
+
+// Brand mark (agent-logo atlas id) for integrations and Git; -1 for the generic kinds.
+events_source_logo :: proc(k: Event_Source_Kind) -> i32 {
+	#partial switch k {
+	case .GitHub: return 7
+	case .Slack:  return 8
+	case .Linear: return 9
+	case .Vercel: return 12
+	case .Sentry: return 13
+	case .Git:    return 14
+	}
+	return -1
+}
+
+// Brand marks keep their brand tint (as provider logos do in the sidebar); generic glyphs and
+// paused sources stay muted.
+events_draw_kind_icon :: proc(dl: ^Draw_List, k: Event_Source_Kind, cx, cy, size: f32, th: ^Theme, muted: bool) {
+	if lid := events_source_logo(k); lid >= 0 {
+		draw_agent_logo(dl, lid, cx, cy, size, muted ? th.text_muted : agent_logo_tint(lid, th))
+	} else {
+		draw_ui_icon(dl, events_source_icon(k), cx, cy, size, muted ? th.text_muted : th.text_secondary)
+	}
 }
 
 // Providers the engine can synthesise a test event for.
@@ -178,17 +207,21 @@ draw_more_button :: proc(dl: ^Draw_List, r: Rect, hov, open: bool, th: ^Theme) {
 	draw_ui_icon(dl, .Dots_Horizontal, r.x + r.w * 0.5, r.y + r.h * 0.5, 13.0, hov || open ? th.text : th.text_muted)
 }
 
-@(private = "file")
 menu_open_at :: proc(ev: ^Events_View_State, anchor: Rect, pane: Rect, right_align: bool) {
 	w: f32 = 196.0
 	h := f32(ev.menu.count) * 30.0 + 12.0
+	for i in 0 ..< ev.menu.count do if ev.menu.items[i].sep_before do h += 9.0
+	for i in 0 ..< ev.menu.count do w = max(w, measure_text(events_menu_item_label(ev.menu.items[i], &g_app.client.events, ev.menu.target, g_app.locale), 13.0, .Regular) + 56.0)
 	x := right_align ? anchor.x + anchor.w - w : anchor.x
 	y := anchor.y + anchor.h + 4.0
-	if y + h > pane.y + pane.h - 8.0 do y = anchor.y - h - 4.0
+	if y + h > pane.y + pane.h - 8.0 do y = max(pane.y + 8.0, anchor.y - h - 4.0)
 	ev.menu.r = Rect{x, y, w, h}
 	ev.menu.anchor = anchor
+	iy := y + 6
 	for i in 0 ..< ev.menu.count {
-		ev.menu.items[i].r = Rect{x + 6, y + 6 + f32(i) * 30, w - 12, 28}
+		if ev.menu.items[i].sep_before do iy += 9.0
+		ev.menu.items[i].r = Rect{x + 6, iy, w - 12, 28}
+		iy += 30
 	}
 	ev.menu.open = true
 }
@@ -206,6 +239,18 @@ events_menu_item_label :: proc(it: Events_Menu_Item, snap: ^Events_Client_Snapsh
 	case .Toggle_Route:
 		on := target >= 0 && target < len(snap.routes) && snap.routes[target].enabled
 		return tr(loc, on ? .Ev_Turn_Off : .Ev_Turn_On)
+	case .Pick_Model:
+		b := model_catalog_slice()
+		if it.arg >= 0 && it.arg < len(b) do return b[it.arg].label
+	case .Pick_Group, .Pick_Repo:
+		if it.arg >= 0 && it.arg < len(g_app.client.state.groups) do return g_app.client.state.groups[it.arg].name
+		return tr(loc, .Ev_No_Project)
+	case .Pick_Git_Mode:
+		keys := [3]Str_Id{.Ev_Git_Both, .Ev_Git_Commits, .Ev_Git_Branches}
+		return tr(loc, keys[clamp(it.arg, 0, 2)])
+	case .Pick_Interval:
+		keys := [4]Str_Id{.Ev_Int_30s, .Ev_Int_1m, .Ev_Int_5m, .Ev_Int_15m}
+		return tr(loc, keys[clamp(it.arg, 0, 3)])
 	}
 	return ""
 }
@@ -231,6 +276,12 @@ draw_events_settings_page :: proc(
 	ev_ui.copy_url_r = {}
 	if ev_ui.expanded > len(snap.sources) do ev_ui.expanded = 0
 
+	if ev_ui.flow.open {
+		anim, cursor_pointer = draw_events_flow(dl, pane, snap, ev_ui, th, mx, my, interactive && !ev_ui.menu.open, dt)
+		cursor_pointer |= events_draw_menu(dl, ev_ui, snap, th, mx, my, interactive)
+		return
+	}
+
 	px := pane.x + 28.0
 	pw := max(260.0, pane.w - 56.0)
 	menu_open := ev_ui.menu.open
@@ -255,8 +306,9 @@ draw_events_settings_page :: proc(
 	// ── Sources ──
 	for &s, i in snap.sources {
 		expanded := ev_ui.expanded == i + 1
+		fixing := expanded && ev_ui.flow.edit_src == i + 1
 		row_h: f32 = 54.0
-		full_h := row_h + (expanded ? events_detail_height(snap, &s) : 0)
+		full_h := row_h + (expanded ? (fixing ? events_fix_height(&ev_ui.flow) : events_detail_height(snap, &s)) : 0)
 		rr := Rect{px - 10.0, y, pw + 20.0, row_h}
 		more_r := Rect{rr.x + rr.w - 36.0, rr.y + 15.0, 26.0, 24.0}
 		menu_here := menu_open && !ev_ui.menu.is_add && ev_ui.menu.target == i && ev_ui.menu.anchor == more_r
@@ -269,13 +321,17 @@ draw_events_settings_page :: proc(
 		if hov || expanded do draw_rect(dl, Rect{rr.x, rr.y, rr.w, full_h}, th.hover_fill, 10.0)
 
 		ink := s.enabled ? th.text : th.text_muted
-		draw_ui_icon(dl, events_source_icon(s.kind), px + 8.0, rr.y + 18.0, 14.0, s.enabled ? th.text_secondary : th.text_muted)
+		events_draw_kind_icon(dl, s.kind, px + 8.0, rr.y + 18.0, 14.0, th, !s.enabled)
 		tx := px + 28.0
 		right_w: f32 = 120.0
 		draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 8.0, pw - 28 - right_w, 20.0}, pw - 28 - right_w, 13.0, ink, .Medium)
 		sub := events_route_starts(events_source_route(snap, &s), loc)
 		sub_col := th.text_muted
-		if len(s.last_error) > 0 {
+		// A source that can't run says what it needs, in words, and offers the field on click.
+		if fix, needs := events_source_fixit(&s, loc); needs && s.enabled {
+			sub = fix
+			sub_col = th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)
+		} else if len(s.last_error) > 0 {
 			sub = s.last_error
 			sub_col = rgba_hex(0xEF4444)
 		}
@@ -294,7 +350,9 @@ draw_events_settings_page :: proc(
 			draw_text_right(dl, state, Rect{rr.x, rr.y, rr.w - 10.0, row_h}, 0, 12.0, th.text_muted, .Regular)
 		}
 
-		if expanded {
+		if fixing {
+			_ = draw_events_fix_fields(dl, &ev_ui.flow, tx, rr.y + row_h + 2.0, pw - 40.0, th, mx, my, row_live && rect_contains(vp, mx, my))
+		} else if expanded {
 			dy := rr.y + row_h + 2.0
 			if event_source_is_webhook_kind(s.kind) {
 				url := events_source_url(snap, s.name)
@@ -398,29 +456,43 @@ draw_events_settings_page :: proc(
 	ev_ui.scroll.offset = clamp(ev_ui.scroll.offset, 0, max(0, content_h - vp.h))
 	anim |= draw_overlay_scrollbar(dl, vp, &ev_ui.scroll, mx, my, th, dt)
 
-	// ── Menu (Add source, or a row's ⋯) ──
-	if ev_ui.menu.open {
-		m := &ev_ui.menu
-		draw_surface(dl, m.r, 4, 12.0, th, 2)
-		for i in 0 ..< m.count {
-			it := m.items[i]
-			ih := interactive && rect_contains(it.r, mx, my)
-			if ih {
-				cursor_pointer = true
-				draw_rect(dl, it.r, th.hover_fill, 8.0)
-			}
-			lbl := events_menu_item_label(it, snap, m.target, loc)
-			danger := it.action == .Delete_Source || it.action == .Delete_Route
-			col := danger ? rgba_hex(0xEF4444) : (ih ? th.text : th.text_secondary)
-			lx := it.r.x + 10.0
-			if it.action == .Add_Preset {
-				draw_ui_icon(dl, events_source_icon(Event_Source_Kind(it.arg)), it.r.x + 18.0, it.r.y + it.r.h * 0.5, 13.0, ih ? th.text : th.text_muted)
+	cursor_pointer |= events_draw_menu(dl, ev_ui, snap, th, mx, my, interactive)
+	return anim, cursor_pointer
+}
+
+events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Events_Client_Snapshot, th: ^Theme, mx, my: f32, interactive: bool) -> (cursor_pointer: bool) {
+	if !ev_ui.menu.open do return
+	loc := g_app.locale
+	m := &ev_ui.menu
+	draw_surface(dl, m.r, 4, 12.0, th, 2)
+	for i in 0 ..< m.count {
+		it := m.items[i]
+		if it.sep_before do draw_rect(dl, Rect{m.r.x + 12, it.r.y - 5.0, m.r.w - 24, 1}, th.border)
+		ih := interactive && rect_contains(it.r, mx, my)
+		if ih {
+			cursor_pointer = true
+			draw_rect(dl, it.r, th.hover_fill, 8.0)
+		}
+		lbl := events_menu_item_label(it, snap, m.target, loc)
+		danger := it.action == .Delete_Source || it.action == .Delete_Route
+		col := danger ? rgba_hex(0xEF4444) : (ih ? th.text : th.text_secondary)
+		lx := it.r.x + 10.0
+		cy := it.r.y + it.r.h * 0.5
+		#partial switch it.action {
+		case .Add_Preset:
+			events_draw_kind_icon(dl, Event_Source_Kind(it.arg), it.r.x + 18.0, cy, 13.0, th, false)
+			lx = it.r.x + 34.0
+		case .Pick_Model:
+			b := model_catalog_slice()
+			if it.arg >= 0 && it.arg < len(b) {
+				lid := b[it.arg].logo_id
+				draw_agent_logo(dl, lid, it.r.x + 18.0, cy, 12.5, agent_logo_tint(lid, th))
 				lx = it.r.x + 34.0
 			}
-			draw_text_ellipsized(dl, lbl, lx, it.r, it.r.w - (lx - it.r.x) - 8.0, 13.0, col, .Regular)
 		}
+		draw_text_ellipsized(dl, lbl, lx, it.r, it.r.w - (lx - it.r.x) - 8.0, 13.0, col, .Regular)
 	}
-	return anim, cursor_pointer
+	return
 }
 
 @(private = "file")
@@ -462,12 +534,17 @@ events_view_handle_click :: proc(
 		return true
 	}
 
+	if ev_ui.flow.open do return events_flow_handle_click(ev_ui, daemon, mx, my, pane)
+	if ev_ui.flow.edit_src > 0 && events_fix_handle_click(ev_ui, daemon, mx, my) do return true
+	if ev_ui.flow.edit_src > 0 do ev_ui.flow.focus = -1
+
 	if ev_ui.add_src_r.w > 0 && rect_contains(ev_ui.add_src_r, mx, my) {
 		ev_ui.menu = {}
 		ev_ui.menu.is_add = true
 		ev_ui.menu.target = -1
+		// Integrations first; the generic kinds under a quiet separator.
 		for k in Event_Source_Kind {
-			ev_ui.menu.items[ev_ui.menu.count] = Events_Menu_Item{action = .Add_Preset, arg = int(k)}
+			ev_ui.menu.items[ev_ui.menu.count] = Events_Menu_Item{action = .Add_Preset, arg = int(k), sep_before = k == .Webhook}
 			ev_ui.menu.count += 1
 		}
 		menu_open_at(ev_ui, ev_ui.add_src_r, pane, false)
@@ -493,6 +570,11 @@ events_view_handle_click :: proc(
 		}
 		if rect_contains(h.row_r, mx, my) {
 			ev_ui.expanded = ev_ui.expanded == h.idx + 1 ? 0 : h.idx + 1
+			if _, needs := events_source_fixit(&snap.sources[h.idx], g_app.locale); needs && ev_ui.expanded > 0 {
+				events_flow_open_fix(&ev_ui.flow, h.idx, snap)
+			} else {
+				events_flow_close(&ev_ui.flow)
+			}
 			return true
 		}
 	}
@@ -525,7 +607,23 @@ events_run_menu_action :: proc(it: Events_Menu_Item, target: int, daemon: ^Daemo
 	switch it.action {
 	case .None:
 	case .Add_Preset:
-		events_make_preset_source_and_route(it.arg, daemon)
+		events_flow_open(&g_app.events_view.flow, Event_Source_Kind(it.arg), daemon)
+		g_app.events_view.expanded = 0
+	case .Pick_Model:
+		b := model_catalog_slice()
+		if it.arg >= 0 && it.arg < len(b) {
+			f := &g_app.events_view.flow
+			id := b[it.arg].id
+			n := min(len(id), len(f.model))
+			copy(f.model[:n], id[:n])
+			f.model_n = n
+		}
+	case .Pick_Group, .Pick_Repo:
+		g_app.events_view.flow.group = it.arg
+	case .Pick_Git_Mode:
+		g_app.events_view.flow.git_mode = it.arg
+	case .Pick_Interval:
+		g_app.events_view.flow.interval = it.arg
 	case .Toggle_Source:
 		if target < 0 || target >= len(snap.sources) do return
 		cloned := event_source_clone(&snap.sources[target])
@@ -551,6 +649,7 @@ events_run_menu_action :: proc(it: Events_Menu_Item, target: int, daemon: ^Daemo
 	case .Delete_Source:
 		if target < 0 || target >= len(snap.sources) do return
 		if g_app.events_view.expanded == target + 1 do g_app.events_view.expanded = 0
+		events_flow_close(&g_app.events_view.flow)
 		_ = daemon_client_events_delete_source(daemon, snap.sources[target].id)
 	case .Toggle_Route:
 		if target < 0 || target >= len(snap.routes) do return

@@ -4761,6 +4761,7 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
@@ -5209,6 +5210,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Text, .IME_Marked:
+			if settings_events_text(&g_app, ev) do continue
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5449,6 +5451,8 @@ app_frame :: proc "c" (
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
+					} else if g_app.settings_tab == 4 && settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y) {
+						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
 						// Handled range / metric toggle inside Usage Graphs!
 					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
@@ -7334,6 +7338,7 @@ app_frame :: proc "c" (
 					s_hov := is_top && rect_contains(sr, mx, my)
 					if settings_kind_is_switch(rk) {
 						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
+						anim |= settings_preview_draw(&g_app, &dl, rk, sr, &th, mx, my, is_top, dt)
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
