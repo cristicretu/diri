@@ -107,6 +107,35 @@ render_main :: proc(out: string) -> int {
 		delete(samples)
 	}
 
+	// The settled mark in small windows, and light mode, to check it still reads.
+	for sz, k in ([3][2]f32{{720, 480}, {560, 420}, {1180, 780}}) {
+		g.choices.mode = k == 2 ? .Light : .Dark
+		g.intro_on = true
+		g.intro_t = INTRO_LOCK + 0.9
+		dl := diri.Draw_List{quads = r.quads, cap = r.cap}
+		ime: [4]f32
+		_ = app_frame(&dl, nil, sz[0], sz[1], 0, &ime)
+		th := current_theme()
+		r_png(&r, &dl, fmt.tprintf("intro-settled-%dx%d-%s", int(sz[0]), int(sz[1]), k == 2 ? "light" : "dark"), sz[0], sz[1], &th)
+		free_all(context.temp_allocator)
+	}
+	g.intro_on = false
+	g.choices.mode = .Dark
+
+	// The UI sounds, one after another with a little air, for listening.
+	{
+		rate := f32(SYNTH_RATE)
+		all := make([dynamic]f32)
+		defer delete(all)
+		for k in Sfx {
+			snd := synth_sfx(k, 2, 1)
+			for v in snd do append(&all, v * SFX_VOL[k])
+			delete(snd)
+			for _ in 0 ..< int(0.45 * rate) * 2 do append(&all, 0)
+		}
+		_ = write_wav(fmt.tprintf("%s/ui-sounds.wav", out), all[:], SYNTH_RATE)
+	}
+
 	// Every chapter, dark and light.
 	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
 		g.choices.mode = mode
@@ -144,6 +173,16 @@ render_main :: proc(out: string) -> int {
 	}
 	set_section(.Layout)
 	r_settle(&r)
+
+	// The editor at its starting sliders on a coloured preset, both appearances.
+	for mode in ([2]diri.Theme_Mode{.Dark, .Light}) {
+		g.choices = choices_default()
+		g.choices.mode = mode
+		g.choices.preset = .Rose_Pine
+		r_section(&r, .Look, 0, fmt.tprintf("variant-look-defaults-rose-pine-%s", mode == .Dark ? "dark" : "light"))
+		set_section(.Layout)
+		r_settle(&r)
+	}
 
 	// Other choices, seen where they matter.
 	g.choices = choices_default()

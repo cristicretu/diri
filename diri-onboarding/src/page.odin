@@ -89,18 +89,22 @@ activate :: proc(id: int) {
 	case id >= ID_SRC && id < ID_SRC + len(Source):
 		s := Source(id - ID_SRC)
 		c.import_on[s] = !c.import_on[s]
+		sfx(.Toggle)
 	case id >= ID_SWATCH && id < ID_SWATCH + 6:
+		sfx(.Swatch, id - ID_SWATCH)
 		c.preset = diri.Theme_Preset(id - ID_SWATCH)
 		c.custom = false
 		look_editor_reopen()
 	case id == ID_SWATCH_CUSTOM:
 		if !c.custom {
+			sfx(.Swatch, 6)
 			c.custom = true
 			look_editor_reopen()
 		}
 	case id >= ID_SEG && id < ID_SEG + len(Seg) * 4:
 		s := Seg((id - ID_SEG) / 4)
 		v := (id - ID_SEG) % 4
+		if v != seg_value(s) do sfx(.Toggle)
 		switch s {
 		case .Side:    c.sidebar_right = v == 1
 		case .Density: c.compact = v == 1
@@ -108,8 +112,10 @@ activate :: proc(id: int) {
 		case .Start:   c.start_in = Start_In(v)
 		}
 	case id == ID_CU_SET_UP:
+		sfx(.Toggle)
 		c.computer_use = c.computer_use == .Set_Up ? .Unset : .Set_Up
 	case id == ID_CU_NOT_NOW:
+		sfx(.Toggle)
 		c.computer_use = c.computer_use == .Not_Now ? .Unset : .Not_Now
 	case id >= ID_REPLAY && id < ID_REPLAY + len(Section):
 		restart_scene()

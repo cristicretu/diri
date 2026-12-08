@@ -39,6 +39,16 @@ SCENE_KEYS := [Scene][4]f32{
 	.Remote = {1.0, 1.8, 3.1, 7.0},
 }
 
+// When each demo lands its moment: the reply arrives, the form is sent, the event fires.
+SCENE_TICK := [Scene]f32{
+	.Home = 0, .Import = 0, .Start = 0,
+	.Computer_Use = 3.6,
+	.Tag = 4.7,
+	.Many = 4.8,
+	.Events = 2.9,
+	.Remote = 3.1,
+}
+
 // ── Motion helpers ───────────────────────────────────────────────────────────
 
 ease_out :: proc(x: f32) -> f32 {

@@ -4,8 +4,8 @@ import "core:math"
 import "core:os"
 import diri "../../diri-odin/src"
 
-// The first launch: a field of dots. A ripple runs out from the middle, the dots under the
-// wordmark light up and settle, a chord lands as they lock, then the field dissolves into the
+// The first launch: a field of dots. A ripple runs out from the middle, the dots under
+// Diri's ribbon d light up and settle, a chord lands as they lock, then the field dissolves into the
 // first chapter. About 4.7 s; any key or click skips to the dissolve. Reduce Motion gets a
 // plain fade of the settled mark. The sound is synthesized here, nothing is bundled.
 
@@ -15,28 +15,85 @@ INTRO_DISSOLVE :: f32(3.55)
 INTRO_LEN :: f32(4.75)
 INTRO_REDUCED_LEN :: f32(2.6)
 
-// "diri" on an 11-row dot grid: d, i, r, i with one empty column between letters.
+// Diri's mark, the ribbon d from the app icon (diri/assets/diri.icon/Assets/ribbon.svg), sampled
+// onto the dot grid: each cell is how much of it the stroke covers, 1-9 ('.' = none). Generated
+// by tracing the SVG's path at 34 icon units per cell, so the stroke is a little over two dots wide.
 @(private = "file")
-MARK_ROWS := [11]string{
-	"....#.........",
-	"....#.........",
-	"....#.#......#",
-	"....#.........",
-	".####.#.#.##.#",
-	"#...#.#.##...#",
-	"#...#.#.#....#",
-	"#...#.#.#....#",
-	"#...#.#.#....#",
-	"#...#.#.#....#",
-	".####.#.#....#",
+MARK_ROWS := [20]string{
+	".........251.....",
+	".........694.....",
+	".........694.....",
+	".........695.....",
+	".........696.....",
+	".........696.....",
+	".........696.....",
+	".........696.....",
+	"...267752696.....",
+	"..6999999896.....",
+	".69985589996.....",
+	"2995....49982....",
+	"498......69982...",
+	"696......799982..",
+	"596......8969982.",
+	"4991.....99328992",
+	".8961...699..2894",
+	".4999668994....3.",
+	"..48999995.......",
+	"....45642........",
 }
-MARK_W :: 14
-MARK_H :: 11
+MARK_W :: 17
+MARK_H :: 20
+
+// Where along the stroke each cell sits, a (pen down at the top of the stem) to z (the flick).
+// The dots settle in this order, so the mark writes itself.
+@(private = "file")
+MARK_ORDER := [MARK_H]string{
+	".........aaa.....",
+	".........aaa.....",
+	".........aaa.....",
+	".........bbb.....",
+	".........bbb.....",
+	".........bbb.....",
+	".........bbb.....",
+	".........ccc.....",
+	"...ssttuuccc.....",
+	"..rrstuuvccc.....",
+	".qrrstuuvvdd.....",
+	"pqqr....vwdwx....",
+	"ppp......eexxx...",
+	"ooo......eexxyy..",
+	"ooo......feeyyyz.",
+	"nnnm.....fffyyyzz",
+	".mmml...ggg..yzzz",
+	".mmlkkjihgg....z.",
+	"..llkkjihh.......",
+	"....kkjii........",
+}
 
 @(private = "file")
-mark_on :: proc(cx, cy: int) -> bool {
-	if cx < 0 || cy < 0 || cx >= MARK_W || cy >= MARK_H do return false
-	return MARK_ROWS[cy][cx] == '#'
+mark_order :: proc(cx, cy: int) -> f32 {
+	c := MARK_ORDER[cy][cx]
+	return c >= 'a' && c <= 'z' ? f32(c - 'a') / 25 : 0
+}
+
+// Coverage 0..1 of a mark cell.
+@(private = "file")
+mark_cov :: proc(cx, cy: int) -> f32 {
+	if cx < 0 || cy < 0 || cx >= MARK_W || cy >= MARK_H do return 0
+	c := MARK_ROWS[cy][cx]
+	if c < '1' || c > '9' do return 0
+	return f32(c - '0') / 9
+}
+
+// The icon's ember glow, top of the mark to bottom: orange, coral, rose.
+@(private = "file")
+ember :: proc(v: f32) -> diri.Color {
+	a := [3]f32{1.0, 0.70, 0.42}   // #FFB36B
+	b := [3]f32{0.95, 0.38, 0.24}  // #F2613D
+	c := [3]f32{0.85, 0.23, 0.42}  // #D93A6A
+	x := clamp(v, 0, 1)
+	o := x < 0.5 ? a + (b - a) * (x * 2) : b + (c - b) * (x * 2 - 1)
+	return diri.Color{o[0], o[1], o[2], 1}
 }
 
 // Stable per-dot noise in 0..1.
@@ -84,14 +141,16 @@ intro_draw :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h, t: f32) {
 
 	// The grid scales with the window so the dot count stays near 2300.
 	s := max(f32(20), math.round(math.sqrt(w * h / 2300)))
+	// Small windows: tighten the grid so the mark keeps a margin around it.
+	s = max(f32(8), min(s, math.floor(h * 0.62 / f32(MARK_H)), math.floor(w * 0.62 / f32(MARK_W))))
 	cols := int(w / s) + 2
 	rows := int(h / s) + 2
 	ox := (w - f32(cols - 1) * s) * 0.5
 	oy := (h - f32(rows - 1) * s) * 0.5
 	ccol := cols / 2
 	crow := rows / 2
-	mx0 := ccol - MARK_W / 2 // mark's top-left cell, slightly above centre
-	my0 := crow - MARK_H / 2 - 1
+	mx0 := ccol - MARK_W / 2 // mark's top-left cell, centred
+	my0 := crow - MARK_H / 2
 	cx := ox + f32(ccol) * s
 	cy := oy + f32(crow) * s
 	maxd := math.sqrt(w * w + h * h) * 0.5
@@ -106,7 +165,8 @@ intro_draw :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h, t: f32) {
 			dx, dy := px - cx, py - cy
 			d := math.sqrt(dx * dx + dy * dy)
 			dn := d / maxd
-			in_mark := mark_on(i - mx0, j - my0)
+			cov := mark_cov(i - mx0, j - my0)
+			in_mark := cov > 0
 			n := hash01(i, j)
 
 			fa, fr: f32 // field alpha and radius
@@ -130,8 +190,8 @@ intro_draw :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h, t: f32) {
 				fa = 0.075 * passed + 0.5 * bump + 0.28 * bump2 + shimmer
 				fr = s * (0.07 + 0.09 * bump + 0.05 * bump2)
 				if in_mark {
-					t0 := f32(0.95) + 0.65 * clamp(d / (s * 9), 0, 1) + 0.12 * n
-					ma = ease_out((t - t0) / 0.5)
+					t0 := f32(0.95) + 1.0 * mark_order(i - mx0, j - my0) + 0.05 * n
+					ma = ease_out((t - t0) / 0.35)
 				}
 				// Dissolve: the field goes from the middle out, the mark a beat later.
 				fout := smooth((t - (INTRO_DISSOLVE + 0.1 + 0.4 * dn)) / 0.35)
@@ -142,10 +202,18 @@ intro_draw :: proc(dl: ^diri.Draw_List, th: ^diri.Theme, w, h, t: f32) {
 					ma *= 1 - mout
 				}
 			}
+			// Partly covered cells get smaller dots, so the stroke's edge stays smooth.
+			full := s * (0.16 + 0.2 * cov)
 			a := fa + (1 - fa) * ma
-			r := fr + (s * 0.3 - fr) * ma
+			r := fr + (full - fr) * ma
 			if a < 0.01 || r < 0.3 do continue
 			col := ink
+			if in_mark && !g.reduce {
+				// The ember glow warms the settled dots, after the chord lands.
+				warm := 0.55 * smooth((t - INTRO_LOCK - 0.1 - 0.25 * n) / 0.7)
+				e := ember(f32(j - my0) / f32(MARK_H - 1))
+				for k in 0 ..< 3 do col[k] += (e[k] - col[k]) * warm
+			}
 			col[3] *= clamp(a, 0, 1)
 			diri.draw_rect(dl, diri.Rect{px - r, py - r, r * 2, r * 2}, col, r)
 		}
@@ -184,10 +252,9 @@ SYNTH_LEN :: f32(5.4)
 @(private = "file")
 TAU :: f32(math.TAU)
 
-@(private = "file")
 bell :: proc(out: []f32, rate: f32, at, f, gain, pan: f32, decay: f32 = 0.9) {
 	start := int(at * rate)
-	n := int(min(decay * 5, SYNTH_LEN - at) * rate)
+	n := int(decay * 5 * rate)
 	gl := gain * math.sqrt(0.5 * (1 - pan))
 	gr := gain * math.sqrt(0.5 * (1 + pan))
 	for k in 0 ..< n {
@@ -220,7 +287,6 @@ pad :: proc(out: []f32, rate: f32, f, gain, from, rise, until: f32) {
 	}
 }
 
-@(private = "file")
 reverb :: proc(out: []f32, rate: f32, wet: f32) {
 	n := len(out) / 2
 	comb_ms := [2][4]f32{{29.7, 37.1, 41.1, 43.7}, {30.5, 36.3, 40.3, 44.9}}

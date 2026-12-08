@@ -24,6 +24,7 @@ when ODIN_OS == .Darwin {
 		dob_audio_play       :: proc(samples: [^]f32, frames: i32, rate: f64, volume: f32) -> bool ---
 		dob_audio_set_volume :: proc(volume: f32) ---
 		dob_audio_stop       :: proc() ---
+		dob_sfx_play         :: proc(samples: [^]f32, frames: i32, rate: f64, volume: f32) -> bool ---
 	}
 }
 
@@ -80,6 +81,8 @@ App :: struct {
 
 	seg:          [Seg]diri.Spring,
 	done:         bool,
+	quit_in:      f32, // after Done, seconds until the window closes
+	ticked:       bool, // this chapter's demo already ticked at its moment
 }
 
 FADE_OUT :: f32(0.10)
@@ -212,8 +215,8 @@ sync_theme_store :: proc() {
 }
 
 current_theme :: proc() -> diri.Theme {
-	if g.choices.custom && diri.theme_editor_is_open() {
-		return diri.theme_current(g.dapp) // the editor's live preview
+	if diri.theme_editor_is_open() {
+		return diri.theme_current(g.dapp) // the editor's live preview, sliders and all
 	}
 	if g.choices.custom && g.choices.custom_count > 0 {
 		seed := g.choices.custom_theme.seed
@@ -233,10 +236,25 @@ seed_key :: proc(s: diri.Theme_Seed) -> diri.Theme_Seed {
 // or the selected preset's harmony.
 look_editor_open :: proc() {
 	sync_theme_store()
-	diri.theme_editor_open(g.dapp, g.choices.custom && g.choices.custom_count > 0 ? 0 : -1)
+	fresh := !(g.choices.custom && g.choices.custom_count > 0)
+	diri.theme_editor_open(g.dapp, fresh ? -1 : 0)
 	diri.g_te.seed.mode = g.choices.mode
+	if fresh do look_slider_defaults(&diri.g_te.seed)
 	diri.g_themes.preview = diri.g_te.seed
 	g.look_seed0 = diri.g_te.seed
+}
+
+// Where the three sliders start for a preset or a new theme, so none of them opens looking empty:
+// the colour visibly tints the window, the grain shows, and a little of the desktop comes through.
+// Presets that already ask for more colour keep theirs.
+LOOK_INTENSITY_MIN :: f32(0.55)
+LOOK_GRAIN :: f32(0.3)
+LOOK_CLEAR :: f32(0.3)
+
+look_slider_defaults :: proc(s: ^diri.Theme_Seed) {
+	s.intensity = max(s.intensity, LOOK_INTENSITY_MIN)
+	if s.grain <= 0 do s.grain = LOOK_GRAIN
+	s.clear = LOOK_CLEAR
 }
 
 look_editor_reopen :: proc() {
@@ -313,8 +331,13 @@ frame :: proc "c" (
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 	if g.done {
-		dob_quit()
-		return false
+		// Let the closing chord ring before the window goes.
+		g.quit_in -= min(dt, 0.05)
+		if g.quit_in <= 0 {
+			dob_quit()
+			return false
+		}
+		return true
 	}
 	return anim
 }
@@ -383,6 +406,7 @@ step_intro :: proc(dt: f32) -> bool {
 
 toggle_mute :: proc() {
 	g.muted = !g.muted
+	if !g.muted do sfx(.Toggle)
 	if g.audio_on {
 		g.audio_vol = g.muted ? 0 : (g.audio_fade ? g.audio_vol : 1)
 		dob_audio_set_volume(g.audio_vol)
@@ -426,7 +450,13 @@ step_clock :: proc(dt: f32) -> bool {
 		diri.diri_os_request_render_after(f64(max(0.05, 2.6 - g.key_clock)) * 1000)
 		return anim
 	}
+	before := g.scene_t
 	g.scene_t += dt
+	// A soft tick when the demo lands its moment, once per visit (loops stay quiet).
+	if tk := SCENE_TICK[sc]; !g.ticked && tk > 0 && before < tk && g.scene_t >= tk && !g.intro_on {
+		g.ticked = true
+		sfx(.Tick)
+	}
 	if g.scene_t > l + SCENE_HOLD {
 		g.prev_scene, g.prev_t = sc, l + SCENE_HOLD
 		g.scene_t = 0
@@ -456,6 +486,7 @@ set_section :: proc(s: Section) {
 	g.ch_prev = g.section
 	g.ch_t = 0
 	g.section = s
+	g.ticked = false
 	if scene_for(s) != old || s == .Import {
 		g.fade_t = scene_for(s) != old ? 0 : 10
 		g.scene_t = 0
@@ -465,13 +496,15 @@ set_section :: proc(s: Section) {
 }
 
 go_to :: proc(s: Section) {
+	if s == g.section do return
+	sfx(int(s) > int(g.section) ? .Next : .Back)
 	set_section(s)
 }
 
 go_chapter :: proc(dir: int) {
 	i := int(g.section) + dir
 	if i < 0 || i >= len(Section) do return
-	set_section(Section(i))
+	go_to(Section(i))
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────
@@ -586,6 +619,9 @@ step_springs :: proc(dt: f32) -> bool {
 }
 
 done :: proc() {
+	if g.done do return
+	sfx(.Done)
+	g.quit_in = g.muted ? 0 : 0.7
 	look_editor_close()
 	_ = result_write(g.ob_dir, &g.choices, &g.plan, true)
 	g.done = true
