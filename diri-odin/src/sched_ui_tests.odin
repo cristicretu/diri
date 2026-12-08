@@ -175,3 +175,20 @@ test_sched_list_expand_and_keys :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(sent, `"id":"diri1-c"`) && strings.contains(sent, `"paused":false`), sent)
 	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Closed)
 }
+
+// The page's "Next …" comes from the real calculation: "every weekday at 9:00" lands at 9:00
+// local on a weekday, whatever the time now.
+@(test)
+test_sched_next_weekday_nine_is_local_nine :: proc(t: ^testing.T) {
+	now := diri_now_unix()
+	det := sched_detect("every weekday at 9:00, check CI", now, SCHED_LOCAL_ZONE, false)
+	testing.expect(t, det.ok, "phrase parses")
+	for k in 0 ..< 14 {
+		at := now + i64(k) * 7 * 3600 // spread over two weeks, all hours
+		next := sched_next_after(det.rule, at, SCHED_LOCAL_ZONE)
+		l := sched_local(SCHED_LOCAL_ZONE, next)
+		testing.expectf(t, l.hour == 9 && l.minute == 0, "next run at %02d:%02d local", l.hour, l.minute)
+		testing.expectf(t, l.wday >= 1 && l.wday <= 5, "next run on a weekday, got %d", l.wday)
+		testing.expect(t, next > at && next - at <= 3 * 86400 + 3600, "the next one, not a later one")
+	}
+}

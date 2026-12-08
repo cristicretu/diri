@@ -294,7 +294,9 @@ sched_list_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y_in, w: f32, body: 
 		}
 		sw_hov := live && in_body && rect_contains(sw, mx, my)
 		hov := live && in_body && rect_contains(r, mx, my) && !sw_hov
-		if open || hov || l.sel == si do draw_rect(dl, r, open ? th.active_fill : th.hover_fill, 10)
+		// One highlight: the keyboard row (stronger when it is the open one), or the hovered row.
+		if l.sel == si do draw_rect(dl, r, open ? th.active_fill : th.hover_fill, 10)
+		else if hov do draw_rect(dl, r, th.hover_fill, 10)
 		tw := w - 34 - 16
 		draw_text_ellipsized(dl, s.name, x, Rect{x, y + 8, tw, 20}, tw * 0.62, 13.5, s.paused ? th.text_muted : th.text, .Medium)
 		nb: [48]u8
