@@ -1730,7 +1730,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input
 	tcol := th.text
 	if !emph {
-		if m.section == .Settled || a.archived {
+		if m.section == .Settled || a.archived || term_end_row_ended(app, idx) { // term_end.odin
 			tcol = th.text_muted
 		} else if !unread {
 			tcol = th.text_secondary

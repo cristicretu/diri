@@ -37,6 +37,11 @@ Remote_Record :: struct {
 	title:   string,
 	parent:  string,
 	ts:      i64,
+	// term_end.odin: launch reconcile and the ended state
+	touched:   bool,          // someone typed into it (persisted): kept, not removed, when it is gone at launch
+	from_disk: bool,          // loaded at launch and not yet checked against its host's first list
+	end_kind:  Term_End_Kind, // runtime: why the session is over (None = live)
+	end_code:  i32,
 }
 
 Remote_Term_Link :: struct {
@@ -192,6 +197,7 @@ remote_sessions_json :: proc(recs: []Remote_Record, allocator := context.temp_al
 		json_write_str(&sb, r.title)
 		strings.write_string(&sb, `,"parent":`)
 		json_write_str(&sb, r.parent)
+		if r.touched do strings.write_string(&sb, `,"touched":true`)
 		fmt.sbprintf(&sb, `,"ts":%d}}`, r.ts)
 	}
 	strings.write_string(&sb, "]}\n")
@@ -225,6 +231,7 @@ remote_parse_sessions :: proc(data: []u8, allocator := context.allocator) -> [dy
 			title = strings.clone(json_obj_str(o, "title", ""), allocator),
 			parent = strings.clone(json_obj_str(o, "parent", ""), allocator),
 			ts = json_obj_i64(o, "ts", 0),
+			touched = json_obj_bool(o, "touched", false), from_disk = true,
 		})
 	}
 	return out
@@ -277,6 +284,7 @@ remote_tick :: proc(app: ^App_State) {
 // Sessions a host lists that this app has no row for (spawned by another client or an agent, or
 // a lost sessions file) become rows; repo identity puts them in the right project folder.
 remote_reconcile :: proc(app: ^App_State, hi: int) {
+	remote_launch_reconcile(app, hi) // term_end.odin: stale records from the last run
 	cn := g_remote.conns[hi]
 	host := g_remote.hosts[hi].name
 	changed := false
@@ -476,6 +484,7 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	ts.launch_agent = rec.agent
 	ts.agent_kind = rec.agent
 	ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], rec.cwd)
+	term_end_attach_remote(ts, rec) // term_end.odin: host name, ended state already known
 	diri_os_watch_extra_fd(ts.master_fd)
 	app.terms[slot] = ts
 	a.term_slot = slot

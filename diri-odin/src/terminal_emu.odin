@@ -221,6 +221,7 @@ Term_Session :: struct {
 	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
 	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
 	sb_pool:             [dynamic][dynamic]Term_Cell, // evicted scrollback rows kept for reuse (terminal_scroll_ring.odin)
+	end:                 Term_End_State, // how the tab ended and what the pane offers (term_end.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -447,6 +448,7 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 }
 
 term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string) -> bool {
+	term_end_mark_spawn(ts) // term_end.odin
 	ts.launch_agent = agent
 	ts.agent_kind = agent
 	if len(cwd) > 0 {
@@ -523,6 +525,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 // Spawn a TUI agent in its own independent PTY using safe direct-exec native CLI resume flags
 // (leaving any Diri 1.0 process / holder / ~/.diri files 100% untouched!).
 term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string, resume_id: string) -> bool {
+	term_end_mark_spawn(ts) // term_end.odin
 	ts.launch_agent = agent
 	ts.agent_kind = agent
 	if len(cwd) > 0 {
@@ -1770,21 +1773,9 @@ term_render_screen :: proc(ts: ^Term_Session) -> ^Term_Screen {
 	return term_active_screen(ts)
 }
 
-// Seamlessly transition an exited TUI agent pane back into a live interactive login shell
-// in the same working directory while preserving the agent's final output above the prompt!
-term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
-	if ts == nil do return false
-	if ts.master_fd >= 0 {
-		diri_os_unwatch_extra_fd(ts.master_fd)
-		diri_fd_close(ts.master_fd)
-		ts.master_fd = -1
-	}
-	if ts.pid > 0 {
-		code: i32
-		_ = diri_proc_wait_nonblock(ts.pid, &code)
-		ts.pid = -1
-	}
-
+// Clears what the previous program left in the modes and telemetry, keeping its output on screen,
+// so a new process (login shell, restarted remote session) starts below it.
+term_reset_for_new_process :: proc(ts: ^Term_Session) {
 	// Reset TUI terminal modes cleanly while keeping primary screen output intact above prompt
 	ts.use_alt = false
 	ts.sync_output = false
@@ -1826,6 +1817,25 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	ts.last_fg_poll_sec = 0
 	ts.status = .Idle
 	ts.dirty = true
+	ts.end = {}
+}
+
+// Seamlessly transition an exited TUI agent pane back into a live interactive login shell
+// in the same working directory while preserving the agent's final output above the prompt!
+term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
+	if ts == nil do return false
+	if ts.master_fd >= 0 {
+		diri_os_unwatch_extra_fd(ts.master_fd)
+		diri_fd_close(ts.master_fd)
+		ts.master_fd = -1
+	}
+	if ts.pid > 0 {
+		code: i32
+		_ = diri_proc_wait_nonblock(ts.pid, &code)
+		ts.pid = -1
+	}
+
+	term_reset_for_new_process(ts)
 
 	cwd := term_osc_cwd(ts)
 	if len(cwd) == 0 && ts.launch_cwd_len > 0 {
@@ -1918,12 +1928,13 @@ term_resolve_cell_fg :: proc(c: Term_Cell, default_fg, default_bg: Color, dark: 
 draw_terminal_pane :: proc(
 	dl: ^Draw_List,
 	ts: ^Term_Session,
-	vp: Rect,
+	full_vp: Rect,
 	focused: bool,
 	th: ^Theme,
 	elapsed_sec: f32,
 ) -> bool {
-	if ts == nil || vp.w < 40 || vp.h < 30 do return false
+	if ts == nil || full_vp.w < 40 || full_vp.h < 30 do return false
+	vp := term_end_grid_rect(ts, full_vp) // term_end.odin: room for the ended / offline line
 	ts.dark_mode_hint = th.dark
 	_ = term_flush_expired_sync(ts, elapsed_sec)
 
@@ -2183,15 +2194,8 @@ draw_terminal_pane :: proc(
 		draw_text_center(dl, plbl, pr, 11.0, th.text_secondary, .Mono)
 	}
 
-	// Exited banner
-	if ts.exited {
-		ebuf: [64]u8
-		elbl := fmt.bprintf(ebuf[:], "Process exited (%d)", ts.exit_code)
-		ew := measure_text(elbl, 11.5, .Regular) + 22.0
-		er := Rect{vp.x + (vp.w - ew) * 0.5, vp.y + vp.h - 36.0, ew, 26.0}
-		draw_surface(dl, er, 3, 13.0, th, 1)
-		draw_text_center(dl, elbl, er, 11.5, th.text_muted, .Regular)
-	}
+	dl.clip = old
+	term_end_draw(dl, ts, full_vp, th) // term_end.odin: ended / offline state, never a raw exit code
 
 	return ts.osc_progress_state == 3
 }
