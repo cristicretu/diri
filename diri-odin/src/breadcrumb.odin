@@ -1,0 +1,598 @@
+package diri
+
+import "core:fmt"
+import "core:testing"
+import "core:time"
+
+// Pane titlebar breadcrumb, after Fluid Functionalism's Breadcrumb
+// (fluidfunctionalism.com/docs/breadcrumb, registry breadcrumb.tsx + craft.md):
+//
+// - Trail: project › ancestor sessions › current. Ancestors come from the session's parent link,
+//   walked up to BC_MAX_DEPTH (cycle-safe). Top-level sessions show project › current.
+// - One fluid hover scope per trail: a single highlight springs between crumbs (spring.fast:
+//   0.08 s position, 0.08 s fade in, 0.06 s out). Crumbs sit flush, the separator is each crumb's
+//   trailing chevron (glyph 2pt under the icon size, muted), so the highlight never goes dark
+//   between crumbs. The current crumb joins the hover too but is not clickable.
+// - Links are muted at rest and turn foreground while the highlight sits on them (80 ms colour).
+//   The current crumb is foreground at normal weight: colour, not weight, marks where you are.
+// - One row. Links stop at 12rem (10rem compact) and truncate; only the current crumb shrinks into
+//   whatever room is left. A cut crumb shows its full name in a tooltip.
+// - Collapse (useBreadcrumbCollapse): while the trail is wider than its box, steps hide from the
+//   second on; the first step, the last link and the current crumb always stay. The hidden steps
+//   sit behind an ellipsis crumb that opens a menu of them; its chevron turns down (150 ms
+//   ease-out) on hover and while the menu is open. With click-only menus a tooltip counts the
+//   hidden steps, closed while the menu is open.
+//
+// Nothing here allocates: crumbs, chain and hit rects live in fixed arrays on g_bc.
+
+BC_MAX_DEPTH :: 8                    // ancestors walked (matches the sidebar's cycle guard)
+BC_MAX_STEPS :: BC_MAX_DEPTH + 2     // project + ancestors + current
+BC_MAX_VIS   :: BC_MAX_STEPS + 1     // + ellipsis
+BC_MAIN_SLOT :: MAX_SPLIT_PANES      // the single-pane header; split panes use slot = pane index
+ID_BC_MENU   :: Widget_Id(171)
+
+Bc_Kind :: enum u8 {
+	Project,
+	Ancestor,
+	Ellipsis,
+	Current,
+}
+
+Bc_Metrics :: struct {
+	h, pad, gap, sep, pad_sep, link_max, more_sz, text_pt: f32,
+}
+
+// Fluid size ladder: default 28px crumbs / 8px row padding / 6px icon gap / 14px chevron, compact
+// 24 / 6 / 4 / 12. Text keeps the app's header size so the titlebar weight doesn't change.
+bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
+	sm := size_metrics(tier)
+	if tier == .Compact {
+		return Bc_Metrics{h = 24, pad = 6, gap = 4, sep = 12, pad_sep = 4, link_max = 160, more_sz = 14, text_pt = sm.body_pt - 0.5}
+	}
+	return Bc_Metrics{h = 28, pad = 8, gap = 6, sep = 14, pad_sep = 6, link_max = 192, more_sz = 16, text_pt = sm.body_pt - 0.5}
+}
+
+// Width of a crumb with nothing cut. Links carry the trailing chevron and the stepped-down right
+// padding (the chevron glyph has its own side bearing); the current crumb keeps full padding.
+bc_natural_w :: proc(kind: Bc_Kind, text_w: f32, m: Bc_Metrics) -> f32 {
+	switch kind {
+	case .Current:
+		return m.pad + text_w + m.pad
+	case .Ellipsis:
+		return m.pad + m.more_sz + m.gap + m.sep + m.pad_sep
+	case .Project, .Ancestor:
+		return min(m.link_max, m.pad + text_w + m.gap + m.sep + m.pad_sep)
+	}
+	return 0
+}
+
+// useBreadcrumbCollapse's pass: how many steps to hide, from the second on. `widths` are the
+// steps' natural widths (current included). The first step, the last link and the current step
+// always stay; past that the current crumb truncates.
+bc_collapse :: proc(widths: []f32, ellipsis_w, avail: f32) -> int {
+	count := len(widths)
+	total: f32 = 0
+	for w in widths do total += w
+	if total <= avail + 0.5 do return 0
+	max_hidden := max(0, count - 3)
+	next := 0
+	shown := total + ellipsis_w
+	for next < max_hidden && shown > avail + 0.5 {
+		shown -= widths[1 + next]
+		next += 1
+	}
+	return next
+}
+
+// Ancestors of `idx`, root first, written to `out`. Stops at a missing parent, at BC_MAX_DEPTH,
+// and at a cycle (corrupt data), so it always terminates.
+bc_chain :: proc(agents: []Agent_Thread, idx: int, out: ^[BC_MAX_DEPTH]i16) -> int {
+	if idx < 0 || idx >= len(agents) do return 0
+	rev: [BC_MAX_DEPTH]i16
+	n := 0
+	cur := idx
+	walk: for n < BC_MAX_DEPTH {
+		a := &agents[cur]
+		if a.parent_id_len == 0 do break
+		pid := string(a.parent_id_buf[:a.parent_id_len])
+		found := -1
+		for j in 0 ..< len(agents) {
+			if j != cur && agents[j].id_len == a.parent_id_len && agent_id(&agents[j]) == pid {
+				found = j
+				break
+			}
+		}
+		if found < 0 || found == idx do break
+		for k in 0 ..< n do if int(rev[k]) == found do break walk
+		rev[n] = i16(found)
+		n += 1
+		cur = found
+	}
+	for k in 0 ..< n do out[k] = rev[n - 1 - k]
+	return n
+}
+
+Bc_Crumb :: struct {
+	kind:  Bc_Kind,
+	agent: i16,     // Ancestor / Current: agent index
+	label: string,  // frame-lifetime view into agent/group storage
+	r:     Rect,    // laid-out box
+	text_w: f32,    // room for the label inside the box
+	cut:   bool,
+}
+
+Bc_Layout :: struct {
+	crumbs: [BC_MAX_VIS]Bc_Crumb,
+	n:      int,
+	hidden_from, hidden_n: int, // steps [hidden_from, hidden_from + hidden_n) sit behind the ellipsis
+}
+
+// Lays out `steps` (labels + kinds already set) from x within max_w. Pure; tests drive it.
+bc_layout :: proc(steps: []Bc_Crumb, text_ws: []f32, x, y, h, max_w: f32, m: Bc_Metrics, out: ^Bc_Layout) {
+	out.n = 0
+	out.hidden_from, out.hidden_n = 0, 0
+	count := len(steps)
+	if count == 0 do return
+	widths: [BC_MAX_STEPS]f32
+	for i in 0 ..< count do widths[i] = bc_natural_w(steps[i].kind, text_ws[i], m)
+	ell_w := bc_natural_w(.Ellipsis, 0, m)
+	hidden := bc_collapse(widths[:count], ell_w, max_w)
+	cy := y + (h - m.h) * 0.5
+	cx := x
+	right := x + max_w
+	emit :: proc(out: ^Bc_Layout, c: Bc_Crumb) {
+		out.crumbs[out.n] = c
+		out.n += 1
+	}
+	for i in 0 ..< count {
+		if hidden > 0 && i >= 1 && i < 1 + hidden {
+			if i == 1 {
+				out.hidden_from, out.hidden_n = 1, hidden
+				emit(out, Bc_Crumb{kind = .Ellipsis, agent = -1, r = Rect{cx, cy, ell_w, m.h}})
+				cx += ell_w
+			}
+			continue
+		}
+		c := steps[i]
+		w := widths[i]
+		if c.kind == .Current do w = max(0, min(w, right - cx))
+		c.r = Rect{cx, cy, w, m.h}
+		if c.kind == .Current {
+			c.text_w = max(0, w - 2 * m.pad)
+		} else {
+			c.text_w = max(0, w - m.pad - m.gap - m.sep - m.pad_sep)
+		}
+		c.cut = text_ws[i] > c.text_w + 0.5
+		emit(out, c)
+		cx += w
+	}
+}
+
+Bc_Slot :: struct {
+	agent:     int, // the session this trail was drawn for (hit tests verify it)
+	lay:       Bc_Layout,
+	ids:       [BC_MAX_VIS]u64, // id hash per crumb, so a click never lands on a re-indexed session
+	group:     int,
+	hidden:    [BC_MAX_DEPTH]i16,
+	hover:     Fluid_Hover,
+	lit:       [BC_MAX_VIS]Spring, // link colour: muted -> foreground (80 ms)
+	chev:      Spring,             // ellipsis chevron: 0 = right, 1 = turned down (150 ms)
+	tip_buf:   [64]u8,
+	draw_ns:   i64,                // last draw cost (perf probe)
+}
+
+Bc_Menu :: struct {
+	slot:   int,
+	anchor: Rect,
+	rect:   Rect,
+	count:  int,
+	agents: [BC_MAX_DEPTH]i16,
+	ids:    [BC_MAX_DEPTH]u64,
+}
+
+Bc_State :: struct {
+	slots: [MAX_SPLIT_PANES + 1]Bc_Slot,
+	menu:  Bc_Menu,
+}
+
+g_bc: Bc_State
+
+@(private = "file")
+bc_hash :: proc(s: string) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	for i in 0 ..< len(s) do h = (h ~ u64(s[i])) * 0x100000001b3
+	return h | 1
+}
+
+@(private = "file")
+bc_agent_ok :: proc(app: ^App_State, idx: int, h: u64) -> bool {
+	return idx >= 0 && idx < app.agent_count && bc_hash(agent_id(&app.agents[idx])) == h
+}
+
+@(private = "file")
+bc_mix :: proc(a, b: Color, t: f32) -> Color {
+	return Color{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t}
+}
+
+@(private = "file")
+bc_alpha :: proc(c: Color, k: f32) -> Color {
+	return Color{c[0], c[1], c[2], c[3] * k}
+}
+
+bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
+	return g_bc.menu.slot == slot && behavior_is_open(&app.beh, ID_BC_MENU)
+}
+
+// Draws one crumb's content (label + trailing chevron). `link_t` is the hover colour progress.
+@(private = "file")
+bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t, chev_t: f32, dimmed: bool) {
+	if c.r.w <= 0.5 do return
+	cy := c.r.y + c.r.h * 0.5
+	switch c.kind {
+	case .Current:
+		col := dimmed ? th.text_muted : th.text
+		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
+	case .Project, .Ancestor:
+		col := bc_mix(th.text_muted, th.text, link_t)
+		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
+		draw_ui_icon(dl, .Chevron_Right, c.r.x + c.r.w - m.pad_sep - m.sep * 0.5, cy, m.sep, th.text_muted)
+	case .Ellipsis:
+		col := bc_mix(th.text_muted, th.text, link_t)
+		draw_ui_icon(dl, .Dots_Horizontal, c.r.x + m.pad + m.more_sz * 0.5, cy, m.more_sz, col)
+		sx := c.r.x + c.r.w - m.pad_sep - m.sep * 0.5
+		// The chevron turns to point down; the glyph atlas has no rotation, so the two poses
+		// cross over on the same 150 ms ease-out curve.
+		if chev_t < 0.999 do draw_ui_icon(dl, .Chevron_Right, sx, cy, m.sep, bc_alpha(th.text_muted, 1 - chev_t))
+		if chev_t > 0.001 do draw_ui_icon(dl, .Chevron_Down, sx, cy, m.sep, bc_alpha(th.text_muted, chev_t))
+	}
+}
+
+// Builds the trail for session `agent_idx`. Shared by the live header and the tests/probe.
+bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc_Crumb, text_ws: ^[BC_MAX_STEPS]f32, m: Bc_Metrics) -> int {
+	a := &app.agents[agent_idx]
+	n := 0
+	plbl := (a.group >= 0 && a.group < app.group_count) ? group_label(&app.groups[a.group], app.locale) : tr(app.locale, .No_Project)
+	steps[n] = Bc_Crumb{kind = .Project, agent = -1, label = plbl}
+	n += 1
+	chain: [BC_MAX_DEPTH]i16
+	cn := bc_chain(app.agents[:app.agent_count], agent_idx, &chain)
+	for k in 0 ..< cn {
+		steps[n] = Bc_Crumb{kind = .Ancestor, agent = chain[k], label = agent_title(&app.agents[chain[k]], app.locale)}
+		n += 1
+	}
+	steps[n] = Bc_Crumb{kind = .Current, agent = i16(agent_idx), label = agent_title(a, app.locale)}
+	n += 1
+	for i in 0 ..< n do text_ws[i] = measure_text(steps[i].label, m.text_pt, .Regular)
+	return n
+}
+
+// The live pane titlebar trail. Returns true while anything is still animating.
+bc_draw :: proc(
+	dl: ^Draw_List,
+	app: ^App_State,
+	slot: int,
+	agent_idx: int,
+	x, y, h, max_w: f32,
+	th: ^Theme,
+	mx, my: f32,
+	blocked: bool,
+	dimmed: bool,
+	dt: f32,
+) -> (anim: bool) {
+	t0 := time.tick_now()
+	s := &g_bc.slots[slot]
+	if agent_idx < 0 || agent_idx >= app.agent_count {
+		s.agent = -1
+		s.lay.n = 0
+		return false
+	}
+	m := bc_metrics(app.size_tier)
+	steps: [BC_MAX_STEPS]Bc_Crumb
+	text_ws: [BC_MAX_STEPS]f32
+	n := bc_build_steps(app, agent_idx, &steps, &text_ws, m)
+	if s.agent != agent_idx {
+		s.hover = {}
+		s.lit = {}
+		s.chev = {}
+	}
+	s.agent = agent_idx
+	s.group = app.agents[agent_idx].group
+	bc_layout(steps[:n], text_ws[:n], x, y, h, max_w, m, &s.lay)
+	for k in 0 ..< s.lay.hidden_n do s.hidden[k] = steps[s.lay.hidden_from + k].agent
+	lay := &s.lay
+	for i in 0 ..< lay.n {
+		c := &lay.crumbs[i]
+		s.ids[i] = c.agent >= 0 ? bc_hash(agent_id(&app.agents[c.agent])) : 0
+	}
+
+	box := Rect{x, y, max_w, h}
+	old := clip_push(dl, box)
+	defer dl.clip = old
+
+	menu_open := bc_menu_open_for(app, slot)
+	hov_i := -1
+	if !blocked && rect_contains(box, mx, my) {
+		for i in 0 ..< lay.n {
+			if lay.crumbs[i].r.w > 0.5 && rect_contains(lay.crumbs[i].r, mx, my) {
+				hov_i = i
+				break
+			}
+		}
+	}
+	if hov_i >= 0 {
+		fluid_hover_target(&s.hover, lay.crumbs[hov_i].r, true)
+	} else {
+		fluid_hover_target(&s.hover, {}, false)
+	}
+	// spring.fast: 0.08 s position, 0.08 s fade in / 0.06 s fade out.
+	anim |= spring_step(&s.hover.x, dt, 0.08)
+	anim |= spring_step(&s.hover.y, dt, 0.08)
+	anim |= spring_step(&s.hover.w, dt, 0.08)
+	anim |= spring_step(&s.hover.h, dt, 0.08)
+	anim |= spring_step(&s.hover.opacity, dt, s.hover.active ? 0.08 : 0.06)
+	draw_fluid_hover(dl, &s.hover, th.hover_fill)
+
+	for i in 0 ..< lay.n {
+		c := &lay.crumbs[i]
+		on := hov_i == i || (c.kind == .Ellipsis && menu_open)
+		s.lit[i].target = on ? 1 : 0
+		anim |= spring_step(&s.lit[i], dt, 0.08)
+		chev_t: f32 = 0
+		if c.kind == .Ellipsis {
+			s.chev.target = on ? 1 : 0
+			anim |= spring_step(&s.chev, dt, 0.15)
+			chev_t = s.chev.value
+		}
+		bc_draw_crumb(dl, c, m, th, s.lit[i].value, chev_t, dimmed)
+		if blocked do continue
+		if c.kind == .Ellipsis {
+			if !menu_open {
+				lbl := s.lay.hidden_n == 1 ? tr(app.locale, .Bc_Hidden_One) : fmt.bprintf(s.tip_buf[:], tr(app.locale, .Bc_Hidden_Many), s.lay.hidden_n)
+				tip(c.r, lbl, "", slot * 16 + i)
+			}
+		} else if c.cut {
+			tip(c.r, c.label, "", slot * 16 + i)
+		}
+	}
+	s.draw_ns = i64(time.duration_nanoseconds(time.tick_since(t0)))
+	return anim
+}
+
+// Header slot a click or hover at (x, y) refers to, given the current pane layout.
+@(private = "file")
+bc_slot_at :: proc(app: ^App_State, active_si: int, is_home: bool, x, y: f32) -> (slot: int, crumb: int) {
+	try_slot :: proc(app: ^App_State, slot, want_agent: int, x, y: f32) -> int {
+		s := &g_bc.slots[slot]
+		if want_agent < 0 || s.agent != want_agent do return -1
+		for i in 0 ..< s.lay.n {
+			c := &s.lay.crumbs[i]
+			if c.r.w > 0.5 && rect_contains(c.r, x, y) do return i
+		}
+		return -1
+	}
+	if active_si >= 0 {
+		sp := &app.splits[active_si]
+		for pi in 0 ..< min(sp.pane_count, MAX_SPLIT_PANES) {
+			if ci := try_slot(app, pi, sp.panes[pi], x, y); ci >= 0 do return pi, ci
+		}
+		return -1, -1
+	}
+	if is_home do return -1, -1
+	if ci := try_slot(app, BC_MAIN_SLOT, app.active_agent, x, y); ci >= 0 do return BC_MAIN_SLOT, ci
+	return -1, -1
+}
+
+// True over a crumb that acts on click (pointer cursor).
+bc_pointer_at :: proc(app: ^App_State, active_si: int, is_home: bool, x, y: f32) -> bool {
+	slot, ci := bc_slot_at(app, active_si, is_home, x, y)
+	return slot >= 0 && g_bc.slots[slot].lay.crumbs[ci].kind != .Current
+}
+
+// Project crumb: a new session in that project (what the project crumb always did). Ancestor:
+// open that session. Ellipsis: toggle the hidden-steps menu. Current: falls through (window drag).
+bc_handle_click :: proc(app: ^App_State, active_si: int, is_home: bool, x, y: f32) -> bool {
+	slot, ci := bc_slot_at(app, active_si, is_home, x, y)
+	if slot < 0 do return false
+	s := &g_bc.slots[slot]
+	c := &s.lay.crumbs[ci]
+	switch c.kind {
+	case .Current:
+		return false
+	case .Project:
+		start_new_chat_home(app, s.group)
+	case .Ancestor:
+		idx := int(c.agent)
+		if !bc_agent_ok(app, idx, s.ids[ci]) do return true
+		select_agent(app, idx)
+	case .Ellipsis:
+		bc_open_menu(app, slot, c.r)
+	}
+	return true
+}
+
+BC_MENU_ROW :: f32(30)
+
+bc_menu_item_rect :: proc(i: int) -> Rect {
+	r := g_bc.menu.rect
+	return Rect{r.x + 5, r.y + 5 + f32(i) * BC_MENU_ROW, r.w - 10, BC_MENU_ROW - 2}
+}
+
+bc_open_menu :: proc(app: ^App_State, slot: int, anchor: Rect) {
+	s := &g_bc.slots[slot]
+	mn := &g_bc.menu
+	mn^ = Bc_Menu{slot = slot, anchor = anchor}
+	m := bc_metrics(app.size_tier)
+	w := max(128.0, anchor.w)
+	for k in 0 ..< s.lay.hidden_n {
+		ai := int(s.hidden[k])
+		if ai < 0 || ai >= app.agent_count do continue
+		mn.agents[mn.count] = i16(ai)
+		mn.ids[mn.count] = bc_hash(agent_id(&app.agents[ai]))
+		w = max(w, min(320.0, measure_text(agent_title(&app.agents[ai], app.locale), m.text_pt - 1, .Regular) + 32))
+		mn.count += 1
+	}
+	if mn.count == 0 do return
+	h := f32(mn.count) * BC_MENU_ROW + 10
+	mn.rect = Rect{max(8, anchor.x), anchor.y + anchor.h + 4, w, h}
+	if behavior_open_overlay(&app.beh, Overlay_Layer{
+		id = ID_BC_MENU, kind = .Dropdown,
+		bounds = mn.rect, trigger_bounds = anchor,
+		roving_count = i32(mn.count), roving_index = 0,
+	}) {
+		trigger_overlay_entrance(app)
+	}
+}
+
+bc_menu_confirm :: proc(app: ^App_State, i: int) {
+	mn := &g_bc.menu
+	if i < 0 || i >= mn.count do return
+	idx := int(mn.agents[i])
+	if bc_agent_ok(app, idx, mn.ids[i]) do select_agent(app, idx)
+}
+
+bc_menu_hover :: proc(app: ^App_State, x, y: f32) {
+	for i in 0 ..< g_bc.menu.count {
+		if rect_contains(bc_menu_item_rect(i), x, y) {
+			behavior_set_roving_index(&app.beh, ID_BC_MENU, i32(i))
+			return
+		}
+	}
+}
+
+bc_menu_click :: proc(app: ^App_State, x, y: f32) {
+	if rect_contains(g_bc.menu.anchor, x, y) {
+		behavior_dismiss_top(&app.beh)
+		return
+	}
+	for i in 0 ..< g_bc.menu.count {
+		if rect_contains(bc_menu_item_rect(i), x, y) {
+			behavior_dismiss_top(&app.beh)
+			bc_menu_confirm(app, i)
+			return
+		}
+	}
+}
+
+bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, sc: f32) {
+	mn := &g_bc.menu
+	if mn.count == 0 do return
+	m := bc_metrics(app.size_tier)
+	pr := rect_scale_center(mn.rect, sc)
+	draw_surface(dl, pr, 4, 12.0, th, 2)
+	old := clip_push(dl, pr)
+	defer dl.clip = old
+	for i in 0 ..< mn.count {
+		ir := bc_menu_item_rect(i)
+		rov := roving == i32(i)
+		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		ai := int(mn.agents[i])
+		if ai < 0 || ai >= app.agent_count do continue
+		draw_text_ellipsized(dl, agent_title(&app.agents[ai], app.locale), ir.x + 10, ir, max(0, ir.w - 20), m.text_pt - 1, rov ? th.text : th.text_secondary, .Regular)
+	}
+}
+
+// Static trail for panes without a session yet (split draft: project › New session).
+bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current_lbl: string, th: ^Theme, tier: Size_Tier, dimmed: bool) -> Rect {
+	m := bc_metrics(tier)
+	steps := [2]Bc_Crumb{{kind = .Project, agent = -1, label = project_lbl}, {kind = .Current, agent = -1, label = current_lbl}}
+	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, .Regular)}
+	lay: Bc_Layout
+	bc_layout(steps[:], tws[:], x, y, h, max_w, m, &lay)
+	old := clip_push(dl, Rect{x, y, max_w, h})
+	defer dl.clip = old
+	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, 0, dimmed)
+	return lay.n > 0 ? lay.crumbs[0].r : {}
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(private = "file")
+bc_test_agent :: proc(a: ^Agent_Thread, id, parent: string) {
+	copy(a.id_buf[:], id)
+	a.id_len = len(id)
+	copy(a.parent_id_buf[:], parent)
+	a.parent_id_len = len(parent)
+}
+
+@(test)
+test_bc_chain :: proc(t: ^testing.T) {
+	agents := make([]Agent_Thread, 6)
+	defer delete(agents)
+	bc_test_agent(&agents[0], "root", "")
+	bc_test_agent(&agents[1], "child", "root")
+	bc_test_agent(&agents[2], "grand", "child")
+	bc_test_agent(&agents[3], "orphan", "gone")
+	bc_test_agent(&agents[4], "cyc-a", "cyc-b")
+	bc_test_agent(&agents[5], "cyc-b", "cyc-a")
+	out: [BC_MAX_DEPTH]i16
+	testing.expect_value(t, bc_chain(agents, 0, &out), 0)
+	testing.expect_value(t, bc_chain(agents, 1, &out), 1)
+	testing.expect_value(t, out[0], i16(0))
+	n := bc_chain(agents, 2, &out)
+	testing.expect_value(t, n, 2)
+	testing.expect_value(t, out[0], i16(0)) // root first
+	testing.expect_value(t, out[1], i16(1))
+	testing.expect_value(t, bc_chain(agents, 3, &out), 0) // missing parent
+	n = bc_chain(agents, 4, &out)                          // cycle stops at the start
+	testing.expect_value(t, n, 1)
+	testing.expect_value(t, out[0], i16(5))
+}
+
+@(test)
+test_bc_chain_depth_cap :: proc(t: ^testing.T) {
+	agents := make([]Agent_Thread, 12)
+	defer delete(agents)
+	ids := [12]string{"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11"}
+	for i in 0 ..< 12 do bc_test_agent(&agents[i], ids[i], i > 0 ? ids[i - 1] : "")
+	out: [BC_MAX_DEPTH]i16
+	n := bc_chain(agents, 11, &out)
+	testing.expect_value(t, n, BC_MAX_DEPTH)
+	testing.expect_value(t, out[BC_MAX_DEPTH - 1], i16(10)) // nearest ancestors kept
+}
+
+@(test)
+test_bc_collapse :: proc(t: ^testing.T) {
+	// Fits: nothing hides.
+	testing.expect_value(t, bc_collapse([]f32{80, 90, 100}, 50, 400), 0)
+	// project, root, parent, current at 100 each = 400 in 300: root hides (400 + 50 - 100 = 350 > 300
+	// but max_hidden = 1, so the current crumb truncates past that).
+	testing.expect_value(t, bc_collapse([]f32{100, 100, 100, 100}, 50, 300), 1)
+	// Deep chain: hides from the second step on until it fits.
+	w := []f32{100, 100, 100, 100, 100, 100} // total 600
+	testing.expect_value(t, bc_collapse(w, 50, 460), 2) // 650 -> 550 -> 450
+	testing.expect_value(t, bc_collapse(w, 50, 100), 3) // capped: first, last link, current stay
+	// Top-level trail never collapses (count - 3 < 1).
+	testing.expect_value(t, bc_collapse([]f32{100, 300}, 50, 120), 0)
+}
+
+@(test)
+test_bc_layout_truncation_and_ellipsis :: proc(t: ^testing.T) {
+	m := bc_metrics(.Default)
+	steps := [4]Bc_Crumb{{kind = .Project}, {kind = .Ancestor, agent = 7}, {kind = .Ancestor, agent = 8}, {kind = .Current, agent = 9}}
+	tws := [4]f32{60, 400, 80, 300}
+	lay: Bc_Layout
+	// Wide: no collapse; the long ancestor stops at the 12rem cap and is cut.
+	bc_layout(steps[:], tws[:], 0, 0, 40, 2000, m, &lay)
+	testing.expect_value(t, lay.n, 4)
+	testing.expect_value(t, lay.crumbs[1].r.w, m.link_max)
+	testing.expect(t, lay.crumbs[1].cut)
+	testing.expect(t, !lay.crumbs[0].cut)
+	testing.expect(t, !lay.crumbs[3].cut)
+	// Crumbs sit flush.
+	testing.expect_value(t, lay.crumbs[1].r.x, lay.crumbs[0].r.x + lay.crumbs[0].r.w)
+	// Narrow: the root ancestor hides behind the ellipsis, parent and current stay.
+	bc_layout(steps[:], tws[:], 0, 0, 40, 420, m, &lay)
+	testing.expect_value(t, lay.n, 4)
+	testing.expect_value(t, lay.crumbs[1].kind, Bc_Kind.Ellipsis)
+	testing.expect_value(t, lay.hidden_from, 1)
+	testing.expect_value(t, lay.hidden_n, 1)
+	testing.expect_value(t, lay.crumbs[2].agent, i16(8))
+	testing.expect_value(t, lay.crumbs[3].kind, Bc_Kind.Current)
+	// The current crumb takes what's left and truncates.
+	cur := lay.crumbs[3]
+	testing.expect(t, cur.r.x + cur.r.w <= 420.5)
+	testing.expect(t, cur.cut)
+	// Crumbs are 28pt high, centred in the header.
+	testing.expect_value(t, lay.crumbs[0].r.h, f32(28))
+	testing.expect_value(t, lay.crumbs[0].r.y, f32(6))
+}
