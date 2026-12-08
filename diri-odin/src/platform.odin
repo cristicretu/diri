@@ -212,6 +212,9 @@ when ODIN_OS == .Darwin {
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
+		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
+		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
+		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_os_open_url         :: proc(url: cstring) ---
 		diri_os_clipboard_use_private :: proc(on: bool) ---
 		diri_os_clipboard_has_content :: proc() -> bool ---
@@ -566,10 +569,17 @@ draw_text_ellipsized :: proc(
 	old := clip_push(dl, Rect{x, box.y, max_w, box.h})
 	defer dl.clip = old
 	baseline := box.y + box.h * 0.5 + size_pt * 0.35
+	ell :: "…"
+	fit_hash, fit_key := text_fit_key(text, size_pt, max_w, style)
+	if cut, ok := text_fit_lookup(fit_hash, fit_key); ok {
+		if cut < 0 do return draw_text(dl, text, x, baseline, size_pt, color, style)
+		w := draw_text(dl, text[:cut], x, baseline, size_pt, color, style)
+		return w + draw_text(dl, ell, x + w, baseline, size_pt, color, style)
+	}
 	if measure_text(text, size_pt, style) <= max_w {
+		text_fit_store(fit_hash, fit_key, -1)
 		return draw_text(dl, text, x, baseline, size_pt, color, style)
 	}
-	ell :: "…"
 	ell_w := measure_text(ell, size_pt, style)
 	avail := max(0, max_w - ell_w)
 	// Binary search the longest fitting prefix on rune boundaries: O(log n) shapes, not one per rune.
@@ -592,6 +602,7 @@ draw_text_ellipsized :: proc(
 			for hi > lo && hi < len(text) && (text[hi] & 0xC0) == 0x80 do hi -= 1
 		}
 	}
+	text_fit_store(fit_hash, fit_key, best_end)
 	w := draw_text(dl, text[:best_end], x, baseline, size_pt, color, style)
 	w += draw_text(dl, ell, x + w, baseline, size_pt, color, style)
 	return w
