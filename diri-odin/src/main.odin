@@ -3712,6 +3712,11 @@ measure_chat_content_height :: proc(
 		last_had_steps := false
 		for &m, mi in live.messages {
 			if m.from_user {
+				if !in_split {
+					u_att_h, u_bub_h, _, _ := chat_user_block_h(&m, col_w, sm.body_pt) // msg_header.odin
+					cy += u_att_h + u_bub_h + USER_TURN_GAP
+					continue
+				}
 				max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
 				pad_x: f32 = in_split ? 24.0 : 28.0
 				pad_y: f32 = in_split ? 16.0 : 18.0
@@ -3720,7 +3725,9 @@ measure_chat_content_height :: proc(
 				att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 				cy += (th_h + pad_y + att_h) + gap_y
 			} else {
-				cy += in_split ? 20.0 : 22.0
+				r_live := live.running && mi == len(live.messages) - 1
+				if !in_split do cy += chat_reply_pre_h(&m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
+				if in_split do cy += 20.0
 				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 					cy += 26.0
 				}
@@ -3735,9 +3742,15 @@ measure_chat_content_height :: proc(
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, col_w, sm, th, false, "", "", 0, 0, true) + 8.0
 				}
+				if !in_split do cy += reply_meta_h(r_live)
 			}
 		}
-		if live.running && (in_split || !last_had_steps) do cy += 32.0
+		if live.running && in_split do cy += 32.0
+		if live.running && !in_split && !last_had_steps {
+			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
+			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
+			cy += REPLY_THINK_H + 6.0
+		}
 		if !in_split && app != nil && app.client.has_state {
 			for &ct in app.client.state.threads {
 				if ct.parent_id == live.id && ct.running {
@@ -4124,12 +4137,10 @@ app_frame :: proc "c" (
 			th_tmp := theme_build(g_app.theme_preset, g_app.dark_mode, g_app.tint_surfaces)
 			for &m, mi in active_live.messages {
 				if m.from_user {
-					max_bw := min(col_w * 0.74, 680.0)
-					_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, 22.0, .Regular)
-					att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
-					cy += (th_h + 18.0 + att_h) + 16.0
+					u_att_h, u_bub_h, _, _ := chat_user_block_h(&m, col_w, sm.body_pt) // msg_header.odin
+					cy += u_att_h + u_bub_h + USER_TURN_GAP
 				} else {
-					cy += 22.0 // Model attribution row (logo + model name)
+					cy += chat_reply_pre_h(&m, reply_head_kind(active_live.messages[:], mi, active_live.model_id), len(m.steps) > 0)
 					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
 						cy += 26.0
 					}
@@ -4143,6 +4154,7 @@ app_frame :: proc "c" (
 						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
 						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
 					}
+					cy += reply_meta_h(active_live.running && mi == len(active_live.messages) - 1)
 				}
 			}
 			if active_live.running {
@@ -6785,6 +6797,7 @@ app_frame :: proc "c" (
 				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
+				reply_logos_begin() // msg_header.odin
 				last_user_y_doc: f32 = -1.0
 
 				if active_live != nil {
@@ -6800,6 +6813,8 @@ app_frame :: proc "c" (
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := active_live.running && m_is_last
 						m_key := chat_msg_height_key(&m, col_w, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
+						if !m.from_user do m_key = reply_head_key(m_key, r_head)
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
@@ -6819,67 +6834,48 @@ app_frame :: proc "c" (
 						}
 						defer {
 							total := cy - msg_y_start
-							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - 16.0 : max(24.0, total))
+							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
 						}
 						if m.from_user {
 							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
-							max_bw := min(col_w * 0.74, 680.0)
+							max_bw := user_bubble_max_w(col_w)
 							has_m := strings.index_byte(m.text, '@') >= 0
-							lh: f32 = has_m ? 22.0 : 20.0
-							used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, lh, .Regular)
-							att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
-							bw := min(max_bw, max(used_w + 28.0, len(m.attachments) > 0 ? 180.0 : 56.0))
-							bh := th_h + 18.0 + att_h
+							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
+							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th)
+							cy += att_h
+							bw := min(max_bw, max(used_w + 28.0, 56.0))
+							bh := u_bub_h
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
-							draw_surface(&dl, br, 2, 16.0, &th, 0)
-							if len(m.attachments) > 0 {
-								ax := br.x + 12.0
-								ay := br.y + 8.0
-								for att in m.attachments {
-									if ax + 36.0 > br.x + br.w - 10.0 do break
-									if attachment_is_image(att) {
-										ar := Rect{ax, ay, 36.0, 36.0}
-										draw_rect(&dl, ar, th.surfaces[1], 8.0, th.border, 1.0)
-										iw, ih, u0, v0, u1, v1: f32
-										ca := strings.clone_to_cstring(att, context.temp_allocator)
-										if diri_os_image_slot(ca, &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
-											draw_image_rect(&dl, rect_inset(ar, 1.0), u0, v0, u1, v1, 7.0)
-										}
-										ax += 42.0
-									} else {
-										base := att
-										if sl := strings.last_index_byte(att, '/'); sl >= 0 && sl + 1 < len(att) do base = att[sl + 1:]
-										pw := clamp(measure_text(base, 11.0, .Regular) + 28.0, 64.0, 140.0)
-										ar := Rect{ax, ay + 4.0, pw, 28.0}
-										draw_rect(&dl, ar, th.surfaces[1], 8.0, th.border, 1.0)
-										draw_ui_icon(&dl, .File_06, ar.x + 12.0, ar.y + 14.0, 11.5, th.text_muted)
-										draw_text_ellipsized(&dl, base, ar.x + 22.0, ar, max(12.0, ar.w - 28.0), 11.0, th.text_secondary, .Regular)
-										ax += pw + 6.0
-									}
+							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
+							if bh > 0 do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
+							if bh > 0 {
+								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+								u_body := user_bubble_body(m.text)
+								if has_m {
+									draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
+								} else {
+									user_sp := [1]Words_Span{{text = u_body}}
+									words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
 								}
 							}
-							uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
-							u_body := user_bubble_body(m.text)
-							if has_m {
-								draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
-							} else {
-								user_sp := [1]Words_Span{{text = u_body}}
-								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
-							}
-							cy += bh + 16.0
+							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
 							// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
 							paired := ""
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 								paired = active_live.messages[mi + 1].text
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, true, "You", m.text, paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, true, "You", m.text, paired)
 						} else {
-							// Subtle authentic SVG brand logo + model attribution above each reply!
+							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
-							draw_agent_logo(&dl, mspec.logo_id, col_x + 7.0, cy + 8.0, 13.0, agent_logo_tint(mspec.logo_id, &th))
-							draw_text_ellipsized(&dl, mspec.label, col_x + 20.0, Rect{col_x + 20.0, cy, col_w - 20.0, 16.0}, col_w - 20.0, 11.5, th.text_muted, .Regular)
-							cy += 22.0
+							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
+							r_live := active_live.running && mi == len(active_live.messages) - 1
+							if r_head != .Continue {
+								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), col_x, cy, r_live, g_app.elapsed_sec, &th, blocked)
+							}
+							cy += reply_content_pad(&m, len(m.steps) > 0)
 
 							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
 							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
@@ -6907,7 +6903,7 @@ app_frame :: proc "c" (
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{col_x, cy, col_w, sh},
 									m.worked_secs, m.steps[:], is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
-									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta,
+									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue,
 								)
 								if g_app.steps_hit_count < len(g_app.steps_hits) {
 									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
@@ -6924,13 +6920,20 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
-							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, msg_y_start, col_x, col_w, chat_vp, &th, mx, my, blocked)
+							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
+							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, cy - REPLY_META_H, col_x, col_w, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
 					}
 					if active_live.running && !last_had_steps {
-						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
-						cy += 32.0
+						// Working line in the reply's gutter slot; before the reply exists it carries the logo.
+						lm := len(active_live.messages) > 0 ? &active_live.messages[len(active_live.messages) - 1] : nil
+						pend := lm == nil || lm.from_user
+						if pend {
+							pk := reply_head_for(active_live.messages[:], active_live.model_id, active_live.model_id)
+							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
+						}
+						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x, cy, col_w, pend, &th, blocked)
 						ambient_anim = true
 					}
 					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!

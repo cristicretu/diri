@@ -333,6 +333,7 @@ Str_Id :: enum {
 	Us_Files_Skipped,
 	Bc_Hidden_One,
 	Bc_Hidden_Many,
+	Reply_Switched_To,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -662,6 +663,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Files_Skipped = "%d files skipped",
 		.Bc_Hidden_One = "1 hidden session",
 		.Bc_Hidden_Many = "%d hidden sessions",
+		.Reply_Switched_To = "Switched to",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -988,6 +990,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Files_Skipped = "%d archivos omitidos",
 		.Bc_Hidden_One = "1 sesión oculta",
 		.Bc_Hidden_Many = "%d sesiones ocultas",
+		.Reply_Switched_To = "Cambiado a",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1314,6 +1317,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Files_Skipped = "跳过了 %d 个文件",
 		.Bc_Hidden_One = "1 个隐藏的会话",
 		.Bc_Hidden_Many = "%d 个隐藏的会话",
+		.Reply_Switched_To = "已切换到",
 	},
 }
 
