@@ -79,6 +79,7 @@ enum {
     DIRI_KEY_0 = 41,
     DIRI_KEY_P = 42,
     DIRI_KEY_D = 43,
+    DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
 };
 
 typedef struct {

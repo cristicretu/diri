@@ -1,26 +1,19 @@
-// What the shared platform layer (../diri-odin/src/platform_macos.m) does not offer and this
-// program must not add there: the system's Reduce Motion setting, quitting, and playing the
-// intro's sound. The sound itself is synthesized in intro.odin; this only hands the samples to
-// AVAudioEngine.
+// Welcome to Diri (welcome*.odin): the system's Reduce Motion setting and playing the intro's
+// sound and the welcome's UI sounds. The sounds are synthesized in welcome_intro.odin and
+// welcome_sounds.odin; this only hands the samples to AVAudioEngine.
 #import <Cocoa/Cocoa.h>
 #import <AVFoundation/AVFoundation.h>
 #include <stdbool.h>
 
-bool dob_reduce_motion(void) {
+bool diri_os_reduce_motion(void) {
     return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
-}
-
-void dob_quit(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSApp terminate:nil];
-    });
 }
 
 static AVAudioEngine *g_engine;
 static AVAudioPlayerNode *g_player;
 
 // `samples` is interleaved stereo float32. Copied, so the caller may free it afterwards.
-bool dob_audio_play(const float *samples, int frames, double rate, float volume) {
+bool diri_os_audio_play(const float *samples, int frames, double rate, float volume) {
     if (frames <= 0) return false;
     AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
     AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)frames];
@@ -48,11 +41,11 @@ bool dob_audio_play(const float *samples, int frames, double rate, float volume)
     return true;
 }
 
-void dob_audio_set_volume(float volume) {
+void diri_os_audio_set_volume(float volume) {
     if (g_engine) g_engine.mainMixerNode.outputVolume = volume;
 }
 
-void dob_audio_stop(void) {
+void diri_os_audio_stop(void) {
     if (g_player) [g_player stop];
     if (g_engine) [g_engine stop];
     g_player = nil;
@@ -66,7 +59,7 @@ static AVAudioPlayerNode *g_sfx_players[4];
 static AVAudioFormat *g_sfx_fmt;
 static int g_sfx_next;
 
-bool dob_sfx_play(const float *samples, int frames, double rate, float volume) {
+bool diri_os_sfx_play(const float *samples, int frames, double rate, float volume) {
     if (frames <= 0) return false;
     if (!g_sfx) {
         g_sfx_fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];

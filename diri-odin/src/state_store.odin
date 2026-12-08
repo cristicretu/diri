@@ -52,6 +52,7 @@ Followup_Mode :: enum {
 
 Store_Prefs :: struct {
 	onboarding_completed:  bool,
+	start_in_terminal:     bool, // ⌘N opens a terminal (Settings › General › Start in)
 	dark_mode:             bool,
 	theme_preset:          int,
 	tint_surfaces:         bool,
@@ -435,6 +436,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		json_write_str(sb, p.last_active_thread_id)
 	}
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
+	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -693,6 +695,7 @@ json_obj_f32 :: proc(obj: json.Object, key: string, fallback: f32 = 0) -> f32 {
 
 store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
+	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)

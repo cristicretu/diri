@@ -1,17 +1,18 @@
-package onboarding
+package diri
 
-import diri "../../diri-odin/src"
 
 // Every user-facing string, in the three languages Diri ships. Picking a language in the page
 // switches this copy and the mini Diri at once. Mock content (messages, session titles) is
 // translated too so a person reading Spanish never sees an English demo.
 
-S :: enum {
+WL_S :: enum {
 	Done,
 	Continue,
 	Back,
 	Layout_Title,
 	Your_Theme,
+	Import_Running,
+	Import_Finished,
 	Count_Sessions,     // "%d sessions"
 	Count_Convs,        // "%d conversations"
 	Count_Panes,        // "%d panes"
@@ -131,9 +132,9 @@ S :: enum {
 	M_Row_Mobile,
 }
 
-T :: [S]string
+T :: [WL_S]string
 
-COPY_EN :: T{
+WL_COPY_EN :: T{
 	.Done = "Done",
 	.Welcome_Title = "Welcome to Diri",
 	.Welcome_Body = "Diri runs your coding agents side by side. Set it up below, or press Done and start. Everything here can be changed later in Settings.",
@@ -255,9 +256,11 @@ COPY_EN :: T{
 	.Count_Panes = "%d panes",
 	.M_Row_Mobile = "Offline mode",
 	.Your_Theme = "Your theme",
+	.Import_Running = "Importing…",
+	.Import_Finished = "Import finished",
 }
 
-COPY_ES :: T{
+WL_COPY_ES :: T{
 	.Done = "Listo",
 	.Welcome_Title = "Te damos la bienvenida a Diri",
 	.Welcome_Body = "Diri ejecuta tus agentes de programación uno al lado del otro. Configúralo aquí abajo o pulsa Listo y empieza. Todo se puede cambiar después en Ajustes.",
@@ -379,9 +382,11 @@ COPY_ES :: T{
 	.Count_Panes = "%d paneles",
 	.M_Row_Mobile = "Modo sin conexión",
 	.Your_Theme = "Tu tema",
+	.Import_Running = "Importando…",
+	.Import_Finished = "Importación terminada",
 }
 
-COPY_ZH :: T{
+WL_COPY_ZH :: T{
 	.Done = "完成",
 	.Welcome_Title = "欢迎使用 Diri",
 	.Welcome_Body = "Diri 让你的编程智能体并排运行。在下面完成设置，或直接点“完成”开始。这里的一切以后都能在设置中更改。",
@@ -503,20 +508,22 @@ COPY_ZH :: T{
 	.Count_Panes = "%d 个窗格",
 	.M_Row_Mobile = "离线模式",
 	.Your_Theme = "你的主题",
+	.Import_Running = "正在导入…",
+	.Import_Finished = "导入完成",
 }
 
-COPY := [diri.Locale]T{
-	.EN = COPY_EN,
-	.ES = COPY_ES,
-	.ZH = COPY_ZH,
+WL_COPY := [Locale]T{
+	.EN = WL_COPY_EN,
+	.ES = WL_COPY_ES,
+	.ZH = WL_COPY_ZH,
 }
 
-t :: #force_inline proc(s: S) -> string {
-	return COPY[g.choices.locale][s]
+wl_t :: #force_inline proc(s: WL_S) -> string {
+	return WL_COPY[wl.choices.locale][s]
 }
 
 // Chinese puts the counts in the other order for a few templates.
-counts_swapped :: proc(s: S) -> bool {
-	if g.choices.locale != .ZH do return false
+wl_counts_swapped :: proc(s: WL_S) -> bool {
+	if wl.choices.locale != .ZH do return false
 	return s == .Diri1_Detail || s == .History_Detail || s == .Herdr_Detail
 }

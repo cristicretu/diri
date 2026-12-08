@@ -46,6 +46,7 @@ Settings_Select_Kind :: enum {
 	Sounds,
 	Auto_Speak,
 	Share_Usage,
+	New_Session, // ⌘N opens a chat or a terminal
 }
 
 Message :: struct {
@@ -386,6 +387,7 @@ App_State :: struct {
 	prefs_synced_once:     bool,
 	chat_h_cache:          Chat_Height_Cache,
 	onboarding_completed:  bool,
+	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	pending_select_newest: bool,
 	auto_scroll_chat:      bool,
 	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
@@ -527,19 +529,9 @@ app_init :: proc() {
 
 	// Populate instant zero-I/O agent defaults for Frame 0; defer disk history scan until after Frame 0!
 	// Onboarding stays closed until saved prefs are known: the first state sync opens it only when
-	// onboarding was never completed (see sync_app_from_daemon / onboarding_open_first_run).
+	// onboarding was never completed (see sync_app_from_daemon / welcome_open).
 	discovery_init_defaults(&g_app.onboarding.disc)
 	g_app.onboarding.active = false
-	g_app.onboarding.step = 0
-	g_app.onboarding.step_tab_thumb = spring_init(0)
-}
-
-// Fresh install: no saved state anywhere, so show first-run onboarding.
-onboarding_open_first_run :: proc(app: ^App_State) {
-	if app.onboarding.active do return // already open: keep the user's current step
-	app.onboarding.active = true
-	app.onboarding.step = 0
-	app.onboarding.step_tab_thumb = spring_init(0)
 }
 
 // Butter-smooth resizable + collapsible + Left/Right inset-sheet layout
@@ -665,6 +657,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		theme_id              = themes_selected_id(),
 		notify_bg_only        = app.notify.bg_only,
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
+		start_in_terminal     = app.start_in_terminal,
 	}
 }
 
@@ -698,7 +691,17 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 	// Apply saved preferences on initial boot (skipping onboarding if already completed!)
 	first_boot := !app.prefs_synced_once
-	if first_boot {
+	// A first run's welcome opened before the saved state was known: its choices stand over the
+	// daemon's defaults. If the state turns out to belong to someone, it closes unseen.
+	welcome_owns := first_boot && wl.owns_prefs && onboarding_is_fresh(st)
+	if first_boot && wl.owns_prefs {
+		wl.owns_prefs = false
+		if !welcome_owns && app.onboarding.active do welcome_close(app)
+	}
+	if welcome_owns {
+		app.prefs_synced_once = true
+		if app.onboarding_completed do persist_prefs_to_daemon(app) // Done before the daemon answered
+	} else if first_boot {
 		app.prefs_synced_once = true
 		app.onboarding_completed = st.prefs.onboarding_completed
 		app.dark_mode = st.prefs.dark_mode
@@ -721,11 +724,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.voice.auto_speak_enabled = st.prefs.auto_speak
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
-		if app.onboarding_completed {
-			app.onboarding.active = false
-		} else {
-			onboarding_open_first_run(app)
-		}
+		app.start_in_terminal = st.prefs.start_in_terminal
+		if !app.onboarding_completed && onboarding_is_fresh(st) do welcome_open(app, false)
 	}
 
 	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
@@ -1078,6 +1078,15 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 			app.split_vis.pane_scrolls[pi].offset = 0
 			app.split_vis.pane_auto_scroll[pi] = false
 		}
+	}
+}
+
+// ⌘N / ⌘T: a chat, or a terminal for people who chose to start in one (Settings › General).
+start_new_session_default :: proc(app: ^App_State, group: int) {
+	if app.start_in_terminal {
+		execute_launcher_item(app, Launcher_Item{kind = .Terminal, id = "tool:terminal"}, group, false)
+	} else {
+		start_new_chat_home(app, group)
 	}
 }
 
@@ -3066,12 +3075,7 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 			trigger_overlay_entrance(app)
 		}
 	case .Open_Onboarding:
-		if !app.onboarding.disc.scanned {
-			trigger_bg_discovery_if_needed()
-		}
-		app.onboarding.active = true
-		app.onboarding.step = 1
-		app.onboarding.step_tab_thumb = spring_init(1.0)
+		welcome_open(app, true)
 	case .Import_Diri1:
 		trigger_bg_diri1_migration()
 	case .Toggle_Full_Width:
@@ -3152,6 +3156,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, analytics_sharing_on() ? 0 : 1
+	case .New_Session:
+		out[0] = tr(loc, .New_Session_Chat)
+		out[1] = tr(loc, .New_Session_Terminal)
+		return 2, g_app.start_in_terminal ? 1 : 0
 	}
 	return 0, 0
 }
@@ -3183,6 +3191,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Share_Usage:
 		analytics_set_sharing(idx == 0)
 		return // analytics.json, not daemon prefs
+	case .New_Session:
+		app.start_in_terminal = idx == 1
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3683,8 +3693,8 @@ Settings_Geom :: struct {
 	pane_r:      Rect,
 	close_r:     Rect,
 	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
-	row_sel_r:   [4]Rect,
-	row_kinds:   [4]Settings_Select_Kind,
+	row_sel_r:   [5]Rect,
+	row_kinds:   [5]Settings_Select_Kind,
 	row_count:   int,
 }
 
@@ -3705,7 +3715,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
-	for i in 0 ..< 4 {
+	for i in 0 ..< len(sg.row_sel_r) {
 		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * SETTINGS_ROW_PITCH, sel_w, sel_h}
 	}
 
@@ -3713,9 +3723,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case 0:
 		sg.row_kinds[0] = .Sidebar_Side
 		sg.row_kinds[1] = .Language
-		sg.row_kinds[2] = .Followup_Mode
-		sg.row_kinds[3] = .Share_Usage
-		sg.row_count = 4
+		sg.row_kinds[2] = .New_Session
+		sg.row_kinds[3] = .Followup_Mode
+		sg.row_kinds[4] = .Share_Usage
+		sg.row_count = 5
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3988,15 +3999,15 @@ app_frame :: proc "c" (
 
 	perf_lap(.Poll)
 
-	// Stepped First-Run Onboarding & Local History Importer (re-openable via ⌘K!)
+	// Welcome to Diri: first run, or Help › Welcome to Diri (welcome.odin).
+	welcome_tick(&g_app)
 	if g_app.onboarding.active {
-		onboarding_handle_events(&g_app, events, event_count, width, height)
-		if g_app.onboarding.active {
+		{
 			th := theme_current(&g_app)
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
-			anim := draw_onboarding_screen(&dl, &g_app, &th, width, height, dt)
+			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
@@ -4283,6 +4294,12 @@ app_frame :: proc "c" (
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
+			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
+			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+			welcome_open(&g_app, true)
+			continue
+		}
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5035,7 +5052,7 @@ app_frame :: proc "c" (
 					execute_launcher_item(&g_app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, false)
 				} else {
 					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-					start_new_chat_home(&g_app, grp)
+					start_new_session_default(&g_app, grp)
 				}
 				continue
 			}
@@ -5049,7 +5066,7 @@ app_frame :: proc "c" (
 				} else {
 					// ⌘T: New session in current project!
 					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-					start_new_chat_home(&g_app, grp)
+					start_new_session_default(&g_app, grp)
 				}
 				continue
 			}
@@ -7632,6 +7649,8 @@ app_frame :: proc "c" (
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
+	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
+
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
 		g_app.zoom_toast_timer = max(0.0, g_app.zoom_toast_timer - dt)
@@ -8112,14 +8131,13 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		g_bg_launchers_in_flight = true
 		diri_os_dispatch_async_bg(bg_launchers_work, bg_launchers_done, nil)
 	}
-	if g_app.onboarding.active && !g_app.onboarding.disc.scanned {
-		trigger_bg_discovery_if_needed()
-	}
 	trigger_bg_usage_scan()
 	models_refresh_maybe()
-	if !g_app.diri1_migrated_once {
+	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.
+	if !g_app.diri1_migrated_once && !g_app.onboarding.active && !wl_diri1_import_off() {
 		trigger_bg_diri1_migration()
 	}
+	if !g_app.onboarding.active do welcome_launch_imports()
 }
 
 main :: proc() {
@@ -8133,6 +8151,9 @@ main :: proc() {
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--perf-replay" {
 			os.exit(perf_replay_main(os.args[1:]))
+		}
+		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(wl_render_main(os.args[i + 1]))
 		}
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
@@ -8250,8 +8271,8 @@ main :: proc() {
 			g_app.client.has_state = true
 			sync_app_from_daemon(&g_app)
 		} else if !os.exists(state_path) {
-			// Nothing saved yet: a true first run, so show onboarding from Frame 0.
-			onboarding_open_first_run(&g_app)
+			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
+			welcome_open(&g_app, false)
 		}
 		g_daemon_needs_spawn = true
 	}

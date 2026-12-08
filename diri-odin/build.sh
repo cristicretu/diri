@@ -17,15 +17,16 @@ open("build/shader_src.h", "w").write(f"static const unsigned char DIRI_SHADER_M
 '
 fi
 
-if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
+if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
     rm -f src/platform_macos.a build/platform_macos.a
-    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/daemon_posix.o
+    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 
@@ -81,8 +82,16 @@ if [[ "${build_app}" -eq 1 ]]; then
         rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
         cp -R "build/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
     fi
+    # The app icon: Diri's ribbon d, compiled from diri/assets/diri.icon by diri/scripts/build-icons.sh.
+    cp ../diri/assets/icon.icns "${app_dir}/Contents/Resources/AppIcon.icns"
     # Dev builds say so in Settings > About instead of posing as the release version.
     dev_label="dev $(git rev-parse --short HEAD 2>/dev/null || echo local)"
+    # Release builds pass DIRI_BUILD_NUMBER (a monotonically increasing integer) for CFBundleVersion.
+    build_number="${DIRI_BUILD_NUMBER:-200}"
+    if [[ ! "${build_number}" =~ ^[0-9]+$ ]]; then
+        echo "DIRI_BUILD_NUMBER must be an integer, got '${build_number}'" >&2
+        exit 1
+    fi
     cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -107,7 +116,7 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>CFBundleShortVersionString</key>
     <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>200</string>
+    <string>${build_number}</string>
     <key>DiriBuildLabel</key>
     <string>${dev_label}</string>
     <key>LSMinimumSystemVersion</key>
@@ -118,10 +127,8 @@ if [[ "${build_app}" -eq 1 ]]; then
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>SUFeedURL</key>
-    <string>https://github.com/cristicretu/diri/releases/latest/download/appcast.xml</string>
     <key>SUEnableAutomaticChecks</key>
-    <true/>
+    <false/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Diri Odin uses the microphone so you can dictate prompts and speak with your agents.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

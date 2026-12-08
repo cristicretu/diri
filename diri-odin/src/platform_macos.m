@@ -4655,6 +4655,7 @@ static void setup_menu(NSString *app_name) {
     NSMenuItem *help_item = [[NSMenuItem alloc] init];
     [bar addItem:help_item];
     NSMenu *help_menu = [[NSMenu alloc] initWithTitle:@"Help"];
+    add_key_menu_item(help_menu, @"Welcome to Diri", @"", 0, DIRI_KEY_MENU_WELCOME, 0);
     add_key_menu_item(help_menu, @"Keyboard Shortcuts", @"/", NSEventModifierFlagCommand, DIRI_KEY_SLASH, 8);
     [help_item setSubmenu:help_menu];
     [NSApp setHelpMenu:help_menu];
