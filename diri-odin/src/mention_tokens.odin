@@ -548,7 +548,7 @@ mention_files_list :: proc(root: string, allocator: runtime.Allocator) -> (blob:
 	paths = make([dynamic]string, 0, 256, allocator)
 	if git := workspace_find_bin("git"); len(git) > 0 {
 		cmd := []string{git, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"}
-		st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
+		st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
 		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
 			blob = make([]u8, len(stdout), allocator)
 			copy(blob, stdout)

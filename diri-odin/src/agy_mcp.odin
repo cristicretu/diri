@@ -136,7 +136,7 @@ agy_mcp_ensure :: proc(agy_bin, home: string, servers: []Agy_Mcp_Server, env: []
 	ok = true
 	for s in servers {
 		if cfg != nil && agy_mcp_entry_matches(cfg, s) do continue
-		st, _, stderr, err := os.process_exec(os.Process_Desc{command = agy_mcp_add_argv(agy_bin, s), env = env}, context.temp_allocator)
+		st, _, stderr, err := proc_exec(os.Process_Desc{command = agy_mcp_add_argv(agy_bin, s), env = env}, context.temp_allocator)
 		if err != nil || !st.exited || st.exit_code != 0 {
 			fmt.eprintf("[agy-mcp] could not register %s: %s\n", s.name, strings.trim_space(string(stderr)))
 			ok = false

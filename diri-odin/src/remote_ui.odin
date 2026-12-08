@@ -346,7 +346,7 @@ discover_work :: proc "c" (p: rawptr) {
 		ts = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 	}
 	if len(ts) > 0 {
-		st, stdout, _, err := os.process_exec(os.Process_Desc{command = {ts, "status", "--json"}}, context.temp_allocator)
+		st, stdout, _, err := proc_exec(os.Process_Desc{command = {ts, "status", "--json"}}, context.temp_allocator)
 		if err == nil && st.exit_code == 0 do remote_parse_tailscale(stdout, &j.cands, context.allocator)
 	}
 }

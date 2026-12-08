@@ -73,7 +73,7 @@ cp_git :: proc(cwd: string, args: []string, env: []string = nil) -> (string, boo
 	cmd := make([dynamic]string, 0, len(args) + 7, context.temp_allocator)
 	append(&cmd, checkpoint_git_bin(), "-c", "core.quotePath=false", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false")
 	append(&cmd, ..args)
-	st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = cwd, command = cmd[:], env = env}, context.temp_allocator)
+	st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = cwd, command = cmd[:], env = env}, context.temp_allocator)
 	if err != nil || !st.exited || st.exit_code != 0 do return "", false
 	return strings.trim_right(string(stdout), "\r\n"), true
 }

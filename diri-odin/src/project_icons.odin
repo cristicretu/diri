@@ -331,7 +331,7 @@ project_icon_list_files :: proc(root: string) -> []string {
 			"*electron-builder.json", "*layout.tsx", "*layout.jsx", "*layout.ts", "*layout.js", "*root.tsx",
 			"*_document.tsx", "*nuxt.config.ts", "*app.json",
 		}
-		st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
+		st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
 		if err == nil && st.exited && st.exit_code == 0 {
 			for p in strings.split(string(stdout), "\x00", context.temp_allocator) {
 				if len(p) == 0 do continue

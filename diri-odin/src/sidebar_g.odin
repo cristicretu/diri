@@ -1743,6 +1743,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		ts := m.section == .Settled ? c.settled_at[idx] : a.sort_ts
 		age := sbg_age_label(buf[:], now, ts, app.locale)
 		if len(age) > 0 {
+			idle_label_changes_at(sbg_age_next_change(now, ts)) // idle_ticks.odin
 			col := th.text_muted
 			col[3] *= 0.8
 			draw_text_right(dl, age, r, 14, sm.cap_pt - 1.0, col, .Regular)

@@ -162,6 +162,7 @@ bench_main :: proc(args: []string) -> int {
 	case "working":   return bench_working(state_path)
 	case "partial":   return bench_partial(state_path)
 	case "soak":      return bench_soak(state_path, secs_s)
+	case "idlewake":  return bench_idlewake(state_path, sock, secs_s) // idle_probe.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2

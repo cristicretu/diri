@@ -208,8 +208,8 @@ test_project_icon_git_respects_gitignore :: proc(t: ^testing.T) {
 	pit_svg(r, "public/favicon.svg", 64)
 	pit_img(r, "generated/favicon.png", 512, 512)
 	pit_txt(r, ".gitignore", "generated/\n")
-	_, _, _, _ = os.process_exec(os.Process_Desc{working_dir = r, command = {git, "init", "-q"}}, context.temp_allocator)
-	_, _, _, _ = os.process_exec(os.Process_Desc{working_dir = r, command = {git, "add", "-A"}}, context.temp_allocator)
+	_, _, _, _ = proc_exec(os.Process_Desc{working_dir = r, command = {git, "init", "-q"}}, context.temp_allocator)
+	_, _, _, _ = proc_exec(os.Process_Desc{working_dir = r, command = {git, "add", "-A"}}, context.temp_allocator)
 	files := project_icon_list_files(r)
 	has_gen := false
 	for f in files do if strings.has_prefix(f, "generated/") do has_gen = true

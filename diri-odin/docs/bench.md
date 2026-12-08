@@ -154,6 +154,59 @@ What blocks the rest:
    main thread (`src/wrap_cache.odin`). Headless on the owner's state the idle frame goes from
    0.55 to 0.45 ms p50 (1280x800, one thread); the live window is larger and was not re-measured.
 
+## Idle
+
+The installed app (one window, no input) was measured read-only: `top` (its IDLEW column is a
+running total since launch, about 1,560 after 30 min, not a rate) and `sample <pid> 5` taken
+only when the 5 s sample held no input handler (`keyDown`, mouse, scroll). With the window
+focused and nothing running it sat at 0-1 % CPU. The 3-29 % input-free samples had two causes:
+
+| Cause | Seen in the input-free samples | Fix |
+|---|---|---|
+| `os.process_exec` waits by polling both pipes with a zero timeout in a loop: a background `gh`, `git diff` or `git status` (workspace card, PR tracking, diff pane) spins for as long as the command runs | a worker in `os.pipe_has_data` for 2,886 ms of a 3.2 s sample (29 % CPU) and 1,061 ms of a 5 s one (8.7 %): most of both | `proc_exec` (`src/proc_exec.odin`) blocks in `poll()` and reads 64 KiB at a time; all 23 call sites use it |
+| An agent working with no output: the live steps label pulsed, the reply logo breathed and "Thinking · 4s" ran on the 20 Hz animation clock, so the whole window redrew 20 times a second for a counter that changes once a second | the remaining 84-100 ms per 5 s (`onLink` with no input) | steady label and logo; seconds labels ask for one redraw at the next wall-clock second (`src/idle_ticks.odin`). Working marks were already Core Animation |
+
+Sidebar ages ("5m", "3h") now also ask for one redraw when their text turns over, instead of
+waiting for an unrelated frame. Nothing else woke an idle window: the caret stops blinking
+10.6 s after input, covered windows get no timed wakes.
+
+Method: `src/idle_probe.odin` runs `app_frame` under the window's scheduling rules without a
+window: a frame only when the previous one asked for animation, a render request or timed wake
+came, or the daemon socket or a PTY had data; focus and occlusion are switches. It counts frames
+by trigger, the wakes the app asked for, process and frame-thread CPU, main run loop wakeups and
+the kernel's idle/interrupt wakeups (`proc_pid_rusage`).
+
+Fixture (tests `test_idle_app_draws_nothing_once_settled`, `test_idle_working_thread_ticks_once_a_second`:
+3 projects, 9 threads, 1280x800, caret settled, 2.5 s counted after 1.5 s):
+
+| | Before frames/s | After frames/s | Frame-thread CPU before → after |
+|---|---|---|---|
+| idle, focused / unfocused / covered | 0 / 0 / 0 | 0 / 0 / 0 | 0.001 % |
+| one thread working on screen, no output | 20.0 | 0.8 (one per second) | 0.320 % → 0.037 % |
+| the same, covered | 0 | 0 | 0.001 % |
+
+The headless frame is 0.15 ms; the live window's is about 1-1.5 ms plus presenting, and any
+frame keeps the driver's 193 MB alive (round 5), so the live saving is larger than the fixture's.
+
+`proc_exec` against `os.process_exec`, same commands, CPU of the calling thread (-o:speed):
+
+| Command | os.process_exec | proc_exec |
+|---|---|---|
+| `sleep 1` | 282 ms CPU | 0.5 ms |
+| `git log -3000 --stat` (371 KB out, 0.25 s) | 72 ms | 1.6 ms |
+
+A copy of the owner's state with its own daemon (`--bench idlewake`, 20 s per view, after a
+10 s settle; hosts.json and events.json left out): before and after both 0-0.15 frames/s,
+0-0.4 % CPU, under 0.5 main run loop wakeups/s and under 2 kernel wakeups/s, in all three
+views. The idle app with nothing running was already quiet; what remained were the two causes
+above, which need a running agent or a background command.
+
+```sh
+H=/tmp/realhome   # rsync a copy as in Reproduce, then drop hosts.json, remote-sessions.json, events.json
+HOME=$H ./build/diri-odin --daemon --sock $H/d.sock --state $H/.diri-odin/state.json &
+HOME=$H ./build/diri-odin --bench idlewake --sock $H/d.sock --state $H/.diri-odin/state.json --secs 20
+```
+
 ## Round 5: the 199 MB, a spinner Odin doesn't draw, partial redraws
 
 ### The 199 MB is held only while frames run

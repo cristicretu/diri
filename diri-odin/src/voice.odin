@@ -1152,7 +1152,7 @@ voice_speak_via_external_blocking :: proc(
 			append(&cmd, "-v", voice_id)
 		}
 		append(&cmd, clean_text)
-		st, _, _, err := os.process_exec(os.Process_Desc{command = cmd[:]}, context.temp_allocator)
+		st, _, _, err := proc_exec(os.Process_Desc{command = cmd[:]}, context.temp_allocator)
 		return err == nil && st.exited && st.exit_code == 0
 
 	case .Diri_Voice_Helper:

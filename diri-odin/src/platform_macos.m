@@ -28,6 +28,8 @@
 #include <math.h>
 #include <sqlite3.h>
 #include <dlfcn.h>
+#include <libproc.h>
+#include <sys/resource.h>
 #include "platform.h"
 #include "../build/shader_src.h"
 
@@ -3019,6 +3021,58 @@ void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (after) *after = g_wake_after_count;
 }
 
+// ── Headless live mode (idle_probe.odin) ─────────────────────────────────────
+// Stands in for a visible window's scheduling without one: every path that would ask the view
+// for a frame (render requests, timed wakes, the daemon socket, PTY output) marks a frame
+// pending and stops the main run loop, so a bench or test renders exactly the frames the window
+// would. `occluded` drops timed wakes the way a covered window does; `key` is the window focus.
+static bool g_hl_live = false, g_hl_occluded = false, g_hl_key = true, g_hl_pending = false;
+static int32_t g_hl_wakes[4];    // by DIRI_HL_WAKE_*: request, timer, socket, pty
+static int32_t g_hl_loop_wakes;  // main run loop wakeups (after waiting)
+static CFRunLoopObserverRef g_hl_observer = NULL;
+
+static void hl_wake(int kind) {
+    if (kind >= 0 && kind < 4) g_hl_wakes[kind]++;
+    g_hl_pending = true;
+    CFRunLoopStop(CFRunLoopGetMain());
+}
+
+void diri_os_headless_live(bool on, bool occluded, bool key) {
+    g_hl_live = on;
+    g_hl_occluded = occluded;
+    g_hl_key = key;
+    if (on && !g_hl_observer) {
+        g_hl_observer = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopAfterWaiting, true, 0,
+            ^(CFRunLoopObserverRef o, CFRunLoopActivity a) { (void)o; (void)a; g_hl_loop_wakes++; });
+        CFRunLoopAddObserver(CFRunLoopGetMain(), g_hl_observer, kCFRunLoopCommonModes);
+    }
+}
+
+// Services the main run loop until something asks for a frame or `seconds` pass. True = frame due.
+bool diri_os_headless_wait(double seconds) {
+    if (!g_hl_pending && seconds > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+    bool due = g_hl_pending;
+    g_hl_pending = false;
+    return due;
+}
+
+void diri_os_headless_live_counts(int32_t *out_wakes4, int32_t *out_loop_wakes) {
+    if (out_wakes4) for (int i = 0; i < 4; i++) out_wakes4[i] = g_hl_wakes[i];
+    if (out_loop_wakes) *out_loop_wakes = g_hl_loop_wakes;
+}
+
+// Process CPU time and the kernel's wakeup counters (what `top` shows as IDLEW).
+void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t *out_interrupt_wakeups) {
+    struct rusage_info_v4 ri;
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) return;
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    double ns = (double)(ri.ri_user_time + ri.ri_system_time) * tb.numer / tb.denom;
+    if (out_cpu_ms) *out_cpu_ms = ns / 1e6;
+    if (out_idle_wakeups) *out_idle_wakeups = ri.ri_pkg_idle_wkups;
+    if (out_interrupt_wakeups) *out_interrupt_wakeups = ri.ri_interrupt_wkups;
+}
+
 // ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
 // Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
 // opacity keyframe animation in the window server, phase-locked to a shared clock, so the app
@@ -3169,6 +3223,7 @@ void diri_os_request_render(void) {
         atomic_store(&g_render_req_queued, false);
         DiriMetalView *v = g_active_view;
         if (v) [v requestCoalescedRender];
+        else if (g_hl_live) hl_wake(0);
     });
 }
 
@@ -3189,7 +3244,23 @@ void diri_os_request_render_after(double delay_ms) {
         g_render_after_deadline_ms = 0;
         DiriMetalView *v = g_active_view;
         if (v && ![v isOffScreen]) [v requestFrame];
+        else if (!v && g_hl_live && !g_hl_occluded) hl_wake(1);
     });
+}
+
+// Headless live mode: the pending timed wake, for schedulers whose thread never runs the main
+// queue (tests). Milliseconds until it is due (0 = due now), or -1 when none is pending.
+double diri_os_headless_timer_in_ms(void) {
+    if (g_render_after_deadline_ms <= 0) return -1;
+    double left = g_render_after_deadline_ms - now_ms();
+    return left > 0 ? left : 0;
+}
+
+// Takes a due timed wake (the main-queue block then finds it superseded). True = it was due.
+bool diri_os_headless_take_timer(void) {
+    if (g_render_after_deadline_ms <= 0 || g_render_after_deadline_ms > now_ms()) return false;
+    g_render_after_deadline_ms = 0;
+    return true;
 }
 
 // System scroll bar style (System Settings > Appearance > Show scroll bars). Overlay = hide at rest.
@@ -3213,7 +3284,7 @@ bool diri_os_scroller_overlay(void) {
 
 bool diri_os_window_is_key(void) {
     NSWindow *w = g_main_window;
-    if (!w) return true; // headless / tests: behave as the focused window
+    if (!w) return g_hl_key; // headless / tests: the focused window unless a probe says otherwise
     return w.isKeyWindow;
 }
 
@@ -3275,19 +3346,20 @@ static void cancel_fd_source(void) {
 
 static void attach_fd_watch_if_ready(void) {
     cancel_fd_source();
-    if (g_watched_fd < 0 || !g_active_view) return;
+    if (g_watched_fd < 0 || (!g_active_view && !g_hl_live)) return;
     int32_t fd = g_watched_fd;
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
     if (!src) return;
     dispatch_source_set_event_handler(src, ^{
         DiriMetalView *v = g_active_view;
-        if (!v) return;
+        if (!v && !g_hl_live) return;
         if (!g_fd_source_suspended && g_fd_source) {
             g_fd_source_suspended = YES;
             dispatch_suspend(g_fd_source);
         }
         // Apply the lines now; draw only if something on screen changed (it re-arms the source).
         if (g_pump_fn && g_frame_depth == 0 && !g_pump_fn()) return;
+        if (!v) { hl_wake(2); return; }
         [v requestCoalescedRender];
     });
     g_fd_source = src;
@@ -3537,6 +3609,7 @@ static void extra_notify_main(void) {
         atomic_store(&g_pty_notify_pending, false);
         DiriMetalView *v = g_active_view;
         if (v) [v requestCoalescedRender];
+        else if (g_hl_live) hl_wake(3);
     });
 }
 
