@@ -174,7 +174,6 @@ notes_dir_path :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/notes", base, allocator = allocator)
 }
 
-@(private = "file")
 note_is_safe_id :: proc(id: string) -> bool {
 	if len(id) == 0 || len(id) > 128 do return false
 	if id == "." || id == ".." do return false
@@ -190,13 +189,11 @@ note_is_safe_id :: proc(id: string) -> bool {
 	return true
 }
 
-@(private = "file")
 note_resolve_dir :: proc(dir: string) -> string {
 	if len(dir) > 0 do return strings.trim_right(dir, "/")
 	return notes_dir_path(context.temp_allocator)
 }
 
-@(private = "file")
 note_ensure_dir :: proc(dir: string) {
 	if len(dir) == 0 do return
 	// Ensure parent ~/.diri-odin exists when saving under the default path
@@ -209,7 +206,6 @@ note_ensure_dir :: proc(dir: string) {
 	diri_posix_mkdir_0700(cdir)
 }
 
-@(private = "file")
 note_file_path :: proc(id: string, dir := "", allocator := context.temp_allocator) -> (path: string, ok: bool) {
 	if !note_is_safe_id(id) do return "", false
 	d := note_resolve_dir(dir)
