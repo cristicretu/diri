@@ -739,6 +739,35 @@ sbsel_on_release :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	return true
 }
 
+// Any press (left or right) with no menu open. Keeps the selection for a ⌘/⇧ press on a row and for a
+// press on a selected row (it may become a drag, or a right-click whose menu acts on the selection);
+// anything else clears it: empty sidebar space, headers, the workspace, the composer, the title bar,
+// or an unselected row (which then opens alone, as Finder does).
+sbsel_on_pointer :: proc(app: ^App_State, units: []Sbsel_Unit, ui: int, mods: u32) {
+	if app.sbsel.count == 0 do return
+	if ui >= 0 && ui < len(units) {
+		if (mods & (MOD_CMD | MOD_SHIFT)) != 0 do return
+		if sbsel_unit_selected(app, units[ui]) do return
+	}
+	sbsel_clear(app)
+}
+
+sbsel_pointer_down :: proc(app: ^App_State, sg: ^Sidebar_Geom, sb_interactive: bool, x, y: f32, mods: u32) {
+	if app.sbsel.count == 0 do return
+	units: [192]Sbsel_Unit
+	nu := sbsel_units(sg, units[:])
+	ui := -1
+	if sb_interactive && rect_contains(sg.list_vp_r, x, y) {
+		for ri in 0 ..< sg.row_count {
+			if (sg.rows[ri].kind == .Agent || sg.rows[ri].kind == .Split) && rect_contains(sg.rows[ri].r, x, y) {
+				ui = sbsel_unit_at_row(sg, units[:nu], ri)
+				break
+			}
+		}
+	}
+	sbsel_on_pointer(app, units[:nu], ui, mods)
+}
+
 // Hover card (row_card.odin): stays away while a multi-selection is on screen, and on the row just
 // ⌘/⇧-clicked until the pointer leaves it.
 sbsel_card_filter :: proc(app: ^App_State, cand: u64) -> u64 {
@@ -757,16 +786,18 @@ sbsel_card_filter :: proc(app: ^App_State, cand: u64) -> u64 {
 // Keys the sidebar takes while it has focus. Returns true when the key was used.
 sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer_empty, typing_surface: bool) -> bool {
 	st := &app.sbsel
+	// Esc clears the selection wherever focus is; an open menu, popover or palette takes it first.
+	if ev.key == .Escape {
+		if app.beh.overlay_count > 0 || app.mention_popup.open || st.count == 0 do return false
+		sbsel_clear(app)
+		return true
+	}
 	if !st.focus || app.beh.overlay_count > 0 do return false
 	cmd := (ev.mods & MOD_CMD) != 0
 	shift := (ev.mods & MOD_SHIFT) != 0
 	units: [192]Sbsel_Unit
 	nu := sbsel_units(sg, units[:])
 	#partial switch ev.key {
-	case .Escape:
-		if sbsel_count_units(app, units[:nu]) == 0 do return false
-		sbsel_clear(app)
-		return true
 	case .Up, .Down:
 		if !shift || cmd do return false
 		n := sbsel_extend(app, units[:nu], ev.key == .Up ? -1 : 1)
@@ -1308,3 +1339,68 @@ test_sbsel_bulk_menu_copy :: proc(t: ^testing.T) {
 
 @(private = "file")
 sbsel_fade :: proc(c: Color, a: f32) -> Color {return Color{c[0], c[1], c[2], c[3] * a}}
+
+@(test)
+test_sbsel_escape_and_click_outside_clear :: proc(t: ^testing.T) {
+	app := sbsel_test_app(5)
+	defer free(app)
+	units: [16]Sbsel_Unit
+	nu := sbsel_test_units(app, units[:])
+	u := units[:nu]
+	sg: Sidebar_Geom
+	pick :: proc(app: ^App_State, u: []Sbsel_Unit) {
+		app.sbsel = {}
+		sbsel_click(app, u, 1, MOD_CMD) // s0 (open) + s1
+		sbsel_click(app, u, 2, MOD_CMD) // + s2
+	}
+
+	// Esc clears without sidebar focus; an open menu takes Esc first.
+	pick(app, u)
+	app.sbsel.focus = false
+	app.beh.overlay_count = 1
+	testing.expect(t, !sbsel_handle_key(app, &sg, Event{kind = .Key_Down, key = .Escape}, true, true), "menu first")
+	testing.expect_value(t, app.sbsel.count, 3)
+	app.beh.overlay_count = 0
+	testing.expect(t, sbsel_handle_key(app, &sg, Event{kind = .Key_Down, key = .Escape}, true, true), "second Esc")
+	testing.expect_value(t, app.sbsel.count, 0)
+	testing.expect(t, !sbsel_handle_key(app, &sg, Event{kind = .Key_Down, key = .Escape}, true, true), "nothing to clear: Esc passes on")
+
+	// A press outside any row (workspace, composer, title bar, headers, empty sidebar) clears.
+	pick(app, u)
+	sbsel_on_pointer(app, u, -1, 0)
+	testing.expect_value(t, app.sbsel.count, 0)
+	// A plain press on an unselected row clears; its release then opens it alone.
+	pick(app, u)
+	sbsel_on_pointer(app, u, 4, 0)
+	testing.expect_value(t, app.sbsel.count, 0)
+	sbsel_click(app, u, 4, 0)
+	testing.expect_value(t, app.sbsel.count, 0)
+	testing.expect_value(t, sbsel_id_str(&app.sbsel.anchor), "s4")
+
+	// Kept: a ⌘/⇧ press on any row, and a plain or right press on a selected row (drag / bulk menu).
+	pick(app, u)
+	sbsel_on_pointer(app, u, 4, MOD_CMD)
+	sbsel_on_pointer(app, u, 3, MOD_SHIFT)
+	sbsel_on_pointer(app, u, 2, 0)
+	testing.expect_value(t, app.sbsel.count, 3)
+	// ...but a plain click (no drag) on a selected row still selects just it on release.
+	sbsel_click(app, u, 2, 0)
+	testing.expect_value(t, app.sbsel.count, 0)
+
+	// Bulk actions clear: the bulk menu run, then the Delete key.
+	pick(app, u)
+	app.sbsel.ctx_n = sbsel_targets(app, u, app.sbsel.ctx[:])
+	app.sbsel.ctx_bulk = true
+	testing.expect(t, sbsel_ctx_run(app, .Settle_Session), "settle")
+	testing.expect_value(t, app.sbsel.count, 0)
+	pick(app, u)
+	app.sbsel.ctx_n = sbsel_targets(app, u, app.sbsel.ctx[:])
+	app.sbsel.ctx_bulk = true
+	testing.expect(t, sbsel_ctx_run(app, .Open_In_Split), "open in split")
+	testing.expect_value(t, app.sbsel.count, 0)
+	pick(app, u)
+	app.sbsel.ctx_n = sbsel_targets(app, u, app.sbsel.ctx[:])
+	app.sbsel.ctx_bulk = true
+	testing.expect(t, sbsel_ctx_run(app, .Archive_Session), "archive")
+	testing.expect_value(t, app.sbsel.count, 0)
+}
