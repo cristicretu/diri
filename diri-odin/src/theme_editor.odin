@@ -5,8 +5,9 @@ package diri
 // swatch). Layout, top to bottom:
 //
 //   name field (follows the colours until you type a name of your own)
-//   colour canvas: x = hue, y = vivid → grey; 1-3 linked dots (first = accent and sheet,
-//                  second = sidebar, third = syntax keywords). Dragging any dot moves the set.
+//   colour canvas: x = hue, y = vivid → grey; 1-3 dots (first = accent and sheet, second =
+//                  sidebar, third = syntax keywords). The first leads; the others sit at a named
+//                  harmony from it (theme_harmony.odin). Dragging one of them picks the harmony.
 //   −  [auto | light | dark]  +
 //   three sliders, each track drawn as what it does: intensity (a wave whose amplitude is the
 //   value), grain (a speckled stroke), transparency (a stroke that thins to an outline)
@@ -59,7 +60,6 @@ Theme_Editor :: struct {
 	focus_visible: bool, // keyboard navigation shows rings; a click hides them
 	active_pt:     int,
 	drag_pt:       int, // -1 = none
-	drag_base:     [THEME_MAX_POINTS][2]f32, // the set when the drag began: moves are relative to it
 	slider_drag:   int, // Te_Slider + 1, 0 = none
 	dot_x, dot_y:  [THEME_MAX_POINTS]Spring,
 	dot_lift:      [THEME_MAX_POINTS]Spring,
@@ -87,6 +87,10 @@ Te_Str :: enum u8 {
 	Done,
 	Cancel,
 	Delete,
+	Analogous,
+	Complementary,
+	Split,
+	Triadic,
 }
 
 TE_STRINGS := [Locale][Te_Str]string{
@@ -95,18 +99,21 @@ TE_STRINGS := [Locale][Te_Str]string{
 		.Name_Placeholder = "Theme name", .Add_Color = "Add color", .Remove_Color = "Remove color",
 		.Intensity = "Intensity", .Grain = "Grain", .Transparency = "Transparency",
 		.Done = "Done", .Cancel = "Cancel", .Delete = "Delete",
+		.Analogous = "Analogous", .Complementary = "Complementary", .Split = "Split complementary", .Triadic = "Triadic",
 	},
 	.ES = {
 		.Auto = "Automático", .Match_System = "Según el sistema", .New_Theme = "Nuevo tema", .Edit_Theme = "Editar tema",
 		.Name_Placeholder = "Nombre del tema", .Add_Color = "Añadir color", .Remove_Color = "Quitar color",
 		.Intensity = "Intensidad", .Grain = "Grano", .Transparency = "Transparencia",
 		.Done = "Listo", .Cancel = "Cancelar", .Delete = "Eliminar",
+		.Analogous = "Análogos", .Complementary = "Complementarios", .Split = "Complementarios divididos", .Triadic = "Tríada",
 	},
 	.ZH = {
 		.Auto = "自动", .Match_System = "跟随系统", .New_Theme = "新建主题", .Edit_Theme = "编辑主题",
 		.Name_Placeholder = "主题名称", .Add_Color = "添加颜色", .Remove_Color = "移除颜色",
 		.Intensity = "强度", .Grain = "颗粒", .Transparency = "透明度",
 		.Done = "完成", .Cancel = "取消", .Delete = "删除",
+		.Analogous = "邻近色", .Complementary = "互补色", .Split = "分裂互补色", .Triadic = "三角色",
 	},
 }
 
@@ -214,6 +221,7 @@ theme_editor_open :: proc(app: ^App_State, idx: int) {
 		te.name_auto = true
 	}
 	seed_sanitize(&te.seed)
+	theme_harmony_adopt(&te.seed)
 	te.focus = .Canvas
 	te.focus_visible = false
 	te.active_pt = 0
@@ -334,6 +342,7 @@ te_remove_point :: proc() {
 	}
 	s.count -= 1
 	te.active_pt = min(te.active_pt, s.count - 1)
+	theme_harmony_apply(s)
 	te_changed(false)
 }
 
@@ -479,9 +488,16 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		#partial switch te.focus {
 		case .Canvas:
 			k := clamp(te.active_pt, 0, te.seed.count - 1)
-			p := te.seed.pts[k]
-			to := [2]f32{math.mod(p[0] + dx * step + 1.0, 1.0), clamp(p[1] + dy * step, 0, 1)}
-			te.seed.pts = theme_harmony_move(te.seed.pts, te.seed.count, k, to)
+			s := &te.seed
+			if k == 0 {
+				p := s.pts[0]
+				s.pts[0] = {math.mod(p[0] + dx * step + 1.0, 1.0), clamp(p[1] + dy * step, 0, 1)}
+			} else if dx != 0 {
+				// A secondary dot steps to the next harmony round the wheel.
+				off := s.pts[k][0] - s.pts[0][0] + dx / 12.0
+				s.harmony, s.mirror = theme_harmony_snap(s.count, k, off)
+			}
+			theme_harmony_apply(s)
 			te_changed(true)
 		case .Mode:
 			d := int(dx != 0 ? dx : dy)
@@ -516,7 +532,6 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		case rect_contains(rect_inset(g.canvas, -TE_DOT_R), ev.x, ev.y):
 			te.focus = .Canvas
 			te.drag_pt = te_nearest_point(&g, ev.x, ev.y)
-			te.drag_base = te.seed.pts
 			te.active_pt = te.drag_pt
 			te.dot_lift[te.drag_pt].target = 1.18
 			te_drag_point(&g, ev.x, ev.y)
@@ -552,6 +567,11 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 	case .Mouse_Up:
 		if te.drag_pt >= 0 {
 			te.dot_lift[te.drag_pt].target = 1
+			// A secondary dot settles into the harmony it was nearest to.
+			if te.drag_pt > 0 {
+				theme_harmony_apply(&te.seed)
+				te_changed(false)
+			}
 			te.drag_pt = -1
 		}
 		te.slider_drag = 0
@@ -602,7 +622,22 @@ te_drag_point :: proc(g: ^Te_Geom, x, y: f32) {
 	k := te.drag_pt
 	if k < 0 || k >= te.seed.count do return
 	to := [2]f32{clamp((x - g.canvas.x) / g.canvas.w, 0, 1), clamp((y - g.canvas.y) / g.canvas.h, 0, 1)}
-	te.seed.pts = theme_harmony_move(te.drag_base, te.seed.count, k, to)
+	te_drag_to(k, to)
+}
+
+// The lead moves and the harmony turns with it; a secondary follows the pointer while the rest
+// take the harmony it is nearest to (it snaps there on release).
+te_drag_to :: proc(k: int, to: [2]f32) {
+	s := &g_te.seed
+	if k == 0 {
+		s.pts[0] = to
+		if s.harmony == .Free do theme_harmony_adopt(s)
+		theme_harmony_apply(s)
+	} else {
+		s.harmony, s.mirror = theme_harmony_snap(s.count, k, to[0] - s.pts[0][0])
+		theme_harmony_apply(s)
+		s.pts[k] = to
+	}
 	te_changed(false)
 }
 
@@ -755,6 +790,17 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 		}
 	}
 	dl.clip = dclip
+	// While a secondary dot is dragged, the harmony it will settle into is named above it.
+	if te.drag_pt > 0 && te.drag_pt < te.seed.count {
+		names := [Theme_Harmony]Te_Str{.Free = .Complementary, .Analogous = .Analogous, .Complementary = .Complementary, .Split = .Split, .Triadic = .Triadic}
+		label := te_tr(loc, names[te.seed.harmony])
+		lw := measure_text(label, 11.5, .Medium) + 16
+		dx, dy := te_dot_pos(cv, te.dot_x[te.drag_pt].value, te.dot_y[te.drag_pt].value)
+		lr := Rect{clamp(dx - lw * 0.5, cv.x + 4, cv.x + cv.w - lw - 4), dy - TE_DOT_R - 30, lw, 22}
+		if lr.y < cv.y + 4 do lr.y = dy + TE_DOT_R + 8
+		draw_rect(dl, lr, opaque_color(th.surfaces[3]), 11, th.border, 1)
+		draw_text(dl, label, lr.x + 8, lr.y + 15, 11.5, th.text, .Medium)
+	}
 	if rect_contains(cv, mx, my) && te.drag_pt < 0 do diri_os_set_cursor(i32(Cursor_Kind.Pointer))
 
 	// − mode +
