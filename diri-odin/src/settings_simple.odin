@@ -67,6 +67,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Auto_Speak:   return tr(loc, .Auto_Speak_Label), ""
 	case .Share_Usage:  return tr(loc, .Share_Usage), tr(loc, .Tip_Share_Usage)
 	case .New_Session:  return tr(loc, .New_Session_Label), ""
+	case .New_Chat_Perm: return "New chats start in", "Chats you set yourself keep their mode"
 	}
 	return "", ""
 }

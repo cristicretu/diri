@@ -6,7 +6,7 @@ package diri
 // so computer use and Diri's tools failed silently.
 //
 // What a turn sends (checked against agy 1.5.26 with a fake Gemini API under a scratch HOME):
-//   agy acp [--add-dir <dir>]... [--dangerously-skip-permissions]   (Full access only)
+//   agy acp [--add-dir <dir>]... [--dangerously-skip-permissions]   (Full access and Auto, the default)
 //   initialize -> session/load <gemini_sid> | session/new {cwd, mcpServers: diri, computer use}
 //   -> session/set_model <model + effort variant, e.g. gemini-4-neon-high>
 //   -> session/set_mode  default | accept-edits | plan
@@ -16,7 +16,7 @@ package diri
 // card (approvals_acp.odin):
 //   Ask        mode default        agy asks before edits, commands and MCP tools: every one is a card
 //   Auto-edit  mode accept-edits   agy approves workspace edits itself; commands and MCP tools ask
-//   Full       --dangerously-skip-permissions: nothing asks
+//   Full, Auto --dangerously-skip-permissions: nothing asks (agy's own ACP "auto" is account-dependent)
 //   Plan       mode plan           anything that asks is denied
 // Diri's MCP servers go in session/new|load "mcpServers", never in agy's user config: agy answers
 // session/new|load only once those servers have listed their tools (or after its own ~5 s
@@ -37,11 +37,11 @@ import "core:testing"
 
 // agy's ACP session mode for a Diri permission mode ("" = leave agy's default).
 gemini_acp_mode :: proc(m: Perm_Mode) -> string {
-	switch perm_mode_resolved(m) {
+	switch perm_mode_effective(.Gemini, m) {
 	case .Unset, .Auto_Edit: return "accept-edits"
 	case .Ask:               return "default"
 	case .Plan:              return "plan"
-	case .Full:              return ""
+	case .Full, .Auto:       return "" // yolo: --dangerously-skip-permissions on the argv
 	}
 	return "accept-edits"
 }
@@ -60,7 +60,7 @@ gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, allocator := con
 		append(&seen, dir)
 		append(&argv, cstring("--add-dir"), strings.clone_to_cstring(dir, allocator))
 	}
-	if perm_mode_resolved(perm) == .Full do append(&argv, cstring("--dangerously-skip-permissions"))
+	if perm_mode_effective(.Gemini, perm) == .Full do append(&argv, cstring("--dangerously-skip-permissions"))
 	append(&argv, nil)
 	return argv
 }
@@ -108,7 +108,11 @@ test_gemini_acp_argv_and_modes :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "agy acp --add-dir /tmp/a --add-dir /tmp/b")
 	full := gemini_acp_argv(nil, .Full)
 	testing.expect_value(t, string(full[len(full) - 2]), "--dangerously-skip-permissions")
-	testing.expect_value(t, gemini_acp_mode(.Unset), "accept-edits")
+	testing.expect_value(t, gemini_acp_mode(.Unset), "") // the default (Auto) runs as yolo
+	testing.expect_value(t, gemini_acp_mode(.Auto), "")
+	testing.expect_value(t, gemini_acp_mode(.Auto_Edit), "accept-edits")
+	auto := gemini_acp_argv(nil, .Unset)
+	testing.expect_value(t, string(auto[len(auto) - 2]), "--dangerously-skip-permissions")
 	testing.expect_value(t, gemini_acp_mode(.Ask), "default")
 	testing.expect_value(t, gemini_acp_mode(.Plan), "plan")
 	testing.expect_value(t, gemini_acp_mode(.Full), "")

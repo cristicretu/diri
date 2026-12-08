@@ -173,6 +173,7 @@ sanitize_generated_title :: proc(raw: string, allocator := context.temp_allocato
 
 daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 	if len(thread_id) == 0 || len(prompt) == 0 do return
+	when ODIN_TEST { if len(g_ask_agent_bin_override[.Claude]) > 0 do return } // a test with a fake agent never runs the real CLI
 	snip := prompt
 	if len(snip) > 480 {
 		k := 480
@@ -957,7 +958,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)
 
-	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove": // approvals.odin
+	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
 
 	case "steer_queued":

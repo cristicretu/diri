@@ -718,7 +718,7 @@ ask_codex_after_job :: proc(d: ^Daemon, job: ^Daemon_Job) {
 }
 
 // Test hook: run a fake agent executable instead of the provider CLI.
-g_ask_agent_bin_override: [Agent_Provider]string
+@(thread_local) g_ask_agent_bin_override: [Agent_Provider]string // per test thread: parallel tests cannot swap each other's fake
 
 ask_apply_bin_override :: proc(provider: Agent_Provider, argv: [dynamic]cstring) {
 	if o := g_ask_agent_bin_override[provider]; len(o) > 0 && len(argv) > 0 {

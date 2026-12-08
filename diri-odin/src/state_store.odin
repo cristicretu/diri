@@ -241,6 +241,7 @@ Store_State :: struct {
 	threads:           [dynamic]Store_Thread,
 	pending_approvals: [dynamic]Pending_Approval,
 	approval_rules:    [dynamic]Approval_Rule, // "Allow always" per project (approvals.odin)
+	perm_default:      Perm_Mode,              // Settings > New chats start in; Unset = PERM_MODE_DEFAULT (approvals.odin)
 }
 
 store_prefs_default :: proc() -> Store_Prefs {

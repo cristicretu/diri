@@ -3,18 +3,26 @@ package diri
 // Permission modes and tool approvals for chat agents (T3 Code parity: docs/user/permission-modes.md,
 // ClaudeAdapterV2 permissionModeForClaudeRuntimePolicy, CodexAdapterV2 codexRuntimeModeTurnDefaults).
 //
-// Each chat has a mode (Store_Thread.perm_mode); unset falls back to its project's default
-// (Store_Group.perm_mode), then to PERM_MODE_DEFAULT. The mode becomes each CLI's own flags:
+// Each chat has a mode (Store_Thread.perm_mode). Unset means "follow the default" and is how a chat
+// the person never set is told apart from one they picked: it falls back to its project's default
+// (Store_Group.perm_mode), then to Settings > "New chats start in" (Store_State.perm_default), then
+// to PERM_MODE_DEFAULT. A picked mode is stored and kept; changing the default moves every Unset
+// chat with it (that is the migration from the old Auto-edit default: those chats were Unset).
+// The mode becomes each CLI's own flags:
 //
-//   mode        Claude (-p, stdio prompts)          Codex (exec, remote hosts only)    Gemini (agy -p)
-//   Ask         --permission-mode default           sandbox read-only *                --mode plan *
-//   Auto-edit   --permission-mode acceptEdits       sandbox workspace-write            --mode accept-edits
-//   Full access --permission-mode bypassPermissions sandbox danger-full-access         --dangerously-skip-permissions
-//   Plan        --permission-mode plan              sandbox read-only                  --mode plan
+//   mode        Claude (-p, stdio prompts)          Codex                               Gemini (agy)
+//   Full access --permission-mode bypassPermissions approval never, danger-full-access  --dangerously-skip-permissions
+//   Auto        --permission-mode auto              = Full access                       = Full access
+//   Ask first   --permission-mode default           approval untrusted, read-only       ACP mode default (asks)
+//   Plan        --permission-mode plan              sandbox read-only                   --mode plan
+//   Auto-edit   --permission-mode acceptEdits       on-request, workspace-write         --mode accept-edits
+//   (Auto-edit is no longer offered; chats that picked it keep it.)
 //
-//   * `codex exec` and `agy -p` cannot stop mid-turn for an answer, so Ask runs read-only there
-//     instead of doing more than the person picked. Local Codex chats run `codex app-server` and
-//     ask on the card (codex_server.odin); local Gemini asks over ACP (gemini_acp.odin).
+// Auto is Claude's classifier mode: routine actions run, risky ones come back as can_use_tool and
+// land on the approval card. Codex's nearest (approvalsReviewer auto_review) still sandboxes the
+// network and spends a reviewer turn per escalation, and agy's ACP "auto" is account-dependent
+// (T3 Code falls back to asking without it), so for both Auto runs as Full access, and the control
+// says so. Remote `codex exec` / `agy -p` cannot stop mid-turn, so Ask runs read-only there.
 //
 // Claude asks every permission question as a can_use_tool control request (ask_user.odin). Tools
 // other than AskUserQuestion / ExitPlanMode land here: a saved "always" rule for the project allows
@@ -33,9 +41,10 @@ Perm_Mode :: enum u8 {
 	Auto_Edit,
 	Full,
 	Plan,
+	Auto,
 }
 
-PERM_MODE_DEFAULT :: Perm_Mode.Auto_Edit
+PERM_MODE_DEFAULT :: Perm_Mode.Auto
 APPROVAL_TIMEOUT_SEC :: i64(60 * 60)
 APPROVAL_MAX_QUEUE :: 32
 
@@ -46,6 +55,7 @@ perm_mode_wire :: proc(m: Perm_Mode) -> string {
 	case .Auto_Edit: return "auto_edit"
 	case .Full:      return "full"
 	case .Plan:      return "plan"
+	case .Auto:      return "auto"
 	}
 	return ""
 }
@@ -56,26 +66,31 @@ perm_mode_parse :: proc(s: string) -> Perm_Mode {
 	case "auto_edit": return .Auto_Edit
 	case "full":      return .Full
 	case "plan":      return .Plan
+	case "auto":      return .Auto
 	}
 	return .Unset
 }
 
 perm_mode_label :: proc(m: Perm_Mode) -> string {
 	switch m {
-	case .Unset, .Auto_Edit: return "Auto-edit"
-	case .Ask:               return "Ask"
-	case .Full:              return "Full access"
-	case .Plan:              return "Plan"
+	case .Unset:     return perm_mode_label(PERM_MODE_DEFAULT)
+	case .Auto:      return "Auto"
+	case .Auto_Edit: return "Auto-accept edits"
+	case .Ask:       return "Ask first"
+	case .Full:      return "Full access"
+	case .Plan:      return "Plan"
 	}
-	return "Auto-edit"
+	return ""
 }
 
 perm_mode_description :: proc(m: Perm_Mode) -> string {
 	switch m {
-	case .Unset, .Auto_Edit: return "Edits run, commands ask"
-	case .Ask:               return "Asks before edits and commands"
-	case .Full:              return "Runs everything without asking"
-	case .Plan:              return "Reads and plans, changes nothing"
+	case .Unset:     return perm_mode_description(PERM_MODE_DEFAULT)
+	case .Auto:      return "Asks only before risky actions"
+	case .Auto_Edit: return "Edits run, commands ask"
+	case .Ask:       return "Asks before edits and commands"
+	case .Full:      return "Runs everything without asking"
+	case .Plan:      return "Reads and plans, changes nothing"
 	}
 	return ""
 }
@@ -83,12 +98,15 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
 	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
+	if m == .Auto do return p == .Claude
 	return true
 }
 
-// The mode the agent really runs in: unsupported Ask falls back to read-only.
+// The mode the agent really runs in: Auto without a classifier is Full access, unsupported Ask
+// falls back to read-only.
 perm_mode_effective :: proc(p: Agent_Provider, m: Perm_Mode) -> Perm_Mode {
 	mm := m == .Unset ? PERM_MODE_DEFAULT : m
+	if mm == .Auto && p != .Claude do return .Full
 	if !perm_mode_supported(p, mm) do return .Plan
 	return mm
 }
@@ -104,10 +122,18 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	return ""
 }
 
+// The menu's second line for mode `m` with this agent.
+perm_mode_menu_note :: proc(p: Agent_Provider, m: Perm_Mode) -> string {
+	if perm_mode_supported(p, m) do return perm_mode_description(m)
+	if m == .Auto do return "Same as Full access with this agent"
+	return perm_mode_fallback_note(p)
+}
+
 @(rodata) PM_CLAUDE_ASK := [2]string{"--permission-mode", "default"}
 @(rodata) PM_CLAUDE_EDIT := [2]string{"--permission-mode", "acceptEdits"}
 @(rodata) PM_CLAUDE_FULL := [2]string{"--permission-mode", "bypassPermissions"}
 @(rodata) PM_CLAUDE_PLAN := [2]string{"--permission-mode", "plan"}
+@(rodata) PM_CLAUDE_AUTO := [2]string{"--permission-mode", "auto"}
 @(rodata) PM_CODEX_READ := [2]string{"-c", `sandbox_mode="read-only"`}
 @(rodata) PM_CODEX_EDIT := [2]string{"-c", `sandbox_mode="workspace-write"`}
 @(rodata) PM_CODEX_FULL := [2]string{"-c", `sandbox_mode="danger-full-access"`}
@@ -115,30 +141,31 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 @(rodata) PM_AGY_EDIT := [2]string{"--mode", "accept-edits"}
 @(rodata) PM_AGY_FULL := [1]string{"--dangerously-skip-permissions"}
 
-// CLI flags for a mode; appended by build_provider_argv. Static strings only.
+// CLI flags for a mode; appended by build_provider_argv. Static strings only. Unset means the
+// built-in default (callers pass the thread's resolved mode).
 perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
-	if m == .Unset do return nil
 	switch p {
 	case .Claude:
-		switch m {
+		switch perm_mode_resolved(m) {
 		case .Unset:
 		case .Ask:       return PM_CLAUDE_ASK[:]
 		case .Auto_Edit: return PM_CLAUDE_EDIT[:]
 		case .Full:      return PM_CLAUDE_FULL[:]
 		case .Plan:      return PM_CLAUDE_PLAN[:]
+		case .Auto:      return PM_CLAUDE_AUTO[:]
 		}
 	case .Codex:
 		// -c works for both `exec` and `exec resume` (resume has no --sandbox).
 		switch perm_mode_effective(p, m) {
 		case .Unset, .Ask, .Plan: return PM_CODEX_READ[:]
 		case .Auto_Edit:          return PM_CODEX_EDIT[:]
-		case .Full:               return PM_CODEX_FULL[:]
+		case .Full, .Auto:        return PM_CODEX_FULL[:]
 		}
 	case .Gemini:
 		switch perm_mode_effective(p, m) {
 		case .Unset, .Ask, .Plan: return PM_AGY_PLAN[:]
 		case .Auto_Edit:          return PM_AGY_EDIT[:]
-		case .Full:               return PM_AGY_FULL[:]
+		case .Full, .Auto:        return PM_AGY_FULL[:]
 		}
 	case .Acp: // no CLI flags: ACP agents ask over the protocol (acp_driver.odin)
 	}
@@ -148,12 +175,14 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 // Claude's name for a mode (set_permission_mode on a live turn).
 perm_mode_claude_name :: proc(m: Perm_Mode) -> string {
 	switch m {
-	case .Unset, .Auto_Edit: return "acceptEdits"
-	case .Ask:               return "default"
-	case .Full:              return "bypassPermissions"
-	case .Plan:              return "plan"
+	case .Unset:     return perm_mode_claude_name(PERM_MODE_DEFAULT)
+	case .Auto_Edit: return "acceptEdits"
+	case .Ask:       return "default"
+	case .Full:      return "bypassPermissions"
+	case .Plan:      return "plan"
+	case .Auto:      return "auto"
 	}
-	return "acceptEdits"
+	return "auto"
 }
 
 // The project a thread belongs to: its group's folder, else its own cwd.
@@ -162,11 +191,11 @@ approval_project_for :: proc(s: ^Store_State, th: ^Store_Thread) -> string {
 	return th.cwd
 }
 
-// Thread mode, else project default, else Unset (= PERM_MODE_DEFAULT).
+// Thread mode, else project default, else the Settings default, else Unset (= PERM_MODE_DEFAULT).
 perm_mode_for_thread :: proc(s: ^Store_State, th: ^Store_Thread) -> Perm_Mode {
 	if th.perm_mode != .Unset do return th.perm_mode
-	if th.group_idx >= 0 && th.group_idx < len(s.groups) do return s.groups[th.group_idx].perm_mode
-	return .Unset
+	if th.group_idx >= 0 && th.group_idx < len(s.groups) && s.groups[th.group_idx].perm_mode != .Unset do return s.groups[th.group_idx].perm_mode
+	return s.perm_default
 }
 
 perm_mode_resolved :: proc(m: Perm_Mode) -> Perm_Mode {
@@ -577,6 +606,10 @@ approvals_write_group_json :: proc(sb: ^strings.Builder, g: ^Store_Group) {
 }
 
 approvals_write_state_json :: proc(sb: ^strings.Builder, s: ^Store_State) {
+	if s.perm_default != .Unset {
+		strings.write_string(sb, ",\"perm_default\":")
+		json_write_str(sb, perm_mode_wire(s.perm_default))
+	}
 	if len(s.approval_rules) == 0 do return
 	strings.write_string(sb, ",\"approval_rules\":[")
 	for &r, i in s.approval_rules {
@@ -594,6 +627,7 @@ approvals_write_state_json :: proc(sb: ^strings.Builder, s: ^Store_State) {
 }
 
 approvals_parse_state_json :: proc(root: json.Object, s: ^Store_State) {
+	s.perm_default = perm_mode_parse(json_obj_str(root, "perm_default", ""))
 	if garr, ok := root["groups"].(json.Array); ok {
 		for v, i in garr {
 			if i >= len(s.groups) do break
@@ -830,12 +864,14 @@ approvals_send_mode_to_job :: proc(d: ^Daemon, th: ^Store_Thread) {
 	@(static) seq := 0
 	seq += 1
 	_ = ask_job_write(&d.jobs[ji], approval_claude_set_mode(seq, perm_mode_resolved(perm_mode_for_thread(&d.state, th))))
+	// Codex and Gemini take the mode at session start: the next turn picks it up.
 }
 
 // Client ops:
 //   {"op":"approval_decide","thread_id","id","decision":"allow"|"always"|"deny","note"}
 //   {"op":"set_perm_mode","thread_id","mode"}            ("" clears back to the project default)
 //   {"op":"set_project_perm_mode","group_idx","mode"}
+//   {"op":"set_default_perm_mode","mode"}               (Settings > New chats start in)
 //   {"op":"approval_rule_remove","project","tool","pattern","exact"}
 approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 	switch op {
@@ -876,6 +912,16 @@ approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> 
 		th.perm_mode = perm_mode_parse(json_obj_str(obj, "mode", ""))
 		approvals_send_mode_to_job(d, th)
 		_ = approvals_resettle(d, th)
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return true
+
+	case "set_default_perm_mode":
+		d.state.perm_default = perm_mode_parse(json_obj_str(obj, "mode", ""))
+		for &th in d.state.threads do if th.perm_mode == .Unset {
+			approvals_send_mode_to_job(d, &th)
+			_ = approvals_resettle(d, &th)
+		}
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
 		return true

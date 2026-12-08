@@ -51,6 +51,7 @@ Provisional_Send :: struct {
 	remote:       Remote_Chat_Target, // runs on a host (remote_chat.odin); strings owned
 	jid:          string,             // journal id, written at Enter (thread_journal.odin)
 	followup_jids: [dynamic]string,
+	perm:         Perm_Mode, // the ⌘T mode pick, sent as the chat's own (approvals_ui.odin)
 }
 
 @(private = "file")
@@ -121,6 +122,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		host       = strings.clone(p.remote.host),
 		remote_cwd = strings.clone(p.remote.remote_cwd),
 		origin     = strings.clone(p.remote.origin),
+		perm_mode  = p.perm,
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
@@ -204,6 +206,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		effort       = effort,
 		phase        = .Creating,
 		created_unix = diri_now_unix(),
+		perm         = g_perm_ui.draft, // approvals_ui.odin
 	}
 	for a in attachments do append(&p.attachments, strings.clone(a))
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).

@@ -55,6 +55,7 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		model_id   = strings.clone(src.model_id),
 		pinned     = false,
 		updated_at = diri_now_unix(),
+		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
 	return t
