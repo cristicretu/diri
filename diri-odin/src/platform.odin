@@ -286,6 +286,7 @@ when ODIN_OS == .Darwin {
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
 		diri_spawn_detached_daemon :: proc(log_path, sock_path, state_path: cstring) -> i32 ---
 		diri_proc_spawn_argv       :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
+		diri_proc_spawn_argv_stdin :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---
 		diri_proc_kill_group       :: proc(pid: i32) ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---

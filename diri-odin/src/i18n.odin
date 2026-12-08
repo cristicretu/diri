@@ -261,6 +261,11 @@ Str_Id :: enum {
 	Sbg_Tip_Settle,
 	Sbg_Tip_Wake,
 	Sbg_Tip_Unsettle,
+	Ask_Own_Answer,
+	Ask_Dismiss,
+	Ask_Question,
+	Ask_Back,
+	Ask_No_Answer,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -518,6 +523,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Settle session",
 		.Sbg_Tip_Wake = "Wake now",
 		.Sbg_Tip_Unsettle = "Move back to list",
+		.Ask_Own_Answer = "Type your own answer...",
+		.Ask_Dismiss = "Dismiss question",
+		.Ask_Question = "Question",
+		.Ask_Back = "Back",
+		.Ask_No_Answer = "No answer",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -772,6 +782,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Dar por resuelta",
 		.Sbg_Tip_Wake = "Despertar ahora",
 		.Sbg_Tip_Unsettle = "Devolver a la lista",
+		.Ask_Own_Answer = "Escribe tu propia respuesta...",
+		.Ask_Dismiss = "Descartar pregunta",
+		.Ask_Question = "Pregunta",
+		.Ask_Back = "Atrás",
+		.Ask_No_Answer = "Sin respuesta",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1026,6 +1041,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "了结会话",
 		.Sbg_Tip_Wake = "立即唤醒",
 		.Sbg_Tip_Unsettle = "移回列表",
+		.Ask_Own_Answer = "输入你自己的回答...",
+		.Ask_Dismiss = "关闭问题",
+		.Ask_Question = "问题",
+		.Ask_Back = "返回",
+		.Ask_No_Answer = "未回答",
 	},
 }
 

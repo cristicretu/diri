@@ -853,7 +853,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				group          = dt.group_idx,
 				filled_dot      = dt.running || len(dt.messages) > 0,
 				is_thinking     = dt.running,
-				needs_attention = store_thread_has_pending_approval(st, dt.id),
+				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask),
 				has_reply       = false,
 				seen_msg_count = len(dt.messages),
 				pinned         = dt.pinned,
@@ -2205,6 +2205,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
+	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	composer_quotes_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
@@ -3718,6 +3719,7 @@ measure_chat_content_height :: proc(
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, col_w, sm, th, false, "", "", 0, 0, true) + 8.0
 				}
+				cy += ask_answered_rows(nil, &m, 0, cy, col_w, th, .EN) // ask_ui.odin
 			}
 		}
 		if live.running && (in_split || !last_had_steps) do cy += 32.0
@@ -4073,6 +4075,7 @@ app_frame :: proc "c" (
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 6.0 : 0.0)
+		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 	}
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -4129,6 +4132,7 @@ app_frame :: proc "c" (
 						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
 						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
 					}
+					cy += ask_answered_rows(nil, &m, col_x, cy, col_w, &th_tmp, .EN) // ask_ui.odin
 				}
 			}
 			if active_live.running {
@@ -4760,6 +4764,7 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5207,6 +5212,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Text, .IME_Marked:
+			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5733,6 +5739,7 @@ app_frame :: proc "c" (
 				if g_app.client.connected {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
 				}
+			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
 				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
 			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
@@ -6150,6 +6157,7 @@ app_frame :: proc "c" (
 		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 6.0
+		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 
@@ -6543,6 +6551,7 @@ app_frame :: proc "c" (
 								is_streaming_msg := p_live.running && (mi == len(p_live.messages) - 1)
 								cy += words_layout_or_draw_metal(&dl, m.text, is_streaming_msg, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
 							}
+							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
 					}
 					if p_live.running {
@@ -6746,7 +6755,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old := clip_push(&dl, chat_vp)
 				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
@@ -6891,6 +6900,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
+							cy += ask_answered_rows(&dl, &m, col_x, cy, col_w, &th, g_app.locale) // ask_ui.odin
 							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, msg_y_start, col_x, col_w, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
@@ -7055,12 +7065,17 @@ app_frame :: proc "c" (
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
 				draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect)
+				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
+				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 6.0 : 0.0)
+				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked) do ambient_anim = true // ask_ui.odin
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
+				g_ask_ui.card_r = {}
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
