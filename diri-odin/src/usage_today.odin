@@ -1,5 +1,6 @@
 package diri
 
+import "core:bytes"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -23,6 +24,10 @@ Usage_Provider :: enum {
 
 USAGE_HISTORY_DAYS :: 30
 USAGE_MAX_MODELS   :: 12
+// Claude Code and Codex transcripts are append-only JSONL read incrementally, so every in-window
+// file is read, as Diri 1.0 did. A file budget here dropped most of a busy day: directory order is
+// not newest-first, and 1,185 in-window Claude files against a 320 budget left today at $5 of $407.
+USAGE_JSONL_NO_LIMIT :: max(int)
 
 Usage_Bucket :: struct {
 	input_tokens:           i64,
@@ -126,8 +131,10 @@ usage_record_history :: proc(
 	if hist == nil do return
 	win_start := hist.day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
 	if ts_unix < win_start do return
-	day_idx := int((ts_unix - win_start) / 86400)
-	if day_idx < 0 || day_idx >= USAGE_HISTORY_DAYS do return
+	// A turn stamped after today (clock skew) still counts in the footer's today total, so it
+	// lands in today here too: the usage page and the footer must show the same number.
+	day_idx := min(int((ts_unix - win_start) / 86400), USAGE_HISTORY_DAYS - 1)
+	if day_idx < 0 do return
 
 	usage_bucket_add(&hist.days[day_idx].by_provider[provider], b)
 	if day_idx == USAGE_HISTORY_DAYS - 1 {
@@ -298,6 +305,26 @@ usage_fnv1a :: proc(a, b: string) -> u64 {
 	return h
 }
 
+// Substring test for the per-line filters. strings.contains is a byte-at-a-time Rabin-Karp, and
+// these filters see every byte of every transcript (7.8 GB in a busy 30-day window); this jumps
+// between occurrences of one less common needle byte (`anchor`) with the SIMD bytes.index_byte.
+usage_contains :: proc(s, needle: string, anchor: int) -> bool {
+	if len(needle) == 0 do return true
+	if anchor < 0 || anchor >= len(needle) || len(s) < len(needle) do return strings.contains(s, needle)
+	c := needle[anchor]
+	b := transmute([]u8)s
+	i := anchor
+	last := len(s) - len(needle) + anchor // last index the anchor byte can sit at
+	for i <= last {
+		k := bytes.index_byte(b[i:last + 1], c)
+		if k < 0 do return false
+		i += k
+		if s[i - anchor:i - anchor + len(needle)] == needle do return true
+		i += 1
+	}
+	return false
+}
+
 // Fast zero-alloc JSON integer extractor for flat key `"key":1234` inside a substring
 usage_extract_json_i64 :: proc(s, key: string) -> (i64, bool) {
 	pat := fmt.tprintf("\"%s\":", key)
@@ -363,7 +390,7 @@ usage_extract_json_obj :: proc(s, key: string) -> (string, bool) {
 usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]struct{}, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
 	s := content
 	for line in strings.split_lines_iterator(&s) {
-		if len(line) < 32 || !strings.contains(line, "\"usage\"") || !strings.contains(line, "\"assistant\"") do continue
+		if len(line) < 32 || !usage_contains(line, "\"usage\"", 4) || !usage_contains(line, "\"assistant\"", 6) do continue
 		ts_str, has_ts := extract_json_string_field(line, "timestamp")
 		if !has_ts do continue
 		ts_unix, ok_ts := usage_parse_rfc3339_unix(ts_str)
@@ -422,7 +449,7 @@ usage_parse_codex_jsonl :: proc(content: string, day_start_unix: i64, out: ^Usag
 	s := content
 	for line in strings.split_lines_iterator(&s) {
 		if len(line) < 20 do continue
-		if strings.contains(line, "\"turn_context\"") {
+		if usage_contains(line, "\"turn_context\"", 5) {
 			if p, ok_p := usage_extract_json_obj(line, "payload"); ok_p {
 				if m, ok_m := extract_json_string_field(p, "model"); ok_m {
 					model = m
@@ -430,11 +457,14 @@ usage_parse_codex_jsonl :: proc(content: string, day_start_unix: i64, out: ^Usag
 			}
 			continue
 		}
-		if !strings.contains(line, "\"token_count\"") do continue
+		if !usage_contains(line, "\"token_count\"", 6) do continue
 		ts_str, has_ts := extract_json_string_field(line, "timestamp")
 		if !has_ts do continue
 		ts_unix, ok_ts := usage_parse_rfc3339_unix(ts_str)
 		if !ok_ts do continue
+		// Diri 1.0 order: an event without per-request usage leaves the cumulative total alone.
+		last_obj, has_last := usage_extract_json_obj(line, "last_token_usage")
+		if !has_last do continue
 
 		// Exact Diri 1.0 CodexTotal dedup across cumulative re-emissions
 		if tot_obj, has_tot := usage_extract_json_obj(line, "total_token_usage"); has_tot {
@@ -449,8 +479,6 @@ usage_parse_codex_jsonl :: proc(content: string, day_start_unix: i64, out: ^Usag
 		}
 
 		if ts_unix < day_start_unix do continue
-		last_obj, has_last := usage_extract_json_obj(line, "last_token_usage")
-		if !has_last do continue
 
 		inp, _ := usage_extract_json_i64(last_obj, "input_tokens")
 		cached, _ := usage_extract_json_i64(last_obj, "cached_input_tokens")
@@ -473,7 +501,7 @@ usage_parse_codex_jsonl :: proc(content: string, day_start_unix: i64, out: ^Usag
 usage_parse_pi_jsonl :: proc(content: string, min_unix: i64, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
 	s := content
 	for line in strings.split_lines_iterator(&s) {
-		if len(line) < 24 || !strings.contains(line, "\"usage\"") do continue
+		if len(line) < 24 || !usage_contains(line, "\"usage\"", 4) do continue
 		ts_unix: i64 = (hist != nil) ? hist.day_start_unix : min_unix
 		ts_str, has_ts := extract_json_string_field(line, "timestamp")
 		if has_ts {
@@ -664,7 +692,7 @@ usage_stream_jsonl_file :: proc(
 		case .Pi:
 			usage_parse_pi_jsonl(line, min_unix, out, hist)
 		case .Codex:
-			if strings.contains(line, "\"turn_context\"") {
+			if usage_contains(line, "\"turn_context\"", 5) {
 				if p, ok_p := usage_extract_json_obj(line, "payload"); ok_p {
 					if m, ok_m := extract_json_string_field(p, "model"); ok_m {
 						n := min(len(m), len(codex_model_buf^))
@@ -674,11 +702,13 @@ usage_stream_jsonl_file :: proc(
 				}
 				return
 			}
-			if !strings.contains(line, "\"token_count\"") do return
+			if !usage_contains(line, "\"token_count\"", 6) do return
 			ts_str, has_ts := extract_json_string_field(line, "timestamp")
 			if !has_ts do return
 			ts_unix, ok_ts := usage_parse_rfc3339_unix(ts_str)
 			if !ok_ts do return
+			last_obj, has_last := usage_extract_json_obj(line, "last_token_usage")
+			if !has_last do return
 			if tot_obj, has_tot := usage_extract_json_obj(line, "total_token_usage"); has_tot {
 				ti, _ := usage_extract_json_i64(tot_obj, "input_tokens")
 				tc, _ := usage_extract_json_i64(tot_obj, "cached_input_tokens")
@@ -690,8 +720,6 @@ usage_stream_jsonl_file :: proc(
 				has_prev_tot^ = false
 			}
 			if ts_unix < min_unix do return
-			last_obj, has_last := usage_extract_json_obj(line, "last_token_usage")
-			if !has_last do return
 			inp, _ := usage_extract_json_i64(last_obj, "input_tokens")
 			cached, _ := usage_extract_json_i64(last_obj, "cached_input_tokens")
 			if cached > inp do cached = inp
@@ -720,8 +748,11 @@ usage_stream_jsonl_file :: proc(
 		if n > 0 {
 			data := chunk[:n]
 			start := 0
-			for i := 0; i < len(data); i += 1 {
-				if data[i] == '\n' {
+			for start < len(data) {
+				nl := bytes.index_byte(data[start:], '\n') // SIMD: most bytes are in long tool-output lines
+				if nl < 0 do break
+				i := start + nl
+				{
 					last_line_end = read_pos + i64(i) + 1
 					if !skipping_long {
 						seg := data[start:i]
@@ -752,7 +783,7 @@ usage_stream_jsonl_file :: proc(
 	}
 	if inc_file != nil {
 		// A trailing line without its newline is still being written: read it next scan.
-		inc_file.offset = last_line_end
+		usage_inc_file_end(inc_file, f, last_line_end)
 		inc_file.codex_model_buf = codex_model_buf
 		inc_file.codex_model_len = codex_model_len
 		inc_file.has_prev_tot = has_prev_tot
@@ -829,6 +860,11 @@ usage_parse_opencode_json :: proc(content: string, min_unix: i64, out: ^Usage_Bu
 	}
 }
 
+// Claude Code nests workflow subagents five levels down
+// (`<project>/<session>/subagents/workflows/<wf>/agent-*.jsonl`); Diri 1.0 walked every level.
+// Symlinks are not followed (they list as .Symlink), so the cap only guards pathological trees.
+USAGE_SCAN_MAX_DEPTH :: 16
+
 // Fast mtime-pruned recursive scanner (30-day streaming window!)
 usage_scan_tree :: proc(
 	dir: string,
@@ -842,7 +878,7 @@ usage_scan_tree :: proc(
 	files_left: ^int,
 	skipped: ^int = nil, // counts in-window files left unread once the budget is spent
 ) {
-	if depth > 4 || (files_left^ <= 0 && skipped == nil) || !os.exists(dir) do return
+	if depth > USAGE_SCAN_MAX_DEPTH || (files_left^ <= 0 && skipped == nil) || !os.exists(dir) do return
 	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
 
@@ -860,6 +896,7 @@ usage_scan_tree :: proc(
 				continue
 			}
 			files_left^ -= 1
+			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode) do continue
 			switch provider {
 			case .Claude, .Codex, .Pi:
 				usage_stream_jsonl_file(fi.fullpath, min_unix, provider, false, seen, out, hist)
@@ -881,6 +918,18 @@ usage_scan_tree :: proc(
 	}
 }
 
+// Claude Code (`~/.claude/projects`, and `~/.config/claude/projects` where newer installs keep it)
+// and Codex (`~/.codex/sessions`): the roots Diri 1.0 scanned, with no file budget.
+usage_scan_claude_codex :: proc(home: string, win_start: i64, seen: ^map[u64]struct{}, s: ^Usage_Today_Summary) {
+	CLAUDE_ROOTS :: [?]string{"%s/.claude/projects", "%s/.config/claude/projects"}
+	for root in CLAUDE_ROOTS {
+		budget := USAGE_JSONL_NO_LIMIT
+		usage_scan_tree(fmt.tprintf(root, home), ".jsonl", 0, win_start, .Claude, seen, &s.by_provider[.Claude], s, &budget, &s.files_skipped[.Claude])
+	}
+	budget := USAGE_JSONL_NO_LIMIT
+	usage_scan_tree(fmt.tprintf("%s/.codex/sessions", home), ".jsonl", 0, win_start, .Codex, seen, &s.by_provider[.Codex], s, &budget, &s.files_skipped[.Codex])
+}
+
 usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_start_unix: i64) {
 	s.total = {}
 	s.by_provider = {}
@@ -900,16 +949,11 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 
 	seen := make(map[u64]struct{}, 512, context.temp_allocator)
 
-	// 1. Claude Code (~/.claude/projects/**/*.jsonl)
-	budget := 320
-	usage_scan_tree(fmt.tprintf("%s/.claude/projects", home), ".jsonl", 0, win_start, .Claude, &seen, &s.by_provider[.Claude], s, &budget, &s.files_skipped[.Claude])
-
-	// 2. Codex (~/.codex/sessions/**/*.jsonl — mtime-pruned!)
-	budget = 240
-	usage_scan_tree(fmt.tprintf("%s/.codex/sessions", home), ".jsonl", 0, win_start, .Codex, &seen, &s.by_provider[.Codex], s, &budget, &s.files_skipped[.Codex])
+	// 1-2. Claude Code + Codex: every in-window transcript, same roots as Diri 1.0.
+	usage_scan_claude_codex(home, win_start, &seen, s)
 
 	// 3. Gemini CLI (~/.gemini/tmp/**/*.json) + Antigravity CLI Gemini transcripts
-	budget = 160
+	budget := 160
 	usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
 	usage_scan_antigravity_transcripts(home, win_start, &s.by_provider[.Gemini], s)
 
@@ -940,6 +984,16 @@ usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
 }
 
 // ── Automated Multi-Agent Usage Accounting Proofs ────────────────────────────
+
+@(test)
+test_usage_contains_matches_strings_contains :: proc(t: ^testing.T) {
+	cases := [?]string{"", "\"usage\"", "x\"usage\"", "\"usage\"x", "\"usag\"", "\"usagee\"\"usage\"", "gggg\"usage", `{"a":1,"usage":{}}`}
+	for c in cases {
+		for a in 0 ..< 7 {
+			testing.expect_value(t, usage_contains(c, "\"usage\"", a), strings.contains(c, "\"usage\""))
+		}
+	}
+}
 
 @(test)
 test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {

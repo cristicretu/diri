@@ -24,6 +24,8 @@ Usage_Inc_File :: struct {
 	prev_tot_i:      i64,
 	prev_tot_c:      i64,
 	prev_tot_o:      i64,
+	inode:           u128, // identity: a replaced file (rename over, rotation) restarts the scan
+	tail_hash:       u64,  // FNV-1a of the bytes just before `offset`: catches in-place rewrites
 }
 
 Usage_Inc_State :: struct {
@@ -39,8 +41,9 @@ Usage_Inc_State :: struct {
 }
 
 g_usage_inc: Usage_Inc_State
-// Non-nil only while usage_scan_today_incremental walks JSONL transcripts.
-g_usage_inc_active: ^Usage_Inc_State
+// Non-nil only while usage_scan_today_incremental walks JSONL transcripts. Thread-local so tests
+// can run their own Usage_Inc_State in parallel with the app's.
+@(thread_local) g_usage_inc_active: ^Usage_Inc_State
 
 USAGE_INC_UNCHANGED :: (^Usage_Inc_File)(uintptr(1))
 
@@ -58,14 +61,17 @@ usage_inc_reset :: proc(inc: ^Usage_Inc_State) {
 usage_inc_file_begin :: proc(path: string, f: ^os.File) -> ^Usage_Inc_File {
 	inc := g_usage_inc_active
 	if inc == nil do return nil
-	size, serr := os.file_size(f)
+	fi, serr := os.fstat(f, context.temp_allocator)
 	if serr != nil do return USAGE_INC_UNCHANGED
+	size := fi.size
 	e, ok := &inc.files[path]
 	if !ok {
-		inc.files[fmt.aprint(path, allocator = runtime.heap_allocator())] = Usage_Inc_File{}
+		inc.files[fmt.aprint(path, allocator = runtime.heap_allocator())] = Usage_Inc_File{inode = fi.inode}
 		e = &inc.files[path]
 	}
-	if size < e.offset {
+	// Rotation or rewrite: shorter, a different file under the same name, or different bytes
+	// before the offset. Totals already include the old contents, so only a full rescan is right.
+	if size < e.offset || (e.offset > 0 && (fi.inode != e.inode || usage_inc_tail_hash(f, e.offset) != e.tail_hash)) {
 		inc.needs_reset = true
 		return USAGE_INC_UNCHANGED
 	}
@@ -74,6 +80,39 @@ usage_inc_file_begin :: proc(path: string, f: ^os.File) -> ^Usage_Inc_File {
 		if _, err := os.seek(f, e.offset, .Start); err != nil do return USAGE_INC_UNCHANGED
 	}
 	return e
+}
+
+// Records where the scan stopped in `f`: the offset and the hash of the bytes before it.
+usage_inc_file_end :: proc(e: ^Usage_Inc_File, f: ^os.File, offset: i64) {
+	e.offset = offset
+	e.tail_hash = usage_inc_tail_hash(f, offset)
+}
+
+USAGE_INC_TAIL_WINDOW :: 4096
+
+// FNV-1a of up to 4 KiB ending at `offset` (one pread; 0 for an empty prefix or a read error).
+usage_inc_tail_hash :: proc(f: ^os.File, offset: i64) -> u64 {
+	if offset <= 0 do return 0
+	buf: [USAGE_INC_TAIL_WINDOW]u8
+	start := max(i64(0), offset - USAGE_INC_TAIL_WINDOW)
+	want := int(offset - start)
+	n, _ := os.read_at(f, buf[:want], start)
+	if n != want do return 1 // unreadable prefix: never equals a real hash in practice, so it rescans
+	h: u64 = 0xcbf29ce484222325
+	for c in buf[:n] {
+		h ~= u64(c)
+		h *= 0x00000100000001b3
+	}
+	return h
+}
+
+// True when an incremental scan already consumed exactly `size` bytes of this same file: the
+// directory listing settles it without opening the file (most transcripts in the window are idle).
+usage_inc_size_unchanged :: proc(path: string, size: i64, inode: u128) -> bool {
+	inc := g_usage_inc_active
+	if inc == nil do return false
+	e, ok := inc.files[path]
+	return ok && e.offset == size && size > 0 && (inode == 0 || inode == e.inode)
 }
 
 @(private = "file")
@@ -88,7 +127,10 @@ usage_inc_init_summary :: proc(s: ^Usage_Today_Summary, day_start_unix: i64) {
 
 // Same result as usage_scan_today_from_home, reading only what changed since the previous call.
 usage_scan_today_incremental :: proc(s: ^Usage_Today_Summary, home: string, day_start_unix: i64) {
-	inc := &g_usage_inc
+	usage_scan_incremental_with(&g_usage_inc, s, home, day_start_unix)
+}
+
+usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summary, home: string, day_start_unix: i64) {
 	prices_count, prices_mtime := 0, i64(0)
 	if g_usage_price_active != nil {
 		prices_count = g_usage_price_active.count
@@ -113,12 +155,9 @@ usage_scan_today_incremental :: proc(s: ^Usage_Today_Summary, home: string, day_
 		win_start := day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
 
 		g_usage_inc_active = inc
-		budget := 320
-		usage_scan_tree(fmt.tprintf("%s/.claude/projects", home), ".jsonl", 0, win_start, .Claude, &inc.seen, &acc.by_provider[.Claude], acc, &budget, &acc.files_skipped[.Claude])
-		budget = 240
-		usage_scan_tree(fmt.tprintf("%s/.codex/sessions", home), ".jsonl", 0, win_start, .Codex, &inc.seen, &acc.by_provider[.Codex], acc, &budget, &acc.files_skipped[.Codex])
+		usage_scan_claude_codex(home, win_start, &inc.seen, acc)
 		usage_scan_antigravity_transcripts(home, win_start, &acc.by_provider[.Gemini], acc)
-		budget = 140
+		budget := 140
 		usage_scan_tree(fmt.tprintf("%s/.pi/agent/sessions", home), ".jsonl", 0, win_start, .Pi, &inc.seen, &acc.by_provider[.Pi], acc, &budget, &acc.files_skipped[.Pi])
 		g_usage_inc_active = nil
 
