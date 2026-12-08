@@ -257,6 +257,7 @@ term_encode_key_event :: proc(ts: ^Term_Session, ev_in: Event, out_buf: []u8) ->
 
 // Public backwards-compatible keyboard event handler
 term_handle_key_event :: proc(ts: ^Term_Session, ev: Event) -> bool {
+	if term_end_handle_key(ts, ev) do return true // term_end.odin: Return restarts an ended tab
 	if ts == nil || ts.master_fd < 0 do return false
 	ts.scroll_offset = 0
 	term_reducer_on_user_input(ts)
@@ -672,6 +673,7 @@ term_link_at_pos :: proc(ts: ^Term_Session, vp: Rect, px, py: f32, allocator := 
 
 term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_count: int = 1) -> bool {
 	if ts == nil do return false
+	if term_end_handle_click(ts, ev.x, ev.y) do return true // term_end.odin: Restart / Close
 	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
 	if !inside do return false
 

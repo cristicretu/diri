@@ -3857,6 +3857,7 @@ app_frame :: proc "c" (
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
+	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	alerts_tick(&g_app)
 	voice_fast_anim := false
 

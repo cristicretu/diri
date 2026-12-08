@@ -474,6 +474,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		}
 		if len(cwd) > 0 do f.cwd = history_home_relative(cwd, term_home_dir(), cwd_buf)
 		if host := remote_agent_host(a); len(host) > 0 do f.host = remote_host_tip(app, host)
+		if ended := term_end_card_line(app, idx); len(ended) > 0 do f.host = ended // term_end.odin
 	case .Browser:
 		f.kind = .Browser
 		if bt := app_browser_for_agent(app, idx); bt != nil do f.url = browser_tab_url(bt)

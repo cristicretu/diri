@@ -1084,3 +1084,77 @@ test_remote_chat_ask_user_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(th.messages[1].asked), 1)
 	testing.expect_value(t, th.claude_sid, "sess-ask")
 }
+
+// ── Session endings are reported, never written into the terminal (term_end.odin) ─────────────
+
+@(private = "file")
+wait_exit :: proc(cn: ^Remote_Conn, sid: string, ms: int) -> (e: Remote_Exit, ok: bool) {
+	for _ in 0 ..< ms / 20 {
+		sync.mutex_lock(&cn.mu)
+		for x, i in cn.exits do if x.sid == sid {
+			e = x
+			ordered_remove(&cn.exits, i)
+			ok = true
+			break
+		}
+		sync.mutex_unlock(&cn.mu)
+		if ok do return
+		time.sleep(20 * time.Millisecond)
+	}
+	return
+}
+
+@(test)
+test_remote_terminal_end_reported_not_printed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	g_remote_cfg.ping_ms = 200
+	g_remote_cfg.dead_ms = 1500
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+
+	// A session the host does not have: Gone, and the pane's stream stays clean.
+	sv: [2]posix.FD
+	posix.socketpair(.UNIX, .STREAM, .IP, &sv)
+	remote_fd_flags(sv[0], true)
+	remote_fd_flags(sv[1], true)
+	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone("dddd00000001"), mux_fd = sv[1], cols = 80, rows = 24})
+	e, got := wait_exit(cn, "dddd00000001", 15_000)
+	if testing.expect(t, got) {
+		testing.expect_value(t, e.cause, Remote_End_Cause.Gone)
+		delete(e.sid); delete(e.msg)
+	}
+	acc: [dynamic]u8
+	defer delete(acc)
+	_ = read_until(sv[0], &acc, "\x00never", 500)
+	testing.expect(t, !strings.contains(string(acc[:]), "[diri]"))
+	posix.close(sv[0])
+
+	// A shell that exits with an error: Exited with its code, nothing printed after its output.
+	sid := "dddd00000002"
+	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = spawn_frame(sid, {"/bin/sh", "-c", "echo bye; sleep 0.3; exit 3"})})
+	sv2: [2]posix.FD
+	posix.socketpair(.UNIX, .STREAM, .IP, &sv2)
+	remote_fd_flags(sv2[0], true)
+	remote_fd_flags(sv2[1], true)
+	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv2[1], cols = 80, rows = 24})
+	e2, got2 := wait_exit(cn, sid, 15_000)
+	if testing.expect(t, got2) {
+		testing.expect_value(t, e2.cause, Remote_End_Cause.Exited)
+		testing.expect_value(t, e2.code, i32(3))
+		act, kind := term_end_decide(.Shell, true, e2.cause, e2.code, 5)
+		testing.expect_value(t, act, Term_End_Action.Keep)
+		testing.expect_value(t, kind, Term_End_Kind.Remote_Ended)
+		delete(e2.sid); delete(e2.msg)
+	}
+	acc2: [dynamic]u8
+	defer delete(acc2)
+	testing.expect(t, read_until(sv2[0], &acc2, "bye", 5_000))
+	_ = read_until(sv2[0], &acc2, "\x00never", 500)
+	testing.expect(t, !strings.contains(string(acc2[:]), "[diri]"))
+	testing.expect(t, !strings.contains(string(acc2[:]), "Exited with code"))
+	posix.close(sv2[0])
+}
