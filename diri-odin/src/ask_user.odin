@@ -571,7 +571,8 @@ ask_on_job_gone :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // Daemon boot: Claude processes did not survive, Codex async questions did.
 ask_daemon_boot :: proc(d: ^Daemon) {
 	for &th in d.state.threads {
-		if th.pending_ask.provider != "codex" do pending_ask_destroy(&th.pending_ask)
+		// A Claude agent handed over by a daemon upgrade is still waiting for its answer.
+		if th.pending_ask.provider != "codex" && daemon_find_job(d, th.id) < 0 do pending_ask_destroy(&th.pending_ask)
 	}
 }
 

@@ -28,8 +28,11 @@ ask_test_read :: proc(path: string) -> string {
 }
 
 // Runs the daemon's job loop (daemon_run step 3) until `until` holds or every job is finished.
+// Returns on the event, not on a clock: the timeout only stops a hung fake. It was 8 s, and a
+// full-suite run on a loaded machine (parallel builds) could take longer to start the fake agent,
+// so the turn "finished" with no output at all (empty codex_sid, no question).
 @(private = "file")
-ask_test_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: int = 8000) -> bool {
+ask_test_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: int = 120_000) -> bool {
 	start := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(start)) < f64(timeout_ms) {
 		if until != nil && until(d) do return true

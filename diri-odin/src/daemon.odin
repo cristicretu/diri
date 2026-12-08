@@ -41,6 +41,7 @@ Daemon_Job :: struct {
 	exited:              bool,
 	exit_code:           i32,
 	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
+	drain_only:          bool, // adopted from a handoff this build can't read: drain + reap only (daemon_handoff.odin)
 }
 
 Daemon_Title_Job :: struct {
@@ -72,6 +73,8 @@ Daemon :: struct {
 	events:         Event_Engine,                 // Pine-inspired Reactive Event Engine
 	next_seq:       i64,
 	quit_requested: bool,
+	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
+	build_id:       string, // LC_UUID of this daemon's binary
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -272,7 +275,7 @@ daemon_save_events_config :: proc(d: ^Daemon) {
 
 daemon_save_state :: proc(d: ^Daemon) {
 	if len(d.state_path) > 0 {
-		store_state_save_atomic(d.state_path, &d.state)
+		store_state_save_atomic(d.state_path, &d.state, true) // `running` stays true on disk while a turn runs
 	}
 }
 
@@ -1694,13 +1697,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
-	case "shutdown":
-		for &j in d.jobs {
-			j.stopped_by_user = true
-			diri_proc_kill_group(j.pid)
-		}
-		daemon_save_state(d)
-		d.quit_requested = true
+	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
+		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
 	}
 }
 
@@ -1774,6 +1772,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 }
 
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
+	if job.drain_only do return
 	if job.provider == .Claude && ask_daemon_claude_line(d, job, line) do return
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
@@ -2372,11 +2371,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
+		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
 		ask_daemon_boot(&d)
 	}
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
-	lfd := diri_uds_listen(csock)
+	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
 	if lfd == -2 {
 		// Another daemon is already serving this socket!
 		return 0

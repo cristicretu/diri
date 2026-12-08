@@ -187,6 +187,17 @@ int32_t diri_fd_poll(const int32_t *fds, int32_t count, int32_t timeout_ms, uint
     return r;
 }
 
+// Closes every descriptor above stderr in a freshly forked child. A descriptor another thread
+// created between its open and its FD_CLOEXEC (pipes, PTY masters, sockets) is otherwise inherited
+// by the child for its whole life, and a pipe or PTY then never reports EOF to its reader.
+// The old loop stopped at fd 63, so anything above that leaked into every agent.
+static void close_inherited_fds(void) {
+    int top = getdtablesize();
+    if (top < 64) top = 64;
+    if (top > 65536) top = 65536;
+    for (int fd = 3; fd < top; fd++) close(fd);
+}
+
 // Spawns a detached double-forked daemon running `<self> --daemon [--sock <sock> --state <state>]`.
 // Returns 0 if spawned, -1 on error.
 int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, const char *state_path) {
@@ -228,8 +239,7 @@ int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, 
         close(logfd);
     }
 
-    // Close any inherited fds above stderr.
-    for (int fd = 3; fd < 64; fd++) close(fd);
+    close_inherited_fds();
 
     const char *argv[8];
     int argc = 0;
@@ -302,6 +312,7 @@ static int32_t proc_spawn_impl(
         dup2(err_pipe[1], STDERR_FILENO);
         close(out_pipe[0]); close(out_pipe[1]);
         close(err_pipe[0]); close(err_pipe[1]);
+        close_inherited_fds();
 
         if (cwd && cwd[0]) {
             if (chdir(cwd) != 0) {
@@ -509,7 +520,7 @@ int32_t diri_pty_spawn(
         dup2(slave_fd, STDOUT_FILENO);
         dup2(slave_fd, STDERR_FILENO);
         if (slave_fd > 2) close(slave_fd);
-        for (int fd = 3; fd < 64; fd++) close(fd);
+        close_inherited_fds();
 
         if (cwd && cwd[0]) {
             (void)chdir(cwd);
@@ -592,4 +603,66 @@ void diri_local_time(int32_t *out) {
     localtime_r(&secs, &lt);
     out[0] = lt.tm_year + 1900; out[1] = lt.tm_mon + 1; out[2] = lt.tm_mday;
     out[3] = lt.tm_hour; out[4] = lt.tm_min; out[5] = lt.tm_sec; out[6] = (int32_t)(tv.tv_usec / 1000);
+}
+
+// ── Daemon upgrade handoff (daemon_handoff.odin) ─────────────────────────────
+
+#include <mach-o/loader.h>
+
+// LC_UUID of the running main executable as 32 hex chars. The linker writes a fresh one per link,
+// so it identifies a build without any build-time stamping. Returns length or 0.
+int32_t diri_build_uuid(char *out, int32_t cap) {
+    if (!out || cap < 33) return 0;
+    const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    if (!h || h->magic != MH_MAGIC_64) return 0;
+    const uint8_t *p = (const uint8_t *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)p;
+        if (lc->cmd == LC_UUID) {
+            const struct uuid_command *u = (const struct uuid_command *)p;
+            static const char hex[] = "0123456789abcdef";
+            for (int k = 0; k < 16; k++) {
+                out[k * 2] = hex[u->uuid[k] >> 4];
+                out[k * 2 + 1] = hex[u->uuid[k] & 15];
+            }
+            out[32] = '\0';
+            return 32;
+        }
+        p += lc->cmdsize;
+    }
+    return 0;
+}
+
+// on != 0 sets FD_CLOEXEC, 0 clears it (so the descriptor survives the upgrade exec).
+int32_t diri_fd_set_cloexec(int32_t fd, int32_t on) {
+    if (fd < 0) return -1;
+    int fl = fcntl(fd, F_GETFD, 0);
+    if (fl < 0) return -1;
+    fl = on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC);
+    return fcntl(fd, F_SETFD, fl) == 0 ? 0 : -1;
+}
+
+int32_t diri_fd_valid(int32_t fd) {
+    return fd >= 0 && fcntl(fd, F_GETFD, 0) >= 0 ? 1 : 0;
+}
+
+int32_t diri_path_executable(const char *path) {
+    return path && path[0] && access(path, X_OK) == 0 ? 1 : 0;
+}
+
+// Replaces this process image. Only returns on failure (errno).
+int32_t diri_exec_argv(const char *path, const char *const *argv) {
+    if (!path || !argv) return EINVAL;
+    execv(path, (char *const *)argv);
+    return errno ? errno : -1;
+}
+
+int32_t diri_getpid(void) {
+    return (int32_t)getpid();
+}
+
+// 1 if pid exists (signal 0), else 0.
+int32_t diri_pid_alive(int32_t pid) {
+    if (pid <= 0) return 0;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM ? 1 : 0;
 }

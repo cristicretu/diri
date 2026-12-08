@@ -845,12 +845,12 @@ store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
 	return store_state_parse_obj(root, out)
 }
 
-store_state_save_atomic :: proc(path: string, s: ^Store_State) -> bool {
+store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
 	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
-	store_state_write_json(&sb, s, false)
+	store_state_write_json(&sb, s, include_running)
 	bytes := transmute([]u8)strings.to_string(sb)
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
