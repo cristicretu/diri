@@ -35,15 +35,59 @@ until they are measured on screen.
 | Idle CPU (% of one core) | 0.78 (ADEMark) | headless on the owner's state, 60 s after settling: 0 render requests, **0 timed wakes/s (was 1.9/s)**, 0 frames wanting more. Live 14.9 was measured while in use with an agent running (20 fps spinner); a true-idle live number is still to take | super.engineering 0.16 | Odin likely; unverified live |
 | Memory per extra thread (MB) | 2.6 (ADEMark, best of field) | 0.07 app; idle threads keep no agent process | Diri 1.0 2.6 | Odin |
 | Memory under load, 5 agents (MB) | not measured | not measured (needs 5 real agent processes) | super.engineering 824 | unknown |
-| Terminal parse, ascii (MB/s) | 659 (core v2, re-run here) | **218-231** (83 before this pass, 7 originally) | not in ADEMark | **Odin loses** |
-| Terminal parse, unicode (MB/s) | 958 (re-run here) | **104** (93 before, 10 originally) | - | **Odin loses** |
-| Terminal parse, csi (MB/s) | 289 (re-run here) | **80** (76 before) | - | **Odin loses** |
-| Terminal parse, unique_unicode / images / long escapes (MB/s) | 133 / 5,655 / 27,221 (PERF.md, not re-run) | 264 / 751 / 543 | - | Odin wins unique_unicode; loses images, long escapes |
-| `cat` 100 MB in a terminal (s) | 0.667 (PERF.md) | **0.95-0.96** real PTY, visible terminal, 120 Hz frames (was 15.4). The PTY itself caps this machine at 0.76 (`script -q /dev/null cat`). Worst frame 8.3 ms, p95 4.6 ms | - | **Odin loses by 0.3 s** |
+| Terminal parse, ascii (MB/s) | 562 (core v2, re-run in round 3) | **973-1,020** (218-231 in pass 2) | not in ADEMark | **Odin** |
+| Terminal parse, unicode (MB/s) | 709 (re-run in round 3) | **485-512** (104 in pass 2) | - | **Odin loses** |
+| Terminal parse, csi (MB/s) | 264 (re-run in round 3) | **220-250** (80 in pass 2) | - | **Odin loses, within noise to 17 %** |
+| Terminal parse, unique_unicode / images / long escapes (MB/s) | 120 / 5,304 / 25,110 (re-run in round 3) | **1,405-1,517 / 25,439 / 25,428** | - | Odin wins unique_unicode and images; ties long escapes |
+| `cat` 100 MB, the app's real path (s) | 0.67-0.82 (catbench, Holder path, 160x50, interleaved) | **0.65-0.75** through the daemon terminal, pane drawn at 120 Hz (was 1.6-3.6). Bare PTY floor here: 0.65-0.70 | - | **Odin wins on logs, ties on plain ascii** |
 | Live frame pacing (owner's perf log, 540 windows of 10 s) | - | interval p50 8.34 ms in the median window, 50 ms in the worst 10 % of windows; CPU work p95 1.67 ms | - | being fixed on odin/perf-scroll |
 
 ADEMark rows not covered: chat locks (C3: Diri 1.0 had 13, best 0), leak rate, agent-killed and
 network-cut recovery. They need real agent work and are left for the harness phase.
+
+## ADEMark scorecard
+
+ADEMark 2nd edition (ademark.dev, re-read 2026-12-08): tests A1-A12 speed and weight, B1-B4
+tokens, C1-C6 orchestration, no overall score. Its harness needs a dedicated macOS user, sudo
+(`purge`), a front window, Screen Recording and OCR, so it cannot run here. Odin's column is the
+closest headless equivalent from this file; each differs from ADEMark as noted. "Likely" means
+Odin's headless number is far enough ahead that the on-screen costs ADEMark adds (8-25 ms of
+refresh and present, window creation) would not change the result, but it is not measured on
+screen.
+
+| Test | Best competitor | Diri 1.0 | Odin (headless equivalent) | Result |
+|---|---|---|---|---|
+| A1 cold start (s) | Bare CLI 0.77; super.engineering 1.50 | 3.01 | 0.053 exec to first frame, no window | likely win |
+| A2 relaunch (s) | Bare CLI 0.33; super.engineering 0.57 | 0.63 | 0.053, same path | likely win |
+| A3 new thread (ms) | Emdash 166 | 505 | 0.015 to a focused composer | likely win |
+| A4 first word, total (ms) | Orca 244 | 249 | 95 with the real Claude CLI against a local replay API | likely win |
+| A5 app memory at rest (MB) | Zeron 118 | not reported | 17-69 headless; live 381 with 199 MB of window graphics | **lose live** |
+| A6 idle CPU, front (%) | super.engineering 0.16 | 0.78 | 0 timed wakes, 0 frames wanting more (headless) | likely win, unmeasured live |
+| A6 idle CPU, covered (%) | Bare CLI 0.039 | 0.24 | same as above | likely win, unmeasured live |
+| A7 memory under load, p95 (MB) | super.engineering 824 | not reported | not measured (needs 5 real agents) | unknown |
+| A8 typing p95 while streaming (ms) | Paseo 45 | 57 | 0.47 key frame p95, app side only | likely win |
+| A9 memory left with no sessions (MB) | several at 0 | 56 | idle threads keep no agent process; not measured as ADEMark does | unknown |
+| A10 memory per thread (MB) | Diri 1.0 2.6 (best) | 2.6 | 0.07 app side; a terminal thread adds its daemon copy (2.9 MB of full history) | win for chat threads |
+| A11 open long thread (ms) | super.engineering 59 | 141 | 42 cold, 27 warm | likely win |
+| A11 scroll frames over 33 ms | 2 (bb, Cloudroom) | 3 | 0 of 100 over 8.3 ms | likely win |
+| B1 tokens to say hello | Paseo 19.5K | 36.7K | not measured | unknown |
+| B2 tool-definition tokens | Cloudroom 7.1K | 18.6K | not measured | unknown |
+| B3 tokens for a real prompt | Paseo 67K | 164K | not measured | unknown |
+| C1 time to green (min) | Cloudroom 2.8 | not reported | not measured | unknown |
+| Terminal `cat` 100 MB (s), not in ADEMark | - | 0.67-0.82 | 0.65-0.75 | win / tie |
+
+What blocks the rest:
+
+- **A5 live memory**: 199 MB is window graphics charged to the app (see "Where Odin still
+  loses"); measuring or fixing it needs a visible window.
+- **A6 live idle CPU** and **A9**: the installed app is an older build, and this pass installs
+  nothing; they need the new build installed and 60 s of a covered, untouched window.
+- **B1-B3**: Odin sends each message through `claude -p` with its MCP config; the tokens are what
+  Claude Code sends plus Odin's injected tools and prompt. Measuring them needs the replay API to
+  log request sizes for a hello, the tool list and ADEMark's real prompt. Not done in this pass.
+- **A7, C1**: need real agents doing real work.
+- **Ghostty, iTerm, Warp, Terminal.app**: Ghostty and Terminal.app are installed, iTerm and Warp
+  are not. None of them can draw without a window on screen, so no comparison was run.
 
 ## Fixed in this pass
 
@@ -110,6 +154,101 @@ network-cut recovery. They need real agent work and are left for the harness pha
    main thread (`src/wrap_cache.odin`). Headless on the owner's state the idle frame goes from
    0.55 to 0.45 ms p50 (1280x800, one thread); the live window is larger and was not re-measured.
 
+## Round 3: 8-byte cells and the real terminal path
+
+Same machine, other agents building. Odin numbers are medians of the payload repeats
+(`--bench vt`) or single runs listed as ranges; Diri 1.0 was re-run interleaved with Odin.
+
+### Terminal parse (MB/s, 120x80, 64 KiB reads)
+
+| Workload | Diri 1.0 core v2 | Odin pass 2 | Odin round 3 | |
+|---|---|---|---|---|
+| ascii | 562 | 218-231 | **973-1,020** | Odin 1.7x |
+| unicode | 709 | 104 | **485-512** | 1.0 wins |
+| unique_unicode | 120 | 264 | **1,405-1,517** | Odin 12x |
+| csi | 264 | 80 | **220-250** | 1.0 wins narrowly |
+| images | 5,304 | 751 | **25,439** | Odin 4.8x |
+| long_escape_codes | 25,110 | 543 | **25,428** | tie |
+
+What changed:
+
+1. **8-byte cells** (`src/terminal_style.odin`). A cell is a codepoint, a 16-bit style id and 16
+   bits of hyperlink id plus the two wide-character halves. Colors, flags and underline live once
+   per distinct combination in a per-session style table (16 B entries, open addressing, two
+   multiplies per hash; ids no cell uses are reclaimed when the table reaches 65,535). The pen
+   stays expanded and is interned only when a cell is written. A scrolled 160-column row is
+   1.3 KB instead of 3.2 KB; 2,255 rows of history are 2.9 MB instead of 7.2 MB per terminal
+   (computed from the cell size), on each side of the daemon socket.
+2. **No per-byte branches on text.** Printable ASCII is found 16 bytes at a time with SIMD and
+   stored as 8-byte words; UTF-8 text runs are decoded inline with a 2-bit width table
+   (32 KB, below U+20000) instead of range searches; CSI parameters, OSC and DCS bodies are
+   copied in bulk up to the next terminator (SIMD scan for BEL, ESC, CAN, SUB); a scrolled row is
+   trimmed of trailing blanks with an 8-lane compare before it goes to scrollback.
+3. Tests: `test_text_run_matches_per_rune` (600 random screens, sequences split across reads),
+   `test_rune_width_table_matches_ranges` (every code point below U+30000),
+   `test_style_table_interns_and_reclaims`, `test_short_scrollback_rows_read_as_full_width`. All
+   431 tests pass, as do the `dterm_e2e.py` daemon checks.
+
+Unicode still loses: the remaining cost is the per-codepoint width lookup and wide-pair handling
+in `term_put_text_run`; 1.0 caches shaped clusters per row. csi is within run-to-run noise on
+some runs and 17 % behind on others.
+
+### `cat` 100 MB through the app's real path
+
+Since terminals moved into the daemon (term-persist2), the app no longer reads a PTY: the daemon
+reads it, parses its own copy, and forwards the bytes over `<sock>.term`. The bench2 harness
+(`--bench cat`) still timed the old in-app PTY, which is why it reported 0.95 s while the app did
+1.6-3.6 s. `--bench catd` now times the real path: `/bin/cat <file>` in a daemon terminal (the
+daemon's terminal thread runs in the bench process), the pane attached through
+`dterm_client_attach` with the platform watch on its socket, selected and drawn by `app_frame`
+on a 120 Hz grid, until the pane has parsed the Exit frame, which follows every byte. It also
+checks the file's last line is on the pane's screen.
+
+| 100 MB file, 160x50 | Diri 1.0 catbench | Odin before | Odin after |
+|---|---|---|---|
+| plain ascii lines | 0.67-0.82 s | 1.60 s | **0.68-0.75 s** |
+| colored log (biglog) | 0.72-0.85 s | 2.1-3.6 s | **0.65-0.70 s** |
+
+One ascii run of 13 took 2.97 s (the first after a rebuild); it did not repeat.
+
+The gap was in the daemon, not the parse:
+
+- It read 1 KiB per turn of its whole loop (poll of every fd, accept, wake pipe). A macOS PTY
+  hands over about 1 KiB per read and `cat` sleeps until that read, so every kilobyte paid a
+  full loop. It now stays on a streaming PTY and, after four full reads in a row, sleeps in
+  `read()` itself, which the writer wakes directly (C microbenchmark on this Mac: blocking reads
+  0.65-0.70 s, poll + read 0.79-0.82 s, GCD read source 0.86-0.88 s). A guard thread interrupts a
+  read that waits more than 2 ms (SIGURG, no restart); it sleeps in `pthread_cond_wait` whenever
+  nothing streams, so idle wakeups stay at zero (`diri_fd_read_stream`, `src/daemon_posix.c`).
+- The daemon's second parse is off the critical path: each kilobyte is parsed right after it is
+  read, while `cat` refills the queue, and the app gets 16 KiB Data frames instead of one per
+  read. Its CPU cost is the parse itself (ascii about 0.1 s of one core per 100 MB); at rest it
+  costs nothing.
+- Replies to terminal queries are written nonblocking even while the PTY is in blocking mode, so
+  a program that never reads its input cannot wedge the daemon's thread.
+- Input stays responsive during a flood: `dterm_e2e.py` measures input-to-PTY p95 1.48 ms during
+  `cat` (each streaming turn is capped at 256 KiB).
+
+The in-app PTY path (`--bench cat`, still used when no daemon is running) gets the same streaming
+read from a reader thread in `platform_macos.m`: 0.77-0.82 s at 120x40.
+
+### Parser API change (for term-persist and anyone reading cells)
+
+`Term_Cell` no longer has `fg`, `bg`, `ul_color`, `flags` or `ul_style`. Read attributes with
+`term_cell_attrs(ts, c)` (a `Term_Style` with the wide flags folded back into `flags`), write
+them with `c.style = term_style_intern(ts, style)`, and use `c.wide_lead`, `c.wide_cont` and
+`c.link_id` directly. Style ids are per session: moving cells to another session goes through
+`term_cell_attrs` and `term_style_intern`, as the dterm snapshot codec now does (its wire format
+is unchanged). The pen fields (`pen_fg` and so on) are unchanged.
+
+### Idle CPU and memory
+
+Headless on seeded state, this build against the pre-round-3 build: 0 frames wanting more at
+rest, idle frame 0.012 ms p50 both; app footprint with 5 threads 17.42 MB against 17.41 MB.
+The installed app is an older build and was not replaced (no installs from this pass), so no new
+live number. The 199 MB of graphics memory only exists with a window on screen; it was not
+re-measured.
+
 ## Where Odin still loses, with hypotheses
 
 - **Graphics memory, 199 MB live**, identical across three launches and not growing:
@@ -121,11 +260,7 @@ network-cut recovery. They need real agent work and are left for the harness pha
   full-window transparent layer, whose compositor buffers are charged to the app. Test: launch
   once with the effect view replaced by an opaque background and compare `footprint`; this
   needs a visible window, so it was not run here.
-- **Terminal throughput, 3x behind Diri 1.0 on ascii.** Each line feed still copies a full
-  120-cell row (2.4 KB) into scrollback and blanks one; 1.0's cells are 8 bytes against Odin's 20.
-  Dropping scrollback entirely only reached 344 MB/s, so the cell size is the limit. Storing
-  trimmed scrollback rows was tried and was slower (187 MB/s): the trailing-blank scan and
-  resizing pooled rows cost more than the copy saved.
+- **Terminal parse, unicode and csi** (see round 3).
 - **Metal setup, 31 ms of the 53 ms headless start**, and the first frame 13 ms (font and glyph
   atlas warm-up). Window creation is not in these numbers; the windowed startup probe
   (`DIRI_BENCH_STARTUP`) needs a visible window and was not run.
@@ -149,8 +284,12 @@ scripts/bench/firstword.sh ./build/diri-odin /tmp/fw real   # real Claude CLI, l
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw fake   # stand-in CLI: app + daemon path only
 ./build/diri-odin --bench memattr --state /tmp/states/seeded.json   # reads ~/.claude, writes nothing
 
-# Real PTY `cat` (absolute path; the file is any 100 MB text file):
+# `cat` through the daemon terminal, the app's real path (absolute path to any 100 MB file):
+HOME=/tmp/bench-home ./build/diri-odin --bench catd --state /tmp/states/seeded.json --dir /tmp/cat100.txt
+# Old in-app PTY path (used when no daemon runs):
 HOME=/tmp/bench-home ./build/diri-odin --bench cat --state /tmp/states/seeded.json --dir /tmp/cat100.txt
+# Diri 1.0, same file (from diri/):
+DIRI_HOLDER_BIN=$PWD/target-bench/release/diri-holder target-bench/release/examples/catbench /tmp/cat100.txt 160 50 1
 # Idle wakes and leaks on a copy of the real state (never the live ~/.diri-odin):
 # hosts.json is left out so the copy does not open SSH links to remote hosts (the numbers above
 # were taken with it in, one remote link open).
