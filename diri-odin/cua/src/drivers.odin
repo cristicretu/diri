@@ -107,6 +107,7 @@ foreign cua_shims {
 	cua_hal_post_swipe         :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_cursor_overlay     :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
 	cua_hal_gui_session_available :: proc() -> bool ---
+	cua_hal_default_browser_path  :: proc(out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_run_main_loop  :: proc() ---
 	cua_hal_overlay_quit_main_loop :: proc() ---
 	cua_hal_overlay_loop_running   :: proc() -> bool ---

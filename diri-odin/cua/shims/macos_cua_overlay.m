@@ -35,6 +35,19 @@ static atomic_bool g_loop_running = false;
 static atomic_bool g_loop_quit = false;
 static atomic_int  g_window_count = 0;
 
+int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
+    @autoreleasepool {
+        NSURL *probe = [NSURL URLWithString:@"https://example.com"];
+        NSURL *app = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:probe];
+        if (!app || !out || cap <= 1) return 0;
+        const char *p = app.path.fileSystemRepresentation;
+        size_t n = strlen(p);
+        if ((int32_t)n >= cap) return 0;
+        memcpy(out, p, n + 1);
+        return (int32_t)n;
+    }
+}
+
 bool cua_hal_gui_session_available(void) {
     if (getenv("DIRI_CUA_NO_CURSOR")) return false;
     CFDictionaryRef d = CGSessionCopyCurrentDictionary();

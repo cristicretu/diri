@@ -54,6 +54,7 @@ approval_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Tool_Approval) 
 approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
+	cua_ask_on_decide(a, decision) // cua_ask.odin
 	if app.client.connected do _ = daemon_client_approval_decide(&app.client, live.id, a.id, decision, note)
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 }
@@ -142,7 +143,7 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	// Buttons, right-aligned: Deny · Always · Allow
 	by := r.y + r.h - 12.0 - 28.0
 	bx := r.x + r.w - APPR_PAD
-	allow_lbl := "Allow once"
+	allow_lbl := cua_ask_allow_label(a) // "Allow once", or the browser card's own words (cua_ask.odin)
 	aw := max(72.0, measure_text(allow_lbl, 12.0, .Regular) + 28.0)
 	u.allow_r = Rect{bx - aw, by, aw, 28}
 	draw_ff_button(dl, u.allow_r, allow_lbl, .Primary, th, .Compact, !blocked && rect_contains(u.allow_r, mx, my), false, false)
@@ -159,9 +160,10 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 		tip(u.always_r, "Allow this from now on in this project", "", 71, blocked)
 		bx = u.always_r.x - 6.0
 	}
-	dw := max(64.0, measure_text("Deny", 12.0, .Regular) + 24.0)
+	deny_lbl := cua_ask_deny_label(a)
+	dw := max(64.0, measure_text(deny_lbl, 12.0, .Regular) + 24.0)
 	u.deny_r = Rect{bx - dw, by, dw, 28}
-	draw_ff_button(dl, u.deny_r, "Deny", .Ghost, th, .Compact, !blocked && rect_contains(u.deny_r, mx, my), false, false)
+	draw_ff_button(dl, u.deny_r, deny_lbl, .Ghost, th, .Compact, !blocked && rect_contains(u.deny_r, mx, my), false, false)
 	tip(u.deny_r, "Deny", "Esc", 72, blocked)
 	return h + 6.0
 }

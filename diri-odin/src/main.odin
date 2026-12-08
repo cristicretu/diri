@@ -5521,6 +5521,7 @@ app_frame :: proc "c" (
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
+					} else if g_app.settings_tab == 0 && bext_settings_click(ev.x, ev.y) { // cua_ask.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
@@ -7496,7 +7497,8 @@ app_frame :: proc "c" (
 						g_app.settings_cua_btn_r = cb_r
 						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
-					perm_settings_draw(&dl, &g_app, px, cy + SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // approvals_ui.odin
+					anim |= bext_settings_draw(&dl, px, cy + SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // cua_ask.odin
+					perm_settings_draw(&dl, &g_app, px, cy + 2 * SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // approvals_ui.odin
 				}
 			}
 			dl.clip = old

@@ -91,7 +91,15 @@ main :: proc() {
 	}
 
 	cmd := args[1]
+	// Started by a browser for the Diri extension (ext_host.odin).
+	if strings.has_prefix(cmd, "chrome-extension://") do os.exit(ext_host_main(cmd))
 	switch cmd {
+	case "browser-setup":
+		os.exit(ext_setup_main(len(args) > 2 && args[2] == "--open"))
+	case "browser-status":
+		fmt.println(ext_status_json())
+		return
+
 	case "--version", "-v", "version":
 		fmt.printf("diri-cua %s\n", DIRI_CUA_VERSION)
 		return
@@ -140,6 +148,7 @@ main :: proc() {
 			mcp_run_stdio(&ctx)
 		}
 		ab_shutdown()
+		ext_disconnect()
 
 	case "call":
 		if len(args) < 3 {

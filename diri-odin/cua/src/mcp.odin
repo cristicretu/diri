@@ -45,7 +45,7 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 
 // Sent in `initialize`: clients put it in the model's context next to the tool list.
 MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps working on this Mac. " +
-	"For web pages use cua_open with a URL: it opens a tab in Diri's own headless browser and returns the page as text with @eN refs, " +
+	"For web pages use cua_open with a URL: it opens a background tab (in the person's own browser when it is connected to Diri, else in Diri's headless browser) and returns the page as text with @eN refs, " +
 	"then cua_act batches clicks, typing and Enter. Never bring an app to the front: open files and apps with cua_open too, " +
 	"never with a shell `open` command, `osascript ... activate`, or keyboard shortcuts that switch apps. " +
 	"Only pass foreground:true to cua_open when the person asked to see the app. " +
@@ -56,10 +56,10 @@ MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps 
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_open","description":"Start every web task here: opens the URL in a background tab of Diri's own headless browser (separate profile, never the person's browser, no window) and returns the page as text with @eN refs. Pass find to get only lines containing a word, e.g. \"2025\" or \"price|total\". With app, or a file path, opens it on the desktop without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
-		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Use @eN refs from the last snapshot. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","wait","goto","swipe"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"text":{"type":"string","description":"fill: text to type. wait: text to wait for"},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, ArrowDown, PageDown, or one character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["surface","actions"]}},` +
+		`{"name":"cua_open","description":"Start every web task here: opens the URL in a background tab and returns the page as text with @eN refs. Uses the person's browser (their sign-ins work) when connected, else Diri's headless browser (signed in to nothing). Pass find to get only lines containing a word, e.g. \"2025\" or \"price|total\". With app, or a file path, opens it on the desktop without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
+		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Use @eN refs from the last snapshot. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","wait","goto","swipe"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"text":{"type":"string","description":"fill: text to type. wait: text to wait for"},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, ArrowDown, PageDown, or one character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events). Shows the browser's debugging bar briefly."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["surface","actions"]}},` +
 		`{"name":"cua_observe","description":"Read a surface again. Browser tabs: text snapshot (default), diff since the last read, or screenshot only when layout or images matter. Desktop windows: accessibility tree, or vision for OCR.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"max_nodes":{"type":"integer"},"agent_id":{"type":"string"}},"required":["surface"]}},` +
-		`{"name":"cua_list_surfaces","description":"List desktop app windows, iOS simulators and open agent-browser tabs. Not needed for web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
+		`{"name":"cua_list_surfaces","description":"List desktop app windows, iOS simulators and browser tabs. Tabs of the person's browser show access: yours (opened by this chat), allowed, or ask (using it shows the person an approval card first). Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
 		`{"name":"cua_lease","description":"Reserve a surface for this agent or release it. spawn_tab does the same as cua_open.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_run_task","description":"Fill a form or run a short goal on a surface with the local router. Returns when done or when it needs you.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"goal":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["surface","goal"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility and Screen Recording permissions (needed for desktop apps, not for cua_open).","inputSchema":{"type":"object","properties":{}}}` +
@@ -224,11 +224,19 @@ mcp_dispatch_tool :: proc(
 			}
 			strings.write_byte(&sb, '}')
 		}
-		fmt.sbprintf(&sb, `],"count":%d}}`, len(list))
+		n_ext := 0
+		if !ctx.reg.mock_only && ext_connect() do n_ext = ext_list_surfaces_json(&sb, filter, len(list) == 0)
+		fmt.sbprintf(&sb, `],"count":%d}}`, len(list) + n_ext)
 		return strings.to_string(sb), false
 
 	case "cua_observe":
 		surface := jstr(args, "surface")
+		if ext_is_surface(surface) {
+			text, img, err := ext_observe(surface, strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			g_mcp_image_b64 = img
+			return text, false
+		}
 		if surface_id_prefix(surface) == "tab" {
 			mode_b := strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator)
 			text, img, err := ab_observe(surface, mode_b, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
@@ -259,6 +267,13 @@ mcp_dispatch_tool :: proc(
 		arr, ok_a := arr_v.(json.Array)
 		if !ok_a do return strings.clone("actions must be an array", allocator), true
 
+		if ext_is_surface(surface) {
+			raw, merr := json.marshal(arr, allocator = context.temp_allocator)
+			if merr != nil do return strings.clone("could not read the actions", allocator), true
+			text, err := ext_act(surface, string(raw), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			return text, false
+		}
 		acts := mcp_parse_actions_array(arr, context.temp_allocator)
 		if surface_id_prefix(surface) == "tab" {
 			sess, lerr := session_acquire(ctx.sm, surface, agent)
@@ -294,10 +309,18 @@ mcp_dispatch_tool :: proc(
 		// Web pages go to the agent browser (background by construction, read as
 		// text); files, named apps and foreground requests open on the desktop.
 		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
-			text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			// The person's browser first (their sign-ins), Diri's headless one otherwise.
+			if ext_connect() || ext_offer_setup() {
+				text, _, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+				if !unreachable {
+					if len(err) > 0 do return strings.clone(err, allocator), true
+					return text, false
+				}
+			}
+			text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), context.temp_allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
-			return text, false
+			return strings.concatenate({EXT_LOGGED_OUT_NOTE, text}, allocator), false
 		}
 		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), jbool(args, "foreground", false), context.temp_allocator)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
