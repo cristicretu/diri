@@ -3,14 +3,9 @@ package diri
 import "core:strings"
 import "core:testing"
 
-// Settings header subtitles. Only tabs whose title does not already say what the page is
-// get one; the rest start their rows right under the title.
+// Settings header subtitles. Every tab title already says what the page is, so none has
+// one; the hook stays so a page that genuinely needs a line can add it back.
 settings_tab_subtitle :: proc(tab: int) -> string {
-	switch tab {
-	case 2: return "What your agents spent, by day and model."
-	case 3: return "Start agents from outside events."
-	case SETTINGS_TAB_HOSTS: return rtr(g_app.locale, .Settings_Sub)
-	}
 	return ""
 }
 
@@ -32,7 +27,7 @@ test_settings_rows_without_description_center_title :: proc(t: ^testing.T) {
 	testing.expect_value(t, settings_row_title_y(sel, true), f32(96))
 	testing.expect_value(t, settings_row_title_y(sel, false), f32(107))
 	testing.expect_value(t, settings_content_shift(0), f32(-20))
-	testing.expect_value(t, settings_content_shift(2), f32(0))
+	testing.expect_value(t, settings_content_shift(3), f32(-20))
 }
 
 // The launchpad's split hint lives in the chips' tooltip instead of a permanent line.
