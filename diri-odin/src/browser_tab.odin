@@ -2,7 +2,6 @@ package diri
 
 import "core:fmt"
 import "core:math"
-import "core:net"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -18,7 +17,6 @@ import "core:testing"
 // ═════════════════════════════════════════════════════════════════════════════
 
 MAX_BROWSER_SESSIONS :: 16
-BROWSER_DEFAULT_URL  :: "http://localhost:3000"
 
 // Official @untitledui/icons@0.0.23 icon IDs (28..31 added in platform_macos.m / fluid_system.odin;
 // Stop uses existing UI_Icon.X_Close = 2 and URL globe uses existing UI_Icon.Globe_02 = 21).
@@ -53,6 +51,12 @@ Browser_Tab_State :: struct {
 	is_loading:     bool,
 	progress:       f32,
 	progress_sp:    Spring,
+	// New-tab / error page (browser_newtab.odin)
+	sug:            [BROWSER_SUG_MAX]Browser_Suggestion, // what the empty page lists this frame
+	sug_count:      int,
+	sug_rects:      [BROWSER_SUG_MAX]Rect,
+	sug_sel:        int, // keyboard selection in `sug`, -1 = none
+	retry_r:        Rect,
 }
 
 browser_cstr_len :: proc(buf: []u8) -> int {
@@ -66,11 +70,16 @@ browser_tab_init :: proc(bt: ^Browser_Tab_State, initial_url: string = "") {
 	bt^ = Browser_Tab_State{
 		native_slot = -1,
 		progress_sp = spring_init(0.0),
+		sug_sel     = -1,
 	}
 	nbuf: [512]u8
 	norm := normalize_browser_url(initial_url, nbuf[:])
 	if len(norm) == 0 {
-		norm = BROWSER_DEFAULT_URL
+		// A new tab opens on nothing: the address bar takes the keyboard and the page lists
+		// the project's running servers and recent pages.
+		bt.editing_url = true
+		field_clear(&bt.url_field)
+		return
 	}
 	n := min(len(norm), len(bt.url_buf))
 	copy(bt.url_buf[:n], norm[:n])
@@ -94,7 +103,7 @@ browser_tab_error :: proc(bt: ^Browser_Tab_State) -> string {
 	return string(bt.error_buf[:bt.error_len])
 }
 
-browser_tab_display_title :: proc(bt: ^Browser_Tab_State, out_buf: []u8, fallback: string = "Browser") -> string {
+browser_tab_display_title :: proc(bt: ^Browser_Tab_State, out_buf: []u8, fallback: string = "New tab") -> string {
 	if bt != nil && bt.title_len > 0 {
 		t := string(bt.title_buf[:bt.title_len])
 		n := min(len(t), len(out_buf))
@@ -314,9 +323,7 @@ browser_url_is_local_or_https :: proc(url: string) -> bool {
 		strings.has_prefix(low, "http://[::1]")
 }
 
-// ── Smart Default Dev Preview URL Detection ──────────────────────────────────
-
-COMMON_DEV_PREVIEW_PORTS := [10]int{3000, 5173, 3001, 4321, 8000, 8080, 4000, 5000, 8787, 4200}
+// ── Preview URLs agents printed ─────────────────────────────────────────────
 
 // Picks the highest-priority dev preview URL from a slice of captured workspace artifacts.
 browser_pick_preview_from_artifacts :: proc(arts: []Captured_Artifact, out_buf: []u8) -> (string, bool) {
@@ -331,76 +338,6 @@ browser_pick_preview_from_artifacts :: proc(arts: []Captured_Artifact, out_buf: 
 		}
 	}
 	return "", false
-}
-
-// Fast loopback TCP probe on 127.0.0.1:<port> (instant ECONNREFUSED on closed local ports).
-browser_probe_localhost_port :: proc(port: int) -> bool {
-	if port <= 0 || port > 65535 do return false
-	ep := net.Endpoint{
-		address = net.IP4_Address{127, 0, 0, 1},
-		port    = port,
-	}
-	sock, err := net.dial_tcp_from_endpoint(ep)
-	if err != nil do return false
-	net.close(sock)
-	return true
-}
-
-// Smart default URL for a newly opened Browser tab:
-// 1. Latest captured `.Preview` URL from the active session (e.g. `localhost:3000`, `*.vercel.app`)
-// 2. Latest captured `.Preview` URL from any other live session in the same project group
-// 3. First listening common localhost dev port (3000, 5173, 3001, 4321, 8000, 8080, ...)
-// 4. Fallback `http://localhost:3000`
-browser_detect_default_url :: proc(
-	app: ^App_State,
-	group_idx: int,
-	out_buf: []u8,
-	probe_ports: bool = true,
-) -> string {
-	if len(out_buf) == 0 do return ""
-
-	if app != nil {
-		arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
-		// 1. Active session first
-		if app.active_agent >= 0 && app.active_agent < app.agent_count {
-			cnt := workspace_collect_session_artifacts(app, app.active_agent, &arts)
-			if u, ok := browser_pick_preview_from_artifacts(arts[:cnt], out_buf); ok {
-				return u
-			}
-		}
-		// 2. Sibling sessions in the same project group (newest first)
-		target_grp := group_idx
-		if target_grp == -2 {
-			if app.active_agent >= 0 && app.active_agent < app.agent_count {
-				target_grp = app.agents[app.active_agent].group
-			} else {
-				target_grp = app.new_chat_group
-			}
-		}
-		for ai := app.agent_count - 1; ai >= 0; ai -= 1 {
-			if ai == app.active_agent do continue
-			if target_grp >= 0 && app.agents[ai].group != target_grp do continue
-			cnt := workspace_collect_session_artifacts(app, ai, &arts)
-			if u, ok := browser_pick_preview_from_artifacts(arts[:cnt], out_buf); ok {
-				return u
-			}
-		}
-	}
-
-	// 3. Probe common local dev server ports on loopback
-	if probe_ports {
-		for port in COMMON_DEV_PREVIEW_PORTS {
-			if browser_probe_localhost_port(port) {
-				return fmt.bprintf(out_buf, "http://localhost:%d", port)
-			}
-		}
-	}
-
-	// 4. Default localhost dev preview URL
-	def := BROWSER_DEFAULT_URL
-	n := min(len(def), len(out_buf))
-	copy(out_buf[:n], def[:n])
-	return string(out_buf[:n])
 }
 
 // ── Browser Toolbar Geometry, Hit Testing & Keyboard Input ───────────────────
@@ -424,6 +361,7 @@ Browser_Toolbar_Action :: enum {
 	Focus_Url,
 	Navigate_Url,
 	Open_External,
+	Open_Suggestion, // bt.sug[bt.sug_sel] on the new-tab page (browser_newtab.odin)
 }
 
 compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default) -> Browser_Toolbar_Geom {
@@ -463,7 +401,8 @@ compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default) 
 }
 
 browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, mx, my: f32) -> Browser_Toolbar_Action {
-	if !rect_contains(g.bar_r, mx, my) do return .None
+	if !rect_contains(g.bar_r, mx, my) do return browser_page_hit_test(g, bt, mx, my) // browser_newtab.odin
+	empty := bt != nil && bt.url_len == 0
 	if rect_contains(g.back_r, mx, my) {
 		if bt != nil && !bt.can_go_back do return .None
 		return .Back
@@ -473,6 +412,7 @@ browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State
 		return .Forward
 	}
 	if rect_contains(g.reload_r, mx, my) {
+		if empty do return .None
 		if bt != nil && bt.is_loading do return .Stop
 		return .Reload
 	}
@@ -480,13 +420,14 @@ browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State
 		return .Focus_Url
 	}
 	if rect_contains(g.ext_r, mx, my) {
+		if empty do return .None
 		return .Open_External
 	}
 	return .None
 }
 
 browser_toolbar_cursor :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, mx, my: f32) -> Cursor_Kind {
-	if !rect_contains(g.bar_r, mx, my) do return .Arrow
+	if !rect_contains(g.bar_r, mx, my) do return browser_page_hit_test(g, bt, mx, my) != .None ? .Pointer : .Arrow
 	if rect_contains(g.url_r, mx, my) do return .IBeam
 	if rect_contains(g.back_r, mx, my) && (bt == nil || bt.can_go_back) do return .Pointer
 	if rect_contains(g.fwd_r, mx, my) && (bt == nil || bt.can_go_forward) do return .Pointer
@@ -500,6 +441,16 @@ browser_toolbar_handle_event :: proc(bt: ^Browser_Tab_State, ev: Event) -> (acti
 	if bt == nil || !bt.editing_url do return .None, false
 
 	if ev.kind == .Key_Down {
+		if ev.key == .Down || ev.key == .Up {
+			if bt.sug_count > 0 {
+				step := ev.key == .Down ? 1 : -1
+				bt.sug_sel = bt.sug_sel < 0 ? (step > 0 ? 0 : bt.sug_count - 1) : clamp(bt.sug_sel + step, -1, bt.sug_count - 1)
+			}
+			return .None, true
+		}
+		if ev.key == .Enter && bt.sug_sel >= 0 && bt.sug_sel < bt.sug_count {
+			return .Open_Suggestion, true
+		}
 		if ev.key == .Enter {
 			nbuf: [512]u8
 			norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
@@ -517,6 +468,10 @@ browser_toolbar_handle_event :: proc(bt: ^Browser_Tab_State, ev: Event) -> (acti
 			return .Navigate_Url, true
 		}
 		if ev.key == .Escape {
+			if bt.sug_sel >= 0 {
+				bt.sug_sel = -1
+				return .None, true
+			}
 			browser_tab_cancel_url_edit(bt)
 			return .None, true
 		}
@@ -540,6 +495,7 @@ browser_toolbar_handle_event :: proc(bt: ^Browser_Tab_State, ev: Event) -> (acti
 	}
 
 	if field_handle_event(&bt.url_field, ev) {
+		bt.sug_sel = -1 // typing filters the list; selection starts over
 		return .None, true
 	}
 	return .None, false
@@ -624,7 +580,7 @@ draw_browser_toolbar :: proc(
 	if loading {
 		draw_browser_nav_btn(dl, geom.reload_r, i32(UI_Icon.X_Close), true, rel_hov, th, 13.0)
 	} else {
-		draw_browser_nav_btn(dl, geom.reload_r, BROWSER_ICON_RELOAD, true, rel_hov, th, 13.0)
+		draw_browser_nav_btn(dl, geom.reload_r, BROWSER_ICON_RELOAD, bt != nil && bt.url_len > 0, rel_hov, th, 13.0)
 	}
 
 	// Editable URL pill (Fluid Functionalism capsule!)
@@ -638,12 +594,8 @@ draw_browser_toolbar :: proc(
 	pill_bw: f32 = editing ? 1.25 : 1.0
 	draw_rect(dl, ur, pill_fill, ur_rad, pill_bdr, pill_bw)
 
-	cur_url := (bt != nil) ? browser_tab_url(bt) : BROWSER_DEFAULT_URL
+	cur_url := (bt != nil) ? browser_tab_url(bt) : ""
 	globe_col := th.text_muted
-	if browser_url_is_local_or_https(cur_url) {
-		globe_col = editing ? th.text_secondary : th.status_active
-		if !editing do globe_col[3] *= 0.85
-	}
 	draw_browser_favicon(dl, bt, ur.x + 14.0, ur.y + ur.h * 0.5, globe_col, 12.5)
 
 	txt_x := ur.x + 26.0
@@ -669,7 +621,7 @@ draw_browser_toolbar :: proc(
 		if len(raw_txt) > 0 {
 			draw_text_centered_y(dl, raw_txt, draw_x, ur, font_pt, th.text, .Regular)
 		} else {
-			draw_text_centered_y(dl, "localhost:3000 or URL...", txt_x, ur, font_pt, th.text_muted, .Regular)
+			draw_text_centered_y(dl, BROWSER_ADDRESS_PLACEHOLDER, txt_x, ur, font_pt, th.text_muted, .Regular)
 		}
 		if len(marked) > 0 {
 			draw_text_centered_y(dl, marked, draw_x + tw, ur, font_pt, th.text, .Regular)
@@ -686,10 +638,11 @@ draw_browser_toolbar :: proc(
 		dl.clip = u_old
 	} else {
 		disp := browser_url_display_compact(cur_url)
-		if len(disp) == 0 {
-			disp = "localhost:3000"
-		}
 		tcol := (url_hov || focused) ? th.text : th.text_secondary
+		if len(disp) == 0 {
+			disp = BROWSER_ADDRESS_PLACEHOLDER
+			tcol = th.text_muted
+		}
 		draw_text_ellipsized(dl, disp, txt_x, ur, txt_max_w, font_pt, tcol, .Regular)
 	}
 
@@ -727,24 +680,10 @@ draw_browser_toolbar :: proc(
 	// Right button: Open in external macOS default browser
 	draw_browser_nav_btn(dl, geom.ext_r, BROWSER_ICON_EXTERNAL, len(cur_url) > 0, ext_hov, th, 13.0)
 
-	// Dark-mode safe backdrop inside webview_r (prevents flash while loading & renders error state cleanly)
+	// Backdrop under the page (no white flash while loading), plus the new-tab and error pages.
 	if geom.webview_r.w > 1 && geom.webview_r.h > 1 {
 		draw_rect(dl, geom.webview_r, surface_color(th, 1), 0)
-		if bt != nil && bt.error_len > 0 && !loading {
-			err_txt := browser_tab_error(bt)
-			card_w := min(380.0, max(180.0, geom.webview_r.w - 32.0))
-			card_h: f32 = 104.0
-			card_r := Rect{
-				geom.webview_r.x + (geom.webview_r.w - card_w) * 0.5,
-				geom.webview_r.y + max(20.0, (geom.webview_r.h - card_h) * 0.42),
-				card_w,
-				card_h,
-			}
-			draw_surface(dl, card_r, 2, 14.0, th, 1)
-			draw_ui_icon(dl, .Globe_02, card_r.x + 22.0, card_r.y + 26.0, 15.0, th.text_muted)
-			draw_text_ellipsized(dl, "Couldn't load page", card_r.x + 38.0, Rect{card_r.x + 38.0, card_r.y + 14.0, card_r.w - 52.0, 24.0}, card_r.w - 52.0, sm.body_pt, th.text, .Medium)
-			draw_text_wrapped(dl, err_txt, card_r.x + 18.0, card_r.y + 44.0, card_r.w - 36.0, sm.cap_pt, 16.0, th.text_secondary, .Regular)
-		}
+		if bt != nil do draw_browser_page_state(dl, bt, geom.webview_r, th, sm, mx, my, blocked) // browser_newtab.odin
 	}
 
 	return geom, want_anim

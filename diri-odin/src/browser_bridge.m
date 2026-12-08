@@ -81,14 +81,15 @@ static bool is_all_digits(NSString *s) {
 }
 
 static NSString *normalize_browser_url_ns(const char *raw_cstr) {
+    // Empty stays empty: a new tab loads nothing (the Odin side draws the new-tab page).
     if (!raw_cstr || !raw_cstr[0]) {
-        return @"http://localhost:3000";
+        return @"";
     }
     NSString *raw = [NSString stringWithUTF8String:raw_cstr];
-    if (!raw) return @"http://localhost:3000";
+    if (!raw) return @"";
     NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (s.length == 0) {
-        return @"http://localhost:3000";
+        return @"";
     }
 
     NSString *low = [s lowercaseString];
@@ -270,7 +271,11 @@ static void browser_slot_attach_to_host(BrowserSlot *bs) {
     }
     int32_t s = self.slotIndex;
     if (s >= 0 && s < MAX_BROWSER_SESSIONS && g_browser_slots[s].active) {
-        copy_nsstring_utf8(error.localizedDescription,
+        // "<code>\t<description>": the Odin side turns NSURLError codes into plain sentences
+        // (browser_error_message) and only shows WebKit's own wording for codes it doesn't know.
+        long code = [error.domain isEqualToString:NSURLErrorDomain] ? (long)error.code : 0;
+        NSString *enc = [NSString stringWithFormat:@"%ld\t%@", code, error.localizedDescription ?: @""];
+        copy_nsstring_utf8(enc,
                            g_browser_slots[s].state.error_text,
                            sizeof(g_browser_slots[s].state.error_text));
         browser_slot_sync_from_webview(s);
@@ -300,7 +305,7 @@ static void browser_slot_attach_to_host(BrowserSlot *bs) {
     int32_t s = self.slotIndex;
     if (s >= 0 && s < MAX_BROWSER_SESSIONS && g_browser_slots[s].active) {
         strncpy(g_browser_slots[s].state.error_text,
-                "Web process terminated — reload to recover",
+                "crashed\t",
                 sizeof(g_browser_slots[s].state.error_text) - 1);
         g_browser_slots[s].state.error_text[sizeof(g_browser_slots[s].state.error_text) - 1] = '\0';
         g_browser_slots[s].state.is_loading = false;
@@ -418,7 +423,7 @@ int32_t diri_os_browser_create(const char *initial_url) {
         NSString *norm = normalize_browser_url_ns(initial_url);
         copy_nsstring_utf8(norm, bs->requested_url, sizeof(bs->requested_url));
         copy_nsstring_utf8(norm, bs->state.url, sizeof(bs->state.url));
-        NSURL *u = [NSURL URLWithString:norm];
+        NSURL *u = norm.length > 0 ? [NSURL URLWithString:norm] : nil;
         if (u) {
             NSURLRequest *req = [NSURLRequest requestWithURL:u];
             [wv loadRequest:req];
@@ -478,7 +483,7 @@ void diri_os_browser_navigate(int32_t slot, const char *url) {
 
         NSURL *u = [NSURL URLWithString:norm];
         if (!u) {
-            strncpy(bs->state.error_text, "Invalid URL", sizeof(bs->state.error_text) - 1);
+            strncpy(bs->state.error_text, "invalid\t", sizeof(bs->state.error_text) - 1);
             bs->state.error_text[sizeof(bs->state.error_text) - 1] = '\0';
             diri_os_request_render();
             return;
