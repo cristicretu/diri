@@ -996,6 +996,8 @@ UI_Icon :: enum i32 {
 	Alarm_Clock               = 61,
 	Alarm_Clock_Off           = 62,
 	Undo_2                    = 63,
+	// Message actions (message_actions.odin)
+	Text_Quote                = 70,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

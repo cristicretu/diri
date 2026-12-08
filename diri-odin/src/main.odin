@@ -44,6 +44,7 @@ Settings_Select_Kind :: enum {
 	Density,
 	Alerts,
 	Sounds,
+	Auto_Speak,
 }
 
 Message :: struct {
@@ -202,6 +203,7 @@ Ctx_Target_Kind :: enum {
 	None,
 	Agent,
 	Group,
+	Message, // transcript message (message_actions.odin); target_idx = message index
 }
 
 Ctx_Action :: enum {
@@ -219,6 +221,12 @@ Ctx_Action :: enum {
 	Mark_Unread,
 	Snooze_Session, // sidebar_g.odin (Wake when snoozed)
 	Settle_Session, // sidebar_g.odin (Un-settle when settled)
+	Msg_Action_0, // message actions: Msg_Action_0 + i runs the i-th entry of msg_actions_ctx_entries
+	Msg_Action_1,
+	Msg_Action_2,
+	Msg_Action_3,
+	Msg_Action_4,
+	Msg_Action_5,
 }
 
 Ctx_Menu_Item :: struct {
@@ -279,6 +287,7 @@ Cmd_Item_Kind :: enum {
 	Resume_Session, // search hit in an older Claude Code / Codex session
 	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
 	Folder_Path,    // a folder on the ⌘P page
+	Toggle_Auto_Speak,
 }
 
 Cmd_Entry :: struct {
@@ -629,6 +638,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		locale               = int(app.locale),
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
+		auto_speak            = app.voice.auto_speak_enabled,
 		followup_mode         = int(app.followup_mode),
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
@@ -680,6 +690,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
+		app.voice.auto_speak_enabled = st.prefs.auto_speak
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
 		if app.onboarding_completed {
@@ -2196,6 +2207,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
 	prompt := prompt_in
+	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Please review the attached files."
 	launchers_record_use(&app.launchers, "gui:chat")
@@ -2793,6 +2805,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 	switch app.ctx_menu.target_kind {
 	case .None:
 		return 0
+	case .Message:
+		return msg_actions_ctx_items(app, out)
 	case .Agent:
 		idx := app.ctx_menu.target_idx
 		if idx < 0 || idx >= app.agent_count do return 0
@@ -2891,6 +2905,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		if app.ctx_menu.target_kind == .Agent do sbg_ctx_snooze(app, app.ctx_menu.target_idx)
 	case .Settle_Session:
 		if app.ctx_menu.target_kind == .Agent do sbg_ctx_settle(app, app.ctx_menu.target_idx)
+	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
+		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -2943,6 +2959,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = act.sc}
 			n += 1
 		}
+	}
+	if lbl := "Toggle auto-speak replies"; contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
+		n += 1
 	}
 	// Installed TUI agents first (MRU-ordered!), then uninstalled ones!
 	inst_tuis: [8]Launcher_Item
@@ -3026,6 +3046,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		folder_palette_enter(app, false)
 	case .Folder_Path:
 		folder_palette_execute(app, entry)
+	case .Toggle_Auto_Speak:
+		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
 	}
 }
 
@@ -3075,6 +3097,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_Subtle)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.sounds_on ? 0 : 1
+	case .Auto_Speak:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.voice.auto_speak_enabled ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3101,6 +3127,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.alerts_on = (idx == 0)
 	case .Sounds:
 		app.sounds_on = (idx == 0)
+	case .Auto_Speak:
+		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3633,7 +3661,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case 4:
 		sg.row_kinds[0] = .Alerts
 		sg.row_kinds[1] = .Sounds
-		sg.row_count = 2
+		sg.row_kinds[2] = .Auto_Speak
+		sg.row_count = 3
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
 	}
@@ -3818,40 +3847,8 @@ app_frame :: proc "c" (
 	// Poll native Voice STT dictation + TTS speaking status!
 	{
 		voice_mark_tts_speaking(&g_app.voice, diri_os_tts_is_speaking())
-		if g_app.voice.stt_phase == .Listening || g_app.voice.stt_phase == .Starting {
-			tbuf: [2048]u8
-			is_fin := false
-			tn := diri_os_stt_poll_transcript(raw_data(tbuf[:]), i32(len(tbuf)), &is_fin)
-			ebuf: [256]u8
-			en := diri_os_stt_last_error(raw_data(ebuf[:]), i32(len(ebuf)))
-			lvl := diri_os_stt_audio_level()
-			listening := diri_os_stt_is_listening()
-			if listening && g_app.voice.stt_phase == .Starting {
-				voice_apply_stt_started(&g_app.voice, true)
-			}
-			committed, should_sub, did_commit := voice_apply_stt_frame(
-				&g_app.voice,
-				dt,
-				listening,
-				lvl,
-				tn > 0 ? string(tbuf[:tn]) : "",
-				tn > 0,
-				is_fin,
-				en > 0 ? string(ebuf[:en]) : "",
-			)
-			if listening do voice_fast_anim = true
-			if did_commit && len(committed) > 0 {
-				if g_app.composer_field.len > 0 {
-					_ = field_append_text(&g_app.composer_field, " ", true)
-				}
-				_ = field_append_text(&g_app.composer_field, committed, true)
-				if should_sub {
-					diri_os_stt_stop()
-					voice_stop_stt(&g_app.voice)
-					submit_prompt(&g_app, field_str(&g_app.composer_field), false)
-				}
-			}
-		}
+		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
+		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
 		// Auto-speak completed assistant response when TTS read-aloud is enabled!
 		if g_app.voice.auto_speak_enabled && !g_app.voice.tts_interrupted_by_user {
 			if al := app_active_store_thread(&g_app); al != nil && !al.running && len(al.messages) > 0 {
@@ -3865,6 +3862,7 @@ app_frame :: proc "c" (
 							cs := strings.clone_to_cstring(spoken, context.temp_allocator)
 							diri_os_tts_speak(cs, g_app.voice.tts_rate)
 							voice_mark_tts_speaking(&g_app.voice, true)
+							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
 						}
 						g_app.voice_last_spoken_len = len(last_m.text)
 						n := min(len(cur_tid), len(g_app.voice_last_spoken_tid))
@@ -4587,6 +4585,18 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+			} else if g_app.beh.overlay_count == 0 && !is_home && msg_actions_row_at(&g_app, ev.x, ev.y) >= 0 {
+				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, ev.x, ev.y), pos_x = ev.x, pos_y = ev.y}
+				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+				if ctx_count > 0 {
+					ctx_h = f32(ctx_count) * 30.0 + 12.0
+					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+						trigger_overlay_entrance(&g_app)
+					}
+				}
 			} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
 				_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 			}
@@ -4737,6 +4747,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5232,6 +5243,7 @@ app_frame :: proc "c" (
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
+			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5691,28 +5703,7 @@ app_frame :: proc "c" (
 					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, ev.x, ev.y) {
-				if g_app.voice.stt_phase == .Listening || g_app.voice.stt_phase == .Starting {
-					diri_os_stt_stop()
-					voice_stop_stt(&g_app.voice)
-				} else {
-					if voice_begin_stt(&g_app.voice) {
-						diri_os_tts_stop()
-					}
-					started := diri_os_stt_start()
-					voice_apply_stt_started(&g_app.voice, started, started ? "" : "Microphone unavailable")
-				}
-				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && g_app.composer_voice_hit.speak_r.w > 0 && rect_contains(g_app.composer_voice_hit.speak_r, ev.x, ev.y) {
-				if g_app.voice.tts_phase == .Speaking {
-					diri_os_tts_stop()
-					voice_mark_tts_speaking(&g_app.voice, false)
-					_ = voice_set_auto_speak(&g_app.voice, false)
-				} else {
-					if voice_set_auto_speak(&g_app.voice, !g_app.voice.auto_speak_enabled) {
-						diri_os_tts_stop()
-					}
-				}
+			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
@@ -6295,6 +6286,8 @@ app_frame :: proc "c" (
 		}
 	}
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
+	cvoice_tooltip(&g_app.tooltip, mx, my, blocked)
+	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
 	g_app.tooltip.vis.target = g_app.tooltip.active ? 1.0 : 0.0
 	anim |= spring_step(&g_app.tooltip.vis, dt, 0.11)
 
@@ -6758,6 +6751,7 @@ app_frame :: proc "c" (
 				vp_old := clip_push(&dl, chat_vp)
 				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 				msg_scroller_begin_frame(&g_app.msg_scroller)
+				msg_actions_begin()
 				last_user_y_doc: f32 = -1.0
 
 				if active_live != nil {
@@ -6838,6 +6832,7 @@ app_frame :: proc "c" (
 								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
 							}
 							cy += bh + 16.0
+							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
 							// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
 							paired := ""
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
@@ -6894,6 +6889,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
+							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, msg_y_start, col_x, col_w, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
 					}
@@ -7034,6 +7030,7 @@ app_frame :: proc "c" (
 					anim = true
 				}
 				draw_bottom_fade(&dl, chat_vp, surface_color(&th, 1))
+				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
 				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt)
@@ -7073,6 +7070,7 @@ app_frame :: proc "c" (
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
 			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
+			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
 				anim |= m_anim
@@ -7368,6 +7366,10 @@ app_frame :: proc "c" (
 						rt = tr(g_app.locale, .Notify_Sounds)
 						rd = tr(g_app.locale, .Desc_Sounds)
 						rv = tr(g_app.locale, g_app.sounds_on ? .Val_Subtle : .Val_Off)
+					case .Auto_Speak:
+						rt = "Read replies aloud"
+						rd = "Speak each finished reply. Any reply can also be read from its hover actions."
+						rv = tr(g_app.locale, g_app.voice.auto_speak_enabled ? .Val_On : .Val_Off)
 					}
 
 					text_max := max(60.0, (sr.x - 16) - px)

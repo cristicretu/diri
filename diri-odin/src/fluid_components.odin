@@ -823,8 +823,9 @@ Composer_Attachment_Hit :: struct {
 }
 
 Composer_Voice_Hit :: struct {
-	mic_r:   Rect,
-	speak_r: Rect,
+	mic_r:    Rect,
+	cancel_r: Rect, // dictation pill ✕ (composer_voice.odin)
+	done_r:   Rect, // dictation pill ✓
 }
 
 MAX_VISIBLE_QUEUED :: 4
@@ -1250,7 +1251,7 @@ draw_ff_input_message :: proc(
 	draw_text_ellipsized(dl, mode_label, mode_r.x + 30, mode_r, max(0, mode_r.w - 46), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
 	draw_chevron_down(dl, mode_r.x + mode_r.w - 13, mode_r.y + btn_h * 0.5, th.text_muted, mode_open)
 
-	// Bottom-right: Circular Primary Send (or Stop ■ + Queue/Steer pill while generating!) + Voice Mic + TTS Speak toggle
+	// Bottom-right: Circular Primary Send (or Stop ■ + Queue/Steer pill while generating!) + Dictation mic
 	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
 	send_r = Rect{r.x + r.w - 12 - btn_h, by, btn_h, btn_h}
 	left_edge_x := send_r.x
@@ -1289,39 +1290,8 @@ draw_ff_input_message :: proc(
 
 	if out_voice_hit != nil do out_voice_hit^ = {}
 	if voice != nil && out_voice_hit != nil {
-		// Mic button (expands into live waveform pill while dictating!)
-		listening := (voice.stt_phase == .Listening || voice.stt_phase == .Starting)
-		mic_w: f32 = listening ? 76.0 : btn_h
-		mic_r := Rect{left_edge_x - 6.0 - mic_w, by, mic_w, btn_h}
-		out_voice_hit.mic_r = mic_r
-		mic_hov := !blocked && rect_contains(mic_r, mx, my)
-		if listening {
-			draw_rect(dl, mic_r, Color{0.93, 0.27, 0.27, 0.16}, btn_h * 0.5, Color{0.93, 0.27, 0.27, 0.45}, 1.0)
-			// Live audio waveform bars!
-			bar_x := mic_r.x + 11.0
-			for bi in 0 ..< 8 {
-				lvl := voice.stt_waveform_bars[bi]
-				bh := clamp(4.0 + lvl * 14.0, 4.0, 18.0)
-				draw_rect(dl, Rect{bar_x + f32(bi) * 6.5, mic_r.y + (btn_h - bh) * 0.5, 3.0, bh}, rgba_hex(0xEF4444), 1.5)
-			}
-		} else {
-			if mic_hov do draw_rect(dl, mic_r, th.hover_fill, btn_h * 0.5)
-			mcol := mic_hov ? th.text : th.text_muted
-			draw_ui_icon(dl, .Microphone_01, mic_r.x + btn_h * 0.5, mic_r.y + btn_h * 0.5, 13.5, mcol)
-		}
-
-		// Auto-Speak / Read-Aloud TTS toggle button
-		spk_r := Rect{mic_r.x - 4.0 - btn_h, by, btn_h, btn_h}
-		out_voice_hit.speak_r = spk_r
-		spk_hov := !blocked && rect_contains(spk_r, mx, my)
-		spk_on := voice.auto_speak_enabled || voice.tts_phase == .Speaking
-		if spk_on {
-			draw_rect(dl, spk_r, th.active_fill, btn_h * 0.5)
-		} else if spk_hov {
-			draw_rect(dl, spk_r, th.hover_fill, btn_h * 0.5)
-		}
-		scol := (voice.tts_phase == .Speaking) ? th.status_active : (spk_on ? th.text : (spk_hov ? th.text : th.text_muted))
-		draw_ui_icon(dl, .Volume_Max, spk_r.x + btn_h * 0.5, spk_r.y + btn_h * 0.5, 13.5, scol)
+		// Mic, or the live dictation pill (composer_voice.odin)
+		_ = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, mode_r.x + mode_r.w + 8.0, th, mx, my, blocked, g_app.elapsed_sec)
 	}
 
 	s_hov := !blocked && rect_contains(send_r, mx, my)
