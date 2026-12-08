@@ -352,7 +352,7 @@ msg_scroller_layout :: proc(ms: ^Message_Scroller_State, vp: Rect, content_h: f3
 	btn_sz: f32 = 32.0
 	ms.jump_btn_r = Rect{
 		vp.x + (vp.w - btn_sz) * 0.5,
-		vp.y + vp.h - btn_sz - 12.0,
+		vp.y + vp.h - btn_sz - 4.0, // just above the floating composer stack (vp ends 12 pt above it)
 		btn_sz,
 		btn_sz,
 	}

@@ -6561,7 +6561,9 @@ app_frame :: proc "c" (
 				p_col_x := p_comp.x
 				p_col_w := p_comp.w
 
-				vp_old := clip_push(&dl, p_vp)
+				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
+				p_mx, p_my := mx, my
+				mx, my := chat_float_mouse(p_vp, mx, my)
 				cy := p_vp.y + 16.0 - p_scroll.offset
 				if p_live != nil {
 					if is_foc {
@@ -6629,9 +6631,10 @@ app_frame :: proc "c" (
 					p_scroll.offset = max(0.0, p_scroll.content_h - p_vp.h)
 					g_app.split_vis.pane_auto_scroll[pi] = false
 				}
-				draw_bottom_fade(&dl, p_vp, surface_color(&th, 1))
+				dl.fade = fade_old
 				dl.clip = vp_old
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
+				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
@@ -6809,7 +6812,8 @@ app_frame :: proc "c" (
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
-				vp_old := clip_push(&dl, chat_vp)
+				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
+				mx, my := chat_float_mouse(chat_vp, mx, my)
 				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
@@ -7094,7 +7098,7 @@ app_frame :: proc "c" (
 					a.has_saved_scroll = true
 					anim = true
 				}
-				draw_bottom_fade(&dl, chat_vp, surface_color(&th, 1))
+				dl.fade = fade_old
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
