@@ -114,7 +114,20 @@ if [[ "${build_app}" -eq 1 ]]; then
 </plist>
 PLIST
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --deep --sign - "${app_dir}" >/dev/null 2>&1 || true
+        # macOS keys privacy grants (Documents, Desktop, microphone…) to the signature. An ad-hoc
+        # signature changes on every build, so each install asked again. Sign with a stable
+        # identity when one is available: DIRI_SIGN_IDENTITY, else the first Developer ID
+        # Application certificate in the keychain, else ad hoc.
+        sign_id="${DIRI_SIGN_IDENTITY:-}"
+        if [[ -z "${sign_id}" ]]; then
+            ids=$(security find-identity -v -p codesigning 2>/dev/null || true)
+            sign_id=$(printf '%s\n' "${ids}" | awk -F'"' '/Developer ID Application/ && !found {print $2; found=1}' || true)
+        fi
+        if [[ -n "${sign_id}" ]] && codesign --force --deep --timestamp=none --sign "${sign_id}" "${app_dir}" >/dev/null 2>&1; then
+            :
+        else
+            codesign --force --deep --sign - "${app_dir}" >/dev/null 2>&1 || true
+        fi
     fi
 fi
 
