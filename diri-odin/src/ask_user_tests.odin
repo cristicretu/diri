@@ -156,40 +156,22 @@ echo eof > "$D/eof"
 	testing.expect_value(t, th.claude_sid, "sess-fake")
 }
 
-// A fake `codex exec` asks with request_user_input_async (rollout only, plain text on stdout); the
-// daemon raises the card after the turn, and the answer resumes the thread as the next message.
+// A fake `codex app-server` asks with request_user_input_async (the questions ride on the
+// agentMessage item); the daemon raises the card after the turn, and the answer resumes the thread
+// as the next message.
 @(test)
 test_ask_codex_daemon_round_trip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	dir := ask_test_dir("codex")
 	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/fake.py", dir), FAKE_CODEX_APP_SERVER) // codex_server_tests.odin
 	script := fmt.tprintf("%s/codex", dir)
-	ask_test_script(script, dir, `#!/bin/bash
-D="@D@"
-case " $* " in
-*" resume "*)
-  printf '%s\n' "$@" > "$D/resume_argv.txt"
-  echo '{"type":"thread.started","thread_id":"thr-fake-0001"}'
-  echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Tea, nice."}}'
-  echo '{"type":"turn.completed"}'
-  ;;
-*)
-  mkdir -p "$D/sessions/2026/12/08"
-  NOW=$(( $(date +%s) * 1000 + 1 ))
-  echo '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_q1","content":[{"type":"Text","text":"Which would you pick?"}],"delivery":"async","questions":[{"title":"Which would you pick for a short break?","options":["Coffee","Tea","A walk"]}]},"completed_at_ms":'"$NOW"'}}' > "$D/sessions/2026/12/08/rollout-2026-12-08T12-00-00-thr-fake-0001.jsonl"
-  echo '{"type":"thread.started","thread_id":"thr-fake-0001"}'
-  echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Which would you pick for a short break?\n- Coffee\n- Tea\n- A walk"}}'
-  echo '{"type":"turn.completed"}'
-  ;;
-esac
+	ask_test_script(script, dir, `#!/bin/sh
+CODEX_FAKE_LOG="@D@/log.jsonl" exec /usr/bin/python3 "@D@/fake.py"
 `)
 
 	g_ask_agent_bin_override[.Codex] = script
-	g_ask_codex_home_override = dir
-	defer {
-		g_ask_agent_bin_override[.Codex] = ""
-		g_ask_codex_home_override = ""
-	}
+	defer g_ask_agent_bin_override[.Codex] = ""
 
 	spec := model_spec_by_id("gpt-6.2-sol")
 	testing.expect_value(t, spec.provider, Agent_Provider.Codex)
@@ -199,11 +181,11 @@ esac
 	defer ask_test_daemon_cleanup(&d)
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-cx"), title = strings.clone("Codex"), model_id = strings.clone(spec.id), group_idx = -1})
 
-	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-cx","group_idx":-1,"model_id":"gpt-6.2-sol","prompt":"try it","cwd":""}`)
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-cx","group_idx":-1,"model_id":"gpt-6.2-sol","prompt":"ask","cwd":""}`)
 	testing.expect_value(t, len(d.jobs), 1)
 	testing.expect(t, ask_test_pump(&d, nil), "first turn finishes")
 	th := &d.state.threads[0]
-	testing.expect_value(t, th.codex_sid, "thr-fake-0001")
+	testing.expect_value(t, th.codex_sid, "thr-1")
 	testing.expect(t, pending_ask_active(&th.pending_ask), "async question raised after the turn")
 	testing.expect_value(t, th.pending_ask.provider, "codex")
 	testing.expect_value(t, th.pending_ask.msg_idx, 1)
@@ -217,14 +199,14 @@ esac
 	testing.expect_value(t, len(d.jobs), 1)
 	testing.expect(t, ask_test_pump(&d, nil), "answer turn finishes")
 	th = &d.state.threads[0]
-	rv := ask_test_read(fmt.tprintf("%s/resume_argv.txt", dir))
-	testing.expect(t, strings.contains(rv, "thr-fake-0001"), rv)
-	testing.expect(t, strings.contains(rv, "Which would you pick for a short break?\nTea"), rv)
+	rv := ask_test_read(fmt.tprintf("%s/log.jsonl", dir))
+	testing.expect(t, strings.contains(rv, `"method":"thread/resume","params":{"threadId":"thr-1"`), rv)
+	testing.expect(t, strings.contains(rv, `Which would you pick for a short break?\nTea`), rv)
 	testing.expect_value(t, len(th.messages), 4)
 	if len(th.messages) == 4 {
 		testing.expect_value(t, len(th.messages[1].asked), 1)
 		testing.expect_value(t, th.messages[2].text, "Which would you pick for a short break?\nTea")
-		testing.expect_value(t, th.messages[3].text, "Tea, nice.")
+		testing.expect_value(t, th.messages[3].text, "Got: Tea")
 	}
 	testing.expect(t, !pending_ask_active(&th.pending_ask), "no new question on the answer turn")
 }

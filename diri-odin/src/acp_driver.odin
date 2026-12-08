@@ -163,6 +163,7 @@ acp_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 // (the new agent gets the recent turns instead). Returns the prompt to use if the saved session
 // cannot be loaded ("" = same as the normal prompt).
 acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, attachments: []string) -> string {
+	if spec.provider == .Codex do return codex_server_launch_prepare(th, spec, prompt, attachments) // codex_server.odin
 	if spec.provider == .Gemini && len(th.host) == 0 && len(th.gemini_sid) > 0 { // gemini_acp.odin
 		saved := th.gemini_sid
 		th.gemini_sid = ""

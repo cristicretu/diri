@@ -51,12 +51,13 @@ approvals_acp_ask :: proc(d: ^Daemon, req: ^Approval_Hook_Request) -> bool {
 		return false
 	}
 	rule_label := ""
-	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 do rule_label = approval_rule_button(r)
+	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 && !req.no_always do rule_label = approval_rule_button(r)
 	append(&th.tool_approvals, Tool_Approval{
 		id         = strings.clone(req.request_id),
 		tool       = strings.clone(tool),
 		title      = strings.clone(req.title),
 		detail     = strings.clone(req.detail),
+		reason     = strings.clone(req.reason),
 		rule_label = strings.clone(rule_label),
 		input      = strings.clone(req.rule_input),
 		msg_idx    = d.jobs[ji].msg_idx,
@@ -84,8 +85,8 @@ approvals_acp_withdraw :: proc(d: ^Daemon, thread_id, request_id: string) {
 }
 
 // approvals_settle's answer for an ACP request.
-approvals_acp_answer :: proc(d: ^Daemon, thread_id, request_id: string, dec: Approval_Decision, denied: bool) {
+approvals_acp_answer :: proc(d: ^Daemon, thread_id, request_id: string, dec: Approval_Decision, denied: bool, note := "") {
 	choice := Approval_Hook_Choice.Allow_Once
 	if denied do choice = .Reject_Once
-	_ = approval_hook_answer(d, thread_id, request_id, choice)
+	_ = approval_hook_answer(d, thread_id, request_id, choice, "", note)
 }

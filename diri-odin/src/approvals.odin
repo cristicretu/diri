@@ -6,14 +6,15 @@ package diri
 // Each chat has a mode (Store_Thread.perm_mode); unset falls back to its project's default
 // (Store_Group.perm_mode), then to PERM_MODE_DEFAULT. The mode becomes each CLI's own flags:
 //
-//   mode        Claude (-p, stdio prompts)          Codex (exec)                       Gemini (agy -p)
+//   mode        Claude (-p, stdio prompts)          Codex (exec, remote hosts only)    Gemini (agy -p)
 //   Ask         --permission-mode default           sandbox read-only *                --mode plan *
 //   Auto-edit   --permission-mode acceptEdits       sandbox workspace-write            --mode accept-edits
 //   Full access --permission-mode bypassPermissions sandbox danger-full-access         --dangerously-skip-permissions
 //   Plan        --permission-mode plan              sandbox read-only                  --mode plan
 //
 //   * `codex exec` and `agy -p` cannot stop mid-turn for an answer, so Ask runs read-only there
-//     instead of doing more than the person picked. Only Claude shows approval cards.
+//     instead of doing more than the person picked. Local Codex chats run `codex app-server` and
+//     ask on the card (codex_server.odin); local Gemini asks over ACP (gemini_acp.odin).
 //
 // Claude asks every permission question as a can_use_tool control request (ask_user.odin). Tools
 // other than AskUserQuestion / ExitPlanMode land here: a saved "always" rule for the project allows
@@ -81,7 +82,7 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude || p == .Gemini // Gemini asks over ACP (gemini_acp.odin)
+	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
 	return true
 }
 
@@ -96,7 +97,7 @@ perm_mode_effective :: proc(p: Agent_Provider, m: Perm_Mode) -> Perm_Mode {
 perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return ""
-	case .Codex:  return "Codex can't stop to ask here, so it runs read-only"
+	case .Codex:  return "" // asks over app-server (codex_server.odin)
 	case .Gemini: return "" // asks over ACP (gemini_acp.odin)
 	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
@@ -675,7 +676,7 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	if cua_ask_is(a.tool) {
 		cua_ask_answer(d, th.id, a.id, !denied) // cua_ask.odin
 	} else if a.acp {
-		if dec != .Gone do approvals_acp_answer(d, th.id, a.id, dec, denied) // approvals_acp.odin
+		if dec != .Gone do approvals_acp_answer(d, th.id, a.id, dec, denied, strings.trim_space(note)) // approvals_acp.odin
 	} else if dec != .Gone {
 		if ji := daemon_find_job(d, th.id); ji >= 0 {
 			job := &d.jobs[ji]

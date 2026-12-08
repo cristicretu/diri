@@ -63,11 +63,11 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Ask), "--mode", "plan"))
 	testing.expect(t, appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Full), "--dangerously-skip-permissions"))
 
-	// Support table: Claude and Gemini (over ACP) can stop to ask; Codex exec cannot.
+	// Support table: Claude, Gemini (over ACP) and Codex (app-server) can stop to ask.
 	testing.expect(t, perm_mode_supported(.Claude, .Ask))
-	testing.expect(t, !perm_mode_supported(.Codex, .Ask))
+	testing.expect(t, perm_mode_supported(.Codex, .Ask))
 	testing.expect(t, perm_mode_supported(.Gemini, .Ask))
-	testing.expect_value(t, perm_mode_effective(.Codex, .Ask), Perm_Mode.Plan)
+	testing.expect_value(t, perm_mode_effective(.Codex, .Ask), Perm_Mode.Ask)
 	testing.expect_value(t, perm_mode_effective(.Claude, .Unset), PERM_MODE_DEFAULT)
 	for m in Perm_Mode do if m != .Unset do testing.expect_value(t, perm_mode_parse(perm_mode_wire(m)), m)
 

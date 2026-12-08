@@ -54,6 +54,7 @@ Daemon_Job :: struct {
 	limit:               Job_Limit, // usage limit seen in this turn (usage_limit.odin)
 	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
 	cua_turn:            Cua_Turn, // local trace of where the turn's time went (cua_trace.odin)
+	codex:               ^Codex_Run, // `codex app-server` turn state (codex_server.odin); nil otherwise
 }
 
 Daemon_Title_Job :: struct {
@@ -229,6 +230,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	delete(j.remote_host)
 	delete(j.remote_sid)
 	acp_run_free(j)
+	codex_server_run_free(j)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
 }
 
@@ -406,7 +408,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			d.jobs[ji].exit_code = -1
 		} else if d.jobs[ji].exited {
 			// Already reaped, only its pipes are draining: the pid may belong to another process now.
-		} else if !acp_job_cancel(d, &d.jobs[ji]) { // ACP: session/cancel first (acp_driver.odin)
+		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt first
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
@@ -446,6 +448,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 		}
 	}
 	acp_job_withdraw(d, job)
+	codex_server_job_withdraw(d, job)
 	ask_on_job_gone(d, job)
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
@@ -757,9 +760,10 @@ daemon_launch_thread_turn :: proc(
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini // Gemini: `agy acp` (gemini_acp.odin)
+	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini || spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
 	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))
 	if spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th))
+	if spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
 	if spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
@@ -797,6 +801,8 @@ daemon_launch_thread_turn :: proc(
 	if spec.provider == .Acp || spec.provider == .Gemini {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
 		if spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
+	} else if spec.provider == .Codex {
+		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
 	}
@@ -1732,6 +1738,10 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin; Gemini too, gemini_acp.odin)
 		return
 	}
+	if job.codex != nil {
+		codex_server_job_line(d, job, raw_line) // JSON-RPC (codex_server.odin)
+		return
+	}
 	line := raw_line
 	if len(job.remote_host) > 0 {
 		line = remote_chat_clean_line(raw_line)
@@ -1889,6 +1899,7 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
+	codex_server_job_before_finish(d, job) // codex_server.odin
 	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx >= 0 {
@@ -1987,9 +1998,10 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 			}
 		}
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
-		daemon_usage_on_job_finish(d, th, job.provider)
+		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
+		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
-		ask_codex_after_job(d, job)
+		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
@@ -2322,6 +2334,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 	for ji < len(d.jobs) {
 		daemon_drain_job_pipes(d, &d.jobs[ji])
 		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
+		if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji]) // codex_server.odin
 		if !d.jobs[ji].exited && len(d.jobs[ji].remote_host) > 0 {
 			j := &d.jobs[ji]
 			if remote_chat_eof_tick(j) {
