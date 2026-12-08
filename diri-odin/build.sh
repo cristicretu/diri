@@ -31,11 +31,13 @@ fi
 
 opt_flag="-o:minimal"
 build_app=0
+release_define="-define:DIRI_RELEASE=false" # analytics.odin: only release builds send usage counts
 for arg in "$@"; do
     case "${arg}" in
         --release)
             opt_flag="-o:speed"
             build_app=1
+            release_define="-define:DIRI_RELEASE=true"
             ;;
         --app)
             opt_flag="-o:speed"
@@ -44,7 +46,7 @@ for arg in "$@"; do
     esac
 done
 
-odin build src "${opt_flag}" \
+odin build src "${opt_flag}" "${release_define}" \
     -minimum-os-version:14.0 \
     -out:build/diri-odin \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"

@@ -381,6 +381,8 @@ Str_Id :: enum {
 	Snd_Preview_Voice,
 	Snd_Sample,
 	Ev_Copy,
+	Share_Usage,
+	Tip_Share_Usage,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -758,6 +760,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "Hear a sample",
 		.Snd_Sample = "Your agent is done. This is how replies will sound.",
 		.Ev_Copy = "Copy",
+		.Share_Usage = "Share anonymous usage",
+		.Tip_Share_Usage = "Sends daily counts of launches and sessions. Never prompts, code, or file names.",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1132,6 +1136,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "Escuchar un ejemplo",
 		.Snd_Sample = "Tu agente ha terminado. Así sonarán las respuestas.",
 		.Ev_Copy = "Copiar",
+		.Share_Usage = "Compartir uso anónimo",
+		.Tip_Share_Usage = "Envía a diario el número de aperturas y sesiones. Nunca prompts, código ni nombres de archivo.",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1506,6 +1512,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Snd_Preview_Voice = "试听",
 		.Snd_Sample = "你的智能体已完成。回复将这样朗读。",
 		.Ev_Copy = "复制",
+		.Share_Usage = "共享匿名使用数据",
+		.Tip_Share_Usage = "每天发送启动次数和会话数。从不发送提示词、代码或文件名。",
 	},
 }
 

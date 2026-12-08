@@ -10,7 +10,7 @@ SETTINGS_ROW_PITCH :: f32(60.0)
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
 	#partial switch k {
-	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak:
+	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage:
 		return true
 	}
 	return false
@@ -65,6 +65,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Alerts:       return tr(loc, .Notify_Alerts), tr(loc, .Desc_Alerts)
 	case .Sounds:       return tr(loc, .Notify_Sounds), tr(loc, .Desc_Sounds)
 	case .Auto_Speak:   return tr(loc, .Auto_Speak_Label), ""
+	case .Share_Usage:  return tr(loc, .Share_Usage), tr(loc, .Tip_Share_Usage)
 	}
 	return "", ""
 }
