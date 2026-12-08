@@ -244,6 +244,7 @@ Str_Id :: enum {
 	Split_New_Session,
 	Split_Sc_Right,
 	Split_Sc_Down,
+	Sbg_Tip_Filter_Project,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -484,6 +485,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Split_New_Session = "New session",
 		.Split_Sc_Right = "New session on the right",
 		.Split_Sc_Down = "New session below",
+		.Sbg_Tip_Filter_Project = "Filter by project",
 	},
 	.ES = {
 		.App_Title            = "Diri",
@@ -721,6 +723,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Split_New_Session = "Nueva sesión",
 		.Split_Sc_Right = "Nueva sesión a la derecha",
 		.Split_Sc_Down = "Nueva sesión abajo",
+		.Sbg_Tip_Filter_Project = "Filtrar por proyecto",
 	},
 	.ZH = {
 		.App_Title            = "Diri",
@@ -958,6 +961,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Split_New_Session = "新会话",
 		.Split_Sc_Right = "在右侧新建会话",
 		.Split_Sc_Down = "在下方新建会话",
+		.Sbg_Tip_Filter_Project = "按项目筛选",
 	},
 }
 

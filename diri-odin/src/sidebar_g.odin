@@ -12,7 +12,7 @@ import "core:time"
 //   client-runtime/state/threadListV2.ts  buildProjectFolderSections, resolveProjectFolderDot
 //   apps/web Sidebar.tsx / SidebarThreadRow.tsx  folder preview, shelves, row slot and hover actions
 //
-// Layout, top to bottom: Search, New, project scope row, (no-project rows), Pinned rows, one folder per
+// Layout, top to bottom: Search, New (with the project filter button at its right end), (no-project rows), Pinned rows, one folder per
 // project with active threads (or the scoped project), then the Snoozed and Settled shelves (collapsed by
 // default) and Diri's Archived shelf. There is no Working shelf in this mode.
 //
@@ -143,7 +143,7 @@ Sbg_Dot :: enum u8 {
 }
 
 Sbg_Geom :: struct {
-	scope_r:        Rect,
+	scope_r:        Rect, // project filter button at the right end of the New row
 	folder_vis:     [MAX_GROUPS]bool,
 	folder_hidden:  [MAX_GROUPS]i32,
 	folder_dot:     [MAX_GROUPS]Sbg_Dot,
@@ -850,7 +850,7 @@ sbg_menu_item_rect :: proc(m: ^Sbg_Menu, i: int) -> Rect {
 }
 
 @(private = "file")
-sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool) {
+sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool, animate := true) {
 	m := &app.sbg.menu
 	h := f32(count) * SBG_MENU_ROW + 10
 	x := align_right ? anchor.x + anchor.w - w : anchor.x
@@ -865,7 +865,7 @@ sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_r
 		id = ID_SBG_MENU, kind = .Dropdown,
 		bounds = m.rect, trigger_bounds = anchor,
 		roving_count = i32(count), roving_index = 0,
-	}) {
+	}) && animate {
 		trigger_overlay_entrance(app)
 	}
 }
@@ -881,14 +881,14 @@ sbg_open_snooze_menu :: proc(app: ^App_State, idx: int, anchor: Rect, align_righ
 	sbg_open_menu(app, anchor, 222, m.count, align_right)
 }
 
-sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect) {
+sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect, animate := true) {
 	m := &app.sbg.menu
 	m^ = Sbg_Menu{kind = .Scope, target = -1}
 	w: f32 = 200
 	for g in 0 ..< app.group_count {
 		w = max(w, min(300, measure_text(group_label(&app.groups[g], app.locale), 12.5, .Regular) + 74))
 	}
-	sbg_open_menu(app, anchor, w, 1 + app.group_count, false)
+	sbg_open_menu(app, anchor, w, 1 + app.group_count, true, animate)
 }
 
 sbg_menu_target :: proc(app: ^App_State) -> int {
@@ -965,12 +965,13 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 			if len(w) > 0 do draw_text_right(dl, w, ir, 10, 11.5, th.text_muted, .Regular)
 		case .Scope:
 			on := (i == 0 && app.sbg.scope == 0) || (i > 0 && app.sbg.scope == i)
-			tx := ir.x + 10
+			tx := ir.x + 32
 			lbl := tr(app.locale, .Sbg_All_Projects)
 			if i > 0 {
 				sbg_draw_tile(dl, app, i - 1, ir.x + 17, ir.y + ir.h * 0.5, th, 1.0)
-				tx = ir.x + 32
 				lbl = group_label(&app.groups[i - 1], app.locale)
+			} else {
+				draw_ui_icon(dl, .Filter_Lines, ir.x + 17, ir.y + ir.h * 0.5, 13.0, th.text_muted)
 			}
 			draw_text_ellipsized(dl, lbl, tx, ir, max(0, ir.x + ir.w - 28 - tx), 12.5, (on || rov) ? th.text : th.text_secondary, .Regular)
 			if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, ir.y + ir.h * 0.5, 11.5, th.text_secondary)
@@ -983,7 +984,7 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 SBG_FOLDER_H :: f32(32)
 SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
-SBG_SCOPE_H  :: f32(28)
+SBG_SCOPE_BTN :: f32(24)
 
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
@@ -994,8 +995,14 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	c.win_h = sg.bounds.y + sg.bounds.h
 	y := y_in - 8
 
-	g.scope_r = Rect{inner_x, y, sbg_scope_width(app), SBG_SCOPE_H}
-	y += SBG_SCOPE_H + 4
+	// Project filter: an icon button at the right end of the New row, centred on the folder chevrons.
+	g.scope_r = {}
+	for ri in 0 ..< sg.row_count {
+		if sg.rows[ri].kind != .New_Chat do continue
+		nr := sg.rows[ri].r
+		g.scope_r = Rect{inner_x + inner_w - 15 - SBG_SCOPE_BTN * 0.5, nr.y + (nr.h - SBG_SCOPE_BTN) * 0.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN}
+		break
+	}
 
 	emitted_split: [MAX_SPLITS]bool
 	scroll := app.sidebar_scroll.offset
@@ -1178,14 +1185,6 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	return y + 8
 }
 
-sbg_scope_width :: proc(app: ^App_State) -> f32 {
-	c := &app.sbg
-	if c.scope > 0 && c.scope - 1 < app.group_count {
-		return min(220, measure_text(group_label(&app.groups[c.scope - 1], app.locale), 12.5, .Regular) + 58)
-	}
-	return measure_text(tr(app.locale, .Sbg_All_Projects), 12.5, .Regular) + 38
-}
-
 // Hover action buttons, right-aligned in the row (T3: they take the time slot's place).
 sbg_row_actions :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect, out: ^[2]Rect) {
 	if len(agent_id(&app.agents[idx])) == 0 do return
@@ -1236,7 +1235,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 	g := &sg.sbg
 	c := &app.sbg
 	if rect_contains(g.scope_r, x, y) {
-		sbg_open_scope_menu(app, g.scope_r)
+		sbg_open_scope_menu(app, g.scope_r, true)
 		return true
 	}
 	for ri in 0 ..< sg.row_count {
@@ -1284,9 +1283,10 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
-// Project letter tile (Diri has no project favicons).
+// Project icon (project_icons.odin), or its letter tile until one is found.
 sbg_draw_tile :: proc(dl: ^Draw_List, app: ^App_State, grp: int, cx, cy: f32, th: ^Theme, alpha: f32) {
 	if grp < 0 || grp >= app.group_count do return
+	if pg := &app.groups[grp]; draw_project_icon(dl, string(pg.path_buf[:pg.path_len]), cx, cy, 14, th, alpha) do return
 	r := Rect{cx - 7, cy - 7, 14, 14}
 	fill := th.text
 	fill[3] = (th.dark ? 0.10 : 0.08) * alpha
@@ -1320,7 +1320,7 @@ sbg_failed_color :: proc(th: ^Theme) -> Color {
 	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
-// Scope row, folder headers, "Show more" rows and shelf headers.
+// Project filter button, folder headers, "Show more" rows and shelf headers.
 sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
 	g := &sg.sbg
 	c := &app.sbg
@@ -1328,22 +1328,19 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
 	lbl_pt := sm.cap_pt + 0.5
 
-	// Scope row: "All projects" ▾
+	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
+	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
 	if visible(g.scope_r, vp_top, vp_bot) {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
-		h := (hov_ok && rect_contains(r, mx, my)) || menu_open
-		if h do draw_rect(dl, r, th.hover_fill, 8.0)
-		tx := r.x + 10
-		lbl := tr(app.locale, .Sbg_All_Projects)
+		if menu_open do draw_rect(dl, r, th.hover_fill, 8.0)
+		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
 		if c.scope > 0 && c.scope - 1 < app.group_count {
-			sbg_draw_tile(dl, app, c.scope - 1, r.x + 16, r.y + r.h * 0.5, th, 1.0)
-			tx = r.x + 30
-			lbl = group_label(&app.groups[c.scope - 1], app.locale)
+			sbg_draw_tile(dl, app, c.scope - 1, cx, cy, th, 1.0)
+		} else {
+			h := menu_open || (hov_ok && rect_contains(r, mx, my))
+			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, h ? th.text_secondary : th.text_muted)
 		}
-		col := h ? th.text : th.text_secondary
-		w := draw_text_ellipsized(dl, lbl, tx, r, max(0, r.x + r.w - 24 - tx), lbl_pt, col, .Regular)
-		draw_ui_icon(dl, .Chevron_Down, tx + w + 9, r.y + r.h * 0.5, 11.0, th.text_muted)
 	}
 
 	// Folder headers

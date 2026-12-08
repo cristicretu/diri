@@ -61,6 +61,7 @@ static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overl
 static id<MTLSamplerState> g_img_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
+static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
 static int32_t g_img_atlas_x = 1, g_img_atlas_y = 1, g_img_atlas_row_h = 0;
 
 static GlyphEntry g_glyphs[GLYPH_TABLE_CAP];
@@ -1321,6 +1322,11 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
             break;
         }
+        case 64: { // FilterLines (@untitledui/icons@0.0.23): sidebar project scope button
+            static const char *const p[] = { "M6 12h12M3 6h18M9 18h6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
@@ -2457,6 +2463,7 @@ static void setup_metal(void);
 bool diri_os_headless_init(float backing_scale, float ui_zoom) {
     if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
     if (!g_device) setup_metal();
+    g_headless_images_inline = true;
     g_ui_zoom = g_target_ui_zoom = (ui_zoom > 0.0f ? ui_zoom : 1.0f);
     g_backing_scale = (backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom;
     return g_device != nil && g_pipeline != nil;
@@ -3406,6 +3413,12 @@ int32_t diri_os_image_slot(
         return 0;
     } else {
         NSString *fpath = [url_str hasPrefix:@"file://"] ? [[NSURL URLWithString:url_str] path] : url_str;
+        if (g_headless_images_inline) {
+            // Headless renders have no main run loop to finish an async load: decode inline.
+            NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
+            if (data && data.length > 0) upload_decoded_image_to_slot(slot, data); else g_img_cache[slot].state = -1;
+            return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
+        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{

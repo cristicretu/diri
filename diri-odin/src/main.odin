@@ -6224,6 +6224,7 @@ app_frame :: proc "c" (
 	if g_app.split_vis.hover_card_sp.value < 0.01 && hov_split < 0 {
 		g_app.split_vis.hover_split_idx = -1
 	}
+	if sb_hit && rect_contains(active_sg.sbg.scope_r, mx, my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
 	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
 	anim |= fluid_hover_step(&g_app.sb_hover, dt)
 
@@ -6282,6 +6283,10 @@ app_frame :: proc "c" (
 		} else if sb_visible && rect_contains(active_sg.settings_r, mx, my) {
 			g_app.tooltip.text = tr(g_app.locale, .Tip_Settings)
 			g_app.tooltip.anchor = active_sg.settings_r
+			g_app.tooltip.active = true
+		} else if sb_visible && rect_contains(active_sg.sbg.scope_r, mx, my) {
+			g_app.tooltip.text = tr(g_app.locale, .Sbg_Tip_Filter_Project)
+			g_app.tooltip.anchor = active_sg.sbg.scope_r
 			g_app.tooltip.active = true
 		} else if sb_visible {
 			for grp in 0 ..< active_sg.group_count {
