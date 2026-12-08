@@ -63,10 +63,10 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Ask), "--mode", "plan"))
 	testing.expect(t, appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Full), "--dangerously-skip-permissions"))
 
-	// Support table: only Claude can stop to ask.
+	// Support table: Claude and Gemini (over ACP) can stop to ask; Codex exec cannot.
 	testing.expect(t, perm_mode_supported(.Claude, .Ask))
 	testing.expect(t, !perm_mode_supported(.Codex, .Ask))
-	testing.expect(t, !perm_mode_supported(.Gemini, .Ask))
+	testing.expect(t, perm_mode_supported(.Gemini, .Ask))
 	testing.expect_value(t, perm_mode_effective(.Codex, .Ask), Perm_Mode.Plan)
 	testing.expect_value(t, perm_mode_effective(.Claude, .Unset), PERM_MODE_DEFAULT)
 	for m in Perm_Mode do if m != .Unset do testing.expect_value(t, perm_mode_parse(perm_mode_wire(m)), m)
@@ -166,7 +166,7 @@ test_approval_rule_matching :: proc(t: ^testing.T) {
 	testing.expect_value(t, approval_rule_words(rw), "Fetch pages from docs.example.com")
 
 	rm, _ := approval_rule_for("mcp__diri__open", appr_obj(`{}`))
-	testing.expect_value(t, approval_rule_words(rm), "Use open from diri")
+	testing.expect_value(t, approval_rule_words(rm), "Diri · open")
 
 	// Card description: the command and its reason; an edit's line counts.
 	title, detail, reason := approval_describe("Bash", appr_obj(`{"command":"npm test","description":"Run the tests once"}`), nil)

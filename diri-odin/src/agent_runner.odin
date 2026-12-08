@@ -155,23 +155,8 @@ format_claude_tool_step :: proc(
 		return strings.clone("Updated plan", allocator)
 	}
 
-	// Clean MCP tool labels: mcp__<server>__<tool> -> "<Server> · <tool>"
-	if strings.has_prefix(name, "mcp__") {
-		rest := name[5:]
-		if sep := strings.index(rest, "__"); sep > 0 && sep + 2 < len(rest) {
-			srv := rest[:sep]
-			tool, _ := strings.replace_all(rest[sep + 2:], "_", " ", context.temp_allocator)
-			// Capitalize first letter of server
-			if len(srv) > 0 && srv[0] >= 'a' && srv[0] <= 'z' {
-				sbuf: [64]u8
-				n := min(len(srv), len(sbuf))
-				copy(sbuf[:n], srv[:n])
-				sbuf[0] -= 32
-				return fmt.aprintf("%s · %s", string(sbuf[:n]), tool, allocator = allocator)
-			}
-			return fmt.aprintf("%s · %s", srv, tool, allocator = allocator)
-		}
-	}
+	// MCP tools: "Computer use · open app" (mcp_tool_names.odin)
+	if srv, tool, ok := mcp_split_claude_name(name); ok do return mcp_tool_display(srv, tool, allocator)
 
 	return fmt.aprintf("Using %s", name, allocator = allocator)
 }
@@ -625,6 +610,8 @@ parse_provider_stream_line :: proc(
 						styp := json_obj_str(sobj, "step_type", "")
 						if td := json_obj_str(sobj, "text_delta", ""); len(td) > 0 {
 							ev.text_delta = strings.clone(td, allocator)
+						} else if styp == "tool" {
+							agy_stream_tool_step(&ev, sobj, allocator) // gemini_acp.odin: named, denied or failed
 						} else if len(styp) > 0 && styp != "user_input" && styp != "agent_response" {
 							ev.new_block = true
 							ev.step_label = strings.clone(styp, allocator)
@@ -645,6 +632,8 @@ parse_provider_stream_line :: proc(
 						} else if resp := json_obj_str(robj, "response", ""); len(resp) > 0 {
 							ev.fallback_full_text = strings.clone(resp, allocator)
 							ev.final_result_text = strings.clone(resp, allocator)
+						} else if da, has_da := robj["denied_actions"].(json.Array); has_da && len(da) > 0 {
+							ev.error_text = tool_denied_line("Gemini", allocator) // no reply after a denial: say so
 						}
 					}
 				}

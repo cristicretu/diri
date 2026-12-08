@@ -375,6 +375,8 @@ format_worked_duration :: proc(secs: int, buf: []u8) -> string {
 }
 
 classify_step_icon :: proc(step: string) -> (icon: UI_Icon, is_narration: bool) {
+	if strings.has_prefix(step, "Denied: ") do return .X_Close, false // a refused tool (gemini_acp.odin)
+	if strings.has_prefix(step, "Failed: ") do return .Alert_Circle, false
 	if strings.has_prefix(step, "Edited ") || strings.has_prefix(step, "Wrote ") {
 		return .Edit_03, false
 	}

@@ -7,8 +7,8 @@ package diri
 // daemon start, shows the request, and later calls `approval_hook_answer` with the person's choice.
 // It never needs to know the agent's wire format.
 //
-// With no hooks installed (no approval UI yet), the driver decides on its own: it allows once,
-// which matches how the native Claude / Codex / Gemini chats run today.
+// The daemon installs approvals_acp.odin's hooks at start. With no hooks (tests), the driver allows
+// once on its own.
 //
 // Lifetime: every string in the request is only valid during the `ask` call; clone what you keep.
 // A request ends either with one `approval_hook_answer` or, when the turn stops first, with one
@@ -38,6 +38,13 @@ Approval_Hook_Request :: struct {
 	title:      string, // the agent's description of the call, e.g. "Run npm test"
 	detail:     string, // command line or file path, when the agent sent one
 	options:    []Approval_Hook_Option,
+	// The call in approval-rule terms (approvals.odin): "Bash" + {"command"}, "Edit" + {"file_path"},
+	// "mcp__<server>__<tool>" + its arguments, else the agent's own kind.
+	rule_tool:  string,
+	rule_input: string, // JSON object
+	// Set by `ask` when it decides at once (returns false): the driver answers with this choice.
+	decided:    bool,
+	choice:     Approval_Hook_Choice,
 }
 
 Approval_Hooks :: struct {

@@ -142,7 +142,7 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	// Buttons, right-aligned: Deny · Always · Allow
 	by := r.y + r.h - 12.0 - 28.0
 	bx := r.x + r.w - APPR_PAD
-	allow_lbl := "Allow"
+	allow_lbl := "Allow once"
 	aw := max(72.0, measure_text(allow_lbl, 12.0, .Regular) + 28.0)
 	u.allow_r = Rect{bx - aw, by, aw, 28}
 	draw_ff_button(dl, u.allow_r, allow_lbl, .Primary, th, .Compact, !blocked && rect_contains(u.allow_r, mx, my), false, false)

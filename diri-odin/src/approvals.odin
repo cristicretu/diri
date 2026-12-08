@@ -81,7 +81,7 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude
+	if m == .Ask do return p == .Claude || p == .Gemini // Gemini asks over ACP (gemini_acp.odin)
 	return true
 }
 
@@ -97,7 +97,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return ""
 	case .Codex:  return "Codex can't stop to ask here, so it runs read-only"
-	case .Gemini: return "Gemini can't stop to ask here, so it runs read-only"
+	case .Gemini: return "" // asks over ACP (gemini_acp.odin)
 	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
 	return ""
@@ -185,6 +185,7 @@ Tool_Approval :: struct {
 	input:       string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
 	msg_idx:     int,
 	created_at:  i64,
+	acp:         bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
 }
 
 Approval_Rule :: struct {
@@ -393,10 +394,7 @@ approval_rule_button :: proc(r: Approval_Rule, allocator := context.temp_allocat
 	case "WebSearch":
 		return strings.clone("Always allow web search", allocator)
 	}
-	if strings.has_prefix(r.tool, "mcp__") {
-		parts := strings.split(r.tool, "__", context.temp_allocator)
-		if len(parts) >= 3 do return fmt.aprintf("Always allow %s", parts[2], allocator = allocator)
-	}
+	if srv, tool, ok := mcp_split_claude_name(r.tool); ok do return fmt.aprintf("Always allow %s", mcp_tool_words(srv, tool), allocator = allocator)
 	return fmt.aprintf("Always allow %s", r.tool, allocator = allocator)
 }
 
@@ -413,10 +411,7 @@ approval_rule_words :: proc(r: Approval_Rule, allocator := context.temp_allocato
 	case "WebSearch":
 		return strings.clone("Search the web", allocator)
 	}
-	if strings.has_prefix(r.tool, "mcp__") {
-		parts := strings.split(r.tool, "__", context.temp_allocator)
-		if len(parts) >= 3 do return fmt.aprintf("Use %s from %s", parts[2], parts[1], allocator = allocator)
-	}
+	if srv, tool, ok := mcp_split_claude_name(r.tool); ok do return strings.clone(mcp_tool_display(srv, tool), allocator)
 	return fmt.aprintf("Use %s", r.tool, allocator = allocator)
 }
 
@@ -491,7 +486,11 @@ approval_describe :: proc(tool: string, input: json.Object, req: json.Object) ->
 	case:
 		r, _ := approval_rule_for(tool, input)
 		title = approval_rule_words(r)
-		if b, err := json.marshal(input, allocator = context.temp_allocator); err == nil && len(input) > 0 do detail = approval_clip(string(b), 400)
+		if _, _, is_mcp := mcp_split_claude_name(tool); is_mcp {
+			detail = mcp_args_line(input, 400) // "app: Safari" (mcp_tool_names.odin)
+		} else if b, err := json.marshal(input, allocator = context.temp_allocator); err == nil && len(input) > 0 {
+			detail = approval_clip(string(b), 400)
+		}
 	}
 	if len(reason) > 300 do reason = approval_clip(reason, 300)
 	return
@@ -540,6 +539,7 @@ approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_
 			strings.write_string(sb, ",\"input\":")
 			json_write_str(sb, a.input)
 		}
+		if a.acp do strings.write_string(sb, ",\"acp\":true")
 		fmt.sbprintf(sb, ",\"msg_idx\":%d,\"at\":%d}", a.msg_idx, a.created_at)
 	}
 	strings.write_byte(sb, ']')
@@ -564,6 +564,7 @@ approvals_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 			input       = strings.clone(json_obj_str(o, "input", "")),
 			msg_idx     = json_obj_int(o, "msg_idx", -1),
 			created_at  = json_obj_i64(o, "at", 0),
+			acp         = json_obj_bool(o, "acp", false),
 		})
 	}
 }
@@ -671,7 +672,9 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	if qi < 0 || qi >= len(th.tool_approvals) do return
 	a := &th.tool_approvals[qi]
 	answer, to_agent, denied := approval_settle_words(dec, strings.trim_space(note))
-	if dec != .Gone {
+	if a.acp {
+		if dec != .Gone do approvals_acp_answer(d, th.id, a.id, dec, denied) // approvals_acp.odin
+	} else if dec != .Gone {
 		if ji := daemon_find_job(d, th.id); ji >= 0 {
 			job := &d.jobs[ji]
 			line := denied ? ask_claude_deny(a.id, a.tool_use_id, to_agent) : approval_claude_allow(a.id, a.tool_use_id, a.input)

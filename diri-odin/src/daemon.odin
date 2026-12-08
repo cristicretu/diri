@@ -751,8 +751,9 @@ daemon_launch_thread_turn :: proc(
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp
+	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini // Gemini: `agy acp` (gemini_acp.odin)
 	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))
+	if spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
 	if spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
@@ -786,8 +787,9 @@ daemon_launch_thread_turn :: proc(
 		stdin_fd   = in_fd,
 	})
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
-	if spec.provider == .Acp {
+	if spec.provider == .Acp || spec.provider == .Gemini {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
+		if spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 	} else if stdin_prompt {
 		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
 	}
@@ -1715,8 +1717,8 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
 	if job.drain_only do return
-	if job.provider == .Acp {
-		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin)
+	if job.acp != nil {
+		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin; Gemini too, gemini_acp.odin)
 		return
 	}
 	line := raw_line
@@ -2399,6 +2401,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		daemon_sched_boot(&d) // schedules_daemon.odin
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
+		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}
 	accounts_daemon_boot(&d) // accounts.odin
 

@@ -138,19 +138,37 @@ test_limit_alert_transitions :: proc(t: ^testing.T) {
 
 // ── Daemon: pause, restart, resume ───────────────────────────────────────────
 
-// A fake `agy`: the first turn runs into the daily quota, the next one answers.
+// A fake `agy acp`: the first turn runs into the daily quota, the next one answers. agy 1.5.26
+// reports the quota as an "agent executor error" message chunk and ends the turn normally.
 @(private = "file")
-LT_FAKE_AGY :: `#!/bin/bash
-D="@D@"
-printf '%s\n' "$*" >> "$D/argv.txt"
-if [ ! -f "$D/limited" ]; then
-  touch "$D/limited"
-  echo '{"event":"step_update","step_update":{"conversation_id":"conv-lim","step_type":"agent_response","text_delta":"Half way."}}'
-  echo '{"event":"error","message":"You have exhausted your daily quota on this model. Please retry in 2h0m0s."}'
-  exit 1
-fi
-echo '{"event":"step_update","step_update":{"conversation_id":"conv-lim","step_type":"agent_response","text_delta":"Finished the rest."}}'
-echo '{"event":"result","result":{"conversation_id":"conv-lim","status":"SUCCESS","response":"Finished the rest."}}'
+LT_FAKE_AGY :: `#!/usr/bin/python3
+import json, os, sys
+D = "@D@"
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def chunk(sid, text):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+for line in sys.stdin:
+    m = json.loads(line)
+    meth, mid, p = m.get("method"), m.get("id"), m.get("params", {})
+    if meth == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+    elif meth == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "conv-lim"}})
+    elif meth == "session/load":
+        open(D + "/argv.txt", "a").write("load " + p["sessionId"] + "\n")
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif meth == "session/prompt":
+        sid = p["sessionId"]
+        if not os.path.exists(D + "/limited"):
+            open(D + "/limited", "w").close()
+            chunk(sid, "Half way.")
+            chunk(sid, "\n\u26a0 agent executor error: generating and executing: Error 429, Message: You have exhausted your daily quota on this model. Please retry in 2h0m0s., Status: RESOURCE_EXHAUSTED, Details: []\n")
+        else:
+            chunk(sid, "Finished the rest.")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
 `
 
 @(private = "file")
@@ -243,5 +261,5 @@ test_limit_pause_survives_restart_and_resumes :: proc(t: ^testing.T) {
 	testing.expect_value(t, nth.messages[3].text, "Finished the rest.")
 	testing.expect_value(t, g_limit_next_due, i64(0))
 	argv, _ := os.read_entire_file(fmt.tprintf("%s/argv.txt", dir), context.temp_allocator)
-	testing.expect(t, strings.contains(string(argv), "--resume conv-lim"), string(argv)) // same conversation
+	testing.expect(t, strings.contains(string(argv), "load conv-lim"), string(argv)) // same conversation
 }
