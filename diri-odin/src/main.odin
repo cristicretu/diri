@@ -882,7 +882,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				group          = dt.group_idx,
 				filled_dot      = dt.running || len(dt.messages) > 0,
 				is_thinking     = dt.running,
-				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask),
+				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
 				has_reply       = false,
 				seen_msg_count = len(dt.messages),
 				pinned         = dt.pinned,
@@ -4853,6 +4853,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
@@ -5365,6 +5366,7 @@ app_frame :: proc "c" (
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
+			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
@@ -5502,6 +5504,7 @@ app_frame :: proc "c" (
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
+					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -6938,7 +6941,7 @@ app_frame :: proc "c" (
 								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
 								act_buf: [32]u8
 								act_lbl, act_meta: string
-								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
+								if is_live_run && !agent_activity_card_shown(&g_app, g_app.active_agent) do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{rx, cy, rw, sh},
 									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
@@ -7169,11 +7172,13 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
 			sched_draw_composer_chip(&dl, &g_app, drawn_mode_r, c_send_r, &th, mx, my, blocked) // schedules_ui.odin
 			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
+			perm_ui_draw_control(&dl, &g_app, drawn_mode_r, comp_r, active_live, cur_model.provider, &th, mx, my, blocked) // approvals_ui.odin
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
 				anim |= m_anim
 			}
+			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
 			}
 		}
 	}
@@ -7476,6 +7481,7 @@ app_frame :: proc "c" (
 						g_app.settings_cua_btn_r = cb_r
 						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
+					perm_settings_draw(&dl, &g_app, px, cy + SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // approvals_ui.odin
 				}
 			}
 			dl.clip = old

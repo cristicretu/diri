@@ -78,6 +78,7 @@ Store_Prefs :: struct {
 Store_Group :: struct {
 	name: string,
 	path: string,
+	perm_mode: Perm_Mode, // default for new chats in this project (approvals.odin)
 }
 
 Store_Message :: struct {
@@ -228,6 +229,8 @@ Store_Thread :: struct {
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
+	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
+	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 }
 
 Store_State :: struct {
@@ -236,6 +239,7 @@ Store_State :: struct {
 	groups:            [dynamic]Store_Group,
 	threads:           [dynamic]Store_Thread,
 	pending_approvals: [dynamic]Pending_Approval,
+	approval_rules:    [dynamic]Approval_Rule, // "Allow always" per project (approvals.odin)
 }
 
 store_prefs_default :: proc() -> Store_Prefs {
@@ -302,6 +306,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_agent)
 	delete(t.acp_sid)
 	pending_ask_destroy(&t.pending_ask)
+	approvals_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -331,6 +336,7 @@ store_state_destroy :: proc(s: ^Store_State) {
 		pending_approval_destroy(&pa)
 	}
 	delete(s.pending_approvals)
+	approvals_state_destroy(s)
 	s^ = {}
 }
 
@@ -466,6 +472,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, g.name)
 		strings.write_string(sb, ",\"path\":")
 		json_write_str(sb, g.path)
+		approvals_write_group_json(sb, &g)
 		strings.write_byte(sb, '}')
 	}
 
@@ -546,6 +553,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
+		approvals_write_thread_json(sb, &t, for_clients)
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
 			if mi > 0 do strings.write_byte(sb, ',')
@@ -657,6 +665,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		}
 		strings.write_byte(sb, ']')
 	}
+	approvals_write_state_json(sb, s)
 	strings.write_byte(sb, '}')
 }
 
@@ -802,6 +811,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
+					approvals_parse_thread_json(tobj, &th)
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {
@@ -901,6 +911,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 			}
 		}
 	}
+	approvals_parse_state_json(root, out)
 	return true
 }
 

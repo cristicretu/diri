@@ -168,6 +168,7 @@ ask_ui_tick :: proc(app: ^App_State) -> bool {
 
 // Composer submit while a question is open: the text answers the current question.
 ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
+	if approval_ui_intercept_submit(app, text) do return true // approvals_ui.odin
 	live, p := ask_ui_pending(app)
 	if p == nil do return false
 	tr_txt := strings.trim_space(text)
@@ -183,6 +184,7 @@ ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 }
 
 ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
+	if aph, ok := approval_ui_placeholder(app); ok do return aph, true // approvals_ui.odin
 	_, p := ask_ui_pending(app)
 	if p == nil do return "", false
 	return tr(app.locale, .Ask_Own_Answer), true
@@ -191,6 +193,7 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 // Keys for the card while the composer is empty: 1-9 pick, Up/Down move, Enter confirms, Esc
 // dismisses. With text in the composer only Esc belongs to the card.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
+	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	live, p := ask_ui_pending(app)
 	if p == nil do return false
@@ -301,9 +304,10 @@ ask_card_height :: proc(p: ^Pending_Ask, w: f32) -> f32 {
 
 // Space the docked card takes above the composer (0 when no question is open).
 ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
+	ap := approval_dock_pad(app, comp_w) // approvals_ui.odin: tool approvals dock under the question
 	_, p := ask_ui_pending(app)
-	if p == nil do return 0
-	return ask_card_height(p, max(160.0, comp_w - 12.0)) + 6.0
+	if p == nil do return ap
+	return ap + ask_card_height(p, max(160.0, comp_w - 12.0)) + 6.0
 }
 
 @(private = "file")
@@ -329,7 +333,8 @@ ask_draw_choice_mark :: proc(dl: ^Draw_List, cx, cy: f32, multi, on: bool, th: ^
 
 // Draws the card above the composer stack. `below_h` is what already sits between the card and
 // the composer (queue tray, approval card). Returns true while an auto-advance is pending.
-draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_h: f32, th: ^Theme, mx, my: f32, blocked: bool) -> bool {
+draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f32, th: ^Theme, mx, my: f32, blocked: bool) -> bool {
+	below_h := below_in + draw_approval_card(dl, app, comp_r, below_in, th, mx, my, blocked) // approvals_ui.odin
 	u := &g_ask_ui
 	u.card_r = {}
 	u.opt_n = 0
@@ -437,7 +442,7 @@ ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^
 	cy := y
 	for &a in m.asked {
 		row := Rect{x, cy, w, ASK_ROW_H}
-		draw_ui_icon(dl, .Check, x + 6.0, cy + ASK_ROW_H * 0.5, 11.0, th.text_muted)
+		draw_ui_icon(dl, a.denied ? .X_Close : .Check, x + 6.0, cy + ASK_ROW_H * 0.5, 11.0, th.text_muted)
 		label := len(a.header) > 0 ? a.header : a.question
 		lw := min(measure_text(label, 12.0, .Regular), w * 0.45)
 		draw_text_ellipsized(dl, label, x + 18.0, row, lw, 12.0, th.text_muted, .Regular)

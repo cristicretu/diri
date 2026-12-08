@@ -38,6 +38,7 @@ Message_Ask_Answer :: struct {
 	header:   string,
 	question: string,
 	answer:   string,
+	denied:   bool, // a declined tool approval (approvals.odin)
 }
 
 Pending_Ask :: struct {
@@ -184,6 +185,7 @@ ask_write_message_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		json_write_str(sb, a.question)
 		strings.write_string(sb, ",\"a\":")
 		json_write_str(sb, a.answer)
+		if a.denied do strings.write_string(sb, ",\"d\":true")
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
@@ -229,6 +231,7 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 			header   = strings.clone(json_obj_str(o, "h", "")),
 			question = strings.clone(q),
 			answer   = strings.clone(a),
+			denied   = json_obj_bool(o, "d", false),
 		})
 	}
 }
@@ -325,7 +328,6 @@ ask_codex_answer_prompt :: proc(pairs: []Message_Ask_Answer, allocator := contex
 
 // ── Daemon side ──────────────────────────────────────────────────────────────
 
-@(private = "file")
 ask_job_write :: proc(job: ^Daemon_Job, line: string) -> bool {
 	if job.stdin_fd <= 0 do return false
 	if !daemon_send_line(job.stdin_fd, line) {
@@ -349,7 +351,7 @@ ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string) -> bool {
 
 @(private = "file")
 ask_set_messages_asked :: proc(msg: ^Store_Message, pairs: []Message_Ask_Answer) {
-	ask_message_destroy(msg)
+	// Appends: tool approvals settled earlier in the turn keep their rows (approvals.odin).
 	for &a in pairs {
 		append(&msg.asked, Message_Ask_Answer{header = strings.clone(a.header), question = strings.clone(a.question), answer = strings.clone(a.answer)})
 	}
@@ -371,6 +373,7 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 	is_cancel := strings.contains(line, `"type":"control_cancel_request"`)
 	is_result := strings.contains(line, `"type":"result"`)
 	is_answer := strings.contains(line, `"tool_use_result"`) && strings.contains(line, `"answers"`)
+	if strings.contains(line, `"type":"control_response"`) do return true // reply to set_permission_mode (approvals.odin)
 	if !is_ctrl && !is_cancel && !is_result && !is_answer do return false
 
 	if is_result {
@@ -395,6 +398,7 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 		if tidx >= 0 && d.state.threads[tidx].pending_ask.id == rid {
 			ask_clear_thread(d, &d.state.threads[tidx], true)
 		}
+		_ = approvals_daemon_cancel(d, job, rid)
 		return true
 
 	case "control_request":
@@ -444,8 +448,7 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 		case "ExitPlanMode":
 			_ = ask_job_write(job, ask_claude_deny(rid, tuid, ASK_PLAN_DENY_MESSAGE))
 		case:
-			// Print mode denied every prompting tool; keep that until Diri has approval prompts.
-			_ = ask_job_write(job, ask_claude_deny(rid, tuid, fmt.tprintf("Permission to use %s was not granted.", tool)))
+			approvals_daemon_request(d, job, rid, tool, tuid, req) // approval card or a saved rule (approvals.odin)
 		}
 		return true
 	}
@@ -563,6 +566,7 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 // A Claude job is gone (finished, stopped, steered): its question can no longer be answered.
 ask_on_job_gone :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	ask_job_close_stdin(job)
+	approvals_on_job_gone(d, job)
 	if job.provider != .Claude do return
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "claude" {
 		pending_ask_destroy(&d.state.threads[tidx].pending_ask)

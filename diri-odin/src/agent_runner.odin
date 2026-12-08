@@ -314,6 +314,7 @@ build_provider_argv :: proc(
 	attachments: []string = nil,
 	extra_args: []string = nil,
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
+	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = the CLI's own settings
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -339,6 +340,7 @@ build_provider_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
+		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		if stdin_prompt {
 			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
 			append(&argv, cstring("--input-format"))
@@ -373,6 +375,7 @@ build_provider_argv :: proc(
 					append(&argv, strings.clone_to_cstring(p, allocator))
 				}
 			}
+			for pa in perm_mode_args(.Codex, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 			append(&argv, cstring("--skip-git-repo-check"))
 			append(&argv, cstring("--json"))
 			append(&argv, cstring("--"))
@@ -395,6 +398,7 @@ build_provider_argv :: proc(
 					append(&argv, strings.clone_to_cstring(p, allocator))
 				}
 			}
+			for pa in perm_mode_args(.Codex, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 			append(&argv, cstring("--json"))
 			append(&argv, cstring("--skip-git-repo-check"))
 			append(&argv, cstring("--"))
@@ -416,6 +420,7 @@ build_provider_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
+		for pa in perm_mode_args(.Gemini, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		append(&argv, cstring("-p"))
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
 	case .Acp:

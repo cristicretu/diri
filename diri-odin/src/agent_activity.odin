@@ -263,9 +263,16 @@ agent_activity_display :: proc(app: ^App_State, agent_idx: int, buf: []u8) -> (l
 	return
 }
 
+// A chat waiting on the person already shows its question or approval card above the composer,
+// so the transcript's working line stays quiet instead of repeating it.
+agent_activity_card_shown :: proc(app: ^App_State, agent_idx: int) -> bool {
+	return agent_idx >= 0 && agent_idx < app.agent_count && app.agents[agent_idx].kind == .Chat && app.agents[agent_idx].needs_attention
+}
+
 // Draws the running-agent indicator row (matrix loader, activity label, elapsed time).
 // Returns the row height.
 draw_agent_activity_row :: proc(dl: ^Draw_List, x, y, max_w: f32, app: ^App_State, agent_idx: int, th: ^Theme) -> f32 {
+	if agent_activity_card_shown(app, agent_idx) do return 0
 	ebuf: [32]u8
 	mbuf: [40]u8
 	label, elapsed := agent_activity_display(app, agent_idx, ebuf[:])

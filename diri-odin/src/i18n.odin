@@ -397,6 +397,7 @@ Str_Id :: enum {
 	Group_Reply_Failed,
 	History_Closed,
 	History_Still_Working,
+	Sbg_Needs_You,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -790,6 +791,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Group_Reply_Failed = "Couldn't reply",
 		.History_Closed = "closed",
 		.History_Still_Working = "closed, still working",
+		.Sbg_Needs_You = "Needs you",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1180,6 +1182,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Group_Reply_Failed = "No pudo responder",
 		.History_Closed = "cerrada",
 		.History_Still_Working = "cerrada, sigue trabajando",
+		.Sbg_Needs_You = "Te necesita",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1570,6 +1573,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Group_Reply_Failed = "未能回复",
 		.History_Closed = "已关闭",
 		.History_Still_Working = "已关闭，仍在运行",
+		.Sbg_Needs_You = "需要你",
 	},
 }
 
