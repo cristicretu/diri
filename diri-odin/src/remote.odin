@@ -23,8 +23,9 @@ import "core:sys/posix"
 import rp "../rproto"
 
 Remote_Host_Entry :: struct {
-	name:  string,
-	added: i64,
+	name:      string,
+	added:     i64,
+	last_seen: i64, // unix; last time a frame arrived from it (remote_stats.odin)
 }
 
 Remote_Record :: struct {
@@ -145,7 +146,7 @@ remote_hosts_json :: proc(hosts: []Remote_Host_Entry, allocator := context.temp_
 		if i > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, `{"name":`)
 		json_write_str(&sb, h.name)
-		fmt.sbprintf(&sb, `,"added":%d}}`, h.added)
+		fmt.sbprintf(&sb, `,"added":%d,"last_seen":%d}}`, h.added, h.last_seen)
 	}
 	strings.write_string(&sb, "]}\n")
 	return strings.to_string(sb)
@@ -167,7 +168,7 @@ remote_parse_hosts :: proc(data: []u8, allocator := context.allocator) -> [dynam
 		dup := false
 		for h in out do if h.name == name do dup = true
 		if dup do continue
-		append(&out, Remote_Host_Entry{name = strings.clone(name, allocator), added = json_obj_i64(o, "added", 0)})
+		append(&out, Remote_Host_Entry{name = strings.clone(name, allocator), added = json_obj_i64(o, "added", 0), last_seen = json_obj_i64(o, "last_seen", 0)})
 	}
 	return out
 }
@@ -270,6 +271,7 @@ remote_tick :: proc(app: ^App_State) {
 		g_remote.list_seen[hi] = cn.list_gen
 		remote_reconcile(app, hi)
 	}
+	remote_stats_tick() // remote_stats.odin: remember when each host was last seen
 }
 
 // Sessions a host lists that this app has no row for (spawned by another client or an agent, or

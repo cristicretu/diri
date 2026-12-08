@@ -54,6 +54,7 @@ Remote_Cmd_Kind :: enum u8 {
 	List,
 	Stop,
 	Repo_Find, // sid = origin key (remote_fg.odin)
+	Stats,     // Settings › Hosts facts (remote_stats.odin)
 }
 
 Remote_Cmd :: struct {
@@ -123,6 +124,11 @@ Remote_Conn :: struct {
 	repo_sent: [dynamic]string,
 	// remote_chat.odin: how chat sessions ended (under mu)
 	exits:     [dynamic]Remote_Exit,
+	// remote_stats.odin: host facts (under mu), last frame time (atomic), helper minor
+	stats:      Remote_Stats,
+	last_seen:  i64,
+	host_minor: u16,
+	stats_sent: time.Tick,
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -204,6 +210,7 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.cmds)
 	for l in cn.listed do remote_listed_free(l)
 	delete(cn.listed)
+	delete(cn.stats.h.agents)
 	for e in cn.exits {delete(e.sid); delete(e.msg)}
 	delete(cn.exits)
 	delete(cn.err)
@@ -560,7 +567,7 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 					if t == .Hello_Ok {
 						r := rp.reader(payload)
 						major := rp.get_u16(&r)
-						_ = rp.get_u16(&r)
+						cn.host_minor = rp.get_u16(&r)
 						_ = rp.get_str(&r)
 						hos := rp.get_str(&r)
 						harch := rp.get_str(&r)
@@ -713,6 +720,12 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 		case .List:
 			if online do append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.List))
 			delete(cmd.sid)
+		case .Stats:
+			delete(cmd.sid)
+			if online && cn.host_minor >= 2 {
+				append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.Stats_Req))
+				cn.stats_sent = time.tick_now()
+			}
 		case .Repo_Find:
 			remote_repo_request(cn, cmd.sid)
 			delete(cmd.sid)
@@ -836,6 +849,8 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		remote_on_fg(cn, payload)
 	case .Repo_Found:
 		remote_on_repo_found(cn, payload)
+	case .Stats:
+		remote_on_stats(cn, payload)
 	}
 }
 
@@ -890,6 +905,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 			if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR do return
 			if n > 0 {
 				cn.last_rx = time.tick_now()
+				sync.atomic_store(&cn.last_seen, diri_now_unix())
 				append(&cn.inq.buf, ..buf[:n])
 				for {
 					t, payload, used, st := rp.next_frame(rp.queue_bytes(&cn.inq))

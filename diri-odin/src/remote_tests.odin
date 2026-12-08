@@ -975,3 +975,49 @@ test_mcp_host_checks_and_list :: proc(t: ^testing.T) {
 	_, err3 := mcp_tool_open_sessions(&srv, args, context.temp_allocator)
 	testing.expect(t, err3)
 }
+
+// ── Host facts (remote_stats.odin, host/stats.odin) ──────────────────────────
+
+@(test)
+test_remote_host_stats_from_helper :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+	testing.expect(t, cn.host_minor >= 2)
+	remote_conn_push(cn, Remote_Cmd{kind = .Stats})
+	remote_conn_wake(cn)
+	s: Remote_Stats
+	for _ in 0 ..< 200 {
+		s = remote_conn_stats(cn)
+		if s.have do break
+		time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, s.have, "stats answered") do return
+	testing.expect(t, s.h.cores > 0)
+	testing.expect(t, s.h.mem_total > 0)
+	testing.expect(t, s.h.disk_total > 0 && s.h.disk_free <= s.h.disk_total)
+	testing.expect(t, s.h.uptime_s > 0)
+	testing.expect(t, s.rtt_ms >= 0 && s.rtt_ms < 5000)
+	testing.expect(t, sync.atomic_load(&cn.last_seen) > 0)
+}
+
+@(test)
+test_remote_fact_words :: proc(t: ^testing.T) {
+	testing.expect_value(t, remote_fmt_bytes(16 << 30), "16.0 GB")
+	testing.expect_value(t, remote_fmt_bytes(400 << 30), "400 GB")
+	testing.expect_value(t, remote_fmt_bytes(512 << 20), "512 MB")
+	testing.expect_value(t, remote_fmt_bytes(4031 << 30), "3.9 TB")
+	testing.expect_value(t, remote_fmt_ago(.EN, 30), "just now")
+	testing.expect_value(t, remote_fmt_ago(.EN, 7200), "2 h ago")
+	testing.expect_value(t, remote_fmt_span(.EN, 86400 * 12), "12 days")
+	testing.expect_value(t, remote_fmt_span(.EN, 90000), "1 day")
+	testing.expect_value(t, remote_fmt_system("linux", "amd64"), "Linux x86_64")
+	testing.expect_value(t, remote_fmt_agents("claude 2.1.332\ncodex 0.154.0\n"), "claude 2.1.332, codex 0.154.0")
+	// last_seen survives hosts.json.
+	hs := remote_parse_hosts(transmute([]u8)remote_hosts_json([]Remote_Host_Entry{{name = "forge", added = 1, last_seen = 1700000000}}), context.temp_allocator)
+	testing.expect_value(t, hs[0].last_seen, i64(1700000000))
+}

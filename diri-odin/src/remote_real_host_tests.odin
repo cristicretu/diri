@@ -185,6 +185,21 @@ test_remote_real_host :: proc(t: ^testing.T) {
 	defer remote_conn_stop(cn)
 	fmt.printfln("REAL bootstrap_ms=%.0f (uploads=%d) connect_ms=%.0f", boot_ms, uploads, conn_ms)
 
+	// Host facts for Settings › Hosts.
+	remote_conn_push(cn, Remote_Cmd{kind = .Stats})
+	remote_conn_wake(cn)
+	hs: Remote_Stats
+	for k in 0 ..< 1000 {
+		hs = remote_conn_stats(cn)
+		if hs.have && hs.h.agents_ready do break
+		if hs.have && k % 100 == 99 {remote_conn_push(cn, Remote_Cmd{kind = .Stats}); remote_conn_wake(cn)}
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, hs.have && hs.h.cores > 0 && hs.h.mem_total > 0 && hs.h.disk_total > 0 && hs.h.uptime_s > 0)
+	fmt.printfln("REAL stats rtt_ms=%.0f cores=%d load=%.2f mem=%s/%s disk_free=%s/%s up=%s sessions=%d agents=%q",
+		hs.rtt_ms, hs.h.cores, f64(hs.h.load_milli) / 1000, remote_fmt_bytes(hs.h.mem_total - hs.h.mem_avail), remote_fmt_bytes(hs.h.mem_total),
+		remote_fmt_bytes(hs.h.disk_free), remote_fmt_bytes(hs.h.disk_total), remote_fmt_span(.EN, i64(hs.h.uptime_s)), hs.h.sessions, hs.h.agents)
+
 	// 3. What landed on the host: right sha, owner-only modes.
 	arts := remote_load_artifacts()
 	plat := rh_ssh(host, "uname -sm")

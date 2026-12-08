@@ -24,6 +24,7 @@ Serve :: struct {
 	login_env: [dynamic]string, // remote login environment, captured once on first spawn
 	env_done:  bool,
 	self:      string,
+	agents:    Agents_Lookup, // stats.odin
 }
 
 serve_flush :: proc(s: ^Serve) -> bool {
@@ -495,6 +496,8 @@ serve_main :: proc() -> int {
 						serve_attach(&s, payload)
 					case .Data, .Resize, .Detach, .Kill:
 						serve_route(&s, t, payload)
+					case .Stats_Req:
+						serve_stats(&s)
 					case .Repo_Find:
 						req := rp.get_u32(&r)
 						key := rp.get_str(&r)
