@@ -3,6 +3,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
@@ -241,6 +242,17 @@ sched_thread_schedule_id :: proc(th: ^Store_Thread) -> string {
 sched_write_rule :: proc(sb: ^strings.Builder, r: Sched_Rule) {
 	fmt.sbprintf(sb, `{{"kind":"%s","days":%d,"minute":%d,"every":%d,"phase":%d,"at":%d`, sched_kind_str(r.kind), r.days, r.minute, r.every_min, r.phase_min, r.at)
 	if r.hours != 0 do fmt.sbprintf(sb, `,"hours":%d`, r.hours)
+	if r.mins != 0 {
+		// A list, not a number: 60 bits don't survive a JSON float.
+		strings.write_string(sb, `,"mins":"`)
+		k := 0
+		for m in 0 ..< 60 do if r.mins & (1 << uint(m)) != 0 {
+			if k > 0 do strings.write_byte(sb, ',')
+			fmt.sbprintf(sb, "%d", m)
+			k += 1
+		}
+		strings.write_byte(sb, '"')
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -257,6 +269,10 @@ sched_rule_from_obj :: proc(o: json.Object) -> Sched_Rule {
 	r.phase_min = json_obj_int(o, "phase", 0)
 	r.at = json_obj_i64(o, "at", 0)
 	r.hours = u32(json_obj_i64(o, "hours", 0))
+	for part in strings.split(json_obj_str(o, "mins", ""), ",", context.temp_allocator) {
+		m, ok := strconv.parse_int(strings.trim_space(part), 10)
+		if ok && m >= 0 && m < 60 do r.mins |= 1 << uint(m)
+	}
 	return r
 }
 

@@ -118,6 +118,9 @@ Sched_UI :: struct {
 	editing:      [64]u8,
 	editing_len:  int,
 	sample_r:     Rect, // empty List page: the sample time that starts one
+	edit_fixed:   bool,       // editing a schedule whose time the words can't say: it stays as is
+	edit_rule:    Sched_Rule,
+	det_fixed:    bool,       // the chip shows edit_rule, read-only
 }
 
 g_sched_ui: Sched_UI
@@ -821,6 +824,12 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	if h != u.det_hash {
 		u.det_hash = h
 		u.det = sched_detect(text, diri_now_unix(), SCHED_LOCAL_ZONE, in_chat)
+		u.det_fixed = false
+		if !u.det.ok && u.editing_len > 0 && u.edit_fixed && len(strings.trim_space(text)) > 0 {
+			// The schedule's own time, read-only; typing a new time in front replaces it.
+			u.det = Sched_Detect{ok = true, rule = u.edit_rule, task = text}
+			u.det_fixed = true
+		}
 		// The task points into the text: keep a copy that survives this frame.
 		put_buf(u.det_text[:], &u.det_len, u.det.task)
 		u.det.task = ""
@@ -911,10 +920,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	editing := string(u.editing[:u.editing_len])
 	id := editing
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"op":"sched_upsert","schedule":{"rule":`)
-	sched_write_rule(&sb, det.rule)
-	strings.write_string(&sb, `,"prompt":`)
-	json_write_str(&sb, task)
+	sched_upsert_head(&sb, det.rule, len(editing) > 0 && u.det_fixed, task)
 	if len(editing) > 0 {
 		strings.write_string(&sb, `,"id":`)
 		json_write_str(&sb, editing)
@@ -948,11 +954,28 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	return true
 }
 
-// Edit = the schedule back in the composer as words, on the home screen of its project.
+// `{"op":"sched_upsert","schedule":{"prompt":…,"rule":…` — without the rule when an edit keeps the
+// schedule's time (the daemon then leaves it exactly as it was).
+sched_upsert_head :: proc(sb: ^strings.Builder, rule: Sched_Rule, keep_rule: bool, task: string) {
+	strings.write_string(sb, `{"op":"sched_upsert","schedule":{"prompt":`)
+	json_write_str(sb, task)
+	if !keep_rule {
+		strings.write_string(sb, `,"rule":`)
+		sched_write_rule(sb, rule)
+	}
+}
+
+// Edit = the schedule back in the composer as words, on the home screen of its project. A time
+// the words can't say (an hour window, exact minutes) isn't turned into words: the chip shows it
+// read-only and saving keeps it.
 sched_edit_in_composer :: proc(app: ^App_State, s: ^Sched_C) {
 	u := &g_sched_ui
 	id := strings.clone(s.id, context.temp_allocator)
-	text := fmt.tprintf("%s, %s", sched_rule_phrase(s.rule, diri_now_unix(), SCHED_LOCAL_ZONE), s.prompt)
+	now := diri_now_unix()
+	u.edit_fixed = !sched_rule_phrasable(s.rule, now, SCHED_LOCAL_ZONE)
+	u.edit_rule = s.rule
+	u.det_hash = 0
+	text := u.edit_fixed ? s.prompt : fmt.tprintf("%s, %s", sched_rule_phrase(s.rule, now, SCHED_LOCAL_ZONE), s.prompt)
 	sched_page_close()
 	start_new_chat_home(app, s.group_idx >= 0 && s.group_idx < app.group_count ? s.group_idx : -2)
 	sched_composer_set(app, text)

@@ -5,6 +5,7 @@ import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -217,7 +218,7 @@ test_d1_import_maps_every_cadence :: proc(t: ^testing.T) {
 	expect_rule(t, "0 9 * * 1-5", Sched_Rule{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 9 * 60})
 	expect_rule(t, "0 10 * * 7", Sched_Rule{kind = .Weekly, days = 1, minute = 600})
 	expect_rule(t, "*/20 * * * *", Sched_Rule{kind = .Interval, every_min = 20})
-	expect_rule(t, "*/25 * * * *", Sched_Rule{kind = .Interval, every_min = 25})
+	expect_rule(t, "*/25 * * * *", Sched_Rule{kind = .Interval, every_min = 60, mins = 1 | 1 << 25 | 1 << 50})
 	expect_rule(t, "15 * * * *", Sched_Rule{kind = .Interval, every_min = 60, phase_min = 15})
 	expect_rule(t, "0 */2 * * *", Sched_Rule{kind = .Interval, every_min = 120})
 	expect_rule(t, "0 3,9,15,21 * * *", Sched_Rule{kind = .Interval, every_min = 360, phase_min = 180})
@@ -396,4 +397,95 @@ test_d1_move_needs_diri1_running :: proc(t: ^testing.T) {
 	testing.expect_value(t, moved, 0)
 	testing.expect_value(t, len(ops), 8) // imports only, all paused
 	for l in ops do testing.expect(t, !strings.contains(l, `"paused":false`))
+}
+
+// Cron by brute force, independent of the importer: does minute-of-day `m` on weekday `wd` match?
+@(private = "file")
+cron_field_has :: proc(f: string, v: int) -> bool {
+	for part in strings.split(f, ",", context.temp_allocator) {
+		body, step := part, 1
+		if k := strings.index_byte(part, '/'); k >= 0 {
+			body = part[:k]
+			step = strconv.atoi(part[k + 1:])
+		}
+		a, b := 0, 59
+		if body != "*" {
+			if k := strings.index_byte(body, '-'); k > 0 {
+				a, b = strconv.atoi(body[:k]), strconv.atoi(body[k + 1:])
+			} else {
+				a = strconv.atoi(body)
+				b = strings.index_byte(part, '/') >= 0 ? 59 : a
+			}
+		}
+		if v >= a && v <= b && (v - a) % step == 0 do return true
+	}
+	return false
+}
+
+@(private = "file")
+cron_next :: proc(expr: string, t: i64) -> i64 {
+	f := strings.fields(expr, context.temp_allocator)
+	for c := (t / 60 + 1) * 60; c < t + 8 * 86400; c += 60 {
+		mod := (c % 86400) / 60
+		wd := int(((c / 86400) + 4) % 7)
+		if cron_field_has(f[0], int(mod % 60)) && cron_field_has(f[1], int(mod / 60)) && cron_field_has(f[4], wd) do return c
+	}
+	return 0
+}
+
+@(test)
+test_d1_owner_cadences_survive_edits :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	UTC :: Sched_Zone{offset = proc(t: i64, _: rawptr) -> i64 {return 0}}
+	exprs := []string{"*/25 * * * *", "30 4 * * *", "0 9 * * *", "*/20 * * * *", "30 19 * * 1,3,5", "0 */2 * * *", "30 15 * * *", "0 3,9,15,21 * * *", "*/30 0-9 * * *"}
+	dir := d1_scratch("owner")
+	defer os.remove_all(dir)
+	now := i64(1796688000 + 7 * 3600 + 13 * 60) // Tue 2026-12-08 07:13 UTC
+	d := d1_daemon(dir, now)
+	defer d1_daemon_free(d)
+	for expr, i in exprs {
+		id := fmt.tprintf("sched_o%d", i)
+		s, _ := d1_sched_from_json(d1_rec(id, fmt.tprintf("job %d", i), fmt.tprintf(`{{"kind":"cron","expr":"%s"}}`, expr), true), context.temp_allocator)
+		line, ok, why := d1_import_line(&s, nil)
+		testing.expectf(t, ok, "%s: %s", expr, why)
+		testing.expect_value(t, d1_apply(d, {line}), 1)
+		oid := d1_odin_id(id)
+		orig := d.schedules.list[sched_find(&d.schedules, oid)].rule
+
+		// Same minutes as cron, for a week of runs.
+		c, want := now, now
+		for _ in 0 ..< 40 {
+			c = sched_next_after(orig, c, UTC)
+			want = cron_next(expr, want)
+			testing.expectf(t, c == want, "%s: next %d, cron %d", expr, c, want)
+			if c != want do break
+		}
+
+		// Rename only: the cadence is untouched.
+		testing.expect_value(t, d1_apply(d, {fmt.tprintf(`{{"op":"sched_upsert","schedule":{{"id":"%s","name":"renamed %d"}}}}`, oid, i)}), 1)
+		testing.expectf(t, d.schedules.list[sched_find(&d.schedules, oid)].rule == orig, "%s changed on rename", expr)
+
+		// Edit in the composer: the words when they say it exactly, else the time stays as it is.
+		sb := strings.builder_make(context.temp_allocator)
+		keep := !sched_rule_phrasable(orig, now, UTC)
+		rule := orig
+		if !keep {
+			toks := sched_tokenize(sched_rule_phrase(orig, now, UTC))
+			rule = sched_parse_phrase(toks, 0, now, UTC).rule
+		}
+		sched_upsert_head(&sb, rule, keep, "a new task")
+		fmt.sbprintf(&sb, `,"id":"%s"}}}}`, oid)
+		testing.expect_value(t, d1_apply(d, {strings.to_string(sb)}), 1)
+		got := &d.schedules.list[sched_find(&d.schedules, oid)]
+		testing.expectf(t, got.rule == orig, "%s: edit gave %v, was %v", expr, got.rule, orig)
+		testing.expect_value(t, got.prompt, "a new task")
+		testing.expect_value(t, got.name, fmt.tprintf("renamed %d", i))
+		if expr == "*/30 0-9 * * *" || expr == "*/25 * * * *" do testing.expectf(t, keep, "%s needs the read-only time", expr)
+	}
+	// And the journal brings every one back the same after a restart.
+	rules := make([dynamic]Sched_Rule, context.temp_allocator)
+	for &s in d.schedules.list do append(&rules, s.rule)
+	d2 := d1_daemon(dir, now)
+	defer d1_daemon_free(d2)
+	for &s, i in d2.schedules.list do testing.expect(t, s.rule == rules[i])
 }

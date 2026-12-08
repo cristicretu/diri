@@ -241,12 +241,14 @@ d1_cron_rule :: proc(expr: string) -> (r: Sched_Rule, ok: bool, why: string) {
 	hv := d1_bits_list(hrs, hb[:])
 	m0 := mv[0]
 	step_m := len(mv) == 1 ? 60 : d1_even_step(mv, 60)
-	if step_m == 0 && strings.has_prefix(f[0], "*/") {
-		// "*/25": restarts at :00 each hour in cron; Odin runs it every 25 minutes straight.
-		step_m, _ = d1_atoi(f[0][2:])
-		if !all_hours do return {}, false, "it runs on an uneven minute step inside some hours"
+	if step_m == 0 {
+		// "*/25" or "5,40": cron's exact minutes of each hour (:00 :25 :50, restarting every hour).
+		if !all_days do return {}, false, "it runs several times a day on some days only"
+		gap := 60 - mv[len(mv) - 1] + mv[0]
+		for i in 1 ..< len(mv) do gap = min(gap, mv[i] - mv[i - 1])
+		if gap < SCHED_MIN_EVERY do return {}, false, "it runs more often than every 5 minutes"
+		return Sched_Rule{kind = .Interval, every_min = 60, phase_min = m0, hours = all_hours ? 0 : u32(hrs), mins = mins}, true, ""
 	}
-	if step_m == 0 do return {}, false, "it runs at uneven minutes"
 	if !all_days {
 		if len(mv) == 1 && len(hv) == 1 do return Sched_Rule{kind = .Weekly, days = u8(dows & 0x7f), minute = hv[0] * 60 + m0}, true, ""
 		return {}, false, "it runs several times a day on some days only"
