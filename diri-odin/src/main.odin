@@ -3826,6 +3826,7 @@ app_frame :: proc "c" (
 	defer free_all(context.temp_allocator)
 	perf_frame_begin(events, event_count)
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
+	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 
 	if !g_app.clock_started {
 		g_app.clock_start_tick = time.tick_now()

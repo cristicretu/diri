@@ -247,8 +247,9 @@ search_collect_index_job :: proc(app: ^App_State) -> bool {
 		for k in g_search.sigs {
 			if !present[k] do append(&gone, k)
 		}
+		// Closed or lost sessions stay searchable: their messages are kept in the index, and opening
+		// a hit brings the conversation back from the journal (thread_journal.odin).
 		for k in gone {
-			append(&job.deleted, strings.clone(k))
 			sig := g_search.sigs[k]
 			delete(sig.title)
 			delete_key(&g_search.sigs, k)
@@ -596,7 +597,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = search_source_is_claude(h.source) ? 0 : 1
+		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : 1)
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8
@@ -625,7 +626,10 @@ search_open_message :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= g_search.results.msg_count do return
 	h := &g_search.results.msgs[i]
 	ai := search_agent_index_by_id(app, hit_key(h))
-	if ai < 0 do return
+	if ai < 0 {
+		journal_gui_reopen(app, hit_key(h))
+		return
+	}
 	select_agent(app, ai)
 	g_search.jump_active = true
 	g_search.jump_tid_len = set_buf(g_search.jump_tid[:], hit_key(h))
@@ -675,7 +679,7 @@ search_find_pending_agent :: proc(app: ^App_State) -> int {
 	if ai := search_agent_index_by_id(app, tid); ai >= 0 do return ai
 	if len(sid) > 0 {
 		for &th in app.client.state.threads {
-			if th.claude_sid == sid || th.codex_sid == sid {
+			if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid {
 				return search_agent_index_by_id(app, th.id)
 			}
 		}
@@ -739,6 +743,10 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 	h := &g_search.resume_hit
 	provider := search_source_is_claude(h.source) ? "claude" : "codex"
 	sid := h.resumable ? hit_key(h) : ""
+	if h.source == SRC_GEMINI_HISTORY { // agy resumes by conversation id while its transcript exists
+		provider = "gemini"
+		if h.path_len > 0 do sid = hit_key(h)
+	}
 	title := hit_title(h)
 	tid := string(g_search.pending_open_tid[:g_search.pending_open_len])
 	if len(tid) > 0 {
@@ -802,9 +810,9 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 	sid := strings.trim_space(json_obj_str(obj, "sid", ""))
 	for &th in d.state.threads {
 		if th.id == tid do return
-		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid) do return
+		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid) do return
 	}
-	prov: Agent_Provider = provider == "codex" ? .Codex : .Claude
+	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : .Claude)
 
 	// Project: merge by path like import_onboarding, so existing threads keep their group.
 	gidx := -1
@@ -839,7 +847,7 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 	}
 
 	title := strings.trim_space(json_obj_str(obj, "title", ""))
-	if len(title) == 0 do title = prov == .Claude ? "Claude session" : "Codex session"
+	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : "Codex session")
 	th := Store_Thread{
 		id         = strings.clone(tid),
 		kind       = strings.clone("chat"),
@@ -853,6 +861,8 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 		th.last_provider = strings.clone(provider_name(prov))
 		if prov == .Claude {
 			th.claude_sid = strings.clone(sid)
+		} else if prov == .Gemini {
+			th.gemini_sid = strings.clone(sid)
 		} else {
 			th.codex_sid = strings.clone(sid)
 		}

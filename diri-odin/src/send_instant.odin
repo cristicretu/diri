@@ -49,6 +49,8 @@ Provisional_Send :: struct {
 	sent_at:      time.Tick,
 	followups:    [dynamic]string, // typed into the session while its worktree was still being made
 	remote:       Remote_Chat_Target, // runs on a host (remote_chat.odin); strings owned
+	jid:          string,             // journal id, written at Enter (thread_journal.odin)
+	followup_jids: [dynamic]string,
 }
 
 @(private = "file")
@@ -95,6 +97,9 @@ si_destroy :: proc(p: ^Provisional_Send) {
 	delete(p.attachments)
 	for f in p.followups do delete(f)
 	delete(p.followups)
+	delete(p.jid)
+	for f in p.followup_jids do delete(f)
+	delete(p.followup_jids)
 	delete(p.remote.host)
 	delete(p.remote.remote_cwd)
 	delete(p.remote.origin)
@@ -172,11 +177,13 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
-	ok := c.connected && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort, p.remote)
+	ok := c.connected && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort, p.remote, p.jid)
 	if ok {
-		for f in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd)
+		for f, fi in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd, msg_id = fi < len(p.followup_jids) ? p.followup_jids[fi] : "")
 		for f in p.followups do delete(f)
 		clear(&p.followups)
+		for f in p.followup_jids do delete(f)
+		clear(&p.followup_jids)
 		p.phase = .Sent
 		p.sent_at = time.tick_now()
 	} else {
@@ -199,6 +206,9 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		created_unix = diri_now_unix(),
 	}
 	for a in attachments do append(&p.attachments, strings.clone(a))
+	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
+	p.jid = journal_new_jid()
+	journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote)
 	append(&c.provisional, p)
 	pp := &c.provisional[len(c.provisional) - 1]
 	inject_at(&c.state.threads, 0, si_make_thread(pp))
@@ -229,6 +239,9 @@ send_instant_hold_followup :: proc(c: ^Daemon_Client, tid, prompt: string) -> bo
 	p := send_instant_find(c, tid)
 	if p == nil || (p.phase != .Creating && p.phase != .Failed) do return false
 	append(&p.followups, strings.clone(prompt))
+	fjid := journal_new_jid()
+	journal_gui_record_send(c, fjid, tid, p.group, p.model_id, prompt, p.cwd, nil, p.remote)
+	append(&p.followup_jids, fjid)
 	retry := p.phase == .Failed // typing again on a session that didn't start: send both prompts
 	if retry do p.phase = .Creating
 	if ti := store_find_thread(&c.state, tid); ti >= 0 {

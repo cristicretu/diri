@@ -405,12 +405,21 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 	return c.has_state
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}) -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
+	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
+	// `msg_id` journaled it already, at Enter.
+	jid := msg_id
+	if len(jid) == 0 {
+		jid = journal_new_jid(context.temp_allocator)
+		journal_gui_record_send(c, jid, thread_id, group_idx, model_id, prompt, cwd, attachments, remote)
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"send\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, ",\"msg_id\":")
+	json_write_str(&sb, jid)
 	fmt.sbprintf(&sb, ",\"group_idx\":%d,\"model_id\":", group_idx)
 	json_write_str(&sb, model_id)
 	strings.write_string(&sb, ",\"prompt\":")

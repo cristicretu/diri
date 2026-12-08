@@ -395,6 +395,8 @@ Str_Id :: enum {
 	Mention_Agents,
 	Mention_Files,
 	Group_Reply_Failed,
+	History_Closed,
+	History_Still_Working,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -786,6 +788,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Mention_Agents = "Agents",
 		.Mention_Files = "Files",
 		.Group_Reply_Failed = "Couldn't reply",
+		.History_Closed = "closed",
+		.History_Still_Working = "closed, still working",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1174,6 +1178,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Mention_Agents = "Agentes",
 		.Mention_Files = "Archivos",
 		.Group_Reply_Failed = "No pudo responder",
+		.History_Closed = "cerrada",
+		.History_Still_Working = "cerrada, sigue trabajando",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1562,6 +1568,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Mention_Agents = "代理",
 		.Mention_Files = "文件",
 		.Group_Reply_Failed = "未能回复",
+		.History_Closed = "已关闭",
+		.History_Still_Working = "已关闭，仍在运行",
 	},
 }
 
