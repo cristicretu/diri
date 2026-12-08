@@ -66,6 +66,7 @@ Store_Prefs :: struct {
 	followup_mode:         int, // 0 = Queue (T3 Code default), 1 = Steer
 	default_model:         string,
 	last_active_thread_id: string,
+	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
 }
 
 Store_Group :: struct {
@@ -395,6 +396,8 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, p.alerts_on ? "true" : "false")
 	strings.write_string(sb, ",\"sounds_on\":")
 	strings.write_string(sb, p.sounds_on ? "true" : "false")
+	strings.write_string(sb, ",\"auto_speak\":")
+	strings.write_string(sb, p.auto_speak ? "true" : "false")
 	fmt.sbprintf(sb, ",\"followup_mode\":%d", clamp(p.followup_mode, 0, 1))
 	strings.write_string(sb, ",\"default_model\":")
 	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : DEFAULT_MODEL_ID)
@@ -642,6 +645,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.locale = clamp(json_obj_int(obj, "locale", p.locale), 0, 2)
 	p.alerts_on = json_obj_bool(obj, "alerts_on", p.alerts_on)
 	p.sounds_on = json_obj_bool(obj, "sounds_on", p.sounds_on)
+	p.auto_speak = json_obj_bool(obj, "auto_speak", p.auto_speak)
 	p.followup_mode = clamp(json_obj_int(obj, "followup_mode", p.followup_mode), 0, 1)
 	dm := json_obj_str(obj, "default_model", "")
 	if len(dm) > 0 {

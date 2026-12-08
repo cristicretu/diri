@@ -1283,11 +1283,12 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
             break;
         }
-        case 36: { // Microphone01 (@untitledui/icons@0.0.23)
+        case 36: { // Microphone (Zeron geometry: 7x12.5 capsule, open cradle arc, stem + foot)
             static const char *const p[] = {
-                "M19 10v2a7 7 0 0 1-14 0v-2m7 9v3m-4 0h8m-4-7a3 3 0 0 1-3-3V5a3 3 0 1 1 6 0v7a3 3 0 0 1-3 3Z"
+                "M8.5 5.75a3.5 3.5 0 0 1 7 0v5.5a3.5 3.5 0 0 1-7 0Z",
+                "M5 11a7 7 0 0 0 14 0M12 18v3.75M9 21.75h6"
             };
-            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.8);
             break;
         }
         case 37: { // VolumeMax (@untitledui/icons@0.0.23)
@@ -1325,6 +1326,11 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
         case 64: { // FilterLines (@untitledui/icons@0.0.23): sidebar project scope button
             static const char *const p[] = { "M6 12h12M3 6h18M9 18h6" };
             draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 70: { // TextQuote (lucide geometry): reply / quote into composer
+            static const char *const p[] = { "M17 6H3M21 12H8M21 18H8M3 12v6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
             break;
         }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)

@@ -997,6 +997,8 @@ UI_Icon :: enum i32 {
 	Alarm_Clock_Off           = 62,
 	Undo_2                    = 63,
 	Filter_Lines              = 64, // sidebar project scope button
+	// Message actions (message_actions.odin)
+	Text_Quote                = 70,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

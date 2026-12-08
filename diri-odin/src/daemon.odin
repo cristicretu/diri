@@ -833,6 +833,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "send":
 		daemon_handle_send(d, obj)
 
+	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
+		daemon_handle_branch_thread(d, obj)
+
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
 		daemon_stop_thread(d, tid)
