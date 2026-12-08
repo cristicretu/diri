@@ -602,6 +602,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			sec = .Ungrouped
 		}
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
+		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
 		c.section[i] = sec
 	}
 	if changed do ui_view_save(app)
@@ -695,6 +696,7 @@ sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, l
 		}
 	}
 	if kn == 0 do return
+	if sbg_tree_skip_kids(app, idx, kn) do return // sidebar_tree.odin: collapsed parent
 	slice.sort_by(kids[:kn], sbg_key_less)
 	for k in 0 ..< kn {
 		c.section[kids[k].idx] = sec
@@ -891,7 +893,7 @@ sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect, animate := true) {
 	for g in 0 ..< app.group_count {
 		w = max(w, min(300, measure_text(group_label(&app.groups[g], app.locale), 12.5, .Regular) + 74))
 	}
-	sbg_open_menu(app, anchor, w, 1 + app.group_count, true, animate)
+	sbg_open_menu(app, anchor, w, 1 + app.group_count + remote_scope_menu_extra(), true, animate)
 }
 
 sbg_menu_target :: proc(app: ^App_State) -> int {
@@ -916,7 +918,11 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 		if p.kind == .After do until = now + i64(p.minutes) * 60
 		if until > now do sbg_snooze(app, idx, until, animate)
 	case .Scope:
-		sbg_set_scope(app, i - 1)
+		if i - 1 >= app.group_count {
+			remote_scope_menu_confirm(app, i - 1 - app.group_count) // remote_ui.odin: machines
+		} else {
+			sbg_set_scope(app, i - 1)
+		}
 	}
 	m.kind = .None
 }
@@ -967,6 +973,10 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 			draw_text_ellipsized(dl, sbg_preset_label(p), ir.x + 10, ir, max(0, ir.w - 20 - ww), 12.5, tcol, .Regular)
 			if len(w) > 0 do draw_text_right(dl, w, ir, 10, 11.5, th.text_muted, .Regular)
 		case .Scope:
+			if i - 1 >= app.group_count {
+				remote_scope_menu_draw_item(dl, app, i - 1 - app.group_count, ir, rov, th) // remote_ui.odin
+				continue
+			}
 			on := (i == 0 && app.sbg.scope == 0) || (i > 0 && app.sbg.scope == i)
 			tx := ir.x + 32
 			lbl := tr(app.locale, .Sbg_All_Projects)
@@ -1245,6 +1255,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		sbg_open_scope_menu(app, g.scope_r, true)
 		return true
 	}
+	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
 		if row.kind != .Agent || !rect_contains(row.r, x, y) do continue
@@ -1534,7 +1545,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		tx = ex + 12
 	}
 	icon_col := emph ? th.text : th.text_muted
-	if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
+	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
+		// sidebar_tree.odin: collapse chevron in the icon slot
+	} else if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
 	} else if m.depth == 0 {
 		icx := r.x + 16
@@ -1661,6 +1674,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		}
 	}
 
+	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, th, sm) // remote.odin: server glyph + link trouble
 	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise (T3).
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input
 	tcol := th.text

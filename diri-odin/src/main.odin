@@ -288,6 +288,8 @@ Cmd_Item_Kind :: enum {
 	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
 	Folder_Path,    // a folder on the ⌘P page
 	Toggle_Auto_Speak,
+	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
+	Host_Item,    // a host on that page
 }
 
 Cmd_Entry :: struct {
@@ -1222,6 +1224,7 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	if item.soon do return
+	if remote_launch_intercept(app, item, group_idx) do return // remote_ui.odin: machine chip set to a host
 	launchers_record_use(&app.launchers, item.id)
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
 	if item.kind != .Gui_Chat do home_draft_note_start(app)
@@ -1833,6 +1836,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
 		return app.terms[a.term_slot]
 	}
+	if remote_agent_is(a) do return remote_ensure_terminal(app, idx) // remote.odin: attach over the host link
 
 	// Lazy-spawn imported Diri 1.0 TUI session on first click (0 startup PTY explosion, 100% independent of old Diri 1.0!)
 	slot := -1
@@ -2359,6 +2363,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
+	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
+		close_session_at(app, idx, false)
+		return
+	}
 	if record_undo {
 		saved := app.agents[idx]
 		saved.is_thinking = false
@@ -2942,6 +2950,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
 	actions := [11]struct {
@@ -2968,6 +2977,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	n = remote_cmd_append(app, query, out, n)
 	if lbl := "Toggle auto-speak replies"; contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
@@ -3056,6 +3066,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		folder_palette_execute(app, entry)
 	case .Toggle_Auto_Speak:
 		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
+	case .Connect_Host:
+		remote_palette_enter(app)
+	case .Host_Item:
+		remote_palette_execute(app, entry)
 	}
 }
 
@@ -3813,6 +3827,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
@@ -4019,6 +4034,7 @@ app_frame :: proc "c" (
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
 	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
 	set_g := compute_settings_geom(&g_app, width, height)
 	sel_opts: [6]string
@@ -5071,7 +5087,7 @@ app_frame :: proc "c" (
 				continue
 			}
 
-			if folder_palette_handle_key(&g_app, ev) {
+			if folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
 				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				continue
@@ -5797,7 +5813,9 @@ app_frame :: proc "c" (
 				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
-				if rect_contains(lg.project_pill_r, ev.x, ev.y) {
+				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
+					// remote_ui.odin: cycles This Mac / hosts
+				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
 					proj_tgt_count = build_project_target_entries(&g_app, &proj_tgt_entries)
 					proj_tgt_h = min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
@@ -6731,6 +6749,7 @@ app_frame :: proc "c" (
 					draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open) ? th.text : th.text_muted, .Regular)
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, p_open)
 
+					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
 						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
@@ -7170,7 +7189,8 @@ app_frame :: proc "c" (
 
 			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
 			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
-			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, folder_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
+			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
+			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
@@ -7178,7 +7198,7 @@ app_frame :: proc "c" (
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
-				draw_text_ellipsized(&dl, folder_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+				draw_text_ellipsized(&dl, remote_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
 				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
@@ -7198,6 +7218,10 @@ app_frame :: proc "c" (
 						draw_folder_cmd_row(&dl, e, ir, sel, &th)
 						continue
 					}
+					if e.kind == .Host_Item {
+						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						continue
+					}
 					if e.kind == .Select_Agent {
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
@@ -7214,6 +7238,8 @@ app_frame :: proc "c" (
 						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
 					} else if e.kind == .Open_Folder {
 						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Connect_Host {
+						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Launch_Tui {
 						lid := tui_agent_logo_id(e.tui_agent)
 						if lid >= 0 {

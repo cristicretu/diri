@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Builds the diri-odin-host helper for every supported remote platform into build/host/:
+#   diri-odin-host-darwin-arm64   native (also what the deterministic tests run)
+#   diri-odin-host-linux-amd64    odin -target:linux_amd64 object + `zig cc` static musl link
+#   diri-odin-host-linux-arm64    same for aarch64
+#   manifest.tsv                  platform, build id, sha256, file (read by the app's bootstrap)
+# The build id is a hash of the helper + protocol sources, so an unchanged helper keeps its id
+# and hosts never re-upload it. Requires: odin, zig (brew install zig). Linux targets are skipped
+# with a warning when zig is missing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=build/host
+mkdir -p "$out"
+build_id=$(cat host/*.odin rproto/rproto.odin | shasum -a 256 | cut -c1-16)
+def="-define:BUILD_ID=${build_id}"
+manifest="$out/manifest.tsv.tmp"
+: > "$manifest"
+
+add() { # platform file
+    local sha
+    sha=$(shasum -a 256 "$out/$2" | cut -d' ' -f1)
+    printf '%s\t%s\t%s\t%s\n' "$1" "$build_id" "$sha" "$2" >> "$manifest"
+}
+
+odin build host -o:size "$def" -out:"$out/diri-odin-host-darwin-arm64"
+add darwin-arm64 diri-odin-host-darwin-arm64
+
+if command -v zig >/dev/null 2>&1; then
+    for pair in "amd64 x86_64" "arm64 aarch64"; do
+        set -- $pair
+        odin build host -o:size "$def" -target:linux_$1 -build-mode:obj -out:"$out/host-linux-$1.o"
+        zig cc -target "$2-linux-musl" -static -s -o "$out/diri-odin-host-linux-$1" "$out/host-linux-$1.o"
+        rm -f "$out/host-linux-$1.o"
+        add "linux-$1" "diri-odin-host-linux-$1"
+    done
+else
+    echo "warning: zig not found, Linux helpers not built" >&2
+fi
+mv "$manifest" "$out/manifest.tsv"
+echo "==> diri-odin-host ${build_id} -> $out"

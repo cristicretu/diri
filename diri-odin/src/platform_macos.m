@@ -1336,6 +1336,22 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
             break;
         }
+        case 75: { // Server (lucide geometry): remote host rows, chips and menus
+            static const char *const p[] = {
+                "M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z",
+                "M4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z",
+                "M6 6h.01", "M6 18h.01"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, 2.0);
+            break;
+        }
+        case 76: { // Laptop (lucide geometry): "This Mac" in the machine chip / filter
+            static const char *const p[] = {
+                "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 2.0);
+            break;
+        }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);

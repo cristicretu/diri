@@ -289,6 +289,7 @@ Launchpad_Geom :: struct {
 	more_count:     int,
 	more_btn_r:     Rect,
 	hint_y:         f32,
+	machine_pill_r: Rect, // remote_ui.odin: Local / host chip (only once a host is added)
 }
 
 measure_launcher_chip_w :: proc(item: Launcher_Item, loc: Locale) -> f32 {
@@ -351,6 +352,7 @@ compute_launchpad_geom :: proc(
 		lg.project_pill_r = Rect{col_x + (col_w - pw) * 0.5, pill_y, pw, 24.0}
 		lg.has_checkout = false
 	}
+	remote_machine_chip_layout(app, &lg, col_x, col_w) // remote_ui.odin
 
 	// Row 1: Installed TUI agents (MRU-ordered) + optional "More" pill for uninstalled CLIs
 	inst: [8]Launcher_Item

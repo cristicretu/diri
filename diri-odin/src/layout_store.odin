@@ -145,6 +145,11 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		strings.write_string(sb, `{"k":"note"`)
 		write_kv(sb, "id", id)
 	case .Terminal:
+		if remote_agent_is(a) { // remote.odin rows restore by id (remote-sessions.json owns them)
+			strings.write_string(sb, `{"k":"remote"`)
+			write_kv(sb, "id", id)
+			break
+		}
 		strings.write_string(sb, `{"k":"term"`)
 		write_kv(sb, "agent", fmt.tprint(a.term_agent))
 		write_kv(sb, "cwd", string(a.term_cwd_buf[:a.term_cwd_len]))
@@ -403,7 +408,7 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string, scroll: f32
 	o, ok := v.(json.Object)
 	if !ok do return "", 0
 	switch json_obj_str(o, "k", "") {
-	case "chat", "note":
+	case "chat", "note", "remote":
 		id = json_obj_str(o, "id", "")
 		scroll = json_obj_f32(o, "scroll", 0)
 		if find_agent_idx_by_id(app, id) < 0 do id = ""

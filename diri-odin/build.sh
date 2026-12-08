@@ -49,10 +49,17 @@ odin build src "${opt_flag}" \
     -out:build/diri-odin \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
 
+# Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
+if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto -name '*.odin' -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
+    host/build.sh
+fi
+
 if [[ "${build_app}" -eq 1 ]]; then
     app_dir="build/Diri Odin.app"
     mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Frameworks"
     cp build/diri-odin "${app_dir}/Contents/MacOS/diri-odin"
+    rm -rf "${app_dir}/Contents/Resources/host"
+    cp -R build/host "${app_dir}/Contents/Resources/host"
     chmod +x "${app_dir}/Contents/MacOS/diri-odin"
     if [[ -d "build/Sparkle.framework" ]]; then
         rm -rf "${app_dir}/Contents/Frameworks/Sparkle.framework"
