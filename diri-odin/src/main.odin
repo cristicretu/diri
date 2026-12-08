@@ -480,6 +480,7 @@ App_State :: struct {
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
+	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
 }
 
 g_app: App_State
@@ -498,6 +499,7 @@ app_init :: proc() {
 		settings_tab    = 1, // Open straight onto Appearance (matches reference screenshot!)
 		alerts_on       = true,
 		sounds_on       = true,
+		notify          = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS},
 		active_agent      = -1,
 		prev_active_agent = -1,
 		steps_expanded    = true,
@@ -658,6 +660,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		last_active_thread_id = app_active_thread_id(app),
 		theme_auto            = g_themes.builtin_auto,
 		theme_id              = themes_selected_id(),
+		notify_bg_only        = app.notify.bg_only,
+		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 	}
 }
 
@@ -709,6 +713,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
+		app.notify.bg_only = st.prefs.notify_bg_only
+		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
 		app.voice.auto_speak_enabled = st.prefs.auto_speak
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
@@ -3701,10 +3707,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case 3:
 		sg.row_count = 0 // Reactive Events dashboard
 	case 4:
-		sg.row_kinds[0] = .Alerts
-		sg.row_kinds[1] = .Sounds
-		sg.row_kinds[2] = .Auto_Speak
-		sg.row_count = 3
+		sg.row_count = 0 // notify_settings.odin
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
 	case SETTINGS_TAB_HOSTS:
@@ -4810,6 +4813,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
+			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
@@ -5459,7 +5463,7 @@ app_frame :: proc "c" (
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
-					} else if g_app.settings_tab == 4 && settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y) {
+					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
 						// Handled range / metric toggle inside Usage Graphs!
@@ -7329,6 +7333,10 @@ app_frame :: proc "c" (
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
+			} else if g_app.settings_tab == 4 {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
 				shortcuts := [?]struct { l: Str_Id, k: string }{

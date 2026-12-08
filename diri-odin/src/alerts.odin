@@ -2,18 +2,24 @@ package diri
 
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // Agent alerts (Settings > Notifications), after T3 Code's ThreadNotificationCoordinator:
 // a run that finishes, fails or starts waiting on the user posts a system notification
-// ("<thread title>" / "Finished" | "Failed" | "Needs your input") when that thread is not on
-// screen or Diri is not the active app. "Completion sound" plays a quiet system sound for
-// finished/failed runs under the same condition. The dock badge counts alerted threads the
-// user has not looked at yet; viewing the thread clears it.
+// ("<session title>" / "Finished" | "Failed" | "Needs your input") and plays that event's sound,
+// unless the user is looking at the session (Diri active, window key, session on screen).
+// "Only when Diri is in the background" also silences everything while Diri is the active app.
+// The dock badge counts sessions waiting on the user.
 //
 // Transitions are detected once per frame in `alerts_tick` from the sidebar roster
 // (`Agent_Thread.is_thinking` / `.needs_attention`), which sync_app_from_daemon and
 // poll_all_terminals already keep current for chats and terminal agents alike. The steady state
 // is one id compare and two bool compares per session; no allocation, no message scans.
+//
+// Permission: macOS is asked the first time an alert fires (or from Settings), never at launch.
+// Until it answers, the alert waits; if it is denied, the sound still plays and Settings says so.
+// Sounds are played by Diri, not the banner, at the system alert volume, so each event keeps its
+// own sound whatever the notification permission is.
 
 Alert_Kind :: enum u8 {
 	None,
@@ -35,20 +41,264 @@ Alert_Slot :: struct {
 	id_len:    int,
 	running:   bool,
 	attention: bool,
-	unread:    bool, // alerted while unseen; counts toward the dock badge
+	unread:    bool, // notified while unseen; viewing the session withdraws the notification
 }
 
+// macOS UNAuthorizationStatus, plus the two states before there is one.
+Notify_Auth :: enum i8 {
+	Unavailable    = -2, // not the bundled app (dev binary, tests, headless)
+	Unknown        = -1, // not read yet
+	Not_Determined = 0,
+	Denied         = 1,
+	Authorized     = 2,
+	Provisional    = 3,
+	Ephemeral      = 4,
+}
+
+// The three sounds, in /System/Library/Sounds. Picked to be told apart without looking:
+// Glass rings bright and high (done), Basso is a low dull thud (failed), Ping sits between
+// with a clean attack (asks for you).
+NOTIFY_SOUND_NAMES := [?]string{"Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink"}
+NOTIFY_EVENT_COUNT :: 3
+// Sound choice: 0 = none, else 1 + index into NOTIFY_SOUND_NAMES.
+NOTIFY_DEFAULT_SOUNDS :: [NOTIFY_EVENT_COUNT]u8{6, 1, 9} // Glass, Basso, Ping
+
+Notify_Prefs :: struct {
+	bg_only: bool,
+	sounds:  [NOTIFY_EVENT_COUNT]u8, // per event, Finished / Failed / Needs_Input
+}
+
+notify_event_slot :: proc(kind: Alert_Kind) -> int {
+	#partial switch kind {
+	case .Finished:    return 0
+	case .Failed:      return 1
+	case .Needs_Input: return 2
+	}
+	return -1
+}
+
+notify_sound_name :: proc(choice: u8) -> string {
+	if choice == 0 || int(choice) > len(NOTIFY_SOUND_NAMES) do return ""
+	return NOTIFY_SOUND_NAMES[choice - 1]
+}
+
+notify_sound_choice :: proc(name: string) -> u8 {
+	for n, i in NOTIFY_SOUND_NAMES do if n == name do return u8(i + 1)
+	return 0
+}
+
+// Prefs form: "Glass,Basso,Ping"; an empty name is "None".
+notify_sounds_encode :: proc(s: [NOTIFY_EVENT_COUNT]u8, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	for c, i in s {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, notify_sound_name(c))
+	}
+	return strings.to_string(sb)
+}
+
+// Missing pref: the defaults, or no sounds if the old "Completion sound" switch was off.
+notify_sounds_decode :: proc(enc: string, legacy_sounds_on: bool) -> (out: [NOTIFY_EVENT_COUNT]u8) {
+	if len(enc) == 0 {
+		if legacy_sounds_on do out = NOTIFY_DEFAULT_SOUNDS
+		return
+	}
+	out = NOTIFY_DEFAULT_SOUNDS
+	rest := enc
+	for i in 0 ..< NOTIFY_EVENT_COUNT {
+		part := rest
+		if j := strings.index_byte(rest, ','); j >= 0 {
+			part = rest[:j]
+			rest = rest[j + 1:]
+		} else {
+			rest = ""
+		}
+		out[i] = notify_sound_choice(part)
+		if len(rest) == 0 && i < NOTIFY_EVENT_COUNT - 1 {
+			// Short list from a future/older format: keep defaults for the rest.
+			break
+		}
+	}
+	return
+}
+
+// ── Decision ─────────────────────────────────────────────────────────────────────────────────
+
+Notify_View :: struct {
+	master:     bool, // Settings > Notifications switch
+	bg_only:    bool, // "Only when Diri is in the background"
+	app_active: bool,
+	window_key: bool,
+	visible:    bool, // the session is on screen (selected or in the visible split)
+	auth:       Notify_Auth,
+}
+
+Notify_Decision :: struct {
+	post:         bool, // post (or queue until permission is answered) a system notification
+	request_auth: bool, // first alert with permission undecided: ask macOS now
+	sound:        bool, // play this event's sound (still subject to the burst gate)
+}
+
+notify_decide :: proc(v: Notify_View, kind: Alert_Kind) -> Notify_Decision {
+	if kind == .None || !v.master do return {}
+	if v.app_active && v.window_key && v.visible do return {} // looking at it
+	if v.bg_only && v.app_active do return {}
+	d := Notify_Decision{sound = true}
+	switch v.auth {
+	case .Authorized, .Provisional, .Ephemeral:
+		d.post = true
+	case .Not_Determined:
+		d.post = true // held by the platform layer until the user answers
+		d.request_auth = true
+	case .Unknown:
+		d.post = true // the platform layer reads the status first, then delivers or asks
+	case .Denied, .Unavailable:
+	}
+	return d
+}
+
+// Several agents settling together make one sound, not a cascade (after Diri 1.0's SoundGate).
+NOTIFY_SOUND_MIN_GAP :: 0.9 // seconds between any two sounds
+NOTIFY_SOUND_SAME_GAP :: 4.0 // seconds before the same event's sound repeats
+
+Notify_Sound_Gate :: struct {
+	last_any:  f64,
+	last_kind: [NOTIFY_EVENT_COUNT]f64,
+	played:    bool, // anything played yet (0 is a valid clock reading in tests)
+	played_k:  [NOTIFY_EVENT_COUNT]bool,
+}
+
+notify_sound_gate_allow :: proc(g: ^Notify_Sound_Gate, kind: Alert_Kind, now: f64) -> bool {
+	k := notify_event_slot(kind)
+	if k < 0 do return false
+	if g.played && now - g.last_any < NOTIFY_SOUND_MIN_GAP do return false
+	if g.played_k[k] && now - g.last_kind[k] < NOTIFY_SOUND_SAME_GAP do return false
+	g.played = true
+	g.last_any = now
+	g.played_k[k] = true
+	g.last_kind[k] = now
+	return true
+}
+
+// Of the sounds due in one frame, the one that most needs the user wins.
+notify_sound_priority :: proc(kind: Alert_Kind) -> int {
+	#partial switch kind {
+	case .Needs_Input: return 3
+	case .Failed:      return 2
+	case .Finished:    return 1
+	}
+	return 0
+}
+
+// Coalescing: the third alert of one kind within NOTIFY_BURST_SECS of the previous replaces the
+// per-session banners with one "3 sessions finished" banner, updated as more arrive.
+NOTIFY_BURST_SECS :: 2.0
+NOTIFY_SUMMARY_AT :: 3
+NOTIFY_BURST_KEEP :: 8
+
+Notify_Burst :: struct {
+	last:   f64,
+	count:  int,
+	ids:    [NOTIFY_BURST_KEEP][ALERT_ID_CAP]u8,
+	id_len: [NOTIFY_BURST_KEEP]int,
+	titles: [NOTIFY_BURST_KEEP][48]u8,
+	t_len:  [NOTIFY_BURST_KEEP]int,
+}
+
+// Records one alert; `summary` means post/replace the combined banner instead of a single one,
+// and `first_summary` that the earlier single banners of this burst should be withdrawn.
+notify_burst_note :: proc(b: ^Notify_Burst, now: f64, id, title: string) -> (summary, first_summary: bool) {
+	if b.count == 0 || now - b.last > NOTIFY_BURST_SECS do b^ = {}
+	b.last = now
+	if b.count < NOTIFY_BURST_KEEP {
+		i := b.count
+		b.id_len[i] = min(len(id), ALERT_ID_CAP)
+		copy(b.ids[i][:b.id_len[i]], id[:b.id_len[i]])
+		tl := utf8_prefix_len(title, 48)
+		b.t_len[i] = tl
+		copy(b.titles[i][:tl], title[:tl])
+	}
+	b.count += 1
+	summary = b.count >= NOTIFY_SUMMARY_AT
+	first_summary = b.count == NOTIFY_SUMMARY_AT
+	return
+}
+
+notify_burst_id :: proc(b: ^Notify_Burst, i: int) -> string {
+	return string(b.ids[i][:b.id_len[i]])
+}
+
+@(private = "file")
+utf8_prefix_len :: proc(s: string, cap: int) -> int {
+	if len(s) <= cap do return len(s)
+	n := cap
+	for n > 0 && (s[n] & 0xC0) == 0x80 do n -= 1
+	return n
+}
+
+// ── Platform seam (faked in tests) ───────────────────────────────────────────────────────────
+
+Notify_Bridge :: struct {
+	post:         proc(ident, thread_id, title, body: string),
+	remove:       proc(ident: string),
+	play:         proc(name: string),
+	request_auth: proc(),
+	auth:         proc() -> Notify_Auth,
+	sound_off:    proc() -> bool, // the user turned off sounds for Diri in System Settings
+	set_badge:    proc(n: i32),
+	app_active:   proc() -> bool,
+	window_key:   proc() -> bool,
+}
+
+@(private = "file")
+os_cstr :: proc(s: string) -> cstring {
+	return strings.clone_to_cstring(s, context.temp_allocator)
+}
+
+NOTIFY_OS_BRIDGE :: Notify_Bridge{
+	post = proc(ident, thread_id, title, body: string) {
+		diri_os_notify_post(os_cstr(ident), os_cstr(thread_id), os_cstr(title), os_cstr(body))
+	},
+	remove = proc(ident: string) { diri_os_notify_remove(os_cstr(ident)) },
+	play = proc(name: string) { diri_os_play_sound(os_cstr(name)) },
+	request_auth = proc() { diri_os_notify_request_auth() },
+	auth = proc() -> Notify_Auth {
+		s := diri_os_notify_auth_status()
+		if s < -2 || s > 4 do return .Unknown
+		return Notify_Auth(s)
+	},
+	sound_off = proc() -> bool { return diri_os_notify_sound_muted_by_system() },
+	set_badge = proc(n: i32) { diri_os_set_dock_badge(n) },
+	app_active = proc() -> bool { return diri_os_app_is_active() },
+	window_key = proc() -> bool { return diri_os_window_is_key() },
+}
+
+// ── Tracker ──────────────────────────────────────────────────────────────────────────────────
+
 Alert_Tracker :: struct {
-	slots:        [MAX_AGENTS]Alert_Slot, // aligned with app.agents by index
-	count:        int,
-	scratch:      [MAX_AGENTS]Alert_Slot,
-	badge:        i32, // last value sent to the dock
-	os_ready:     bool,
-	auth_asked:   bool,
-	unread_count: int,
+	slots:      [MAX_AGENTS]Alert_Slot, // aligned with app.agents by index
+	count:      int,
+	scratch:    [MAX_AGENTS]Alert_Slot,
+	badge:      i32, // last value sent to the dock
+	os_ready:   bool,
+	any_unread: bool,
+	bursts:     [NOTIFY_EVENT_COUNT]Notify_Burst,
+	gate:       Notify_Sound_Gate,
+	bridge:     Notify_Bridge,
+	has_bridge: bool,
+	clock0:     time.Tick,
 }
 
 g_alerts: Alert_Tracker
+
+alert_bridge :: proc(tr: ^Alert_Tracker) -> ^Notify_Bridge {
+	if !tr.has_bridge {
+		tr.bridge = NOTIFY_OS_BRIDGE
+		tr.has_bridge = true
+		tr.clock0 = time.tick_now()
+	}
+	return &tr.bridge
+}
 
 alert_slot_id :: proc(s: ^Alert_Slot) -> string {
 	return string(s.id_buf[:s.id_len])
@@ -114,12 +364,6 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 	return
 }
 
-alert_tracker_unread :: proc(tr: ^Alert_Tracker) -> int {
-	c := 0
-	for i in 0 ..< tr.count do if tr.slots[i].unread do c += 1
-	return c
-}
-
 alert_body :: proc(loc: Locale, kind: Alert_Kind) -> string {
 	switch kind {
 	case .None:
@@ -145,22 +389,103 @@ alert_body :: proc(loc: Locale, kind: Alert_Kind) -> string {
 	return ""
 }
 
+alert_summary_title :: proc(loc: Locale, kind: Alert_Kind, n: int) -> string {
+	#partial switch kind {
+	case .Finished:
+		switch loc {
+		case .EN: return fmt_t("%d sessions finished", n)
+		case .ES: return fmt_t("%d sesiones terminadas", n)
+		case .ZH: return fmt_t("%d 个会话已完成", n)
+		}
+	case .Failed:
+		switch loc {
+		case .EN: return fmt_t("%d sessions failed", n)
+		case .ES: return fmt_t("%d sesiones fallaron", n)
+		case .ZH: return fmt_t("%d 个会话失败", n)
+		}
+	case .Needs_Input:
+		switch loc {
+		case .EN: return fmt_t("%d sessions need you", n)
+		case .ES: return fmt_t("%d sesiones te necesitan", n)
+		case .ZH: return fmt_t("%d 个会话需要你", n)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+fmt_t :: proc(f: string, n: int) -> string {
+	// One %d, no fmt import in the hot path's file.
+	i := strings.index(f, "%d")
+	if i < 0 do return f
+	buf: [24]u8
+	v := n
+	j := len(buf)
+	if v == 0 {
+		j -= 1
+		buf[j] = '0'
+	}
+	for v > 0 {
+		j -= 1
+		buf[j] = u8('0' + v % 10)
+		v /= 10
+	}
+	return strings.concatenate({f[:i], string(buf[j:]), f[i + 2:]}, context.temp_allocator)
+}
+
+alert_summary_body :: proc(b: ^Notify_Burst) -> string {
+	n := min(b.count, NOTIFY_BURST_KEEP, 3)
+	parts := make([dynamic]string, 0, n + 1, context.temp_allocator)
+	for i in 0 ..< n do append(&parts, string(b.titles[i][:b.t_len[i]]))
+	if b.count > n do append(&parts, "…")
+	return strings.join(parts[:], ", ", context.temp_allocator)
+}
+
+alert_ident :: proc(thread_id: string) -> string {
+	return strings.concatenate({"diri-thread-", thread_id}, context.temp_allocator)
+}
+
+alert_summary_ident :: proc(kind: Alert_Kind) -> string {
+	#partial switch kind {
+	case .Finished:    return "diri-batch-finished"
+	case .Failed:      return "diri-batch-failed"
+	case .Needs_Input: return "diri-batch-needs-input"
+	}
+	return "diri-batch"
+}
+
+// One alert after the per-frame decision: post/coalesce the banner. Returns whether its sound is due.
+alert_deliver :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, loc: Locale, kind: Alert_Kind, d: Notify_Decision, now: f64, id, title: string) {
+	if d.request_auth do br.request_auth()
+	if !d.post do return
+	k := notify_event_slot(kind)
+	if k < 0 do return
+	b := &tr.bursts[k]
+	summary, first := notify_burst_note(b, now, id, title)
+	if !summary {
+		br.post(alert_ident(id), id, title, alert_body(loc, kind))
+		return
+	}
+	if first {
+		for i in 0 ..< min(b.count, NOTIFY_BURST_KEEP) - 1 do br.remove(alert_ident(notify_burst_id(b, i)))
+	}
+	br.post(alert_summary_ident(kind), notify_burst_id(b, 0), alert_summary_title(loc, kind, b.count), alert_summary_body(b))
+}
+
 // Once per frame, after the daemon sync and terminal poll.
 alerts_tick :: proc(app: ^App_State) {
 	tr := &g_alerts
+	br := alert_bridge(tr)
 	if !tr.os_ready && app.prefs_synced_once {
 		tr.os_ready = true
-		_ = diri_os_notify_setup(false)
-	}
-	if app.alerts_on && app.prefs_synced_once && !tr.auth_asked {
-		tr.auth_asked = true
-		_ = diri_os_notify_setup(true)
+		_ = diri_os_notify_setup(false) // delegate + status read; no permission prompt at launch
 	}
 
 	n := min(app.agent_count, MAX_AGENTS)
 	ids: [MAX_AGENTS]string
 	obs: [MAX_AGENTS]Alert_Obs
 	fires: [MAX_AGENTS]Alert_Kind
+	waiting: i32 = 0
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		ids[i] = agent_id(a)
@@ -170,59 +495,73 @@ alerts_tick :: proc(app: ^App_State) {
 			attention = a.needs_attention,
 			silent    = !is_agent || a.archived,
 		}
+		if a.needs_attention && !obs[i].silent do waiting += 1
 	}
 	any_fire := alert_tracker_step(tr, ids[:n], obs[:n], fires[:n])
-	if !any_fire && tr.unread_count == 0 && tr.badge == 0 do return
 
-	app_active := diri_os_app_is_active()
-	idbuf: [ALERT_ID_CAP + 1]u8
 	if any_fire {
-		played := false
+		app_active := br.app_active()
+		window_key := br.window_key()
+		auth := br.auth()
+		now := time.duration_seconds(time.tick_since(tr.clock0))
+		best := Alert_Kind.None
 		for i in 0 ..< n {
 			kind := fires[i]
 			if kind == .None do continue
-			if app_active && is_agent_visible(app, i) do continue
 			a := &app.agents[i]
-			if kind == .Finished && a.kind == .Chat {
-				if dt := app_store_thread_for_agent(app, i); dt != nil && len(dt.last_error) > 0 {
-					kind = .Failed
-				}
-			}
-			tr.slots[i].unread = true
-			if app.alerts_on {
-				copy(idbuf[:], ids[i])
-				idbuf[len(ids[i])] = 0
-				title := strings.clone_to_cstring(agent_title(a, app.locale), context.temp_allocator)
-				body := strings.clone_to_cstring(alert_body(app.locale, kind), context.temp_allocator)
-				diri_os_notify_post(cstring(raw_data(idbuf[:])), title, body)
-			}
-			if app.sounds_on && !played && (kind == .Finished || kind == .Failed) {
-				played = true
-				diri_os_play_alert_sound()
+			if kind == .Finished && alert_run_failed(app, i) do kind = .Failed
+			d := notify_decide(Notify_View{
+				master     = app.alerts_on,
+				bg_only    = app.notify.bg_only,
+				app_active = app_active,
+				window_key = window_key,
+				visible    = is_agent_visible(app, i),
+				auth       = auth,
+			}, kind)
+			if d.post do tr.slots[i].unread = true
+			alert_deliver(tr, br, app.locale, kind, d, now, ids[i], agent_title(a, app.locale))
+			if d.sound && notify_sound_priority(kind) > notify_sound_priority(best) do best = kind
+		}
+		if best != .None {
+			name := notify_sound_name(app.notify.sounds[notify_event_slot(best)])
+			if len(name) > 0 && !br.sound_off() && notify_sound_gate_allow(&tr.gate, best, now) do br.play(name)
+		}
+	}
+
+	// Viewing a notified session (in the foreground) withdraws its notification.
+	if tr.any_unread || any_fire {
+		tr.any_unread = false
+		app_active := br.app_active()
+		for i in 0 ..< tr.count {
+			s := &tr.slots[i]
+			if !s.unread do continue
+			if app_active && is_agent_visible(app, i) {
+				s.unread = false
+				br.remove(alert_ident(alert_slot_id(s)))
+			} else {
+				tr.any_unread = true
 			}
 		}
 	}
 
-	// Viewing an alerted thread (in the foreground) marks it seen and withdraws its notification.
-	if app_active {
-		for i in 0 ..< tr.count {
-			s := &tr.slots[i]
-			if !s.unread || !is_agent_visible(app, i) do continue
-			s.unread = false
-			copy(idbuf[:], alert_slot_id(s))
-			idbuf[s.id_len] = 0
-			diri_os_notify_remove(cstring(raw_data(idbuf[:])))
-		}
-	}
-	tr.unread_count = alert_tracker_unread(tr)
-	want := app.alerts_on ? i32(tr.unread_count) : 0
+	want := app.alerts_on ? waiting : 0
 	if want != tr.badge {
 		tr.badge = want
-		diri_os_set_dock_badge(want)
+		br.set_badge(want)
 	}
 }
 
-// A clicked notification: focus that thread.
+// A finished run that ended in an error (chat error, or a terminal agent's non-zero exit).
+alert_run_failed :: proc(app: ^App_State, i: int) -> bool {
+	a := &app.agents[i]
+	if a.status_failed_at > 0 do return true
+	if a.kind == .Chat {
+		if dt := app_store_thread_for_agent(app, i); dt != nil && len(dt.last_error) > 0 do return true
+	}
+	return false
+}
+
+// A clicked notification: focus that session.
 alerts_open_thread :: proc(app: ^App_State, thread_id: string) {
 	if len(thread_id) == 0 do return
 	for i in 0 ..< app.agent_count {
@@ -232,6 +571,8 @@ alerts_open_thread :: proc(app: ^App_State, thread_id: string) {
 		}
 	}
 }
+
+// ── Tests ────────────────────────────────────────────────────────────────────────────────────
 
 @(test)
 test_alert_transition_rules :: proc(t: ^testing.T) {
@@ -291,15 +632,191 @@ test_alert_tracker_survives_reorder :: proc(t: ^testing.T) {
 	testing.expect_value(t, fires[1], Alert_Kind.Finished)
 	testing.expect_value(t, fires[2], Alert_Kind.None)
 	testing.expect(t, tr.slots[1].unread, "unread follows its id across a reorder")
-	testing.expect_value(t, alert_tracker_unread(tr), 1)
 
 	// A removed session drops out; its unread mark goes with it.
 	_ = alert_tracker_step(tr, []string{"c", "a"}, []Alert_Obs{{}, {running = true}}, fires[:2])
 	testing.expect_value(t, tr.count, 2)
-	testing.expect_value(t, alert_tracker_unread(tr), 0)
+	testing.expect(t, !tr.slots[0].unread && !tr.slots[1].unread)
 
 	// Sessions with no id never alert.
 	_ = alert_tracker_step(tr, []string{"", "a"}, []Alert_Obs{{running = true}, {running = true}}, fires[:2])
 	any = alert_tracker_step(tr, []string{"", "a"}, []Alert_Obs{{}, {running = true}}, fires[:2])
 	testing.expect(t, !any)
+}
+
+// The decision table: who gets a banner, a sound, a permission prompt.
+@(test)
+test_notify_decision_table :: proc(t: ^testing.T) {
+	Row :: struct {
+		v:    Notify_View,
+		kind: Alert_Kind,
+		want: Notify_Decision,
+		why:  string,
+	}
+	auth := Notify_View{master = true, auth = .Authorized}
+	with :: proc(v: Notify_View, active, key, visible: bool) -> Notify_View {
+		r := v
+		r.app_active = active
+		r.window_key = key
+		r.visible = visible
+		return r
+	}
+	bg := auth
+	bg.bg_only = true
+	off := auth
+	off.master = false
+	undecided := auth
+	undecided.auth = .Not_Determined
+	denied := auth
+	denied.auth = .Denied
+	unknown := auth
+	unknown.auth = .Unknown
+	unavailable := auth
+	unavailable.auth = .Unavailable
+	rows := []Row{
+		{with(auth, true, true, true), .Finished, {}, "looking at it: nothing"},
+		{with(auth, true, true, true), .Needs_Input, {}, "looking at it, even when it asks"},
+		{with(auth, true, false, true), .Finished, {post = true, sound = true}, "visible but another window is key"},
+		{with(auth, false, false, true), .Finished, {post = true, sound = true}, "visible but Diri in the background"},
+		{with(auth, true, true, false), .Failed, {post = true, sound = true}, "another session"},
+		{with(auth, false, false, false), .Needs_Input, {post = true, sound = true}, "background"},
+		{with(bg, true, true, false), .Finished, {}, "background-only while active"},
+		{with(bg, true, false, false), .Needs_Input, {}, "background-only while active, other window"},
+		{with(bg, false, false, false), .Finished, {post = true, sound = true}, "background-only while away"},
+		{with(off, false, false, false), .Needs_Input, {}, "master off"},
+		{with(undecided, false, false, false), .Finished, {post = true, request_auth = true, sound = true}, "first alert asks"},
+		{with(unknown, false, false, false), .Finished, {post = true, sound = true}, "status not read yet: platform decides"},
+		{with(denied, false, false, false), .Finished, {sound = true}, "denied: sound only"},
+		{with(unavailable, false, false, false), .Failed, {sound = true}, "dev binary: sound only"},
+		{with(auth, false, false, false), .None, {}, "no event"},
+	}
+	for r in rows {
+		got := notify_decide(r.v, r.kind)
+		testing.expectf(t, got == r.want, "%s: got %v want %v", r.why, got, r.want)
+	}
+}
+
+@(test)
+test_notify_sound_gate :: proc(t: ^testing.T) {
+	g: Notify_Sound_Gate
+	testing.expect(t, notify_sound_gate_allow(&g, .Finished, 0))
+	testing.expect(t, !notify_sound_gate_allow(&g, .Needs_Input, 0.5), "too close to the last sound")
+	testing.expect(t, notify_sound_gate_allow(&g, .Needs_Input, 1.0))
+	testing.expect(t, !notify_sound_gate_allow(&g, .Finished, 2.5), "same sound within 4 s")
+	testing.expect(t, notify_sound_gate_allow(&g, .Failed, 2.5))
+	testing.expect(t, notify_sound_gate_allow(&g, .Finished, 4.5))
+	testing.expect(t, notify_sound_priority(.Needs_Input) > notify_sound_priority(.Failed))
+	testing.expect(t, notify_sound_priority(.Failed) > notify_sound_priority(.Finished))
+}
+
+@(test)
+test_notify_sound_prefs_roundtrip :: proc(t: ^testing.T) {
+	d := NOTIFY_DEFAULT_SOUNDS
+	testing.expect_value(t, notify_sound_name(d[0]), "Glass")
+	testing.expect_value(t, notify_sound_name(d[1]), "Basso")
+	testing.expect_value(t, notify_sound_name(d[2]), "Ping")
+	testing.expect_value(t, notify_sounds_encode(d), "Glass,Basso,Ping")
+	testing.expect_value(t, notify_sounds_decode("Glass,Basso,Ping", true), d)
+	testing.expect_value(t, notify_sounds_decode("Tink,,Ping", true), [3]u8{14, 0, 9})
+	testing.expect_value(t, notify_sounds_decode("", true), d)
+	testing.expect_value(t, notify_sounds_decode("", false), [3]u8{}, ) // old "Completion sound: Off"
+	testing.expect_value(t, notify_sounds_decode("Nope,../x,Ping", true), [3]u8{0, 0, 9})
+	free_all(context.temp_allocator)
+}
+
+// ── Fake bridge: the whole tick against a recording center ──
+
+Fake_Notify :: struct {
+	auth:      Notify_Auth,
+	active:    bool,
+	key:       bool,
+	sound_off: bool,
+	posts:     [dynamic]string, // "ident|thread|title|body"
+	removes:   [dynamic]string,
+	plays:     [dynamic]string,
+	asks:      int,
+	badge:     i32,
+}
+
+g_fake_notify: ^Fake_Notify
+
+fake_notify_bridge :: proc() -> Notify_Bridge {
+	return Notify_Bridge{
+		post = proc(ident, thread_id, title, body: string) {
+			append(&g_fake_notify.posts, strings.concatenate({ident, "|", thread_id, "|", title, "|", body}))
+		},
+		remove = proc(ident: string) { append(&g_fake_notify.removes, strings.clone(ident)) },
+		play = proc(name: string) { append(&g_fake_notify.plays, strings.clone(name)) },
+		request_auth = proc() { g_fake_notify.asks += 1 },
+		auth = proc() -> Notify_Auth { return g_fake_notify.auth },
+		sound_off = proc() -> bool { return g_fake_notify.sound_off },
+		set_badge = proc(n: i32) { g_fake_notify.badge = n },
+		app_active = proc() -> bool { return g_fake_notify.active },
+		window_key = proc() -> bool { return g_fake_notify.key },
+	}
+}
+
+fake_notify_destroy :: proc(f: ^Fake_Notify) {
+	for s in f.posts do delete(s)
+	for s in f.removes do delete(s)
+	for s in f.plays do delete(s)
+	delete(f.posts)
+	delete(f.removes)
+	delete(f.plays)
+}
+
+@(test)
+test_alert_deliver_coalesces_burst :: proc(t: ^testing.T) {
+	fake := Fake_Notify{auth = .Authorized}
+	defer fake_notify_destroy(&fake)
+	g_fake_notify = &fake
+	defer g_fake_notify = nil
+	tr := new(Alert_Tracker)
+	defer free(tr)
+	br := fake_notify_bridge()
+	d := Notify_Decision{post = true, sound = true}
+
+	alert_deliver(tr, &br, .EN, .Finished, d, 10.0, "t-1", "Fix login")
+	alert_deliver(tr, &br, .EN, .Finished, d, 10.1, "t-2", "Docs pass")
+	testing.expect_value(t, len(fake.posts), 2)
+	testing.expect_value(t, fake.posts[0], "diri-thread-t-1|t-1|Fix login|Finished")
+	// Third within the window: singles withdrawn, one summary instead.
+	alert_deliver(tr, &br, .EN, .Finished, d, 10.2, "t-3", "Bench")
+	alert_deliver(tr, &br, .EN, .Finished, d, 10.3, "t-4", "Lint")
+	alert_deliver(tr, &br, .EN, .Finished, d, 10.4, "t-5", "Tests")
+	testing.expect_value(t, len(fake.removes), 2)
+	testing.expect_value(t, fake.removes[0], "diri-thread-t-1")
+	testing.expect_value(t, fake.removes[1], "diri-thread-t-2")
+	testing.expect_value(t, len(fake.posts), 5)
+	testing.expect_value(t, fake.posts[2], "diri-batch-finished|t-1|3 sessions finished|Fix login, Docs pass, Bench")
+	testing.expect_value(t, fake.posts[4], "diri-batch-finished|t-1|5 sessions finished|Fix login, Docs pass, Bench, …")
+	// A failure in the same moment is its own kind, not folded into "finished".
+	alert_deliver(tr, &br, .EN, .Failed, d, 10.5, "t-6", "Deploy")
+	testing.expect_value(t, fake.posts[5], "diri-thread-t-6|t-6|Deploy|Failed")
+	// After a quiet gap a new finish is a single banner again.
+	alert_deliver(tr, &br, .EN, .Finished, d, 20.0, "t-7", "Later")
+	testing.expect_value(t, fake.posts[6], "diri-thread-t-7|t-7|Later|Finished")
+
+	// Not posting (denied): nothing reaches the center; undecided asks first.
+	alert_deliver(tr, &br, .EN, .Finished, Notify_Decision{sound = true}, 30.0, "t-8", "x")
+	testing.expect_value(t, len(fake.posts), 7)
+	alert_deliver(tr, &br, .EN, .Needs_Input, Notify_Decision{post = true, request_auth = true, sound = true}, 31.0, "t-9", "Ask")
+	testing.expect_value(t, fake.asks, 1)
+	testing.expect_value(t, fake.posts[7], "diri-thread-t-9|t-9|Ask|Needs your input")
+	free_all(context.temp_allocator)
+}
+
+// The platform layer runs headless: no window means no center, every call is a safe no-op and
+// the status reads "unavailable", so tests never touch the real Notification Center.
+@(test)
+test_notify_os_bridge_headless_is_inert :: proc(t: ^testing.T) {
+	br := NOTIFY_OS_BRIDGE
+	testing.expect_value(t, br.auth(), Notify_Auth.Unavailable)
+	br.post("diri-thread-x", "x", "title", "body")
+	br.remove("diri-thread-x")
+	br.request_auth()
+	br.play("Glass")
+	diri_os_notify_refresh_status()
+	testing.expect_value(t, br.auth(), Notify_Auth.Unavailable)
+	free_all(context.temp_allocator)
 }

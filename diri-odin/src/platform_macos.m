@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <sqlite3.h>
+#include <dlfcn.h>
 #include "platform.h"
 #include "../build/shader_src.h"
 
@@ -4688,10 +4689,6 @@ static id diri_notify_center(void) {
     return [center_cls currentNotificationCenter];
 }
 
-static NSString *diri_notify_ident(const char *thread_id) {
-    return [NSString stringWithFormat:@"diri-thread-%s", thread_id ? thread_id : ""];
-}
-
 @implementation DiriNotifyDelegate
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
@@ -4747,6 +4744,70 @@ static void diri_alerts_watch_occlusion(void) {
     }];
 }
 
+// Authorization as macOS last reported it (diri_os_notify_auth_status). Read and written on the
+// main thread only; the settings query completes on a background queue and hops back.
+static int32_t g_notify_auth = -1; // -1 not asked yet; else UNAuthorizationStatus
+static BOOL g_notify_query_inflight = NO;
+static BOOL g_notify_sound_setting_off = NO;
+// One request posted while authorization is still undecided; delivered if the user allows.
+static UNNotificationRequest *g_notify_pending = nil;
+
+static void diri_notify_wake(void) {
+    DiriMetalView *v = g_active_view;
+    if (v) [v requestFrame];
+}
+
+static BOOL diri_notify_can_deliver(int32_t s) {
+    return s == UNAuthorizationStatusAuthorized || s == UNAuthorizationStatusProvisional || s == 4 /* ephemeral */;
+}
+
+void diri_os_notify_refresh_status(void) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || g_notify_query_inflight) return;
+    g_notify_query_inflight = YES;
+    [c getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+        int32_t s = (int32_t)st.authorizationStatus;
+        BOOL sound_off = st.soundSetting == UNNotificationSettingDisabled;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_notify_query_inflight = NO;
+            BOOL changed = s != g_notify_auth || sound_off != g_notify_sound_setting_off;
+            g_notify_auth = s;
+            g_notify_sound_setting_off = sound_off;
+            if (changed) diri_notify_wake();
+        });
+    }];
+}
+
+int32_t diri_os_notify_auth_status(void) {
+    if (!diri_notify_center()) return -2;
+    return g_notify_auth;
+}
+
+static void diri_notify_add(UNNotificationRequest *req) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || !req) return;
+    [c addNotificationRequest:req withCompletionHandler:^(NSError *error) {
+        // A refused post means the permission changed under us: re-read it so Settings says so.
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{ diri_os_notify_refresh_status(); });
+    }];
+}
+
+void diri_os_notify_request_auth(void) {
+    UNUserNotificationCenter *c = diri_notify_center();
+    if (!c || g_notify_auth_requested) return;
+    g_notify_auth_requested = YES;
+    [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                     completionHandler:^(BOOL granted, NSError *error) {
+        (void)error;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UNNotificationRequest *pending = g_notify_pending;
+            g_notify_pending = nil;
+            if (granted && pending) diri_notify_add(pending);
+            diri_os_notify_refresh_status();
+        });
+    }];
+}
+
 bool diri_os_notify_setup(bool request_auth) {
     diri_alerts_watch_occlusion();
     UNUserNotificationCenter *c = diri_notify_center();
@@ -4754,45 +4815,134 @@ bool diri_os_notify_setup(bool request_auth) {
     if (!g_notify_delegate) {
         g_notify_delegate = [DiriNotifyDelegate new];
         c.delegate = g_notify_delegate;
+        // Coming back to Diri is when a permission changed in System Settings shows up.
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            (void)note;
+            diri_os_notify_refresh_status();
+        }];
+        diri_os_notify_refresh_status();
     }
-    if (request_auth && !g_notify_auth_requested) {
-        g_notify_auth_requested = YES;
-        [c requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionBadge)
-                         completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
-    }
+    if (request_auth) diri_os_notify_request_auth();
     return true;
 }
 
-void diri_os_notify_post(const char *thread_id, const char *title, const char *body) {
+static NSString *diri_notify_str(const char *s) {
+    if (!s) return @"";
+    return [NSString stringWithUTF8String:s] ?: @"";
+}
+
+void diri_os_notify_post(const char *ident, const char *thread_id, const char *title, const char *body) {
     UNUserNotificationCenter *c = diri_notify_center();
-    if (!c || !thread_id) return;
+    if (!c || !ident || !ident[0]) return;
+    if (g_notify_auth == UNAuthorizationStatusDenied) return;
     Class content_cls = NSClassFromString(@"UNMutableNotificationContent");
     Class request_cls = NSClassFromString(@"UNNotificationRequest");
     if (!content_cls || !request_cls) return;
     UNMutableNotificationContent *content = [content_cls new];
-    content.title = title ? [NSString stringWithUTF8String:title] ?: @"" : @"";
-    content.body = body ? [NSString stringWithUTF8String:body] ?: @"" : @"";
-    content.userInfo = @{ @"thread_id": [NSString stringWithUTF8String:thread_id] ?: @"" };
-    content.threadIdentifier = diri_notify_ident(thread_id);
-    // Same identifier per thread: a newer alert replaces the older one instead of stacking.
-    UNNotificationRequest *req = [request_cls requestWithIdentifier:diri_notify_ident(thread_id) content:content trigger:nil];
-    [c addNotificationRequest:req withCompletionHandler:nil];
+    content.title = diri_notify_str(title);
+    content.body = diri_notify_str(body);
+    NSString *tid = diri_notify_str(thread_id);
+    content.userInfo = @{ @"thread_id": tid };
+    // Grouped per session in Notification Center. Diri plays its own sound (one per burst, chosen
+    // per event in Settings), so the banner itself is silent.
+    content.threadIdentifier = tid.length > 0 ? tid : diri_notify_str(ident);
+    // Same identifier per session: a newer alert replaces the older one instead of stacking.
+    UNNotificationRequest *req = [request_cls requestWithIdentifier:diri_notify_str(ident) content:content trigger:nil];
+    if (diri_notify_can_deliver(g_notify_auth)) {
+        diri_notify_add(req);
+    } else {
+        // Undecided (or not read yet): ask once, deliver the latest alert if allowed.
+        g_notify_pending = req;
+        if (!g_notify_auth_requested && g_notify_auth != -1) diri_os_notify_request_auth();
+        else if (g_notify_auth == -1) {
+            // Status not read yet: read it, then either deliver or ask.
+            UNUserNotificationCenter *cc = c;
+            [cc getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+                int32_t s = (int32_t)st.authorizationStatus;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    g_notify_auth = s;
+                    if (diri_notify_can_deliver(s)) {
+                        UNNotificationRequest *p = g_notify_pending;
+                        g_notify_pending = nil;
+                        diri_notify_add(p);
+                    } else if (s == UNAuthorizationStatusNotDetermined) {
+                        diri_os_notify_request_auth();
+                    } else {
+                        g_notify_pending = nil;
+                    }
+                    diri_notify_wake();
+                });
+            }];
+        }
+    }
 }
 
-void diri_os_notify_remove(const char *thread_id) {
+void diri_os_notify_remove(const char *ident) {
     UNUserNotificationCenter *c = diri_notify_center();
-    if (!c || !thread_id) return;
-    [c removeDeliveredNotificationsWithIdentifiers:@[ diri_notify_ident(thread_id) ]];
+    if (!c || !ident) return;
+    NSString *s = diri_notify_str(ident);
+    if (g_notify_pending && [g_notify_pending.identifier isEqualToString:s]) g_notify_pending = nil;
+    [c removeDeliveredNotificationsWithIdentifiers:@[ s ]];
+}
+
+bool diri_os_notify_sound_muted_by_system(void) {
+    return g_notify_sound_setting_off;
+}
+
+void diri_os_open_notification_settings(void) {
+    if (!diri_alerts_live()) return;
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+    NSString *u = [NSString stringWithFormat:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=%@", bid];
+    NSURL *url = [NSURL URLWithString:u];
+    if (!url || ![[NSWorkspace sharedWorkspace] openURL:url]) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension"]];
+    }
+}
+
+// System Sound Services: plays at the user's alert volume on the sound-effects output device,
+// like any macOS alert. AudioToolbox is resolved at runtime so nothing new is linked.
+typedef int32_t (*DiriCreateSoundFn)(CFURLRef, uint32_t *);
+typedef void (*DiriPlaySoundFn)(uint32_t);
+
+void diri_os_play_sound(const char *name) {
+    if (!diri_alerts_live() || !name || !name[0]) return;
+    static DiriCreateSoundFn create_fn = NULL;
+    static DiriPlaySoundFn play_fn = NULL;
+    static NSMutableDictionary<NSString *, NSNumber *> *ids = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+        if (h) {
+            create_fn = (DiriCreateSoundFn)dlsym(h, "AudioServicesCreateSystemSoundID");
+            play_fn = (DiriPlaySoundFn)dlsym(h, "AudioServicesPlaySystemSound");
+        }
+        ids = [NSMutableDictionary new];
+    });
+    NSString *n = diri_notify_str(name);
+    // Names only: never a path, so a pref can't point anywhere but the system sound folder.
+    if (n.length == 0 || n.length > 32 || [n rangeOfString:@"/"].location != NSNotFound || [n hasPrefix:@"."]) return;
+    if (!create_fn || !play_fn) {
+        NSSound *s = [NSSound soundNamed:n];
+        if (s) { [s stop]; [s play]; }
+        return;
+    }
+    NSNumber *sid = ids[n];
+    if (!sid) {
+        NSString *path = [NSString stringWithFormat:@"/System/Library/Sounds/%@.aiff", n];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+        uint32_t out = 0;
+        if (create_fn((__bridge CFURLRef)[NSURL fileURLWithPath:path], &out) != 0 || out == 0) return;
+        sid = @(out);
+        ids[n] = sid;
+    }
+    play_fn(sid.unsignedIntValue);
 }
 
 void diri_os_play_alert_sound(void) {
-    if (!diri_alerts_live()) return;
-    NSSound *s = [NSSound soundNamed:@"Glass"];
-    if (!s) s = [NSSound soundNamed:@"Tink"];
-    if (!s) return;
-    s.volume = 0.35f;
-    [s stop];
-    [s play];
+    diri_os_play_sound("Glass");
 }
 
 void diri_os_set_dock_badge(int32_t count) {
