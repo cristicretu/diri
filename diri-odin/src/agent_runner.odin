@@ -182,6 +182,7 @@ thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> strin
 	case .Claude: return t.claude_sid
 	case .Codex:  return t.codex_sid
 	case .Gemini: return t.gemini_sid
+	case .Acp:    return t.acp_sid
 	}
 	return ""
 }
@@ -201,6 +202,10 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 		if t.gemini_sid == sid do return
 		delete(t.gemini_sid)
 		t.gemini_sid = strings.clone(sid)
+	case .Acp:
+		if t.acp_sid == sid do return
+		delete(t.acp_sid)
+		t.acp_sid = strings.clone(sid)
 	}
 }
 
@@ -413,6 +418,8 @@ build_provider_argv :: proc(
 		}
 		append(&argv, cstring("-p"))
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
+	case .Acp:
+		acp_append_argv(&argv, spec.id, allocator) // acp_catalog.odin; the prompt goes over JSON-RPC
 	}
 	append(&argv, nil)
 	return argv
@@ -666,6 +673,8 @@ parse_provider_stream_line :: proc(
 				ev.error_text = strings.clone(json_obj_str(obj, "error", "Gemini failed"), allocator)
 			}
 		}
+	case .Acp:
+		return ev, false // JSON-RPC, read by acp_driver.odin
 	}
 	return ev, true
 }

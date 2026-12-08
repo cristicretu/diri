@@ -22,7 +22,7 @@ import "core:sync"
 import "core:time"
 
 MODEL_KNOWN_CAP           :: 96
-MODEL_LISTED_PER_PROVIDER :: 8 // 3 providers * 8 == MAX_MODELS (mention autocomplete buffer)
+MODEL_LISTED_PER_PROVIDER :: 8 // providers * 8 == MAX_MODELS (mention autocomplete buffer)
 MODEL_CACHE_TTL_SECS      :: 60 * 60
 MODEL_RETRY_SECS          :: 5 * 60
 MODEL_PROBE_TIMEOUT       :: 20 * time.Second
@@ -78,6 +78,7 @@ model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
 	case .Claude: return 0
 	case .Codex:  return 1
 	case .Gemini: return 3
+	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
 	}
 	return 0
 }
@@ -103,7 +104,7 @@ model_bank_push :: proc(b: ^Model_Bank, e: Model_Entry) -> bool {
 		label    = string(st.label[:ln]),
 		short    = string(st.short[:sn]),
 		provider = e.provider,
-		logo_id  = model_logo_for_provider(e.provider),
+		logo_id  = e.provider == .Acp ? acp_logo_for_model(e.id) : model_logo_for_provider(e.provider),
 		efforts  = e.efforts,
 		default_effort = e.default_effort,
 	}
@@ -477,9 +478,61 @@ models_bank :: proc() -> ^Model_Bank {
 			b, _ = models_cache_decode(string(data), runtime.heap_allocator())
 		}
 		if b == nil do b = new(Model_Bank, runtime.heap_allocator())
+		b = models_bank_with_live_acp(b)
 	}
 	sync.atomic_store(&g_model_bank, b)
 	return b
+}
+
+// ACP agents are re-detected on every load (a few hundred stats, no processes), so a newly
+// installed agent shows without waiting for the hourly CLI probe (acp_catalog.odin).
+@(private = "file")
+models_bank_with_live_acp :: proc(old: ^Model_Bank) -> ^Model_Bank {
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider {
+		per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+		if p != .Acp do model_bank_entries(old, p, &per[p])
+	}
+	b := models_bank_with_live_acp_keep(old)
+	free(old, runtime.heap_allocator()) // not published yet: nothing points into it
+	return b
+}
+
+// Picker open: re-detect ACP agents (stats only) and publish a new bank only when the installed
+// set changed, so an agent installed a minute ago is pickable now. Main thread.
+models_reload_acp :: proc() -> bool {
+	cur := models_bank()
+	found := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	_ = acp_catalog_probe(&found)
+	have := 0
+	for i in 0 ..< cur.count do if cur.specs[i].provider == .Acp do have += 1
+	same := have == len(found)
+	if same {
+		for e in found {
+			hit := false
+			for i in 0 ..< cur.count do if cur.specs[i].id == e.id do hit = true
+			if !hit do same = false
+		}
+	}
+	if same do return false
+	sync.mutex_lock(&g_model_bank_mu)
+	b := models_bank_with_live_acp_keep(cur)
+	sync.atomic_store(&g_model_bank, b)
+	sync.mutex_unlock(&g_model_bank_mu)
+	return true
+}
+
+// As models_bank_with_live_acp, but the old bank stays alive: specs handed out point into it.
+@(private = "file")
+models_bank_with_live_acp_keep :: proc(old: ^Model_Bank) -> ^Model_Bank {
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider {
+		per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+		if p != .Acp do model_bank_entries(old, p, &per[p])
+	}
+	status := old.status
+	status[.Acp] = acp_catalog_probe(&per[.Acp])
+	return model_bank_build(&per, status, old.fetched_at, runtime.heap_allocator())
 }
 
 models_ensure_catalog :: proc() {
@@ -517,6 +570,7 @@ model_infer_provider :: proc(id: string) -> Agent_Provider {
 		return .Codex
 	}
 	if strings.has_prefix(low, "gemini") do return .Gemini
+	if strings.has_prefix(low, ACP_MODEL_PREFIX) do return .Acp // acp_catalog.odin
 	return .Claude
 }
 
@@ -561,6 +615,11 @@ model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	}
 	raw := model_intern(id)
 	p := model_infer_provider(raw)
+	if p == .Acp {
+		// An ACP agent not installed right now still runs under its own name (acp_catalog.odin).
+		lbl := acp_label_for_model(raw)
+		return Model_Spec{id = raw, label = lbl, short = lbl, provider = p, logo_id = acp_logo_for_model(raw)}
+	}
 	return Model_Spec{id = raw, label = raw, short = raw, provider = p, logo_id = model_logo_for_provider(p)}
 }
 
@@ -668,6 +727,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Claude] = models_probe_claude(&per[.Claude])
 	status[.Codex] = models_probe_codex(&per[.Codex])
 	status[.Gemini] = models_probe_agy(&per[.Gemini])
+	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {
@@ -720,6 +780,7 @@ model_provider_title :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Gemini: return "Gemini"
+	case .Acp:    return "Other agents"
 	}
 	return ""
 }
@@ -734,6 +795,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 		case .Claude: return "claude not installed"
 		case .Codex:  return "codex not installed"
 		case .Gemini: return "agy not installed"
+		case .Acp:    return "No other agents installed"
 		}
 	}
 	return ""
@@ -743,7 +805,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 models_picker_note_count :: proc() -> int {
 	b := models_bank()
 	n := 0
-	for p in Agent_Provider do if b.status[p] != .Ok do n += 1
+	for p in Agent_Provider do if b.status[p] != .Ok && p != .Acp do n += 1
 	return n
 }
 
@@ -751,7 +813,7 @@ draw_model_picker_notes :: proc(dl: ^Draw_List, popup_r: Rect, first_row: int, t
 	b := models_bank()
 	row := first_row
 	for p in Agent_Provider {
-		if b.status[p] == .Ok do continue
+		if b.status[p] == .Ok || p == .Acp do continue // no installed ACP agent: nothing to say
 		ir := Rect{popup_r.x + 6, popup_r.y + 6 + f32(row) * 32, popup_r.w - 12, 30}
 		logo := model_logo_for_provider(p)
 		draw_agent_logo(dl, logo, ir.x + 15.0, ir.y + 15.0, 13.5, th.text_muted)

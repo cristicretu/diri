@@ -18,6 +18,7 @@ PICKER_HEADER_H :: 24.0
 @(private = "file") g_picker_provider: Agent_Provider
 
 model_picker_open_reset :: proc(app: ^App_State) {
+	if models_reload_acp() do app.assistant_mode = model_index_by_id(model_selected_id()) // acp_catalog.odin
 	g_picker_provider = model_current(app).provider
 }
 
@@ -38,13 +39,24 @@ model_picker_size :: proc(cat: []Model_Spec) -> (w, h: f32) {
 		opts: [16]Effort_Level
 		most_eff = max(most_eff, effort_options(m, &opts))
 	}
-	body := max(f32(most_rows) * PICKER_ROW, most_eff > 0 ? PICKER_HEADER_H + f32(most_eff) * PICKER_ROW : 0, f32(len(Agent_Provider)) * PICKER_RAIL_ROW)
+	rails := 0
+	for p in Agent_Provider do if picker_rail_shown(cat, p) do rails += 1
+	body := max(f32(most_rows) * PICKER_ROW, most_eff > 0 ? PICKER_HEADER_H + f32(most_eff) * PICKER_ROW : 0, f32(rails) * PICKER_RAIL_ROW)
 	return w, body + PICKER_PAD * 2
 }
 
 model_picker_provider :: proc(cat: []Model_Spec, roving: int) -> Agent_Provider {
 	if roving >= 0 && roving < len(cat) do return cat[roving].provider
 	return g_picker_provider
+}
+
+// Other agents (ACP, acp_catalog.odin) get a rail entry only when one is installed; the native
+// providers always show, with a note when their CLI is missing.
+@(private = "file")
+picker_rail_shown :: proc(cat: []Model_Spec, p: Agent_Provider) -> bool {
+	if p != .Acp do return true
+	for m in cat do if m.provider == .Acp do return true
+	return false
 }
 
 model_picker_rail_rect :: proc(popup: Rect, p: Agent_Provider) -> Rect {
@@ -88,7 +100,7 @@ model_picker_model_hit :: proc(popup: Rect, cat: []Model_Spec, roving: int, x, y
 // A rail click: highlight the selected model when it belongs to `p`, else its first model.
 model_picker_rail_hit :: proc(popup: Rect, cat: []Model_Spec, selected: int, x, y: f32) -> (roving: int, hit: bool) {
 	for p in Agent_Provider {
-		if !rect_contains(model_picker_rail_rect(popup, p), x, y) do continue
+		if !picker_rail_shown(cat, p) || !rect_contains(model_picker_rail_rect(popup, p), x, y) do continue
 		g_picker_provider = p
 		if selected >= 0 && selected < len(cat) && cat[selected].provider == p do return selected, true
 		return picker_row_model(cat, p, 0), true
@@ -113,6 +125,7 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, roving
 
 	// Rail
 	for p in Agent_Provider {
+		if !picker_rail_shown(cat, p) do continue
 		rr := model_picker_rail_rect(popup, p)
 		hov := rect_contains(rr, mx, my)
 		if p == prov do draw_rect(dl, rr, th.hover_fill, 9.0)
@@ -120,7 +133,11 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, roving
 		logo := model_logo_for_provider(p)
 		tint := b_has[p] ? agent_logo_tint(logo, th) : th.text_muted
 		if !b_has[p] do tint[3] *= 0.6
-		draw_agent_logo(dl, logo, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, 14.0, tint)
+		if p == .Acp {
+			draw_ui_icon(dl, .Dots_Horizontal, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, 15.0, p == prov ? th.text : th.text_secondary)
+		} else {
+			draw_agent_logo(dl, logo, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, 14.0, tint)
+		}
 	}
 	draw_rect(dl, Rect{popup.x + PICKER_RAIL_W, popup.y + 8, 1, popup.h - 16}, th.border)
 
@@ -136,7 +153,13 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, roving
 		ir := picker_row_rect(popup, k)
 		if mi == roving do draw_rect(dl, ir, th.hover_fill, 8.0)
 		active := mi == selected || mi == roving
-		draw_text_ellipsized(dl, cat[mi].label, ir.x + 10, ir, max(0, ir.w - 34), pt, active ? th.text : th.text_secondary, .Regular)
+		lx := ir.x + 10
+		if prov == .Acp {
+			// Each agent is its own product: its logo when Diri has one, else the name alone.
+			if cat[mi].logo_id >= 0 do draw_agent_logo(dl, cat[mi].logo_id, lx + 7.0, ir.y + ir.h * 0.5, 13.0, active ? agent_logo_tint(cat[mi].logo_id, th) : th.text_secondary)
+			lx += 22
+		}
+		draw_text_ellipsized(dl, cat[mi].label, lx, ir, max(0, ir.w - 34 - (lx - ir.x - 10)), pt, active ? th.text : th.text_secondary, .Regular)
 		if mi == selected do draw_check_icon(dl, ir.x + ir.w - 13.0, ir.y + ir.h * 0.5, th.text_secondary)
 	}
 

@@ -224,6 +224,7 @@ history_provider_agent :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Gemini: return .Gemini
+	case .Acp:    return .Generic
 	}
 	return .Claude
 }

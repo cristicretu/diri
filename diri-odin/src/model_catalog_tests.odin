@@ -128,7 +128,7 @@ test_models_cache_roundtrip :: proc(t: ^testing.T) {
 test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	per: [Agent_Provider][dynamic]Model_Entry
-	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Empty}
+	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Empty, .Acp = .Unavailable}
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 	models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator)
 	b := model_bank_build(&per, status, 1, context.temp_allocator)

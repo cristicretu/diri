@@ -52,6 +52,7 @@ Daemon_Job :: struct {
 	remote_eof_kill:     bool,
 	drain_only:          bool, // adopted from a handoff this build can't read: drain + reap only (daemon_handoff.odin)
 	limit:               Job_Limit, // usage limit seen in this turn (usage_limit.odin)
+	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
 }
 
 Daemon_Title_Job :: struct {
@@ -227,6 +228,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	delete(j.err_buf)
 	delete(j.remote_host)
 	delete(j.remote_sid)
+	acp_run_free(j)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
 }
 
@@ -402,7 +404,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			remote_chat_kill(d.jobs[ji].remote_host, d.jobs[ji].remote_sid)
 			d.jobs[ji].exited = true
 			d.jobs[ji].exit_code = -1
-		} else {
+		} else if !acp_job_cancel(d, &d.jobs[ji]) { // ACP: session/cancel first (acp_driver.odin)
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
@@ -439,6 +441,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 			append(&d.reap_pids, job.pid)
 		}
 	}
+	acp_job_withdraw(d, job)
 	ask_on_job_gone(d, job)
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
@@ -636,6 +639,7 @@ daemon_launch_thread_turn :: proc(
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
+	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
 
 	// Update thread metadata
@@ -739,6 +743,7 @@ daemon_launch_thread_turn :: proc(
 			}
 		case .Gemini:
 			// Agy inherits MCP servers from its config or --mcp-config
+		case .Acp: // MCP servers go in session/new (acp_driver.odin)
 		}
 	}
 
@@ -748,7 +753,7 @@ daemon_launch_thread_turn :: proc(
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := spec.provider == .Claude
+	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp
 	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt)
 	ask_apply_bin_override(spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
@@ -782,12 +787,24 @@ daemon_launch_thread_turn :: proc(
 		stdin_fd   = in_fd,
 	})
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
-	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
+	if spec.provider == .Acp {
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
+	} else if stdin_prompt {
+		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
+	}
 }
 
 // The same CLI turn on th.host (remote_chat.odin): no local MCP config, computer use, attachment
 // paths or work-tree checkpoint, since none of them exist there.
 daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
+	if spec.provider == .Acp { // acp_driver.odin runs local agents only
+		th.running = false
+		th.last_error = fmt.aprintf("%s runs on this Mac only", spec.label)
+		daemon_save_state(d)
+		daemon_broadcast_done(d, th, msg_idx)
+		daemon_broadcast_state(d)
+		return
+	}
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
@@ -1605,6 +1622,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "approval_hook_answer": // approval_hook.odin
+		daemon_handle_approval_hook_op(d, obj)
+
 	case "events_reset_taint":
 		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
 		ok_t := events_reset_thread_taint(d, tid)
@@ -1692,6 +1712,10 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
 	if job.drain_only do return
+	if job.provider == .Acp {
+		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin)
+		return
+	}
 	line := raw_line
 	if len(job.remote_host) > 0 {
 		line = remote_chat_clean_line(raw_line)
@@ -1847,6 +1871,7 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 }
 
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	acp_job_before_finish(d, job) // acp_driver.odin
 	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx >= 0 {
@@ -2279,6 +2304,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 	ji := 0
 	for ji < len(d.jobs) {
 		daemon_drain_job_pipes(d, &d.jobs[ji])
+		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
 		if !d.jobs[ji].exited && len(d.jobs[ji].remote_host) > 0 {
 			j := &d.jobs[ji]
 			if remote_chat_eof_tick(j) {

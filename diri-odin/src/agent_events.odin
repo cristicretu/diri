@@ -100,6 +100,8 @@ agent_events_line_may_match :: proc(provider: Agent_Provider, line: string) -> b
 		return strings.contains(line, "\"todo_list\"")
 	case .Gemini:
 		return false
+	case .Acp: // the session/update object itself (acp_driver.odin)
+		return strings.contains(line, "\"plan\"")
 	}
 	return false
 }
@@ -266,6 +268,31 @@ agent_events_parse_obj :: proc(provider: Agent_Provider, obj: json.Object, alloc
 		}
 		append(&out, ev)
 	case .Gemini:
+	case .Acp:
+		// ACP session/update {sessionUpdate:"plan", entries:[{content, priority, status}]}; each plan
+		// update is the whole list. `obj` is the JSON-RPC notification or the update itself.
+		obj := obj
+		if po, has_p := ae_obj(obj["params"] or_else nil); has_p {
+			if uo, has_u := ae_obj(po["update"] or_else nil); has_u do obj = uo
+		}
+		if json_obj_str(obj, "sessionUpdate", "") != "plan" do break
+		ev := Agent_Event{kind = .Todos}
+		ev.todos = make([dynamic]Agent_Todo, 0, 8, allocator)
+		if items, ok := ae_arr(obj, "entries"); ok {
+			for tv in items {
+				to, is_o := ae_obj(tv)
+				if !is_o do continue
+				text := strings.trim_space(json_obj_str(to, "content", ""))
+				if len(text) == 0 do continue
+				st := Agent_Todo_Status.Pending
+				switch json_obj_str(to, "status", "") {
+				case "in_progress": st = .In_Progress
+				case "completed":   st = .Completed
+				}
+				append(&ev.todos, Agent_Todo{text = strings.clone(text, allocator), status = st})
+			}
+		}
+		append(&out, ev)
 	}
 	return out[:]
 }
@@ -394,6 +421,7 @@ agent_events_ingest_wire :: proc(obj: json.Object) -> bool {
 	switch json_obj_str(obj, "provider", "") {
 	case "codex":  provider = .Codex
 	case "gemini": provider = .Gemini
+	case "acp":    provider = .Acp
 	}
 	evs := agent_events_parse_obj(provider, raw)
 	if len(evs) == 0 do return false
