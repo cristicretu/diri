@@ -186,6 +186,7 @@ typedef bool (*DiriFrameFn)(
 
 typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; uint64_t key; } DiriMark; // key: owner id (thread), stable across frames
 bool diri_os_marks_supported(void);
+double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 void diri_os_marks_test_attach(float w, float h);

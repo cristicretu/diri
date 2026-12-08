@@ -1,5 +1,6 @@
 package diri
 
+import "core:math"
 import "core:testing"
 
 // The working mark (the 3x3 matrix loader) animated by Core Animation instead of by frames.
@@ -43,6 +44,24 @@ g_ca_marks_test_view := false // tests: also hand marks to diri_os_marks_test_at
 // Owner of the loaders drawn next (sbg_draw_row sets it to the row's thread id), so a row's layer
 // follows the row when rows above it are inserted, removed or reordered.
 g_ca_mark_key: u64
+
+// The one clock every matrix loader takes its phase from: Core Animation's media time, sampled once
+// per frame (main.odin). The platform's layers align their animation to the same clock
+// (platform_macos.m, mark_build), so a loader drawn by frames (a hover or scroll frame, a menu over
+// it) and the same loader in a layer show the same dots at the same moment. Before, frames used the
+// app's own start time and layers used media time: every hover frame jumped the spinner to another
+// phase and the next idle frame jumped it back, which read as a restart. 0 = no clock yet (tests,
+// headless): the caller's elapsed seconds are used.
+g_loader_clock: f64
+
+// Radians into the loader's wave at the current clock. Wrapped in f64 before narrowing, so the
+// phase stays exact after days of uptime.
+loader_phase :: proc(elapsed_sec, speed: f32) -> f32 {
+	rate := 5.2 * f64(speed > 0.01 ? speed : 1.0)
+	if g_loader_clock <= 0 do return f32(f64(elapsed_sec) * rate)
+	period := 2.0 * math.PI / rate
+	return f32(math.mod(g_loader_clock, period) * rate)
+}
 
 ca_marks_frame_begin :: proc() {
 	g_ca_mark_count = 0

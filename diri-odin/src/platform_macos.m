@@ -3097,6 +3097,12 @@ bool diri_os_marks_supported(void) {
     return v != nil && v.window != nil && ![v isOffScreen];
 }
 
+// The clock both the Metal loader and these layers take their phase from (ca_marks.odin,
+// loader_phase): a loader handed between frames and Core Animation keeps its place.
+double diri_os_media_time(void) {
+    return CACurrentMediaTime();
+}
+
 static void mark_build(CALayer *box, const DiriMark *m, float z) {
     for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
     double period = 2.0 * M_PI / (5.2 * (m->speed > 0.01f ? m->speed : 1.0));
