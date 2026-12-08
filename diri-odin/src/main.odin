@@ -3067,8 +3067,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[2] = tr(loc, .Lang_ZH)
 		return 3, int(g_app.locale)
 	case .Followup_Mode:
-		out[0] = "Queue"
-		out[1] = "Steer"
+		out[0] = tr(loc, .Followup_Queue)
+		out[1] = tr(loc, .Followup_Steer)
 		return 2, g_app.followup_mode == .Steer ? 1 : 0
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
@@ -3643,14 +3643,14 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
 	for i in 0 ..< 6 {
-		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 84 + f32(i) * 36, rail_w - 24, 32}
+		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(i) * 36, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
 	for i in 0 ..< 4 {
-		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * 76, sel_w, sel_h}
+		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * SETTINGS_ROW_PITCH, sel_w, sel_h}
 	}
 
 	switch app.settings_tab {
@@ -3677,6 +3677,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
 	}
+	settings_simplify_geom(&sg)
 	return sg
 }
 
@@ -4760,6 +4761,7 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5456,6 +5458,11 @@ app_frame :: proc "c" (
 						for ri in 0 ..< set_g.row_count {
 							rk := set_g.row_kinds[ri]
 							rr := set_g.row_sel_r[ri]
+							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
+								settings_toggle_switch(&g_app, rk)
+								clicked_sel = true
+								break
+							}
 							if rk != .None && rect_contains(rr, ev.x, ev.y) {
 								g_app.settings_select = rk
 								g_app.settings_select_r = rr
@@ -7224,14 +7231,13 @@ app_frame :: proc "c" (
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, set_g.rail_r.y, 1, set_g.rail_r.h}, th.border)
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, .Medium)
-			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Section_App), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 56, set_g.rail_r.w - 32, 18}, set_g.rail_r.w - 32, 11.5, th.text_muted, .Regular)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, 16.0)
 			nav_titles := [6]string{
 				tr(g_app.locale, .Settings_General),
 				tr(g_app.locale, .Appearance),
-				"Usage",
-				"Events",
+				tr(g_app.locale, .Settings_Usage),
+				tr(g_app.locale, .Settings_Events),
 				tr(g_app.locale, .Settings_Notifications),
 				tr(g_app.locale, .Settings_About),
 			}
@@ -7292,107 +7298,74 @@ app_frame :: proc "c" (
 					{.Tip_Sidebar, "⌘B"},
 					{.Cmd_Toggle_Theme, "⌘⇧L"},
 				}
-				ry := set_g.pane_r.y + 78 + settings_content_shift(5)
-				for sc_item in shortcuts {
-					rr := Rect{px, ry, pw, 34}
-					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 96), 12.5, th.text_secondary, .Regular)
-					kw := max(42.0, measure_text(sc_item.k, 11.0, .Regular) + 16.0)
-					kr := Rect{px + pw - kw, ry + 5, kw, 22}
-					draw_rect(&dl, kr, th.hover_fill, 11.0, th.border, 1.0)
-					draw_text_center(&dl, sc_item.k, kr, 11.0, th.text_muted, .Regular)
-					draw_rect(&dl, Rect{px, ry + 34, pw, 1}, th.border)
-					ry += 35
-				}
-				// Sparkle 2 Auto-Update row at bottom of About tab!
-				ry += 10
+				// Version + update check first, then the shortcut list as plain rows.
+				ry := set_g.pane_r.y + 64
 				ubuf: [96]u8
 				ustatus := updater_status_text(&g_app.updater, ubuf[:])
-				draw_text_ellipsized(&dl, "Updates", px, Rect{px, ry, max(60, pw - 148), 20}, max(60, pw - 148), 13.0, th.text, .Regular)
-				draw_text_ellipsized(&dl, ustatus, px, Rect{px, ry + 20, max(60, pw - 148), 18}, max(60, pw - 148), 11.5, th.text_muted, .Regular)
-				ub_w: f32 = 138.0
-				ub_r := Rect{px + pw - ub_w, ry + 4, ub_w, 30}
+				ub_lbl := tr(g_app.locale, g_app.updater.status == .Checking ? .Updates_Checking : .Updates_Check)
+				ub_w := measure_text(ub_lbl, 12.5, .Regular) + 24.0
+				ub_r := Rect{px + pw - ub_w + 12, ry + 2, ub_w, 28} // ghost label lines up with the shortcut keys
 				g_app.settings_update_btn_r = ub_r
-				ub_lbl := (g_app.updater.status == .Checking) ? "Checking…" : "Check for updates…"
-				draw_ff_button(&dl, ub_r, ub_lbl, .Outline, &th, .Compact, is_top && rect_contains(ub_r, mx, my), false, false)
+				draw_text_ellipsized(&dl, ustatus, px, Rect{px, ry, max(60, pw - ub_w - 16), 32}, max(60, pw - ub_w - 16), 13.0, th.text_secondary, .Regular)
+				draw_ff_button(&dl, ub_r, ub_lbl, .Ghost, &th, .Compact, is_top && rect_contains(ub_r, mx, my), false, false)
+				ry += 56
+				draw_text_ellipsized(&dl, tr(g_app.locale, .Shortcuts_Title), px, Rect{px, ry, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+				ry += 28
+				for sc_item in shortcuts {
+					rr := Rect{px, ry, pw, 30}
+					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 120), 13.0, th.text_secondary, .Regular)
+					draw_text_right(&dl, sc_item.k, rr, 0, 12.5, th.text_muted, .Regular)
+					ry += 30
+				}
 			} else {
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
-				// Dynamic rows (2 on General/Notifications, 4 on Appearance including Theme & Surface Tint!)
-				last_row_y := set_g.pane_r.y + 88.0
+				// Rows: title left, select or switch right, hairline between rows.
+				row_base := set_g.pane_r.y + 96 + settings_content_shift(g_app.settings_tab)
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
-					last_row_y = sr.y + 68.0
-					rt, rd, rv: string
-					switch rk {
-					case .None:
-					case .Sidebar_Side:
-						rt = tr(g_app.locale, .Sidebar_Side)
-						rv = tr(g_app.locale, g_app.sidebar_side == .Right ? .Side_Right : .Side_Left)
-					case .Language:
-						rt = tr(g_app.locale, .Language)
-						lang_keys := [3]Str_Id{.Lang_EN, .Lang_ES, .Lang_ZH}
-						rv = tr(g_app.locale, lang_keys[int(g_app.locale)])
-					case .Followup_Mode:
-						rt = "Follow-up messages"
-						rd = "When you send while an agent is working"
-						rv = g_app.followup_mode == .Steer ? "Steer" : "Queue"
-					case .Theme:
-						rt = tr(g_app.locale, .Theme_Mode)
-						rv = tr(g_app.locale, g_app.dark_mode ? .Theme_Dark : .Theme_Light)
-					case .Palette:
-						rt = tr(g_app.locale, .Theme_Palette)
-						p_keys := [6]Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
-						rv = tr(g_app.locale, p_keys[int(g_app.theme_preset)])
-					case .Surface_Tint:
-						rt = tr(g_app.locale, .Surface_Tint)
-						rd = tr(g_app.locale, .Desc_Surface_Tint)
-						rv = tr(g_app.locale, g_app.tint_surfaces ? .Val_On : .Val_Off)
-					case .Density:
-						rt = tr(g_app.locale, .Density_Label)
-						rv = tr(g_app.locale, g_app.size_tier == .Compact ? .Density_Compact : .Density_Default)
-					case .Alerts:
-						rt = tr(g_app.locale, .Notify_Alerts)
-						rd = tr(g_app.locale, .Desc_Alerts)
-						rv = tr(g_app.locale, g_app.alerts_on ? .Val_On : .Val_Off)
-					case .Sounds:
-						rt = tr(g_app.locale, .Notify_Sounds)
-						rd = tr(g_app.locale, .Desc_Sounds)
-						rv = tr(g_app.locale, g_app.sounds_on ? .Val_Subtle : .Val_Off)
-					case .Auto_Speak:
-						rt = "Read replies aloud"
-						rd = "Read each finished reply aloud."
-						rv = tr(g_app.locale, g_app.voice.auto_speak_enabled ? .Val_On : .Val_Off)
-					}
-
+					by := row_base + f32(ri) * SETTINGS_ROW_PITCH
+					rt, rtip := settings_row_label(&g_app, rk)
 					text_max := max(60.0, (sr.x - 16) - px)
-					ry_top := settings_row_title_y(sr, len(rd) > 0)
-					draw_text_ellipsized(&dl, rt, px, Rect{px, ry_top, text_max, 20}, text_max, 13.5, th.text, .Regular)
-					if len(rd) > 0 do draw_text_ellipsized(&dl, rd, px, Rect{px, ry_top + 22, text_max, 18}, text_max, 12.0, th.text_muted, .Regular)
-					r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
-					draw_ff_select_trigger(&dl, sr, rv, r_open, is_top && rect_contains(sr, mx, my), false, &th)
+					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
+					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
+					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
+					s_hov := is_top && rect_contains(sr, mx, my)
+					if settings_kind_is_switch(rk) {
+						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
+					} else {
+						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
+						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
+					}
 					if ri < set_g.row_count - 1 {
-						draw_rect(&dl, Rect{px, sr.y + 52, pw, 1}, th.border)
+						draw_rect(&dl, Rect{px, by + 47, pw, 1}, th.border)
 					}
 				}
-				// Diri Computer Use row on General tab (universal MCP + verified cua-driver installer!)
+				// Computer use on General: one line, and an action only while there is one to take.
 				if g_app.settings_tab == 0 {
-					draw_rect(&dl, Rect{px, last_row_y - 14, pw, 1}, th.border)
-					cbuf: [96]u8
-					cstatus := computer_use_status_text(&g_app.computer_use, cbuf[:])
-					draw_text_ellipsized(&dl, "Computer use", px, Rect{px, last_row_y, max(60, pw - 140), 20}, max(60, pw - 140), 13.5, th.text, .Regular)
-					draw_text_ellipsized(&dl, cstatus, px, Rect{px, last_row_y + 22, max(60, pw - 140), 18}, max(60, pw - 140), 12.0, th.text_muted, .Regular)
-					cb_w: f32 = 128.0
-					cb_r := Rect{px + pw - cb_w, last_row_y + 4, cb_w, 30}
-					g_app.settings_cua_btn_r = cb_r
-					cb_lbl := "Install"
-					switch g_app.computer_use.status {
-					case .Ready:       cb_lbl = "Installed"
-					case .Downloading: cb_lbl = "Installing…"
-					case .Error:       cb_lbl = "Try again"
-					case .Not_Installed:
+					cy := row_base + f32(set_g.row_count) * SETTINGS_ROW_PITCH
+					draw_rect(&dl, Rect{px, cy - 13, pw, 1}, th.border)
+					cu_t := tr(g_app.locale, .Computer_Use)
+					cu_r := Rect{px, cy + 7, measure_text(cu_t, 13.5, .Regular) + 4, 20}
+					draw_text_ellipsized(&dl, cu_t, px, cu_r, max(60, pw - 160), 13.5, th.text, .Regular)
+					tip(cu_r, tr(g_app.locale, .Tip_Computer_Use), "", 40, !is_top)
+					cb_lbl := settings_cua_action(&g_app)
+					if len(cb_lbl) == 0 {
+						cbuf: [96]u8
+						cstatus := g_app.computer_use.accessibility == .Denied || g_app.computer_use.screen_recording == .Denied ? computer_use_status_text(&g_app.computer_use, cbuf[:]) : tr(g_app.locale, .Cu_Installed)
+						draw_text_right(&dl, cstatus, Rect{px, cy, pw, 34}, 0, 12.5, th.text_muted, .Regular)
+					} else {
+						if g_app.computer_use.status == .Error {
+							cbuf: [96]u8
+							err_w := max(60, pw - 300)
+							draw_text_ellipsized(&dl, computer_use_status_text(&g_app.computer_use, cbuf[:]), px + 140, Rect{px + 140, cy + 7, err_w, 20}, err_w, 12.0, rgba_hex(0xEF4444), .Regular)
+						}
+						cb_w := measure_text(cb_lbl, 12.5, .Regular) + 28.0
+						cb_r := Rect{px + pw - cb_w, cy + 2, cb_w, 30}
+						g_app.settings_cua_btn_r = cb_r
+						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
-					draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 				}
 			}
 			dl.clip = old
