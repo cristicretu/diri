@@ -71,6 +71,9 @@ static uint32_t g_frame_serial = 0;
 static float g_backing_scale = 2.0f;
 
 static DiriFrameFn g_frame_fn = NULL;
+// >0 while app_frame runs. A modal (NSOpenPanel runModal) inside app_frame spins the run loop,
+// and the display link would re-enter app_frame with the same unconsumed events, replaying the click.
+static int g_frame_depth = 0;
 static DiriMetrics g_metrics = {0};
 static DiriFrameStats g_last_stats = {0};
 static double g_prev_frame_start_ms = 0.0;
@@ -1955,8 +1958,11 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     int32_t quad_count = 0;
     float bg[4] = {0};
     bool dark = g_dark_chrome;
+    if (g_frame_depth > 0) return;
+    g_frame_depth++;
     (void)g_frame_fn(_events, _ev_count, (float)sz.width / g_ui_zoom, (float)sz.height / g_ui_zoom, dt,
                      (DiriQuad *)[g_quad_buf contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
+    g_frame_depth--;
     _ev_count = 0;
 }
 
@@ -2299,6 +2305,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
 - (void)renderNow:(double)input_start_ms {
     @autoreleasepool {
     if (!g_frame_fn || !self.window) return;
+    if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
     if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
         g_ui_zoom = g_target_ui_zoom;
         if (g_atlas_tex) atlas_reset();
@@ -2338,12 +2345,14 @@ static void perform_titlebar_double_click(NSWindow *win) {
     bool dark = false;
 
     double t_app0 = now_ms();
+    g_frame_depth++;
     bool want_anim = g_frame_fn(
         _events, _ev_count,
         logical_w, logical_h, dt,
         quads, MAX_QUADS, &quad_count,
         bg, &dark, g_ime_rect
     );
+    g_frame_depth--;
     double t_app1 = now_ms();
     double t_drawable_wait = 0.0;
     _ev_count = 0;
