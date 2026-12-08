@@ -225,8 +225,14 @@ when ODIN_OS == .Darwin {
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_notify_setup            :: proc(request_auth: bool) -> bool ---
-		diri_os_notify_post             :: proc(thread_id, title, body: cstring) ---
-		diri_os_notify_remove           :: proc(thread_id: cstring) ---
+		diri_os_notify_post             :: proc(ident, thread_id, title, body: cstring) ---
+		diri_os_notify_remove           :: proc(ident: cstring) ---
+		diri_os_notify_request_auth     :: proc() ---
+		diri_os_notify_refresh_status   :: proc() ---
+		diri_os_notify_auth_status      :: proc() -> i32 ---
+		diri_os_notify_sound_muted_by_system :: proc() -> bool ---
+		diri_os_open_notification_settings :: proc() ---
+		diri_os_play_sound              :: proc(name: cstring) ---
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---

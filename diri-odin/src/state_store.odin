@@ -69,6 +69,8 @@ Store_Prefs :: struct {
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
+	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
+	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 }
 
 Store_Group :: struct {
@@ -252,6 +254,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.last_active_thread_id = ""
 	delete(p.theme_id)
 	p.theme_id = ""
+	delete(p.notify_sounds)
+	p.notify_sounds = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -425,6 +429,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
+	}
+	if p.notify_bg_only do strings.write_string(sb, ",\"notify_bg_only\":true")
+	if len(p.notify_sounds) > 0 {
+		strings.write_string(sb, ",\"notify_sounds\":")
+		json_write_str(sb, p.notify_sounds)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -693,6 +702,12 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	if tid != p.theme_id {
 		delete(p.theme_id)
 		p.theme_id = strings.clone(tid)
+	}
+	p.notify_bg_only = json_obj_bool(obj, "notify_bg_only", false)
+	ns := json_obj_str(obj, "notify_sounds", "")
+	if ns != p.notify_sounds {
+		delete(p.notify_sounds)
+		p.notify_sounds = strings.clone(ns)
 	}
 }
 

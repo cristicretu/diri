@@ -258,8 +258,15 @@ void diri_os_set_drop_accept(bool accept);
 
 // Agent alerts (no-ops unless running as the bundled app with a main window)
 bool diri_os_notify_setup(bool request_auth);
-void diri_os_notify_post(const char *thread_id, const char *title, const char *body);
-void diri_os_notify_remove(const char *thread_id);
+void diri_os_notify_post(const char *ident, const char *thread_id, const char *title, const char *body);
+void diri_os_notify_remove(const char *ident);
+void diri_os_notify_request_auth(void);
+void diri_os_notify_refresh_status(void);
+/* -2 unavailable (not the bundled app), -1 not read yet, else UNAuthorizationStatus */
+int32_t diri_os_notify_auth_status(void);
+bool diri_os_notify_sound_muted_by_system(void);
+void diri_os_open_notification_settings(void);
+void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
