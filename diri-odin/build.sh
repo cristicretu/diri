@@ -120,7 +120,9 @@ if [[ "${build_app}" -eq 1 ]]; then
     <integer>21600</integer>
 "
     fi
-    bundle_id="${DIRI_BUNDLE_ID:-com.diri.odin}" # tests use another id so they never share the app's prefs
+    # The two update settings: DIRI_BUNDLE_ID and DIRI_UPDATE_FEED_URL (above). Tests use another id
+    # so they never share the app's prefs; the build that replaces Diri 1.0 sets com.dirijor.diri.
+    bundle_id="${DIRI_BUNDLE_ID:-com.diri.odin}"
     cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
