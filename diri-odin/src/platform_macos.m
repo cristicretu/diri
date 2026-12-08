@@ -1934,6 +1934,59 @@ static NSArray<NSString *> *extract_pasteboard_paths(NSPasteboard *pb, NSString 
     return out;
 }
 
+// ── File drag payload (drop_overlay.odin decides the surface, copy and whether it takes the drop) ─
+static DiriDragPayload g_drag_payload;
+static uint32_t g_drag_gen = 0;
+static bool g_drop_accept = true;
+
+uint32_t diri_os_drag_payload(DiriDragPayload *out) {
+    if (out) *out = g_drag_payload;
+    return g_drag_gen;
+}
+
+void diri_os_set_drop_accept(bool accept) { g_drop_accept = accept; }
+
+// Same extensions as attachment_is_image (agent_runner.odin).
+static bool drag_path_is_image(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    return [@[@"png", @"jpg", @"jpeg", @"webp", @"gif", @"bmp", @"heic"] containsObject:ext];
+}
+
+static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
+    DiriDragPayload pl = {0};
+    if (!pb) return pl;
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]]
+                                               options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (urls.count == 0) {
+        if ([pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil) {
+            pl.items = 1;
+            pl.images = 1;
+            pl.raw_image = 1;
+        }
+        return pl;
+    }
+    pl.items = (int32_t)urls.count;
+    int warmed = 0;
+    NSUInteger n = 0;
+    for (NSURL *u in urls) {
+        if (++n > 64) break; // at most 32 paths are used; the rest only count
+        const char *cp = u.isFileURL ? u.path.fileSystemRepresentation : NULL;
+        int32_t probe = diri_os_probe_path(cp);
+        if (probe < 0) { pl.unreadable++; continue; }
+        if (probe == 2) { pl.folders++; continue; }
+        if (drag_path_is_image(u.path)) {
+            pl.images++;
+            // Start decoding now so the composer thumbnail is ready the frame the drop lands.
+            struct stat st;
+            if (warmed < 8 && stat(cp, &st) == 0 && st.st_size <= 64LL * 1024 * 1024) {
+                diri_os_image_slot(u.path.UTF8String, NULL, NULL, NULL, NULL, NULL, NULL);
+                warmed++;
+            }
+        }
+    }
+    return pl;
+}
+
 // Where a ⌘ key equivalent goes before AppKit's menu pass. 1 = the app (keyDown on the Metal view),
 // 0 = let AppKit continue: a focused web view gets its own editing keys, then the menu bar handles
 // the standard shortcuts (Edit items target the first responder, so ⌘C/⌘V/⌘X/⌘A/⌘Z reach whichever
@@ -2009,23 +2062,19 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    NSPasteboard *pb = [sender draggingPasteboard];
-    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]]
-                                               options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
-    NSInteger cnt = (NSInteger)urls.count;
-    if (cnt == 0) {
-        if ([pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil) cnt = 1;
-    }
-    if (cnt <= 0) return NSDragOperationNone;
+    if ([sender draggingSource] == self) return NSDragOperationNone; // never our own drags
+    DiriDragPayload pl = drag_payload_from_pasteboard([sender draggingPasteboard]);
+    if (pl.items <= 0) return NSDragOperationNone;
+    g_drag_payload = pl;
+    g_drag_gen++;
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
-    DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = (float)(p.x / g_ui_zoom), .y = (float)(p.y / g_ui_zoom), .key = (int32_t)cnt };
+    DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = (float)(p.x / g_ui_zoom), .y = (float)(p.y / g_ui_zoom), .key = (int32_t)pl.items };
     [self pushEvent:ev];
-    [self renderNow:now_ms()];
-    return NSDragOperationCopy;
+    [self renderNow:now_ms()]; // the frame resolves the surface under the pointer and sets g_drop_accept
+    return g_drop_accept ? NSDragOperationCopy : NSDragOperationNone;
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    double t0 = now_ms();
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
     float lx = (float)(p.x / g_ui_zoom);
     float ly = (float)(p.y / g_ui_zoom);
@@ -2036,9 +2085,8 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
         DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = lx, .y = ly, .key = 1 };
         [self pushEvent:ev];
     }
-    (void)t0;
     [self requestInputFrame];
-    return NSDragOperationCopy;
+    return g_drop_accept ? NSDragOperationCopy : NSDragOperationNone;
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
@@ -2056,6 +2104,12 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    if (!g_drop_accept) {
+        DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
+        [self pushEvent:ev];
+        [self renderNow:now_ms()];
+        return NO;
+    }
     NSArray<NSString *> *paths = extract_pasteboard_paths([sender draggingPasteboard], default_attachments_dir(), "drop");
     if (paths.count == 0) {
         DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };

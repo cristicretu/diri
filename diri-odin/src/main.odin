@@ -4658,9 +4658,11 @@ app_frame :: proc "c" (
 			g_app.drag_hover_active = true
 			g_app.drag_hover_x = ev.x
 			g_app.drag_hover_y = ev.y
+			drop_handle_update(ev.x, ev.y) // drop_overlay.odin
 
 		case .Drag_Leave:
 			g_app.drag_hover_active = false
+			drop_on_leave(&g_drop)
 
 		case .Notify_Open:
 			alerts_open_thread(&g_app, string(ev.text[:clamp(ev.text_len, 0, 64)]))
@@ -4669,38 +4671,13 @@ app_frame :: proc "c" (
 			g_app.drag_hover_active = false
 			dropped := make([dynamic]string, 0, 8, context.temp_allocator)
 			pbuf: [1024]u8
-			for di: i32 = 0; di < 16; di += 1 {
+			for di: i32 = 0; di < 64; di += 1 {
 				pn := diri_os_take_dropped_path(di, raw_data(pbuf[:]), i32(len(pbuf)))
 				if pn <= 0 do break
 				append(&dropped, strings.clone(string(pbuf[:pn]), context.temp_allocator))
 			}
 			diri_os_clear_dropped_paths()
-			if len(dropped) > 0 {
-				// Route drop directly to the Terminal PTY under cursor (single OR split pane!)
-				handled_term_drop := false
-				if active_si >= 0 {
-					sp := &g_app.splits[active_si]
-					for pi in 0 ..< sp.pane_count {
-						ai := sp.panes[pi]
-						pr := g_app.split_vis.pane_rects[pi]
-						if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal && rect_contains(pr, ev.x, ev.y) {
-							focus_split_pane(&g_app, active_si, pi)
-							_ = term_inject_dropped_paths(app_term_for_agent(&g_app, ai), dropped[:])
-							handled_term_drop = true
-							break
-						}
-					}
-				} else if active_is_term && rect_contains(term_vp, ev.x, ev.y) {
-					_ = term_inject_dropped_paths(app_term_for_agent(&g_app, g_app.active_agent), dropped[:])
-					handled_term_drop = true
-				}
-				if !handled_term_drop {
-					for dp in dropped {
-						_ = composer_add_attachment(&g_app, dp)
-					}
-					g_app.beh.focused_id = ID_COMPOSER_INPUT
-				}
-			}
+			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
@@ -7151,14 +7128,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Sheet)
-	// Translucent File/Image Drop Zone Overlay when dragging Finder files/images over window!
-	if g_app.drag_hover_active {
-		dz := rect_inset(sheet, 10.0)
-		dz_bg := th.dark ? Color{0.10, 0.12, 0.16, 0.52} : Color{0.94, 0.96, 1.0, 0.60}
-		draw_rect(&dl, dz, dz_bg, 14.0, th.status_active, 2.0)
-		lbl := active_is_term ? "Drop to insert file paths" : "Drop to attach"
-		draw_text_center(&dl, lbl, dz, 15.0, th.text, .Medium)
-	}
+	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
 	draw_split_drop_zone_preview(&dl, sheet, &g_app, &th)
