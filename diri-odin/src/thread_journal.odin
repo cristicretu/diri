@@ -99,7 +99,7 @@ journal_open :: proc(dir, name: string) -> i32 {
 }
 
 journal_close :: proc(fd: ^i32) {
-	if fd^ >= 0 do posix.close(posix.FD(fd^))
+	if fd^ > 0 do posix.close(posix.FD(fd^)) // 0 = a zero-valued struct, never ours
 	fd^ = -1
 }
 
@@ -328,6 +328,9 @@ Daemon_Journal :: struct {
 	last_flush:  time.Tick,
 	stats:       Journal_Stats,
 	replay_ms:   f64,
+	closed_fd:   i32, // closed.jsonl, opened on the first close
+	bg_count:    int, // threads closed while their agent works (closed_bg)
+	bg_order:    [dynamic]string, // their ids in close order, for ⌘⇧T
 }
 
 @(private = "file")
@@ -342,6 +345,9 @@ journal_daemon_close :: proc(d: ^Daemon) {
 	j := &d.journal
 	journal_close(&j.threads_fd)
 	journal_close(&j.stream_fd)
+	if j.closed_fd > 0 do journal_close(&j.closed_fd)
+	for s in j.bg_order do delete(s)
+	delete(j.bg_order)
 	for k, &v in j.turns {
 		delete(k)
 		jt_turn_destroy(&v)
@@ -349,7 +355,7 @@ journal_daemon_close :: proc(d: ^Daemon) {
 	delete(j.turns)
 	delete(j.pending_jid)
 	delete(j.dir)
-	j^ = {threads_fd = -1, stream_fd = -1}
+	j^ = {threads_fd = -1, stream_fd = -1, closed_fd = -1}
 }
 
 // Opens the journal next to state.json and replays it into the loaded snapshot.
@@ -374,6 +380,8 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 		_ = journal_append(j.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &j.stats)
 	}
 	if len(res.interrupted) > 0 do journal_sync(j.threads_fd, .Fsync, &j.stats)
+	for &th in d.state.threads do if th.closed_bg do j.bg_count += 1
+	journal_daemon_settle_bg(d) // closed while working, and the agent did not survive the restart
 	j.replay_ms = time.duration_milliseconds(time.tick_since(t0))
 	if res.changed {
 		fmt.eprintfln("diri daemon: journal restored %d sessions and %d messages (%d interrupted) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), j.replay_ms)
@@ -547,6 +555,7 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 // daemon_poll_jobs: bounded flush interval for streamed replies.
 journal_daemon_tick :: proc(d: ^Daemon) {
 	j := &d.journal
+	journal_daemon_settle_bg(d)
 	if !j.ready || len(d.jobs) == 0 do return
 	if time.duration_milliseconds(time.tick_since(j.last_flush)) < JOURNAL_FLUSH_MS do return
 	j.last_flush = time.tick_now()
@@ -597,9 +606,16 @@ journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
 	_ = journal_append(d.journal.threads_fd, journal_simple_line(closed ? "x" : "o", tid), .Fsync, &d.journal.stats)
 }
 
-// {"op":"journal_reopen"}: a conversation history found that the sidebar no longer has.
+// {"op":"journal_reopen"} and ⌘⇧T after a restart: a conversation the sidebar no longer has.
 journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
-	if len(tid) == 0 || store_find_thread(&d.state, tid) >= 0 {
+	if len(tid) == 0 do return
+	if ti := store_find_thread(&d.state, tid); ti >= 0 {
+		if d.state.threads[ti].closed_bg {
+			d.state.threads[ti].closed_bg = false
+			d.journal.bg_count = max(0, d.journal.bg_count - 1)
+			journal_daemon_closed(d, tid, false)
+			daemon_save_state(d)
+		}
 		daemon_broadcast_state(d)
 		return
 	}
@@ -615,14 +631,28 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 		return
 	}
 	if !d.journal.ready do return
+	journal_daemon_closed(d, tid, false)
+	// The snapshot taken at close holds everything, older messages included; the journal adds
+	// anything after it (or is the only record).
+	if snap, ok := journal_closed_snapshot(d.journal.dir, tid); ok {
+		snap.group_idx = snap.group_idx < len(d.state.groups) ? snap.group_idx : -1
+		snap.running = false
+		inject_at(&d.state.threads, 0, snap)
+	}
 	jr: Journal_Replay
 	journal_load(&jr, d.journal.dir, false)
-	defer journal_replay_destroy(&jr)
-	jt, ok := jr.by_id[tid]
-	if !ok || jt.dropped do return
-	th := journal_build_thread(jt, &d.state)
-	inject_at(&d.state.threads, 0, th)
-	journal_daemon_closed(d, tid, false)
+	running := make(map[string]bool, len(d.jobs) + 1, context.temp_allocator)
+	for &job in d.jobs do running[job.thread_id] = true
+	res := journal_apply(&jr, &d.state, running)
+	journal_replay_destroy(&jr)
+	for &it in res.interrupted {
+		_ = journal_append(d.journal.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &d.journal.stats)
+	}
+	if ti := store_find_thread(&d.state, tid); ti > 0 {
+		th := d.state.threads[ti]
+		ordered_remove(&d.state.threads, ti)
+		inject_at(&d.state.threads, 0, th)
+	}
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 }
@@ -655,6 +685,9 @@ Jr_Thread :: struct {
 	dropped:            bool, // its only messages turned out to belong to another thread id
 	msgs:               [dynamic]^Jr_Msg,
 	order:              int,
+	closed_at:          i64,
+	working:            bool,   // closed while its agent was still running
+	x_prompt:           string, // first prompt as recorded at close (sessions older than the journal)
 }
 
 Journal_Replay :: struct {
@@ -813,9 +846,23 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			}
 		}
 	case "x":
-		if t, ok := jr.by_id[tid]; ok do t.closed = true
+		t := jr_thread(jr, tid)
+		t.closed = true
+		t.closed_at = ts
+		t.updated = max(t.updated, ts)
+		t.working = json_obj_bool(obj, "bg", false)
+		if v := json_obj_str(obj, "title", ""); len(v) > 0 do t.title = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "prompt", ""); len(v) > 0 do t.x_prompt = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "m", ""); len(v) > 0 && len(t.model) == 0 do t.model = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "g", ""); len(v) > 0 && len(t.group_path) == 0 do t.group_path = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "cwd", ""); len(v) > 0 && len(t.cwd) == 0 do t.cwd = strings.clone(v, jr.alloc)
+		keys := [3]string{"cs", "xs", "gs"}
+		for k, i in keys do if v := json_obj_str(obj, k, ""); len(v) > 0 do t.sids[i] = strings.clone(v, jr.alloc)
 	case "o":
-		if t, ok := jr.by_id[tid]; ok do t.closed = false
+		if t, ok := jr.by_id[tid]; ok {
+			t.closed = false
+			t.working = false
+		}
 	}
 }
 
@@ -1028,7 +1075,7 @@ journal_history_rows :: proc(dir: string, out: ^[dynamic]Hist_Row, allocator: me
 	defer journal_replay_destroy(&jr)
 	n := 0
 	for jt in jr.threads {
-		if jt.dropped || len(jt.msgs) == 0 do continue
+		if jt.dropped || (len(jt.msgs) == 0 && !jt.closed) do continue
 		first := ""
 		for m in jt.msgs {
 			if m.from_user && len(m.text) > 0 {
@@ -1036,11 +1083,14 @@ journal_history_rows :: proc(dir: string, out: ^[dynamic]Hist_Row, allocator: me
 				break
 			}
 		}
+		if len(first) == 0 do first = jt.x_prompt
 		if len(strings.trim_space(first)) == 0 do continue
 		r: Hist_Row
 		r.kind = .Diri_Chat
 		r.origin = .Gui
 		r.journal = true
+		r.closed = jt.closed
+		r.working = jt.closed && jt.working
 		r.agent = len(jt.model) > 0 ? history_provider_agent(model_spec_by_id(jt.model).provider) : .Shell
 		r.ts = max(jt.updated, jt.created)
 		r.key = strings.clone(jt.id, allocator)
@@ -1065,4 +1115,200 @@ journal_default_dir :: proc(allocator := context.temp_allocator) -> string {
 	} else {
 		return journal_dir_for_state(diri_default_state_path(context.temp_allocator), allocator)
 	}
+}
+
+// ── Closing never deletes ────────────────────────────────────────────────────
+//
+// ⌘W, ✕ and bulk close write the whole thread to closed.jsonl and an `x` record (title, first
+// prompt, ids) to threads.jsonl before it leaves the sidebar. History and search keep it, ⌘⇧T
+// reopens it after any restart (the in-memory ⌘Z stack is only the fast path).
+//
+// A session closed while its agent works is not stopped: it is hidden from the apps
+// (`closed_bg`), keeps streaming into the journal, and moves to closed when the turn ends.
+// Only Stop kills an agent.
+
+JOURNAL_CLOSED_FILE :: "closed.jsonl"
+
+@(private = "file")
+journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
+	tmp: Store_State
+	tmp.version = 1
+	tmp.threads = make([dynamic]Store_Thread, 0, 1, context.temp_allocator)
+	append(&tmp.threads, th^) // shallow: written, never destroyed
+	tmp.threads[0].closed_bg = false
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	store_state_write_json(&sb, &tmp, false)
+	return strings.to_string(sb)
+}
+
+// Snapshot + `x` record. `working` = its agent is still running.
+journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool) {
+	j := &d.journal
+	if !j.ready do return
+	if j.closed_fd <= 0 do j.closed_fd = journal_open(j.dir, JOURNAL_CLOSED_FILE)
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"r\":\"c\",\"th\":")
+	json_write_str(&sb, th.id)
+	fmt.sbprintf(&sb, ",\"ts\":%d,\"state\":", diri_now_unix())
+	strings.write_string(&sb, journal_thread_state_json(th))
+	strings.write_byte(&sb, '}')
+	_ = journal_append(j.closed_fd, strings.to_string(sb), .Fsync, &j.stats)
+
+	first := ""
+	for &m in th.messages {
+		if m.from_user && len(strings.trim_space(m.text)) > 0 {
+			first = m.text
+			break
+		}
+	}
+	gpath := ""
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
+	meta: strings.Builder
+	strings.builder_init(&meta, context.temp_allocator)
+	jw_kv(&meta, "title", th.title)
+	jw_kv(&meta, "prompt", history_one_line(first, HIST_PROMPT_CLIP))
+	jw_kv(&meta, "m", th.model_id)
+	jw_kv(&meta, "g", gpath)
+	jw_kv(&meta, "cwd", th.cwd)
+	jw_kv(&meta, "cs", th.claude_sid)
+	jw_kv(&meta, "xs", th.codex_sid)
+	jw_kv(&meta, "gs", th.gemini_sid)
+	if working do strings.write_string(&meta, ",\"bg\":true")
+	_ = journal_append(j.threads_fd, journal_simple_line("x", th.id, strings.to_string(meta)), .Fsync, &j.stats)
+}
+
+@(private = "file")
+journal_push_undo :: proc(d: ^Daemon, orig_idx: int, th: Store_Thread) {
+	if len(d.closed_undo) >= 16 { // the full thread is on disk: dropping the memory copy loses nothing
+		store_thread_destroy(&d.closed_undo[0].thread)
+		ordered_remove(&d.closed_undo, 0)
+	}
+	append(&d.closed_undo, Closed_Thread_Entry{orig_idx = orig_idx, thread = th})
+}
+
+// Closes threads[i]. Returns true when it stays in d.state.threads (agent still working).
+journal_daemon_close_at :: proc(d: ^Daemon, i: int) -> (kept: bool) {
+	th := &d.state.threads[i]
+	if th.closed_bg do return true
+	working := daemon_find_job(d, th.id) >= 0
+	journal_daemon_close_record(d, th, working)
+	if working {
+		th.closed_bg = true
+		th.updated_at = diri_now_unix()
+		d.journal.bg_count += 1
+		append(&d.journal.bg_order, strings.clone(th.id))
+		return true
+	}
+	moved := th^
+	moved.running = false
+	ordered_remove(&d.state.threads, i)
+	journal_push_undo(d, i, moved)
+	return false
+}
+
+// {"op":"delete_thread"} / redo: close one session. False when there is no such session.
+journal_daemon_close_thread :: proc(d: ^Daemon, tid: string) -> bool {
+	ti := store_find_thread(&d.state, tid)
+	if ti < 0 do return false
+	_ = journal_daemon_close_at(d, ti)
+	return true
+}
+
+// A session closed while working whose agent is done: now it is an ordinary closed session.
+journal_daemon_settle_bg :: proc(d: ^Daemon) {
+	if d.journal.bg_count <= 0 do return
+	n := 0
+	i := 0
+	changed := false
+	for i < len(d.state.threads) {
+		th := &d.state.threads[i]
+		if !th.closed_bg {
+			i += 1
+			continue
+		}
+		if daemon_find_job(d, th.id) >= 0 {
+			n += 1
+			i += 1
+			continue
+		}
+		th.closed_bg = false
+		th.running = false
+		journal_daemon_close_record(d, th, false) // final snapshot, with the whole reply
+		moved := th^
+		ordered_remove(&d.state.threads, i)
+		journal_push_undo(d, i, moved)
+		changed = true
+	}
+	d.journal.bg_count = n
+	if changed do daemon_save_state(d)
+}
+
+// ⌘⇧T. A session still working in the background comes back first; then the ⌘Z stack
+// (returns false so the caller pops it); with an empty stack, the newest closed session on disk.
+journal_daemon_restore_closed :: proc(d: ^Daemon) -> bool {
+	best := -1
+	for len(d.journal.bg_order) > 0 && best < 0 {
+		id := pop(&d.journal.bg_order)
+		if ti := store_find_thread(&d.state, id); ti >= 0 && d.state.threads[ti].closed_bg do best = ti
+		delete(id)
+	}
+	if best < 0 { // after a restart: newest first
+		for &th, i in d.state.threads {
+			if th.closed_bg && (best < 0 || th.updated_at > d.state.threads[best].updated_at) do best = i
+		}
+	}
+	if best >= 0 {
+		th := &d.state.threads[best]
+		th.closed_bg = false
+		d.journal.bg_count = max(0, d.journal.bg_count - 1)
+		journal_daemon_closed(d, th.id, false)
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return true
+	}
+	if len(d.closed_undo) > 0 || !d.journal.ready do return false
+	jr: Journal_Replay
+	journal_load(&jr, d.journal.dir, true)
+	newest: ^Jr_Thread
+	for jt in jr.threads {
+		if !jt.closed || store_find_thread(&d.state, jt.id) >= 0 do continue
+		if newest == nil || jt.closed_at >= newest.closed_at do newest = jt
+	}
+	tid := newest != nil ? strings.clone(newest.id, context.temp_allocator) : ""
+	journal_replay_destroy(&jr)
+	if len(tid) == 0 do return false
+	journal_daemon_reopen(d, tid)
+	return true
+}
+
+// The newest snapshot of `tid` in closed.jsonl, parsed. ok=false when there is none.
+journal_closed_snapshot :: proc(dir, tid: string) -> (th: Store_Thread, ok: bool) {
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s", dir, JOURNAL_CLOSED_FILE), context.allocator)
+	if err != nil do return
+	defer delete(data)
+	needle := fmt.tprintf("{{\"r\":\"c\",\"th\":\"%s\"", tid)
+	text := string(data)
+	last := ""
+	for len(text) > 0 {
+		nl := strings.index_byte(text, '\n')
+		line := nl < 0 ? text : text[:nl]
+		text = nl < 0 ? "" : text[nl + 1:]
+		if strings.has_prefix(line, needle) do last = line
+	}
+	if len(last) == 0 do return
+	val, perr := json.parse(transmute([]u8)last, allocator = context.temp_allocator)
+	if perr != .None do return
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return
+	so, is_so := obj["state"].(json.Object)
+	if !is_so do return
+	tmp: Store_State
+	store_state_init(&tmp)
+	defer store_state_destroy(&tmp)
+	if !store_state_parse_obj(so, &tmp) || len(tmp.threads) == 0 do return
+	th = tmp.threads[0]
+	ordered_remove(&tmp.threads, 0) // moved out
+	return th, true
 }

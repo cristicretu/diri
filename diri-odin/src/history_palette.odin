@@ -616,6 +616,9 @@ history_subtitle :: proc(r: ^Hist_Row, home: string, loc: Locale, buf: []u8) -> 
 	} else if r.kind == .Transcript {
 		strings.write_string(&b, "  ·  ")
 		strings.write_string(&b, tr(loc, .History_Not_In_Diri))
+	} else if r.journal && (r.closed || r.working) {
+		strings.write_string(&b, "  ·  ")
+		strings.write_string(&b, tr(loc, r.working ? .History_Still_Working : .History_Closed))
 	}
 	return strings.to_string(b)
 }

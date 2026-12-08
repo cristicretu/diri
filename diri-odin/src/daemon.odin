@@ -247,7 +247,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
-	store_state_write_json(&sb, &d.state, true)
+	store_state_write_json(&sb, &d.state, true, for_clients = true)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -1060,18 +1060,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "delete_thread":
 		tid := json_obj_str(obj, "thread_id", "")
-		if ti := store_find_thread(&d.state, tid); ti >= 0 {
-			daemon_stop_thread(d, tid)
-			moved := d.state.threads[ti]
-			moved.running = false
-			ordered_remove(&d.state.threads, ti)
-			// Save full thread onto undo stack (capped at 16) so ⌘Z / ⌘⇧T restores full history!
-			if len(d.closed_undo) >= 16 {
-				store_thread_destroy(&d.closed_undo[0].thread)
-				ordered_remove(&d.closed_undo, 0)
-			}
-			append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
-			journal_daemon_closed(d, tid, true) // stays in history (thread_journal.odin)
+		// Never deletes, never stops a working agent: on disk, in history, ⌘⇧T (thread_journal.odin).
+		if journal_daemon_close_thread(d, tid) {
 			for rid in d.closed_redo do delete(rid)
 			clear(&d.closed_redo)
 			daemon_save_state(d)
@@ -1082,7 +1072,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		journal_daemon_reopen(d, json_obj_str(obj, "thread_id", ""))
 
 	case "restore_closed":
-		if len(d.closed_undo) > 0 {
+		if journal_daemon_restore_closed(d) {
+			// a session still working, or the newest closed one on disk (thread_journal.odin)
+		} else if len(d.closed_undo) > 0 {
 			entry := pop(&d.closed_undo)
 			if entry.thread.group_idx >= 0 {
 				if len(d.state.groups) > 0 {
@@ -1108,17 +1100,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if len(d.closed_redo) > 0 {
 			rid := pop(&d.closed_redo)
 			defer delete(rid)
-			if ti := store_find_thread(&d.state, rid); ti >= 0 {
-				daemon_stop_thread(d, rid)
-				moved := d.state.threads[ti]
-				moved.running = false
-				ordered_remove(&d.state.threads, ti)
-				if len(d.closed_undo) >= 16 {
-					store_thread_destroy(&d.closed_undo[0].thread)
-					ordered_remove(&d.closed_undo, 0)
-				}
-				append(&d.closed_undo, Closed_Thread_Entry{orig_idx = ti, thread = moved})
-				journal_daemon_closed(d, rid, true)
+			if journal_daemon_close_thread(d, rid) {
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -1220,11 +1202,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			removed := false
 			i := 0
 			for i < len(d.state.threads) {
-				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived {
-					daemon_stop_thread(d, d.state.threads[i].id)
-					journal_daemon_closed(d, d.state.threads[i].id, true)
-					store_thread_destroy(&d.state.threads[i])
-					ordered_remove(&d.state.threads, i)
+				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived && !d.state.threads[i].closed_bg {
+					if journal_daemon_close_at(d, i) do i += 1 // closed, not stopped (thread_journal.odin)
 					removed = true
 				} else {
 					i += 1
@@ -1242,10 +1221,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			i := 0
 			for i < len(d.state.threads) {
 				if d.state.threads[i].group_idx == gidx {
-					daemon_stop_thread(d, d.state.threads[i].id)
-					journal_daemon_closed(d, d.state.threads[i].id, true)
-					store_thread_destroy(&d.state.threads[i])
-					ordered_remove(&d.state.threads, i)
+					if journal_daemon_close_at(d, i) { // still working: finishes without its project
+						d.state.threads[i].group_idx = -1
+						i += 1
+					}
 				} else {
 					if d.state.threads[i].group_idx > gidx {
 						d.state.threads[i].group_idx -= 1

@@ -240,7 +240,7 @@ test_journal_turn_end_and_before_end :: proc(t: ^testing.T) {
 	delete(th.messages[3].text)
 	th.messages[3].text = strings.clone("partial second")
 	d.journal.last_flush = {}
-	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-e"), msg_idx = 3, pid = -1})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-e"), msg_idx = 3, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 	journal_daemon_tick(&d)
 	jt_crash(&d)
 
@@ -279,7 +279,7 @@ test_journal_during_handoff :: proc(t: ^testing.T) {
 	delete(th.messages[1].text)
 	th.messages[1].text = strings.clone("streaming")
 	d.journal.last_flush = {}
-	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-h-c1"), msg_idx = 1, pid = -1})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-h-c1"), msg_idx = 1, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 	journal_daemon_tick(&d)
 	daemon_save_state(&d) // what the old daemon writes before exec
 	jt_crash(&d)
@@ -288,7 +288,7 @@ test_journal_during_handoff :: proc(t: ^testing.T) {
 	{
 		n: Daemon
 		jt_daemon(&n, dir)
-		append(&n.jobs, Daemon_Job{thread_id = strings.clone("t-h-c1"), msg_idx = 1, pid = -1})
+		append(&n.jobs, Daemon_Job{thread_id = strings.clone("t-h-c1"), msg_idx = 1, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 		res := journal_daemon_boot(&n, jdir)
 		testing.expect_value(t, len(res.interrupted), 0)
 		if nt := jt_thread(&n, "t-h-c1"); nt != nil do testing.expect_value(t, nt.last_error, "")
@@ -455,7 +455,7 @@ test_journal_write_budget :: proc(t: ^testing.T) {
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("go")})
 	append(&th.messages, Store_Message{text = strings.clone("")})
 	journal_daemon_turn_begin(&d, th, 0, 1)
-	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-s"), msg_idx = 1, pid = -1})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-s"), msg_idx = 1, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 	chunk := strings.repeat("streamed words ", 40, context.temp_allocator)
 	worst: time.Duration
 	total: time.Duration
@@ -530,4 +530,150 @@ test_gemini_history_index :: proc(t: ^testing.T) {
 	res: Search_Results
 	search_db_query(db, "computer use agent", &res)
 	testing.expect(t, res.older_count + res.msg_count > 0, "prompt is searchable")
+}
+
+@(private = "file")
+jt_history_row :: proc(dir, tid: string) -> (row: Hist_Row, ok: bool) {
+	rows := make([dynamic]Hist_Row, context.temp_allocator)
+	journal_history_rows(dir, &rows, context.temp_allocator)
+	for r in rows do if r.key == tid do return r, true
+	return
+}
+
+// ⌘W never deletes: the whole thread (even messages older than the journal) is on disk, in
+// history, and ⌘⇧T brings it back after the ⌘Z memory is gone.
+@(test)
+test_journal_close_never_deletes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("closeall")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	append(&d.state.groups, Store_Group{name = strings.clone("p"), path = strings.clone("/tmp/p")})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-legacy"), title = strings.clone("Old chat"), model_id = strings.clone("gemini-4-neon-high"), group_idx = 0, gemini_sid = strings.clone("conv-1")})
+	th := &d.state.threads[0]
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("a prompt from before the journal")})
+	append(&th.messages, Store_Message{text = strings.clone("its answer")})
+	daemon_handle_client_line(&d, -1, `{"op":"delete_thread","thread_id":"t-legacy"}`)
+	testing.expect(t, jt_thread(&d, "t-legacy") == nil, "gone from the sidebar")
+	testing.expect_value(t, len(d.closed_undo), 1)
+	jt_crash(&d) // the ⌘Z stack dies with the daemon
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	testing.expect(t, jt_thread(&n, "t-legacy") == nil, "closed stays closed after restart")
+	r, ok := jt_history_row(jdir, "t-legacy")
+	testing.expect(t, ok, "in history")
+	if ok {
+		testing.expect(t, r.closed && !r.working)
+		testing.expect_value(t, r.title, "Old chat")
+		testing.expect(t, strings.contains(r.prompt, "before the journal"), r.prompt)
+		testing.expect_value(t, r.sid, "conv-1")
+	}
+	daemon_handle_client_line(&n, -1, `{"op":"restore_closed"}`) // ⌘⇧T
+	rt := jt_thread(&n, "t-legacy")
+	testing.expect(t, rt != nil, "⌘⇧T reopens from disk")
+	if rt != nil {
+		testing.expect_value(t, len(rt.messages), 2)
+		testing.expect_value(t, rt.messages[1].text, "its answer")
+		testing.expect_value(t, rt.group_idx, 0)
+	}
+	r2, _ := jt_history_row(jdir, "t-legacy")
+	testing.expect(t, !r2.closed, "reopened")
+}
+
+// Closing a session whose agent works does not stop it: hidden from the apps, marked in history,
+// closed for real when the reply ends; ⌘⇧T brings it back meanwhile. Bulk close does the same.
+@(test)
+test_journal_close_while_working :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("closebg")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	defer jt_crash(&d)
+	append(&d.state.groups, Store_Group{name = strings.clone("p"), path = strings.clone("/tmp/p")})
+	for id in ([]string{"t-w1", "t-w2"}) {
+		append(&d.state.threads, Store_Thread{id = strings.clone(id), model_id = strings.clone("gemini-4-neon-high"), group_idx = 0, running = true})
+		th := &d.state.threads[len(d.state.threads) - 1]
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("long gemini prompt")})
+		append(&th.messages, Store_Message{text = strings.clone("")})
+		journal_daemon_turn_begin(&d, th, 0, 1)
+		append(&d.jobs, Daemon_Job{thread_id = strings.clone(id), msg_idx = 1, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
+	}
+
+	daemon_handle_client_line(&d, -1, `{"op":"delete_thread","thread_id":"t-w1"}`)
+	w1 := jt_thread(&d, "t-w1")
+	testing.expect(t, w1 != nil && w1.closed_bg, "kept while its agent works")
+	testing.expect(t, !d.jobs[0].stopped_by_user, "agent not stopped")
+	testing.expect(t, !strings.contains(daemon_build_state_event(&d), `"t-w1"`), "apps no longer list it")
+	r, ok := jt_history_row(jdir, "t-w1")
+	testing.expect(t, ok && r.working, "history marks it as still working")
+
+	daemon_handle_client_line(&d, -1, `{"op":"close_group_threads","group_idx":0}`)
+	w2 := jt_thread(&d, "t-w2")
+	testing.expect(t, w2 != nil && w2.closed_bg, "bulk close keeps it running too")
+	testing.expect(t, !d.jobs[1].stopped_by_user)
+
+	daemon_handle_client_line(&d, -1, `{"op":"restore_closed"}`) // ⌘⇧T while still working
+	w2 = jt_thread(&d, "t-w2")
+	testing.expect(t, w2 != nil && !w2.closed_bg, "newest background close comes back")
+
+	// t-w1's reply ends
+	if w1 = jt_thread(&d, "t-w1"); w1 != nil {
+		delete(w1.messages[1].text)
+		w1.messages[1].text = strings.clone("finished in the background")
+		w1.messages[1].worked_secs = 5
+		journal_daemon_turn_end(&d, w1, &d.jobs[0])
+	}
+	daemon_job_destroy(&d.jobs[0])
+	ordered_remove(&d.jobs, 0)
+	journal_daemon_tick(&d)
+	testing.expect(t, jt_thread(&d, "t-w1") == nil, "closed once the reply ended")
+	testing.expect_value(t, len(d.closed_undo), 1)
+	r, ok = jt_history_row(jdir, "t-w1")
+	testing.expect(t, ok && r.closed && !r.working)
+	snap, sok := journal_closed_snapshot(jdir, "t-w1")
+	testing.expect(t, sok, "final snapshot on disk")
+	if sok {
+		testing.expect_value(t, snap.messages[1].text, "finished in the background")
+		store_thread_destroy(&snap)
+	}
+
+	// Explicit Stop is the only thing that kills: still the old path.
+	daemon_handle_client_line(&d, -1, `{"op":"stop","thread_id":"t-w2"}`)
+	testing.expect(t, d.jobs[0].stopped_by_user, "Stop stops")
+}
+
+@(test)
+test_key_guard_drops_destructive_keys_after_focus :: proc(t: ^testing.T) {
+	g: Key_Guard
+	t0 := time.tick_now()
+	at :: proc(t0: time.Tick, ms: int) -> time.Tick { return time.tick_add(t0, time.Duration(ms) * time.Millisecond) }
+	mk :: proc(key: Key_Code, mods: u32) -> Event { return Event{kind = .Key_Down, key = key, mods = mods} }
+
+	_ = key_guard_step(&g, false, t0, nil) // launched, window not key yet
+	evs := []Event{mk(.W, MOD_CMD), mk(.Backspace, MOD_CMD), mk(.Delete, 0), mk(.A, 0), mk(.T, MOD_CMD)}
+	testing.expect_value(t, key_guard_step(&g, true, at(t0, 1000), evs), 3) // became key now: ⌘W 100 ms later
+	testing.expect_value(t, evs[0].kind, Event_Kind.None)
+	testing.expect_value(t, evs[1].kind, Event_Kind.None)
+	testing.expect_value(t, evs[2].kind, Event_Kind.None)
+	testing.expect_value(t, evs[3].kind, Event_Kind.Key_Down) // typing passes
+	testing.expect_value(t, evs[4].kind, Event_Kind.Key_Down)
+
+	evs2 := []Event{mk(.W, MOD_CMD)}
+	testing.expect_value(t, key_guard_step(&g, true, at(t0, 1200), evs2), 1) // 200 ms in
+	evs3 := []Event{mk(.W, MOD_CMD)}
+	testing.expect_value(t, key_guard_step(&g, true, at(t0, 1350), evs3), 0) // 350 ms: deliberate
+	testing.expect_value(t, evs3[0].kind, Event_Kind.Key_Down)
+
+	_ = key_guard_step(&g, false, at(t0, 5000), nil) // another app
+	evs4 := []Event{mk(.W, MOD_CMD)}
+	testing.expect_value(t, key_guard_step(&g, true, at(t0, 9000), evs4), 1) // back: guarded again
 }

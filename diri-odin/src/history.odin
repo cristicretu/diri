@@ -65,6 +65,8 @@ Hist_Row :: struct {
 	prompt:    string,         // first prompt, clipped
 	path:      string,         // transcript file
 	journal:   bool,           // from the conversation journal: closed or lost, reopened on Enter
+	closed:    bool,           // journal: closed on purpose (⌘W, ✕)
+	working:   bool,           // journal: closed while its agent was still working
 }
 
 HIST_PROMPT_CLIP :: 200

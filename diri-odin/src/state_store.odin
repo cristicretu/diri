@@ -220,6 +220,7 @@ Store_Thread :: struct {
 	remote_cwd:              string,
 	origin:                  string,
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
+	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 }
 
 Store_State :: struct {
@@ -347,6 +348,10 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
 
 diri_data_dir :: proc(allocator := context.allocator) -> string {
+	when ODIN_TEST { // tests never touch the person's ~/.diri-odin (MCP configs, journal, state)
+		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+		return fmt.aprintf("%s/diri-odin-test-data", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
+	}
 	home := os.get_env("HOME", context.temp_allocator)
 	if len(home) == 0 do return strings.clone("/tmp/.diri-odin", allocator)
 	return fmt.aprintf("%s/.diri-odin", home, allocator = allocator)
@@ -433,7 +438,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_byte(sb, '}')
 }
 
-store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true) {
+store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false) {
 	strings.write_string(sb, "{\"version\":")
 	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
 	json_write_prefs(sb, &s.prefs)
@@ -449,9 +454,12 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 	}
 
 	strings.write_string(sb, "],\"threads\":[")
-	for &t, ti in s.threads {
-		if ti > 0 do strings.write_byte(sb, ',')
-		strings.write_string(sb, "{\"id\":")
+	n_written := 0
+	for &t in s.threads {
+		if for_clients && t.closed_bg do continue // closed: the apps no longer list it
+		if n_written > 0 do strings.write_byte(sb, ',')
+		n_written += 1
+		strings.write_string(sb, t.closed_bg ? "{\"closed_bg\":true,\"id\":" : "{\"id\":")
 		json_write_str(sb, t.id)
 		if len(t.parent_id) > 0 {
 			strings.write_string(sb, ",\"parent_id\":")
@@ -765,6 +773,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						host                    = strings.clone(json_obj_str(tobj, "host", "")),
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
+						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 					}
 					ask_parse_thread_json(tobj, &th)
 					if mv, mok := tobj["messages"]; mok {
