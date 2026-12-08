@@ -261,6 +261,7 @@ Str_Id :: enum {
 	Sbg_Tip_Settle,
 	Sbg_Tip_Wake,
 	Sbg_Tip_Unsettle,
+	Reply_Switched_To,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -518,6 +519,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Settle session",
 		.Sbg_Tip_Wake = "Wake now",
 		.Sbg_Tip_Unsettle = "Move back to list",
+		.Reply_Switched_To = "Switched to",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -772,6 +774,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "Dar por resuelta",
 		.Sbg_Tip_Wake = "Despertar ahora",
 		.Sbg_Tip_Unsettle = "Devolver a la lista",
+		.Reply_Switched_To = "Cambiado a",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1026,6 +1029,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Sbg_Tip_Settle = "了结会话",
 		.Sbg_Tip_Wake = "立即唤醒",
 		.Sbg_Tip_Unsettle = "移回列表",
+		.Reply_Switched_To = "已切换到",
 	},
 }
 
