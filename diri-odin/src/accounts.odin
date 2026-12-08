@@ -164,7 +164,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	for &a in s.accounts {
 		email := ""
 		has := false
-		switch a.provider {
+		#partial switch a.provider { // ACP agents have no Diri-managed accounts
 		case .Claude:
 			if a.builtin {
 				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", home))
@@ -313,7 +313,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	if p == .Gemini do return
 	home := accounts_home(s)
 	if accounts_count(s, p) == 0 {
-		switch p {
+		#partial switch p {
 		case .Claude:
 			cur := acc_new(s, .Claude, "Default login", true)
 			replace_str(&s.active[.Claude], cur.id)
@@ -337,7 +337,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	acc_mkdirs(dir)
 	_ = accounts_refresh(s)
 	_ = accounts_save(s)
-	switch p {
+	#partial switch p {
 	case .Claude:
 		cmd = fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
 	case .Codex:

@@ -114,7 +114,7 @@ limit_text_detect :: proc(text: string, now: i64, tz := "") -> (h: Limit_Hit) {
 @(private = "file")
 lim_line_texts :: proc(provider: Agent_Provider, obj: json.Object, out: ^[dynamic]string) -> (report_only: bool) {
 	typ := json_obj_str(obj, "type", "")
-	switch provider {
+	#partial switch provider { // ACP agents report limits through their own updates
 	case .Claude:
 		switch typ {
 		case "result":
