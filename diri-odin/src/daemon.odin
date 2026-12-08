@@ -2364,6 +2364,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		return 1
 	}
 	d.listen_fd = lfd
+	if !dterm_service_start(sock_path, state_path) do fmt.eprintln("diri daemon: terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
+	defer dterm_service_stop(false)
+	dterm_catch_sigterm()
+	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
 
 	poll_fds: [128]i32
@@ -2371,6 +2375,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	rx_tmp: [4096]u8
 
 	for !d.quit_requested {
+		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
+			daemon_save_state(&d)
+			break
+		}
 		nfds: i32 = 0
 		poll_fds[nfds] = d.listen_fd
 		nfds += 1

@@ -153,6 +153,8 @@ Agent_Thread :: struct {
 	status_forced_unread: bool,
 	last_viewed_at:       i64,
 	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
+	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
+	dterm_id_len:         int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -480,6 +482,7 @@ App_State :: struct {
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
+	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
 }
 
 g_app: App_State
@@ -498,6 +501,7 @@ app_init :: proc() {
 		settings_tab    = 1, // Open straight onto Appearance (matches reference screenshot!)
 		alerts_on       = true,
 		sounds_on       = true,
+		notify          = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS},
 		active_agent      = -1,
 		prev_active_agent = -1,
 		steps_expanded    = true,
@@ -658,6 +662,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		last_active_thread_id = app_active_thread_id(app),
 		theme_auto            = g_themes.builtin_auto,
 		theme_id              = themes_selected_id(),
+		notify_bg_only        = app.notify.bg_only,
+		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 	}
 }
 
@@ -709,6 +715,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
+		app.notify.bg_only = st.prefs.notify_bg_only
+		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
 		app.voice.auto_speak_enabled = st.prefs.auto_speak
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
@@ -1437,6 +1445,7 @@ app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 }
 
 destroy_all_terminals :: proc(app: ^App_State) {
+	g_dterm_quitting = true // dterm_client.odin: the daemon keeps them
 	for i in 0 ..< MAX_TERM_SESSIONS {
 		if app.terms[i] != nil {
 			term_session_destroy(app.terms[i])
@@ -1865,6 +1874,11 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	}
 	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
 
+	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
+		app.terms[slot] = dts
+		a.term_slot = slot
+		return dts
+	}
 	ts := term_session_create(96, 30, app.dark_mode)
 	use_resume := (len(resume_id) > 0) || (a.diri1_source_len > 0)
 	ok := use_resume ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
@@ -1953,23 +1967,26 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		return idx
 	}
 
-	ts := term_session_create(96, 30, app.dark_mode)
-	if !term_session_spawn(ts, agent, base_cwd) {
-		term_session_destroy(ts)
-		return -1
+	ts: ^Term_Session
+	if len(g_dterm_sock) == 0 { // with a daemon, ensure_terminal_spawned below starts it there
+		ts = term_session_create(96, 30, app.dark_mode)
+		if !term_session_spawn(ts, agent, base_cwd) {
+			term_session_destroy(ts)
+			return -1
+		}
+		app.terms[slot] = ts
 	}
-	app.terms[slot] = ts
 
 	idx := alloc_agent_at_front(app)
 	if idx < 0 {
 		term_session_destroy(ts)
-		app.terms[slot] = nil
+		if ts != nil do app.terms[slot] = nil
 		return -1
 	}
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
 		kind         = .Terminal,
-		term_slot    = slot,
+		term_slot    = ts != nil ? slot : -1,
 		browser_slot = -1,
 		note_slot    = -1,
 		term_agent   = agent,
@@ -1991,6 +2008,10 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	copy(a.title_buf[:tn], title[:tn])
 	a.title_len = tn
 
+	if ts == nil && ensure_terminal_spawned(app, idx) == nil {
+		close_session_at(app, idx, false)
+		return -1
+	}
 	expand_project_if_valid(app, gidx)
 	select_agent(app, idx)
 	analytics_record_session(.Terminal, agent)
@@ -2090,6 +2111,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 		if a.kind != .Terminal do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
+		if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
 		_ = term_session_poll(ts, app.elapsed_sec)
 
 		a.term_agent = ts.agent_kind
@@ -2381,6 +2403,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved}
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
+		dterm_client_mark_closed(app, &saved, true)
 	}
 	if app.client.connected && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
@@ -2435,6 +2458,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.agents[ins] = entry.agent
 		app.agent_count += 1
+		dterm_client_mark_closed(app, &app.agents[ins], false)
 		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
 		// Shift split indices above insertion point cleanly
 		for si in 0 ..< MAX_SPLITS {
@@ -2497,6 +2521,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	}
 	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
 	app.undo_closed_count += 1
+	dterm_client_mark_closed(app, &saved, true)
 
 	if app.client.connected && app.agents[target].kind == .Chat {
 		daemon_client_redo_close(&app.client)
@@ -3701,10 +3726,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case 3:
 		sg.row_count = 0 // Reactive Events dashboard
 	case 4:
-		sg.row_kinds[0] = .Alerts
-		sg.row_kinds[1] = .Sounds
-		sg.row_kinds[2] = .Auto_Speak
-		sg.row_count = 3
+		sg.row_count = 0 // notify_settings.odin
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
 	case SETTINGS_TAB_HOSTS:
@@ -4810,6 +4832,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
+			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
@@ -5459,7 +5482,7 @@ app_frame :: proc "c" (
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
 						trigger_bg_cua_install()
-					} else if g_app.settings_tab == 4 && settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y) {
+					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
 						// Handled range / metric toggle inside Usage Graphs!
@@ -7329,6 +7352,10 @@ app_frame :: proc "c" (
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
+			} else if g_app.settings_tab == 4 {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
 				shortcuts := [?]struct { l: Str_Id, k: string }{
@@ -7688,7 +7715,7 @@ bg_daemon_spawn_work :: proc "c" (_: rawptr) {
 	if fd < 0 {
 		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
-		if diri_spawn_detached_daemon(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate) == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(20)
 				fd = diri_uds_connect(csock)
@@ -8103,6 +8130,9 @@ main :: proc() {
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
 		}
+		if os.args[i] == "--daemon-relay" { // daemon_launchd.odin
+			os.exit(daemon_relay_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)
@@ -8115,7 +8145,7 @@ main :: proc() {
 			is_daemon = true
 		case "--daemon-stop":
 			is_daemon_stop = true
-		case "--daemon-status", "--daemon-upgrade", "--force", "--wait": // daemon_handoff.odin
+		case "--daemon-status", "--daemon-upgrade", "--force", "--wait", "--daemon-spawn": // daemon_handoff.odin, daemon_launchd.odin
 			daemon_cli_flags[arg] = true
 		case "--resume-handoff":
 			if i + 1 < len(os.args) {
@@ -8153,6 +8183,7 @@ main :: proc() {
 		delete(sock_path); delete(state_path); delete(log_path)
 		os.exit(code)
 	}
+	if daemon_cli_flags["--daemon-spawn"] do os.exit(daemon_spawn_cli(sock_path, state_path, log_path))
 	if is_daemon_stop || daemon_cli_flags["--daemon-status"] || daemon_cli_flags["--daemon-upgrade"] {
 		os.exit(daemon_cli_main(is_daemon_stop, sock_path, state_path, log_path))
 	}
@@ -8194,6 +8225,7 @@ main :: proc() {
 	}
 	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
 	defer daemon_client_destroy(&g_app.client)
+	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
 
 	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),
 	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!

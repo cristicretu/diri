@@ -153,6 +153,7 @@ bench_main :: proc(args: []string) -> int {
 	case "typing":    return bench_typing(state_path)
 	case "memory":    return bench_memory(state_path)
 	case "vt":        return bench_vt(dir)
+	case "dterm":     return bench_dterm(dir) // bench_dterm.odin
 	case "firstword": return bench_firstword(state_path, sock)
 	case "memattr":   return bench_memattr(state_path)
 	case "cat":       return bench_cat(state_path, dir)

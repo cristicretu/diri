@@ -651,6 +651,82 @@ def run_closed_survives_upgrade(env, disrupt):
     return m["text"], m.get("steps", [])
 
 
+INSTALL_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.sh")
+
+
+def install_with_script(env, new_bin, dest):
+    bundle = os.path.join(env.root, "new.app")
+    shutil.rmtree(bundle, ignore_errors=True)
+    os.makedirs(os.path.join(bundle, "Contents", "MacOS"))
+    shutil.copy(new_bin, os.path.join(bundle, "Contents", "MacOS", "diri-odin"))
+    e = dict(env.env, DIRI_INSTALL_DEST=dest, DIRI_INSTALL_NO_GUI="1", DIRI_INSTALL_SKIP_BUILD="1",
+             DIRI_INSTALL_BUNDLE=bundle, DIRI_DAEMON_ARGS="--sock %s --state %s" % (env.sock, env.state))
+    r = subprocess.run(["bash", INSTALL_SH], env=e, capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout + r.stderr
+
+
+def daemon_exe(env):
+    c = Client(env.sock)
+    c.send({"op": "daemon_status"})
+    r = c.wait(lambda: next((e for e in c.events if e.get("ev") == "daemon_status"), None), 10, "status")
+    c.close()
+    return r["exe"], r["build"]
+
+
+def run_install_script(env, disrupt):
+    """scripts/install.sh with an agent running: the daemon moves to the installed path, keeps
+    the agent, and the next install at that path still upgrades in place."""
+    a, b = env.bins
+    dest = os.path.join(env.root, "Diri Odin.app")
+    os.makedirs(os.path.join(dest, "Contents", "MacOS"))
+    installed = os.path.join(dest, "Contents", "MacOS", "diri-odin")
+    shutil.copy(a, installed)
+    env.start(installed)
+    c = Client(env.sock)
+    send_prompt(c, "", "SCEN_SLOW go", cwd=env.work)
+    tid = thread_id_for(c, "SCEN_SLOW")
+    env.marker_pumping(1, c)
+    apid = env.agent_pid()
+    if disrupt:
+        for nxt in (b, a):
+            rc, out = install_with_script(env, nxt, dest)
+            assert rc == 0, "install: %d %s" % (rc, out)
+            exe, build = daemon_exe(env)
+            assert build == caps_build(nxt) and os.path.realpath(exe) == os.path.realpath(installed), (exe, build, out)
+            assert env.proc.poll() is None and alive(apid), "same daemon, agent alive"
+            assert not os.path.exists(dest[:-4] + ".installing.app") and not os.path.exists(dest[:-4] + ".replaced.app")
+            c.pump(0.1)
+    env.go(1)
+    wait_done(c, tid)
+    m = final_message(c, tid)
+    c.close()
+    return m["text"], m.get("steps", [])
+
+
+def run_install_script_legacy(env, legacy_bin):
+    """install.sh over a daemon that can't hand over, with an agent running: changes nothing."""
+    a, _ = env.bins
+    dest = os.path.join(env.root, "Diri Odin.app")
+    os.makedirs(os.path.join(dest, "Contents", "MacOS"))
+    installed = os.path.join(dest, "Contents", "MacOS", "diri-odin")
+    shutil.copy(legacy_bin, installed)
+    before = open(installed, "rb").read()
+    env.start(installed)
+    c = Client(env.sock)
+    send_prompt(c, "", "SCEN_SLOW go", cwd=env.work)
+    tid = thread_id_for(c, "SCEN_SLOW")
+    env.marker_pumping(1, c)
+    apid = env.agent_pid()
+    rc, out = install_with_script(env, a, dest)
+    assert rc == 2 and "Nothing was installed" in out, "%d %s" % (rc, out)
+    assert open(installed, "rb").read() == before, "installed bundle untouched"
+    assert not os.path.exists(dest[:-4] + ".installing.app")
+    assert env.proc.poll() is None and alive(apid)
+    env.go(1)
+    wait_done(c, tid)
+    c.close()
+
+
 SCENARIOS = {
     "hello_upgrade": run_hello_upgrade,
     "app_quit_claude": run_app_quit,
@@ -662,6 +738,7 @@ SCENARIOS = {
     "install_sequence": run_install_sequence,
     "stalled_client": run_stalled_client,
     "closed_survives_upgrade": run_closed_survives_upgrade,
+    "install_script": run_install_script,
 }
 
 
@@ -715,6 +792,12 @@ def main():
             try:
                 run_legacy(env, True, os.path.abspath(legacy))
                 print("PASS %-16s round %d" % ("legacy_daemon", r + 1))
+                env2 = Env(root, "legacy-install-%d" % r, bins)
+                try:
+                    run_install_script_legacy(env2, os.path.abspath(legacy))
+                    print("PASS %-16s round %d" % ("legacy_install", r + 1))
+                finally:
+                    env2.stop()
             except AssertionError as e:
                 failures += 1
                 print("FAIL %-16s round %d: %s" % ("legacy_daemon", r + 1, e))
