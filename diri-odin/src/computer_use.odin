@@ -32,6 +32,8 @@ CUA_DRIVER_ARCHIVE_URL    :: "https://github.com/cristicretu/cua/releases/downlo
 CUA_DRIVER_ARCHIVE_SHA256 :: "5a249452d80cb6e5c7310eaac92298c11620a19abef8f5fb034602bbb7ec1eff"
 CUA_DRIVER_TEAM_ID        :: "A56RVNJ69X"
 CUA_DRIVER_BINARY_NAME    :: "cua-driver"
+CUA_NATIVE_BINARY_NAME    :: "diri-cua"
+CUA_NATIVE_TESTED_VERSION :: "0.1.0"
 CUA_MCP_SERVER_NAME       :: "diri-computer-use"
 CUA_HOST_BUNDLE_ID        :: "com.dirijor.diri"
 CUA_DOWNLOAD_TIMEOUT_SECS :: "300"
@@ -180,15 +182,24 @@ cua_is_executable_file :: proc(path: string) -> bool {
 	}
 }
 
-// Discovers an installed `cua-driver` binary without spawning any subprocesses.
+// Discovers the computer-use driver binary without spawning any subprocesses.
 // Search order:
 // 1. `DIRI_CUA_DRIVER` env override (unless `install_dir` is explicitly passed for isolated tests)
-// 2. `<install_dir>/cua-driver` (default `~/.diri-odin/bin/cua-driver`)
-// 3. Diri 1.0 installs (`~/.dirijor/bin/cua-driver`, `~/Library/Application Support/Diri/computer/<ver>/cua-driver`)
-// 4. Standard macOS locations (`~/.local/bin`, `/Applications/CuaDriver.app/...`, Homebrew, `/usr/local/bin`)
+// 2. Bundled native Odin `diri-cua` (`<exe_dir>/cua/diri-cua`, `<exe_dir>/../Resources/cua/diri-cua`, `build/cua/diri-cua`, `~/.diri-odin/bin/diri-cua`)
+// 3. Legacy `<install_dir>/cua-driver` (default `~/.diri-odin/bin/cua-driver`)
+// 4. Diri 1.0 installs and standard macOS PATH locations
+computer_use_is_native_binary :: proc(path: string) -> bool {
+	return strings.has_suffix(path, "/diri-cua") || path == CUA_NATIVE_BINARY_NAME
+}
+
 computer_use_discover_binary :: proc(install_dir := "", allocator := context.temp_allocator) -> (string, bool) {
 	if len(install_dir) > 0 {
-		cand := fmt.tprintf("%s/%s", strings.trim_right(install_dir, "/"), CUA_DRIVER_BINARY_NAME)
+		base := strings.trim_right(install_dir, "/")
+		native_cand := fmt.tprintf("%s/%s", base, CUA_NATIVE_BINARY_NAME)
+		if cua_is_executable_file(native_cand) {
+			return strings.clone(native_cand, allocator), true
+		}
+		cand := fmt.tprintf("%s/%s", base, CUA_DRIVER_BINARY_NAME)
 		if cua_is_executable_file(cand) {
 			return strings.clone(cand, allocator), true
 		}
@@ -201,9 +212,36 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 		}
 	}
 
+	// Prefer Diri's bundled native Odin `diri-cua` engine (next to binary or in .app Resources)
+	exe_buf: [4096]u8
+	if n := diri_exe_path(raw_data(exe_buf[:]), i32(len(exe_buf))); n > 0 {
+		exe := string(exe_buf[:n])
+		if slash := strings.last_index_byte(exe, '/'); slash > 0 {
+			exe_dir := exe[:slash]
+			bundled := [2]string{
+				fmt.tprintf("%s/cua/%s", exe_dir, CUA_NATIVE_BINARY_NAME),
+				fmt.tprintf("%s/../Resources/cua/%s", exe_dir, CUA_NATIVE_BINARY_NAME),
+			}
+			for cand in bundled {
+				if cua_is_executable_file(cand) {
+					return strings.clone(cand, allocator), true
+				}
+			}
+		}
+	}
+	for rel in ([2]string{"build/cua/diri-cua", "diri-odin/build/cua/diri-cua"}) {
+		if cua_is_executable_file(rel) {
+			return strings.clone(rel, allocator), true
+		}
+	}
+
 	home := os.get_env("HOME", context.temp_allocator)
 	bin_dir := computer_use_default_bin_dir(context.temp_allocator)
 	if len(bin_dir) > 0 {
+		native_bin := fmt.tprintf("%s/%s", bin_dir, CUA_NATIVE_BINARY_NAME)
+		if cua_is_executable_file(native_bin) {
+			return strings.clone(native_bin, allocator), true
+		}
 		cand := fmt.tprintf("%s/%s", bin_dir, CUA_DRIVER_BINARY_NAME)
 		if cua_is_executable_file(cand) {
 			return strings.clone(cand, allocator), true
@@ -390,7 +428,7 @@ computer_use_parse_tool_count :: proc(stdout: string) -> int {
 	for line in strings.split_lines_iterator(&rem) {
 		t := strings.trim_space(line)
 		if len(t) == 0 do continue
-		if strings.has_prefix(t, "Cua Driver") do continue
+		if strings.has_prefix(t, "Cua Driver") || strings.has_prefix(t, "Diri CUA") do continue
 		if strings.index_byte(t, ':') >= 0 {
 			count += 1
 		}
@@ -514,6 +552,7 @@ computer_use_probe_blocking :: proc(s: ^Computer_Use_State, install_dir := "") -
 	}
 
 	// 1. Version check
+	is_native := computer_use_is_native_binary(bin)
 	if st, stdout, _, err := os.process_exec(
 		os.Process_Desc{
 			command = {bin, "--version"},
@@ -523,7 +562,8 @@ computer_use_probe_blocking :: proc(s: ^Computer_Use_State, install_dir := "") -
 	); err == nil && st.exited && st.exit_code == 0 {
 		if ver, vok := computer_use_parse_version(string(stdout)); vok {
 			s.version_len = cua_copy_into(s.version_buf[:], ver)
-			s.outdated = computer_use_version_older_than(ver, computer_use_tested_version(s))
+			min_ver := is_native ? CUA_NATIVE_TESTED_VERSION : computer_use_tested_version(s)
+			s.outdated = computer_use_version_older_than(ver, min_ver)
 		}
 	}
 
@@ -1122,4 +1162,31 @@ test_computer_use_atomic_download_and_sha256_verification :: proc(t: ^testing.T)
 
 	sbuf: [128]u8
 	testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Needs Accessibility and Screen Recording access")
+}
+
+@(test)
+test_computer_use_native_diri_cua_discovery_and_probe :: proc(t: ^testing.T) {
+	// Verify native `diri-cua` binary in an install_dir takes precedence and probes cleanly
+	root := fmt.tprintf("/tmp/diri-native-cua-test-%d-%x", os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
+	defer _ = os.remove_all(root)
+	_ = os.make_directory_all(root, os.perm_number(0o700))
+
+	native_bin := fmt.tprintf("%s/diri-cua", root)
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"diri-cua 0.1.0\"; exit 0; fi\nif [ \"$1\" = \"list-tools\" ]; then printf \"Diri CUA 0.1.0\\n  cua_list_surfaces: List\\n  cua_observe: Observe\\n  cua_act: Act\\n  cua_run_task: Run\\n  cua_lease: Lease\\n  check_permissions: Perms\\n\"; exit 0; fi\nif [ \"$1\" = \"call\" ]; then echo '{\"accessibility\":true,\"screen_recording\":true,\"rss_mb\":2.6}'; exit 0; fi\nexit 0\n"
+	testing.expect(t, os.write_entire_file(native_bin, transmute([]u8)script) == nil)
+	_ = os.chmod(native_bin, os.perm_number(0o700))
+
+	found_path, ok := computer_use_discover_binary(root)
+	testing.expect(t, ok && computer_use_is_native_binary(found_path), "native diri-cua must be discovered first")
+	testing.expect_value(t, found_path, native_bin)
+
+	state: Computer_Use_State
+	computer_use_init(&state, true)
+	testing.expect(t, computer_use_probe_blocking(&state, root), "native diri-cua probe must succeed")
+	testing.expect_value(t, state.status, Computer_Use_Status.Ready)
+	testing.expect_value(t, computer_use_version(&state), "0.1.0")
+	testing.expect(t, !state.outdated, "native diri-cua 0.1.0 must not be flagged outdated")
+	testing.expect_value(t, state.tool_count, 6)
+	testing.expect_value(t, state.accessibility, Permission_Grant.Granted)
+	testing.expect_value(t, state.screen_recording, Permission_Grant.Granted)
 }

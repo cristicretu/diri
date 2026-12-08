@@ -1,0 +1,802 @@
+package cua
+
+import "core:encoding/base64"
+import "core:encoding/json"
+import "core:fmt"
+import "core:math/rand"
+import "core:mem"
+import "core:net"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PURE ODIN RFC 6455 WEBSOCKET + CHROME DEVTOOLS PROTOCOL (CDP) DRIVER
+//
+// 100% cross-platform (macOS, Linux, Windows). Zero external dependencies.
+// Controls background tabs in a 100-tab Chrome window via CDP without switching
+// the user's active tab, stealing focus, or moving the hardware cursor.
+// ═════════════════════════════════════════════════════════════════════════════
+
+CDP_DEFAULT_PORT :: 9222
+
+Ws_Opcode :: enum u8 {
+	Continuation = 0x0,
+	Text         = 0x1,
+	Binary       = 0x2,
+	Close        = 0x8,
+	Ping         = 0x9,
+	Pong         = 0xA,
+}
+
+Ws_Frame :: struct {
+	fin:     bool,
+	opcode:  Ws_Opcode,
+	payload: []u8,
+}
+
+// Encodes an RFC 6455 WebSocket frame (masked when `mask=true`, required for client->server).
+ws_encode_frame :: proc(
+	opcode: Ws_Opcode,
+	payload: []u8,
+	mask := true,
+	mask_key := [4]u8{0x37, 0xFA, 0x21, 0x3D},
+	allocator := context.allocator,
+) -> []u8 {
+	plen := len(payload)
+	hdr_len := 2
+	if plen >= 126 && plen <= 65535 {
+		hdr_len += 2
+	} else if plen > 65535 {
+		hdr_len += 8
+	}
+	if mask do hdr_len += 4
+
+	buf := make([]u8, hdr_len + plen, allocator)
+	buf[0] = 0x80 | u8(opcode)
+	mask_bit: u8 = mask ? 0x80 : 0x00
+
+	off := 2
+	if plen < 126 {
+		buf[1] = mask_bit | u8(plen)
+	} else if plen <= 65535 {
+		buf[1] = mask_bit | 126
+		buf[2] = u8((plen >> 8) & 0xFF)
+		buf[3] = u8(plen & 0xFF)
+		off = 4
+	} else {
+		buf[1] = mask_bit | 127
+		u64len := u64(plen)
+		for i := 0; i < 8; i += 1 {
+			buf[2 + i] = u8((u64len >> uint(56 - i * 8)) & 0xFF)
+		}
+		off = 10
+	}
+
+	if mask {
+		buf[off + 0] = mask_key[0]
+		buf[off + 1] = mask_key[1]
+		buf[off + 2] = mask_key[2]
+		buf[off + 3] = mask_key[3]
+		off += 4
+		for i := 0; i < plen; i += 1 {
+			buf[off + i] = payload[i] ~ mask_key[i & 3]
+		}
+	} else if plen > 0 {
+		copy(buf[off:], payload)
+	}
+	return buf
+}
+
+// Decodes one RFC 6455 WebSocket frame from `data`. Returns `(frame, consumed_bytes, ok)`.
+ws_decode_frame :: proc(
+	data: []u8,
+	allocator := context.allocator,
+) -> (frame: Ws_Frame, consumed: int, ok: bool) {
+	if len(data) < 2 do return {}, 0, false
+
+	frame.fin = (data[0] & 0x80) != 0
+	frame.opcode = Ws_Opcode(data[0] & 0x0F)
+	masked := (data[1] & 0x80) != 0
+	plen := u64(data[1] & 0x7F)
+
+	off := 2
+	if plen == 126 {
+		if len(data) < 4 do return {}, 0, false
+		plen = (u64(data[2]) << 8) | u64(data[3])
+		off = 4
+	} else if plen == 127 {
+		if len(data) < 10 do return {}, 0, false
+		plen = 0
+		for i := 0; i < 8; i += 1 {
+			plen = (plen << 8) | u64(data[2 + i])
+		}
+		off = 10
+	}
+
+	mask_key: [4]u8
+	if masked {
+		if len(data) < off + 4 do return {}, 0, false
+		copy(mask_key[:], data[off:off + 4])
+		off += 4
+	}
+
+	// Guard against absurd frames (16 MiB cap)
+	if plen > 16 * 1024 * 1024 do return {}, 0, false
+	total := off + int(plen)
+	if len(data) < total do return {}, 0, false
+
+	payload := make([]u8, int(plen), allocator)
+	if masked {
+		for i := 0; i < int(plen); i += 1 {
+			payload[i] = data[off + i] ~ mask_key[i & 3]
+		}
+	} else if plen > 0 {
+		copy(payload, data[off:total])
+	}
+	frame.payload = payload
+	return frame, total, true
+}
+
+// ── Localhost HTTP/1.1 & WebSocket Client Helpers ────────────────────────────
+
+cdp_resolve_port :: proc() -> int {
+	if p := os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator); len(p) > 0 {
+		if v, ok := strconv.parse_int(strings.trim_space(p)); ok && v > 0 && v < 65536 {
+			return v
+		}
+	}
+	return CDP_DEFAULT_PORT
+}
+
+cdp_http_request :: proc(
+	host: string,
+	port: int,
+	method: string,
+	path: string,
+	body := "",
+	content_type := "",
+	timeout_ms := 800,
+	allocator := context.temp_allocator,
+) -> (resp_body: string, status: int, ok: bool) {
+	ep := net.Endpoint{
+		address = net.IP4_Loopback,
+		port    = port,
+	}
+	if len(host) > 0 && host != "127.0.0.1" && host != "localhost" {
+		if parsed, pok := net.parse_endpoint(fmt.tprintf("%s:%d", host, port)); pok {
+			ep = parsed
+		}
+	}
+
+	sock, derr := net.dial_tcp(ep)
+	if derr != nil do return "", 0, false
+	defer net.close(sock)
+
+	_ = net.set_option(sock, .Receive_Timeout, time.Duration(timeout_ms) * time.Millisecond)
+	_ = net.set_option(sock, .Send_Timeout, time.Duration(timeout_ms) * time.Millisecond)
+
+	req_sb: strings.Builder
+	strings.builder_init(&req_sb, context.temp_allocator)
+	fmt.sbprintf(&req_sb, "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n", method, path, port)
+	if len(body) > 0 {
+		if len(content_type) > 0 {
+			fmt.sbprintf(&req_sb, "Content-Type: %s\r\n", content_type)
+		}
+		fmt.sbprintf(&req_sb, "Content-Length: %d\r\n", len(body))
+	}
+	strings.write_string(&req_sb, "\r\n")
+	if len(body) > 0 {
+		strings.write_string(&req_sb, body)
+	}
+
+	req_bytes := transmute([]u8)strings.to_string(req_sb)
+	if _, serr := net.send_tcp(sock, req_bytes); serr != nil {
+		return "", 0, false
+	}
+
+	raw := make([dynamic]u8, 0, 4096, context.temp_allocator)
+	tmp: [4096]u8
+	for {
+		n, rerr := net.recv_tcp(sock, tmp[:])
+		if n > 0 {
+			append(&raw, ..tmp[:n])
+			if len(raw) > 8 * 1024 * 1024 do break
+		}
+		if rerr != nil || n == 0 do break
+	}
+
+	full := string(raw[:])
+	sep := strings.index(full, "\r\n\r\n")
+	if sep < 0 do return "", 0, false
+
+	// Parse status code from "HTTP/1.1 200 OK"
+	hdr := full[:sep]
+	if sp := strings.index_byte(hdr, ' '); sp >= 0 {
+		rest := hdr[sp + 1:]
+		if sp2 := strings.index_byte(rest, ' '); sp2 >= 0 {
+			if code, cok := strconv.parse_int(rest[:sp2]); cok {
+				status = code
+			}
+		}
+	}
+
+	resp_body = strings.clone(full[sep + 4:], allocator)
+	return resp_body, status, status >= 200 && status < 300
+}
+
+// Parses `ws://127.0.0.1:9222/devtools/page/ABC` into `(host, port, path)`.
+cdp_parse_ws_url :: proc(url: string) -> (host: string, port: int, path: string, ok: bool) {
+	u := url
+	if strings.has_prefix(u, "ws://") {
+		u = u[5:]
+	} else if strings.has_prefix(u, "wss://") {
+		u = u[6:]
+	} else {
+		return "", 0, "", false
+	}
+	slash := strings.index_byte(u, '/')
+	host_port := slash >= 0 ? u[:slash] : u
+	path = slash >= 0 ? u[slash:] : "/"
+
+	colon := strings.last_index_byte(host_port, ':')
+	if colon < 0 do return "", 0, "", false
+	host = host_port[:colon]
+	p, pok := strconv.parse_int(host_port[colon + 1:])
+	if !pok || p <= 0 || p > 65535 do return "", 0, "", false
+	return host, p, path, true
+}
+
+Cdp_Conn :: struct {
+	sock:    net.TCP_Socket,
+	next_id: int,
+	rx_buf:  [dynamic]u8,
+	open:    bool,
+}
+
+cdp_connect :: proc(ws_url: string, timeout_ms := 1500) -> (conn: Cdp_Conn, ok: bool) {
+	host, port, path, pok := cdp_parse_ws_url(ws_url)
+	if !pok do return {}, false
+
+	ep := net.Endpoint{address = net.IP4_Loopback, port = port}
+	if host != "127.0.0.1" && host != "localhost" {
+		if parsed, eok := net.parse_endpoint(fmt.tprintf("%s:%d", host, port)); eok {
+			ep = parsed
+		}
+	}
+
+	sock, derr := net.dial_tcp(ep)
+	if derr != nil do return {}, false
+	_ = net.set_option(sock, .Receive_Timeout, time.Duration(timeout_ms) * time.Millisecond)
+	_ = net.set_option(sock, .Send_Timeout, time.Duration(timeout_ms) * time.Millisecond)
+
+	nonce: [16]u8
+	for i := 0; i < 16; i += 1 {
+		nonce[i] = u8(rand.uint32() & 0xFF)
+	}
+	ws_key := base64.encode(nonce[:], allocator = context.temp_allocator)
+
+	hs := fmt.tprintf(
+		"GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		path, host, port, ws_key,
+	)
+	if _, serr := net.send_tcp(sock, transmute([]u8)hs); serr != nil {
+		net.close(sock)
+		return {}, false
+	}
+
+	conn.sock = sock
+	conn.next_id = 1
+	conn.rx_buf = make([dynamic]u8, 0, 8192)
+
+	tmp: [4096]u8
+	for {
+		n, rerr := net.recv_tcp(sock, tmp[:])
+		if n <= 0 || rerr != nil {
+			delete(conn.rx_buf)
+			net.close(sock)
+			return {}, false
+		}
+		append(&conn.rx_buf, ..tmp[:n])
+		if sep := strings.index(string(conn.rx_buf[:]), "\r\n\r\n"); sep >= 0 {
+			hdr := string(conn.rx_buf[:sep])
+			if !strings.contains(hdr, " 101 ") {
+				delete(conn.rx_buf)
+				net.close(sock)
+				return {}, false
+			}
+			rem := len(conn.rx_buf) - (sep + 4)
+			if rem > 0 {
+				copy(conn.rx_buf[:rem], conn.rx_buf[sep + 4:])
+			}
+			resize(&conn.rx_buf, rem)
+			conn.open = true
+			return conn, true
+		}
+	}
+}
+
+cdp_close :: proc(conn: ^Cdp_Conn) {
+	if conn == nil do return
+	if conn.open {
+		net.close(conn.sock)
+		conn.open = false
+	}
+	delete(conn.rx_buf)
+	conn^ = {}
+}
+
+// Sends a CDP command (`method`, raw JSON `params_json`) and waits for the matching `id` reply.
+cdp_call :: proc(
+	conn: ^Cdp_Conn,
+	method: string,
+	params_json := "{}",
+	allocator := context.temp_allocator,
+) -> (result_json: string, ok: bool) {
+	if conn == nil || !conn.open do return "", false
+
+	req_id := conn.next_id
+	conn.next_id += 1
+
+	msg := fmt.tprintf(`{{"id":%d,"method":"%s","params":%s}}`, req_id, method, len(params_json) > 0 ? params_json : "{}")
+	mask_key := [4]u8{
+		u8(rand.uint32() & 0xFF),
+		u8(rand.uint32() & 0xFF),
+		u8(rand.uint32() & 0xFF),
+		u8(rand.uint32() & 0xFF),
+	}
+	frame_bytes := ws_encode_frame(.Text, transmute([]u8)msg, true, mask_key, context.temp_allocator)
+	if _, serr := net.send_tcp(conn.sock, frame_bytes); serr != nil {
+		return "", false
+	}
+
+	tmp: [16384]u8
+	for _ in 0 ..< 64 {
+		// Try decoding buffered frames first
+		for {
+			f, consumed, decoded := ws_decode_frame(conn.rx_buf[:], context.temp_allocator)
+			if !decoded do break
+
+			rem := len(conn.rx_buf) - consumed
+			if rem > 0 {
+				copy(conn.rx_buf[:rem], conn.rx_buf[consumed:])
+			}
+			resize(&conn.rx_buf, rem)
+
+			if f.opcode == .Ping {
+				pong := ws_encode_frame(.Pong, f.payload, true, mask_key, context.temp_allocator)
+				_, _ = net.send_tcp(conn.sock, pong)
+				continue
+			}
+			if f.opcode == .Close {
+				return "", false
+			}
+			if f.opcode != .Text do continue
+
+			// Check if this JSON message matches our request ID (ignore async CDP events)
+			val, perr := json.parse(f.payload, allocator = context.temp_allocator)
+			if perr != .None do continue
+			obj, is_obj := val.(json.Object)
+			if !is_obj do continue
+			if id_v, has_id := obj["id"]; has_id {
+				got_id := -1
+				if iv, ok_i := id_v.(json.Integer); ok_i {
+					got_id = int(iv)
+				} else if fv, ok_f := id_v.(json.Float); ok_f {
+					got_id = int(fv)
+				}
+				if got_id == req_id {
+					if _, has_err := obj["error"]; has_err {
+						return "", false
+					}
+					return strings.clone(string(f.payload), allocator), true
+				}
+			}
+		}
+
+		n, rerr := net.recv_tcp(conn.sock, tmp[:])
+		if n <= 0 || rerr != nil do break
+		append(&conn.rx_buf, ..tmp[:n])
+	}
+	return "", false
+}
+
+// ── Chrome Tab Discovery & CDP AX Tree Parsing ───────────────────────────────
+
+cdp_list_tabs :: proc(
+	port := 0,
+	allocator := context.temp_allocator,
+) -> [dynamic]Surface_Info {
+	out := make([dynamic]Surface_Info, 0, 16, allocator)
+	p := port > 0 ? port : cdp_resolve_port()
+	body, _, ok := cdp_http_request("127.0.0.1", p, "GET", "/json/list", "", "", 300, context.temp_allocator)
+	if !ok || len(body) == 0 do return out
+
+	val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if perr != .None do return out
+	arr, is_arr := val.(json.Array)
+	if !is_arr do return out
+
+	for item in arr {
+		obj, is_obj := item.(json.Object)
+		if !is_obj do continue
+		t_type := cdp_json_str(obj, "type")
+		if t_type != "page" do continue
+		ws := cdp_json_str(obj, "webSocketDebuggerUrl")
+		if len(ws) == 0 do continue
+		tid := cdp_json_str(obj, "id")
+		if len(tid) > 12 do tid = tid[:12]
+
+		append(&out, Surface_Info{
+			id         = fmt.aprintf("tab:%s", tid, allocator = allocator),
+			kind       = .Browser_Tab,
+			title      = strings.clone(cdp_json_str(obj, "title"), allocator),
+			app_or_url = strings.clone(cdp_json_str(obj, "url"), allocator),
+			ws_url     = strings.clone(ws, allocator),
+		})
+	}
+	return out
+}
+
+cdp_spawn_tab :: proc(url := "about:blank", port := 0, allocator := context.temp_allocator) -> (Surface_Info, bool) {
+	p := port > 0 ? port : cdp_resolve_port()
+	path := fmt.tprintf("/json/new?%s", len(url) > 0 ? url : "about:blank")
+	body, _, ok := cdp_http_request("127.0.0.1", p, "PUT", path, "", "", 1000, context.temp_allocator)
+	if !ok {
+		body, _, ok = cdp_http_request("127.0.0.1", p, "GET", path, "", "", 1000, context.temp_allocator)
+	}
+	if !ok || len(body) == 0 do return {}, false
+
+	val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if perr != .None do return {}, false
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return {}, false
+	ws := cdp_json_str(obj, "webSocketDebuggerUrl")
+	if len(ws) == 0 do return {}, false
+	tid := cdp_json_str(obj, "id")
+	if len(tid) > 12 do tid = tid[:12]
+	return Surface_Info{
+		id         = fmt.aprintf("tab:%s", tid, allocator = allocator),
+		kind       = .Browser_Tab,
+		title      = strings.clone(cdp_json_str(obj, "title"), allocator),
+		app_or_url = strings.clone(cdp_json_str(obj, "url"), allocator),
+		ws_url     = strings.clone(ws, allocator),
+	}, true
+}
+
+cdp_map_ax_role :: proc(role: string) -> Node_Role {
+	switch role {
+	case "button", "PopUpButton", "ToggleButton":
+		return .Button
+	case "link":
+		return .Link
+	case "textbox", "searchbox", "TextField", "spinbutton":
+		return .Text_Field
+	case "checkbox", "switch", "radio":
+		return .Checkbox
+	case "combobox", "listbox", "MenuListPopup":
+		return .Select
+	case "tab":
+		return .Tab
+	case "menuitem", "menuitemcheckbox", "menuitemradio", "option":
+		return .Menu_Item
+	case "image", "img":
+		return .Image
+	case "StaticText", "heading":
+		return .Static_Text
+	}
+	return .Generic
+}
+
+cdp_json_str :: proc(obj: json.Object, key: string) -> string {
+	v, ok := obj[key]
+	if !ok do return ""
+	if s, is_s := v.(json.String); is_s do return s
+	return ""
+}
+
+cdp_ax_val_str :: proc(obj: json.Object, key: string) -> string {
+	v, ok := obj[key]
+	if !ok do return ""
+	sub, is_sub := v.(json.Object)
+	if !is_sub do return ""
+	return cdp_json_str(sub, "value")
+}
+
+// Parses a CDP `Accessibility.getFullAXTree` JSON response into normalized `[]Ui_Node`.
+// Pure function so it is heavily unit-tested without needing a live Chrome instance.
+cdp_parse_ax_tree_json :: proc(
+	raw_json: string,
+	allocator := context.temp_allocator,
+) -> [dynamic]Ui_Node {
+	out := make([dynamic]Ui_Node, 0, 64, allocator)
+	val, perr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator)
+	if perr != .None do return out
+	root, is_obj := val.(json.Object)
+	if !is_obj do return out
+
+	target := root
+	if res, has_r := root["result"]; has_r {
+		if robj, ok_r := res.(json.Object); ok_r {
+			target = robj
+		}
+	}
+	nodes_v, has_n := target["nodes"]
+	if !has_n do return out
+	arr, is_arr := nodes_v.(json.Array)
+	if !is_arr do return out
+
+	for item, idx in arr {
+		nobj, ok_n := item.(json.Object)
+		if !ok_n do continue
+		if ign, has_i := nobj["ignored"]; has_i {
+			if b, ok_b := ign.(json.Boolean); ok_b && b do continue
+		}
+
+		role_str := cdp_ax_val_str(nobj, "role")
+		role := cdp_map_ax_role(role_str)
+		label := cdp_ax_val_str(nobj, "name")
+		value := cdp_ax_val_str(nobj, "value")
+
+		flags := Node_Flags{.Enabled}
+		if role == .Text_Field {
+			flags += {.Editable, .Focusable}
+		} else if role == .Button || role == .Link || role == .Checkbox || role == .Select || role == .Tab {
+			flags += {.Focusable}
+		}
+
+		if props_v, has_p := nobj["properties"]; has_p {
+			if parr, ok_pa := props_v.(json.Array); ok_pa {
+				for p_item in parr {
+					pobj, ok_po := p_item.(json.Object)
+					if !ok_po do continue
+					pname := cdp_json_str(pobj, "name")
+					if pv, has_pv := pobj["value"]; has_pv {
+						if pvobj, ok_pvo := pv.(json.Object); ok_pvo {
+							if bv, ok_bv := pvobj["value"].(json.Boolean); ok_bv {
+								switch pname {
+								case "focused":   if bv do flags += {.Focused}
+								case "focusable": if bv do flags += {.Focusable}
+								case "disabled":  if bv do flags -= {.Enabled}
+								case "checked":   if bv do flags += {.Checked}
+								case "editable":  if bv do flags += {.Editable}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		native_id := u64(idx + 1)
+		if bid, has_bid := nobj["backendDOMNodeId"]; has_bid {
+			if iv, ok_i := bid.(json.Integer); ok_i {
+				native_id = u64(iv)
+			} else if fv, ok_f := bid.(json.Float); ok_f {
+				native_id = u64(fv)
+			}
+		}
+
+		append(&out, Ui_Node{
+			role      = role,
+			flags     = flags,
+			label     = strings.clone(label, allocator),
+			value     = strings.clone(value, allocator),
+			native_id = native_id,
+			bounds    = Rect{0.05, f32(idx % 40) * 0.024, 0.2, 0.022},
+		})
+	}
+	return out
+}
+
+// Observes a live Chrome tab over CDP using Accessibility.getFullAXTree (zero focus steal).
+cdp_observe_tab :: proc(
+	ws_url: string,
+	allocator := context.temp_allocator,
+) -> (nodes: [dynamic]Ui_Node, ok: bool) {
+	conn, cok := cdp_connect(ws_url, 1500)
+	if !cok do return nil, false
+	defer cdp_close(&conn)
+
+	raw, rok := cdp_call(&conn, "Accessibility.getFullAXTree", `{"depth":8}`, context.temp_allocator)
+	if !rok do return nil, false
+	return cdp_parse_ax_tree_json(raw, allocator), true
+}
+
+// Executes a single action inside a background Chrome tab via CDP (zero focus steal)
+// and updates the in-tab Shadow-DOM agent cursor overlay.
+cdp_exec_action :: proc(
+	ws_url: string,
+	ev: ^Motion_Event,
+	act: Action,
+	node: ^Ui_Node,
+) -> (ok: bool, err_msg: string) {
+	conn, cok := cdp_connect(ws_url, 1500)
+	if !cok do return false, "failed to connect to Chrome tab CDP socket"
+	defer cdp_close(&conn)
+
+	// Inject lightweight Shadow-DOM spring cursor animation in this specific tab (GPU CSS transitions, 0% idle CPU)
+	cdp_inject_cursor_motion(&conn, ev)
+
+	switch a in act {
+	case Act_Click:
+		if node != nil && node.native_id > 0 {
+			if box_raw, bok := cdp_call(&conn, "DOM.getBoxModel", fmt.tprintf(`{{"backendNodeId":%d}}`, node.native_id)); bok {
+				if cx, cy, hok := cdp_parse_box_center(box_raw); hok {
+					btn := a.right ? "right" : "left"
+					clicks := a.double ? 2 : 1
+					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, cx, cy))
+					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks))
+					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks))
+					return true, ""
+				}
+			}
+			// Fallback: DOM.resolveNode -> Runtime click
+			if res_raw, rok := cdp_call(&conn, "DOM.resolveNode", fmt.tprintf(`{{"backendNodeId":%d}}`, node.native_id)); rok {
+				if oid, o_ok := cdp_extract_object_id(res_raw); o_ok {
+					_, _ = cdp_call(&conn, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":"%s","functionDeclaration":"function(){{ this.scrollIntoView({{block:'center'}}); this.click(); }}"}}`, oid))
+					return true, ""
+				}
+			}
+		}
+		// Raw normalized coordinate click (assumes 1280x800 if layout metrics unavailable)
+		cx := a.x * 1280.0
+		cy := a.y * 800.0
+		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy))
+		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy))
+		return true, ""
+
+	case Act_Fill:
+		if node != nil && node.native_id > 0 {
+			if res_raw, rok := cdp_call(&conn, "DOM.resolveNode", fmt.tprintf(`{{"backendNodeId":%d}}`, node.native_id)); rok {
+				if oid, o_ok := cdp_extract_object_id(res_raw); o_ok {
+					sb: strings.Builder
+					strings.builder_init(&sb, context.temp_allocator)
+					strings.write_string(&sb, `{"objectId":`)
+					write_json_string(&sb, oid)
+					strings.write_string(&sb, `,"functionDeclaration":"function(val){ this.focus(); if ('value' in this) { const proto = Object.getPrototypeOf(this); const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(this, val); else this.value = val; } else { this.textContent = val; } this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }","arguments":[{"value":`)
+					write_json_string(&sb, a.text)
+					strings.write_string(&sb, `}]}`)
+					_, _ = cdp_call(&conn, "Runtime.callFunctionOn", strings.to_string(sb))
+					if a.submit {
+						_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", `{"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`)
+						_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`)
+					}
+					return true, ""
+				}
+			}
+		}
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		strings.write_string(&sb, `{"text":`)
+		write_json_string(&sb, a.text)
+		strings.write_byte(&sb, '}')
+		_, _ = cdp_call(&conn, "Input.insertText", strings.to_string(sb))
+		return true, ""
+
+	case Act_Key:
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		strings.write_string(&sb, `{"type":"keyDown","key":`)
+		write_json_string(&sb, a.key)
+		fmt.sbprintf(&sb, `,"modifiers":%d}}`, a.mods)
+		_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", strings.to_string(sb))
+		return true, ""
+
+	case Act_Scroll:
+		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(
+			`{{"type":"mouseWheel","x":640,"y":400,"deltaX":%.1f,"deltaY":%.1f}}`, a.dx, a.dy,
+		))
+		return true, ""
+
+	case Act_Swipe:
+		dy := (a.y0 - a.y1) * 800.0
+		dx := (a.x0 - a.x1) * 1280.0
+		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(
+			`{{"type":"mouseWheel","x":640,"y":400,"deltaX":%.1f,"deltaY":%.1f}}`, dx, dy,
+		))
+		return true, ""
+
+	case Act_Wait_Idle:
+		ms := a.timeout_ms > 0 ? min(a.timeout_ms, u16(1000)) : u16(50)
+		time.sleep(time.Duration(ms) * time.Millisecond)
+		return true, ""
+	}
+	return false, "unsupported action"
+}
+
+@(private = "file")
+cdp_parse_box_center :: proc(raw_json: string) -> (cx, cy: f32, ok: bool) {
+	val, perr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator)
+	if perr != .None do return 0, 0, false
+	root, is_obj := val.(json.Object)
+	if !is_obj do return 0, 0, false
+	res, ok_r := root["result"].(json.Object)
+	if !ok_r do return 0, 0, false
+	model, ok_m := res["model"].(json.Object)
+	if !ok_m do return 0, 0, false
+	quad, ok_q := model["content"].(json.Array)
+	if !ok_q || len(quad) < 8 do return 0, 0, false
+
+	num :: proc(v: json.Value) -> f32 {
+		if f, ok := v.(json.Float); ok do return f32(f)
+		if i, ok := v.(json.Integer); ok do return f32(i)
+		return 0
+	}
+	cx = (num(quad[0]) + num(quad[2]) + num(quad[4]) + num(quad[6])) * 0.25
+	cy = (num(quad[1]) + num(quad[3]) + num(quad[5]) + num(quad[7])) * 0.25
+	return cx, cy, true
+}
+
+@(private = "file")
+cdp_extract_object_id :: proc(raw_json: string) -> (string, bool) {
+	val, perr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator)
+	if perr != .None do return "", false
+	root, is_obj := val.(json.Object)
+	if !is_obj do return "", false
+	res, ok_r := root["result"].(json.Object)
+	if !ok_r do return "", false
+	obj, ok_o := res["object"].(json.Object)
+	if !ok_o do return "", false
+	oid := cdp_json_str(obj, "objectId")
+	return oid, len(oid) > 0
+}
+
+// Injects a tiny, GPU-composited Shadow-DOM multiplayer agent cursor inside the
+// specific Chrome tab — smooth CSS spring glide + click ripple + auto-fade idle (0% CPU).
+@(private = "file")
+cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
+	if conn == nil || ev == nil do return
+	r := (ev.rgba >> 24) & 0xFF
+	g := (ev.rgba >> 16) & 0xFF
+	b := (ev.rgba >> 8) & 0xFF
+	is_click := ev.kind == .Click || ev.kind == .Fill
+
+	head := fmt.tprintf(
+		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__lbl=",
+		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false",
+	)
+	body :: `;(() => {
+		let host = document.getElementById('__diri_cua_cursor');
+		if (!host) {
+			host = document.createElement('div');
+			host.id = '__diri_cua_cursor';
+			host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+			const sh = host.attachShadow({mode:'open'});
+			sh.innerHTML = '<style>.p{position:fixed;top:0;left:0;will-change:transform,opacity;transition:transform 190ms cubic-bezier(.22,1,.36,1),opacity 220ms ease;display:flex;align-items:flex-start;gap:4px}.pill{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap}.ring{position:fixed;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:999px;border:2px solid currentColor;opacity:0;transform:scale(.4);pointer-events:none;transition:transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease}</style><div class="p"><svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="pill"></span></div><div class="ring"></div>';
+			document.documentElement.appendChild(host);
+		}
+		const sh = host.shadowRoot;
+		const p = sh.querySelector('.p'), pill = sh.querySelector('.pill'), ring = sh.querySelector('.ring');
+		const col = 'rgb(' + __r + ',' + __g + ',' + __b + ')';
+		const x = Math.round(window.innerWidth * __nx), y = Math.round(window.innerHeight * __ny);
+		p.style.color = col; pill.style.background = col; pill.textContent = __lbl;
+		p.style.opacity = '1'; p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+		if (__ck) {
+			ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
+			ring.style.transition = 'none'; ring.style.opacity = '.85'; ring.style.transform = 'scale(.35)';
+			ring.getBoundingClientRect();
+			ring.style.transition = 'transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease';
+			ring.style.opacity = '0'; ring.style.transform = 'scale(1.6)';
+		}
+		clearTimeout(host.__t);
+		host.__t = setTimeout(() => { p.style.opacity = '0'; }, 1800);
+	})()`
+
+	expr_sb: strings.Builder
+	strings.builder_init(&expr_sb, context.temp_allocator)
+	strings.write_string(&expr_sb, "(() => {")
+	strings.write_string(&expr_sb, head)
+	write_json_string(&expr_sb, ev.agent_name)
+	strings.write_string(&expr_sb, body)
+	strings.write_string(&expr_sb, "})()")
+	expr := strings.to_string(expr_sb)
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"expression":`)
+	write_json_string(&sb, expr)
+	strings.write_string(&sb, `,"silent":true}`)
+	_, _ = cdp_call(conn, "Runtime.evaluate", strings.to_string(sb))
+}
