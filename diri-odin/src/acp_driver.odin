@@ -279,7 +279,13 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		json_write_str(&sb, r.mcp_cua)
 		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
-		strings.write_string(&sb, "}]}")
+		strings.write_string(&sb, "}")
+		if r.provider == .Gemini {
+			strings.write_string(&sb, `,{"name":"` + CUA_TINT_ENV + `","value":`)
+			json_write_str(&sb, cua_tint_for_agent(.Agy))
+			strings.write_string(&sb, "}")
+		}
+		strings.write_string(&sb, "]}")
 	}
 	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)

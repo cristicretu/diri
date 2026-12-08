@@ -4,7 +4,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -118,9 +117,9 @@ main :: proc() {
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 
-	// Parallel chats each run their own `diri-cua mcp`; offset the palette by the parent so
-	// their cursors don't all share slot 0's colour.
-	sm.color_seed = u32(posix.getppid()) % len(AGENT_PALETTE)
+	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
+	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
+	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
 
 	ctx := Mcp_Context{reg = &reg, sm = &sm}
 

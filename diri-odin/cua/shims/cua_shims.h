@@ -134,8 +134,9 @@ void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 // Writes JSON describing lane `slot`'s window (style, focus, mouse, sharing) into `out`.
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
-// Renders the cursor (pointer, ripple, label) over a synthetic window to a PNG. Any thread.
-bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes);
+// Renders `lanes` cursors (pointer, ripple, label) over a synthetic window to a PNG. Any thread.
+// `rgba[i]` / `labels[i]` per lane; the first lane is frozen mid-click.
+bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
 
 // ── Background-first focus control ───────────────────────────────────────────
 

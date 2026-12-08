@@ -213,6 +213,30 @@ AGENT_PALETTE :: [10]u32{
 	0xB45309FF, // Ochre
 }
 
+TINT_ENV :: "DIRI_CUA_TINT"
+
+// Cursor colour when the agent's brand mark is monochrome (Codex, Pi, ...) or no tint was passed.
+CURSOR_NEUTRAL_RGBA :: 0x059669FF // AGENT_PALETTE emerald
+
+// "RRGGBB" or "#RRGGBB" -> 0xRRGGBBFF; 0 when empty or malformed.
+parse_tint_hex :: proc(s: string) -> u32 {
+	h := s
+	if len(h) > 0 && h[0] == '#' do h = h[1:]
+	if len(h) != 6 do return 0
+	v: u32 = 0
+	for c in transmute([]u8)h {
+		d: u32
+		switch c {
+		case '0'..='9': d = u32(c - '0')
+		case 'a'..='f': d = u32(c - 'a' + 10)
+		case 'A'..='F': d = u32(c - 'A' + 10)
+		case: return 0
+		}
+		v = v << 4 | d
+	}
+	return v << 8 | 0xFF
+}
+
 agent_color_for_slot :: proc(slot: u32) -> u32 {
 	pal := AGENT_PALETTE
 	return pal[slot % u32(len(pal))]

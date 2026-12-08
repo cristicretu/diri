@@ -39,7 +39,7 @@ Session_Manager :: struct {
 	sessions:    [MAX_SESSIONS]Agent_Session,
 	motion_log:  [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
 	overlay_on:  bool,
-	color_seed:  u32, // per-process offset so parallel chats' cursors differ in colour
+	tint:        u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
 }
 
 session_manager_init :: proc(sm: ^Session_Manager, enable_overlay := true) {
@@ -112,7 +112,7 @@ session_acquire :: proc(
 	s.slot = u32(free_slot)
 	s.agent_id = strings.clone(eff_agent)
 	s.surface_id = strings.clone(surface_id)
-	s.rgba = agent_color_for_slot(s.slot + sm.color_seed)
+	s.rgba = sm.tint != 0 ? sm.tint : CURSOR_NEUTRAL_RGBA
 	s.last_x = 0.5
 	s.last_y = 0.5
 

@@ -29,7 +29,7 @@ run_cursor_selftest :: proc() {
 			win_x      = -30000, win_y = -30000, win_w = 640, win_h = 400,
 			norm_x     = 0.5, norm_y = 0.5,
 			target_x   = 0.4, target_y = 0.45, target_w = 0.2, target_h = 0.1,
-			rgba       = agent_color_for_slot(SELFTEST_SLOT),
+			rgba       = CURSOR_NEUTRAL_RGBA,
 		}
 		cua_hal_cursor_overlay(&ev)
 		time.sleep(150 * time.Millisecond)

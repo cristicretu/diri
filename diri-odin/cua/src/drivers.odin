@@ -110,7 +110,7 @@ foreign cua_shims {
 	cua_hal_overlay_loop_running   :: proc() -> bool ---
 	cua_hal_overlay_window_count   :: proc() -> i32 ---
 	cua_hal_overlay_describe_lane  :: proc(slot: u32, out: [^]u8, cap: i32) -> i32 ---
-	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32) -> bool ---
+	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32, rgba: [^]u32, labels: [^]cstring) -> bool ---
 	cua_hal_frontmost_pid          :: proc() -> i32 ---
 	cua_hal_activate_pid           :: proc(pid: i32) -> bool ---
 	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---

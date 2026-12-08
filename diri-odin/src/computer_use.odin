@@ -841,6 +841,7 @@ cua_write_json_escaped :: proc(sb: ^strings.Builder, s: string) {
 computer_use_mcp_entry_json :: proc(
 	binary_path: string,
 	allocator := context.allocator,
+	tint := "", // agent cursor colour, cua_tint_for_agent ("" = cursor's neutral colour)
 ) -> (string, bool) {
 	trimmed := strings.trim_space(binary_path)
 	if len(trimmed) == 0 do return "", false
@@ -851,6 +852,10 @@ computer_use_mcp_entry_json :: proc(
 	cua_write_json_escaped(&sb, trimmed)
 	strings.write_string(&sb, `,"args":["mcp"],"env":{"CUA_DRIVER_EMBEDDED":"1","CUA_DRIVER_RS_TELEMETRY_ENABLED":"0","CUA_DRIVER_HOST_BUNDLE_ID":`)
 	cua_write_json_escaped(&sb, CUA_HOST_BUNDLE_ID)
+	if len(tint) > 0 {
+		strings.write_string(&sb, `,"` + CUA_TINT_ENV + `":`)
+		cua_write_json_escaped(&sb, tint)
+	}
 	strings.write_string(&sb, `}}`)
 	return strings.to_string(sb), true
 }
@@ -897,7 +902,7 @@ computer_use_mcp_config_json :: proc(
 
 	case .Claude, .Codex, .Agy, .Pi:
 		// Standard `mcpServers` schema used by Claude (`--mcp-config`), Codex, Antigravity (`agy`), and Pi.
-		entry, ok := computer_use_mcp_entry_json(trimmed, context.temp_allocator)
+		entry, ok := computer_use_mcp_entry_json(trimmed, context.temp_allocator, cua_tint_for_agent(agent))
 		if !ok {
 			strings.builder_destroy(&sb)
 			return "", false

@@ -56,10 +56,11 @@ agy_mcp_desired :: proc(exe, cua_bin: string, allocator := context.temp_allocato
 	if len(cua_bin) > 0 {
 		cua_args := make([]string, 1, allocator)
 		cua_args[0] = "mcp"
-		cua_env := make([]string, 3, allocator)
+		cua_env := make([]string, 4, allocator)
 		cua_env[0] = "CUA_DRIVER_EMBEDDED=1"
 		cua_env[1] = "CUA_DRIVER_RS_TELEMETRY_ENABLED=0"
 		cua_env[2] = fmt.aprintf("CUA_DRIVER_HOST_BUNDLE_ID=%s", CUA_HOST_BUNDLE_ID, allocator = allocator)
+		cua_env[3] = fmt.aprintf("%s=%s", CUA_TINT_ENV, cua_tint_for_agent(.Agy), allocator = allocator)
 		append(&out, Agy_Mcp_Server{name = CUA_MCP_SERVER_NAME, command = cua_bin, args = cua_args, env = cua_env})
 	}
 	return out[:]
@@ -239,7 +240,7 @@ test_agy_mcp_registers_once_and_on_move :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(lines), 2)
 	if len(lines) == 2 {
 		testing.expect_value(t, lines[0], fmt.tprintf("HOME=%s mcp add diri -- /Apps/Diri Odin.app/Contents/MacOS/diri-odin --mcp", home))
-		testing.expect_value(t, lines[1], fmt.tprintf("HOME=%s mcp add --env CUA_DRIVER_EMBEDDED=1 --env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 --env CUA_DRIVER_HOST_BUNDLE_ID=%s diri-computer-use -- /Apps/cua/diri-cua mcp", home, CUA_HOST_BUNDLE_ID))
+		testing.expect_value(t, lines[1], fmt.tprintf("HOME=%s mcp add --env CUA_DRIVER_EMBEDDED=1 --env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 --env CUA_DRIVER_HOST_BUNDLE_ID=%s --env DIRI_CUA_TINT=%s diri-computer-use -- /Apps/cua/diri-cua mcp", home, CUA_HOST_BUNDLE_ID, cua_tint_for_agent(.Agy)))
 	}
 
 	// Every later turn: cached, no agy run.
@@ -248,9 +249,9 @@ test_agy_mcp_registers_once_and_on_move :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(agy_test_log_lines(home)), 2)
 
 	// New daemon (empty cache), config as agy wrote it: parsed, still no agy run.
-	written := `{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"},` +
+	written := strings.concatenate({`{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"},` +
 		`"diri":{"command":"/Apps/Diri Odin.app/Contents/MacOS/diri-odin","args":["--mcp"],"disabled":false},` +
-		`"diri-computer-use":{"command":"/Apps/cua/diri-cua","args":["mcp"],"env":{"CUA_DRIVER_EMBEDDED":"1","CUA_DRIVER_RS_TELEMETRY_ENABLED":"0","CUA_DRIVER_HOST_BUNDLE_ID":"com.dirijor.diri"}}}}`
+		`"diri-computer-use":{"command":"/Apps/cua/diri-cua","args":["mcp"],"env":{"CUA_DRIVER_EMBEDDED":"1","CUA_DRIVER_RS_TELEMETRY_ENABLED":"0","CUA_DRIVER_HOST_BUNDLE_ID":"com.dirijor.diri","DIRI_CUA_TINT":"`, cua_tint_for_agent(.Agy), `"}}}}`}, context.temp_allocator)
 	_ = os.write_entire_file(cfg_path, transmute([]u8)written)
 	delete(g_agy_mcp_cache.fingerprint)
 	g_agy_mcp_cache = {}

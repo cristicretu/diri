@@ -3,6 +3,7 @@ package cua
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -177,8 +178,49 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	testing.expect(t, !o["lane_after"].(json.Object)["exists"].(json.Boolean))
 }
 
+// Reads the app's own provider icon tint (agent_logo_tint in ../src/fluid_components.odin,
+// `case N: return Color{r, g, b, a}`) so the PNGs use the colours Diri passes at runtime.
+@(private = "file")
+app_logo_tint :: proc(logo_id: int) -> u32 {
+	for p in ([2]string{"../src/fluid_components.odin", "src/fluid_components.odin"}) {
+		data, err := os.read_entire_file(p, context.temp_allocator)
+		if err != nil do continue
+		want := fmt.tprintf("case %d:", logo_id)
+		for line in strings.split_lines(string(data), context.temp_allocator) {
+			l := strings.trim_space(line)
+			if !strings.has_prefix(l, want) do continue
+			open := strings.index(l, "Color{")
+			if open < 0 do return 0
+			close := strings.index_byte(l[open:], '}')
+			parts := strings.split(l[open + 6:open + close], ",", context.temp_allocator)
+			if len(parts) < 3 do return 0
+			v: u32 = 0
+			for i in 0 ..< 3 {
+				f, _ := strconv.parse_f32(strings.trim_space(parts[i]))
+				v = v << 8 | u32(clamp(f, 0, 1) * 255 + 0.5)
+			}
+			return v << 8 | 0xFF
+		}
+	}
+	return 0
+}
+
+@(test)
+test_tint_env_parses :: proc(t: ^testing.T) {
+	testing.expect_value(t, parse_tint_hex("D97857"), u32(0xD97857FF))
+	testing.expect_value(t, parse_tint_hex("#4f8ffa"), u32(0x4F8FFAFF))
+	testing.expect_value(t, parse_tint_hex(""), u32(0))
+	testing.expect_value(t, parse_tint_hex("zz0000"), u32(0))
+}
+
 @(test)
 test_cursor_png_renders :: proc(t: ^testing.T) {
+	claude := app_logo_tint(0) // Claude coral, as the sidebar asterisk
+	gemini := app_logo_tint(3) // Gemini blue, as the sidebar star
+	if !testing.expect(t, claude != 0 && gemini != 0, "provider tints must be readable from ../src/fluid_components.odin") do return
+	tints := [3]u32{claude, CURSOR_NEUTRAL_RGBA, gemini} // Codex's mark is monochrome
+	labels := [3]cstring{"claude", "codex", "gemini"}
+
 	dir := os.get_env("DIRI_CUA_PNG_DIR", context.temp_allocator)
 	keep := len(dir) > 0
 	if !keep do dir = fmt.tprintf("/tmp/diri-cua-png-%d", posix.getpid())
@@ -190,7 +232,8 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		p := fmt.tprintf("%s/%s", dir, c.name)
-		testing.expectf(t, cua_hal_overlay_render_png(strings.clone_to_cstring(p, context.temp_allocator), c.dark, c.lanes), "render %s", p)
+		ok := cua_hal_overlay_render_png(strings.clone_to_cstring(p, context.temp_allocator), c.dark, c.lanes, &tints[0], &labels[0])
+		testing.expectf(t, ok, "render %s", p)
 		fi, ferr := os.stat(p, context.temp_allocator)
 		testing.expectf(t, ferr == nil && fi.size > 1000, "%s must be a real PNG", p)
 	}

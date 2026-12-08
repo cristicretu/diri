@@ -475,8 +475,8 @@ static void draw_fixture_window(CGContextRef c, CGSize sz, bool dark) {
     CGPathRelease(lbl);
 }
 
-bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes) {
-    if (!path || !path[0]) return false;
+bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {
+    if (!path || !path[0] || !rgba || !labels) return false;
     @autoreleasepool {
         const CGFloat scale = 2.0;
         const CGSize sz = CGSizeMake(560, 340);
@@ -494,8 +494,6 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes) {
         draw_fixture_window(c, sz, dark);
         CGContextRestoreGState(c);
 
-        uint32_t palette[3] = {0x2563EBFF, 0x059669FF, 0xD97706FF};
-        const char *labels[3] = {"claude", "codex", "gemini"};
         CGPoint pts[3] = {CGPointMake(92, 265), CGPointMake(380, 96), CGPointMake(300, 200)};
         int n = lanes < 1 ? 1 : (lanes > 3 ? 3 : lanes);
         [CATransaction begin];
@@ -504,7 +502,7 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes) {
             CuaLane *lane = [CuaLane new];
             lane_build_layers(lane, scale);
             lane.canvas.frame = CGRectMake(0, 0, sz.width, sz.height);
-            lane_set_style(lane, palette[i], n > 1 ? labels[i] : "");
+            lane_set_style(lane, rgba[i], n > 1 ? labels[i] : "");
             lane.cursor.position = flip_pt(pts[i], sz.height);
             lane.cursor.opacity = 1;
             if (i == 0) {
