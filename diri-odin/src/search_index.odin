@@ -723,6 +723,32 @@ json_content_text :: proc(content: json.Value, types: []string, allocator := con
 	return strings.to_string(sb)
 }
 
+// Diri 1.0 sends a long paste (a scheduled run's prompt, say) as
+// `<pasted_content id="…">text</pasted_content id="…">`. The text is what the person sent.
+transcript_unwrap_pasted :: proc(txt: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(txt, "<pasted_content") && !strings.contains(txt, "</pasted_content") do return txt
+	sb := strings.builder_make(allocator)
+	rest := txt
+	for {
+		i := strings.index(rest, "<pasted_content")
+		j := strings.index(rest, "</pasted_content")
+		k := i
+		if k < 0 || (j >= 0 && j < k) do k = j
+		if k < 0 {
+			strings.write_string(&sb, rest)
+			break
+		}
+		strings.write_string(&sb, rest[:k])
+		e := strings.index_byte(rest[k:], '>')
+		if e < 0 {
+			strings.write_string(&sb, rest[k:])
+			break
+		}
+		rest = rest[k + e + 1:]
+	}
+	return strings.to_string(sb)
+}
+
 // Parses one Claude Code transcript line. Strings are cloned into the temp allocator.
 claude_parse_line :: proc(line: string, want_assistant := false, allocator := context.temp_allocator) -> Transcript_Line {
 	context.temp_allocator = allocator
@@ -731,6 +757,9 @@ claude_parse_line :: proc(line: string, want_assistant := false, allocator := co
 	is_user := strings.contains(head, `"type":"user"`)
 	is_asst := want_assistant && strings.contains(head, `"type":"assistant"`)
 	is_title := strings.contains(head, `"type":"ai-title"`) || strings.contains(head, `"type":"summary"`)
+	// Claude Code 2.1 writes "message" before "type" on assistant lines, often past the head. The
+	// parsed "type" below decides; this only keeps unrelated lines from being parsed.
+	if want_assistant && !is_user && !is_asst && !is_title && len(line) > len(head) do is_asst = strings.contains(line, `"type":"assistant"`)
 	if !is_user && !is_asst && !is_title do return out
 	if len(line) > SEARCH_LINE_MAX_BYTES do return out
 	if is_user && strings.contains(line, `"tool_result"`) do return out
@@ -772,7 +801,7 @@ claude_parse_line :: proc(line: string, want_assistant := false, allocator := co
 	cv, has_c := mobj["content"]
 	if !has_c do return out
 	if ty == "user" {
-		txt := json_content_text(cv, {"text"})
+		txt := transcript_unwrap_pasted(json_content_text(cv, {"text"}))
 		if transcript_is_noise_prompt(txt) do return out
 		out.kind = .Prompt
 		out.text = strings.trim_space(txt)
