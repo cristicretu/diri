@@ -89,8 +89,17 @@ if [[ "${build_app}" -eq 1 ]]; then
     if [[ -d "build/sparkle/Sparkle.framework" ]]; then
         ditto "build/sparkle/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
     fi
-    # The app icon: Diri's ribbon d, compiled from diri/assets/diri.icon by diri/scripts/build-icons.sh.
-    cp ../diri/assets/icon.icns "${app_dir}/Contents/Resources/AppIcon.icns"
+    # The app icon is Diri 1.0's, from diri/assets (diri/scripts/build-icons.sh compiles diri.icon).
+    # Assets.car is the Icon Composer catalog macOS 26+ draws, named by CFBundleIconName; without it
+    # the system re-skins the .icns into a generic glass tile. AppIcon.icns stays the fallback for
+    # macOS 14/15. Release builds get the ribbon d; --app (dev) builds get the dev icon, as in 1.0.
+    if [[ "${release_define}" == *true ]]; then
+        icon_name="diri"; icon_car="../diri/assets/Assets.car"; icon_icns="../diri/assets/icon.icns"
+    else
+        icon_name="diri-dev"; icon_car="../diri/assets/dev-Assets.car"; icon_icns="../diri/assets/dev-icon.icns"
+    fi
+    cp "${icon_car}" "${app_dir}/Contents/Resources/Assets.car"
+    cp "${icon_icns}" "${app_dir}/Contents/Resources/AppIcon.icns"
     # Dev builds say so in Settings > About instead of posing as the release version.
     dev_label="dev $(git rev-parse --short HEAD 2>/dev/null || echo local)"
     # Release builds pass DIRI_BUILD_NUMBER (a monotonically increasing integer) for CFBundleVersion.
@@ -120,7 +129,14 @@ if [[ "${build_app}" -eq 1 ]]; then
     <integer>21600</integer>
 "
     fi
-    bundle_id="${DIRI_BUNDLE_ID:-com.diri.odin}" # tests use another id so they never share the app's prefs
+    # The two update settings: DIRI_BUNDLE_ID and DIRI_UPDATE_FEED_URL (above). Tests use another id
+    # so they never share the app's prefs; the build that replaces Diri 1.0 sets com.dirijor.diri.
+    bundle_id="${DIRI_BUNDLE_ID:-com.diri.odin}"
+    # The build that replaces Diri 1.0 (docs/cutover.md) also takes its name, so the Dock, Finder,
+    # notifications and System Settings keep saying "diri". The bundle is still build/Diri Odin.app;
+    # 1.0's updater installs it at the path 1.0 already has, whatever the zipped bundle is called.
+    app_name="Diri Odin"
+    [[ "${bundle_id}" == "com.dirijor.diri" ]] && app_name="diri"
     cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -129,17 +145,27 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Diri Odin</string>
+    <string>${app_name}</string>
     <key>CFBundleExecutable</key>
     <string>diri-odin</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>${icon_name}</string>
     <key>CFBundleIdentifier</key>
     <string>${bundle_id}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Diri Odin</string>
+    <string>${app_name}</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>es</string>
+    </array>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -157,9 +183,13 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 ${update_keys}    <key>NSMicrophoneUsageDescription</key>
-    <string>Diri Odin uses the microphone so you can dictate prompts and speak with your agents.</string>
+    <string>${app_name} uses the microphone so you can dictate prompts and speak with your agents.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Diri Odin uses Apple Speech Recognition to transcribe your voice prompts locally.</string>
+    <string>${app_name} uses Apple Speech Recognition to transcribe your voice prompts locally.</string>
+    <key>NSUserNotificationAlertStyle</key>
+    <string>alert</string>
+    <key>NSUserNotificationUsageDescription</key>
+    <string>${app_name} uses notifications to tell you when an agent needs input or finishes work.</string>
 </dict>
 </plist>
 PLIST
