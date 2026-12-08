@@ -3,6 +3,7 @@
 #import <ImageIO/ImageIO.h>
 
 #include "cua_shims.h"
+#include <libproc.h>
 #include <string.h>
 
 // Implemented in macos_cua_shim.m (Apple Vision Neural Engine OCR)
@@ -41,6 +42,24 @@ static bool valid_udid(const char *udid) {
         if (!ok) return false;
     }
     return true;
+}
+
+// A booted simulator runs a `launchd_sim` process. Checking for it costs
+// ~1 ms; `xcrun simctl list` costs 90-600 ms, so only run that when one is up.
+bool cua_sim_any_booted(void) {
+    int n = proc_listallpids(NULL, 0);
+    if (n <= 0) return true; // cannot tell: let simctl decide
+    pid_t *pids = calloc((size_t)n + 64, sizeof(pid_t));
+    if (!pids) return true;
+    n = proc_listallpids(pids, (int)(((size_t)n + 64) * sizeof(pid_t)));
+    bool found = false;
+    char name[64];
+    for (int i = 0; i < n && !found; i++) {
+        if (pids[i] <= 0) continue;
+        if (proc_name(pids[i], name, sizeof(name)) > 0 && strcmp(name, "launchd_sim") == 0) found = true;
+    }
+    free(pids);
+    return found;
 }
 
 int32_t cua_sim_list(CuaSimInfo *out, int32_t cap) {

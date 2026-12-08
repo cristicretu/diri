@@ -117,6 +117,7 @@ main :: proc() {
 	switch cmd {
 	case "mcp":
 		mcp_run_stdio(&ctx)
+		ab_shutdown()
 
 	case "call":
 		if len(args) < 3 {

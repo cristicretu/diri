@@ -136,12 +136,14 @@ Act_Click :: struct {
 	x, y:   f32,
 	double: bool,
 	right:  bool,
+	sref:   string, // browser ref ("e12"); refs from browser snapshots are strings
 }
 
 Act_Fill :: struct {
 	ref:    u16,
 	text:   string,
 	submit: bool,
+	sref:   string,
 }
 
 Act_Key :: struct {
@@ -152,6 +154,7 @@ Act_Key :: struct {
 Act_Scroll :: struct {
 	ref:    u16,
 	dx, dy: f32,
+	sref:   string,
 }
 
 Act_Swipe :: struct {
@@ -162,6 +165,12 @@ Act_Swipe :: struct {
 
 Act_Wait_Idle :: struct {
 	timeout_ms: u16,
+	text:       string, // browser: wait until this text is on the page
+}
+
+// Browser navigation: a URL, or "back".
+Act_Goto :: struct {
+	url: string,
 }
 
 Action :: union {
@@ -171,6 +180,7 @@ Action :: union {
 	Act_Scroll,
 	Act_Swipe,
 	Act_Wait_Idle,
+	Act_Goto,
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

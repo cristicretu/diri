@@ -125,6 +125,7 @@ void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
 // ── iOS Simulator HAL (Headless CoreSimulator / simctl + Vision OCR) ─────────
 
 int32_t cua_sim_list(CuaSimInfo *out, int32_t cap);
+bool    cua_sim_any_booted(void);
 bool    cua_sim_boot_headless(const char *udid);
 int32_t cua_sim_observe_ocr(const char *udid, CuaRawNode *out, int32_t cap);
 bool    cua_sim_tap(const char *udid, float norm_x, float norm_y);

@@ -1,0 +1,1005 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// AGENT BROWSER BRIDGE
+//
+// Web tasks run in a separate headless Chromium with its own profile, driven
+// over CDP with one persistent websocket per tab:
+//   - never the user's browser or profile (unless DIRI_CUA_CDP_PORT is set on
+//     purpose to attach to a browser started with remote debugging);
+//   - headless, so no window, no Dock icon, no focus change;
+//   - observation is a compact text snapshot of the page (text + @eN refs
+//     stamped on the DOM as data-diri-ref, stable for the document's life),
+//     not a screenshot and not the macOS AX tree of the browser chrome.
+// One browser is shared by every diri-cua process through the profile's
+// DevToolsActivePort file. The last process to exit with no pages left
+// closes it.
+// ═════════════════════════════════════════════════════════════════════════════
+
+AB_SOCKET_TIMEOUT_MS :: 8000
+AB_DEFAULT_MAX_CHARS :: 6000
+
+Ab_Tab :: struct {
+	surface_id: string,
+	target_id:  string,
+	ws_url:     string,
+	conn:       Cdp_Conn,
+	last_snap:  string, // previous snapshot lines, for diffs
+	last_url:   string,
+	opened:     bool,   // opened by this process; closed at exit
+}
+
+Agent_Browser :: struct {
+	port:     int,
+	attached: bool, // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
+	process:  os.Process,
+	launched: bool,
+	tabs:     [dynamic]Ab_Tab,
+}
+
+g_ab: Agent_Browser
+
+// ── Discovery and launch ─────────────────────────────────────────────────────
+
+ab_profile_dir :: proc(allocator := context.temp_allocator) -> string {
+	if p := os.get_env("DIRI_CUA_BROWSER_PROFILE", context.temp_allocator); len(p) > 0 {
+		return strings.clone(p, allocator)
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	return fmt.aprintf("%s/Library/Application Support/Diri Odin/agent-browser", home, allocator = allocator)
+}
+
+AB_BROWSER_CANDIDATES :: [?]string{
+	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+	"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+	"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+	"/Applications/Helium.app/Contents/MacOS/Helium",
+	"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+}
+
+ab_find_browser :: proc() -> string {
+	if p := os.get_env("DIRI_CUA_BROWSER", context.temp_allocator); len(p) > 0 && os.exists(p) {
+		return p
+	}
+	for c in AB_BROWSER_CANDIDATES {
+		if os.exists(c) do return c
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	for c in AB_BROWSER_CANDIDATES {
+		p := fmt.tprintf("%s%s", home, c)
+		if os.exists(p) do return p
+	}
+	return ""
+}
+
+// Headless, separate profile, random debugging port published in DevToolsActivePort.
+ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator) -> []string {
+	args := make([dynamic]string, 0, 16, allocator)
+	append(&args,
+		bin,
+		"--headless=new",
+		"--remote-debugging-port=0",
+		"--remote-allow-origins=*",
+		fmt.aprintf("--user-data-dir=%s", profile, allocator = allocator),
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--use-mock-keychain",
+		"--password-store=basic",
+		"--disable-extensions",
+		"--disable-sync",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--mute-audio",
+		// Agent tabs are never focused; without these Chrome throttles their
+		// timers to 1 Hz and settling a page takes seconds.
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
+		"--window-size=1280,900",
+		"about:blank",
+	)
+	return args[:]
+}
+
+ab_parse_devtools_port :: proc(text: string) -> int {
+	line := text
+	if nl := strings.index_byte(line, '\n'); nl >= 0 do line = line[:nl]
+	v, ok := strconv.parse_int(strings.trim_space(line))
+	if !ok || v <= 0 || v > 65535 do return 0
+	return v
+}
+
+ab_read_port_file :: proc(profile: string) -> int {
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/DevToolsActivePort", profile), context.temp_allocator)
+	if err != nil do return 0
+	return ab_parse_devtools_port(string(data))
+}
+
+ab_alive :: proc(port: int) -> bool {
+	if port <= 0 do return false
+	_, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/version", "", "", 400, context.temp_allocator)
+	return ok
+}
+
+// Finds a running agent browser without launching one.
+ab_find_running :: proc() -> int {
+	if g_ab.port > 0 && ab_alive(g_ab.port) do return g_ab.port
+	if p := os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator); len(p) > 0 {
+		port := cdp_resolve_port()
+		if ab_alive(port) {
+			g_ab.port = port
+			g_ab.attached = true
+			return port
+		}
+		return 0
+	}
+	port := ab_read_port_file(ab_profile_dir())
+	if ab_alive(port) {
+		g_ab.port = port
+		return port
+	}
+	return 0
+}
+
+// Returns the CDP port of the agent browser, launching it if needed.
+ab_ensure :: proc() -> (port: int, err: string) {
+	if p := ab_find_running(); p > 0 do return p, ""
+	if len(os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator)) > 0 {
+		return 0, fmt.tprintf("no browser answers on DIRI_CUA_CDP_PORT=%d", cdp_resolve_port())
+	}
+
+	bin := ab_find_browser()
+	if len(bin) == 0 {
+		return 0, "no Chromium-family browser found (install Google Chrome or set DIRI_CUA_BROWSER)"
+	}
+	profile := ab_profile_dir()
+	if merr := os.make_directory_all(profile, {.Read_User, .Write_User, .Execute_User}); merr != nil && !os.exists(profile) {
+		return 0, fmt.tprintf("could not create the agent browser profile at %s", profile)
+	}
+	port_file := fmt.tprintf("%s/DevToolsActivePort", profile)
+	_ = os.remove(port_file) // stale from a crashed run; we checked it is not alive
+
+	devnull, _ := os.open("/dev/null", {.Read, .Write})
+	proc_h, perr := os.process_start(os.Process_Desc{
+		command = ab_launch_args(bin, profile),
+		stdin   = devnull,
+		stdout  = devnull,
+		stderr  = devnull,
+	})
+	if devnull != nil do os.close(devnull)
+	if perr != nil do return 0, fmt.tprintf("could not start %s", bin)
+	g_ab.process = proc_h
+	g_ab.launched = true
+
+	deadline := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(deadline)) < 10_000 {
+		if p := ab_read_port_file(profile); p > 0 && ab_alive(p) {
+			g_ab.port = p
+			return p, ""
+		}
+		time.sleep(15 * time.Millisecond)
+	}
+	return 0, "the agent browser did not start within 10 s"
+}
+
+// ── Tabs and CDP calls ───────────────────────────────────────────────────────
+
+ab_tab_find :: proc(surface_id: string) -> ^Ab_Tab {
+	for &t in g_ab.tabs {
+		if t.surface_id == surface_id do return &t
+	}
+	return nil
+}
+
+ab_tab_register :: proc(target_id, ws_url: string, opened: bool) -> ^Ab_Tab {
+	tid := target_id
+	short := len(tid) > 12 ? tid[:12] : tid
+	sid := fmt.tprintf("tab:%s", short)
+	if t := ab_tab_find(sid); t != nil do return t
+	append(&g_ab.tabs, Ab_Tab{
+		surface_id = strings.clone(sid),
+		target_id  = strings.clone(target_id),
+		ws_url     = strings.clone(ws_url),
+		opened     = opened,
+	})
+	return &g_ab.tabs[len(g_ab.tabs) - 1]
+}
+
+// Resolves a `tab:` surface to a tab of the agent browser (or the attached browser).
+ab_tab_for_surface :: proc(surface_id: string) -> ^Ab_Tab {
+	if t := ab_tab_find(surface_id); t != nil do return t
+	port := ab_find_running()
+	if port <= 0 do return nil
+	for info in cdp_list_tabs(port, context.temp_allocator) {
+		if info.id != surface_id do continue
+		// ws url ends in /devtools/page/<targetId>
+		tid := info.ws_url
+		if s := strings.last_index_byte(tid, '/'); s >= 0 do tid = tid[s + 1:]
+		return ab_tab_register(tid, info.ws_url, false)
+	}
+	return nil
+}
+
+ab_tab_connect :: proc(t: ^Ab_Tab) -> bool {
+	if t.conn.open do return true
+	conn, ok := cdp_connect(t.ws_url, AB_SOCKET_TIMEOUT_MS)
+	if !ok do return false
+	t.conn = conn
+	return true
+}
+
+ab_tab_drop_conn :: proc(t: ^Ab_Tab) {
+	if t.conn.open || t.conn.rx_buf != nil do cdp_close(&t.conn)
+}
+
+// One CDP call on the tab's persistent socket; reconnects once on a dead socket.
+ab_call :: proc(t: ^Ab_Tab, method: string, params := "{}") -> (string, bool) {
+	for attempt in 0 ..< 2 {
+		if !ab_tab_connect(t) do return "", false
+		res, ok := cdp_call(&t.conn, method, params, context.temp_allocator)
+		if ok do return res, true
+		// A reply with an error keeps the socket usable; a dead socket does not.
+		if attempt == 0 && !ab_socket_healthy(t) {
+			ab_tab_drop_conn(t)
+			continue
+		}
+		return "", false
+	}
+	return "", false
+}
+
+@(private = "file")
+ab_socket_healthy :: proc(t: ^Ab_Tab) -> bool {
+	if !t.conn.open do return false
+	_, ok := cdp_call(&t.conn, "Runtime.evaluate", `{"expression":"1","returnByValue":true}`, context.temp_allocator)
+	return ok
+}
+
+// Runtime.evaluate returning a string value. `ok=false` on exceptions or a
+// destroyed context (navigation in flight).
+ab_eval :: proc(t: ^Ab_Tab, expr: string, await_promise := false) -> (value: string, ok: bool) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"expression":`)
+	write_json_string(&sb, expr)
+	strings.write_string(&sb, `,"returnByValue":true`)
+	if await_promise do strings.write_string(&sb, `,"awaitPromise":true`)
+	strings.write_byte(&sb, '}')
+	raw, rok := ab_call(t, "Runtime.evaluate", strings.to_string(sb))
+	if !rok do return "", false
+	return ab_eval_value(raw)
+}
+
+ab_eval_value :: proc(raw: string) -> (value: string, ok: bool) {
+	val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if perr != .None do return "", false
+	root, _ := val.(json.Object)
+	res, _ := root["result"].(json.Object)
+	if _, has_exc := res["exceptionDetails"]; has_exc do return "", false
+	inner, _ := res["result"].(json.Object)
+	switch v in inner["value"] {
+	case json.String:  return v, true
+	case json.Integer: return fmt.tprintf("%d", v), true
+	case json.Float:   return fmt.tprintf("%v", v), true
+	case json.Boolean: return v ? "true" : "false", true
+	case json.Null, json.Array, json.Object:
+	}
+	return "", true
+}
+
+// Waits until the document is complete and the DOM has been quiet for
+// `quiet_ms`, following navigations (a destroyed context means a new document
+// is loading; try again on it).
+ab_settle :: proc(t: ^Ab_Tab, cap_ms: int, quiet_ms: int) {
+	start := time.tick_now()
+	for {
+		left := cap_ms - int(time.duration_milliseconds(time.tick_since(start)))
+		if left <= 0 do return
+		// Plain substitution: fmt treats the JS braces as format syntax.
+		expr, _ := strings.replace_all(AB_SETTLE_JS, "__CAP__", fmt.tprintf("%d", left), context.temp_allocator)
+		expr, _ = strings.replace_all(expr, "__QUIET__", fmt.tprintf("%d", quiet_ms), context.temp_allocator)
+		if v, ok := ab_eval(t, expr, true); ok && v == "settled" do return
+		time.sleep(20 * time.Millisecond)
+	}
+}
+
+// Leaving the page (link, form submit) flips __diriLeaving so settle keeps
+// waiting instead of returning on the old document.
+AB_SETTLE_JS :: `new Promise((res) => {
+  const cap = __CAP__, quiet = __QUIET__, t0 = performance.now();
+  if (!window.__diriHooked) {
+    window.__diriHooked = true;
+    addEventListener('beforeunload', () => { window.__diriLeaving = true; });
+    addEventListener('submit', () => { window.__diriLeaving = true; }, true);
+    addEventListener('pageshow', () => { window.__diriLeaving = false; });
+  }
+  const P = window.__diriPend;
+  const later = (P && P.st) || setTimeout;
+  let last = performance.now();
+  const mo = new MutationObserver(() => { last = performance.now(); });
+  mo.observe(document, { subtree: true, childList: true, characterData: true });
+  const tick = () => {
+    const now = performance.now();
+    if (now - t0 >= cap) { mo.disconnect(); res('timeout'); return; }
+    let busy = !!window.__diriLeaving || document.readyState !== 'complete';
+    let need = quiet;
+    if (P) {
+      // Pending fetches, and short timers for 1.5 s after load, mean the
+      // page is still building itself; once idle, 50 ms of quiet is enough.
+      const sinceLoad = now - (P.loaded || now);
+      busy = busy || P.f > 0 || (P.timers() > 0 && sinceLoad < 1500);
+      need = 50;
+    }
+    if (!busy && now - last >= need) { mo.disconnect(); res('settled'); return; }
+    later.call(window, tick, 10);
+  };
+  tick();
+})`
+
+// Installed in every document of tabs we open, before page scripts run:
+// counts in-flight fetch/XHR and pending short setTimeouts so settling can
+// tell "still rendering" from "done" without a fixed sleep.
+AB_PENDING_JS :: `(() => {
+  if (window.__diriPend) return;
+  const P = window.__diriPend = { f: 0, loaded: 0 };
+  const st = window.setTimeout, ct = window.clearTimeout, live = new Set();
+  P.st = st;
+  P.timers = () => live.size;
+  window.setTimeout = function (fn, ms, ...a) {
+    const d = +ms || 0;
+    if (d > 1000 || typeof fn !== 'function') return st.call(window, fn, ms, ...a);
+    const id = st.call(window, function () { live.delete(id); return fn.apply(this, arguments); }, ms, ...a);
+    live.add(id);
+    return id;
+  };
+  window.clearTimeout = function (id) { live.delete(id); return ct.call(window, id); };
+  const of = window.fetch;
+  if (of) window.fetch = function () { P.f++; const p = of.apply(this, arguments); p.then(() => P.f--, () => P.f--); return p; };
+  const os = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () { P.f++; this.addEventListener('loadend', () => P.f--, { once: true }); return os.apply(this, arguments); };
+  addEventListener('load', () => { P.loaded = performance.now(); });
+})()`
+
+// ── Snapshot ────────────────────────────────────────────────────────────────
+
+// Compact page text in reading order. Short blocks (list rows, paragraphs,
+// headings) become one line with links inline as [text](@eN); controls get
+// their own `@eN role "name"` line. Hidden elements are skipped.
+AB_SNAPSHOT_JS :: `(() => {
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, IFRAME: 1, CANVAS: 1 };
+  const out = [];
+  let n = window.__diriRefN || 0;
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const cut = (s, k) => (s.length > k ? s.slice(0, k - 1) + '…' : s);
+  const q = JSON.stringify;
+  const shown = (e) => {
+    if (e.checkVisibility) return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    const cs = getComputedStyle(e);
+    return cs.display !== 'none' && cs.visibility !== 'hidden';
+  };
+  const ref = (e) => {
+    let id = e.getAttribute('data-diri-ref');
+    if (!id) { id = 'e' + (++n); e.setAttribute('data-diri-ref', id); }
+    return id;
+  };
+  const kind = (e) => {
+    const r = e.getAttribute('role');
+    if (r) return r;
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      if (ty === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    return e.isContentEditable ? 'textbox' : 'el';
+  };
+  const name = (e) => {
+    let s = e.getAttribute('aria-label') || '';
+    if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
+    return cut(clean(s), 100);
+  };
+  const control = (e) => {
+    let s = '@' + ref(e) + ' ' + kind(e);
+    const l = name(e);
+    if (l) s += ' ' + q(l);
+    if (e.tagName === 'A') {
+      const h = e.getAttribute('href') || '';
+      if (h && !h.startsWith('javascript:')) s += ' -> ' + cut(h, 80);
+    }
+    if (e.matches(FIELD)) {
+      let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : e.value);
+      if (v && e.type === 'password') v = '••••';
+      if (v) s += ' val=' + q(cut(clean(v), 80));
+    }
+    if (e.checked) s += ' checked';
+    if (e.disabled) s += ' disabled';
+    if (document.activeElement === e) s += ' focused';
+    return s;
+  };
+  const inline = (e) => {
+    let s = '';
+    for (const c of e.childNodes) {
+      if (c.nodeType === 3) { s += c.data; continue; }
+      if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
+      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      else s += ' ' + inline(c) + ' ';
+    }
+    return s;
+  };
+  const walk = (e) => {
+    if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (e.matches(INTER)) { out.push(control(e)); return; }
+    const txt = clean(e.innerText);
+    if (!txt && !e.querySelector(FIELD)) return;
+    const h = /^H([1-6])$/.exec(e.tagName);
+    const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
+    if (row && e !== document.body && !e.querySelector(FIELD) && txt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
+      const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
+      const line = cut(clean(inline(e)), 400);
+      if (line && line !== out[out.length - 1]) out.push(pre + line);
+      return;
+    }
+    let buf = '';
+    const flush = () => { const t = clean(buf); if (t) out.push(cut(t, 400)); buf = ''; };
+    for (const c of e.childNodes) {
+      if (c.nodeType === 3) buf += c.data;
+      else if (c.nodeType === 1) { flush(); walk(c); }
+    }
+    flush();
+    if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
+  };
+  if (document.body) walk(document.body);
+  window.__diriRefN = n;
+  return document.title + '\n' + location.href + '\n' + out.join('\n');
+})()`
+
+Ab_Snapshot :: struct {
+	title: string,
+	url:   string,
+	lines: string, // newline-separated body
+}
+
+ab_snapshot :: proc(t: ^Ab_Tab) -> (snap: Ab_Snapshot, ok: bool) {
+	for attempt in 0 ..< 3 {
+		raw, eok := ab_eval(t, AB_SNAPSHOT_JS)
+		if eok {
+			return ab_split_snapshot(raw), true
+		}
+		if attempt < 2 do ab_settle(t, 2000, 50) // navigating: wait for the new document
+	}
+	return {}, false
+}
+
+ab_split_snapshot :: proc(raw: string) -> Ab_Snapshot {
+	s: Ab_Snapshot
+	rest := raw
+	if nl := strings.index_byte(rest, '\n'); nl >= 0 {
+		s.title = rest[:nl]
+		rest = rest[nl + 1:]
+	} else {
+		s.title = rest
+		return s
+	}
+	if nl := strings.index_byte(rest, '\n'); nl >= 0 {
+		s.url = rest[:nl]
+		s.lines = rest[nl + 1:]
+	} else {
+		s.url = rest
+	}
+	return s
+}
+
+// Lines matching any `|`-separated term, case-insensitive. Empty find keeps all.
+ab_filter_lines :: proc(lines, find: string, allocator := context.temp_allocator) -> (out: string, matched, total: int) {
+	terms := make([dynamic]string, 0, 4, context.temp_allocator)
+	for term in strings.split(find, "|", context.temp_allocator) {
+		tt := strings.to_lower(strings.trim_space(term), context.temp_allocator)
+		if len(tt) > 0 do append(&terms, tt)
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	it := lines
+	for line in strings.split_lines_iterator(&it) {
+		if len(line) == 0 do continue
+		total += 1
+		keep := len(terms) == 0
+		if !keep {
+			low := strings.to_lower(line, context.temp_allocator)
+			for tt in terms {
+				if strings.contains(low, tt) {
+					keep = true
+					break
+				}
+			}
+		}
+		if keep {
+			strings.write_string(&sb, line)
+			strings.write_byte(&sb, '\n')
+			matched += 1
+		}
+	}
+	return strings.to_string(sb), matched, total
+}
+
+// Header + (filtered, capped) lines. This is the only page text the model sees.
+ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+
+	body, matched, total := ab_filter_lines(snap.lines, find)
+	if len(find) > 0 && matched == 0 {
+		fmt.sbprintf(&sb, "no line matches %q; whole page follows\n", find)
+		body, matched, total = ab_filter_lines(snap.lines, "")
+	}
+	limit := max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS
+	if len(body) > limit {
+		cut := limit
+		for cut > 0 && body[cut - 1] != '\n' do cut -= 1
+		shown := strings.count(body[:cut], "\n")
+		strings.write_string(&sb, body[:cut])
+		fmt.sbprintf(&sb, "(%d more lines; pass find, or scroll)\n", matched - shown)
+	} else {
+		strings.write_string(&sb, body)
+	}
+	if len(find) > 0 && matched < total && matched > 0 {
+		fmt.sbprintf(&sb, "(%d of %d lines match %q)\n", matched, total, find)
+	}
+	return strings.to_string(sb)
+}
+
+// Line-multiset diff: `+ line` / `- line`. Refs are stable per document, so a
+// changed control shows as one removed and one added line.
+ab_diff_lines :: proc(prev, curr: string, allocator := context.allocator) -> (text: string, changes: int) {
+	counts := make(map[string]int, 64, context.temp_allocator)
+	it := prev
+	for line in strings.split_lines_iterator(&it) {
+		if len(line) > 0 do counts[line] += 1
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	it2 := curr
+	for line in strings.split_lines_iterator(&it2) {
+		if len(line) == 0 do continue
+		if c := counts[line]; c > 0 {
+			counts[line] = c - 1
+			continue
+		}
+		strings.write_string(&sb, "+ ")
+		strings.write_string(&sb, line)
+		strings.write_byte(&sb, '\n')
+		changes += 1
+	}
+	it3 := prev
+	for line in strings.split_lines_iterator(&it3) {
+		if len(line) == 0 do continue
+		if c := counts[line]; c > 0 {
+			counts[line] = c - 1
+			strings.write_string(&sb, "- ")
+			strings.write_string(&sb, line)
+			strings.write_byte(&sb, '\n')
+			changes += 1
+		}
+	}
+	return strings.to_string(sb), changes
+}
+
+@(private = "file")
+ab_remember :: proc(t: ^Ab_Tab, snap: Ab_Snapshot) {
+	delete(t.last_snap)
+	delete(t.last_url)
+	t.last_snap = strings.clone(snap.lines)
+	t.last_url = strings.clone(snap.url)
+}
+
+// Full snapshot when the document changed (or nothing to compare); otherwise a diff.
+ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: int, force_full: bool, allocator := context.allocator) -> string {
+	defer ab_remember(t, snap)
+	if force_full || len(t.last_snap) == 0 || t.last_url != snap.url {
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+	}
+	d, changes := ab_diff_lines(t.last_snap, snap.lines, context.temp_allocator)
+	if changes == 0 {
+		return fmt.aprintf("[%s] no changes | %s\n", t.surface_id, snap.url, allocator = allocator)
+	}
+	if len(find) > 0 {
+		fd, matched, _ := ab_filter_lines(d, find)
+		if matched > 0 do d = fd
+	}
+	if len(d) > (max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS) {
+		// A big rewrite reads better as the page itself.
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+	}
+	return fmt.aprintf("[%s] changed | %s | %s\n%s", t.surface_id, snap.title, snap.url, d, allocator = allocator)
+}
+
+// ── Tool entry points ────────────────────────────────────────────────────────
+
+// Opens `url` in a new tab of the agent browser, waits for it to load and
+// settle, and returns its snapshot.
+ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, surface_id: string, err: string) {
+	port, perr := ab_ensure()
+	if len(perr) > 0 do return "", "", perr
+
+	body, _, ok := cdp_http_request("127.0.0.1", port, "PUT", "/json/new?about:blank", "", "", 2000, context.temp_allocator)
+	if !ok do return "", "", "the agent browser refused to open a tab"
+	val, jerr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if jerr != .None do return "", "", "unexpected reply when opening a tab"
+	obj, _ := val.(json.Object)
+	t := ab_tab_register(cdp_json_str(obj, "id"), cdp_json_str(obj, "webSocketDebuggerUrl"), true)
+
+	// The init script only applies with the Page domain enabled.
+	_, _ = ab_call(t, "Page.enable")
+	_, _ = ab_call(t, "Page.addScriptToEvaluateOnNewDocument", fmt.tprintf(`{{"source":%s}}`, ab_json_quote(AB_PENDING_JS)))
+	if len(url) > 0 && url != "about:blank" {
+		if nerr := ab_navigate(t, url); len(nerr) > 0 do return "", t.surface_id, nerr
+	}
+	snap, sok := ab_snapshot(t)
+	if !sok do return "", t.surface_id, "could not read the page"
+	return ab_render_after(t, snap, find, max_chars, true, allocator), t.surface_id, ""
+}
+
+ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
+	u := url
+	if !strings.contains(u, "://") && !strings.has_prefix(u, "about:") && !strings.has_prefix(u, "data:") {
+		local := strings.has_prefix(u, "localhost") || strings.has_prefix(u, "127.") || strings.has_prefix(u, "0.0.0.0") || strings.has_prefix(u, "[::1]")
+		u = fmt.tprintf("%s://%s", local ? "http" : "https", u)
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"url":`)
+	write_json_string(&sb, u)
+	strings.write_byte(&sb, '}')
+	raw, ok := ab_call(t, "Page.navigate", strings.to_string(sb))
+	if !ok do return fmt.tprintf("could not open %s", u)
+	if strings.contains(raw, `"errorText"`) {
+		if v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); perr == .None {
+			root, _ := v.(json.Object)
+			res, _ := root["result"].(json.Object)
+			if e := cdp_json_str(res, "errorText"); len(e) > 0 do return fmt.tprintf("could not open %s: %s", u, e)
+		}
+	}
+	// 200 ms of DOM quiet after load catches pages that render their content
+	// from script shortly after load (the common case for blogs and apps).
+	ab_settle(t, 8000, 200)
+	return ""
+}
+
+ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, image_b64: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
+
+	if mode == "screenshot" || mode == "vision" {
+		dims, dok := ab_eval(t, `innerWidth + 'x' + innerHeight`)
+		w, h := 1280, 900
+		if dok {
+			if x := strings.index_byte(dims, 'x'); x > 0 {
+				w = strconv.parse_int(dims[:x]) or_else 1280
+				h = strconv.parse_int(dims[x + 1:]) or_else 900
+			}
+		}
+		scale := min(1.0, 800.0 / f64(max(w, 1)))
+		raw, ok := ab_call(t, "Page.captureScreenshot", fmt.tprintf(
+			`{{"format":"jpeg","quality":60,"clip":{{"x":0,"y":0,"width":%d,"height":%d,"scale":%.3f}}}}`, w, h, scale))
+		if !ok do return "", "", "screenshot failed"
+		v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+		if perr != .None do return "", "", "screenshot failed"
+		root, _ := v.(json.Object)
+		res, _ := root["result"].(json.Object)
+		data := cdp_json_str(res, "data")
+		return fmt.aprintf("[%s] screenshot %dx%d jpeg", surface_id, int(f64(w) * scale), int(f64(h) * scale), allocator = allocator),
+			strings.clone(data, allocator), ""
+	}
+
+	snap, ok := ab_snapshot(t)
+	if !ok do return "", "", "could not read the page"
+	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator), "", ""
+}
+
+Ab_Act_Report :: struct {
+	executed: int,
+	error:    string,
+}
+
+// Runs a batch of steps in the tab, waits for loads, and returns what changed.
+ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
+
+	t0 := time.tick_now()
+	executed := 0
+	step_err := ""
+	url_before := t.last_url
+	for act in actions {
+		if e := ab_exec(t, act); len(e) > 0 {
+			step_err = e
+			break
+		}
+		executed += 1
+	}
+	ab_settle(t, 5000, 80)
+	snap, ok := ab_snapshot(t)
+	if !ok do return "", "could not read the page after the steps"
+
+	body := ab_render_after(t, snap, find, max_chars, snap.url != url_before, context.temp_allocator)
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))))
+	if len(step_err) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", step_err)
+	strings.write_string(&sb, body)
+	return strings.to_string(sb), ""
+}
+
+@(private = "file")
+ab_ref_js :: proc(ref: string) -> string {
+	r := ref
+	if strings.has_prefix(r, "@") do r = r[1:]
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `document.querySelector('[data-diri-ref=' + JSON.stringify(`)
+	write_json_string(&sb, r)
+	strings.write_string(&sb, `) + ']')`)
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
+	if len(sref) > 0 do return sref, true
+	if ref > 0 do return fmt.tprintf("e%d", ref), true
+	return "", false
+}
+
+// Scrolls the element into view and returns its centre in CSS pixels.
+@(private = "file")
+ab_locate :: proc(t: ^Ab_Tab, ref: string) -> (x, y: f64, err: string) {
+	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2) + ',' + r.width + ',' + r.height; }})()`, ab_ref_js(ref))
+	v, ok := ab_eval(t, expr)
+	if !ok do return 0, 0, "page is loading; try again"
+	if v == "missing" do return 0, 0, fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+	parts := strings.split(v, ",", context.temp_allocator)
+	if len(parts) < 4 do return 0, 0, "could not locate element"
+	x = strconv.parse_f64(parts[0]) or_else 0
+	y = strconv.parse_f64(parts[1]) or_else 0
+	w := strconv.parse_f64(parts[2]) or_else 0
+	h := strconv.parse_f64(parts[3]) or_else 0
+	if w <= 0 || h <= 0 do return 0, 0, "zero-size"
+	return x, y, ""
+}
+
+Ab_Key :: struct {
+	key:  string,
+	code: string,
+	vk:   int,
+	text: string,
+}
+
+ab_key_info :: proc(name: string) -> Ab_Key {
+	switch strings.to_lower(name, context.temp_allocator) {
+	case "enter", "return": return {"Enter", "Enter", 13, "\r"}
+	case "tab":             return {"Tab", "Tab", 9, ""}
+	case "escape", "esc":   return {"Escape", "Escape", 27, ""}
+	case "backspace":       return {"Backspace", "Backspace", 8, ""}
+	case "delete":          return {"Delete", "Delete", 46, ""}
+	case "space", " ":      return {" ", "Space", 32, " "}
+	case "arrowdown", "down":   return {"ArrowDown", "ArrowDown", 40, ""}
+	case "arrowup", "up":       return {"ArrowUp", "ArrowUp", 38, ""}
+	case "arrowleft", "left":   return {"ArrowLeft", "ArrowLeft", 37, ""}
+	case "arrowright", "right": return {"ArrowRight", "ArrowRight", 39, ""}
+	case "pagedown":        return {"PageDown", "PageDown", 34, ""}
+	case "pageup":          return {"PageUp", "PageUp", 33, ""}
+	case "home":            return {"Home", "Home", 36, ""}
+	case "end":             return {"End", "End", 35, ""}
+	}
+	if len(name) == 1 {
+		c := name[0]
+		up := c >= 'a' && c <= 'z' ? c - 32 : c
+		return {name, "", int(up), name}
+	}
+	return {name, name, 0, ""}
+}
+
+// Our mods (1 shift, 2 ctrl, 4 alt, 8 cmd) -> CDP (1 alt, 2 ctrl, 4 meta, 8 shift).
+ab_cdp_modifiers :: proc(mods: u8) -> int {
+	m := 0
+	if mods & 1 != 0 do m |= 8
+	if mods & 2 != 0 do m |= 2
+	if mods & 4 != 0 do m |= 1
+	if mods & 8 != 0 do m |= 4
+	return m
+}
+
+@(private = "file")
+ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
+	k := ab_key_info(name)
+	m := ab_cdp_modifiers(mods)
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, len(k.text) > 0 && (m | 8) == 8 ? `{"type":"keyDown","key":` : `{"type":"rawKeyDown","key":`)
+	write_json_string(&sb, k.key)
+	strings.write_string(&sb, `,"code":`)
+	write_json_string(&sb, k.code)
+	fmt.sbprintf(&sb, `,"windowsVirtualKeyCode":%d,"modifiers":%d`, k.vk, m)
+	if len(k.text) > 0 && (m | 8) == 8 {
+		strings.write_string(&sb, `,"text":`)
+		write_json_string(&sb, k.text)
+	}
+	strings.write_byte(&sb, '}')
+	if _, ok := ab_call(t, "Input.dispatchKeyEvent", strings.to_string(sb)); !ok do return "key press failed"
+	up := fmt.tprintf(`{{"type":"keyUp","key":%q,"code":%q,"windowsVirtualKeyCode":%d,"modifiers":%d}}`, k.key, k.code, k.vk, m)
+	_, _ = ab_call(t, "Input.dispatchKeyEvent", up)
+	return ""
+}
+
+@(private = "file")
+ab_click_at :: proc(t: ^Ab_Tab, x, y: f64, right, double: bool) -> string {
+	btn := right ? "right" : "left"
+	_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y))
+	clicks := double ? 2 : 1
+	for c in 1 ..= clicks {
+		if _, ok := ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c)); !ok {
+			return "click failed"
+		}
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c))
+	}
+	return ""
+}
+
+// Executes one step. Input goes through CDP Input.* (trusted events) into
+// the headless tab: no window, cursor or focus on the user's desktop moves.
+ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
+	switch a in act {
+	case Act_Click:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref {
+			dims, _ := ab_eval(t, `innerWidth + ',' + innerHeight`)
+			parts := strings.split(dims, ",", context.temp_allocator)
+			w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
+			h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
+			return ab_click_at(t, f64(a.x) * w, f64(a.y) * h, a.right, a.double)
+		}
+		x, y, lerr := ab_locate(t, ref)
+		if lerr == "zero-size" {
+			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, ab_ref_js(ref)))
+			return ""
+		}
+		if len(lerr) > 0 do return lerr
+		if e := ab_click_at(t, x, y, a.right, a.double); len(e) > 0 do return e
+		ab_settle(t, 1500, 60)
+		return ""
+
+	case Act_Fill:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if has_ref {
+			// Select the current contents so insertText replaces them; selects take a value directly.
+			focus := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); if (e.tagName === 'SELECT') {{ const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }})()`, ab_ref_js(ref), ab_json_quote(a.text))
+			v, ok := ab_eval(t, focus)
+			if !ok do return "page is loading; try again"
+			if v == "missing" do return fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+			if v == "no-option" do return fmt.tprintf("no option %q", a.text)
+			if v == "select" {
+				if a.submit do return ab_press(t, "Enter", 0)
+				return ""
+			}
+		}
+		if len(a.text) == 0 {
+			if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
+			_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+		} else {
+			if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
+		}
+		if a.submit do return ab_press(t, "Enter", 0)
+		return ""
+
+	case Act_Key:
+		return ab_press(t, a.key, a.mods)
+
+	case Act_Scroll:
+		dy := a.dy != 0 ? a.dy : 600
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		target := has_ref ? ab_ref_js(ref) : "null"
+		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; (e || window).scrollBy(%.0f, %.0f); return ''; }})()`, target, a.dx, dy))
+		return ""
+
+	case Act_Swipe:
+		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ window.scrollBy(%.0f, %.0f); return ''; }})()`, (a.x0 - a.x1) * 1280, (a.y0 - a.y1) * 900))
+		return ""
+
+	case Act_Wait_Idle:
+		if len(a.text) > 0 {
+			start := time.tick_now()
+			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
+			probe := fmt.tprintf(`(document.body ? document.body.innerText : '').toLowerCase().includes(%s.toLowerCase()) ? 'yes' : 'no'`, ab_json_quote(a.text))
+			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
+				if v, ok := ab_eval(t, probe); ok && v == "yes" do return ""
+				time.sleep(50 * time.Millisecond)
+			}
+			return fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+		}
+		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
+		return ""
+
+	case Act_Goto:
+		if a.url == "back" {
+			_, _ = ab_eval(t, `(() => { history.back(); return ''; })()`)
+			ab_settle(t, 5000, 80)
+			return ""
+		}
+		return ab_navigate(t, a.url)
+	}
+	return "unsupported step"
+}
+
+ab_json_quote :: proc(s: string) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	write_json_string(&sb, s)
+	return strings.to_string(sb)
+}
+
+// Called when `diri-cua mcp` exits: close our tabs, and close the agent
+// browser once no pages are left in it (other diri-cua processes share it).
+ab_shutdown :: proc() {
+	port := g_ab.port
+	for &t in g_ab.tabs {
+		ab_tab_drop_conn(&t)
+		if t.opened && port > 0 {
+			_, _, _ = cdp_http_request("127.0.0.1", port, "GET", fmt.tprintf("/json/close/%s", t.target_id), "", "", 500, context.temp_allocator)
+		}
+		delete(t.surface_id)
+		delete(t.target_id)
+		delete(t.ws_url)
+		delete(t.last_snap)
+		delete(t.last_url)
+	}
+	delete(g_ab.tabs)
+	g_ab.tabs = nil
+
+	if port > 0 && !g_ab.attached && ab_alive(port) {
+		busy := false
+		for info in cdp_list_tabs(port, context.temp_allocator) {
+			if info.app_or_url != "about:blank" {
+				busy = true
+				break
+			}
+		}
+		if !busy do ab_close_browser(port)
+	}
+	if g_ab.launched {
+		_, _ = os.process_wait(g_ab.process, 3 * time.Second)
+	}
+	g_ab = {}
+}
+
+@(private = "file")
+ab_close_browser :: proc(port: int) {
+	body, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/version", "", "", 400, context.temp_allocator)
+	if !ok do return
+	v, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if perr != .None do return
+	obj, _ := v.(json.Object)
+	ws := cdp_json_str(obj, "webSocketDebuggerUrl")
+	if len(ws) == 0 do return
+	conn, cok := cdp_connect(ws, 1500)
+	if !cok do return
+	defer cdp_close(&conn)
+	_, _ = cdp_call(&conn, "Browser.close", "{}", context.temp_allocator)
+}

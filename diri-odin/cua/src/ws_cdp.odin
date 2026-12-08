@@ -203,6 +203,10 @@ cdp_http_request :: proc(
 		if n > 0 {
 			append(&raw, ..tmp[:n])
 			if len(raw) > 8 * 1024 * 1024 do break
+			// Chrome's DevTools HTTP server ignores `Connection: close`; stop as
+			// soon as Content-Length is satisfied instead of waiting for the
+			// receive timeout (that wait was a flat second on every spawn_tab).
+			if http_response_complete(raw[:]) do break
 		}
 		if rerr != nil || n == 0 do break
 	}
@@ -224,6 +228,20 @@ cdp_http_request :: proc(
 
 	resp_body = strings.clone(full[sep + 4:], allocator)
 	return resp_body, status, status >= 200 && status < 300
+}
+
+http_response_complete :: proc(raw: []u8) -> bool {
+	full := string(raw)
+	sep := strings.index(full, "\r\n\r\n")
+	if sep < 0 do return false
+	hdr := strings.to_lower(full[:sep], context.temp_allocator)
+	idx := strings.index(hdr, "content-length:")
+	if idx < 0 do return false
+	rest := hdr[idx + len("content-length:"):]
+	if nl := strings.index_byte(rest, '\r'); nl >= 0 do rest = rest[:nl]
+	n, ok := strconv.parse_int(strings.trim_space(rest))
+	if !ok do return false
+	return len(raw) - (sep + 4) >= n
 }
 
 // Parses `ws://127.0.0.1:9222/devtools/page/ABC` into `(host, port, path)`.
@@ -352,7 +370,9 @@ cdp_call :: proc(
 	}
 
 	tmp: [16384]u8
-	for _ in 0 ..< 64 {
+	// Loop until the reply arrives or the socket's receive timeout fires; large
+	// snapshots and async events can take many reads.
+	for _ in 0 ..< 1_000_000 {
 		// Try decoding buffered frames first
 		for {
 			f, consumed, decoded := ws_decode_frame(conn.rx_buf[:], context.temp_allocator)
@@ -697,6 +717,9 @@ cdp_exec_action :: proc(
 			`{{"type":"mouseWheel","x":640,"y":400,"deltaX":%.1f,"deltaY":%.1f}}`, dx, dy,
 		))
 		return true, ""
+
+	case Act_Goto:
+		return false, "goto needs the agent browser"
 
 	case Act_Wait_Idle:
 		ms := a.timeout_ms > 0 ? min(a.timeout_ms, u16(1000)) : u16(50)

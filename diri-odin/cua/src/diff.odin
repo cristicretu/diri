@@ -16,6 +16,8 @@ import "core:strings"
 FNV1A_OFFSET :: u64(14695981039346656037)
 FNV1A_PRIME  :: u64(1099511628211)
 
+NATIVE_ID_EPHEMERAL_MASK :: u64(1 << 61) | u64(1 << 60)
+
 fnv1a_bytes :: proc(h: u64, data: []u8) -> u64 {
 	acc := h
 	for b in data {
@@ -54,7 +56,10 @@ node_is_interesting :: proc(n: Ui_Node) -> bool {
 // Stable structural fingerprint for a node (used to match nodes across snapshots for diffing).
 node_identity_key :: proc(n: Ui_Node) -> u64 {
 	h := FNV1A_OFFSET
-	if n.native_id != 0 {
+	// macOS AX tokens (bit 61) and OCR boxes (bit 60) are minted per read, so
+	// they cannot match across snapshots; using them made every diff a full
+	// "-old tree / +new tree" (about 2x the tree, every action).
+	if n.native_id != 0 && n.native_id & NATIVE_ID_EPHEMERAL_MASK == 0 {
 		h = fnv1a_u64(h, n.native_id)
 		h = fnv1a_u64(h, u64(n.role))
 		return h

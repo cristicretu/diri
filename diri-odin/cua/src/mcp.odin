@@ -4,7 +4,9 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UNIFIED MCP JSON-RPC 2.0 SERVER (`diri-cua mcp`)
@@ -29,6 +31,7 @@ Mcp_Context :: struct {
 mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	return strings.clone(
 `Diri CUA 0.1.0
+  cua_open: Open a web page in a background agent-browser tab and read it as text
   cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
   cua_observe: Read a compact @ref UI tree, incremental diff, or OCR vision view of a surface
   cua_act: Execute an atomic batch of click/fill/key/scroll/swipe actions and return the UI diff
@@ -40,17 +43,24 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	)
 }
 
+// Descriptions are what the model reads before every call: short, and they
+// say which tool to reach for and how to keep the number of calls low.
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_list_surfaces","description":"List all available surfaces (Chrome background tabs, macOS apps like TikTok, iOS Simulators, iPhone Mirroring) with lease status.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Optional substring filter on title, app, URL, or kind"}}}},` +
-		`{"name":"cua_observe","description":"Observe a surface as a compact @ref tree, incremental structural diff, or Neural Engine OCR vision view.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"mode":{"type":"string","enum":["tree","diff","vision"]},"max_nodes":{"type":"integer"}},"required":["surface"]}},` +
-		`{"name":"cua_act","description":"Execute an atomic batch of UI actions (click, fill, key, scroll, swipe, wait) on a surface without stealing user focus, returning the resulting UI diff.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","swipe","wait"]},"ref":{"type":"integer"},"text":{"type":"string"},"key":{"type":"string"},"mods":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"dx":{"type":"number"},"dy":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"submit":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}}},"required":["surface","actions"]}},` +
-		`{"name":"cua_run_task","description":"Delegate a multi-step navigation or form-fill sub-goal to the local fast System-0/System-1 router. Escalates back to you if confidence drops below threshold.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"goal":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["surface","goal"]}},` +
-		`{"name":"cua_lease","description":"Acquire or release an exclusive surface lease for parallel agents, spawn an isolated background browser tab, or boot a headless iOS Simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
-		`{"name":"check_permissions","description":"Check Accessibility and Screen Recording permissions and current daemon memory usage.","inputSchema":{"type":"object","properties":{}}}` +
+		`{"name":"cua_open","description":"Open a web page in a new background tab of Diri's own headless browser (separate profile; never the user's browser, no window) and return the page as text with @eN refs. Start every web task here. Pass find to get only lines containing a word, e.g. \"2025\" or \"price|total\". Screenshots are not needed to read a page.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"max_chars":{"type":"integer"}},"required":["url"]}},` +
+		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Use @eN refs from the last snapshot. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","wait","goto","swipe"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"text":{"type":"string","description":"fill: text to type. wait: text to wait for"},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, ArrowDown, PageDown, or one character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["surface","actions"]}},` +
+		`{"name":"cua_observe","description":"Read a surface again. Browser tabs: text snapshot (default), diff since the last read, or screenshot only when layout or images matter. Desktop windows: accessibility tree, or vision for OCR.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"max_nodes":{"type":"integer"},"agent_id":{"type":"string"}},"required":["surface"]}},` +
+		`{"name":"cua_list_surfaces","description":"List desktop app windows, iOS simulators and open agent-browser tabs. Not needed for web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
+		`{"name":"cua_lease","description":"Reserve a surface for this agent or release it. spawn_tab does the same as cua_open.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_run_task","description":"Fill a form or run a short goal on a surface with the local router. Returns when done or when it needs you.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"goal":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["surface","goal"]}},` +
+		`{"name":"check_permissions","description":"Check Accessibility and Screen Recording permissions (needed for desktop apps, not for cua_open).","inputSchema":{"type":"object","properties":{}}}` +
 	`]}`
 }
+
+// Image for the current tools/call reply (screenshot mode); set by dispatch,
+// consumed by mcp_handle_line.
+g_mcp_image_b64: string
 
 @(private = "file")
 jstr :: proc(obj: json.Object, key: string, def := "") -> string {
@@ -86,6 +96,22 @@ jbool :: proc(obj: json.Object, key: string, def := false) -> bool {
 	return def
 }
 
+// Refs arrive as "e12"/"@e12" (browser) or 12/"12" (desktop tree).
+@(private = "file")
+jref :: proc(obj: json.Object) -> (num: u16, sref: string) {
+	v, ok := obj["ref"]
+	if !ok do return 0, ""
+	#partial switch r in v {
+	case json.Integer: return u16(max(0, int(r))), ""
+	case json.Float:   return u16(max(0, int(r))), ""
+	case json.String:
+		t := strings.trim_prefix(strings.trim_space(r), "@")
+		if n, nok := strconv.parse_int(t); nok do return u16(max(0, n)), ""
+		return 0, t
+	}
+	return 0, ""
+}
+
 mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_allocator) -> [dynamic]Action {
 	out := make([dynamic]Action, 0, len(arr), allocator)
 	for item in arr {
@@ -94,27 +120,33 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 		op := strings.to_lower(jstr(aobj, "op"), context.temp_allocator)
 		switch op {
 		case "click":
+			rn, rs := jref(aobj)
 			append(&out, Act_Click{
-				ref    = u16(max(0, jint(aobj, "ref", 0))),
+				ref    = rn,
+				sref   = strings.clone(rs, allocator),
 				x      = jf32(aobj, "x", 0.5),
 				y      = jf32(aobj, "y", 0.5),
 				double = jbool(aobj, "double", false),
 				right  = jbool(aobj, "right", false),
 			})
-		case "fill":
+		case "fill", "type":
+			rn, rs := jref(aobj)
 			append(&out, Act_Fill{
-				ref    = u16(max(0, jint(aobj, "ref", 0))),
+				ref    = rn,
+				sref   = strings.clone(rs, allocator),
 				text   = strings.clone(jstr(aobj, "text"), allocator),
 				submit = jbool(aobj, "submit", false),
 			})
-		case "key":
+		case "key", "press":
 			append(&out, Act_Key{
 				key  = strings.clone(jstr(aobj, "key", "Enter"), allocator),
 				mods = u8(max(0, jint(aobj, "mods", 0))),
 			})
 		case "scroll":
+			rn, rs := jref(aobj)
 			append(&out, Act_Scroll{
-				ref = u16(max(0, jint(aobj, "ref", 0))),
+				ref  = rn,
+				sref = strings.clone(rs, allocator),
 				dx  = jf32(aobj, "dx", 0),
 				dy  = jf32(aobj, "dy", 360),
 			})
@@ -127,9 +159,15 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				duration_ms = u16(max(20, jint(aobj, "duration_ms", 180))),
 			})
 		case "wait":
+			wt := jstr(aobj, "text")
 			append(&out, Act_Wait_Idle{
-				timeout_ms = u16(max(10, jint(aobj, "duration_ms", 80))),
+				timeout_ms = u16(clamp(jint(aobj, "duration_ms", len(wt) > 0 ? 5000 : 80), 10, 60_000)),
+				text       = strings.clone(wt, allocator),
 			})
+		case "goto", "navigate", "open":
+			append(&out, Act_Goto{url = strings.clone(jstr(aobj, "url", jstr(aobj, "text")), allocator)})
+		case "back":
+			append(&out, Act_Goto{url = "back"})
 		}
 	}
 	return out
@@ -181,8 +219,23 @@ mcp_dispatch_tool :: proc(
 		fmt.sbprintf(&sb, `],"count":%d}}`, len(list))
 		return strings.to_string(sb), false
 
+	case "cua_open":
+		url := jstr(args, "url")
+		if len(url) == 0 do return strings.clone("url is required", allocator), true
+		text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+		if len(err) > 0 do return strings.clone(err, allocator), true
+		_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", "agent-0"))
+		return text, false
+
 	case "cua_observe":
 		surface := jstr(args, "surface")
+		if surface_id_prefix(surface) == "tab" {
+			mode_b := strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator)
+			text, img, err := ab_observe(surface, mode_b, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			g_mcp_image_b64 = img
+			return text, false
+		}
 		agent := jstr(args, "agent_id", "agent-0")
 		mode_s := strings.to_lower(jstr(args, "mode", "diff"), context.temp_allocator)
 		mode := Observe_Mode.Diff
@@ -207,6 +260,12 @@ mcp_dispatch_tool :: proc(
 		if !ok_a do return strings.clone("actions must be an array", allocator), true
 
 		acts := mcp_parse_actions_array(arr, context.temp_allocator)
+		if surface_id_prefix(surface) == "tab" {
+			if _, lerr := session_acquire(ctx.sm, surface, agent); lerr != "" do return strings.clone(lerr, allocator), true
+			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			return text, false
+		}
 		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator)
 		if len(rep.error_msg) > 0 && rep.executed == 0 {
 			return strings.clone(rep.error_msg, allocator), true
@@ -272,11 +331,12 @@ mcp_dispatch_tool :: proc(
 			ok := session_release(ctx.sm, surface, agent)
 			return fmt.aprintf(`{{"ok":%s,"surface":"%s"}}`, ok ? "true" : "false", surface, allocator = allocator), false
 		case "spawn_tab":
-			url := jstr(args, "url", "about:blank")
-			info, ok := cdp_spawn_tab(url, ctx.reg.cdp_port, context.temp_allocator)
-			if !ok do return strings.clone("could not spawn Chrome tab (is CDP or Diri Tab Bridge connected?)", allocator), true
-			_, _ = session_acquire(ctx.sm, info.id, agent)
-			return fmt.aprintf(`{{"ok":true,"surface":"%s","url":"%s"}}`, info.id, info.app_or_url, allocator = allocator), false
+			// Used to need a browser started with --remote-debugging-port (or a
+			// bridge extension nothing served), so it failed on every normal Mac.
+			text, sid, err := ab_open(jstr(args, "url", "about:blank"), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			_, _ = session_acquire(ctx.sm, sid, agent)
+			return text, false
 		case "boot_sim":
 			udid := jstr(args, "udid")
 			ok := cua_sim_boot_headless(strings.clone_to_cstring(udid, context.temp_allocator))
@@ -360,12 +420,30 @@ mcp_handle_line :: proc(
 				targs = ao
 			}
 		}
+		g_mcp_image_b64 = ""
+		t0 := time.tick_now()
 		payload, is_err := mcp_dispatch_tool(ctx, tname, targs, context.temp_allocator)
+		tr := Tool_Trace{
+			tool   = tname,
+			ms     = time.duration_milliseconds(time.tick_since(t0)),
+			bytes  = len(payload) + len(g_mcp_image_b64),
+			is_err = is_err,
+		}
+		trace_record(tr)
 		strings.write_string(&sb, `,"result":{"isError":`)
 		strings.write_string(&sb, is_err ? "true" : "false")
 		strings.write_string(&sb, `,"content":[{"type":"text","text":`)
 		write_json_string(&sb, payload)
-		strings.write_string(&sb, `}]}}`)
+		strings.write_byte(&sb, '}')
+		if len(g_mcp_image_b64) > 0 {
+			strings.write_string(&sb, `,{"type":"image","mimeType":"image/jpeg","data":`)
+			write_json_string(&sb, g_mcp_image_b64)
+			strings.write_byte(&sb, '}')
+			g_mcp_image_b64 = ""
+		}
+		strings.write_string(&sb, `],`)
+		trace_meta_json(&sb, tr)
+		strings.write_string(&sb, `}}`)
 	case:
 		strings.write_string(&sb, `,"error":{"code":-32601,"message":"Method not found"}}`)
 	}

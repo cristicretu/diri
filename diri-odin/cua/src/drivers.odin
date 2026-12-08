@@ -3,7 +3,9 @@ package cua
 import "core:c"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:strings"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UNIFIED SURFACE REGISTRY & PLATFORM HAL FFI BINDINGS
@@ -94,6 +96,7 @@ foreign cua_shims {
 	cua_hal_cursor_overlay     :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
 
 	cua_sim_list               :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
+	cua_sim_any_booted         :: proc() -> bool ---
 	cua_sim_boot_headless      :: proc(udid: cstring) -> bool ---
 	cua_sim_observe_ocr        :: proc(udid: cstring, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_sim_tap                :: proc(udid: cstring, norm_x, norm_y: f32) -> bool ---
@@ -213,6 +216,7 @@ registry_list_surfaces :: proc(
 	sm: ^Session_Manager,
 	filter := "",
 	allocator := context.temp_allocator,
+	only_prefix := "",
 ) -> [dynamic]Surface_Info {
 	out := make([dynamic]Surface_Info, 0, 32, allocator)
 	f_low := strings.to_lower(strings.trim_space(filter), context.temp_allocator)
@@ -238,9 +242,20 @@ registry_list_surfaces :: proc(
 		append(&out, info)
 	}
 	if reg.mock_only do return out
+	want :: proc(only, prefix: string) -> bool {
+		return len(only) == 0 || only == prefix
+	}
 
-	// 2. Chrome / Chromium background tabs via CDP
-	tabs := cdp_list_tabs(reg.cdp_port, context.temp_allocator)
+	// 2. Agent browser tabs (only when it is already running; listing never launches it),
+	//    or the browser named by DIRI_CUA_CDP_PORT.
+	tab_port := 0
+	if want(only_prefix, "tab") {
+		tab_port = ab_find_running()
+		if tab_port == 0 && len(os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator)) == 0 {
+			tab_port = reg.cdp_port
+		}
+	}
+	tabs := tab_port > 0 ? cdp_list_tabs(tab_port, context.temp_allocator) : nil
 	for t in tabs {
 		info := t
 		info.leased_by = sm != nil ? session_owner_of(sm, info.id) : ""
@@ -255,7 +270,10 @@ registry_list_surfaces :: proc(
 
 	// 3. macOS desktop windows + iPhone Mirroring
 	wins: [64]Cua_Window_Info
-	wn := cua_hal_list_windows(&wins[0], i32(len(wins)))
+	wn: i32 = 0
+	if want(only_prefix, "win") || want(only_prefix, "mirror") {
+		wn = cua_hal_list_windows(&wins[0], i32(len(wins)))
+	}
 	for i := 0; i < int(wn); i += 1 {
 		w := wins[i]
 		kind := w.is_iphone_mirror ? Surface_Kind.Iphone_Mirror : Surface_Kind.Desktop_Window
@@ -282,7 +300,10 @@ registry_list_surfaces :: proc(
 
 	// 4. iOS Simulators (booted first)
 	sims: [16]Cua_Sim_Info
-	sn := cua_sim_list(&sims[0], i32(len(sims)))
+	sn: i32 = 0
+	if want(only_prefix, "sim") && cua_sim_any_booted() {
+		sn = cua_sim_list(&sims[0], i32(len(sims)))
+	}
 	for i := 0; i < int(sn); i += 1 {
 		s := sims[i]
 		if !s.booted do continue
@@ -316,7 +337,9 @@ registry_resolve_surface :: proc(
 	surface_id: string,
 	allocator := context.temp_allocator,
 ) -> (Surface_Info, bool) {
-	all := registry_list_surfaces(reg, sm, "", context.temp_allocator)
+	// Only ask the backend that owns the id's prefix: listing everything runs
+	// `simctl` and window enumeration on every observe and every action.
+	all := registry_list_surfaces(reg, sm, "", context.temp_allocator, only_prefix = surface_id_prefix(surface_id))
 	for info in all {
 		if info.id == surface_id {
 			res := info
@@ -365,7 +388,8 @@ registry_observe_with_stats :: proc(
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
 		if mode != .Vision {
-			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 10, 120)
+			// Web content sits 15-30 levels deep in browser windows.
+			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 48, 300)
 		}
 		// Automatic Vision OCR fallback for canvas/video/iOS-on-Mac apps (like TikTok) that expose few AX nodes!
 		if cnt < 3 {
@@ -514,7 +538,12 @@ registry_exec_action :: proc(
 	case Act_Key:
 		mkind = .Move
 	case Act_Wait_Idle:
+		// A wait must actually wait: models batch "fill, Enter, wait 2000" and
+		// then read the page; returning at once read it before it loaded.
+		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
+	case Act_Goto:
+		if info.kind != .Browser_Tab do return false, "goto works in browser tabs; open one with cua_open"
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -553,7 +582,7 @@ registry_exec_action :: proc(
 			return cua_hal_post_scroll(info.pid, info.window_id, tx, ty, a.dx, a.dy), ""
 		case Act_Swipe:
 			return cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
-		case Act_Wait_Idle:
+		case Act_Wait_Idle, Act_Goto:
 			return true, ""
 		}
 
@@ -573,7 +602,7 @@ registry_exec_action :: proc(
 			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
 		case Act_Key:
 			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
-		case Act_Wait_Idle:
+		case Act_Wait_Idle, Act_Goto:
 			return true, ""
 		}
 
@@ -626,8 +655,14 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe:
 		m.scroll_y += (a.y0 - a.y1) * 800.0
 		return true, ""
-	case Act_Key, Act_Wait_Idle:
+	case Act_Key, Act_Wait_Idle, Act_Goto:
 		return true, ""
 	}
 	return true, ""
+}
+
+// "tab:ABC" -> "tab"; ids without a prefix match every backend.
+surface_id_prefix :: proc(surface_id: string) -> string {
+	if c := strings.index_byte(surface_id, ':'); c > 0 do return surface_id[:c]
+	return ""
 }

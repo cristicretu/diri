@@ -124,6 +124,7 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
 // ── Bounded AX Element Cache (Zero-Leak Background AX Actions) ───────────────
 
 #define CUA_AX_CACHE_CAP 512
+#define CUA_AX_EPHEMERAL_BIT (1ULL << 61)
 
 typedef struct {
     uint64_t       token;
@@ -142,7 +143,9 @@ static uint64_t ax_cache_store(int32_t pid, AXUIElementRef elem) {
         g_ax_cache[idx].elem = NULL;
     }
     CFRetain(elem);
-    uint64_t tok = g_ax_next_token++;
+    // Bit 61 marks the id as a per-read token: it changes on every read, so
+    // diffs must not use it as node identity (see node_identity_key).
+    uint64_t tok = (g_ax_next_token++) | CUA_AX_EPHEMERAL_BIT;
     g_ax_cache[idx].token = tok;
     g_ax_cache[idx].pid = pid;
     g_ax_cache[idx].elem = elem;
@@ -225,6 +228,7 @@ static uint8_t map_ax_role(NSString *role) {
 
 typedef struct {
     int32_t     pid;
+    AXUIElementRef skip; // subtree already walked (the web area)
     CGRect      win_rect;
     CuaRawNode *out;
     int32_t     cap;
@@ -236,6 +240,7 @@ typedef struct {
 static void ax_walk_node(AxWalkCtx *ctx, AXUIElementRef el, int32_t depth, uint16_t parent_idx) {
     if (!el || ctx->count >= ctx->cap || depth > ctx->max_depth) return;
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
+    if (ctx->skip && CFEqual(el, ctx->skip)) return;
 
     NSString *role_s = ax_copy_string(el, kAXRoleAttribute);
     uint8_t role = map_ax_role(role_s);
@@ -290,6 +295,59 @@ static void ax_walk_node(AxWalkCtx *ctx, AXUIElementRef el, int32_t depth, uint1
     }
 }
 
+// Chromium and Electron build their web accessibility tree only for clients
+// they recognise (VoiceOver). AXManualAccessibility asks for the full tree
+// without the side effects of AXEnhancedUserInterface, which is the fallback
+// for builds that do not know the first attribute. The tree arrives
+// asynchronously, so the first read after enabling waits briefly.
+#define CUA_AX_ENABLED_CAP 32
+static int32_t g_ax_enabled_pids[CUA_AX_ENABLED_CAP];
+static uint32_t g_ax_enabled_next = 0;
+
+static void cua_ax_enable_web_tree(AXUIElementRef app, int32_t pid) {
+    for (uint32_t i = 0; i < CUA_AX_ENABLED_CAP; i++) {
+        if (g_ax_enabled_pids[i] == pid) return;
+    }
+    g_ax_enabled_pids[g_ax_enabled_next++ % CUA_AX_ENABLED_CAP] = pid;
+    AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    if (err != kAXErrorSuccess) {
+        NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = [ra.bundleIdentifier lowercaseString] ?: @"";
+        // Only browsers: enhanced UI changes window behaviour in other apps.
+        if ([bid containsString:@"chrom"] || [bid containsString:@"helium"] || [bid containsString:@"brave"] ||
+            [bid containsString:@"edge"] || [bid containsString:@"vivaldi"] || [bid containsString:@"arc"]) {
+            err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        }
+    }
+    if (err == kAXErrorSuccess) usleep(250 * 1000);
+}
+
+// Finds the first AXWebArea under `el` (depth-limited, role + children only).
+static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double deadline) {
+    if (!el || depth > 24 || CACurrentMediaTime() > deadline) return NULL;
+    CFTypeRef role = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+        bool is_web = CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, CFSTR("AXWebArea"));
+        CFRelease(role);
+        if (is_web) {
+            CFRetain(el);
+            return el;
+        }
+    }
+    CFTypeRef children = NULL;
+    AXUIElementRef found = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &children) == kAXErrorSuccess && children) {
+        if (CFGetTypeID(children) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)children;
+            for (CFIndex i = 0; i < CFArrayGetCount(arr) && !found; i++) {
+                found = ax_find_web_area((AXUIElementRef)CFArrayGetValueAtIndex(arr, i), depth + 1, deadline);
+            }
+        }
+        CFRelease(children);
+    }
+    return found;
+}
+
 int32_t cua_hal_read_ax_tree(
     int32_t pid,
     uint32_t window_id,
@@ -314,7 +372,10 @@ int32_t cua_hal_read_ax_tree(
             root = (AXUIElementRef)win_ref;
         }
 
+        cua_ax_enable_web_tree(app, pid);
+
         AxWalkCtx ctx;
+        ctx.skip = NULL;
         ctx.pid = pid;
         ctx.win_rect = win_rect;
         ctx.out = out;
@@ -323,7 +384,15 @@ int32_t cua_hal_read_ax_tree(
         ctx.max_depth = (max_depth > 0) ? max_depth : 10;
         ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 150) / 1000.0);
 
+        // Page content first: the browser's tab strip and toolbar would
+        // otherwise use up the node budget before the page is reached.
+        AXUIElementRef web = ax_find_web_area(root, 0, ctx.deadline_sec);
+        if (web) {
+            ax_walk_node(&ctx, web, 0, 0);
+            ctx.skip = web;
+        }
         ax_walk_node(&ctx, root, 0, 0);
+        if (web) CFRelease(web);
 
         if (win_ref) CFRelease(win_ref);
         CFRelease(app);
