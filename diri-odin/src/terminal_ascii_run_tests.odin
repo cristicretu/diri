@@ -45,3 +45,64 @@ test_ascii_run_matches_per_rune :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(a.sb_lines), len(b.sb_lines))
 	}
 }
+
+@(test)
+test_text_run_matches_per_rune :: proc(t: ^testing.T) {
+	// Mixed ASCII, accented, wide (CJK, emoji), zero-width marks and a split sequence at the end,
+	// over screens already holding wide chars and pens: the text run plus the byte state machine
+	// for whatever it leaves must equal writing each rune with term_put_rune.
+	r := rand.create(11)
+	context.random_generator = rand.default_random_generator(&r)
+	pieces := [?]string{"a", "Z", " ", "ü", "λ", "→", "中", "漢", "🙂", "é", "️", "✓", "한"}
+	for trial in 0 ..< 600 {
+		a := term_session_create(7, 3)
+		b := term_session_create(7, 3)
+		defer term_session_destroy(a)
+		defer term_session_destroy(b)
+		setup: [96]u8
+		sn := 0
+		for _ in 0 ..< 8 {
+			switch rand.int_max(5) {
+			case 0: sn += copy(setup[sn:], "中")
+			case 1: sn += copy(setup[sn:], "\x1b[1;32m")
+			case 2: sn += copy(setup[sn:], "\r")
+			case 3: sn += copy(setup[sn:], "\x1b[A")
+			case: setup[sn] = u8('a' + rand.int_max(26)); sn += 1
+			}
+		}
+		if trial % 7 == 0 do sn += copy(setup[sn:], "\x1b[?7l")
+		term_feed(a, setup[:sn])
+		term_feed(b, setup[:sn])
+		text: [128]u8
+		tn := 0
+		for _ in 0 ..< 1 + rand.int_max(14) do tn += copy(text[tn:], pieces[rand.int_max(len(pieces))])
+		// Half the trials end mid-sequence: the run must stop and let the state machine finish it.
+		cut := tn
+		if trial % 2 == 0 && tn > 1 do cut = tn - 1
+		term_feed(a, text[:cut])
+		term_feed(a, text[cut:tn])
+		s := string(text[:tn])
+		for ch in s do term_put_rune(b, ch)
+		sa, sb := term_active_screen(a), term_active_screen(b)
+		testing.expectf(t, sa.cur_x == sb.cur_x && sa.cur_y == sb.cur_y && sa.wrap_next == sb.wrap_next,
+			"trial %d %q cursor (%d,%d,%v) vs (%d,%d,%v)", trial, s, sa.cur_x, sa.cur_y, sa.wrap_next, sb.cur_x, sb.cur_y, sb.wrap_next)
+		for k in 0 ..< len(sa.cells) {
+			if sa.cells[k] != sb.cells[k] {
+				testing.expectf(t, false, "trial %d %q cell %d differs: %v vs %v", trial, s, k, sa.cells[k], sb.cells[k])
+				break
+			}
+		}
+		testing.expect_value(t, len(a.sb_lines), len(b.sb_lines))
+	}
+}
+
+@(test)
+test_rune_width_table_matches_ranges :: proc(t: ^testing.T) {
+	for cp in 0 ..< 0x10000 {
+		if term_rune_width(rune(cp)) != term_rune_width_slow(rune(cp)) {
+			testing.expectf(t, false, "U+%04X: table %d, ranges %d", cp, term_rune_width(rune(cp)), term_rune_width_slow(rune(cp)))
+			return
+		}
+	}
+	testing.expect_value(t, term_rune_width(0x1F642), 2) // outside the table
+}

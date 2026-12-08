@@ -295,7 +295,7 @@ workspace_collect_session_artifacts :: proc(
 		for r in 0 ..< sc.rows {
 			row := sc.cells[r * sc.cols : (r + 1) * sc.cols]
 			for c in row {
-				if (c.flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+				if c.wide_cont do continue
 				if c.ch >= 0x20 && c.ch < 0x7F {
 					strings.write_byte(&sb, u8(c.ch))
 				} else {

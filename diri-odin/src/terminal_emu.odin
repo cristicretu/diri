@@ -36,15 +36,7 @@ Term_Cursor_Shape :: enum u8 {
 	Bar       = 2,
 }
 
-Term_Cell :: struct {
-	ch:       rune,
-	fg:       u32, // 0xRRGGBB when TERM_FLAG_FG_CUSTOM is set
-	bg:       u32, // 0xRRGGBB when TERM_FLAG_BG_CUSTOM is set
-	ul_color: u32, // 0xRRGGBB when TERM_FLAG_UL_CUSTOM is set
-	flags:    u16,
-	ul_style: Term_Underline_Style,
-	link_id:  u16, // 0 = none, 1..N index into Term_Session.hyperlinks
-}
+// Term_Cell (8 bytes) and the style table: terminal_style.odin.
 
 Term_Parse_State :: enum {
 	Ground,
@@ -222,6 +214,10 @@ Term_Session :: struct {
 	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
 	sb_pool:             [dynamic][dynamic]Term_Cell, // evicted scrollback rows kept for reuse (terminal_scroll_ring.odin)
 	end:                 Term_End_State, // how the tab ended and what the pane offers (term_end.odin)
+	styles:              [dynamic]Term_Style, // terminal_style.odin: what a cell's style id means
+	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
+	pen_sid:             u16, // cached id of the pen (term_pen_style)
+	blank_sid:           u16, // cached id of erased cells (term_blank_style)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -290,12 +286,7 @@ term_reset_tab_stops :: proc(ts: ^Term_Session) {
 }
 
 term_blank_cell :: proc(ts: ^Term_Session) -> Term_Cell {
-	return Term_Cell{
-		ch    = ' ',
-		fg    = ts.pen_fg,
-		bg    = ts.pen_bg,
-		flags = ts.pen_flags & TERM_FLAG_BG_CUSTOM,
-	}
+	return Term_Cell{ch = ' ', style = term_blank_style(ts)}
 }
 
 term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
@@ -383,7 +374,7 @@ term_screen_resize_with_scrollback :: proc(ts: ^Term_Session, sc: ^Term_Screen, 
 			next[dst_y * nc + x] = sc.cells[src_y * sc.cols + x]
 		}
 		// Never leave an orphaned wide lead cell at the right edge
-		if copy_c > 0 && (next[dst_y * nc + copy_c - 1].flags & TERM_FLAG_WIDE_LEAD) != 0 && copy_c == nc {
+		if copy_c > 0 && next[dst_y * nc + copy_c - 1].wide_lead && copy_c == nc {
 			next[dst_y * nc + copy_c - 1] = Term_Cell{ch = ' '}
 		}
 	}
@@ -440,6 +431,7 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 	delete(ts.sb_lines)
 	for &line in ts.sb_pool do delete(line)
 	delete(ts.sb_pool)
+	term_styles_destroy(ts)
 	for uri in ts.hyperlinks {
 		delete(uri)
 	}
@@ -657,10 +649,10 @@ term_clear_wide_overlap :: proc(ts: ^Term_Session, sc: ^Term_Screen, y, x: int) 
 	if y < 0 || y >= sc.rows || x < 0 || x >= sc.cols do return
 	idx := y * sc.cols + x
 	c := sc.cells[idx]
-	if (c.flags & TERM_FLAG_WIDE_CONT) != 0 && x > 0 {
+	if c.wide_cont && x > 0 {
 		sc.cells[idx - 1] = term_blank_cell(ts)
 		sc.cells[idx] = term_blank_cell(ts)
-	} else if (c.flags & TERM_FLAG_WIDE_LEAD) != 0 && x + 1 < sc.cols {
+	} else if c.wide_lead && x + 1 < sc.cols {
 		sc.cells[idx] = term_blank_cell(ts)
 		sc.cells[idx + 1] = term_blank_cell(ts)
 	}
@@ -718,27 +710,16 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
 		if w == 2 && sc.cur_x + 1 < sc.cols {
 			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x + 1)
 		}
-		flags := ts.pen_flags
-		if w == 2 do flags |= TERM_FLAG_WIDE_LEAD
-		sc.cells[sc.cur_y * sc.cols + sc.cur_x] = Term_Cell{
-			ch       = ch,
-			fg       = ts.pen_fg,
-			bg       = ts.pen_bg,
-			ul_color = ts.pen_ul_color,
-			flags    = flags,
-			ul_style = ts.pen_ul_style,
-			link_id  = ts.active_link_id,
-		}
+		sid := term_pen_style(ts)
+		cell := Term_Cell{ch = ch, style = sid}
+		cell.link_id = ts.active_link_id
+		cell.wide_lead = w == 2
+		sc.cells[sc.cur_y * sc.cols + sc.cur_x] = cell
 		if w == 2 && sc.cur_x + 1 < sc.cols {
-			sc.cells[sc.cur_y * sc.cols + sc.cur_x + 1] = Term_Cell{
-				ch       = 0,
-				fg       = ts.pen_fg,
-				bg       = ts.pen_bg,
-				ul_color = ts.pen_ul_color,
-				flags    = ts.pen_flags | TERM_FLAG_WIDE_CONT,
-				ul_style = ts.pen_ul_style,
-				link_id  = ts.active_link_id,
-			}
+			cont := Term_Cell{ch = 0, style = sid}
+			cont.link_id = ts.active_link_id
+			cont.wide_cont = true
+			sc.cells[sc.cur_y * sc.cols + sc.cur_x + 1] = cont
 		}
 	}
 
@@ -974,7 +955,7 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
 	}
 	param_str := s[:param_end]
 
-	params: [24]CSI_Param
+	params: [24]CSI_Param = --- // only [:pcount] is read; zeroing 1.9 KB per CSI was a visible cost (csi bench)
 	pcount := term_parse_csi_params(param_str, params[:])
 
 	p0 := (pcount > 0) ? params[0].val : 0
@@ -1563,11 +1544,24 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 		i += 1
 		// Printable ASCII runs bypass the per-byte state machine (terminal_ascii_run.odin).
 		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
-			j := i
-			for j < len(data) && data[j] >= 0x20 && data[j] < 0x7F do j += 1
+			j := i + term_ascii_printable_len(data[i:])
 			term_put_ascii_run(ts, data[i - 1:j])
 			i = j
 			continue
+		}
+		// OSC and DCS/APC bodies (inline images, long titles): skip or copy up to the terminator
+		// in one step instead of a state-machine turn per byte.
+		if (ts.parse_state == .OSC || ts.parse_state == .DCS) && b != 0x07 && b != 0x1B && b != 0x18 && b != 0x1A {
+			n := 1 + term_string_body_len(data[i:])
+			if ts.parse_state == .OSC do term_osc_push_bytes(ts, data[i - 1:i - 1 + n])
+			i += n - 1
+			continue
+		}
+		if b >= 0xC2 && ts.parse_state == .Ground && ts.utf8_need == 0 {
+			if n := term_put_text_run(ts, data[i - 1:]); n > 0 {
+				i += n - 1
+				continue
+			}
 		}
 		switch ts.parse_state {
 		case .Ground:
@@ -1916,7 +1910,7 @@ term_rgb_to_color :: proc(rgb: u32, alpha: f32 = 1.0) -> Color {
 	}
 }
 
-term_resolve_cell_fg :: proc(c: Term_Cell, default_fg, default_bg: Color, dark: bool) -> Color {
+term_resolve_cell_fg :: proc(c: Term_Style, default_fg, default_bg: Color, dark: bool) -> Color {
 	if (c.flags & TERM_FLAG_HIDDEN) != 0 {
 		return Color{0, 0, 0, 0}
 	}
@@ -2009,24 +2003,26 @@ draw_terminal_pane :: proc(
 		x := 0
 		for x < nc {
 			c := row_cells[x]
-			inv := (c.flags & TERM_FLAG_INVERSE) != 0
-			has_bg := inv || ((c.flags & TERM_FLAG_BG_CUSTOM) != 0)
+			ca := term_cell_attrs(ts, c)
+			inv := (ca.flags & TERM_FLAG_INVERSE) != 0
+			has_bg := inv || ((ca.flags & TERM_FLAG_BG_CUSTOM) != 0)
 			if !has_bg {
 				x += 1
 				continue
 			}
 			bg_col := default_bg
 			if inv {
-				bg_col = ((c.flags & TERM_FLAG_FG_CUSTOM) != 0) ? term_rgb_to_color(c.fg) : default_fg
+				bg_col = ((ca.flags & TERM_FLAG_FG_CUSTOM) != 0) ? term_rgb_to_color(ca.fg) : default_fg
 			} else {
-				bg_col = term_rgb_to_color(c.bg)
+				bg_col = term_rgb_to_color(ca.bg)
 			}
 			run_end := x + 1
 			for run_end < nc {
 				c2 := row_cells[run_end]
-				inv2 := (c2.flags & TERM_FLAG_INVERSE) != 0
-				has_bg2 := inv2 || ((c2.flags & TERM_FLAG_BG_CUSTOM) != 0)
-				if !has_bg2 || inv2 != inv || (inv ? (c2.fg != c.fg || ((c2.flags & TERM_FLAG_FG_CUSTOM) != (c.flags & TERM_FLAG_FG_CUSTOM))) : (c2.bg != c.bg)) {
+				c2a := term_cell_attrs(ts, c2)
+				inv2 := (c2a.flags & TERM_FLAG_INVERSE) != 0
+				has_bg2 := inv2 || ((c2a.flags & TERM_FLAG_BG_CUSTOM) != 0)
+				if !has_bg2 || inv2 != inv || (inv ? (c2a.fg != ca.fg || ((c2a.flags & TERM_FLAG_FG_CUSTOM) != (ca.flags & TERM_FLAG_FG_CUSTOM))) : (c2a.bg != ca.bg)) {
 					break
 				}
 				run_end += 1
@@ -2053,23 +2049,24 @@ draw_terminal_pane :: proc(
 		x = 0
 		for x < nc {
 			c := row_cells[x]
-			if (c.flags & TERM_FLAG_WIDE_CONT) != 0 {
+			if c.wide_cont {
 				x += 1
 				continue
 			}
 
-			fg_col := term_resolve_cell_fg(c, default_fg, default_bg, th.dark)
-			ul_col := ((c.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(c.ul_color) : fg_col
+			ca := term_cell_attrs(ts, c)
+			fg_col := term_resolve_cell_fg(ca, default_fg, default_bg, th.dark)
+			ul_col := ((ca.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(ca.ul_color) : fg_col
 
 			// Blank / hidden cells still draw underline/strikethrough if visible
-			if c.ch == ' ' || c.ch == 0 || (c.flags & TERM_FLAG_HIDDEN) != 0 {
-				if (c.flags & TERM_FLAG_HIDDEN) == 0 {
+			if c.ch == ' ' || c.ch == 0 || (ca.flags & TERM_FLAG_HIDDEN) != 0 {
+				if (ca.flags & TERM_FLAG_HIDDEN) == 0 {
 					cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
-					if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
-						sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+					if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+						sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
 					}
-					if (c.flags & TERM_FLAG_STRIKE) != 0 {
+					if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 						sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
 						term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
 					}
@@ -2083,11 +2080,11 @@ draw_terminal_pane :: proc(
 			if term_is_geometric_glyph(c.ch) {
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
 				_ = term_draw_geometric_glyph(dl, c.ch, cb, fg_col)
-				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
-					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
 				}
-				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+				if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
 					term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
 				}
@@ -2096,16 +2093,16 @@ draw_terminal_pane :: proc(
 			}
 
 			// Wide character (2-column CJK / Emoji)
-			if (c.flags & TERM_FLAG_WIDE_LEAD) != 0 {
-				span := (x + 1 < nc && (row_cells[x + 1].flags & TERM_FLAG_WIDE_CONT) != 0) ? 2 : 1
+			if c.wide_lead {
+				span := (x + 1 < nc && row_cells[x + 1].wide_cont) ? 2 : 1
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
 				enc, enc_n := utf8.encode_rune(c.ch)
 				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Mono)
-				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
-					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
 				}
-				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+				if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
 					term_draw_snapped_rect(dl, cb.x0, sy, cb.x1, sy + 1.0, fg_col)
 				}
@@ -2119,9 +2116,9 @@ draw_terminal_pane :: proc(
 			start_x := x
 			for x < nc && run_len < len(run_buf) - 6 {
 				c2 := row_cells[x]
-				if c2.ch == 0 || (c2.flags & (TERM_FLAG_WIDE_CONT | TERM_FLAG_WIDE_LEAD | TERM_FLAG_HIDDEN)) != 0 do break
+				if c2.ch == 0 || c2.wide_cont || c2.wide_lead || (ts.styles[c2.style].flags & TERM_FLAG_HIDDEN) != 0 do break
 				if term_is_geometric_glyph(c2.ch) do break
-				if x > start_x && (c2.fg != c.fg || c2.bg != c.bg || c2.ul_color != c.ul_color || c2.flags != c.flags || c2.ul_style != c.ul_style || c2.link_id != c.link_id) do break
+				if x > start_x && (c2.style != c.style || c2.link_id != c.link_id) do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
 				enc, enc_n := utf8.encode_rune(c2.ch)
 				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
@@ -2135,20 +2132,20 @@ draw_terminal_pane :: proc(
 				run_str := string(run_buf[:run_len])
 				box := Rect{rb.x0, rb.y0, max(cell_w, rb.x1 - rb.x0), rb.y1 - rb.y0}
 				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Mono)
-				if (c.flags & TERM_FLAG_BOLD) != 0 {
+				if (ca.flags & TERM_FLAG_BOLD) != 0 {
 					// Crisp +0.5pt Retina weight reinforcement (zero column width drift!)
 					bcol := fg_col; bcol[3] *= 0.45
 					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Mono)
 				}
-				if (c.flags & TERM_FLAG_UNDERLINE) != 0 {
-					sty := (c.ul_style != .None) ? c.ul_style : Term_Underline_Style.Single
+				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, sty, ul_col)
 				} else if c.link_id > 0 {
 					// Subtle dotted underline for OSC 8 hyperlinks
 					lcol := fg_col; lcol[3] *= 0.45
 					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, .Dotted, lcol)
 				}
-				if (c.flags & TERM_FLAG_STRIKE) != 0 {
+				if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 					sy := math.round(rb.y0 + (rb.y1 - rb.y0) * 0.54)
 					term_draw_snapped_rect(dl, rb.x0, sy, rb.x1, sy + 1.0, fg_col)
 				}
@@ -2175,7 +2172,7 @@ draw_terminal_pane :: proc(
 				if focused {
 					draw_rect(dl, cr, cur_col, 1.5)
 					cur_c := sc.cells[cy_row * sc.cols + cx_col]
-					if cur_c.ch > ' ' && (cur_c.flags & (TERM_FLAG_HIDDEN | TERM_FLAG_WIDE_CONT)) == 0 {
+					if cur_c.ch > ' ' && !cur_c.wide_cont && (term_cell_attrs(ts, cur_c).flags & TERM_FLAG_HIDDEN) == 0 {
 						if term_is_geometric_glyph(cur_c.ch) {
 							_ = term_draw_geometric_glyph(dl, cur_c.ch, cb, default_bg)
 						} else {

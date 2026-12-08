@@ -589,7 +589,7 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 		trim_e := e_col
 		for trim_e > s_col {
 			cell := row[trim_e - 1]
-			if cell.ch == ' ' || cell.ch == 0 || (cell.flags & TERM_FLAG_WIDE_CONT) != 0 {
+			if cell.ch == ' ' || cell.ch == 0 || cell.wide_cont {
 				trim_e -= 1
 			} else {
 				break
@@ -597,7 +597,7 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 		}
 		for c := s_col; c < trim_e; c += 1 {
 			cell := row[c]
-			if (cell.flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+			if cell.wide_cont do continue
 			r := cell.ch
 			if r == 0 do r = ' '
 			strings.write_rune(&sb, r)
@@ -648,7 +648,7 @@ term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := 
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, (e - s) * 2, allocator)
 	for i in s ..< e {
-		if (row[i].flags & TERM_FLAG_WIDE_CONT) != 0 do continue
+		if row[i].wide_cont do continue
 		if row[i].ch != 0 do strings.write_rune(&sb, row[i].ch)
 	}
 	cand := strings.to_string(sb)
