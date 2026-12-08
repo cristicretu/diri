@@ -12,6 +12,7 @@ package diri
 // analytics. Cost: a substring check per stream line, a JSON parse only for lines that start
 // or end a tool, and one append when the turn ends. No thread, no timer.
 
+import "core:hash"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -351,7 +352,10 @@ cua_trace_prune :: proc(dir: string, today: i32, keep_days: int, max_bytes: i64,
 	return max(0, max_bytes - total)
 }
 
+// Prune once per day per folder; keyed on the folder too, so tests (or a second
+// traces folder) in one process never skip each other's prune.
 @(private = "file") g_cua_trace_pruned_day: i32
+@(private = "file") g_cua_trace_pruned_dir: u32
 
 // One line, appended with O_APPEND (diri-cua processes write the same file).
 cua_trace_append :: proc(dir: string, line: string, now_unix: i64) -> bool {
@@ -360,8 +364,10 @@ cua_trace_append :: proc(dir: string, line: string, now_unix: i64) -> bool {
 	_ = posix.chmod(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	day := cua_trace_local_day(now_unix)
 	budget: i64 = CUA_TRACE_MAX_BYTES
-	if g_cua_trace_pruned_day != day {
+	dir_key := hash.fnv32a(transmute([]u8)dir)
+	if g_cua_trace_pruned_day != day || g_cua_trace_pruned_dir != dir_key {
 		g_cua_trace_pruned_day = day
+		g_cua_trace_pruned_dir = dir_key
 		budget = cua_trace_prune(dir, day, CUA_TRACE_KEEP_DAYS, CUA_TRACE_MAX_BYTES, now_unix)
 	}
 	path := fmt.tprintf("%s/%s", dir, cua_trace_day_name(day))
