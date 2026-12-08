@@ -46,8 +46,8 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 		testing.expect(t, appr_argv_has(argv, "--permission-mode", c.v), c.v)
 		testing.expect(t, appr_argv_has(argv, "--permission-prompt-tool", "stdio"))
 	}
-	// Unset leaves the CLI's own settings alone.
-	testing.expect(t, !appr_argv_has1(build_provider_argv(cl, "", "hi", context.temp_allocator, nil, nil, true), "--permission-mode"))
+	// Unset is the default (Auto), never the CLI's own ask-first default.
+	testing.expect(t, appr_argv_has(build_provider_argv(cl, "", "hi", context.temp_allocator, nil, nil, true), "--permission-mode", "auto"))
 
 	cx := model_spec_by_id("gpt-6.2-sol")
 	testing.expect_value(t, cx.provider, Agent_Provider.Codex)

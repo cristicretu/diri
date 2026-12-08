@@ -36,7 +36,7 @@ approvals_acp_ask :: proc(d: ^Daemon, req: ^Approval_Hook_Request) -> bool {
 	tool := len(req.rule_tool) > 0 ? req.rule_tool : req.tool_kind
 	input := approvals_acp_input(req.rule_input)
 	project := approval_project_for(&d.state, th)
-	mode := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
+	mode := perm_mode_effective(d.jobs[ji].provider, perm_mode_for_thread(&d.state, th)) // Auto without a classifier = Full access
 	switch approval_auto_decision(&d.state, project, mode, tool, input) {
 	case .Allow:
 		req.decided, req.choice = true, .Allow_Once

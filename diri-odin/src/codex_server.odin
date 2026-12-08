@@ -176,7 +176,7 @@ codex_server_argv :: proc(extra: []string, mode: Perm_Mode) -> [dynamic]cstring 
 		if strings.has_prefix(ea, "mcp_servers." + CODEX_DIRI_SERVER + ".") do has_diri = true
 		append(&argv, strings.clone_to_cstring(ea, context.temp_allocator))
 	}
-	am := perm_mode_resolved(mode) == .Full ? "approve" : "prompt"
+	am := perm_mode_effective(.Codex, mode) == .Full ? "approve" : "prompt"
 	if has_diri do append(&argv, cstring("-c"), strings.clone_to_cstring(fmt.tprintf(`mcp_servers.%s.default_tools_approval_mode="%s"`, CODEX_DIRI_SERVER, am), context.temp_allocator))
 	if has_cua do append(&argv, cstring("-c"), strings.clone_to_cstring(fmt.tprintf(`mcp_servers.%s.default_tools_approval_mode="%s"`, CODEX_CUA_SERVER, am), context.temp_allocator))
 	append(&argv, nil)
@@ -185,9 +185,9 @@ codex_server_argv :: proc(extra: []string, mode: Perm_Mode) -> [dynamic]cstring 
 
 // The approval policy and sandbox for a mode (see the table at the top).
 codex_server_policy :: proc(m: Perm_Mode) -> (approval, sandbox: string) {
-	switch perm_mode_resolved(m) {
+	switch perm_mode_effective(.Codex, m) {
 	case .Ask:               return "untrusted", "read-only"
-	case .Full:              return "never", "danger-full-access"
+	case .Full, .Auto:       return "never", "danger-full-access"
 	case .Plan:              return "on-request", "read-only"
 	case .Unset, .Auto_Edit: return "on-request", "workspace-write"
 	}
@@ -278,7 +278,7 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
 	if len(spec.id) > 0 && spec.id != "codex" do r.model = strings.clone(spec.id)
 	if spec.effort != .Default do r.effort = strings.clone(effort_wire(spec.effort))
-	r.mode = perm_mode_resolved(mode)
+	r.mode = perm_mode_effective(.Codex, mode)
 	if len(attachments) > 0 {
 		sb := strings.builder_make(context.temp_allocator)
 		for p in attachments do if attachment_is_image(p) {

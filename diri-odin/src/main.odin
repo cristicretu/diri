@@ -47,6 +47,7 @@ Settings_Select_Kind :: enum {
 	Auto_Speak,
 	Share_Usage,
 	New_Session, // ⌘N opens a chat or a terminal
+	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
 }
 
 Message :: struct {
@@ -3172,6 +3173,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .New_Session_Chat)
 		out[1] = tr(loc, .New_Session_Terminal)
 		return 2, g_app.start_in_terminal ? 1 : 0
+	case .New_Chat_Perm:
+		return perm_default_options(&g_app, out) // approvals_ui.odin
 	}
 	return 0, 0
 }
@@ -3205,6 +3208,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		return // analytics.json, not daemon prefs
 	case .New_Session:
 		app.start_in_terminal = idx == 1
+	case .New_Chat_Perm:
+		perm_default_apply(app, idx) // approvals_ui.odin
+		return // daemon state, not prefs
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3710,8 +3716,8 @@ Settings_Geom :: struct {
 	pane_r:      Rect,
 	close_r:     Rect,
 	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
-	row_sel_r:   [5]Rect,
-	row_kinds:   [5]Settings_Select_Kind,
+	row_sel_r:   [6]Rect,
+	row_kinds:   [6]Settings_Select_Kind,
 	row_count:   int,
 }
 
@@ -3742,8 +3748,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[1] = .Language
 		sg.row_kinds[2] = .New_Session
 		sg.row_kinds[3] = .Followup_Mode
-		sg.row_kinds[4] = .Share_Usage
-		sg.row_count = 5
+		sg.row_kinds[4] = .New_Chat_Perm
+		sg.row_kinds[5] = .Share_Usage
+		sg.row_count = 6
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette

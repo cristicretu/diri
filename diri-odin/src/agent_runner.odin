@@ -299,7 +299,7 @@ build_provider_argv :: proc(
 	attachments: []string = nil,
 	extra_args: []string = nil,
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
-	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = the CLI's own settings
+	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = PERM_MODE_DEFAULT, never the CLI's ask-first default
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {

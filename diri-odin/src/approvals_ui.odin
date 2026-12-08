@@ -35,7 +35,7 @@ Perm_UI :: struct {
 
 g_perm_ui: Perm_UI
 
-@(rodata) PERM_MENU_MODES := [4]Perm_Mode{.Ask, .Auto_Edit, .Full, .Plan}
+@(rodata) PERM_MENU_MODES := [4]Perm_Mode{.Full, .Auto, .Ask, .Plan}
 
 // ── Approval card ────────────────────────────────────────────────────────────
 
@@ -224,9 +224,12 @@ approval_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 // ── Mode control ─────────────────────────────────────────────────────────────
 
 // The mode the composer shows: the chat's own, else its project's default, else the global one.
+// A chat still being created (send_instant.odin) shows the mode its draft carried.
 perm_ui_current :: proc(app: ^App_State, live: ^Store_Thread) -> Perm_Mode {
 	if live != nil do return perm_mode_resolved(perm_mode_for_thread(&app.client.state, live))
-	return perm_mode_resolved(g_perm_ui.draft)
+	if g_perm_ui.draft != .Unset do return g_perm_ui.draft
+	if gi := app.new_chat_group; gi >= 0 && gi < len(app.client.state.groups) && app.client.state.groups[gi].perm_mode != .Unset do return app.client.state.groups[gi].perm_mode
+	return perm_mode_resolved(app.client.state.perm_default)
 }
 
 // The label the control shows for this chat (its effective mode).
@@ -305,7 +308,7 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 		if hov do draw_rect(dl, row, th.hover_fill, 9.0)
 		supported := perm_mode_supported(prov, m)
 		draw_text_ellipsized(dl, perm_mode_label(m), row.x + 12, Rect{row.x, row.y + 5, row.w, 18}, row.w - 44, 13.0, supported ? th.text : th.text_muted, .Regular)
-		desc := supported ? perm_mode_description(m) : perm_mode_fallback_note(prov)
+		desc := perm_mode_menu_note(prov, m)
 		draw_text_ellipsized(dl, desc, row.x + 12, Rect{row.x, row.y + 22, row.w, 16}, row.w - 44, 11.5, th.text_muted, .Regular)
 		if m == cur do draw_ui_icon(dl, .Check, row.x + row.w - 16, row.y + 14, 11.0, th.text_secondary)
 	}
@@ -316,7 +319,7 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 		row := Rect{r.x + 6, sy + 4, r.w - 12, PERM_MENU_PROJ_H - 2}
 		u.proj_r = row
 		g := &app.client.state.groups[gi]
-		is_default := perm_mode_resolved(g.perm_mode) == cur
+		is_default := (g.perm_mode != .Unset ? g.perm_mode : perm_mode_resolved(app.client.state.perm_default)) == cur
 		name := len(g.name) > 0 ? g.name : g.path
 		lbl := is_default ? fmt.tprintf("Default for new chats in %s", name) : fmt.tprintf("Use for new chats in %s", name)
 		hov := !is_default && (rect_contains(row, mx, my) || u.hl == 4)
@@ -329,6 +332,7 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 perm_ui_pick :: proc(app: ^App_State, m: Perm_Mode) {
 	live := app_active_store_thread(app)
 	if live != nil {
+		if p := send_instant_find(&app.client, live.id); p != nil do p.perm = m // not created yet: goes with its first prompt
 		if app.client.connected do _ = daemon_client_set_perm_mode(&app.client, live.id, m)
 		live.perm_mode = m // optimistic; the state broadcast confirms
 	} else {
@@ -393,12 +397,46 @@ perm_menu_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return true
 }
 
-// daemon_client_send_prompt: a new chat from the home composer carries the mode it showed.
+// daemon_client_send_prompt: a new chat from the home composer carries the mode it showed, as the
+// chat's own (explicit) mode. An instant send (send_instant.odin) puts its provisional thread in the
+// store before the prompt goes out, so that thread is still "new" here: it carries the mode captured
+// at Enter. (Checking the store alone dropped every ⌘T pick: the chat started on the default.)
 perm_ui_write_send :: proc(sb: ^strings.Builder, c: ^Daemon_Client, thread_id: string) {
-	if g_perm_ui.draft == .Unset do return
-	if len(thread_id) > 0 && store_find_thread(&c.state, thread_id) >= 0 do return
+	m := g_perm_ui.draft
+	if p := send_instant_find(c, thread_id); p != nil {
+		m = p.perm
+	} else if len(thread_id) > 0 && store_find_thread(&c.state, thread_id) >= 0 {
+		return
+	}
+	if m == .Unset do return
 	strings.write_string(sb, `,"perm_mode":`)
-	json_write_str(sb, perm_mode_wire(g_perm_ui.draft))
+	json_write_str(sb, perm_mode_wire(m))
+}
+
+// ── Settings > General: "New chats start in" ────────────────────────────────
+
+@(rodata) PERM_DEFAULT_CHOICES := [3]Perm_Mode{.Full, .Auto, .Ask}
+
+perm_default_options :: proc(app: ^App_State, out: ^[6]string) -> (count: int, cur_idx: int) {
+	cur := perm_mode_resolved(app.client.state.perm_default)
+	cur_idx = -1
+	for m, i in PERM_DEFAULT_CHOICES {
+		out[i] = perm_mode_label(m)
+		if m == cur do cur_idx = i
+	}
+	return len(PERM_DEFAULT_CHOICES), cur_idx
+}
+
+perm_default_apply :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= len(PERM_DEFAULT_CHOICES) do return
+	m := PERM_DEFAULT_CHOICES[idx]
+	app.client.state.perm_default = m // optimistic; the state broadcast confirms
+	if !app.client.connected do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"set_default_perm_mode","mode":`)
+	json_write_str(&sb, perm_mode_wire(m))
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
 }
 
 // ── Settings > General: "Always allowed" ─────────────────────────────────────

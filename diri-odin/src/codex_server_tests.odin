@@ -360,7 +360,9 @@ test_codex_server_policy_and_commands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	ap, sb := codex_server_policy(.Ask)
 	testing.expect(t, ap == "untrusted" && sb == "read-only")
-	ap, sb = codex_server_policy(.Unset)
+	ap, sb = codex_server_policy(.Unset) // the default (Auto) runs as full access for Codex
+	testing.expect(t, ap == "never" && sb == "danger-full-access")
+	ap, sb = codex_server_policy(.Auto_Edit)
 	testing.expect(t, ap == "on-request" && sb == "workspace-write")
 	ap, sb = codex_server_policy(.Full)
 	testing.expect(t, ap == "never" && sb == "danger-full-access")
