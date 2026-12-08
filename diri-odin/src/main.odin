@@ -64,6 +64,7 @@ MAX_UNDO_CLOSED :: 16
 Closed_Local_Entry :: struct {
 	orig_idx: int,
 	agent:    Agent_Thread,
+	batch:    u32, // sidebar_select.odin: closes of one bulk action share a batch (one undo)
 }
 
 Sidebar_Group :: struct {
@@ -232,6 +233,8 @@ Ctx_Action :: enum {
 	Msg_Action_3,
 	Msg_Action_4,
 	Msg_Action_5,
+	Unarchive_Sessions, // sidebar_select.odin: bulk menu only
+	Open_In_Split,      // sidebar_select.odin: bulk menu only
 }
 
 Ctx_Menu_Item :: struct {
@@ -476,6 +479,7 @@ App_State :: struct {
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
+	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
 }
 
 g_app: App_State
@@ -2811,6 +2815,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 	case .Agent:
 		idx := app.ctx_menu.target_idx
 		if idx < 0 || idx >= app.agent_count do return 0
+		if sbsel_ctx_items(app, out, &n) do return n // sidebar_select.odin: a row inside a multi-selection
 		a := &app.agents[idx]
 		if a.is_thinking {
 			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false}
@@ -2869,6 +2874,10 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 }
 
 execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
+	if app.ctx_menu.target_kind == .Agent && sbsel_ctx_run(app, act) { // sidebar_select.odin: bulk menu
+		app.ctx_menu.target_kind = .None
+		return
+	}
 	switch act {
 	case .New_Session:
 		if app.ctx_menu.target_kind == .Group {
@@ -2908,6 +2917,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		if app.ctx_menu.target_kind == .Agent do sbg_ctx_settle(app, app.ctx_menu.target_idx)
 	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
 		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
+	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -4327,7 +4337,7 @@ app_frame :: proc "c" (
 							g_app.split_vis.morph_sp.target = 1.0
 							g_app.sb_drag.cur_x = ev.x - g_app.sb_drag.block_w * 0.5
 							g_app.sb_drag.cur_y = ev.y - g_app.sb_drag.block_h * 0.5
-							can_split := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.active_agent != g_app.sb_drag.src_idx)
+							can_split := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && (g_app.active_agent != g_app.sb_drag.src_idx || sbsel_drag_can_split(&g_app)))
 							if can_split && rect_contains(sheet, ev.x, ev.y) {
 								half_w := max(40.0, sheet.w * 0.5 - 15.0)
 								if ev.x < sheet.x + sheet.w * 0.5 {
@@ -4487,7 +4497,7 @@ app_frame :: proc "c" (
 			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
 				if g_app.sb_drag.active {
 					if g_app.sb_drag.kind == .Agent && g_app.sb_drag.detached {
-						if g_app.split_vis.drop_side != .None && split_add_session(&g_app, g_app.sb_drag.src_idx, g_app.split_vis.drop_side) {
+						if g_app.split_vis.drop_side != .None && (sbsel_drop_in_split(&g_app, g_app.split_vis.drop_side) || split_add_session(&g_app, g_app.sb_drag.src_idx, g_app.split_vis.drop_side)) {
 							g_app.sb_drag = {}
 							g_app.split_vis.morph_sp = spring_init(0.0)
 							g_app.split_vis.drop_side = .None
@@ -4556,7 +4566,9 @@ app_frame :: proc "c" (
 					}
 				} else {
 					// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
-					if split_drag_click(&g_app) {
+					if sbsel_on_release(&g_app, &sg) {
+						// sidebar_select.odin: ⌘/⇧ click changed the selection, nothing opens
+					} else if split_drag_click(&g_app) {
 						// split_drag.odin: focused the grabbed pane
 					} else if g_app.sb_drag.kind == .Agent {
 						select_agent(&g_app, g_app.sb_drag.src_idx)
@@ -4593,6 +4605,7 @@ app_frame :: proc "c" (
 				for ri in 0 ..< sg.row_count {
 					row := sg.rows[ri]
 					if row.kind == .Agent && rect_contains(row.r, ev.x, ev.y) {
+						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin: bulk menu inside a selection
 						g_app.ctx_menu = Ctx_Menu_State{
 							target_kind = .Agent,
 							target_idx  = row.agent_idx,
@@ -4602,6 +4615,7 @@ app_frame :: proc "c" (
 						opened_ctx = true
 						break
 					} else if row.kind == .Split && rect_contains(row.r, ev.x, ev.y) {
+						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin
 						sp := &g_app.splits[row.split_idx]
 						hit_agent := sp.panes[0]
 						for pi in 0 ..< sp.pane_count {
@@ -4790,6 +4804,7 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
+			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
@@ -5000,7 +5015,7 @@ app_frame :: proc "c" (
 				}
 				if (ev.mods & MOD_SHIFT) != 0 {
 					// ⌘⇧T: Reopen most recently closed session!
-					_ = undo_close_session(&g_app)
+					_ = sbsel_undo(&g_app) // sidebar_select.odin: a bulk close reopens as one
 				} else {
 					// ⌘T: New session in current project!
 					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
@@ -5034,10 +5049,10 @@ app_frame :: proc "c" (
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .Z {
 				if (ev.mods & MOD_SHIFT) != 0 {
 					// ⌘⇧Z: Redo closing session
-					_ = redo_close_session(&g_app)
+					_ = sbsel_redo(&g_app)
 				} else if g_app.beh.overlay_count == 0 && !active_is_term && g_app.composer_field.len == 0 {
 					// ⌘Z: Undo closing session when composer isn't holding typed text
-					_ = undo_close_session(&g_app)
+					_ = sbsel_undo(&g_app) // sidebar_select.odin: also a bulk archive
 				}
 				continue
 			}
@@ -5252,6 +5267,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Text, .IME_Marked:
+			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
@@ -5300,6 +5316,7 @@ app_frame :: proc "c" (
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
 			g_app.mouse_down = true
+			g_app.sbsel.focus = false // sidebar_select.odin: a press on a sidebar row takes it back
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
@@ -5579,6 +5596,7 @@ app_frame :: proc "c" (
 					for ri in 0 ..< sg.row_count {
 						row := sg.rows[ri]
 						if rect_contains(row.r, ev.x, ev.y) {
+							if sbsel_on_press(&g_app, &sg, ri, ev.mods) do break // sidebar_select.odin
 							switch row.kind {
 							case .Search:
 								g_app.sidebar_peeking = false
@@ -7143,6 +7161,7 @@ app_frame :: proc "c" (
 			&g_app, &th, sm,
 		)
 	}
+	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
 	for oi in 0 ..< g_app.beh.overlay_count {

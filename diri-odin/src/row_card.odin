@@ -679,6 +679,8 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 			}
 		}
 	}
+	cand = sbsel_card_filter(app, cand) // sidebar_select.odin: out of the way while selecting
+	if cand == 0 do cand_ri = -1
 	scrolled := app.sidebar_scroll.offset != g_rc.last_off
 	g_rc.last_off = app.sidebar_scroll.offset
 	yield := cand != 0 && g_tip.cand_id != 0 && rect_contains(sg.rows[cand_ri].r, g_tip.mx, g_tip.my) &&
