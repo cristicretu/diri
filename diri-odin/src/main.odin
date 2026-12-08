@@ -186,6 +186,9 @@ Sidebar_Drag_State :: struct {
 	settle_x_sp: Spring,
 	settle_y_sp: Spring,
 	lift_sp:     Spring, // 0 -> 1 lifted shadow/elevation progress
+	split_drag:  bool,   // started on a split pill (split_drag.odin)
+	split_idx:   int,
+	split_pane:  int,    // pane grabbed: carried alone once dragged out of the sidebar
 }
 
 rubber_band_axis :: proc(val, min_v, max_v: f32, factor: f32 = 0.22) -> f32 {
@@ -3214,7 +3217,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 
 sidebar_find_agent_rect :: proc(sg: ^Sidebar_Geom, agent_idx: int) -> (Rect, bool) {
 	for ri in 0 ..< sg.row_count {
-		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == agent_idx {
+		if (sg.rows[ri].kind == .Agent || sg.rows[ri].kind == .Split) && sg.rows[ri].agent_idx == agent_idx { // split pill: its first session
 			return sg.rows[ri].r, true
 		}
 	}
@@ -3542,6 +3545,7 @@ draw_sidebar_contents :: proc(
 				si := row.split_idx
 				pg := split_primary_group(app, si)
 				if is_floating && app.sb_drag.kind == .Group && pg == app.sb_drag.src_idx do continue
+				if split_drag_floating(app) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
 				g_off := (pg >= 0 && pg < app.group_count) ? app.groups[pg].y_off_sp.value : f32(0)
 				rr := row.r
 				rr.y += g_off
@@ -3556,7 +3560,9 @@ draw_sidebar_contents :: proc(
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
 		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
 			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
-			if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
+			if split_drag_floating(app) {
+				ambient_anim |= split_drag_draw_ghost(dl, app, th, sm, mx, my) // split_drag.odin
+			} else if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
 				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
 				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
 			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
@@ -4075,16 +4081,11 @@ app_frame :: proc "c" (
 	ws_art_count := (!is_home && behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)) ? workspace_collect_session_artifacts(&g_app, g_app.active_agent, &ws_arts) : 0
 	ws_vis_arts := min(ws_art_count, 6)
 	if ws_art_count > 0 do pr_meta_request(ws_arts[:ws_art_count])
-	_, _, ws_git_h := ws_git_rows(&g_app.ws_inspect)
-	ws_art_h: f32 = 30.0 + f32(max(1, ws_vis_arts)) * 28.0 + 6.0
-	ws_popup_w: f32 = 296.0
-	ws_popup_h: f32 = min(height - 72.0, 96.0 + ws_git_h + ws_art_h + 12.0)
-	ws_popup_r := Rect{
-		clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0)),
-		sheet.y + hdr_h + 8.0,
-		ws_popup_w,
-		ws_popup_h,
-	}
+	ws_popup_w: f32 = WS_POP_W
+	ws_pop_x := clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0))
+	ws_pop := ws_pop_build(&g_app, ws_pop_x, sheet.y + hdr_h + 8.0, ws_vis_arts, ws_art_count) // ws_popover.odin
+	ws_btn_on := !is_home && ws_pop_button_shown(&g_app)
+	ws_popup_r := Rect{ws_pop_x, sheet.y + hdr_h + 8.0, ws_popup_w, min(height - 72.0, ws_pop.h)}
 
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_SELECT_MENU, set_sel_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CONTEXT_MENU, ctx_popup_r)
@@ -4307,6 +4308,7 @@ app_frame :: proc "c" (
 						} else if g_app.sb_drag.detached && out_dist < 10.0 {
 							g_app.sb_drag.detached = false
 						}
+						split_drag_sync_detach(&g_app) // split_drag.odin: pill inside, grabbed pane outside
 
 						if g_app.sb_drag.detached {
 							g_app.split_vis.morph_sp.target = 1.0
@@ -4480,6 +4482,7 @@ app_frame :: proc "c" (
 							g_app.split_vis.zone_has_pos = false
 						} else {
 							// Dropped outside split zone -> spring window back smoothly into its sidebar slot!
+							split_drag_redock(&g_app)
 							tx := g_app.sb_drag.base_x
 							ty := g_app.sb_drag.cur_y
 							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
@@ -4540,7 +4543,9 @@ app_frame :: proc "c" (
 					}
 				} else {
 					// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
-					if g_app.sb_drag.kind == .Agent {
+					if split_drag_click(&g_app) {
+						// split_drag.odin: focused the grabbed pane
+					} else if g_app.sb_drag.kind == .Agent {
 						select_agent(&g_app, g_app.sb_drag.src_idx)
 					} else if g_app.sb_drag.kind == .Group {
 						toggle_project_collapsed(&g_app, g_app.sb_drag.src_idx)
@@ -5374,66 +5379,10 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_WORKSPACE_POPOVER:
-					ws_cwd := (g_app.ws_inspect.cwd_len > 0 && !g_app.ws_inspect.pr_only) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
-					ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 28}
-					fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 66, ws_popup_r.w - 16, 28}
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if rect_contains(ed_r, ev.x, ev.y) {
-						wi := &g_app.ws_inspect
-						if wi.editor_app_len > 0 || wi.editor_id_len > 0 {
-							workspace_open_in_editor(string(wi.editor_app_buf[:wi.editor_app_len]), string(wi.editor_id_buf[:wi.editor_id_len]), ws_cwd)
-							behavior_dismiss_top(&g_app.beh)
-						}
-					} else if rect_contains(fi_r, ev.x, ev.y) {
-						workspace_open_in_finder(ws_cwd)
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
-					} else {
-						gy := ws_popup_r.y + 102.0
-						wi := &g_app.ws_inspect
-						if wi.is_git_repo {
-							pr_h, cr_h, _ := ws_git_rows(wi)
-							ry := gy + WS_ROW_H
-							if pr_h > 0 && rect_contains(Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 46}, ev.x, ev.y) && wi.pr_url_len > 0 {
-								diri_os_open_url(strings.clone_to_cstring(string(wi.pr_url_buf[:wi.pr_url_len]), context.temp_allocator))
-								behavior_dismiss_top(&g_app.beh)
-							}
-							ry += pr_h
-							if cr_h > 0 && rect_contains(Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}, ev.x, ev.y) {
-								diri_os_open_url(strings.clone_to_cstring(string(wi.compare_url_buf[:wi.compare_url_len]), context.temp_allocator))
-								behavior_dismiss_top(&g_app.beh)
-							}
-							if rect_contains(Rect{ws_popup_r.x + 8, ry + cr_h, ws_popup_r.w - 16, 28}, ev.x, ev.y) && !wi.pr_only {
-								behavior_dismiss_top(&g_app.beh)
-								diff_view_open(&g_app, ws_cwd, wi.changes_vs_base)
-							}
-							gy += ws_git_h
-						}
-						ay := gy + 28.0
-						for ai in 0 ..< ws_vis_arts {
-							ar := Rect{ws_popup_r.x + 8, ay + f32(ai) * 28.0, ws_popup_r.w - 16, 26.0}
-							if rect_contains(ar, ev.x, ev.y) {
-								u := artifact_url(&ws_arts[ai])
-								if len(u) > 0 {
-									if ws_arts[ai].kind == .Preview {
-										// Open captured Preview URL directly in a fast split WKWebView Browser tab!
-										anc_id := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? strings.clone(agent_id(&g_app.agents[g_app.active_agent]), context.temp_allocator) : ""
-										anc_grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-										bidx := create_browser_session(&g_app, anc_grp, u)
-										anc := find_agent_idx_by_id(&g_app, anc_id)
-										if bidx >= 0 && anc >= 0 && anc != bidx {
-											g_app.active_agent = anc
-											_ = split_add_session(&g_app, bidx, .Right)
-										}
-									} else {
-										cu := strings.clone_to_cstring(u, context.temp_allocator)
-										diri_os_open_url(cu)
-									}
-								}
-								behavior_dismiss_top(&g_app.beh)
-								break
-							}
-						}
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -5662,7 +5611,7 @@ app_frame :: proc "c" (
 										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
 											split_remove_pane(&g_app, row.split_idx, pi)
 										} else {
-											focus_split_pane(&g_app, row.split_idx, pi)
+											split_drag_arm(&g_app, row, ev.x, ev.y) // split_drag.odin: click focuses on release
 										}
 										break
 									}
@@ -5725,7 +5674,7 @@ app_frame :: proc "c" (
 			}
 			if rect_contains(sb_toggle_r, ev.x, ev.y) {
 				toggle_sidebar_open(&g_app)
-			} else if !is_home && active_si < 0 && rect_contains(ws_btn_r, ev.x, ev.y) {
+			} else if !is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
 				ws_cwd, t_pr := prt_thread_location(&g_app)
 				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6382,7 +6331,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -6690,15 +6639,7 @@ app_frame :: proc "c" (
 				// Top-right Workspace + Captured Links inspector trigger (T3 Code + Diri 1.0!)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
-				if ws_hov || ws_open {
-					draw_rect(&dl, ws_btn_r, th.hover_fill, 7.0)
-				}
-				draw_ui_icon(&dl, .Git_Branch_02, ws_btn_r.x + ws_btn_r.w * 0.5, ws_btn_r.y + ws_btn_r.h * 0.5, 15.0, (ws_hov || ws_open) ? th.text : th.text_muted)
-				tip_hov(ws_hov && !ws_open, ws_btn_r, tr(g_app.locale, .Tip_Workspace))
-				if ws_art_count > 0 || g_app.ws_inspect.has_pr || g_app.ws_inspect.additions > 0 || g_app.ws_inspect.deletions > 0 {
-					dot_col := (g_app.ws_inspect.pr_checks_failed > 0) ? rgba_hex(0xEF4444) : th.status_active
-					draw_rect(&dl, Rect{ws_btn_r.x + ws_btn_r.w - 7.5, ws_btn_r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
-				}
+				ws_pop_draw_button(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th) // ws_popover.odin: hidden when empty
 				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
 			}
 
@@ -7584,145 +7525,7 @@ app_frame :: proc "c" (
 			draw_surface(&dl, pr, 4, 14.0, &th, 2)
 			old := clip_push(&dl, pr)
 
-			// 1. Header: Device Name + Worktree badge
-			dev_lbl := (g_app.ws_inspect.device_len > 0) ? string(g_app.ws_inspect.device_buf[:g_app.ws_inspect.device_len]) : (g_app.ws_inspect.loading ? "…" : "This Mac")
-			hdr_r := Rect{ws_popup_r.x + 12, ws_popup_r.y + 8, ws_popup_r.w - 24, 24}
-			draw_text_ellipsized(&dl, dev_lbl, hdr_r.x, hdr_r, 170.0, 12.0, th.text_secondary, .Medium)
-			ws_cwd := (g_app.ws_inspect.cwd_len > 0) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
-			if strings.contains(ws_cwd, "/worktrees/") && !g_app.ws_inspect.pr_only {
-				draw_text_right(&dl, "Worktree", hdr_r, 0, 11.0, th.status_active, .Regular)
-			}
-
-			// 2. Open in Editor & Open in Finder actions
-			ed_lbl := (g_app.ws_inspect.editor_label_len > 0) ? string(g_app.ws_inspect.editor_label_buf[:g_app.ws_inspect.editor_label_len]) : "No editor found"
-			ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 28}
-			if rect_contains(ed_r, mx, my) do draw_rect(&dl, ed_r, th.hover_fill, 8.0)
-			draw_agent_logo(&dl, 5, ed_r.x + 14, ed_r.y + 14, 13.0, th.text_secondary)
-			draw_text_ellipsized(&dl, ed_lbl, ed_r.x + 28, ed_r, ed_r.w - 38, 12.5, th.text, .Regular)
-
-			fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 66, ws_popup_r.w - 16, 28}
-			if rect_contains(fi_r, mx, my) do draw_rect(&dl, fi_r, th.hover_fill, 8.0)
-			draw_files_icon(&dl, fi_r.x + 14, fi_r.y + 14, th.text_muted, 13.0)
-			draw_text_ellipsized(&dl, "Open in Finder", fi_r.x + 28, fi_r, fi_r.w - 38, 12.5, th.text_secondary, .Regular)
-
-			gy := ws_popup_r.y + 102.0
-			// 3. Branch, PR + CI checks, Create PR, Changes (T3 Code thread details semantics)
-			wi := &g_app.ws_inspect
-			if wi.is_git_repo {
-				pr_h, cr_h, _ := ws_git_rows(wi)
-				draw_rect(&dl, Rect{ws_popup_r.x + 12, gy - 4, ws_popup_r.w - 24, 1.0}, th.border)
-				br_r := Rect{ws_popup_r.x + 8, gy, ws_popup_r.w - 16, 28}
-				br_lbl := wi.detached ? "Detached HEAD" : string(wi.branch_buf[:wi.branch_len])
-				draw_ui_icon(&dl, .Git_Branch_02, br_r.x + 14, br_r.y + 14, 13.0, th.text_muted)
-				draw_text_ellipsized(&dl, br_lbl, br_r.x + 28, br_r, br_r.w - 36, 12.5, th.text, .Regular)
-				ry := gy + WS_ROW_H
-
-				if pr_h > 0 {
-					pr_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 46}
-					if rect_contains(pr_r, mx, my) do draw_rect(&dl, pr_r, th.hover_fill, 8.0)
-					pst := string(wi.pr_state_buf[:wi.pr_state_len])
-					draw_agent_logo(&dl, 7, pr_r.x + 14, pr_r.y + 14, 13.0, agent_logo_tint(7, &th))
-					nbuf: [160]u8
-					pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
-					draw_text_ellipsized(&dl, pr_ttl, pr_r.x + 28, Rect{pr_r.x, pr_r.y + 2, pr_r.w, 22}, pr_r.w - 36, 12.0, th.text, .Regular)
-					sub_r := Rect{pr_r.x + 28, pr_r.y + 22, pr_r.w - 36, 20}
-					sl := ws_pr_state_label(pst)
-					draw_text_ellipsized(&dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, &th), .Regular)
-					cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
-					xbuf: [64]u8
-					x_lbl, x_col := prt_pr_extra(wi, &th, xbuf[:]) // review decision + mergeable
-					x_w := len(x_lbl) > 0 ? measure_text(x_lbl, 11.0, .Regular) + 8.0 : 0
-					if x_w > 0 do draw_text_right(&dl, x_lbl, sub_r, 0, 11.0, x_col, .Regular)
-					chk_w := min(130, sub_r.x + sub_r.w - x_w - cx)
-					if wi.pr_checks_failed > 0 {
-						fbuf: [32]u8
-						draw_text_ellipsized(&dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
-					} else if wi.pr_checks_pend > 0 {
-						pbuf: [32]u8
-						draw_text_ellipsized(&dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
-					} else if wi.pr_checks_passed > 0 {
-						draw_text_ellipsized(&dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
-					}
-					ry += pr_h
-				}
-				if cr_h > 0 {
-					cr_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}
-					if rect_contains(cr_r, mx, my) do draw_rect(&dl, cr_r, th.hover_fill, 8.0)
-					draw_ui_icon(&dl, .Git_Branch_02, cr_r.x + 14, cr_r.y + 14, 13.0, th.text_muted)
-					draw_text_ellipsized(&dl, "Create PR", cr_r.x + 28, cr_r, 90, 12.5, th.text_secondary, .Regular)
-					abuf: [40]u8
-					draw_text_right(&dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), cr_r, 8.0, 11.0, th.text_muted, .Regular)
-					ry += cr_h
-				}
-
-				ch_r := Rect{ws_popup_r.x + 8, ry, ws_popup_r.w - 16, 28}
-				if !wi.pr_only && rect_contains(ch_r, mx, my) do draw_rect(&dl, ch_r, th.hover_fill, 8.0)
-				draw_notes_icon(&dl, ch_r.x + 14, ch_r.y + 14, th.text_muted, 13.0)
-				draw_text_ellipsized(&dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
-				basis_buf: [120]u8
-				basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
-				if wi.pr_only do basis = fmt.bprintf(basis_buf[:], "in PR · vs %s", string(wi.base_buf[:wi.base_len]))
-				if wi.untracked > 0 {
-					ub: [160]u8
-					basis = fmt.bprintf(ub[:], "%s · %d untracked", basis, wi.untracked)
-				}
-				draw_text_ellipsized(&dl, basis, ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0, ch_r, 128, 11.0, th.text_muted, .Regular)
-				if wi.loading && wi.additions + wi.deletions == 0 {
-					draw_text_right(&dl, "…", ch_r, 6.0, 11.5, th.text_muted, .Regular)
-				} else if wi.additions + wi.deletions == 0 {
-					draw_text_right(&dl, "None", ch_r, 6.0, 11.5, th.text_muted, .Regular)
-				} else {
-					dbuf: [24]u8
-					abuf: [24]u8
-					dstr := fmt.bprintf(dbuf[:], "-%d", wi.deletions)
-					astr := fmt.bprintf(abuf[:], "+%d", wi.additions)
-					dw := measure_text(dstr, 11.5, .Mono)
-					draw_text_right(&dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
-					draw_text_right(&dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
-				}
-				gy += ws_git_h
-			}
-
-			// 4. Links found in this thread's messages; PRs show their live GitHub number, title and state.
-			draw_rect(&dl, Rect{ws_popup_r.x + 12, gy - 2, ws_popup_r.w - 24, 1.0}, th.border)
-			albl_r := Rect{ws_popup_r.x + 12, gy + 4, ws_popup_r.w - 24, 22}
-			draw_text_ellipsized(&dl, "Links in this session", albl_r.x, albl_r, 170, 11.0, th.text_muted, .Medium)
-			if ws_art_count > 0 {
-				cbuf: [12]u8
-				draw_text_right(&dl, fmt.bprintf(cbuf[:], "%d", ws_art_count), albl_r, 0, 11.0, th.text_muted, .Mono)
-			}
-			ay := gy + 28.0
-			if ws_vis_arts == 0 {
-				draw_text_ellipsized(&dl, "No links yet", ws_popup_r.x + 12, Rect{ws_popup_r.x + 12, ay, ws_popup_r.w - 24, 24}, ws_popup_r.w - 24, 11.5, th.text_muted, .Regular)
-			} else {
-				for ai in 0 ..< ws_vis_arts {
-					art := &ws_arts[ai]
-					ar := Rect{ws_popup_r.x + 8, ay + f32(ai) * 28.0, ws_popup_r.w - 16, 26.0}
-					ahov := rect_contains(ar, mx, my)
-					if ahov do draw_rect(&dl, ar, th.hover_fill, 7.0)
-					lid := artifact_brand_logo_id(art)
-					if lid >= 7 {
-						draw_agent_logo(&dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, &th))
-					} else if art.kind == .Preview {
-						draw_browser_icon(&dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
-					} else {
-						draw_browser_icon(&dl, ar.x + 14, ar.y + 13, ahov ? th.text : th.text_muted, 12.5)
-					}
-					lbl := artifact_label(art)
-					state_w: f32 = 0
-					if art.kind == .Pull_Request {
-						if pm := pr_meta_find(artifact_url(art)); pm != nil && pm.ok {
-							lb: [180]u8
-							lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
-							st := pr_meta_state(pm)
-							sl := ws_pr_state_label(st)
-							state_w = measure_text(sl, 11.0, .Regular) + 10.0
-							draw_text_right(&dl, sl, ar, 8.0, 11.0, ws_pr_state_color(st, &th), .Regular)
-						}
-					}
-					draw_text_ellipsized(&dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)
-				}
-			}
+			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
 			dl.clip = old
 		}
 	}

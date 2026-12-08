@@ -541,16 +541,6 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	ws_set(out.cwd_buf[:], &out.cwd_len, clean)
 
-	// 1. Machine name: the friendly ComputerName ("MacBook Pro"), not the network hostname.
-	if name, ok := ws_run("", {"/usr/sbin/scutil", "--get", "ComputerName"}); ok && len(name) > 0 {
-		ws_set(out.device_buf[:], &out.device_len, name)
-	} else {
-		when ODIN_OS == .Darwin {
-			dn := int(diri_os_device_name(raw_data(out.device_buf[:]), i32(len(out.device_buf))))
-			if dn > 0 do out.device_len = min(dn, len(out.device_buf))
-		}
-	}
-
 	// 2. Preferred installed editor.
 	out.editor_label_len, out.editor_app_len, out.editor_id_len = workspace_detect_editor(out.editor_label_buf[:], out.editor_app_buf[:], out.editor_id_buf[:])
 	if len(clean) == 0 || !os.exists(clean) do return

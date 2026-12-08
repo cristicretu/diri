@@ -734,23 +734,11 @@ draw_sidebar_split_pill :: proc(
 
 		mid_y := seg.y + seg.h * 0.5
 		icon_cx := seg.x + 12.0
-		// Show matrix loader when running, amber dot when waiting permission, green check when done,
-		// or detected TUI agent logo / Untitled UI TerminalSquare!
+		// Status indicator while busy; otherwise the icon for this pane's own kind.
 		if seg_st := resolve_agent_status(a); seg_st != .Idle {
 			anim |= draw_status_indicator(dl, seg_st, icon_cx, mid_y, th, app.elapsed_sec, seg_focused, 0.85)
-		} else if a.kind == .Browser {
-			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, seg_focused ? th.text : th.status_active, 12.0)
-		} else if a.kind == .Terminal {
-			lid := tui_agent_logo_id(a.term_agent)
-			if lid >= 0 {
-				draw_agent_logo(dl, lid, icon_cx, mid_y, 11.5, agent_logo_tint(lid, th))
-			} else {
-				draw_terminal_icon(dl, icon_cx, mid_y, seg_focused ? th.text : th.text_muted, 12.0)
-			}
 		} else {
-			dt := app_store_thread_for_agent(app, ai)
-			mspec := model_spec_by_id(dt != nil ? dt.model_id : "")
-			draw_agent_logo(dl, mspec.logo_id, icon_cx, mid_y, 11.5, agent_logo_tint(mspec.logo_id, th))
+			draw_pane_icon(dl, app, ai, icon_cx, mid_y, 12.0, seg_focused, th) // pane_icons.odin: this pane's own kind
 		}
 
 		// When hovering the split pill, show compact 'x' button per segment (just like Dia screenshot #3!)
@@ -870,7 +858,6 @@ draw_mini_tab_preview_card :: proc(
 	// Crossfade into miniature macOS-style tab preview card!
 	ca := clamp((m - 0.25) / 0.75, 0.0, 1.0)
 	dt := app_store_thread_for_agent(app, agent_idx)
-	mspec := model_spec_by_id(dt != nil ? dt.model_id : "")
 
 	// Mini header bar (with follow-through lag!)
 	hdr_h: f32 = 28.0
@@ -883,17 +870,7 @@ draw_mini_tab_preview_card :: proc(
 	draw_rect(dl, Rect{hx + 26.0, dot_y - 2.5, 5.0, 5.0}, Color{0.28, 0.80, 0.40, 0.85 * ca}, 2.5)
 
 	// Mini tab chip inside header
-	if a.kind == .Terminal {
-		lid := tui_agent_logo_id(a.term_agent)
-		if lid >= 0 {
-			draw_agent_logo(dl, lid, hx + 43.0, dot_y, 10.5, agent_logo_tint(lid, th))
-		} else {
-			ic := th.text_secondary; ic[3] *= ca
-			draw_terminal_icon(dl, hx + 43.0, dot_y, ic, 11.0)
-		}
-	} else {
-		draw_agent_logo(dl, mspec.logo_id, hx + 43.0, dot_y, 10.5, agent_logo_tint(mspec.logo_id, th))
-	}
+	draw_pane_icon(dl, app, agent_idx, hx + 43.0, dot_y, 11.0, false, th) // pane_icons.odin
 	tcol := th.text; tcol[3] *= ca
 	draw_text_ellipsized(dl, agent_title(a, app.locale), hx + 52.0, Rect{hx + 52.0, hy + 4.0, max(20.0, r.w - 62.0), 20.0}, max(20.0, r.w - 62.0), 10.5, tcol, .Regular)
 

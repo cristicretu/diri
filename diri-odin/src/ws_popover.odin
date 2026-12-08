@@ -1,0 +1,411 @@
+package diri
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+// The header's top-right button and its popover. It holds only what applies to the focused
+// session, in this order, each section shown only when it has something:
+//   1. remote host (remote sessions only: where the files live)
+//   2. branch, PR, Create PR, Changes (chats and terminals in a local git checkout)
+//   3. Open in <editor>, Open in Finder (local sessions with a folder)
+//   4. links found in the session
+// The button's glyph says what the popover holds: branch when it shows a branch, else folder
+// (or server for a remote session). With nothing to show, the button is hidden.
+
+WS_POP_W :: 296.0
+WS_POP_ROW :: 30.0 // editor / Finder / host rows
+WS_POP_LINK_ROW :: 28.0
+WS_POP_GAP :: 9.0 // between sections, divider centred in it
+
+Ws_Pop_Plan :: struct {
+	host:   bool,
+	git:    bool,
+	editor: bool,
+	finder: bool,
+	links:  bool,
+}
+
+// Pure: which sections the popover shows. Tested for every session kind.
+ws_pop_plan :: proc(kind: Session_Kind, remote_host, cwd: string, is_git, has_editor: bool, links: int) -> (p: Ws_Pop_Plan) {
+	p.links = links > 0
+	if len(remote_host) > 0 {
+		// The folder is on another machine: this Mac's editor, Finder and git cannot reach it.
+		p.host = true
+		return
+	}
+	if len(cwd) == 0 || kind == .Diff do return
+	p.git = is_git && (kind == .Chat || kind == .Terminal) // notes and browsers have no branch of their own
+	p.editor = has_editor
+	p.finder = true
+	return
+}
+
+ws_pop_plan_any :: proc(p: Ws_Pop_Plan) -> bool {
+	return p.host || p.git || p.editor || p.finder || p.links
+}
+
+Ws_Pop :: struct {
+	plan:       Ws_Pop_Plan,
+	host:       string,
+	cwd:        string, // folder the editor / Finder / Changes rows act on
+	host_r:     Rect,
+	git_y:      f32,
+	ed_r:       Rect,
+	fi_r:       Rect,
+	links_y:    f32, // first link row
+	link_vis:   int,
+	link_total: int,
+	div_y:      [3]f32,
+	div_n:      int,
+	h:          f32,
+}
+
+// Per frame, no I/O: reads cached inspect results and the session's known cwd.
+ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (p: Ws_Pop) {
+	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	a := &app.agents[app.active_agent]
+	wi := &app.ws_inspect
+	p.host = remote_agent_host(a)
+	p.cwd = active_session_cwd(app)
+	if (a.kind == .Chat || a.kind == .Terminal) && wi.cwd_len > 0 && !wi.pr_only && len(p.host) == 0 {
+		p.cwd = string(wi.cwd_buf[:wi.cwd_len]) // the thread's own worktree (pr_tracking.odin)
+	}
+	p.link_vis, p.link_total = link_vis, link_total
+	p.plan = ws_pop_plan(a.kind, p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
+
+	cy := y + 6.0
+	section :: proc(p: ^Ws_Pop, cy: ^f32, top: f32) {
+		if cy^ > top + 6.0 && p.div_n < len(p.div_y) {
+			p.div_y[p.div_n] = cy^ + WS_POP_GAP * 0.5 - 0.5
+			p.div_n += 1
+			cy^ += WS_POP_GAP
+		}
+	}
+	row :: proc(x, y: f32) -> Rect {return Rect{x + 8, y, WS_POP_W - 16, 28}}
+	if p.plan.host {
+		section(&p, &cy, y)
+		p.host_r = row(x, cy)
+		cy += WS_POP_ROW
+	}
+	if p.plan.git {
+		section(&p, &cy, y)
+		p.git_y = cy
+		_, _, gh := ws_git_rows(wi)
+		cy += gh - 6.0
+	}
+	if p.plan.editor || p.plan.finder {
+		section(&p, &cy, y)
+		if p.plan.editor {
+			p.ed_r = row(x, cy)
+			cy += WS_POP_ROW
+		}
+		if p.plan.finder {
+			p.fi_r = row(x, cy)
+			cy += WS_POP_ROW
+		}
+	}
+	if p.plan.links {
+		section(&p, &cy, y)
+		cy += 24.0 // "Links" label
+		p.links_y = cy
+		cy += f32(link_vis) * WS_POP_LINK_ROW
+	}
+	p.h = cy - y + 4.0
+	return
+}
+
+ws_pop_link_rect :: proc(p: ^Ws_Pop, x: f32, i: int) -> Rect {
+	return Rect{x + 8, p.links_y + f32(i) * WS_POP_LINK_ROW, WS_POP_W - 16, 26.0}
+}
+
+// Header button: hidden when the popover would be empty.
+ws_pop_button_shown :: proc(app: ^App_State) -> bool {
+	p := ws_pop_build(app, 0, 0, 0, 0)
+	return ws_pop_plan_any(p.plan)
+}
+
+WS_POP_TIP_FOLDER := [Locale]string{
+	.EN = "Open folder",
+	.ES = "Abrir carpeta",
+	.ZH = "打开文件夹",
+}
+
+ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: bool, links: int, th: ^Theme) {
+	p := ws_pop_build(app, 0, 0, links, links)
+	if !ws_pop_plan_any(p.plan) do return
+	if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	col := (hov || open) ? th.text : th.text_muted
+	icon := UI_Icon.Folder
+	tip := WS_POP_TIP_FOLDER[app.locale]
+	if p.plan.git {
+		icon = .Git_Branch_02
+		tip = tr(app.locale, .Tip_Workspace)
+	} else if p.plan.host {
+		icon = .Server
+		tip = remote_host_tip(app, p.host)
+	}
+	draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, 15.0, col)
+	tip_hov(hov && !open, r, tip)
+	wi := &app.ws_inspect
+	if links > 0 || (p.plan.git && (wi.has_pr || wi.additions > 0 || wi.deletions > 0)) {
+		dot_col := (p.plan.git && wi.pr_checks_failed > 0) ? rgba_hex(0xEF4444) : th.status_active
+		draw_rect(dl, Rect{r.x + r.w - 7.5, r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
+	}
+}
+
+ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, th: ^Theme, mx, my: f32) {
+	x := pr.x
+	wi := &app.ws_inspect
+	for i in 0 ..< p.div_n do draw_rect(dl, Rect{x + 12, p.div_y[i], pr.w - 24, 1.0}, th.border)
+
+	if p.plan.host {
+		r := p.host_r
+		draw_ui_icon(dl, .Server, r.x + 14, r.y + 14, 13.0, th.text_muted)
+		hw := min(measure_text(p.host, 12.5, .Regular), r.w * 0.5)
+		draw_text_ellipsized(dl, p.host, r.x + 28, r, hw, 12.5, th.text, .Regular)
+		if len(p.cwd) > 0 {
+			cx := r.x + 28 + hw + 8
+			draw_text_ellipsized(dl, p.cwd, cx, r, r.x + r.w - 8 - cx, 11.5, th.text_muted, .Regular)
+		}
+	}
+
+	if p.plan.git {
+		gy := p.git_y
+		pr_h, cr_h, _ := ws_git_rows(wi)
+		br_r := Rect{x + 8, gy, pr.w - 16, 28}
+		br_lbl := wi.detached ? "Detached HEAD" : string(wi.branch_buf[:wi.branch_len])
+		draw_ui_icon(dl, .Git_Branch_02, br_r.x + 14, br_r.y + 14, 13.0, th.text_muted)
+		wt := strings.contains(p.cwd, "/worktrees/")
+		wt_w: f32 = wt ? measure_text("Worktree", 11.0, .Regular) + 12.0 : 0
+		draw_text_ellipsized(dl, br_lbl, br_r.x + 28, br_r, br_r.w - 36 - wt_w, 12.5, th.text, .Regular)
+		if wt do draw_text_right(dl, "Worktree", br_r, 8.0, 11.0, th.text_muted, .Regular)
+		ry := gy + WS_ROW_H
+
+		if pr_h > 0 {
+			r := Rect{x + 8, ry, pr.w - 16, 46}
+			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
+			pst := string(wi.pr_state_buf[:wi.pr_state_len])
+			draw_agent_logo(dl, 7, r.x + 14, r.y + 14, 13.0, agent_logo_tint(7, th))
+			nbuf: [160]u8
+			pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
+			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, th.text, .Regular)
+			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
+			sl := ws_pr_state_label(pst)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, th), .Regular)
+			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
+			xbuf: [64]u8
+			x_lbl, x_col := prt_pr_extra(wi, th, xbuf[:]) // review decision + mergeable
+			x_w := len(x_lbl) > 0 ? measure_text(x_lbl, 11.0, .Regular) + 8.0 : 0
+			if x_w > 0 do draw_text_right(dl, x_lbl, sub_r, 0, 11.0, x_col, .Regular)
+			chk_w := min(130, sub_r.x + sub_r.w - x_w - cx)
+			if wi.pr_checks_failed > 0 {
+				fbuf: [32]u8
+				draw_text_ellipsized(dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
+			} else if wi.pr_checks_pend > 0 {
+				pbuf: [32]u8
+				draw_text_ellipsized(dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
+			} else if wi.pr_checks_passed > 0 {
+				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
+			}
+			ry += pr_h
+		}
+		if cr_h > 0 {
+			r := Rect{x + 8, ry, pr.w - 16, 28}
+			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
+			draw_ui_icon(dl, .Git_Branch_02, r.x + 14, r.y + 14, 13.0, th.text_muted)
+			draw_text_ellipsized(dl, "Create PR", r.x + 28, r, 90, 12.5, th.text_secondary, .Regular)
+			abuf: [40]u8
+			draw_text_right(dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), r, 8.0, 11.0, th.text_muted, .Regular)
+			ry += cr_h
+		}
+
+		ch_r := Rect{x + 8, ry, pr.w - 16, 28}
+		if !wi.pr_only && rect_contains(ch_r, mx, my) do draw_rect(dl, ch_r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .File_06, ch_r.x + 14, ch_r.y + 14, 13.0, th.text_muted)
+		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
+		basis_buf: [120]u8
+		basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
+		if wi.pr_only do basis = fmt.bprintf(basis_buf[:], "in PR · vs %s", string(wi.base_buf[:wi.base_len]))
+		if wi.untracked > 0 {
+			ub: [160]u8
+			basis = fmt.bprintf(ub[:], "%s · %d untracked", basis, wi.untracked)
+		}
+		draw_text_ellipsized(dl, basis, ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0, ch_r, 128, 11.0, th.text_muted, .Regular)
+		if wi.loading && wi.additions + wi.deletions == 0 {
+			draw_text_right(dl, "…", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+		} else if wi.additions + wi.deletions == 0 {
+			draw_text_right(dl, "None", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+		} else {
+			dbuf: [24]u8
+			abuf: [24]u8
+			dstr := fmt.bprintf(dbuf[:], "-%d", wi.deletions)
+			astr := fmt.bprintf(abuf[:], "+%d", wi.additions)
+			dw := measure_text(dstr, 11.5, .Mono)
+			draw_text_right(dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
+			draw_text_right(dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
+		}
+	}
+
+	if p.plan.editor {
+		r := p.ed_r
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .Code_Brackets, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, string(wi.editor_label_buf[:wi.editor_label_len]), r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+	}
+	if p.plan.finder {
+		r := p.fi_r
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, "Open in Finder", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+	}
+
+	if p.plan.links {
+		lbl_r := Rect{x + 12, p.links_y - 24, pr.w - 24, 22}
+		draw_text_ellipsized(dl, "Links", lbl_r.x, lbl_r, 170, 11.0, th.text_muted, .Medium)
+		if p.link_total > p.link_vis {
+			cbuf: [24]u8
+			draw_text_right(dl, fmt.bprintf(cbuf[:], "%d of %d", p.link_vis, p.link_total), lbl_r, 0, 11.0, th.text_muted, .Regular)
+		}
+		for ai in 0 ..< min(p.link_vis, len(arts)) {
+			art := &arts[ai]
+			ar := ws_pop_link_rect(p, x, ai)
+			ahov := rect_contains(ar, mx, my)
+			if ahov do draw_rect(dl, ar, th.hover_fill, 7.0)
+			lid := artifact_brand_logo_id(art)
+			if lid >= 7 {
+				draw_agent_logo(dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, th))
+			} else if art.kind == .Preview {
+				draw_browser_icon(dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
+			} else {
+				draw_browser_icon(dl, ar.x + 14, ar.y + 13, ahov ? th.text : th.text_muted, 12.5)
+			}
+			lbl := artifact_label(art)
+			state_w: f32 = 0
+			if art.kind == .Pull_Request {
+				if pm := pr_meta_find(artifact_url(art)); pm != nil && pm.ok {
+					lb: [180]u8
+					lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
+					st := pr_meta_state(pm)
+					sl := ws_pr_state_label(st)
+					state_w = measure_text(sl, 11.0, .Regular) + 10.0
+					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(st, th), .Regular)
+				}
+			}
+			draw_text_ellipsized(dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)
+		}
+	}
+}
+
+// Returns true when the click landed on an action (the caller dismisses the popover).
+ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, x, y: f32) -> bool {
+	wi := &app.ws_inspect
+	if p.plan.editor && rect_contains(p.ed_r, x, y) {
+		workspace_open_in_editor(string(wi.editor_app_buf[:wi.editor_app_len]), string(wi.editor_id_buf[:wi.editor_id_len]), p.cwd)
+		return true
+	}
+	if p.plan.finder && rect_contains(p.fi_r, x, y) {
+		workspace_open_in_finder(p.cwd)
+		return true
+	}
+	if p.plan.git {
+		pr_h, cr_h, _ := ws_git_rows(wi)
+		ry := p.git_y + WS_ROW_H
+		if pr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 46}, x, y) && wi.pr_url_len > 0 {
+			diri_os_open_url(strings.clone_to_cstring(string(wi.pr_url_buf[:wi.pr_url_len]), context.temp_allocator))
+			return true
+		}
+		ry += pr_h
+		if cr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 28}, x, y) {
+			diri_os_open_url(strings.clone_to_cstring(string(wi.compare_url_buf[:wi.compare_url_len]), context.temp_allocator))
+			return true
+		}
+		if rect_contains(Rect{pr.x + 8, ry + cr_h, pr.w - 16, 28}, x, y) && !wi.pr_only {
+			diff_view_open(app, p.cwd, wi.changes_vs_base)
+			return true
+		}
+	}
+	for ai in 0 ..< min(p.link_vis, len(arts)) {
+		if !rect_contains(ws_pop_link_rect(p, pr.x, ai), x, y) do continue
+		u := artifact_url(&arts[ai])
+		if len(u) == 0 do return true
+		if arts[ai].kind == .Preview {
+			// A local preview opens beside the session as a browser pane.
+			anc_id := strings.clone(agent_id(&app.agents[app.active_agent]), context.temp_allocator)
+			anc_grp := app.agents[app.active_agent].group
+			bidx := create_browser_session(app, anc_grp, u)
+			anc := find_agent_idx_by_id(app, anc_id)
+			if bidx >= 0 && anc >= 0 && anc != bidx {
+				app.active_agent = anc
+				_ = split_add_session(app, bidx, .Right)
+			}
+		} else {
+			diri_os_open_url(strings.clone_to_cstring(u, context.temp_allocator))
+		}
+		return true
+	}
+	return false
+}
+
+@(test)
+test_ws_pop_plan_per_session_kind :: proc(t: ^testing.T) {
+	// Local chat in a git checkout, no links: branch first, editor + Finder, no Links section.
+	p := ws_pop_plan(.Chat, "", "/repo", true, true, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{git = true, editor = true, finder = true})
+	// Same chat with links.
+	p = ws_pop_plan(.Chat, "", "/repo", true, true, 3)
+	testing.expect(t, p.links && p.git)
+	// Not a git folder: no branch section, so the button must not use the branch glyph.
+	p = ws_pop_plan(.Terminal, "", "/tmp/x", false, true, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true})
+	// No editor installed: no dead "No editor found" row.
+	p = ws_pop_plan(.Chat, "", "/repo", false, false, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{finder = true})
+	// Notes and browsers in a project open the project folder but show no branch.
+	p = ws_pop_plan(.Note, "", "/repo", true, true, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true})
+	p = ws_pop_plan(.Browser, "", "/repo", true, true, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true})
+	// Browser without a project: nothing applies, so the button hides.
+	p = ws_pop_plan(.Browser, "", "", false, true, 0)
+	testing.expect(t, !ws_pop_plan_any(p))
+	// Remote session: the host name, never this Mac's editor / Finder / git.
+	p = ws_pop_plan(.Terminal, "forge", "/home/c/app", true, true, 0)
+	testing.expect_value(t, p, Ws_Pop_Plan{host = true})
+	p = ws_pop_plan(.Terminal, "forge", "/home/c/app", false, true, 2)
+	testing.expect_value(t, p, Ws_Pop_Plan{host = true, links = true})
+}
+
+@(test)
+test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.agent_count = 1
+	app.agents[0] = Agent_Thread{kind = .Chat, group = 0, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+	copy(app.agents[0].id_buf[:], "t0")
+	app.group_count = 1
+	app.groups[0] = Sidebar_Group{path_len = 5}
+	copy(app.groups[0].path_buf[:], "/repo")
+	app.active_agent = 0
+	app.ws_inspect.editor_label_len = copy(app.ws_inspect.editor_label_buf[:], "Open in Zed")
+	app.ws_inspect.editor_id_len = copy(app.ws_inspect.editor_id_buf[:], "zed")
+
+	p := ws_pop_build(app, 0, 0, 0, 0)
+	testing.expect_value(t, p.ed_r.y, f32(6))
+	testing.expect_value(t, p.fi_r.y, f32(6) + WS_POP_ROW)
+	testing.expect_value(t, p.div_n, 0)
+	testing.expect_value(t, p.h, f32(6) + 2 * WS_POP_ROW + 4)
+
+	// Links add one section below a divider; clicks map to the same rects that are drawn.
+	q := ws_pop_build(app, 0, 0, 2, 2)
+	testing.expect_value(t, q.div_n, 1)
+	testing.expect(t, ws_pop_link_rect(&q, 0, 0).y > q.fi_r.y + q.fi_r.h)
+
+	// Git puts the branch first, above the open actions.
+	app.ws_inspect.is_git_repo = true
+	g := ws_pop_build(app, 0, 0, 0, 0)
+	testing.expect_value(t, g.git_y, f32(6))
+	testing.expect(t, g.ed_r.y > g.git_y)
+}
