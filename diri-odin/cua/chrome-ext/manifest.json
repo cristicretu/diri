@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Diri Tab Bridge",
+  "version": "0.1.0",
+  "description": "Lets Diri agents work in individual background Chrome tabs without touching your active tab or cursor.",
+  "permissions": ["debugger", "tabs"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
