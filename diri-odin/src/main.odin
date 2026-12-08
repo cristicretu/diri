@@ -676,6 +676,7 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 sync_app_from_daemon :: proc(app: ^App_State) {
 	if !app.client.has_state do return
 	st := &app.client.state
+	send_instant_before_sync(app) // resolved provisional sessions (send_instant.odin)
 
 	// Apply saved preferences on initial boot (skipping onboarding if already completed!)
 	first_boot := !app.prefs_synced_once
@@ -2245,34 +2246,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
 			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
-				// 0ms instant response (zero main-thread beachball!):
-				// Show optimistic chat view immediately & create git worktree on GCD background queue!
-				if app.agent_count < MAX_AGENTS {
-					for i := app.agent_count; i > 0; i -= 1 {
-						app.agents[i] = app.agents[i - 1]
-					}
-					app.agent_count += 1
-					oa := &app.agents[0]
-					oa^ = Agent_Thread{
-						kind        = .Chat,
-						term_slot   = -1,
-						group       = gidx,
-						filled_dot  = true,
-						is_thinking = true,
-						wt_pending  = true,
-					}
-					prov := clean_provisional_title(prompt, context.temp_allocator)
-					tn := min(len(prov), len(oa.title_buf))
-					if tn > 0 do copy(oa.title_buf[:tn], prov[:tn])
-					oa.title_len = tn
-					agent_push_custom_msg(oa, true, prompt)
-					app.active_agent = 0
-					app_set_active_thread_id(app, "")
-				}
-				app.pending_select_newest = true
-				app.pending_split_anc_len = 0
+				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
+				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				app.auto_scroll_chat = true
-				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd)
+				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
+				composer_clear_attachments(app)
 				field_clear(&app.composer_field)
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				return
@@ -2280,7 +2258,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		}
 
 		cwd := base_cwd
-		if len(tid) == 0 {
+		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
+		new_tid := ""
+		if len(tid) == 0 && len(mentions) == 0 {
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false)
+		} else if len(tid) == 0 {
 			app.pending_select_newest = true
 			app.pending_split_anc_len = 0
 			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
@@ -2304,8 +2286,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.auto_scroll_chat = false
 		}
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
-		if len(mentions) > 0 {
+		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
+			// already sent by send_instant_start, or held until its worktree exists
+		} else if len(mentions) > 0 {
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
 		} else {
@@ -2398,6 +2381,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			tid = app.client.state.threads[idx].id
 		}
 		if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
+		send_instant_forget(&app.client, tid)
 	}
 	if app.active_agent == idx {
 		app.active_agent = -1
@@ -3825,6 +3809,9 @@ app_frame :: proc "c" (
 	if g_app.client.connected {
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
+	}
+	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
+	if g_app.client.connected {
 		if g_app.client.roster_version != g_app.daemon_sync_ver {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
@@ -5302,6 +5289,7 @@ app_frame :: proc "c" (
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
+			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -6990,7 +6978,8 @@ app_frame :: proc "c" (
 						er := Rect{col_x, cy, col_w, 34.0}
 						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
 						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
-						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0), 12.5, th.text_secondary, .Regular)
+						retry_w := send_instant_draw_retry(&dl, &g_app, er, &th, mx, my) // unconfirmed new session
+						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0 - retry_w), 12.5, th.text_secondary, .Regular)
 						cy += 44.0
 					}
 				} else {
@@ -7947,6 +7936,7 @@ Async_Wt_Job :: struct {
 	wt_seq:      int,
 	wt_path:     string,
 	wt_ok:       bool,
+	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
 }
 
 bg_wt_launch_work :: proc "c" (ctx: rawptr) {
@@ -7969,6 +7959,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_path)
 		delete(job.base_branch)
 		delete(job.wt_path)
+		delete(job.tid)
 		free(job)
 	}
 
@@ -7987,6 +7978,8 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 				break
 			}
 		}
+	} else if len(job.tid) > 0 {
+		send_instant_ready(&g_app.client, job.tid, final_cwd)
 	} else if g_app.client.connected {
 		g_app.pending_select_newest = true
 		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
@@ -7994,7 +7987,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	diri_os_request_render()
 }
 
-dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string) {
+dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string, tid := "") {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
@@ -8005,6 +7998,7 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		tid         = strings.clone(tid),
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }

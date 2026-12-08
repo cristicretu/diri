@@ -386,6 +386,7 @@ Str_Id :: enum {
 	Ask_Question,
 	Ask_Back,
 	Ask_No_Answer,
+	Send_Not_Started,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -768,6 +769,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ask_Question = "Question",
 		.Ask_Back = "Back",
 		.Ask_No_Answer = "No answer",
+		.Send_Not_Started = "Couldn't start this session.",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1147,6 +1149,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ask_Question = "Pregunta",
 		.Ask_Back = "Atrás",
 		.Ask_No_Answer = "Sin respuesta",
+		.Send_Not_Started = "No se pudo iniciar esta sesión.",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1526,6 +1529,7 @@ STRINGS := [Locale][Str_Id]string{
 		.Ask_Question = "问题",
 		.Ask_Back = "返回",
 		.Ask_No_Answer = "未回答",
+		.Send_Not_Started = "无法启动此会话。",
 	},
 }
 

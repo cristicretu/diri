@@ -790,7 +790,8 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if tidx < 0 {
 		is_new_thread = true
 		d.next_seq += 1
-		new_id := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+		// The GUI shows a new session before it exists here; adopt its id so both sides agree (send_instant.odin).
+		new_id := thread_id_is_client_proposed(req_tid) ? strings.clone(req_tid) : fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
 		prov_title := clean_provisional_title(prompt, context.allocator)
 		th := Store_Thread{
 			id         = new_id,
