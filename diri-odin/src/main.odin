@@ -8246,6 +8246,9 @@ main :: proc() {
 		if os.args[i] == "--perf-replay" {
 			os.exit(perf_replay_main(os.args[1:]))
 		}
+		if os.args[i] == "--bench" {
+			os.exit(bench_main(os.args[1:])) // bench.odin
+		}
 	}
 	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]

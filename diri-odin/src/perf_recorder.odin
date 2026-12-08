@@ -417,7 +417,7 @@ perf_write_summary :: proc(now_ms: f64) {
 		perf_percentile(iv, 0.5), perf_percentile(iv, 0.95), perf_percentile(iv, 0.99),
 		perf_percentile(cpu, 0.5), cpu_p95, perf_percentile(cpu, 0.99))
 	// Uncapped throughput this window: frames/s the CPU side could sustain at its p95 cost.
-	fmt.sbprintf(&sb, `"headroom_fps_p95":%.0f,"app_max":%.3f,"wait_max":%.3f,"gpu_max":%.3f,"phase_max":{`,
+	fmt.sbprintf(&sb, `"headroom_fps_p95":%.0f,"app_max":%.3f,"wait_max":%.3f,"gpu_max":%.3f,"phase_max":{{`,
 		cpu_p95 > 0 ? 1000.0 / cpu_p95 : 0, g_perf.win_app_max, g_perf.win_wait_max, g_perf.win_gpu_max)
 	for p, i in Perf_Phase {
 		if i > 0 do strings.write_byte(&sb, ',')

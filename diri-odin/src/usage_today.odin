@@ -627,6 +627,19 @@ usage_stream_jsonl_file :: proc(
 	has_prev_tot := false
 	prev_tot_i, prev_tot_c, prev_tot_o: i64
 
+	// Incremental scan (usage_incremental.odin): resume after the last complete line read before.
+	inc_file := usage_inc_file_begin(path, f)
+	if inc_file == USAGE_INC_UNCHANGED do return
+	read_pos, last_line_end: i64
+	if inc_file != nil {
+		read_pos = inc_file.offset
+		last_line_end = inc_file.offset
+		codex_model_buf = inc_file.codex_model_buf
+		codex_model_len = inc_file.codex_model_len
+		has_prev_tot = inc_file.has_prev_tot
+		prev_tot_i, prev_tot_c, prev_tot_o = inc_file.prev_tot_i, inc_file.prev_tot_c, inc_file.prev_tot_o
+	}
+
 	dispatch_line :: proc(
 		line: string,
 		min_unix: i64,
@@ -709,6 +722,7 @@ usage_stream_jsonl_file :: proc(
 			start := 0
 			for i := 0; i < len(data); i += 1 {
 				if data[i] == '\n' {
+					last_line_end = read_pos + i64(i) + 1
 					if !skipping_long {
 						seg := data[start:i]
 						if len(line_buf) == 0 {
@@ -733,7 +747,17 @@ usage_stream_jsonl_file :: proc(
 				}
 			}
 		}
+		read_pos += i64(max(n, 0))
 		if rerr != nil || n == 0 do break
+	}
+	if inc_file != nil {
+		// A trailing line without its newline is still being written: read it next scan.
+		inc_file.offset = last_line_end
+		inc_file.codex_model_buf = codex_model_buf
+		inc_file.codex_model_len = codex_model_len
+		inc_file.has_prev_tot = has_prev_tot
+		inc_file.prev_tot_i, inc_file.prev_tot_c, inc_file.prev_tot_o = prev_tot_i, prev_tot_c, prev_tot_o
+		return
 	}
 	if !skipping_long && len(line_buf) >= 20 {
 		dispatch_line(string(line_buf[:]), min_unix, provider, is_agy, seen, out, hist, &codex_model_buf, &codex_model_len, &has_prev_tot, &prev_tot_i, &prev_tot_c, &prev_tot_o)
@@ -912,7 +936,7 @@ usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
 		day_start := (now_unix / 86400) * 86400
 	}
 	home := os.get_env("HOME", context.temp_allocator)
-	usage_scan_today_from_home(s, home, day_start)
+	usage_scan_today_incremental(s, home, day_start) // usage_incremental.odin
 }
 
 // ── Automated Multi-Agent Usage Accounting Proofs ────────────────────────────

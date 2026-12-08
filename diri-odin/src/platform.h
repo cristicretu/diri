@@ -138,6 +138,10 @@ typedef struct {
 void diri_os_last_frame_stats(DiriFrameStats *out);
 bool diri_os_headless_init(float backing_scale, float ui_zoom);
 void diri_os_headless_frame_tick(void);
+float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
+double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
+void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)
+void diri_vm_free(void *p, size_t size);     // hand freed-but-cached malloc pages back to the OS
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg);
 
 typedef struct {

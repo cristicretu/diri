@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <malloc/malloc.h>
+#include <sys/mman.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -147,10 +148,18 @@ void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx) {
 // (or, when GCD retires them, leak) temp blocks between jobs.
 extern void *diri_bg_temp_detach(void);
 extern void diri_bg_temp_release(void *held);
+extern void diri_bg_temp_prepare(void);
+
+void *diri_vm_alloc(size_t size) {
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+void diri_vm_free(void *p, size_t size) { if (p) munmap(p, size); }
 
 void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) {
     if (!bg_fn) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        diri_bg_temp_prepare();
         bg_fn(ctx);
         void *held = diri_bg_temp_detach();
         if (main_done_fn) {
@@ -2558,6 +2567,8 @@ DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
 }
 
 void diri_os_headless_frame_tick(void) { g_frame_serial++; }
+float diri_os_footprint_mb(void) { return current_rss_mb(); }
+double diri_os_uptime_ms(void) { return elapsed_since_start_ms(); }
 
 // Draws the quads currently in the shared quad buffer into an offscreen texture and writes a PNG.
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg) {

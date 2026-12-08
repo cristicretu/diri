@@ -1,0 +1,545 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:time"
+
+// ── Headless benchmark harness ───────────────────────────────────────────────
+// diri-odin --bench <case> [--state file.json] [--dir payloads] [--sock path]
+//
+// Every case runs without a window: Metal headless (diri_os_headless_init) and the real app_frame,
+// on a synthetic state file (scripts/bench/make_states.py), never the user's state. One JSON
+// object per case on stdout. Cases mirror ADEMark Track A where a window is not needed, and
+// Diri 1.0's terminal core bench (same vt payloads). See docs/bench.md.
+//
+//   startup     main()-equivalent init to the first composed frame, with phase times
+//   idle        120 frames with no input: how many still ask for another frame
+//   long        A11: open a 2,000-message thread, scroll 20 wheel events, switch 5 times
+//   newthread   A3: Cmd+N to the frame that shows the new composer
+//   typing      A8: 60 keystrokes while 5 threads stream at 80 tokens/s
+//   memory      A5/A10: footprint with the given state after 60 settled frames
+//   vt          terminal parse throughput on Diri 1.0's vt_workloads payloads
+//   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
+//   firstword   A4 against a private daemon: send to first reply token applied and drawn
+
+BENCH_W :: f32(1280)
+BENCH_H :: f32(800)
+
+Bench_Ctx :: struct {
+	quads: [^]Quad,
+	qcap:  i32,
+	qc:    i32,
+	bg:    [4]f32,
+	png:   string,
+}
+
+@(private = "file")
+g_bench: Bench_Ctx
+
+@(private = "file")
+bench_frame :: proc(ev: []Event, dt: f32 = 1.0 / 120.0) -> (ms: f64, wants_more: bool) {
+	dark: bool
+	ime: [4]f32
+	diri_os_headless_frame_tick()
+	t0 := time.tick_now()
+	wants_more = app_frame(raw_data(ev), i32(len(ev)), BENCH_W, BENCH_H, dt, g_bench.quads, g_bench.qcap, &g_bench.qc, &g_bench.bg, &dark, &ime)
+	ms = time.duration_milliseconds(time.tick_since(t0))
+	return
+}
+
+// Runs frames until app_frame stops asking for more (or `cap` frames). Returns total ms and count.
+@(private = "file")
+bench_settle :: proc(cap := 240) -> (total_ms: f64, frames: int) {
+	for frames < cap {
+		ms, more := bench_frame(nil)
+		total_ms += ms
+		frames += 1
+		if !more do break
+	}
+	return
+}
+
+@(private = "file")
+pct :: proc(vals: []f64, q: f64) -> f64 {
+	if len(vals) == 0 do return 0
+	tmp := slice.clone(vals)
+	defer delete(tmp)
+	slice.sort(tmp)
+	idx := clamp(int(q * f64(len(tmp) - 1) + 0.5), 0, len(tmp) - 1)
+	return tmp[idx]
+}
+
+@(private = "file")
+bench_load :: proc(state_path: string) -> bool {
+	if !diri_os_headless_init(2.0, 1.0) {
+		fmt.eprintln("bench: Metal unavailable")
+		return false
+	}
+	g_bench.quads = diri_os_headless_quad_buf(&g_bench.qcap)
+	app_init()
+	perf_init(replay = true)
+	if !store_state_load(state_path, &g_app.client.state) {
+		fmt.eprintf("bench: cannot load state %s\n", state_path)
+		return false
+	}
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	return true
+}
+
+@(private = "file")
+bench_select_thread :: proc(id: string) -> bool {
+	for ai in 0 ..< g_app.agent_count {
+		if agent_id(&g_app.agents[ai]) == id {
+			select_agent(&g_app, ai)
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+key_event :: proc(key: Key_Code, mods: u32 = 0) -> Event {
+	return Event{kind = .Key_Down, key = key, mods = mods}
+}
+
+@(private = "file")
+text_event :: proc(s: string) -> Event {
+	ev := Event{kind = .Text}
+	n := copy(ev.text[:], s)
+	ev.text_len = i32(n)
+	return ev
+}
+
+bench_main :: proc(args: []string) -> int {
+	case_name, state_path, dir, sock := "", "", "", ""
+	for i := 0; i < len(args); i += 1 {
+		switch args[i] {
+		case "--bench":
+			if i + 1 < len(args) { i += 1; case_name = args[i] }
+		case "--state":
+			if i + 1 < len(args) { i += 1; state_path = args[i] }
+		case "--dir":
+			if i + 1 < len(args) { i += 1; dir = args[i] }
+		case "--sock":
+			if i + 1 < len(args) { i += 1; sock = args[i] }
+		case "--png":
+			if i + 1 < len(args) { i += 1; g_bench.png = args[i] }
+		}
+	}
+	defer if len(g_bench.png) > 0 && g_bench.qc > 0 {
+		_ = diri_os_headless_render_png(strings.clone_to_cstring(g_bench.png), g_bench.qc, BENCH_W, BENCH_H, raw_data(g_bench.bg[:]))
+	}
+	switch case_name {
+	case "startup":   return bench_startup(state_path)
+	case "idle":      return bench_idle(state_path)
+	case "long":      return bench_long(state_path)
+	case "newthread": return bench_newthread(state_path)
+	case "typing":    return bench_typing(state_path)
+	case "memory":    return bench_memory(state_path)
+	case "vt":        return bench_vt(dir)
+	case "firstword": return bench_firstword(state_path, sock)
+	case "memattr":   return bench_memattr(state_path)
+	}
+	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
+	return 2
+}
+
+// ── startup ──────────────────────────────────────────────────────────────────
+// The same init main() runs before diri_os_run, minus the window: the window/NSApp cost is
+// replaced by headless Metal device + pipeline setup. `t_main_ms` is time from the platform
+// constructor (after dyld) to main; the script adds exec -> constructor from outside.
+@(private = "file")
+bench_startup :: proc(state_path: string) -> int {
+	t_main := diri_os_uptime_ms()
+	t := time.tick_now()
+	lap :: proc(t: ^time.Tick) -> f64 {
+		ms := time.duration_milliseconds(time.tick_since(t^))
+		t^ = time.tick_now()
+		return ms
+	}
+	app_init()
+	ui_view_enable(&g_app, "")
+	themes_store_init("")
+	ms_app_init := lap(&t)
+	updater_init(&g_app.updater, DEFAULT_APP_VERSION, DEFAULT_APP_BUILD, DEFAULT_APPCAST_URL, false)
+	voice_init(&g_app.voice)
+	computer_use_init(&g_app.computer_use, true)
+	ms_services := lap(&t)
+	ok := store_state_load(state_path, &g_app.client.state)
+	ms_state_load := lap(&t)
+	if ok {
+		g_app.client.has_state = true
+		sync_app_from_daemon(&g_app)
+	}
+	g_app.onboarding.active = false
+	ms_sync := lap(&t)
+	perf_init(replay = true)
+	if !diri_os_headless_init(2.0, 1.0) do return 1
+	g_bench.quads = diri_os_headless_quad_buf(&g_bench.qcap)
+	ms_metal := lap(&t)
+	ms_first, _ := bench_frame(nil)
+	ms_second, _ := bench_frame(nil)
+	fmt.printf(
+		`{{"case":"startup","state_ok":%v,"t_main_ms":%.2f,"app_init_ms":%.2f,"services_ms":%.2f,"state_load_ms":%.2f,"sync_ms":%.2f,"metal_ms":%.2f,"first_frame_ms":%.2f,"second_frame_ms":%.2f,"ready_ms":%.2f,"quads":%d,"footprint_mb":%.1f}}` + "\n",
+		ok, t_main, ms_app_init, ms_services, ms_state_load, ms_sync, ms_metal, ms_first, ms_second, diri_os_uptime_ms(), g_bench.qc, diri_os_footprint_mb(),
+	)
+	return 0
+}
+
+// ── idle ─────────────────────────────────────────────────────────────────────
+@(private = "file")
+bench_idle :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_, _ = bench_settle(600)
+	views := [2]string{"home", "chat"}
+	for v in views {
+		if v == "chat" do _ = bench_select_thread("t-bench-0")
+		_, _ = bench_settle(600)
+		want := 0
+		costs := make([dynamic]f64, 0, 120)
+		for _ in 0 ..< 120 {
+			ms, more := bench_frame(nil)
+			append(&costs, ms)
+			if more do want += 1
+		}
+		fmt.printf(`{{"case":"idle","view":"%s","frames":120,"frames_wanting_more":%d,"frame_p50_ms":%.3f,"frame_p95_ms":%.3f}}` + "\n",
+			v, want, pct(costs[:], 0.5), pct(costs[:], 0.95))
+		delete(costs)
+	}
+	return 0
+}
+
+// ── long thread (A11) ────────────────────────────────────────────────────────
+@(private = "file")
+bench_long :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+
+	opens := make([dynamic]f64, 0, 5)
+	open_first := make([dynamic]f64, 0, 5)
+	switches := make([dynamic]f64, 0, 10)
+	scroll := make([dynamic]f64, 0, 100)
+	defer { delete(opens); delete(open_first); delete(switches); delete(scroll) }
+	cold_ms: f64 = -1
+	for rep in 0 ..< 5 {
+		// Open: select the long thread, first frame + frames until settled.
+		_ = bench_select_thread("t-bench-5")
+		first, more := bench_frame(nil)
+		total := first
+		if more {
+			rest, _ := bench_settle(600)
+			total += rest
+		}
+		if rep == 0 do cold_ms = total
+		append(&opens, total)
+		append(&open_first, first)
+		// Scroll: 20 wheel events toward the top, one per frame.
+		for _ in 0 ..< 20 {
+			ev := [1]Event{Event{kind = .Scroll, x = BENCH_W * 0.62, y = BENCH_H * 0.5, dy = 40}}
+			ms, _ := bench_frame(ev[:])
+			append(&scroll, ms)
+		}
+		_, _ = bench_settle(600)
+		// Switch back to a short thread and settle.
+		_ = bench_select_thread("t-bench-0")
+		f2, m2 := bench_frame(nil)
+		if m2 {
+			r2, _ := bench_settle(600)
+			f2 += r2
+		}
+		append(&switches, f2)
+	}
+	over := 0
+	for v in scroll do if v > 1000.0 / 120.0 do over += 1
+	fmt.printf(
+		`{{"case":"long","messages":%d,"open_cold_ms":%.2f,"open_warm_p50_ms":%.2f,"open_first_frame_p50_ms":%.2f,"scroll_frames":%d,"scroll_p50_ms":%.3f,"scroll_p95_ms":%.3f,"scroll_max_ms":%.3f,"scroll_over_8ms":%d,"switch_back_p50_ms":%.2f,"footprint_mb":%.1f}}` + "\n",
+		g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages != nil ? len(g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages) : 0,
+		cold_ms, pct(opens[1:], 0.5), pct(open_first[:], 0.5), len(scroll), pct(scroll[:], 0.5), pct(scroll[:], 0.95), pct(scroll[:], 1.0), over, pct(switches[:], 0.5), diri_os_footprint_mb(),
+	)
+	return 0
+}
+
+// ── new thread (A3) ──────────────────────────────────────────────────────────
+@(private = "file")
+bench_newthread :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	firsts := make([dynamic]f64, 0, 10)
+	settled := make([dynamic]f64, 0, 10)
+	defer { delete(firsts); delete(settled) }
+	focused := 0
+	for _ in 0 ..< 10 {
+		_ = bench_select_thread("t-bench-0")
+		_, _ = bench_settle(600)
+		ev := [1]Event{key_event(.N, MOD_CMD)}
+		first, more := bench_frame(ev[:])
+		total := first
+		if more {
+			r, _ := bench_settle(600)
+			total += r
+		}
+		if g_app.active_agent < 0 && g_app.beh.focused_id == ID_COMPOSER_INPUT do focused += 1
+		append(&firsts, first)
+		append(&settled, total)
+	}
+	fmt.printf(`{{"case":"newthread","runs":10,"composer_focused":%d,"first_frame_p50_ms":%.3f,"settled_p50_ms":%.2f,"settled_max_ms":%.2f}}` + "\n",
+		focused, pct(firsts[:], 0.5), pct(settled[:], 0.5), pct(settled[:], 1.0))
+	return 0
+}
+
+// ── typing under 5 streams (A8) ──────────────────────────────────────────────
+// Each stream gets ~4 characters per token at 80 tokens/s, applied through the client's own
+// `delta` path (daemon_client_apply_line), so caches invalidate exactly as with a live daemon.
+// A keystroke lands every 30 frames (250 ms at 120 Hz); its value is the CPU time of the frame
+// that consumes it. Display wait (up to one refresh) and GPU/compositor time are not included.
+@(private = "file")
+bench_typing :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-10")
+	_, _ = bench_settle(600)
+	words := [?]string{"the ", "ledger ", "invoice ", "returns ", "a ", "total ", "`sum()` ", "for ", "each ", "line.\n\n"}
+	key_ms := make([dynamic]f64, 0, 60)
+	all_ms := make([dynamic]f64, 0, 2000)
+	defer { delete(key_ms); delete(all_ms) }
+	acc: f64
+	wi := 0
+	frame := 0
+	probes := "abcdefghijklmnopqrstuvwxyz"
+	for len(key_ms) < 60 {
+		// 80 tok/s per stream at 120 frames/s: 2 tokens every 3 frames.
+		acc += 80.0 / 120.0
+		for acc >= 1 {
+			acc -= 1
+			for s in 0 ..< 5 {
+				tid := fmt.tprintf("t-bench-%d", 10 + s)
+				line := fmt.tprintf(`{{"ev":"delta","thread_id":"%s","msg_idx":3,"text":"%s"}}`, tid, words[wi % len(words)])
+				_ = daemon_client_apply_line(&g_app.client, line)
+				wi += 1
+			}
+		}
+		frame += 1
+		if frame % 30 == 0 {
+			p := len(key_ms) % len(probes)
+			ev := [1]Event{text_event(probes[p:p + 1])}
+			ms, _ := bench_frame(ev[:])
+			append(&key_ms, ms)
+			append(&all_ms, ms)
+			if len(key_ms) % 20 == 0 {
+				// Clear the composer like the harness does (Cmd+A, Backspace), untimed.
+				clr := [2]Event{key_event(.A, MOD_CMD), key_event(.Backspace)}
+				_, _ = bench_frame(clr[:])
+			}
+		} else {
+			ms, _ := bench_frame(nil)
+			append(&all_ms, ms)
+		}
+	}
+	th := &g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-10")]
+	fmt.printf(
+		`{{"case":"typing","keystrokes":%d,"key_frame_p50_ms":%.3f,"key_frame_p95_ms":%.3f,"key_frame_max_ms":%.3f,"stream_frame_p50_ms":%.3f,"stream_frame_p95_ms":%.3f,"stream_frame_p99_ms":%.3f,"streamed_chars_per_thread":%d,"footprint_mb":%.1f}}` + "\n",
+		len(key_ms), pct(key_ms[:], 0.5), pct(key_ms[:], 0.95), pct(key_ms[:], 1.0), pct(all_ms[:], 0.5), pct(all_ms[:], 0.95), pct(all_ms[:], 0.99), len(th.messages[3].text), diri_os_footprint_mb(),
+	)
+	return 0
+}
+
+// ── memory (A5 / A10) ────────────────────────────────────────────────────────
+@(private = "file")
+bench_memory :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+	// Visit every thread once, as a user going through the sidebar would.
+	for ai in 0 ..< g_app.agent_count {
+		select_agent(&g_app, ai)
+		_, _ = bench_settle(600)
+	}
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+	fmt.printf(`{{"case":"memory","threads":%d,"footprint_mb":%.2f}}` + "\n", len(g_app.client.state.threads), diri_os_footprint_mb())
+	return 0
+}
+
+// ── terminal throughput ──────────────────────────────────────────────────────
+// Same payloads, screen and read size as Diri 1.0's core_v2_bench: 120x80, each payload
+// repeated to >= 64 MiB and fed in 64 KiB reads, median of 5 runs.
+@(private = "file")
+bench_vt :: proc(dir: string) -> int {
+	names := [?]string{"ascii", "unicode", "unique_unicode", "csi", "images", "long_escape_codes"}
+	READ :: 64 << 10
+	MIN_BYTES :: 64 << 20
+	for name in names {
+		path := fmt.aprintf("%s/%s.bin", dir, name)
+		defer delete(path)
+		data, err := os.read_entire_file_from_path(path, context.allocator)
+		if err != nil {
+			fmt.printf(`{{"case":"vt","workload":"%s","error":"missing payload"}}` + "\n", name)
+			continue
+		}
+		defer delete(data)
+		reps := max(1, (MIN_BYTES + len(data) - 1) / len(data))
+		runs := make([dynamic]f64, 0, 5)
+		defer delete(runs)
+		for _ in 0 ..< 5 {
+			ts := term_session_create(120, 80)
+			t0 := time.tick_now()
+			fed := 0
+			for _ in 0 ..< reps {
+				off := 0
+				for off < len(data) {
+					n := min(READ, len(data) - off)
+					term_feed(ts, data[off:off + n])
+					off += n
+					fed += n
+				}
+			}
+			secs := time.duration_seconds(time.tick_since(t0))
+			append(&runs, f64(fed) / (1024 * 1024) / secs)
+			term_session_destroy(ts)
+		}
+		fmt.printf(`{{"case":"vt","workload":"%s","mb_s_p50":%.0f,"mb_s_min":%.0f,"mb_s_max":%.0f}}` + "\n",
+			name, pct(runs[:], 0.5), pct(runs[:], 0), pct(runs[:], 1))
+	}
+	return 0
+}
+
+// ── first word (A4) against a private daemon ─────────────────────────────────
+// The script starts `diri-odin --daemon --sock <s> --state <copy>` with a PATH whose `claude`
+// is either a fake (prints the reply at once) or the real CLI pointed at a local replay server.
+// Ten new threads; value = send -> first frame whose thread holds LEDGERMARK.
+@(private = "file")
+bench_firstword :: proc(state_path, sock: string) -> int {
+	if len(sock) == 0 {
+		fmt.eprintln("bench firstword: --sock required")
+		return 2
+	}
+	if !diri_os_headless_init(2.0, 1.0) do return 1
+	g_bench.quads = diri_os_headless_quad_buf(&g_bench.qcap)
+	app_init()
+	perf_init(replay = true)
+	daemon_client_init(&g_app.client, sock, state_path, "/dev/null")
+	if !daemon_client_try_connect_fast(&g_app.client, 200) || !daemon_client_wait_initial_state(&g_app.client, 3000) {
+		fmt.eprintln("bench firstword: no daemon")
+		return 1
+	}
+	g_app.onboarding.active = false
+	_, _ = bench_settle(600)
+	totals := make([dynamic]f64, 0, 10)
+	state_ev := make([dynamic]f64, 0, 10)
+	defer { delete(totals); delete(state_ev) }
+	timeouts := 0
+	for rep in 0 ..< 10 {
+		roster0 := g_app.client.roster_version
+		threads0 := len(g_app.client.state.threads)
+		prompt := fmt.aprintf("replay:first-word %d", rep)
+		defer delete(prompt)
+		t0 := time.tick_now()
+		_ = daemon_client_send_prompt(&g_app.client, "", 0, "claude-opus-5-5", prompt, "")
+		got_state: f64 = -1
+		done := false
+		for !done {
+			if time.duration_seconds(time.tick_since(t0)) > 30 { timeouts += 1; break }
+			fds := [1]i32{g_app.client.fd}
+			ready := [1]u8{0}
+			_ = diri_fd_poll(raw_data(fds[:]), 1, 5, raw_data(ready[:]))
+			_, _ = bench_frame(nil) // app_frame drains the socket itself
+			if got_state < 0 && g_app.client.roster_version != roster0 {
+				got_state = time.duration_milliseconds(time.tick_since(t0))
+			}
+			if len(g_app.client.state.threads) > threads0 { // the new thread is inserted at the front
+				th := &g_app.client.state.threads[0]
+				for &m in th.messages {
+					if !m.from_user && strings.contains(m.text, "LEDGERMARK") { done = true; break }
+				}
+			}
+		}
+		if done {
+			append(&totals, time.duration_milliseconds(time.tick_since(t0)))
+			append(&state_ev, got_state)
+		}
+		// Let the turn finish before the next one.
+		for _ in 0 ..< 200 {
+			_, _ = bench_frame(nil)
+			if len(g_app.client.state.threads) > 0 && !g_app.client.state.threads[0].running do break
+			diri_sleep_ms(5)
+		}
+	}
+	fmt.printf(`{{"case":"firstword","runs":%d,"timeouts":%d,"first_word_p50_ms":%.1f,"first_word_min_ms":%.1f,"first_word_max_ms":%.1f,"state_echo_p50_ms":%.1f}}` + "\n",
+		len(totals), timeouts, pct(totals[:], 0.5), pct(totals[:], 0), pct(totals[:], 1), pct(state_ev[:], 0.5))
+	return 0
+}
+
+// ── memory attribution ───────────────────────────────────────────────────────
+// Runs, on this thread, the read-only jobs the app starts after its first frame and every 60 s
+// (usage scan of ~/.claude etc. transcripts, price table), printing footprint after each and after
+// handing malloc's cached free pages back. Needs the real HOME; it writes nothing.
+@(private = "file")
+bench_memattr :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+	report :: proc(step: string) {
+		fmt.printf(`{{"case":"memattr","step":"%s","footprint_mb":%.1f}}` + "\n", step, diri_os_footprint_mb())
+	}
+	report("first_frame")
+	home := os.get_env("HOME", context.allocator)
+	defer delete(home)
+	t0 := time.tick_now()
+	usage_prices_load_cache(&g_usage_prices, fmt.tprintf("%s/.diri-odin/%s", home, USAGE_PRICES_FILE))
+	g_usage_price_active = &g_usage_prices
+	free_all(context.temp_allocator)
+	report("price_table")
+	for i in 0 ..< 3 {
+		tmp: Usage_Today_Summary
+		usage_scan_today(&tmp, 0)
+		free_all(context.temp_allocator)
+		fmt.printf(`{{"case":"memattr","step":"usage_scan_%d","scan_ms":%.0f,"footprint_mb":%.1f}}` + "\n", i, time.duration_milliseconds(time.tick_since(t0)), diri_os_footprint_mb())
+		t0 = time.tick_now()
+	}
+	{
+		// Equivalence on real data: incremental totals vs one full rescan right after.
+		a, b: Usage_Today_Summary
+		usage_scan_today(&a, 0)
+		usage_scan_today_from_home(&b, home, a.day_start_unix)
+		free_all(context.temp_allocator)
+		fmt.printf(`{{"case":"memattr","step":"equivalence","inc_turns":%d,"full_turns":%d,"inc_cost":%.4f,"full_cost":%.4f}}` + "\n", a.total.turns, b.total.turns, a.total.cost_usd, b.total.cost_usd)
+	}
+	{
+		// A background job whose temp arena grew to 256 MB (64 blocks of 4 MiB), then finished.
+		// libc first, for reference: freed large blocks stay in the footprint.
+		blocks: [64][]u8
+		for &b in blocks {
+			b = make([]u8, 4 << 20)
+			for i := 0; i < len(b); i += 4096 do b[i] = 1
+		}
+		for b in blocks do delete(b)
+		fmt.printf(`{{"case":"memattr","step":"libc_256mb_freed","footprint_mb":%.1f}}` + "\n", diri_os_footprint_mb())
+		g_bench_bg_done = false
+		before := diri_os_footprint_mb()
+		diri_os_dispatch_async_bg(bench_bg_arena_work, nil, nil)
+		for !g_bench_bg_done do diri_sleep_ms(5)
+		diri_sleep_ms(50)
+		fmt.printf(`{{"case":"memattr","step":"bg_arena_256mb_released","peak_mb":%.1f,"before_mb":%.1f,"after_mb":%.1f}}` + "\n", g_bench_bg_peak, before, diri_os_footprint_mb())
+	}
+	return 0
+}
+
+@(private = "file")
+g_bench_bg_done: bool
+@(private = "file")
+g_bench_bg_peak: f32
+
+@(private = "file")
+bench_bg_arena_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	for _ in 0 ..< 64 {
+		b := make([]u8, 4 << 20, context.temp_allocator)
+		for i := 0; i < len(b); i += 4096 do b[i] = 1
+	}
+	g_bench_bg_peak = diri_os_footprint_mb()
+	g_bench_bg_done = true // the trampoline releases this thread's arena right after we return
+}
