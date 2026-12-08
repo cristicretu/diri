@@ -239,6 +239,19 @@ int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
 int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap);
 
+// File drag in progress (drop_overlay.odin). Counts are of the dragged items; images and folders
+// count readable items only. Returns a generation that changes on every draggingEntered.
+typedef struct {
+    int32_t items;
+    int32_t images;
+    int32_t folders;
+    int32_t unreadable;
+    int32_t raw_image; // image data with no file behind it (saved to a file on drop)
+} DiriDragPayload;
+uint32_t diri_os_drag_payload(DiriDragPayload *out);
+// Whether the surface under the pointer takes the drop; read by draggingUpdated/performDragOperation.
+void diri_os_set_drop_accept(bool accept);
+
 // Agent alerts (no-ops unless running as the bundled app with a main window)
 bool diri_os_notify_setup(bool request_auth);
 void diri_os_notify_post(const char *thread_id, const char *title, const char *body);
