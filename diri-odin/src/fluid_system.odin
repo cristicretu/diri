@@ -556,10 +556,10 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 	}
 	if sa.show_t.value < 0.01 do return anim
 
-	w := 4.0 + sa.hover_t.value * 3.0
-	alpha := ((th.dark ? f32(0.22) : f32(0.18)) + sa.hover_t.value * (sa.dragging ? 0.34 : 0.22)) * sa.show_t.value
+	w := 2.5 + sa.hover_t.value * 2.5
+	alpha := ((th.dark ? f32(0.16) : f32(0.14)) + sa.hover_t.value * (sa.dragging ? 0.30 : 0.18)) * sa.show_t.value
 	col := th.dark ? Color{1, 1, 1, alpha} : Color{0, 0, 0, alpha}
-	draw_rect(dl, Rect{vp.x + vp.w - w - 3, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
+	draw_rect(dl, Rect{vp.x + vp.w - w - 2, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
 	return anim
 }
 
