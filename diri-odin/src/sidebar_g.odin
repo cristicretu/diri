@@ -1721,6 +1721,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		draw_text_centered_y(dl, lbl, right - lw, r, slot_pt, col, .Regular)
 		draw_ui_icon(dl, .Alarm_Clock, right - lw - 10, mid, 11.0, col)
 		slot_w = lw + 30
+	} else if lw := limit_draw_row_slot(dl, app, a, r, th, sm, hov, mx, my); lw > 0 {
+		slot_w = lw // usage_limit.odin: the time it resumes
 	} else if sbg_slot_shows(kind) == .Indicator {
 		// Owner: no status words in the sidebar, only the indicator, in the age column. The status name
 		// lives in the row hover card (row_card.odin).

@@ -51,6 +51,7 @@ Daemon_Job :: struct {
 	remote_eof_at:       time.Tick, // `result` seen: stdin is "closed" (remote_chat.odin)
 	remote_eof_kill:     bool,
 	drain_only:          bool, // adopted from a handoff this build can't read: drain + reap only (daemon_handoff.odin)
+	limit:               Job_Limit, // usage limit seen in this turn (usage_limit.odin)
 }
 
 Daemon_Title_Job :: struct {
@@ -381,6 +382,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	json_write_str(&sb, t.gemini_sid)
 	strings.write_string(&sb, ",\"last_provider\":")
 	json_write_str(&sb, t.last_provider)
+	limit_write_thread_json(&sb, t) // usage_limit.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -646,6 +648,7 @@ daemon_launch_thread_turn :: proc(
 	delete(th.last_error)
 	th.last_error = ""
 	th.running = true
+	limit_on_launch(th) // usage_limit.odin
 	now := diri_now_unix()
 	th.updated_at = now
 	if len(th.title) == 0 {
@@ -748,6 +751,7 @@ daemon_launch_thread_turn :: proc(
 	stdin_prompt := spec.provider == .Claude
 	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt)
 	ask_apply_bin_override(spec.provider, argv)
+	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -777,6 +781,7 @@ daemon_launch_thread_turn :: proc(
 		started_at = now,
 		stdin_fd   = in_fd,
 	})
+	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
 }
 
@@ -1608,6 +1613,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)
+	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
+		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
@@ -1698,6 +1705,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		}
 	}
 	if job.provider == .Claude && ask_daemon_claude_line(d, job, line) do return
+	if limit_daemon_on_line(d, job, line) do return // usage_limit.odin: a limit is not reply text or an error
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
 	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
@@ -1936,6 +1944,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 				}
 			}
 		}
+		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
 		daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
 		ask_codex_after_job(d, job)
@@ -1945,7 +1954,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_broadcast_state(d)
 		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 {
+		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}
@@ -2358,7 +2367,9 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
+		limit_daemon_boot(&d) // usage_limit.odin
 	}
+	accounts_daemon_boot(&d) // accounts.odin
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
@@ -2436,6 +2447,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				eev := daemon_build_events_state_event(&d, "events_state", context.temp_allocator)
 				daemon_send_line(cfd, eev)
 				daemon_sched_send_state(&d, cfd)
+				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
 			}
 		}
 
@@ -2496,6 +2508,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
+		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		remote_chat_gc(d.jobs[:])
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)

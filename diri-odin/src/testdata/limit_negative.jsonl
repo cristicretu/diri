@@ -1,0 +1,5 @@
+{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"If you've hit your limit on retries, the loop stops here."}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Context limit reached · /compact or /clear to continue"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796742000,"rateLimitType":"five_hour","utilization":0.91}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796742000,"rateLimitType":"five_hour","isUsingOverage":true}}
+{"type":"error","message":"stream disconnected before completion: error sending request"}

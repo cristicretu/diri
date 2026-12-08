@@ -509,6 +509,7 @@ alerts_tick :: proc(app: ^App_State) {
 			kind := fires[i]
 			if kind == .None do continue
 			a := &app.agents[i]
+			if kind == .Finished && limit_agent_quiet(app, i) do continue // usage_limit.odin says it, without a sound
 			if kind == .Finished && alert_run_failed(app, i) do kind = .Failed
 			if kind == .Finished && sched_agent_is_run(app, i) do continue // schedules_ui.odin: a finished run waits in the sidebar
 			d := notify_decide(Notify_View{
@@ -528,6 +529,8 @@ alerts_tick :: proc(app: ^App_State) {
 			if len(name) > 0 && !br.sound_off() && notify_sound_gate_allow(&tr.gate, best, now) do br.play(name)
 		}
 	}
+
+	limit_alerts_tick(app, br) // usage_limit.odin: paused / resumed for a usage limit
 
 	// Viewing a notified session (in the foreground) withdraws its notification.
 	if tr.any_unread || any_fire {
