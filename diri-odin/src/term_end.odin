@@ -373,6 +373,15 @@ term_end_tick :: proc(app: ^App_State) {
 			sbg_mark_dirty(app, false)
 			continue
 		}
+		// Output still unparsed (a `cat` of a big file outruns the parser): read what the PTY
+		// holds and parse it all first; the poll asks for the next frame while bytes are pending.
+		if ts.master_fd >= 0 {
+			_ = diri_os_fd_watch_pump(ts.master_fd)
+			if diri_os_fd_pending(ts.master_fd) > 0 {
+				diri_os_request_render()
+				continue
+			}
+		}
 		now := term_end_now()
 		if ts.end.exit_s == 0 do ts.end.exit_s = now
 		if ts.pid > 0 {

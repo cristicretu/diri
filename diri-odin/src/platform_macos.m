@@ -11,6 +11,9 @@
 #import <ImageIO/ImageIO.h>
 #include <stdatomic.h>
 #include <os/lock.h>
+#include <pthread.h>
+#include <signal.h>
+#include <fcntl.h>
 #import <CoreText/CoreText.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -3092,6 +3095,14 @@ typedef struct {
     BOOL eof;
     uint8_t *buf;
     size_t head, len, cap;
+    // Streaming reads (see extra_stream_main). `streaming` and `closing` are guarded by `lock`;
+    // `wlock` serializes the description's O_NONBLOCK flag between the reader and writers.
+    BOOL is_tty;
+    BOOL streaming;
+    BOOL closing;
+    uint32_t full_reads;
+    pthread_t reader;
+    pthread_mutex_t wlock;
 } DiriFdWatch;
 
 static DiriFdWatch g_extra[MAX_EXTRA_FD_WATCHES];
@@ -3150,6 +3161,108 @@ static BOOL extra_reserve(DiriFdWatch *w, size_t need) {
     return YES;
 }
 
+// Streaming reads. A macOS PTY master hands over about a kilobyte per read: the writer sleeps
+// once the kernel's output queue reaches its high-water mark (~1 KiB at the default speed), and
+// each read wakes it for the next kilobyte. Waiting for those kilobytes through the read source
+// (kqueue, then read, then a read returning EAGAIN) wakes the reader later than a read sleeping
+// on the queue: a 100 MB `cat` drained in 0.86 s through the source against 0.65 s with plain
+// blocking reads (bench3/c/ptyread.c). Diri 1.0's Holder does the same (holder/pty_read.rs).
+//
+// So after PTY_STREAM_ENTER near-full reads in a row the source is suspended and a thread sleeps
+// in read() on the description made blocking, until a short read (output paused), EOF, the
+// buffer cap, or unwatch (which interrupts the read with SIGURG). Then the source takes over
+// again. A quiet terminal has no thread and no wakeups. Writers clear O_NONBLOCK's absence
+// around each write (diri_os_fd_write) so typing never blocks on a child that stopped reading.
+#define PTY_STREAM_READ_BYTES 512
+#define PTY_STREAM_ENTER 4
+
+static void extra_on_sigurg(int sig) { (void)sig; }
+
+static void extra_set_nonblock(int fd, BOOL on) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return;
+    int want = on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+    if (want != fl) fcntl(fd, F_SETFL, want);
+}
+
+static void extra_notify_main(void);
+
+int32_t diri_fd_write_all(int32_t fd, const uint8_t *buf, int32_t len); // daemon_posix.c
+
+// Lock held. Appends n bytes.
+static BOOL extra_append_locked(DiriFdWatch *w, const uint8_t *p, size_t n) {
+    if (!extra_reserve(w, n)) return NO;
+    memcpy(w->buf + w->len, p, n);
+    w->len += n;
+    return YES;
+}
+
+static void *extra_stream_main(void *arg) {
+    DiriFdWatch *w = arg;
+    pthread_setname_np("diri.pty.stream");
+    uint8_t *chunk = malloc(PTY_READ_CHUNK);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(w->fd, NO);
+    pthread_mutex_unlock(&w->wlock);
+    BOOL eof = NO, full = NO;
+    for (; chunk;) {
+        os_unfair_lock_lock(&w->lock);
+        BOOL closing = w->closing;
+        full = (w->len - w->head) >= PTY_PENDING_CAP;
+        os_unfair_lock_unlock(&w->lock);
+        if (closing || full) break;
+        ssize_t n = read(w->fd, chunk, PTY_READ_CHUNK);
+        if (n > 0) {
+            os_unfair_lock_lock(&w->lock);
+            BOOL ok = extra_append_locked(w, chunk, (size_t)n);
+            os_unfair_lock_unlock(&w->lock);
+            extra_notify_main();
+            if (!ok || n < PTY_STREAM_READ_BYTES) break; // output paused: back to the source
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue; // unwatch's SIGURG: `closing` says so
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break; // a writer has it nonblocking
+        eof = YES;
+        break;
+    }
+    free(chunk);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(w->fd, YES);
+    pthread_mutex_unlock(&w->wlock);
+    os_unfair_lock_lock(&w->lock);
+    w->streaming = NO;
+    w->full_reads = 0;
+    if (eof) w->eof = YES;
+    // Source still suspended: resumed here, or by diri_os_fd_take once the buffer is below half.
+    if (!eof && !full && !w->closing) extra_resume(w);
+    os_unfair_lock_unlock(&w->lock);
+    if (eof) extra_notify_main();
+    return NULL;
+}
+
+// Lock held, on g_pty_q. Hands the fd to a streaming thread.
+static void extra_start_stream_locked(DiriFdWatch *w) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = extra_on_sigurg; // no SA_RESTART: a sleeping read returns EINTR
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGURG, &sa, NULL);
+    });
+    extra_suspend(w);
+    w->streaming = YES;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INITIATED, 0);
+    if (pthread_create(&w->reader, &at, extra_stream_main, w) != 0) {
+        w->streaming = NO;
+        extra_resume(w);
+    }
+    pthread_attr_destroy(&at);
+}
+
 // Reads everything the fd has right now into the watch buffer. Returns bytes appended.
 // Runs on g_pty_q (the source handler, or diri_os_fd_watch_pump through dispatch_sync).
 static size_t extra_drain(DiriFdWatch *w) {
@@ -3157,6 +3270,7 @@ static size_t extra_drain(DiriFdWatch *w) {
     size_t added = 0;
     for (;;) {
         os_unfair_lock_lock(&w->lock);
+        if (w->streaming) { os_unfair_lock_unlock(&w->lock); break; } // the stream thread owns reads
         BOOL stop = w->eof || (w->len - w->head) >= PTY_PENDING_CAP;
         if (!w->eof && stop) extra_suspend(w); // back-pressure: diri_os_fd_take resumes below half
         os_unfair_lock_unlock(&w->lock);
@@ -3164,10 +3278,15 @@ static size_t extra_drain(DiriFdWatch *w) {
         ssize_t n = read(w->fd, chunk, sizeof chunk);
         if (n > 0) {
             os_unfair_lock_lock(&w->lock);
-            BOOL ok = extra_reserve(w, (size_t)n);
-            if (ok) {
-                memcpy(w->buf + w->len, chunk, (size_t)n);
-                w->len += (size_t)n;
+            BOOL ok = extra_append_locked(w, chunk, (size_t)n);
+            if (ok && w->is_tty && !w->closing) {
+                w->full_reads = n >= PTY_STREAM_READ_BYTES ? w->full_reads + 1 : 0;
+                if (w->full_reads >= PTY_STREAM_ENTER) {
+                    extra_start_stream_locked(w);
+                    os_unfair_lock_unlock(&w->lock);
+                    added += (size_t)n;
+                    break;
+                }
             }
             os_unfair_lock_unlock(&w->lock);
             if (!ok) break;
@@ -3208,7 +3327,8 @@ void diri_os_watch_extra_fd(int32_t fd) {
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, g_pty_q);
     if (!src) return;
     DiriFdWatch *w = &g_extra[free_slot];
-    *w = (DiriFdWatch){ .fd = fd, .src = src, .lock = OS_UNFAIR_LOCK_INIT };
+    *w = (DiriFdWatch){ .fd = fd, .src = src, .lock = OS_UNFAIR_LOCK_INIT, .is_tty = isatty(fd) ? YES : NO };
+    pthread_mutex_init(&w->wlock, NULL);
     dispatch_source_set_event_handler(src, ^{
         if (extra_drain(w) > 0 || w->eof) extra_notify_main(); // eof: only this queue writes it
     });
@@ -3218,6 +3338,17 @@ void diri_os_watch_extra_fd(int32_t fd) {
 void diri_os_unwatch_extra_fd(int32_t fd) {
     DiriFdWatch *w = extra_find(fd);
     if (!w) return;
+    // A streaming thread may be asleep in read(): interrupt it until it has let go. The lock is
+    // held across pthread_kill, so the thread (which clears `streaming` under it) is alive.
+    for (;;) {
+        os_unfair_lock_lock(&w->lock);
+        w->closing = YES;
+        BOOL streaming = w->streaming;
+        if (streaming) pthread_kill(w->reader, SIGURG);
+        os_unfair_lock_unlock(&w->lock);
+        if (!streaming) break;
+        usleep(100);
+    }
     if (w->src) {
         os_unfair_lock_lock(&w->lock);
         extra_resume(w);
@@ -3227,6 +3358,7 @@ void diri_os_unwatch_extra_fd(int32_t fd) {
         w->src = nil;
     }
     free(w->buf);
+    pthread_mutex_destroy(&w->wlock);
     *w = (DiriFdWatch){ .fd = -1 };
 }
 
@@ -3252,9 +3384,26 @@ int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap) {
     memcpy(out, w->buf + w->head, n);
     w->head += n;
     if (w->head == w->len) w->head = w->len = 0;
-    if (!w->eof && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
+    if (!w->eof && !w->streaming && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
     os_unfair_lock_unlock(&w->lock);
     return (int32_t)n;
+}
+
+// Writes all of buf to fd (diri_fd_write_all), with the description nonblocking for the write
+// when a streaming reader has made it blocking: input must never wait on a child that stopped
+// reading it.
+int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w || !w->is_tty) return diri_fd_write_all(fd, buf, len);
+    pthread_mutex_lock(&w->wlock);
+    extra_set_nonblock(fd, YES); // a no-op unless a stream thread cleared it
+    int32_t r = diri_fd_write_all(fd, buf, len);
+    os_unfair_lock_lock(&w->lock);
+    BOOL streaming = w->streaming;
+    os_unfair_lock_unlock(&w->lock);
+    if (streaming) extra_set_nonblock(fd, NO);
+    pthread_mutex_unlock(&w->wlock);
+    return r;
 }
 
 // Bytes buffered for a watched fd and not yet taken.

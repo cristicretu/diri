@@ -233,6 +233,7 @@ void diri_os_unwatch_extra_fd(int32_t fd);
 int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap);
 int32_t diri_os_fd_watch_pump(int32_t fd);
 int32_t diri_os_fd_pending(int32_t fd);
+int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len);
 void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);

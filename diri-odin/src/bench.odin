@@ -599,19 +599,23 @@ bench_cat :: proc(state_path, file: string) -> int {
 	worst := 0.0
 	gaps := make([dynamic]f64, 0, 4096)
 	defer delete(gaps)
+	closed := false
+	exit_s := 0.0
 	for frames < 120 * 60 {
 		ms, _ := bench_frame(nil)
 		worst = max(worst, ms)
 		append(&gaps, ms)
 		frames += 1
+		if g_app.terms[slot] == ts && ts.exited && exit_s == 0 do exit_s = time.duration_seconds(time.tick_since(t0))
+		if g_app.terms[slot] != ts {closed = true; break} // the tab closed itself once everything was parsed (term_end.odin)
 		if ts.master_fd < 0 do break // EOF taken: every byte parsed
 		left := FRAME - ms / 1000
 		if left > 0 do diri_os_headless_run_loop(left)
 	}
 	secs := time.duration_seconds(time.tick_since(t0))
 	mb := f64(fi.size) / (1024 * 1024)
-	fmt.printf(`{{"case":"cat","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"exited":%v}}` + "\n",
-		mb, secs, mb / secs, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, ts.exited)
+	fmt.printf(`{{"case":"cat","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"cat_exit_s":%.3f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"done":%v}}` + "\n",
+		mb, secs, mb / secs, exit_s, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, closed || ts.master_fd < 0)
 	return 0
 }
 

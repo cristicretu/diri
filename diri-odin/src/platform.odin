@@ -211,6 +211,7 @@ when ODIN_OS == .Darwin {
 		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
 		diri_os_fd_pending       :: proc(fd: i32) -> i32 ---
+		diri_os_fd_write         :: proc(fd: i32, buf: [^]u8, n: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---

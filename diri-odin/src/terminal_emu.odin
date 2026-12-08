@@ -570,7 +570,7 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 
 term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
 	if ts == nil || ts.master_fd < 0 || len(data) == 0 do return
-	diri_fd_write_all(ts.master_fd, raw_data(data), i32(len(data)))
+	diri_os_fd_write(ts.master_fd, raw_data(data), i32(len(data))) // platform_macos.m: nonblocking under a streaming reader
 	term_fg_note_input(ts)
 }
 
@@ -1857,6 +1857,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	got_data := false
 	if ts.master_fd >= 0 {
 		buf: [TERM_PARSE_SLICE]u8
+		probed := false
 		for {
 			if term_parse_budget_spent() {
 				if diri_os_fd_pending(ts.master_fd) > 0 do diri_os_request_render() // parse the rest next frame
@@ -1873,7 +1874,12 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 				ts.exited = true
 				break
 			} else {
-				break
+				// A macOS PTY master's read source does not fire again when the slave closes
+				// right after a drain stopped at EAGAIN; once the child is reaped, read the
+				// remainder (and the EIO) here.
+				if !ts.exited || probed do break
+				probed = true
+				_ = diri_os_fd_watch_pump(ts.master_fd)
 			}
 		}
 	}
@@ -1883,6 +1889,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 			ts.exited = true
 			ts.exit_code = code
 			ts.pid = -1
+			if ts.master_fd >= 0 do diri_os_request_render() // next frame reads the PTY's EOF
 		}
 	}
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
