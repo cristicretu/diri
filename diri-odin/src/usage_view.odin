@@ -126,7 +126,7 @@ draw_usage_seg_pill :: proc(
 	th: ^Theme,
 ) {
 	if active {
-		draw_rect(dl, r, th.active_fill, r.h * 0.5, th.border_strong, 1.0)
+		draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	} else if hovered {
 		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	}
@@ -146,13 +146,14 @@ draw_usage_settings_page :: proc(
 	px := pane.x + 28.0
 	pw := max(260.0, pane.w - 56.0)
 	agg := usage_build_agg_view(s, uv.range_mode)
+	loc := g_app.locale
 
 	// ── 1. Top Control Strip: Date Range Subtitle + [Today | 7d | 30d] + [Cost | Tokens] ──
-	top_y := pane.y + 72.0
+	top_y := pane.y + 60.0
 	sub_buf: [160]u8
 	sub_str: string
 	if !s.scanned {
-		sub_str = "Loading…"
+		sub_str = tr(loc, .Us_Loading)
 	} else if uv.range_mode == 0 {
 		db: [24]u8
 		sub_str = fmt.bprintf(sub_buf[:], "%s", usage_format_day_label(s.day_start_unix, db[:]))
@@ -169,7 +170,7 @@ draw_usage_settings_page :: proc(
 	if skipped := usage_summary_files_skipped(s); s.scanned && skipped > 0 {
 		// The per-provider file budget keeps scans fast; say so instead of dropping history silently.
 		full_b: [200]u8
-		sub_str = fmt.bprintf(full_b[:], "%s · %d files skipped", sub_str, skipped)
+		sub_str = fmt.bprintf(full_b[:], "%s · %s", sub_str, fmt.tprintf(tr(loc, .Us_Files_Skipped), skipped))
 		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
 	} else {
 		draw_text_ellipsized(dl, sub_str, px, Rect{px, top_y, max(80, pw - 290), 26}, max(80, pw - 290), 11.5, th.text_muted, .Regular)
@@ -177,15 +178,15 @@ draw_usage_settings_page :: proc(
 
 	// Right-aligned pill controls: [Today | 7d | 30d]  [Cost | Tokens]
 	pill_h: f32 = 24.0
-	m_labels := [2]string{"Cost", "Tokens"}
-	m_ws := [2]f32{46.0, 56.0}
-	r_labels := [3]string{"Today", "7 days", "30 days"}
-	r_ws := [3]f32{50.0, 54.0, 60.0}
+	m_labels := [2]string{tr(loc, .Us_Cost), tr(loc, .Us_Tokens)}
+	m_ws := [2]f32{measure_text(m_labels[0], 11.5, .Regular) + 22.0, measure_text(m_labels[1], 11.5, .Regular) + 22.0}
+	r_labels := [3]string{tr(loc, .Us_Today), tr(loc, .Us_7d), tr(loc, .Us_30d)}
+	r_ws := [3]f32{measure_text(r_labels[0], 11.5, .Regular) + 22.0, measure_text(r_labels[1], 11.5, .Regular) + 22.0, measure_text(r_labels[2], 11.5, .Regular) + 22.0}
 
 	mx_right := px + pw
 	m_grp_w := m_ws[0] + m_ws[1] + 6.0
 	m_grp_r := Rect{mx_right - m_grp_w, top_y + 1.0, m_grp_w, pill_h + 4.0}
-	draw_rect(dl, m_grp_r, surface_color(th, 2), m_grp_r.h * 0.5, th.border, 1.0)
+	draw_rect(dl, m_grp_r, th.hover_fill, m_grp_r.h * 0.5)
 	cx_m := m_grp_r.x + 2.0
 	for i in 0 ..< 2 {
 		rr := Rect{cx_m, m_grp_r.y + 2.0, m_ws[i], pill_h}
@@ -198,7 +199,7 @@ draw_usage_settings_page :: proc(
 
 	r_grp_w := r_ws[0] + r_ws[1] + r_ws[2] + 8.0
 	r_grp_r := Rect{m_grp_r.x - 10.0 - r_grp_w, top_y + 1.0, r_grp_w, pill_h + 4.0}
-	draw_rect(dl, r_grp_r, surface_color(th, 2), r_grp_r.h * 0.5, th.border, 1.0)
+	draw_rect(dl, r_grp_r, th.hover_fill, r_grp_r.h * 0.5)
 	cx_r := r_grp_r.x + 2.0
 	for i in 0 ..< 3 {
 		rr := Rect{cx_r, r_grp_r.y + 2.0, r_ws[i], pill_h}
@@ -210,7 +211,7 @@ draw_usage_settings_page :: proc(
 	}
 
 	// ── 2. Hero Row: Left Summary + Provider Share Bars | Right Interactive Stacked Bar Chart ──
-	hero_y := top_y + 38.0
+	hero_y := top_y + 46.0
 	hero_h: f32 = 212.0
 	left_w := min(f32(226.0), pw * 0.34)
 	chart_x := px + left_w + 22.0
@@ -218,19 +219,27 @@ draw_usage_settings_page :: proc(
 
 	// Left Hero Stat
 	tot_toks := usage_bucket_total_tokens(agg.total)
-	hero_lbl := uv.show_tokens ? "Tokens" : "Estimated cost"
+	hero_lbl := uv.show_tokens ? tr(loc, .Us_Tokens) : tr(loc, .Us_Est_Cost)
 	draw_text_ellipsized(dl, hero_lbl, px, Rect{px, hero_y, left_w, 16}, left_w, 12.0, th.text_secondary, .Regular)
 
 	val_buf: [32]u8
 	hero_val := uv.show_tokens ? usage_format_tokens(val_buf[:], tot_toks) : usage_format_bucket_cost(val_buf[:], agg.total)
 	draw_text_ellipsized(dl, hero_val, px, Rect{px, hero_y + 20, left_w, 36}, left_w, 30.0, th.text, .Medium)
 	hero_note_b: [64]u8
-	hero_note := "At API prices, not your plan"
+	hero_note := tr(loc, .Us_Api_Prices)
 	if agg.total.unpriced_tokens > 0 {
 		ub: [20]u8
-		hero_note = s.prices_count == 0 ? "Prices not loaded yet" : fmt.bprintf(hero_note_b[:], "Excludes %s tokens with no known price", usage_format_tokens(ub[:], agg.total.unpriced_tokens))
+		hero_note = s.prices_count == 0 ? tr(loc, .Us_Prices_Not_Loaded) : fmt.bprintf(hero_note_b[:], tr(loc, .Us_Unpriced), usage_format_tokens(ub[:], agg.total.unpriced_tokens))
 	}
-	draw_text_ellipsized(dl, hero_note, px, Rect{px, hero_y + 56, left_w, 16}, left_w, 10.5, th.text_muted, .Regular)
+	note_r := Rect{px, hero_y + 56, min(left_w, measure_text(hero_note, 10.5, .Regular) + 4), 16}
+	draw_text_ellipsized(dl, hero_note, px, note_r, left_w, 10.5, th.text_muted, .Regular)
+	// Price freshness lives in the note's tooltip instead of its own line.
+	if s.prices_count > 0 && s.prices_updated_unix > 0 {
+		db: [24]u8
+		tip(note_r, fmt.tprintf(tr(loc, .Us_Prices_Updated), usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:])), "", 0, !interactive)
+	} else {
+		tip(note_r, tr(loc, .Us_Prices_Not_Loaded), "", 0, !interactive)
+	}
 
 	// Provider Share Bars (sorted by active providers first, up to 3 rows cleanly in hero!)
 	py := hero_y + 82.0
@@ -267,18 +276,12 @@ draw_usage_settings_page :: proc(
 			draw_rect(dl, Rect{tr.x, tr.y, max(4.0, tr.w * f32(share)), tr.h}, pcol, 2.0)
 		}
 
-		meta_b: [48]u8
-		tb2: [20]u8
-		meta_s := fmt.bprintf(meta_b[:], "%.1f%% · %s tokens", share * 100.0, usage_format_tokens(tb2[:], p_toks))
-		draw_text_ellipsized(dl, meta_s, px, Rect{px, py + 27.0, left_w, 14}, left_w, 10.0, th.text_muted, .Regular)
-
-		py += 44.0
+		py += 36.0
 		shown_p += 1
 	}
 
 	// Right Interactive Stacked Bar Chart Card
-	card_r := Rect{chart_x, hero_y, chart_w, hero_h}
-	draw_rect(dl, card_r, surface_color(th, 2), 12.0, th.border, 1.0)
+	card_r := Rect{chart_x, hero_y - 8.0, chart_w, hero_h}
 
 	// Chart Header ("Daily cost" / "Hourly cost" + Peak readout)
 	max_bar_val: f64 = 0
@@ -290,16 +293,14 @@ draw_usage_settings_page :: proc(
 		if sv > max_bar_val do max_bar_val = sv
 	}
 
-	ch_title := agg.is_hourly ? (uv.show_tokens ? "Hourly tokens" : "Hourly cost") : (uv.show_tokens ? "Daily tokens" : "Daily cost")
-	draw_text_ellipsized(dl, ch_title, card_r.x + 14, Rect{card_r.x + 14, card_r.y + 10, 150, 18}, 150, 12.0, th.text, .Medium)
 	pk_b: [24]u8
 	pk_lbl_b: [40]u8
 	pk_val_s := uv.show_tokens ? usage_format_tokens(pk_b[:], i64(max_bar_val)) : usage_format_cost(pk_b[:], max_bar_val)
-	pk_s := fmt.bprintf(pk_lbl_b[:], "Peak %s", pk_val_s)
-	draw_text_right(dl, pk_s, Rect{card_r.x + 14, card_r.y + 10, card_r.w - 28, 18}, 0.0, 10.5, th.text_muted, .Mono)
+	pk_s := fmt.bprintf(pk_lbl_b[:], tr(loc, .Us_Peak), pk_val_s)
+	draw_text_right(dl, pk_s, Rect{card_r.x, card_r.y + 10, card_r.w, 18}, 0.0, 10.5, th.text_muted, .Regular)
 
 	// Plot area with 3 whisper-soft horizontal gridlines
-	plot_r := Rect{card_r.x + 14.0, card_r.y + 36.0, max(60.0, card_r.w - 28.0), 132.0}
+	plot_r := Rect{card_r.x, card_r.y + 36.0, max(60.0, card_r.w), 150.0}
 	uv.chart_plot_r = plot_r
 	grid_c := th.border
 	grid_c[3] *= 0.55
@@ -369,21 +370,6 @@ draw_usage_settings_page :: proc(
 			draw_text_right(dl, usage_format_day_label(agg.bar_unix[agg.bar_count - 1], l1[:]), Rect{plot_r.x, ax_y, plot_r.w, 14}, 0, 10.0, th.text_muted, .Regular)
 		}
 
-		// Legend dots on bottom-right of chart card
-		leg_y := ax_y + 16.0
-		lx := card_r.x + card_r.w - 14.0
-		for pi := len(Usage_Provider) - 1; pi >= 0; pi -= 1 {
-			p := Usage_Provider(pi)
-			if usage_bucket_total_tokens(agg.by_provider[p]) == 0 && p != .Claude && p != .Codex do continue
-			nm := usage_provider_name(p)
-			nw := measure_text(nm, 10.0, .Regular)
-			lx -= nw
-			draw_text_ellipsized(dl, nm, lx, Rect{lx, leg_y, nw + 2, 13}, nw + 2, 10.0, th.text_muted, .Regular)
-			lx -= 11.0
-			draw_rect(dl, Rect{lx, leg_y + 3.0, 7.0, 7.0}, usage_provider_chart_color(p, th), 3.5)
-			lx -= 12.0
-		}
-
 		// Live floating hover readout pill above the hovered bar!
 		if uv.hover_bar >= 0 && uv.hover_bar < agg.bar_count {
 			hi := uv.hover_bar
@@ -410,71 +396,33 @@ draw_usage_settings_page :: proc(
 		}
 	}
 
-	// ── 3. 5-Column Hairline-Divided KPI Metrics Strip (Diri 1.0 signature!) ──
-	kpi_y := hero_y + hero_h + 16.0
-	kpi_h: f32 = 66.0
-	kpi_r := Rect{px, kpi_y, pw, kpi_h}
-	draw_rect(dl, kpi_r, surface_color(th, 2), 10.0, th.border, 1.0)
-
-	all_inp := agg.total.input_tokens + agg.total.cache_read_tokens + agg.total.cache_write_tokens
-	cache_pct := (all_inp > 0) ? (f64(agg.total.cache_read_tokens) / f64(all_inp) * 100.0) : 0.0
-
-	k_b0, k_b1, k_b2, k_b3, k_b4: [24]u8
-	s_b0, s_b1, s_b2, s_b3, s_b4: [36]u8
-	tmp_b0, tmp_b2: [20]u8
-
-	kpis := [5]struct { title, val, sub: string }{
-		{
-			"Tokens",
-			usage_format_tokens(k_b0[:], tot_toks),
-			fmt.bprintf(s_b0[:], "%s per active day", usage_format_tokens(tmp_b0[:], tot_toks / i64(max(1, agg.active_days)))),
-		},
-		{
-			"Cached input",
-			usage_format_tokens(k_b1[:], agg.total.cache_read_tokens),
-			fmt.bprintf(s_b1[:], "%.1f%% of input", cache_pct),
-		},
-		{
-			"Input",
-			usage_format_tokens(k_b2[:], agg.total.input_tokens),
-			fmt.bprintf(s_b2[:], "%s written to cache", usage_format_tokens(tmp_b2[:], agg.total.cache_write_tokens)),
-		},
-		{
-			"Output",
-			usage_format_tokens(k_b3[:], agg.total.output_tokens),
-			fmt.bprintf(s_b3[:], "%d turns", agg.total.turns),
-		},
-		{
-			"Saved by caching",
-			usage_format_cost(k_b4[:], agg.total.cache_read_savings_usd),
-			fmt.bprintf(s_b4[:], "Estimated"),
-		},
+	// ── 3. Four plain figures, no box ──
+	kpi_y := hero_y + hero_h + 4.0
+	kpi_h: f32 = 48.0
+	k_b0, k_b1, k_b2, k_b3: [24]u8
+	sv_b, sv_v: [32]u8
+	saved := agg.total.cache_read_savings_usd > 0.005 ? fmt.bprintf(sv_b[:], tr(loc, .Us_Saved), usage_format_cost(sv_v[:], agg.total.cache_read_savings_usd)) : ""
+	kpis := [4]struct { title, val, sub: string }{
+		{tr(loc, .Us_Input), usage_format_tokens(k_b0[:], agg.total.input_tokens), ""},
+		{tr(loc, .Us_Output), usage_format_tokens(k_b1[:], agg.total.output_tokens), ""},
+		{tr(loc, .Us_Cached), usage_format_tokens(k_b2[:], agg.total.cache_read_tokens), saved},
+		{tr(loc, .Us_Turns), fmt.bprintf(k_b3[:], "%d", agg.total.turns), ""},
 	}
-
-	cell_w := pw / 5.0
-	for ki in 0 ..< 5 {
+	cell_w := pw / 4.0
+	for ki in 0 ..< 4 {
 		cx := px + f32(ki) * cell_w
-		if ki > 0 {
-			draw_rect(dl, Rect{cx, kpi_y + 10.0, 1.0, kpi_h - 20.0}, th.border)
+		cw := max(40.0, cell_w - 16.0)
+		draw_text_ellipsized(dl, kpis[ki].title, cx, Rect{cx, kpi_y, cw, 14}, cw, 11.0, th.text_muted, .Regular)
+		val_w := min(cw, measure_text(kpis[ki].val, 15.0, .Medium) + 2.0)
+		draw_text_ellipsized(dl, kpis[ki].val, cx, Rect{cx, kpi_y + 18.0, cw, 20}, cw, 15.0, th.text, .Medium)
+		if len(kpis[ki].sub) > 0 {
+			sx := cx + val_w + 8.0
+			draw_text_ellipsized(dl, kpis[ki].sub, sx, Rect{sx, kpi_y + 20.0, max(20, cw - val_w - 8.0), 18}, max(20, cw - val_w - 8.0), 11.0, th.text_muted, .Regular)
 		}
-		cw := max(40.0, cell_w - 20.0)
-		draw_text_ellipsized(dl, kpis[ki].title, cx + 10.0, Rect{cx + 10.0, kpi_y + 9.0, cw, 14}, cw, 10.5, th.text_muted, .Regular)
-		draw_text_ellipsized(dl, kpis[ki].val, cx + 10.0, Rect{cx + 10.0, kpi_y + 25.0, cw, 20}, cw, 15.0, th.text, .Medium)
-		draw_text_ellipsized(dl, kpis[ki].sub, cx + 10.0, Rect{cx + 10.0, kpi_y + 46.0, cw, 14}, cw, 10.0, th.text_muted, .Regular)
 	}
 
 	// ── 4. Top Models Breakdown Table ──
-	tbl_y := kpi_y + kpi_h + 18.0
-	draw_text_ellipsized(dl, "Breakdown by model", px, Rect{px, tbl_y, 200, 18}, 200, 12.5, th.text, .Medium)
-	{
-		src_b: [64]u8
-		src_s := "Prices not loaded yet"
-		if s.prices_count > 0 && s.prices_updated_unix > 0 {
-			db: [24]u8
-			src_s = fmt.bprintf(src_b[:], "Prices updated %s", usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:]))
-		}
-		draw_text_right(dl, src_s, Rect{px + 200, tbl_y, pw - 200, 18}, 0, 10.5, th.text_muted, .Regular)
-	}
+	tbl_y := kpi_y + kpi_h + 20.0
 
 	// Aggregate & sort top models for the selected range
 	Model_Agg :: struct {
@@ -510,20 +458,20 @@ draw_usage_settings_page :: proc(
 		ranked[j + 1] = key
 	}
 
-	hdr_y := tbl_y + 24.0
+	hdr_y := tbl_y
 	col_cost_x := px + pw - 210.0
 	col_share_x := px + pw - 130.0
 	col_tok_x := px + pw - 64.0
-	draw_text_ellipsized(dl, "Model", px, Rect{px, hdr_y, 220, 16}, 220, 10.5, th.text_muted, .Regular)
-	draw_text_right(dl, "Cost", Rect{col_cost_x, hdr_y, 64, 16}, 0, 10.5, th.text_muted, .Regular)
-	draw_text_right(dl, "Share", Rect{col_share_x, hdr_y, 52, 16}, 0, 10.5, th.text_muted, .Regular)
-	draw_text_right(dl, "Tokens", Rect{col_tok_x, hdr_y, 64, 16}, 0, 10.5, th.text_muted, .Regular)
+	draw_text_ellipsized(dl, tr(loc, .Us_Models), px, Rect{px, hdr_y, 220, 16}, 220, 11.0, th.text_muted, .Regular)
+	draw_text_right(dl, tr(loc, .Us_Cost), Rect{col_cost_x, hdr_y, 64, 16}, 0, 11.0, th.text_muted, .Regular)
+	draw_text_right(dl, tr(loc, .Us_Share), Rect{col_share_x, hdr_y, 52, 16}, 0, 11.0, th.text_muted, .Regular)
+	draw_text_right(dl, tr(loc, .Us_Tokens), Rect{col_tok_x, hdr_y, 64, 16}, 0, 11.0, th.text_muted, .Regular)
 	draw_rect(dl, Rect{px, hdr_y + 20.0, pw, 1.0}, th.border)
 
 	ry := hdr_y + 24.0
 	max_rows := min(r_cnt, max(1, int((pane.y + pane.h - ry - 12.0) / 30.0)))
 	if r_cnt == 0 {
-		draw_text_ellipsized(dl, "No usage in this period", px, Rect{px, ry + 6.0, pw, 18}, pw, 12.0, th.text_muted, .Regular)
+		draw_text_ellipsized(dl, tr(loc, .Us_No_Usage), px, Rect{px, ry + 6.0, pw, 18}, pw, 12.0, th.text_muted, .Regular)
 	} else {
 		for ri in 0 ..< min(r_cnt, max_rows) {
 			rm := ranked[ri]
@@ -547,11 +495,6 @@ draw_usage_settings_page :: proc(
 			draw_text_right(dl, all_unpriced ? "—" : fmt.bprintf(sb[:], "%.1f%%", share), Rect{col_share_x, ry, 52, 28}, 0, 11.5, th.text_muted, .Mono)
 			draw_text_right(dl, usage_format_tokens(tb[:], rm.toks), Rect{col_tok_x, ry, 64, 28}, 0, 11.5, th.text_secondary, .Mono)
 
-			if ri < min(r_cnt, max_rows) - 1 {
-				rc := th.border
-				rc[3] *= 0.6
-				draw_rect(dl, Rect{px, ry + 29.0, pw, 1.0}, rc)
-			}
 			ry += 30.0
 		}
 	}
