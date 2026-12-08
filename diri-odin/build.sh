@@ -48,7 +48,8 @@ for arg in "$@"; do
 done
 
 # Names the build in `--handoff-caps` / `--daemon-status` (daemon_handoff.odin).
-build_tag="${DIRI_BUILD_TAG:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
+# "g" prefix: an all-digit or NNNeN sha (7852280e1) would otherwise parse as a number in -define.
+build_tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
 odin build src "${opt_flag}" "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
     -minimum-os-version:14.0 \
