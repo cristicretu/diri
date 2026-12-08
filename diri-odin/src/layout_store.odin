@@ -64,6 +64,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.split_home_draft))
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
+	fnv_mix(&h, u64(app.home_drafts.rev))
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -224,6 +225,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		json_write_str(sb, group_path(app, app.new_chat_group))
 		strings.write_byte(sb, '}')
 	}
+	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
 	strings.write_string(sb, "}\n")
 }
 
@@ -433,6 +435,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 		}
 	}
 
+	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
 	ao, _ := root["active"].(json.Object)
 	active_k := json_obj_int(ao, "split", -1)
 

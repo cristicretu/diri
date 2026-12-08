@@ -457,6 +457,7 @@ App_State :: struct {
 	split_draft_seq:        u32,
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
+	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 }
 
 g_app: App_State
@@ -1043,6 +1044,7 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 }
 
 start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
+	home_draft_stash(app) // home_drafts.odin: every new-session entry point lands here
 	save_current_scroll_positions(app)
 	app.split_home_draft = 0
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
@@ -1071,6 +1073,7 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 	app.peek_sp.target = 0
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	home_draft_enter(app) // this project's one draft: restore it, focus its ⌘D pane, or create it
 }
 
 toggle_project_collapsed :: proc(app: ^App_State, gidx: int) {
@@ -1210,6 +1213,7 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 	if item.soon do return
 	launchers_record_use(&app.launchers, item.id)
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
+	if item.kind != .Gui_Chat do home_draft_note_start(app)
 	open_in_split := open_in_split && draft == 0
 	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
 
@@ -1281,6 +1285,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 
 select_agent :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
+	home_draft_leave(app)
 	prev_si, _ := find_split_for_agent(app, app.active_agent)
 	new_si, new_pi := find_split_for_agent(app, idx)
 
@@ -1350,6 +1355,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
 	if pi < 0 || pi >= sp.pane_count do return
+	home_draft_leave(app)
 	if split_is_draft(sp, pi) {
 		split_focus_draft(app, si, pi)
 		return
@@ -2009,6 +2015,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			term_slot  = -1, // Lazy-spawn on first click -> 0 extra processes at startup!
 			term_agent = s.agent,
 			group      = gidx,
+			sort_ts    = s.updated_unix, // the sidebar's age slot (0 = unknown: no age)
 		}
 		id_str := fmt.bprintf(a.id_buf[:], "d1-%d", app.next_term_seq)
 		a.id_len = len(id_str)
@@ -2200,6 +2207,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if len(prompt) == 0 do prompt = "Please review the attached files."
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
+	home_draft_note_start(app)
 	if app.client.connected {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
@@ -3110,6 +3118,7 @@ Sidebar_Item_Kind :: enum {
 	New_Chat,
 	Agent,
 	Split,
+	Draft, // home_drafts.odin: a project's "New session" row (agent_idx = draft index)
 }
 
 Sidebar_Hit_Row :: struct {
@@ -3509,6 +3518,8 @@ draw_sidebar_contents :: proc(
 				rr := row.r
 				rr.y += g_off
 				ambient_anim |= draw_sidebar_split_pill(dl, rr, si, app, th, sm, mx, my, blocked)
+			case .Draft:
+				home_draft_draw_row(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			}
 		}
 
@@ -3916,6 +3927,7 @@ app_frame :: proc "c" (
 	lay := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open ? 1.0 : 0.0, -1.0)
 	peek_r := compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, 1.0)
 	sb_interactive := g_app.sidebar_open || g_app.sidebar_peeking
+	home_draft_frame_sync(&g_app)
 	sg := g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 
 	sheet := lay.sheet_r
@@ -5610,6 +5622,8 @@ app_frame :: proc "c" (
 										break
 									}
 								}
+							case .Draft:
+								home_draft_click(&g_app, &sg, ri, ev.x, ev.y)
 							}
 							break
 						}
@@ -6009,6 +6023,7 @@ app_frame :: proc "c" (
 	lay = compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
 	peek_r = compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, g_app.peek_sp.value)
 
+	home_draft_frame_sync(&g_app)
 	pinned_sg := compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg

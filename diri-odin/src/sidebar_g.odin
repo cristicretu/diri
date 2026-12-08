@@ -125,6 +125,7 @@ Sidebar_G_State :: struct {
 	menu:          Sbg_Menu,
 	wake_req_at:   i64,
 	win_h:         f32,
+	logo:          [MAX_AGENTS]i8, // chat rows: the thread's provider logo id, -1 = unknown (rebuild only)
 }
 
 Sbg_Row_Meta :: struct {
@@ -546,6 +547,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.snoozed_until[i] = 0
 		c.settled_at[i] = 0
 		run_started: i64 = 0
+		c.logo[i] = -1
 		id := agent_id(a)
 		if a.kind == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
@@ -560,6 +562,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			if found >= 0 {
 				ti = found + 1
 				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
+				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
 			}
 		}
 		if a.archived {
@@ -1030,7 +1033,10 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		y^ += row_step
 	}
 
-	// No-project rows, then pinned rows.
+	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
+	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
+		y = c.sec_len[.Ungrouped] > 0 ? ny : ny + 6
+	}
 	top_secs := [2]Sbg_Section{.Ungrouped, .Pinned}
 	for sec in top_secs {
 		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
@@ -1053,7 +1059,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.group_lbl_y[grp] = y
 		sg.group_end_y[grp] = y
 		gl := int(c.grp_len[grp])
-		if gl == 0 && c.scope != grp + 1 do continue
+		if gl == 0 && c.scope != grp + 1 && !home_draft_shows_folder(app, grp) do continue
 		g.folder_vis[grp] = true
 		y += 6
 		sg.group_lbl_y[grp] = y
@@ -1061,6 +1067,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.group_plus_r[grp] = Rect{inner_x + inner_w - 50, y + (SBG_FOLDER_H - 24) * 0.5, 24, 24}
 		y += SBG_FOLDER_H + 2
 		collapsed := app.groups[grp].collapsed
+		y = home_draft_emit_row(app, sg, grp, collapsed, inner_x, inner_w, y, row_h, row_step) // draft first
 		show_all := !collapsed && c.show_all[grp]
 		preview := collapsed ? 0 : SBG_FOLDER_PREVIEW
 		top := 0
@@ -1532,6 +1539,13 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	} else if m.depth == 0 {
 		icx := r.x + 16
 		#partial switch a.kind {
+		case .Chat:
+			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
+			if lid := i32(c.logo[idx]); lid >= 0 {
+				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
+			} else {
+				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))
+			}
 		case .Browser:
 			draw_browser_agent_icon(dl, app, a, icx, mid, emph ? th.text : th.status_active, 13.0)
 		case .Note:
