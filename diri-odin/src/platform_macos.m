@@ -1336,6 +1336,51 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
             break;
         }
+        // Terminal program glyphs (lucide geometry): terminal_names.odin
+        case 80: { // Server: ssh / mosh
+            static const char *const p[] = {
+                "M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z",
+                "M4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z",
+                "M6 6h.01M6 18h.01"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 3, 1.9);
+            break;
+        }
+        case 81: { // Hexagon: node / npm / pnpm / bun
+            static const char *const p[] = {
+                "M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
+            break;
+        }
+        case 82: { // Code: python / REPLs / databases
+            static const char *const p[] = { "m16 18 6-6-6-6", "m8 6-6 6 6 6" };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
+            break;
+        }
+        case 83: { // Package: build tools / containers
+            static const char *const p[] = {
+                "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73Z",
+                "M12 22V12",
+                "m3.3 7 7.7 4.73a2 2 0 0 0 2 0L20.7 7",
+                "m7.5 4.27 9 5.15"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, 1.9);
+            break;
+        }
+        case 84: { // Activity: htop / btop / top
+            static const char *const p[] = { "M22 12h-4l-3 9L9 3l-3 9H2" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
+            break;
+        }
+        case 85: { // BookOpen: less / man
+            static const char *const p[] = {
+                "M12 7v14",
+                "M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
+            break;
+        }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);

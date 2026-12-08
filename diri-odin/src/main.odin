@@ -150,6 +150,7 @@ Agent_Thread :: struct {
 	status_connecting:    bool,
 	status_forced_unread: bool,
 	last_viewed_at:       i64,
+	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -243,7 +244,7 @@ Ctx_Menu_State :: struct {
 }
 
 agent_title :: proc(a: ^Agent_Thread, loc: Locale) -> string {
-	if a.title_len > 0 do return string(a.title_buf[:a.title_len])
+	if a.title_len > 0 do return term_title_clean(string(a.title_buf[:a.title_len]))
 	if a.has_key do return tr(loc, a.title_key)
 	return ""
 }
@@ -2094,17 +2095,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 			any_anim = true
 		}
 
-		// Keep sidebar & breadcrumb title synced live from OSC title — NEVER overwrite a migrated/custom title with generic agent name!
-		live_title := term_osc_title(ts)
-		if len(live_title) == 0 && a.title_len == 0 {
-			live_title = tui_agent_display_name(ts.agent_kind)
-		}
-		if len(live_title) > 0 {
-			tn := min(len(live_title), len(a.title_buf))
-			copy(a.title_buf[:tn], live_title[:tn])
-			a.title_len = tn
-			a.has_key = false
-		}
+		term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
 	}
 	return any_anim
 }
