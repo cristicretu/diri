@@ -415,6 +415,10 @@ history_activate :: proc(app: ^App_State, item_idx: int, alt: bool) {
 	case .Resume_Terminal:
 		history_resume_in_terminal(app, &r)
 	case .Resume_Chat:
+		if r.resumable && history_resume_argv(&r) != nil && dup_resume_live_any(r.sid) { // dup_resume.odin: it runs somewhere
+			history_resume_in_terminal(app, &r)
+			break
+		}
 		h := history_hit_for_row(&r)
 		search_resume_hit(app, &h)
 	case .Reopen:
@@ -443,7 +447,7 @@ history_group_for_path :: proc(app: ^App_State, path: string) -> int {
 history_resume_in_terminal :: proc(app: ^App_State, r: ^Hist_Row) {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Terminal && a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == r.sid {
+		if a.kind == .Terminal && !a.dup_hidden && a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == r.sid {
 			if a.archived do toggle_archive_session(app, i)
 			select_agent(app, i)
 			return

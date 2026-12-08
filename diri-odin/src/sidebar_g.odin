@@ -607,6 +607,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
 		if sched_run && !a.pinned do sec = .Hidden
+		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
 	if changed do ui_view_save(app)
