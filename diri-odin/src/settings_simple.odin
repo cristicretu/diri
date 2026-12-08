@@ -66,6 +66,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Sounds:       return tr(loc, .Notify_Sounds), tr(loc, .Desc_Sounds)
 	case .Auto_Speak:   return tr(loc, .Auto_Speak_Label), ""
 	case .Share_Usage:  return tr(loc, .Share_Usage), tr(loc, .Tip_Share_Usage)
+	case .New_Session:  return tr(loc, .New_Session_Label), ""
 	}
 	return "", ""
 }
