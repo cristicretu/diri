@@ -148,7 +148,8 @@ test_idle_working_thread_ticks_once_a_second :: proc(t: ^testing.T) {
 	testing.expectf(t, fps <= 1.0 + 1.0 / IDLE_TEST_SECS + 0.01, "working on screen: %.1f frames/s (anim %d, timer %d, request %d)", fps, r.by_trigger[.Anim], r.by_trigger[.Timer], r.by_trigger[.Request])
 	testing.expectf(t, r.by_trigger[.Anim] == 0, "no animation frames: %d", r.by_trigger[.Anim])
 
-	occluded := idle_probe_run(idle_test_frame, 0.3, IDLE_TEST_SECS, occluded = true)
+	// Settle past one full tick: the on-screen run's next once-a-second redraw may already be due.
+	occluded := idle_probe_run(idle_test_frame, 1.1, IDLE_TEST_SECS, occluded = true)
 	idle_probe_print("fixture working, covered", occluded)
 	testing.expectf(t, occluded.frames == 0, "covered: %d frames", occluded.frames)
 }
