@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // Welcome to Diri, in the app. Every test points HOME at a fixture home under build/ (git-ignored;
@@ -86,6 +87,8 @@ wl_test_notes_count :: proc() -> int {
 
 @(test)
 wl_test_first_run_only_for_fresh_installs :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)
@@ -147,6 +150,8 @@ wl_test_first_run_only_for_fresh_installs :: proc(t: ^testing.T) {
 
 @(test)
 wl_test_choices_apply_live_and_persist :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)
@@ -212,6 +217,8 @@ wl_test_choices_apply_live_and_persist :: proc(t: ^testing.T) {
 // again) adds nothing, and not one source file changes.
 @(test)
 wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)
@@ -274,6 +281,8 @@ wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
 // the intro, and Done hands the window back.
 @(test)
 wl_test_replay_from_help_menu :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved, _ := os.lookup_env("HOME", context.temp_allocator)
 	defer os.set_env("HOME", saved)

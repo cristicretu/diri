@@ -21,7 +21,9 @@ term_pty_read :: proc(fd: i32, buf: []u8) -> i32 {
 TERM_PARSE_BUDGET_MS :: 5.0
 TERM_PARSE_SLICE :: 64 * 1024
 
-g_term_parse_deadline: time.Tick
+// Per thread: the app polls terminals on the frame thread; a test running app frames must not starve
+// terminals that other test threads poll without a frame.
+@(thread_local) g_term_parse_deadline: time.Tick
 
 // Called once per frame before the terminals are polled.
 term_parse_frame_begin :: proc() {
