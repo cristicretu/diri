@@ -1237,7 +1237,16 @@ draw_ff_input_message :: proc(
 	if a_hov do draw_rect(dl, attach_r, th.hover_fill, btn_h * 0.5)
 	draw_plus_icon(dl, attach_r.x + btn_h * 0.5, attach_r.y + btn_h * 0.5, a_hov ? th.text : th.text_secondary, 4.5)
 
-	mw := max(96.0, measure_text(mode_label, 12.5, .Regular) + 52.0)
+	// The Queue / Steer pill beside Stop takes room on the right; the model pill never runs into it.
+	q_extra: f32 = 0
+	if is_running && out_followup_hit != nil {
+		if field.len > 0 || field.marked_len > 0 || len(attachments) > 0 {
+			q_extra = measure_text(followup_mode == .Steer ? "Steer" : "Queue", 12.0, .Regular) + 28.0 + 6.0
+		} else if queued_count > 0 {
+			q_extra = measure_text("Steer", 12.0, .Regular) + 20.0 + 6.0
+		}
+	}
+	mw := composer_model_pill_w(measure_text(mode_label, 12.5, .Regular), r.w, btn_h, q_extra) // composer_footer.odin
 	mode_r = Rect{attach_r.x + attach_r.w + 4, by, mw, btn_h}
 	m_hov := !blocked && rect_contains(mode_r, mx, my)
 	if m_hov || mode_open {
@@ -1287,8 +1296,9 @@ draw_ff_input_message :: proc(
 	if out_voice_hit != nil do out_voice_hit^ = {}
 	if voice != nil && out_voice_hit != nil {
 		// Mic, or the live dictation pill (composer_voice.odin)
-		_ = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, mode_r.x + mode_r.w + 8.0, th, mx, my, blocked, g_app.elapsed_sec)
+		left_edge_x = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, mode_r.x + mode_r.w + 8.0, th, mx, my, blocked, g_app.elapsed_sec)
 	}
+	if field == &g_app.composer_field do g_composer_footer.right_x = left_edge_x // composer_footer.odin
 
 	s_hov := !blocked && rect_contains(send_r, mx, my)
 	sr := rect_scale_center(send_r, send_scale)

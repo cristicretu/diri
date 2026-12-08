@@ -229,24 +229,44 @@ perm_ui_current :: proc(app: ^App_State, live: ^Store_Thread) -> Perm_Mode {
 	return perm_mode_resolved(g_perm_ui.draft)
 }
 
-// Draws the control right of the model picker (and context meter). Call after draw_context_meter.
-perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Rect, live: ^Store_Thread, prov: Agent_Provider, th: ^Theme, mx, my: f32, blocked: bool) {
+// The label the control shows for this chat (its effective mode).
+perm_ui_label :: proc(app: ^App_State, live: ^Store_Thread, prov: Agent_Provider) -> (Perm_Mode, string) {
+	eff := perm_mode_effective(prov, perm_ui_current(app, live))
+	return eff, perm_mode_label(eff)
+}
+
+PERM_CTRL_ICON_W :: f32(32.0)
+
+perm_ui_control_w :: proc(lbl: string) -> f32 {return measure_text(lbl, 12.5, .Regular) + 34.0}
+
+// The icon a mode shrinks to when the composer footer is short of room.
+perm_mode_icon :: proc(m: Perm_Mode) -> UI_Icon {
+	switch m {
+	case .Unset, .Auto_Edit: return .Edit_03
+	case .Ask:               return .Message_Chat_Circle
+	case .Full:              return .Alert_Circle
+	case .Plan:              return .Book_Open
+	}
+	return .Edit_03
+}
+
+// Draws the control in the slot the composer footer gave it (composer_footer.odin): the label
+// with a chevron, or only the mode's icon when the footer is short of room.
+perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, icon_only: bool, live: ^Store_Thread, prov: Agent_Provider, th: ^Theme, mx, my: f32, blocked: bool) {
 	u := &g_perm_ui
 	u.ctrl_r = {}
-	if mode_r.w <= 0 do return
-	m := perm_ui_current(app, live)
-	eff := perm_mode_effective(prov, m)
-	lbl := perm_mode_label(eff)
-	x := mode_r.x + mode_r.w + 6.0
-	if g_ctx_meter.r.w > 0 do x = max(x, g_ctx_meter.r.x + g_ctx_meter.r.w + 10.0)
-	w := measure_text(lbl, 12.5, .Regular) + 34.0
-	if x + w > comp_r.x + comp_r.w - 200.0 do return // keep clear of voice / queue / send
-	r := Rect{x, mode_r.y, w, mode_r.h}
+	if r.w <= 0 do return
+	eff, lbl := perm_ui_label(app, live, prov)
 	u.ctrl_r = r
 	hov := !blocked && rect_contains(r, mx, my)
 	if hov || u.menu_open do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	col := (hov || u.menu_open) ? th.text : th.text_secondary
-	draw_text_ellipsized(dl, lbl, r.x + 12.0, r, w - 24.0, 12.5, col, .Regular)
+	if icon_only {
+		draw_ui_icon(dl, perm_mode_icon(eff), r.x + r.w * 0.5, r.y + r.h * 0.5, 13.0, col)
+		if !u.menu_open do tip(r, fmt.tprintf("Permissions: %s", lbl), "", 73, blocked)
+		return
+	}
+	draw_text_ellipsized(dl, lbl, r.x + 12.0, r, r.w - 24.0, 12.5, col, .Regular)
 	draw_ui_icon(dl, .Chevron_Down, r.x + r.w - 13.0, r.y + r.h * 0.5, 10.0, th.text_muted)
 	if !u.menu_open do tip(r, "Permissions", "", 73, blocked)
 }

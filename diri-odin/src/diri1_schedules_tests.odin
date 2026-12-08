@@ -489,3 +489,54 @@ test_d1_owner_cadences_survive_edits :: proc(t: ^testing.T) {
 	defer d1_daemon_free(d2)
 	for &s, i in d2.schedules.list do testing.expect(t, s.rule == rules[i])
 }
+
+// The Scheduled page's "Pause in Diri 1.0": only that one schedule is paused in 1.0 (through a
+// fake 1.0 socket), it's recorded for Move back, and Odin's copy is turned on.
+@(test)
+test_d1_pause_one_from_the_list :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := d1_scratch("pause1")
+	defer os.remove_all(dir)
+	data := fmt.tprintf("%s/odin", dir)
+	fake: Fake_D1
+	fake_start(&fake, d1_fixture())
+	defer fake_stop(&fake)
+
+	err := d1_pause_one(fake.path, d1_odin_id("sched_c"), data)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, fake.updates, 1)
+	testing.expect(t, fake.spec_ok)
+	testing.expect(t, !fake_enabled(&fake, "sched_c"), "paused in 1.0")
+	for id in ([]string{"sched_a", "sched_b", "sched_d", "sched_f", "sched_i"}) {
+		testing.expectf(t, fake_enabled(&fake, id), "%s left running in 1.0", id)
+	}
+	moved := d1_move_load(data)
+	testing.expect_value(t, len(moved), 1)
+	if len(moved) == 1 do testing.expect_value(t, moved[0], "sched_c")
+	testing.expect(t, len(d1_pause_one(fake.path, "diri1-nope", data)) > 0, "an id 1.0 doesn't have")
+	testing.expect(t, len(d1_pause_one(fmt.tprintf("%s/none.sock", dir), d1_odin_id("sched_c"), data)) > 0, "1.0 not running")
+
+	// The prompt: on success Odin's copy turns on; on failure it says why and stays open.
+	odin_id := d1_odin_id("sched_c")
+	list := []Sched_C{{id = odin_id, name = "Anara work recap (Mon/Wed/Fri)", paused = true, note = D1_NOTE_RUNNING}}
+	saved := g_sched_ui.list
+	defer g_sched_ui.list = saved
+	g_sched_ui.list = list
+	g_sched_list = {}
+	sched_list_toggle(&g_app, 0)
+	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Ask)
+	testing.expect_value(t, g_sched_list.test_sent_len, 0)
+	sched_d1_choose(&g_app, true)
+	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Working)
+	sched_d1_pause_finish(&g_app, "Diri 1.0 didn't answer")
+	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Ask)
+	testing.expect(t, strings.contains(string(g_sched_list.d1_err[:g_sched_list.d1_err_len]), "didn't answer"))
+	testing.expect(t, list[0].paused, "still paused here")
+	sched_d1_choose(&g_app, true)
+	sched_d1_pause_finish(&g_app, "")
+	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Closed)
+	sent := string(g_sched_list.test_sent[:g_sched_list.test_sent_len])
+	testing.expect(t, strings.contains(sent, `"op":"sched_set"`) && strings.contains(sent, `"paused":false`) && strings.contains(sent, odin_id), sent)
+	testing.expect(t, !list[0].paused)
+	g_sched_list = {}
+}

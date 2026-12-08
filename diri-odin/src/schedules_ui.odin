@@ -210,6 +210,11 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 }
 
 sched_client_send :: proc(app: ^App_State, line: string) {
+	when ODIN_TEST {
+		k := min(len(line), len(g_sched_list.test_sent))
+		copy(g_sched_list.test_sent[:k], line[:k])
+		g_sched_list.test_sent_len = k
+	}
 	_ = daemon_client_write_line(&app.client, line)
 }
 
@@ -557,6 +562,8 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	live := !blocked
 	if u.page == .List {
 		anim |= sched_draw_list(dl, app, x, y, cw, body, th, sm, mx, my, live, now)
+		dl.clip = sheet
+		sched_d1_prompt_draw(dl, sheet, th, mx, my) // sched_list.odin
 	} else {
 		si := sched_ui_find(sched_ui_page_id())
 		if si >= 0 do anim |= sched_draw_detail(dl, app, &u.list[si], x, y, cw, body, th, sm, mx, my, live, now)
@@ -585,34 +592,9 @@ sched_draw_list :: proc(dl: ^Draw_List, app: ^App_State, x, y_in, w: f32, body: 
 		u.content_h = y + 32 - y_in + 40
 		return false
 	}
-	row_h: f32 = 58
-	for &s, si in u.list {
-		r := Rect{x - 12, y, w + 24, row_h}
-		hov := live && rect_contains(r, mx, my) && rect_contains(body, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 10)
-		if u.list_hit_n < len(u.list_hits) {
-			u.list_hits[u.list_hit_n] = Sched_Run_Hit{r = r, run = si}
-			u.list_hit_n += 1
-		}
-		draw_text_ellipsized(dl, s.name, x, Rect{x, y + 8, w - 160, 20}, w - 160, 13.5, s.paused ? th.text_muted : th.text, .Medium)
-		nb: [48]u8
-		sub := s.paused ? fmt.tprintf("%s · %s", s.label, sched_paused_words(&s)) : fmt.tprintf("%s · Next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE))
-		if s.rule.kind == .Once && s.next_due <= 0 && !s.paused do sub = s.label
-		draw_text_ellipsized(dl, sub, x, Rect{x, y + 29, w - 160, 18}, w - 160, 12, th.text_muted, .Regular)
-		if len(s.runs) > 0 {
-			r0 := &s.runs[0]
-			rb: [48]u8
-			last := fmt.tprintf("Ran %s", sched_mid_sentence(sched_run_when(rb[:], r0, now)))
-			col := r0.state == .Failed ? sbg_failed_color(th) : th.text_muted
-			if r0.state == .Failed do last = fmt.tprintf("Failed %s", sched_mid_sentence(sched_run_when(rb[:], r0, now)))
-			if r0.state == .Skipped || r0.state == .Missed do last = fmt.tprintf("%s %s", r0.state == .Skipped ? "Skipped" : "Missed", sched_mid_sentence(sched_run_when(rb[:], r0, now)))
-			if r0.state == .Running do last = "Working"
-			draw_text_right(dl, last, Rect{r.x, y + 8, r.w, 20}, 14, 12, col, .Regular)
-		}
-		y += row_h + 4
-	}
-	u.content_h = y - y_in + 40
-	return false
+	y_end, anim := sched_list_draw(dl, app, x, y, w, body, th, mx, my, live, now) // sched_list.odin
+	u.content_h = y_end - y_in + 40
+	return anim
 }
 
 @(private = "file")
@@ -739,6 +721,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	if !sched_page_active(app) || app.beh.overlay_count > 0 do return false
 	sr := u.sheet_r
+	if u.page == .List && sched_list_event(app, ev) do return true // sched_list.odin
 	#partial switch ev.kind {
 	case .Key_Down:
 		if ev.key == .Escape {
@@ -840,41 +823,52 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 
 sched_det_task :: proc() -> string {return string(g_sched_ui.det_text[:g_sched_ui.det_len])}
 
-// The chip in the composer's bottom row, between the model picker and the send controls: what
-// Return will do with these words. Right-aligned, so it stays clear of the context meter.
-sched_draw_composer_chip :: proc(dl: ^Draw_List, app: ^App_State, mode_r, send_r: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
-	u := &g_sched_ui
-	u.chip_r = {}
-	u.chip_x_r = {}
-	if u.page != .None do return
+// The chip in the composer's bottom row: what Return will do with these words. `full` names the
+// next run too; `short` is only the cadence. Not ok when the words aren't a schedule.
+sched_chip_texts :: proc(app: ^App_State) -> (full, short: string, ok: bool) {
+	if g_sched_ui.page != .None do return
 	det := sched_composer_detect(app)
-	if det == nil || mode_r.w <= 0 || send_r.w <= 0 do return
+	if det == nil do return
 	now := diri_now_unix()
 	nb: [48]u8
 	label := sched_rule_label(det.rule, SCHED_LOCAL_ZONE)
 	next := sched_when_label(nb[:], sched_next_after(det.rule, now, SCHED_LOCAL_ZONE), now, SCHED_LOCAL_ZONE)
-	text := len(next) > 0 && det.rule.kind != .Once ? fmt.tprintf("%s · next %s", label, next) : label
-	if det.repeat_this do text = fmt.tprintf("Repeat this chat · %s", text)
+	short = label
+	full = len(next) > 0 && det.rule.kind != .Once ? fmt.tprintf("%s · next %s", label, next) : label
+	if det.repeat_this {
+		short = fmt.tprintf("Repeat this chat · %s", label)
+		full = fmt.tprintf("Repeat this chat · %s", full)
+	}
+	return full, short, true
+}
+
+SCHED_CHIP_PAD :: f32(56) // clock on the left, ✕ on the right
+
+sched_chip_w :: proc(text: string) -> f32 {return SCHED_CHIP_PAD + measure_text(text, 12.5, .Regular) + 2}
+
+// Draws the chip in the slot the composer footer gave it (composer_footer.odin). The text
+// ellipsizes when the slot is narrower than it.
+sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text: string, compact: bool, th: ^Theme, mx, my: f32, blocked: bool) {
+	u := &g_sched_ui
+	u.chip_r = {}
+	u.chip_x_r = {}
+	if r.w <= 0 do return
 	pt: f32 = 12.5
-	h: f32 = 26
-	right := send_r.x - 52 // clear of the mic
-	left := mode_r.x + mode_r.w + 12
-	if 58 + measure_text(text, pt, .Regular) > right - left && !det.repeat_this do text = label
-	w := min(right - left, 30 + measure_text(text, pt, .Regular) + 30)
-	if w < 120 do return
-	r := Rect{right - w, mode_r.y + (mode_r.h - h) * 0.5, w, h}
+	h := r.h
 	u.chip_r = r
 	draw_rect(dl, r, th.hover_fill, h * 0.5)
 	mid := r.y + h * 0.5
 	draw_ui_icon(dl, .Clock, r.x + 15, mid, 12.5, th.text_secondary)
-	draw_text_ellipsized(dl, text, r.x + 28, r, max(0, r.w - 28 - 28), pt, th.text, .Regular)
-	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
+	if !compact do draw_text_ellipsized(dl, text, r.x + 28, r, max(0, r.w - 28 - 28), pt, th.text, .Regular)
+	xr := Rect{r.x + r.w - 24, r.y + (h - 20) * 0.5, 20, 20}
 	u.chip_x_r = xr
 	xh := !blocked && rect_contains(xr, mx, my)
 	if xh do draw_rect(dl, xr, th.active_fill, 10)
 	draw_ui_icon(dl, .X_Close, xr.x + 10, xr.y + 10, 10.5, xh ? th.text : th.text_muted)
 	ch := !blocked && rect_contains(r, mx, my)
-	tip_hov(ch && !xh, r, u.editing_len > 0 ? "Return saves the schedule" : "Return schedules this", "", 90)
+	what := u.editing_len > 0 ? "Return saves the schedule" : "Return schedules this"
+	if compact do what = fmt.tprintf("%s: %s", what, text)
+	tip_hov(ch && !xh, r, what, "", 90)
 	tip_hov(xh, xr, "Send now instead", "", 91)
 }
 
