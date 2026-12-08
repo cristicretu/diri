@@ -962,6 +962,7 @@ draw_composer_queue_tray :: proc(
 
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
+	if field == &g_app.composer_field do att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
 	base_h: f32 = (is_home ? 112.0 : 96.0) + att_h
 	if field == nil || (field.len == 0 && field.marked_len == 0) do return base_h
 
@@ -1178,11 +1179,12 @@ draw_ff_input_message :: proc(
 
 	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 	att_offset: f32 = 0.0
+	if field == &g_app.composer_field do att_offset = composer_quotes_draw(dl, r, th, mx, my, blocked) // Reply / Quote cards
 	if out_att_hit != nil do out_att_hit^ = {}
 	if len(attachments) > 0 {
-		att_offset = COMPOSER_ATT_STRIP_H
 		ax := r.x + 14.0
-		ay := r.y + 10.0
+		ay := r.y + 10.0 + att_offset
+		att_offset += COMPOSER_ATT_STRIP_H
 		max_x := r.x + r.w - 14.0
 		vis_cnt := min(len(attachments), 8)
 		for ai in 0 ..< vis_cnt {

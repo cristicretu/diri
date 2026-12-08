@@ -2201,6 +2201,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	// Load queued prompt + attachments back into composer cleanly!
 	field_clear(&app.composer_field)
 	_ = field_append_text(&app.composer_field, prompt_copy, true)
+	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
 	composer_clear_attachments(app)
 	for att in q.attachments {
 		_ = composer_add_attachment(app, att)
@@ -2213,7 +2214,8 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
-	prompt := prompt_in
+	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
+	composer_quotes_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Please review the attached files."
@@ -2302,7 +2304,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.auto_scroll_chat = false
 		}
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		mentions := mention_extract_targets(prompt, context.temp_allocator)
+		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		if len(mentions) > 0 {
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
@@ -3701,7 +3703,7 @@ measure_chat_content_height :: proc(
 				pad_x: f32 = in_split ? 24.0 : 28.0
 				pad_y: f32 = in_split ? 16.0 : 18.0
 				gap_y: f32 = in_split ? 14.0 : 16.0
-				_, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
+				_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
 				att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 				cy += (th_h + pad_y + att_h) + gap_y
 			} else {
@@ -4113,7 +4115,7 @@ app_frame :: proc "c" (
 			for &m, mi in active_live.messages {
 				if m.from_user {
 					max_bw := min(col_w * 0.74, 680.0)
-					_, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - 28.0), sm.body_pt, 22.0, .Regular)
+					_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, 22.0, .Regular)
 					att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 					cy += (th_h + 18.0 + att_h) + 16.0
 				} else {
@@ -5199,6 +5201,7 @@ app_frame :: proc "c" (
 					if len(txt) > 0 || len(g_app.composer_attachments) > 0 do submit_prompt(&g_app, txt, false)
 					continue
 				}
+				if ev.key == .Backspace && composer_quotes_backspace(&g_app) do continue // empty input: drop last quote
 				if voice_on_user_typing(&g_app.voice) {
 					diri_os_tts_stop()
 				}
@@ -5794,6 +5797,7 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
 				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -6815,7 +6819,7 @@ app_frame :: proc "c" (
 							max_bw := min(col_w * 0.74, 680.0)
 							has_m := strings.index_byte(m.text, '@') >= 0
 							lh: f32 = has_m ? 22.0 : 20.0
-							used_w, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - 28.0), sm.body_pt, lh, .Regular)
+							used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, lh, .Regular)
 							att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 							bw := min(max_bw, max(used_w + 28.0, len(m.attachments) > 0 ? 180.0 : 56.0))
 							bh := th_h + 18.0 + att_h
@@ -6847,11 +6851,13 @@ app_frame :: proc "c" (
 									}
 								}
 							}
+							uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+							u_body := user_bubble_body(m.text)
 							if has_m {
-								draw_text_with_mentions(&dl, m.text, br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
+								draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
 							} else {
-								user_sp := [1]Words_Span{{text = m.text}}
-								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
+								user_sp := [1]Words_Span{{text = u_body}}
+								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
 							}
 							cy += bh + 16.0
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)

@@ -19,7 +19,7 @@ import "core:encoding/json"
 import "core:strings"
 
 MAX_HOME_DRAFTS :: MAX_GROUPS + 1 // one per project, plus "no project"
-HOME_DRAFT_TEXT :: 4096
+HOME_DRAFT_TEXT :: 8192 // typed text plus quotes as markdown (composer_quotes.odin)
 
 Home_Draft :: struct {
 	used:       bool,
@@ -129,7 +129,7 @@ home_draft_remove :: proc(app: ^App_State, i: int) {
 @(private = "file")
 hd_store :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
-	txt := field_str(&app.composer_field)
+	txt := composer_quotes_compose(field_str(&app.composer_field)) // no copy without quotes
 	if len(txt) > HOME_DRAFT_TEXT do txt = txt[:HOME_DRAFT_TEXT]
 	if txt != hd_text(d) {
 		d.text_len = copy(d.text_buf[:], txt)
@@ -159,6 +159,7 @@ hd_apply :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
 	field_clear(&app.composer_field)
 	if d.text_len > 0 do _ = field_append_text(&app.composer_field, hd_text(d), true)
+	composer_quotes_absorb(app)
 	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
 	if p := hd_group_path(app, d.group); len(p) > 0 {
 		checkout_sync_for_path(&app.checkout, p)
@@ -223,6 +224,7 @@ home_draft_frame_sync :: proc(app: ^App_State) {
 // start_new_chat_home, before it changes anything: keep what the current draft holds.
 home_draft_stash :: proc(app: ^App_State) {
 	hd_reap(app)
+	defer composer_quotes_clear() // the caller clears the composer text next
 	if !hd_on_home(app) do return
 	if i := hd_current(app); i >= 0 && !app.home_drafts.d[i].pending do hd_store(app, i)
 }
@@ -235,6 +237,7 @@ home_draft_leave :: proc(app: ^App_State) {
 	if !app.home_drafts.d[i].pending do hd_store(app, i)
 	app.home_drafts.cur1 = 0
 	field_clear(&app.composer_field)
+	composer_quotes_clear()
 }
 
 // start_new_chat_home, after new_chat_group is resolved: enter this project's single draft.
@@ -292,6 +295,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	home_draft_remove(app, i)
 	if !shown do return
 	field_clear(&app.composer_field)
+	composer_quotes_clear()
 	if p := app.prev_active_agent; p >= 0 && p < app.agent_count do select_agent(app, p)
 }
 
@@ -324,7 +328,7 @@ home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collap
 // Draft row label: the composer's first line, else "New session".
 home_draft_label :: proc(app: ^App_State, i: int) -> string {
 	d := &app.home_drafts.d[i]
-	s := strings.trim_space(hd_text(d))
+	s := strings.trim_space(user_bubble_body(hd_text(d))) // typed text, not its quotes
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 	return len(s) > 0 ? s : tr(app.locale, .Split_New_Session)
 }
