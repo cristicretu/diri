@@ -158,6 +158,7 @@ bench_main :: proc(args: []string) -> int {
 	case "memattr":   return bench_memattr(state_path)
 	case "cat":       return bench_cat(state_path, dir)
 	case "catd":      return bench_cat_daemon(state_path, dir)
+	case "stream":    return bench_stream(state_path, secs_s)
 	case "soak":      return bench_soak(state_path, secs_s)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
@@ -722,5 +723,59 @@ bench_cat_daemon :: proc(state_path, file: string) -> int {
 	end_ok := g_app.terms[slot] == ts && strings.contains(dterm_plain_text(ts, context.temp_allocator), "__BIGLOG_END__")
 	fmt.printf(`{{"case":"catd","mb":%.1f,"secs":%.3f,"mb_s":%.0f,"frames":%d,"frame_ms_p50":%.2f,"frame_ms_p95":%.2f,"frame_ms_max":%.2f,"done":%v,"last_line_on_screen":%v,"snapshots":%d}}` + "\n",
 		mb, secs, mb / secs, frames, pct(gaps[:], 0.5), pct(gaps[:], 0.95), worst, done, end_ok, g_bench_snapshots)
+	return 0
+}
+
+// `--bench stream [--secs N]`: what the app renders while agents stream. Two threads get 40 tokens
+// a second each for N seconds (default 5) while (1) a thread that is not streaming is shown and
+// (2) one of the streaming threads is shown. Frames follow the window's rules (platform_macos.m):
+// a frame when something on screen changed (coalesced to 60 Hz) or when the last frame asked for
+// animation, at the rate it asked for. Reports frames per second and CPU per second of frames.
+@(private = "file")
+bench_stream :: proc(state_path, secs_s: string) -> int {
+	if !bench_load(state_path) do return 1
+	secs := f64(max(1, bench_atoi(secs_s if len(secs_s) > 0 else "5")))
+	words := [?]string{"the ", "ledger ", "invoice ", "returns ", "a ", "total ", "`sum()` ", "for ", "each ", "line.\n\n"}
+	for view in ([?]string{"t-bench-12", "t-bench-10"}) {
+		_ = bench_select_thread(view)
+		_, _ = bench_settle(600)
+		TICK :: 1000.0 / 120.0
+		frames, anim_frames, data_frames := 0, 0, 0
+		cpu := 0.0
+		last_frame := -1000.0
+		want_anim := false
+		anim_fps: i32 = 0
+		pending := false
+		acc := 0.0
+		wi := 0
+		for t := 0.0; t < secs * 1000; t += TICK {
+			acc += 40.0 * TICK / 1000.0
+			for acc >= 1 {
+				acc -= 1
+				for s in 0 ..< 2 {
+					tid := fmt.tprintf("t-bench-%d", 10 + s)
+					line := fmt.tprintf(`{{"ev":"delta","thread_id":"%s","msg_idx":3,"text":"%s"}}`, tid, words[wi % len(words)])
+					if daemon_client_apply_line(&g_app.client, line) && (!g_app.client.last_line_delta || app_thread_on_screen(tid)) do pending = true // as app_daemon_pump
+					wi += 1
+				}
+			}
+			since := t - last_frame
+			data := pending && since >= 1000.0 / 60.0 - 0.5
+			anim := want_anim && (anim_fps >= 120 || since >= 1000.0 / f64(max(anim_fps, 1)) - TICK * 0.5)
+			if !data && !anim do continue
+			if data do data_frames += 1
+			else do anim_frames += 1
+			pending = false
+			ms, more := bench_frame(nil)
+			free_all(context.temp_allocator)
+			cpu += ms
+			frames += 1
+			last_frame = t
+			want_anim = more
+			anim_fps = diri_os_anim_fps()
+		}
+		fmt.printf(`{{"case":"stream","view":"%s","fps":%.1f,"data_fps":%.1f,"anim_fps":%.1f,"last_anim_rate":%d,"frame_cpu_ms_per_s":%.1f}}` + "\n",
+			view == "t-bench-12" ? "other thread" : "streaming thread", f64(frames) / secs, f64(data_frames) / secs, f64(anim_frames) / secs, want_anim ? anim_fps : 0, cpu / secs)
+	}
 	return 0
 }

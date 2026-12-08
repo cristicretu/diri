@@ -120,6 +120,7 @@ typedef struct {
 #define DIRI_TICK_SKIP  1 /* ambient animation not due yet at this vsync */
 #define DIRI_TICK_INPUT 2 /* render: input or data arrived */
 #define DIRI_TICK_ANIM  3 /* render: animation frame due */
+int32_t diri_os_anim_fps(void);
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
@@ -176,6 +177,8 @@ typedef bool (*DiriFrameFn)(
     float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
 );
 
+typedef bool (*DiriPumpFn)(void);
+void diri_os_set_pump_fn(DiriPumpFn fn);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
 // font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
 int32_t diri_os_shape_text(

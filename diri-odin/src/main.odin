@@ -483,6 +483,7 @@ App_State :: struct {
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
 	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
+	pump_active_delta:      bool, // client_pump.odin: text streamed into the focused thread since the last frame
 }
 
 g_app: App_State
@@ -3879,9 +3880,10 @@ app_frame :: proc "c" (
 		} else if g_app.client.dirty_version != g_app.daemon_stream_ver {
 			g_app.daemon_stream_ver = g_app.client.dirty_version
 			daemon_synced = true
+			defer g_app.pump_active_delta = false
 			if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
 				cur_tid := agent_id(&g_app.agents[g_app.active_agent])
-				if len(cur_tid) > 0 && cur_tid == g_app.client.streamed_thread_id && !g_app.anchor_last_turn {
+				if len(cur_tid) > 0 && (cur_tid == g_app.client.streamed_thread_id || g_app.pump_active_delta) && !g_app.anchor_last_turn {
 					vp_h := g_app.last_chat_vp_h > 100.0 ? g_app.last_chat_vp_h : 600.0
 					max_off := max(0.0, g_app.chat_scroll.content_h - vp_h)
 					if g_app.follow_chat_bottom || g_app.chat_scroll.offset >= max_off - MSG_FOLLOW_THRESHOLD {
@@ -8251,6 +8253,7 @@ main :: proc() {
 
 	perf_init()
 	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
+	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames
 	diri_os_run("Diri", 1080, 720, app_frame)
 }
 

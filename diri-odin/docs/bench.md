@@ -154,6 +154,59 @@ What blocks the rest:
    main thread (`src/wrap_cache.odin`). Headless on the owner's state the idle frame goes from
    0.55 to 0.45 ms p50 (1280x800, one thread); the live window is larger and was not re-measured.
 
+## Round 4: where the live app's 525 MB goes, and CPU while agents stream
+
+The owner's running app (an older build), one window of 2056x1290 pt (4112x2580 px), 2 agents
+streaming in background threads: 525-575 MB footprint, 18.6 % CPU. Every bucket was attributed
+read-only (`footprint`, `vmmap`, `heap`, `leaks --referenceTree`, `sample`; nothing paused or
+signalled) and reproduced offscreen where possible.
+
+| Bucket | Live | What it is | Cut |
+|---|---|---|---|
+| Unmapped graphics | 199 MB, 35 regions | Not Odin's textures. The GPU driver allocates ~193 MB for any process the moment it encodes its first render or compute pass, and frees it about 1 s after the GPU goes idle. A 30-line Metal program with no window and one 16x16 render pass shows 193 MB in the same category; `MTLDevice.currentAllocatedSize` says 0.9 MB. It does not depend on window size, drawable count, glass, queue depth or pass type, and comes back on the next pass (`scripts/bench/metal_driver_mem.m`). An offscreen window with and without the glass effect view gives the same 199 MB, 35 regions as the live app. | Only by not rendering: the app has to go 1 s without a frame. Below: background streaming no longer draws, so with no agent running the 199 MB is returned after a second. While an agent runs, the sidebar spinner draws at 20 Hz and keeps it. |
+| IOSurface | 83 MB, 5 regions | The two CAMetalLayer drawables, 4112x2580 BGRA, 41.7 MB each. `maximumDrawableCount` is already 2, the minimum CAMetalLayer accepts (1 throws). | None this round; see below. |
+| Malloc Large | 134 MB, 25 regions | 125 MB is two cached diffs: `leaks --referenceTree` roots 67.2 MB and 58.1 MB at `g_diff_cache` (blocks of 24, 17, 16, 13 and 12 MB: patch text, one 48-byte `Diff_Line` per line, syntax spans). Focusing a thread prefetches its uncommitted, turn and branch diffs so Changes opens at once, and up to 8 results stayed forever. The rest is 8 thread-local core:os scratch arenas of 4 MB (mostly untouched). | **Fixed**: results the Changes view is not showing share a 24 MB budget, least recently used first; the shown one is never dropped. On the live state this frees ~100-125 MB. |
+| IOAccelerator | 25 MB | Odin's own shared Metal objects: 16 MB image atlas (2048x2048 RGBA), 4 MB glyph atlas, quad buffer. | Not cut: the image atlas is created on the first image and reused. |
+
+### CPU while agents stream
+
+`sample` on the live app (between bursts) shows only idle waits, so the cause was reproduced
+headless with `--bench stream`: two threads receive 40 tokens a second each, frames follow the
+window's rules (a frame when the daemon sent something, coalesced to one per 15 ms, plus
+animation frames at the rate the last frame asked for).
+
+| Shown thread | Before: frames/s | After: frames/s |
+|---|---|---|
+| a thread that isn't streaming | 40 (every daemon burst) | **0** (the live app adds the 20 Hz spinner while an agent runs) |
+| one of the streaming threads | 46 (37 data + 9 spinner) | 46, at most 60 |
+
+1. **Background streaming no longer draws.** The daemon socket's read source used to wake a full
+   frame (layout, draw list, Metal encode, present of the whole 4112x2580 window) for every burst,
+   up to ~66 a second, whichever thread the text was for. Now the source runs
+   `app_daemon_pump` (`src/client_pump.odin`) on the main thread: it applies the lines to the
+   store as the frame did and asks for a frame only when something on screen changed. Text
+   streaming into a thread that isn't shown changes nothing there. Every other event (state,
+   done, steps, approvals, a lost connection) still draws, as does home. Test:
+   `test_poll_flags_only_on_screen_changes`.
+2. **Streamed data renders at 60 Hz at most.** A data frame used to raise the display link to
+   the display's full 120 Hz like input does. Data frames now ask for 60 Hz and are coalesced to
+   one per 16.7 ms. Keys, scroll and pointer still render at the full rate, and so does a
+   terminal's echo within 250 ms of a key.
+3. **One main-queue wake per burst of render requests** instead of one per request (PTY drain
+   and worker threads can ask thousands of times a second).
+4. The daemon line reader scanned the receive buffer from the start and shifted it once per
+   line (quadratic in a burst); it now scans once and shifts once.
+
+Partial redraws (repainting only the rows that changed) were not done: Odin draws the whole
+window as one immediate-mode pass into a `framebufferOnly` drawable, so a partial frame needs
+the previous drawable's contents kept and copied. That is the next step for the visible
+streaming thread, together with a spinner Core Animation draws on its own, which would let the
+app go fully idle (0 frames, and the 199 MB returned) while agents run. Neither the 83 MB of
+drawables nor the spinner were changed in this round.
+
+The coordinator's live re-measure on the installed build is the check for all of the above;
+nothing here was measured on screen.
+
 ## Round 3: 8-byte cells and the real terminal path
 
 Same machine, other agents building. Odin numbers are medians of the payload repeats
@@ -297,6 +350,8 @@ rsync -a --exclude worktrees --exclude perf --exclude daemon.sock --exclude host
 HOME=/tmp/realhome ./build/diri-odin --bench soak --secs 70 --state /tmp/realhome/.diri-odin/state.json --hold 60 &
 leaks <pid printed on stderr>
 
+# Stream pacing (frames the window would draw while two agents stream):
+HOME=/tmp/bench-home ./build/diri-odin --bench stream --state /tmp/states/streams.json
 # Live app, read-only (pids from pgrep):
 python3 scripts/bench/sample_live.py 60 odin-app=<pid> odin-daemon=<pid>
 

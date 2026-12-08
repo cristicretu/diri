@@ -77,6 +77,9 @@ static uint32_t g_frame_serial = 0;
 static float g_backing_scale = 2.0f;
 
 static DiriFrameFn g_frame_fn = NULL;
+// Applies daemon lines between frames; true when something on screen changed (client_pump.odin).
+static DiriPumpFn g_pump_fn = NULL;
+void diri_os_set_pump_fn(DiriPumpFn fn) { g_pump_fn = fn; }
 // >0 while app_frame runs. A modal (NSOpenPanel runModal) inside app_frame spins the run loop,
 // and the display link would re-enter app_frame with the same unconsumed events, replaying the click.
 static int g_frame_depth = 0;
@@ -119,12 +122,16 @@ void diri_os_set_anim_fps(int32_t fps) {
     g_anim_fps = fps;
 }
 
+int32_t diri_os_anim_fps(void) { return g_anim_fps; }
+
 // ── Frame pacing decisions (pure; unit-tested in pacing_tests.odin) ──
 // Input (scroll, pointer, drag) holds the display link at the display's full rate for this long
 // after the last event. Without it every input frame dropped the link back to the ambient rate
 // (20 Hz for the working spinner), and the next scroll event waited for that slow vsync grid:
 // scroll ran at 8 ms / 25-50 ms alternating intervals while an agent was working.
 #define DIRI_INPUT_HOLD_MS 250.0
+// Streamed data renders at most this often (60 Hz) outside an input hold.
+#define DIRI_DATA_FRAME_MS (1000.0 / 60.0)
 
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input) {
     if (!needs_frame && !want_anim) return 0; // idle: the link pauses on its next tick
@@ -2027,6 +2034,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
     BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
+    BOOL _data_frame;          // the pending frame is for streamed data only: at most 60 Hz
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
@@ -2197,6 +2205,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     }
     [self ensureLink];
     _needs_frame = YES;
+    _data_frame = NO;
     int32_t disp = [self displayFps];
     double delay = diri_pacing_input_delay_ms(_link_fps, !_link.paused, disp, now_ms() - _last_frame_ms);
     [self applyLinkRate:disp];
@@ -2220,6 +2229,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     if (!_needs_frame || g_frame_depth > 0) return; // the link already took it, or re-entered
     _trigger = DIRI_TRIGGER_INPUT;
     _needs_frame = NO;
+    _data_frame = NO;
     [self renderNow:now_ms()];
 }
 
@@ -2264,6 +2274,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     }
     _trigger = tick == DIRI_TICK_INPUT ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
     _needs_frame = NO;
+    _data_frame = NO;
     [self renderNow:t];
 }
 
@@ -2271,7 +2282,8 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     _anim_on = want_more;
     if (want_more) {
         [self ensureLink];
-        int32_t fps = diri_pacing_link_fps(_needs_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
+        int32_t fps = diri_pacing_link_fps(_needs_frame && !_data_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
+        if (_needs_frame && _data_frame && fps < 60) fps = [self displayFps] > 60 ? 60 : [self displayFps];
         [self applyLinkRate:fps];
         _link.paused = NO;
     }
@@ -2283,22 +2295,39 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 - (void)requestCoalescedRender {
     double now = now_ms();
     double elapsed = now - _last_frame_ms;
-    if (elapsed >= 15.0) {
+    if (elapsed >= DIRI_DATA_FRAME_MS) {
         _coalesce_pending = NO;
-        [self requestFrame];
+        [self requestDataFrame];
         return;
     }
     if (_coalesce_pending) return;
     _coalesce_pending = YES;
-    double delay_ms = 15.0 - elapsed;
+    double delay_ms = DIRI_DATA_FRAME_MS - elapsed;
     if (delay_ms < 2.0) delay_ms = 2.0;
     __weak DiriMetalView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
         DiriMetalView *s = weakSelf;
         if (!s || !s->_coalesce_pending) return;
         s->_coalesce_pending = NO;
-        [s requestFrame];
+        [s requestDataFrame];
     });
+}
+
+// Streamed data (daemon lines, PTY output): render on a vsync, but don't raise the link to the
+// display's full rate for it. A 120 Hz link while text streams cost a wake every 8 ms and a frame
+// whenever anything else asked; 60 Hz is the rate streamed text can be read at.
+- (void)requestDataFrame {
+    if ([self isOffScreen] || (_needs_frame && !_data_frame) || now_ms() - _last_input_ms < DIRI_INPUT_HOLD_MS) {
+        [self requestFrame];
+        return;
+    }
+    [self ensureLink];
+    _needs_frame = YES;
+    _data_frame = YES;
+    int32_t disp = [self displayFps];
+    int32_t fps = disp > 60 ? 60 : disp;
+    if (_link.paused || _link_fps < fps) [self applyLinkRate:fps];
+    _link.paused = NO;
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -2485,6 +2514,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
 
 - (void)keyDown:(NSEvent *)e {
     double t0 = now_ms();
+    _last_input_ms = t0; // a terminal's echo is data: render it at the full rate, not 60 Hz
     uint32_t mods = translate_mods(e.modifierFlags);
     int32_t key = translate_key(e.keyCode);
     if (key == DIRI_KEY_UNKNOWN && (mods & 8)) {
@@ -2942,9 +2972,15 @@ void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (after) *after = g_wake_after_count;
 }
 
+// One main-queue block per burst: background threads (PTY drain, workers) may ask thousands of
+// times a second, and each block is a main-thread wake.
+static _Atomic bool g_render_req_queued = false;
+
 void diri_os_request_render(void) {
     g_wake_render_count++;
+    if (atomic_exchange(&g_render_req_queued, true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&g_render_req_queued, false);
         DiriMetalView *v = g_active_view;
         if (v) [v requestCoalescedRender];
     });
@@ -3064,6 +3100,8 @@ static void attach_fd_watch_if_ready(void) {
             g_fd_source_suspended = YES;
             dispatch_suspend(g_fd_source);
         }
+        // Apply the lines now; draw only if something on screen changed (it re-arms the source).
+        if (g_pump_fn && g_frame_depth == 0 && !g_pump_fn()) return;
         [v requestCoalescedRender];
     });
     g_fd_source = src;

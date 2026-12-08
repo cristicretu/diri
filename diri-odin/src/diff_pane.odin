@@ -658,6 +658,7 @@ Diff_Result :: struct {
 	loaded_at: i64,
 	load_ms:   f64,
 	used:      u64,
+	bytes:     int, // diff_result_bytes, for DIFF_CACHE_IDLE_BUDGET (diff_cache_budget.odin)
 }
 
 @(private = "file")
@@ -774,6 +775,7 @@ diff_job_work :: proc "c" (_: rawptr) {
 	r.err = strings.clone(err, h)
 	r.loaded_at = diri_now_unix()
 	r.load_ms = time.duration_milliseconds(time.tick_since(t0))
+	r.bytes = diff_result_bytes(r)
 	g_diff_job_out = r
 }
 
@@ -827,6 +829,20 @@ diff_cache_install :: proc(r: ^Diff_Result) {
 	g_diff_cache[slot] = r
 	diff_view_on_result(old, r)
 	if old != nil do diff_result_free(old)
+	diff_cache_trim()
+}
+
+// Frees cached results the view isn't showing until they fit DIFF_CACHE_IDLE_BUDGET
+// (diff_cache_budget.odin). Cheap: eight slots.
+diff_cache_trim :: proc() {
+	shown: ^Diff_Result
+	for c in g_diff_cache do if c != nil && diff_view_shows(c) do shown = c
+	drop := make([dynamic]int, 0, DIFF_CACHE_MAX, context.temp_allocator)
+	diff_cache_pick_evictions(g_diff_cache[:], shown, DIFF_CACHE_IDLE_BUDGET, &drop)
+	for i in drop {
+		diff_result_free(g_diff_cache[i])
+		g_diff_cache[i] = nil
+	}
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
