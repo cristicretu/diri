@@ -474,6 +474,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		}
 		if len(cwd) > 0 do f.cwd = history_home_relative(cwd, term_home_dir(), cwd_buf)
 		if host := remote_agent_host(a); len(host) > 0 do f.host = remote_host_tip(app, host)
+		if ended := term_end_card_line(app, idx); len(ended) > 0 do f.host = ended // term_end.odin
 	case .Browser:
 		f.kind = .Browser
 		if bt := app_browser_for_agent(app, idx); bt != nil do f.url = browser_tab_url(bt)
@@ -678,6 +679,8 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 			}
 		}
 	}
+	cand = sbsel_card_filter(app, cand) // sidebar_select.odin: out of the way while selecting
+	if cand == 0 do cand_ri = -1
 	scrolled := app.sidebar_scroll.offset != g_rc.last_off
 	g_rc.last_off = app.sidebar_scroll.offset
 	yield := cand != 0 && g_tip.cand_id != 0 && rect_contains(sg.rows[cand_ri].r, g_tip.mx, g_tip.my) &&

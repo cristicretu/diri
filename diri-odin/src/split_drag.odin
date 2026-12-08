@@ -82,6 +82,7 @@ split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: S
 	d := &app.sb_drag
 	lift := clamp(d.lift_sp.value, 0.0, 1.0)
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
+	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin
 	if lift > 0.01 {
 		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lift
 		draw_shadow(dl, r, r.h * 0.5, 14.0 * lift, 5.0 * lift, Color{0, 0, 0, sh_a})

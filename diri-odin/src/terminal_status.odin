@@ -40,6 +40,7 @@ term_reducer_cancel_idle :: proc(r: ^Term_Status_Reducer) {
 term_reducer_on_user_input :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	ts.has_unread_notify = false
+	ts.end.user_input = true // term_end.odin: a remote session someone typed into is kept at launch
 	if ts.status == .Done {
 		ts.status = .Idle
 	}

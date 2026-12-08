@@ -31,6 +31,7 @@ Remote_Exit :: struct {
 	sid:  string,
 	code: i32,
 	msg:  string,
+	cause: Remote_End_Cause, // terminals (term_end.odin): exited, gone from the host, never started
 }
 
 Remote_Chat_Link :: struct {

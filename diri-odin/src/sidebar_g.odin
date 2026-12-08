@@ -86,6 +86,7 @@ Sbg_Menu :: struct {
 	count:       int,
 	rect:        Rect,
 	anchor:      Rect,
+	bulk:        bool, // sidebar_select.odin: snooze the selection the menu was opened for
 }
 
 Sidebar_G_State :: struct {
@@ -909,6 +910,10 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 	switch m.kind {
 	case .None:
 	case .Snooze:
+		if m.bulk {
+			sbsel_menu_snooze(app, &m.presets[i], animate) // sidebar_select.odin
+			break
+		}
 		idx := sbg_menu_target(app)
 		if idx < 0 do break
 		p := &m.presets[i]
@@ -1263,6 +1268,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		for k in 0 ..< 2 {
 			ar := g.act_r[ri][k]
 			if ar.w <= 0 || !rect_contains(ar, x, y) do continue
+			if sbsel_row_action(app, sg, ri, k, ar) do return true // sidebar_select.odin: acts on the selection
 			idx := row.agent_idx
 			#partial switch g.meta[ri].section {
 			case .Snoozed:
@@ -1614,10 +1620,12 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
 		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
 		draw_rect(dl, r, surface_color(th, 3), rad, dim(th.border_strong, lifted), 1.0)
+	} else if marked := sbsel_row_marked(app, idx); marked {
+		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
 	} else if sel {
 		draw_rect(dl, r, th.active_fill, rad)
 	}
-	emph := sel || lifted > 0.01
+	emph := sel || lifted > 0.01 || sbsel_row_marked(app, idx)
 	mid := r.y + r.h * 0.5
 	status := resolve_agent_status(a)
 	woke := idx < MAX_AGENTS && c.woke[idx]
@@ -1730,7 +1738,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input
 	tcol := th.text
 	if !emph {
-		if m.section == .Settled || a.archived {
+		if m.section == .Settled || a.archived || term_end_row_ended(app, idx) { // term_end.odin
 			tcol = th.text_muted
 		} else if !unread {
 			tcol = th.text_secondary
@@ -1769,5 +1777,6 @@ sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, 
 			break
 		}
 	}
+	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
 	return sbg_draw_row(dl, r, idx, m, {}, idx == app.active_agent, false, lift, app, th, sm, mx, my)
 }

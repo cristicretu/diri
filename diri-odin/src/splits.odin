@@ -702,6 +702,10 @@ draw_sidebar_split_pill :: proc(
 	rad := r.h * 0.5
 	bg := is_active_split ? th.active_fill : (pill_hov ? th.hover_fill : Color{th.hover_fill[0], th.hover_fill[1], th.hover_fill[2], th.hover_fill[3] * 0.72})
 	bdr := is_active_split ? th.border_strong : th.border
+	if sbsel_split_marked(app, si) { // sidebar_select.odin: in the selection
+		draw_rect(dl, r, sbsel_tint(th, is_active_split), rad)
+		bg = {}
+	}
 	draw_rect(dl, r, bg, rad, bdr, 1.0)
 
 	for pi in 0 ..< sp.pane_count {
