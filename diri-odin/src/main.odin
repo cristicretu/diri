@@ -45,6 +45,7 @@ Settings_Select_Kind :: enum {
 	Alerts,
 	Sounds,
 	Auto_Speak,
+	Share_Usage,
 }
 
 Message :: struct {
@@ -1943,6 +1944,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
 		dispatch_async_worktree_term(app, id_str, base_cwd)
+		analytics_record_session(.Terminal, agent)
 		return idx
 	}
 
@@ -1986,6 +1988,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 
 	expand_project_if_valid(app, gidx)
 	select_agent(app, idx)
+	analytics_record_session(.Terminal, agent)
 	return idx
 }
 
@@ -3106,6 +3109,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.voice.auto_speak_enabled ? 0 : 1
+	case .Share_Usage:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, analytics_sharing_on() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3134,6 +3141,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sounds_on = (idx == 0)
 	case .Auto_Speak:
 		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
+	case .Share_Usage:
+		analytics_set_sharing(idx == 0)
+		return // analytics.json, not daemon prefs
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3662,7 +3672,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[0] = .Sidebar_Side
 		sg.row_kinds[1] = .Language
 		sg.row_kinds[2] = .Followup_Mode
-		sg.row_count = 3
+		sg.row_kinds[3] = .Share_Usage
+		sg.row_count = 4
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3804,6 +3815,7 @@ app_frame :: proc "c" (
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
 	dt := min(dt_in, f32(0.05))
+	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
@@ -8355,6 +8367,7 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
+		analytics_start(updater_current_version(&g_app.updater), updater_current_build(&g_app.updater)) // analytics.odin
 		lbuf: [64]u8
 		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)

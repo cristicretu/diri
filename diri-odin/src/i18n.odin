@@ -390,6 +390,8 @@ Str_Id :: enum {
 	Sub_Untitled,
 	Sub_No_Result,
 	Sub_Failed,
+	Share_Usage,
+	Tip_Share_Usage,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -776,6 +778,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Sub_Untitled = "Subagent",
 		.Sub_No_Result = "No result",
 		.Sub_Failed = "Failed",
+		.Share_Usage = "Share anonymous usage",
+		.Tip_Share_Usage = "Sends daily counts of launches and sessions. Never prompts, code, or file names.",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1159,6 +1163,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Sub_Untitled = "Subagente",
 		.Sub_No_Result = "Sin resultado",
 		.Sub_Failed = "Falló",
+		.Share_Usage = "Compartir uso anónimo",
+		.Tip_Share_Usage = "Envía a diario el número de aperturas y sesiones. Nunca prompts, código ni nombres de archivo.",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1542,6 +1548,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Sub_Untitled = "子代理",
 		.Sub_No_Result = "无结果",
 		.Sub_Failed = "失败",
+		.Share_Usage = "共享匿名使用数据",
+		.Tip_Share_Usage = "每天发送启动次数和会话数。从不发送提示词、代码或文件名。",
 	},
 }
 
