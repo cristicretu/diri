@@ -6621,6 +6621,19 @@ app_frame :: proc "c" (
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
 				}
 			}
+			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
+			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
+			if sp.pane_count > 1 {
+				veil := surface_color(&th, 1)
+				veil[3] = th.dark ? 0.38 : 0.32
+				clip_old := dl.clip
+				for pi in 0 ..< sp.pane_count {
+					if pi == sp.focused do continue
+					dl.clip = g_app.split_vis.pane_rects[pi]
+					draw_rect(&dl, sheet, veil, 14.0)
+				}
+				dl.clip = clip_old
+			}
 		}
 		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if !is_home {
