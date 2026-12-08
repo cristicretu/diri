@@ -6262,17 +6262,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
-	if hov_split >= 0 {
-		g_app.split_vis.hover_split_idx = hov_split
-		g_app.split_vis.hover_split_r = hov_split_r
-		g_app.split_vis.hover_card_sp.target = 1.0
-	} else {
-		g_app.split_vis.hover_card_sp.target = 0.0
-	}
-	anim |= spring_step(&g_app.split_vis.hover_card_sp, dt, 0.12)
-	if g_app.split_vis.hover_card_sp.value < 0.01 && hov_split < 0 {
-		g_app.split_vis.hover_split_idx = -1
-	}
+	_, _ = hov_split, hov_split_r // the row hover card (row_card.odin) covers split pills too
 	if sb_hit && rect_contains(active_sg.sbg.scope_r, mx, my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
 	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
 	anim |= fluid_hover_step(&g_app.sb_hover, dt)
@@ -7169,10 +7159,8 @@ app_frame :: proc "c" (
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
 	if !blocked {
-		if g_app.split_vis.hover_split_idx >= 0 && g_app.split_vis.hover_card_sp.value > 0.01 {
-			draw_split_hover_card(&dl, g_app.split_vis.hover_split_r, g_app.split_vis.hover_split_idx, g_app.split_vis.hover_card_sp.value, width, height, &g_app, &th)
-		}
 	}
+	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
 	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {
 		anim |= draw_mini_tab_preview_card(
 			&dl, g_app.sb_drag.src_idx, mx, my,

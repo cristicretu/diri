@@ -778,65 +778,6 @@ draw_sidebar_split_pill :: proc(
 	return anim
 }
 
-// ── Dia-Style Floating Hover Popover beside Sidebar Split Pill (Screenshot #3!)
-
-draw_split_hover_card :: proc(
-	dl: ^Draw_List,
-	anchor_r: Rect,
-	si: int,
-	alpha: f32,
-	width, height: f32,
-	app: ^App_State,
-	th: ^Theme,
-) {
-	if alpha < 0.02 || si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
-	sp := &app.splits[si]
-
-	row_h: f32 = 44.0
-	card_w: f32 = 224.0
-	card_h := f32(sp.pane_count) * row_h + 12.0
-	cx := (app.sidebar_side == .Left) ? (anchor_r.x + anchor_r.w + 12.0) : (anchor_r.x - card_w - 12.0)
-	cx = clamp(cx, 8.0, max(8.0, width - card_w - 8.0))
-	cy := clamp(anchor_r.y - 6.0, 12.0, max(12.0, height - card_h - 12.0))
-	cr := Rect{cx, cy, card_w, card_h}
-
-	// Scale subtly on entrance
-	sc := 0.96 + 0.04 * alpha
-	sr := rect_scale_center(cr, sc)
-	sh_a := (th.dark ? f32(0.45) : f32(0.14)) * alpha
-	draw_shadow(dl, sr, 12.0, 20.0, 8.0, Color{0, 0, 0, sh_a})
-	bg := surface_color(th, 4); bg[3] *= alpha
-	bdr := th.border; bdr[3] *= alpha
-	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
-
-	old := clip_push(dl, sr)
-	defer dl.clip = old
-
-	for pi in 0 ..< sp.pane_count {
-		ai := sp.panes[pi]
-		if ai < 0 || ai >= app.agent_count do continue
-		a := &app.agents[ai]
-		ry := sr.y + 6.0 + f32(pi) * row_h
-		sub_lbl := ""
-		if a.kind == .Terminal {
-			sub_lbl = tui_agent_display_name(a.term_agent)
-		} else {
-			dt := app_store_thread_for_agent(app, ai)
-			mspec := model_spec_by_id(dt != nil ? dt.model_id : "")
-			sub_lbl = mspec.label
-		}
-
-		tcol := th.text; tcol[3] *= alpha
-		mcol := th.text_muted; mcol[3] *= alpha
-		draw_text_ellipsized(dl, agent_title(a, app.locale), sr.x + 12.0, Rect{sr.x + 12.0, ry + 4.0, sr.w - 24.0, 18.0}, sr.w - 24.0, 12.5, tcol, .Regular)
-		draw_text_ellipsized(dl, sub_lbl, sr.x + 12.0, Rect{sr.x + 12.0, ry + 22.0, sr.w - 24.0, 16.0}, sr.w - 24.0, 11.0, mcol, .Regular)
-		if pi < sp.pane_count - 1 {
-			dc := th.border; dc[3] *= alpha
-			draw_rect(dl, Rect{sr.x + 12.0, ry + row_h - 1.0, sr.w - 24.0, 1.0}, dc)
-		}
-	}
-}
-
 // ── Dia-Style Dashed Left / Right Split Drop-Zone Preview (CleanShot 00:02!) ─
 
 draw_split_drop_zone_preview :: proc(

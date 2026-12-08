@@ -1693,8 +1693,6 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		if kind != .None {
 			cx := left - 10
 			anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
-			dr := Rect{cx - 8, r.y, 16, r.h}
-			tip_hov(rect_contains(dr, mx, my), dr, tr(app.locale, sbg_slot_tip(kind)), "", idx)
 			slot_w += 20
 		}
 		for k in 0 ..< 2 {
@@ -1710,11 +1708,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		slot_w = lw + 30
 	} else if sbg_slot_shows(kind) == .Indicator {
 		// Owner: no status words in the sidebar, only the indicator, in the age column. The status name
-		// lives in the tooltip.
+		// lives in the row hover card (row_card.odin).
 		cx := r.x + r.w - SBG_SLOT_DOT_INSET
 		anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
-		dr := Rect{cx - 9, r.y, 18, r.h}
-		tip_hov(hov && rect_contains(dr, mx, my), dr, tr(app.locale, sbg_slot_tip(kind)), "", idx)
 		slot_w = SBG_SLOT_DOT_INSET + 14
 	} else {
 		ts := m.section == .Settled ? c.settled_at[idx] : a.sort_ts

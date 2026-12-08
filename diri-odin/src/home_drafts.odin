@@ -364,7 +364,6 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 		if ch do draw_rect(dl, cr, th.hover_fill, 6.0)
 		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, ch ? th.text : th.text_secondary)
 		tip_hov(ch, cr, tr(app.locale, .Tip_Discard_Draft), "", i)
-		tip_hov(!ch, rr, tr(app.locale, .Tip_Draft), "", i)
 	} else {
 		col := th.text_muted
 		col[3] *= 0.8
