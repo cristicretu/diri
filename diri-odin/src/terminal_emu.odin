@@ -115,6 +115,8 @@ Term_Screen :: struct {
 	saved_ul_col:  u32,
 	saved_flags:   u16,
 	saved_ul_sty:  Term_Underline_Style,
+	ring:          [dynamic]Term_Cell, // terminal_scroll_ring.odin: when set, `cells` is a view into it
+	ring_base:     int,
 }
 
 Term_Session :: struct {
@@ -218,6 +220,7 @@ Term_Session :: struct {
 	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
 	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
 	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
+	sb_pool:             [dynamic][dynamic]Term_Cell, // evicted scrollback rows kept for reuse (terminal_scroll_ring.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -295,6 +298,7 @@ term_blank_cell :: proc(ts: ^Term_Session) -> Term_Cell {
 }
 
 term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
+	term_screen_unring(sc)
 	c := max(4, cols)
 	r := max(2, rows)
 	sc.cols = c
@@ -311,6 +315,7 @@ term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
 }
 
 term_screen_copy_from :: proc(dst, src: ^Term_Screen) {
+	term_screen_unring(dst)
 	dst.cols = src.cols
 	dst.rows = src.rows
 	dst.cur_x = src.cur_x
@@ -323,6 +328,7 @@ term_screen_copy_from :: proc(dst, src: ^Term_Screen) {
 }
 
 term_screen_destroy :: proc(sc: ^Term_Screen) {
+	term_screen_unring(sc)
 	delete(sc.cells)
 	sc^ = {}
 }
@@ -333,6 +339,7 @@ term_screen_resize_with_scrollback :: proc(ts: ^Term_Session, sc: ^Term_Screen, 
 	nc := max(4, new_cols)
 	nr := max(2, new_rows)
 	if nc == sc.cols && nr == sc.rows do return
+	term_screen_unring(sc)
 
 	row_shift := 0
 	if is_primary && ts != nil {
@@ -430,6 +437,8 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 		delete(line)
 	}
 	delete(ts.sb_lines)
+	for &line in ts.sb_pool do delete(line)
+	delete(ts.sb_pool)
 	for uri in ts.hyperlinks {
 		delete(uri)
 	}
@@ -600,12 +609,9 @@ term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
 
 term_push_scrollback_row :: proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) {
 	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows do return
-	line := make([dynamic]Term_Cell, sc.cols)
+	line := term_sb_take_line(ts, sc.cols)
 	copy(line[:], sc.cells[row_idx * sc.cols : (row_idx + 1) * sc.cols])
-	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX {
-		delete(ts.sb_lines[0])
-		ordered_remove(&ts.sb_lines, 0)
-	}
+	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX + TERM_SCROLLBACK_TRIM do term_sb_trim(ts)
 	append(&ts.sb_lines, line)
 	if ts.scroll_offset > 0 {
 		ts.scroll_offset = min(ts.scroll_offset + 1, len(ts.sb_lines))
@@ -622,6 +628,8 @@ term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
 		for k in 0 ..< cnt {
 			term_push_scrollback_row(ts, sc, k)
 		}
+		// Whole screen: move the window over the ring instead of copying every row up.
+		if term_screen_ring_scroll(sc, cnt, blank) do return
 	}
 	for y := top; y <= bot - cnt; y += 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y + cnt) * sc.cols : (y + cnt + 1) * sc.cols])

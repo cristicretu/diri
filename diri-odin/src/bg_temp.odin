@@ -45,3 +45,54 @@ diri_bg_temp_release :: proc "c" (p: rawptr) {
 temp_arena_capacity :: proc() -> uint {
 	return runtime.global_default_temp_allocator_data.arena.total_capacity
 }
+
+// ── Page-backed blocks for worker arenas ──────────────────────────────────────
+// Freed malloc blocks of this size stay dirty in malloc's cache and keep counting toward the
+// app's footprint: 64 freed 4 MiB blocks measured 280.9 MB before and after free, and
+// malloc_zone_pressure_relief released 0 (macOS 27, `diri-odin --bench memattr`). Worker arenas
+// therefore take their blocks straight from the VM system and give them back on release.
+
+@(private = "file")
+BG_PAGE_HDR :: 64
+
+@(private = "file")
+bg_page_allocator_proc :: proc(
+	allocator_data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		if alignment > BG_PAGE_HDR || size < 0 do return nil, .Invalid_Argument
+		total := uint(size + BG_PAGE_HDR)
+		base := diri_vm_alloc(total) // zero-filled pages
+		if base == nil do return nil, .Out_Of_Memory
+		(^uint)(base)^ = total
+		return ([^]byte)(base)[BG_PAGE_HDR:][:size], nil
+	case .Free:
+		if old_memory == nil do return nil, nil
+		base := rawptr(uintptr(old_memory) - BG_PAGE_HDR)
+		diri_vm_free(base, (^uint)(base)^)
+		return nil, nil
+	case .Query_Features:
+		set := (^runtime.Allocator_Mode_Set)(old_memory)
+		if set != nil do set^ = {.Alloc, .Alloc_Non_Zeroed, .Free, .Query_Features}
+		return nil, nil
+	}
+	return nil, .Mode_Not_Implemented
+}
+
+bg_page_allocator :: proc "contextless" () -> runtime.Allocator {
+	return runtime.Allocator{procedure = bg_page_allocator_proc}
+}
+
+// Called by the C trampoline before a worker runs: its temp arena (if it has none yet) will take
+// page-backed blocks, so diri_bg_temp_release returns the memory to the system.
+@(export, link_name = "diri_bg_temp_prepare")
+diri_bg_temp_prepare :: proc "c" () {
+	d := &runtime.global_default_temp_allocator_data
+	if d.arena.curr_block == nil do d.arena.backing_allocator = bg_page_allocator()
+}

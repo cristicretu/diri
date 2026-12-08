@@ -666,7 +666,7 @@ mcp_tool_list_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	strings.write_string(&sb, ",\"projects\":[")
 	for g, gi in snap.state.groups {
 		if gi > 0 do strings.write_byte(&sb, ',')
-		fmt.sbprintf(&sb, "{\"group_idx\":%d,\"name\":", gi)
+		fmt.sbprintf(&sb, "{{\"group_idx\":%d,\"name\":", gi)
 		json_write_str(&sb, g.name)
 		strings.write_string(&sb, ",\"path\":")
 		json_write_str(&sb, g.path)
@@ -1227,7 +1227,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		}
 		budget -= len(txt)
 		if emitted > 0 do strings.write_byte(&sb, ',')
-		fmt.sbprintf(&sb, "{\"index\":%d,\"role\":", i)
+		fmt.sbprintf(&sb, "{{\"index\":%d,\"role\":", i)
 		json_write_str(&sb, m.from_user ? "user" : "assistant")
 		strings.write_string(&sb, ",\"model_id\":")
 		json_write_str(&sb, m.model_id)
@@ -2177,7 +2177,7 @@ mcp_jsonrpc_error :: proc(id_val: json.Value, has_id: bool, code: int, message: 
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"jsonrpc\":\"2.0\",\"id\":")
 	mcp_write_json_id(&sb, id_val, has_id)
-	fmt.sbprintf(&sb, ",\"error\":{\"code\":%d,\"message\":", code)
+	fmt.sbprintf(&sb, ",\"error\":{{\"code\":%d,\"message\":", code)
 	json_write_str(&sb, message)
 	strings.write_string(&sb, "}}")
 	return strings.to_string(sb)

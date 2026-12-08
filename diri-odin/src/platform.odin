@@ -301,6 +301,10 @@ when ODIN_OS == .Darwin {
 		diri_os_headless_init      :: proc(backing_scale, ui_zoom: f32) -> bool ---
 		diri_os_headless_quad_buf  :: proc(out_cap: ^i32) -> [^]Quad ---
 		diri_os_headless_frame_tick :: proc() ---
+		diri_os_footprint_mb       :: proc() -> f32 ---
+		diri_os_uptime_ms          :: proc() -> f64 ---
+		diri_vm_alloc              :: proc(size: uint) -> rawptr ---
+		diri_vm_free               :: proc(p: rawptr, size: uint) ---
 		diri_os_headless_render_png :: proc(path: cstring, quad_count: i32, logical_w, logical_h: f32, bg: [^]f32) -> bool ---
 		diri_os_system_is_dark     :: proc() -> bool --- // macOS appearance, cached; changes request a frame
 		diri_sleep_ms              :: proc(ms: i32) ---

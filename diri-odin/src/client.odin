@@ -578,7 +578,7 @@ daemon_client_set_thread_flags :: proc(c: ^Daemon_Client, thread_id: string, pin
 daemon_client_close_group_threads :: proc(c: ^Daemon_Client, group_idx: int) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
-	fmt.sbprintf(&sb, "{\"op\":\"close_group_threads\",\"group_idx\":%d}", group_idx)
+	fmt.sbprintf(&sb, "{{\"op\":\"close_group_threads\",\"group_idx\":%d}}", group_idx)
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
