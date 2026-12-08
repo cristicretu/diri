@@ -254,7 +254,7 @@ theme_light :: proc() -> Theme {
 		// Deep calibrated frosted glass: subtle ambient depth without desktop muddiness!
 		surfaces = {
 			0 = rgba_hex(0xF2F2F4, 0.80), // Outer frosted window frame / sidebar
-			1 = rgba_hex(0xFFFFFF, 0.88), // Inset floating workspace sheet (~0.976 combined!)
+			1 = rgba_hex(0xFFFFFF, 0.80), // Inset floating workspace sheet (~0.96 combined over the frame)
 			2 = rgba_hex(0xF7F7F9, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0xFFFFFF, 0.97), // Peeked sidebar / composer / dropdown
 			4 = rgba_hex(0xFFFFFF, 0.98), // Nested select dropdown
@@ -290,7 +290,7 @@ theme_dark :: proc() -> Theme {
 		// Deep smoked glass (velvety dark richness matching Diri 1.0, zero milky washout!)
 		surfaces = {
 			0 = rgba_hex(0x0F0F10, 0.82), // Outer smoked window frame / sidebar
-			1 = rgba_hex(0x161617, 0.88), // Inset floating workspace sheet (~0.978 combined!)
+			1 = rgba_hex(0x161617, 0.80), // Inset floating workspace sheet (~0.964 combined over the frame)
 			2 = rgba_hex(0x1E1E20, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0x252528, 0.97), // Peeked floating sidebar / popover / dropdown
 			4 = rgba_hex(0x2C2C30, 0.98), // Nested select dropdown

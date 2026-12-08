@@ -878,7 +878,7 @@ test_theme_builtins_unchanged :: proc(t: ^testing.T) {
 	testing.expect_value(t, theme_tok(&th, .Kw), Color{0.78, 0.57, 0.96, 1.0})
 	testing.expect_value(t, theme_tok(&th, .Term_Selection), Color{0.28, 0.42, 0.62, 0.38})
 	rp := theme_build(.Rose_Pine, true, true)
-	testing.expect_value(t, rp.surfaces[1], Color{0x19 / 255.0, 0x17 / 255.0, 0x24 / 255.0, 0.88})
+	testing.expect_value(t, rp.surfaces[1], Color{0x19 / 255.0, 0x17 / 255.0, 0x24 / 255.0, 0.80})
 	testing.expect_value(t, rp.primary_bg, rgba_hex(0xEBBCBA))
 	lt := theme_build(.Gruvbox, false, false)
 	testing.expect_value(t, theme_tok(&lt, .Link), Color{0.12, 0.44, 0.86, 1.0})
