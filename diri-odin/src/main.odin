@@ -4788,6 +4788,7 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
+			if !is_home && dup_resume_scroll(&g_app, ev.x, ev.y, ev.dy) do continue // dup_resume.odin: read-only transcript
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue

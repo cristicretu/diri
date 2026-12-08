@@ -52,6 +52,12 @@ dr_spawn_orphan :: proc(dir, id: string) -> i32 {
 	return -1
 }
 
+// A conversation id unique to this run: a fake left behind by a crashed run never matches it.
+@(private = "file")
+dr_uid :: proc(n: int) -> string {
+	return fmt.tprintf("d0d0%04x-0000-4000-8000-%012d", n, diri_getpid())
+}
+
 @(private = "file")
 dr_kill :: proc(pid: i32) {
 	if pid <= 0 do return
@@ -88,7 +94,7 @@ test_dup_scan_live_owners :: proc(t: ^testing.T) {
 	home := fmt.tprintf("%s/claude-home", dir)
 	os.make_directory(home)
 	os.make_directory(fmt.tprintf("%s/sessions", home))
-	id := "aaaabbbb-0000-4000-8000-000000000001"
+	id := dr_uid(1)
 	g_dup_claude_home = home
 	defer g_dup_claude_home = ""
 
@@ -118,7 +124,7 @@ test_dup_scan_live_owners :: proc(t: ^testing.T) {
 	testing.expect_value(t, live.other_pid, other)
 
 	// Claude's session file alone (argv without the id) also counts, unless the pid was reused.
-	id2 := "aaaabbbb-0000-4000-8000-000000000002"
+	id2 := dr_uid(2)
 	_, st := dr_pid_start(other)
 	_ = os.write_entire_file(fmt.tprintf("%s/sessions/%d.json", home, other), transmute([]u8)fmt.tprintf(`{{"pid":%d,"sessionId":"%s","startedAt":%d}}`, other, id2, st * 1000))
 	testing.expect_value(t, dup_scan_live(id2).other_pid, other)
@@ -230,11 +236,16 @@ test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 	dir := dr_dir("ro")
 	home := fmt.tprintf("%s/claude-home", dir)
 	os.make_directory(home)
-	g_dup_claude_home = home // no transcript here: nothing to load in the background
-	defer g_dup_claude_home = ""
-	id := "dddd0000-0000-4000-8000-000000000004"
+	g_dup_claude_home = home // no transcript here
+	g_dup_sync_load = true
+	defer {
+		g_dup_claude_home = ""
+		g_dup_sync_load = false
+	}
+	id := dr_uid(4)
 	other := dr_spawn_orphan(dir, id)
 	testing.expect(t, other > 0)
+	defer dr_kill(other) // also when a check below fails: a leftover would read as live elsewhere
 
 	app := dr_app()
 	defer free(app)
@@ -248,34 +259,226 @@ test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 
 	g_dup.last_count = app.agent_count
 	dr_kill(other)
+	other = 0 // the deferred kill must not hit a reused pid
 	app.elapsed_sec = 100
 	dup_resume_tick(app)
 	testing.expect(t, v != nil && v.ended, "the other app's process ended")
 	testing.expect(t, !dup_resume_blocks_spawn(app, i, id), "Continue here may start it now")
-	for &x in g_dup.views do if x.used do delete(x.lines)
+	testing.expect(t, v != nil && v.why == .Not_Found, "the pane says why it has no transcript")
+	for &x in g_dup.views do if x.used do dup_view_free_for_test(&x)
 	g_dup = {}
 }
 
+@(private = "file")
+dr_turns :: proc(sb: ^strings.Builder, from, to: int) {
+	for i in from ..< to {
+		fmt.sbprintf(sb, `{{"type":"user","sessionId":"x","timestamp":"2026-12-08T10:00:00Z","message":{{"role":"user","content":"question %d"}}}}`, i)
+		strings.write_byte(sb, '\n')
+		fmt.sbprintf(sb, `{{"type":"assistant","sessionId":"x","timestamp":"2026-12-08T10:00:01Z","message":{{"role":"assistant","content":[{{"type":"text","text":"answer %d"}}]}}}}`, i)
+		strings.write_byte(sb, '\n')
+	}
+}
+
 @(test)
-test_dup_load_tail :: proc(t: ^testing.T) {
-	dir := dr_dir("tail")
+test_dup_read_transcript_whole :: proc(t: ^testing.T) {
+	dir := dr_dir("whole")
 	p := fmt.tprintf("%s/t.jsonl", dir)
 	sb := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 40 {
-		fmt.sbprintf(&sb, `{{"type":"user","sessionId":"x","timestamp":"2026-12-08T10:00:00Z","message":{{"role":"user","content":"question %d"}}}}`, i)
-		strings.write_byte(&sb, '\n')
-		fmt.sbprintf(&sb, `{{"type":"assistant","sessionId":"x","timestamp":"2026-12-08T10:00:01Z","message":{{"role":"assistant","content":[{{"type":"text","text":"answer %d"}}]}}}}`, i)
-		strings.write_byte(&sb, '\n')
-	}
+	dr_turns(&sb, 0, 40)
 	_ = os.write_entire_file(p, transmute([]u8)strings.to_string(sb))
-	lines := dup_load_tail(p)
+	lines: [dynamic]Dup_Line
 	defer {
 		for l in lines do delete(l.text)
 		delete(lines)
 	}
-	testing.expect_value(t, len(lines), DUP_TAIL_MSGS)
-	testing.expect(t, len(lines) > 0 && lines[len(lines) - 1].text == "answer 39" && !lines[len(lines) - 1].user)
-	testing.expect(t, len(lines) > 1 && lines[len(lines) - 2].text == "question 39" && lines[len(lines) - 2].user)
+	end, dropped, ok := dup_read_transcript(p, .Claude, 0, &lines)
+	testing.expect(t, ok && !dropped)
+	testing.expect_value(t, len(lines), 80) // the whole conversation, not a tail
+	testing.expect_value(t, end, i64(strings.builder_len(sb)))
+	testing.expect(t, lines[0].user && lines[0].text == "question 0")
+	testing.expect(t, !lines[79].user && lines[79].text == "answer 39")
+}
+
+// The owner's Diri 1.0 scheduled run: Claude Code 2.1 writes "type" after a long "message" on
+// replies, and Diri 1.0 wraps the scheduled prompt in <pasted_content>. Both used to be dropped,
+// which left the read-only pane empty.
+@(test)
+test_dup_transcript_claude_21_lines :: proc(t: ^testing.T) {
+	dir := dr_dir("c21")
+	p := fmt.tprintf("%s/t.jsonl", dir)
+	pad := strings.repeat("x", 1500, context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"type":"last-prompt","leafUuid":"u","sessionId":"x"}}`+"\n")
+	fmt.sbprintf(&sb, `{{"parentUuid":null,"isSidechain":false,"promptId":"p","type":"user","message":{{"role":"user","content":"<pasted_content id=\"856b\">Check the rollout dashboard and report.</pasted_content id=\"856b\">\n"}},"uuid":"a"}}`+"\n")
+	fmt.sbprintf(&sb, `{{"parentUuid":"a","isSidechain":false,"message":{{"id":"m","type":"message","role":"assistant","content":[{{"type":"thinking","thinking":"%s"}}]}},"type":"assistant","uuid":"b"}}`+"\n", pad)
+	fmt.sbprintf(&sb, `{{"parentUuid":"b","isSidechain":false,"message":{{"id":"m","type":"message","role":"assistant","content":[{{"type":"text","text":"Error rate is flat at 0.2%%. %s"}}]}},"type":"assistant","uuid":"c"}}`+"\n", pad[:1100])
+	_ = os.write_entire_file(p, transmute([]u8)strings.to_string(sb))
+	lines: [dynamic]Dup_Line
+	defer {
+		for l in lines do delete(l.text)
+		delete(lines)
+	}
+	_, _, ok := dup_read_transcript(p, .Claude, 0, &lines)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(lines), 2)
+	if len(lines) == 2 {
+		testing.expect_value(t, lines[0].text, "Check the rollout dashboard and report.")
+		testing.expect(t, !lines[1].user && strings.has_prefix(lines[1].text, "Error rate is flat"))
+	}
+	testing.expect_value(t, transcript_unwrap_pasted("a <pasted_content id=\"1\">b</pasted_content id=\"1\"> c"), "a b c")
+	testing.expect_value(t, transcript_unwrap_pasted("<system-reminder>x"), "<system-reminder>x")
+}
+
+// The transcript is found when the row's cwd is not the session's: a worktree, or another folder.
+@(test)
+test_dup_transcript_find_any_project_dir :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dup_test_mu)
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	dir := dr_dir("find")
+	home := fmt.tprintf("%s/claude-home", dir)
+	os.make_directory(home)
+	os.make_directory(fmt.tprintf("%s/projects", home))
+	g_dup_claude_home = home
+	defer g_dup_claude_home = ""
+	testing.expect_value(t, dup_claude_project_dir("/Users/x/fun/anara"), "-Users-x-fun-anara")
+	testing.expect_value(t, dup_claude_project_dir("/Users/x/fun/anara/.worktrees/feat_a"), "-Users-x-fun-anara--worktrees-feat-a")
+
+	// Started in a worktree; the row's cwd is the repo.
+	id := "eeee0000-0000-4000-8000-000000000005"
+	wt := fmt.tprintf("%s/projects/-Users-x-fun-anara--worktrees-feat", home)
+	os.make_directory(wt)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s.jsonl", wt, id), transmute([]u8)string("{}\n"))
+	p, why := dup_transcript_find(.Claude, id, "/Users/x/fun/anara")
+	testing.expect_value(t, why, Dup_Why.None)
+	testing.expect(t, strings.has_prefix(p, wt), "found in the worktree's project dir")
+
+	// The expected dir exists but holds other sessions; the file is in an unrelated dir.
+	id2 := "eeee0000-0000-4000-8000-000000000006"
+	os.make_directory(fmt.tprintf("%s/projects/-Users-x-fun-anara", home))
+	other := fmt.tprintf("%s/projects/-private-tmp-elsewhere", home)
+	os.make_directory(other)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s.jsonl", other, id2), transmute([]u8)string("{}\n"))
+	p, why = dup_transcript_find(.Claude, id2, "/Users/x/fun/anara")
+	testing.expect(t, why == .None && strings.has_prefix(p, other))
+
+	// The expected dir wins when it has the file.
+	exp := fmt.tprintf("%s/projects/-Users-x-fun-anara/%s.jsonl", home, id2)
+	_ = os.write_entire_file(exp, transmute([]u8)string("{}\n"))
+	p, why = dup_transcript_find(.Claude, id2, "/Users/x/fun/anara")
+	testing.expect_value(t, p, exp)
+
+	// Nowhere: a reason, not a blank.
+	p, why = dup_transcript_find(.Claude, "eeee0000-0000-4000-8000-00000000dead", "/Users/x/fun/anara")
+	testing.expect(t, len(p) == 0 && why == .Not_Found)
+	_, why = dup_transcript_find(.Aider, id, "/Users/x/fun/anara")
+	testing.expect_value(t, why, Dup_Why.Unsupported)
+}
+
+// A Diri 1.0 record of the conversation with no process running it (a scheduled run that ended,
+// a stale Claude session file): the row opens normally.
+@(test)
+test_dup_record_not_running_opens_normally :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dup_test_mu)
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	dir := dr_dir("norun")
+	home := fmt.tprintf("%s/claude-home", dir)
+	os.make_directory(home)
+	os.make_directory(fmt.tprintf("%s/sessions", home))
+	g_dup_claude_home = home
+	defer g_dup_claude_home = ""
+	id := dr_uid(7)
+	// Claude's session file for a process that has exited.
+	dead := dr_spawn_orphan(dir, dr_uid(0xaa))
+	dr_kill(dead)
+	_ = os.write_entire_file(fmt.tprintf("%s/sessions/%d.json", home, dead), transmute([]u8)fmt.tprintf(`{{"pid":%d,"sessionId":"%s","startedAt":1}}`, dead, id))
+	app := dr_app()
+	defer free(app)
+	i := dr_row(app, "d1-7", id, "", 40)
+	testing.expect(t, !dup_resume_blocks_spawn(app, i, id), "nothing runs it: open normally")
+	testing.expect_value(t, app.agents[i].dup_ext_pid, 0)
+	testing.expect(t, dup_view_find("d1-7") == nil, "no read-only pane")
+	g_dup = {}
+}
+
+// Another app really runs it: read-only pane with the whole transcript, new lines show up as the
+// file grows, and Continue here turns on once that process ends.
+@(test)
+test_dup_live_elsewhere_shows_transcript :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dup_test_mu)
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	dir := dr_dir("live")
+	home := fmt.tprintf("%s/claude-home", dir)
+	os.make_directory(home)
+	os.make_directory(fmt.tprintf("%s/projects", home))
+	g_dup_claude_home = home
+	g_dup_sync_load = true
+	defer {
+		g_dup_claude_home = ""
+		g_dup_sync_load = false
+	}
+	id := dr_uid(8)
+	pdir := fmt.tprintf("%s/projects/-Users-x-fun-anara--worktrees-run", home)
+	os.make_directory(pdir)
+	path := fmt.tprintf("%s/%s.jsonl", pdir, id)
+	sb := strings.builder_make(context.temp_allocator)
+	dr_turns(&sb, 0, 3)
+	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(sb))
+
+	other := dr_spawn_orphan(dir, id)
+	testing.expect(t, other > 0)
+	defer dr_kill(other)
+	app := dr_app()
+	defer free(app)
+	i := dr_row(app, "d1-8", id, "", 50)
+	app.agents[i].term_cwd_len = copy(app.agents[i].term_cwd_buf[:], "/Users/x/fun/anara")
+	app.active_agent = i
+	testing.expect(t, ensure_terminal_spawned(app, i) == nil, "nothing spawned")
+	v := dup_view_find("d1-8")
+	testing.expect(t, v != nil)
+	if v == nil do return
+	testing.expect_value(t, len(v.lines), 6)
+	testing.expect_value(t, v.why, Dup_Why.None)
+
+	// The other app writes more.
+	dr_turns(&sb, 3, 4)
+	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(sb))
+	g_dup.last_count = app.agent_count
+	app.elapsed_sec = 50
+	dup_resume_tick(app)
+	testing.expect_value(t, len(v.lines), 8)
+	testing.expect(t, !v.ended, "still running")
+
+	dr_kill(other)
+	other = 0 // the deferred kill must not hit a reused pid
+	app.elapsed_sec = 52
+	dup_resume_tick(app)
+	testing.expect(t, v.ended, "Continue here turns on")
+	for &x in g_dup.views do if x.used do dup_view_free_for_test(&x)
+	g_dup = {}
+}
+
+// A missing transcript says why instead of a blank pane.
+@(test)
+test_dup_view_missing_says_why :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dup_test_mu)
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	dir := dr_dir("miss")
+	home := fmt.tprintf("%s/claude-home", dir)
+	os.make_directory(home)
+	g_dup_claude_home = home
+	g_dup_sync_load = true
+	defer {
+		g_dup_claude_home = ""
+		g_dup_sync_load = false
+	}
+	a: Agent_Thread
+	a.id_len = copy(a.id_buf[:], "d1-9")
+	a.term_agent = .Claude
+	dup_view_open(&a, "acac0000-0000-4000-8000-000000000009", "Diri 1.0")
+	v := dup_view_find("d1-9")
+	testing.expect(t, v != nil && v.why == .Not_Found && len(v.lines) == 0)
+	for &x in g_dup.views do if x.used do dup_view_free_for_test(&x)
+	g_dup = {}
 }
 
 // ── Two daemon upgrades in a row with a live resumed tab ──────────────────────
@@ -373,7 +576,7 @@ test_dup_two_upgrades_keep_one_resumed_process :: proc(t: ^testing.T) {
 	sock := fmt.aprintf("%s/d.sock", dir)
 	defer delete(sock)
 	state := fmt.tprintf("%s/state.json", dir)
-	id := "eeee0000-0000-4000-8000-000000000005"
+	id := dr_uid(5)
 	// A fake `claude --resume <id>`: prints a counter so each attach shows live output.
 	argv := []cstring{"/bin/sh", "-c", "echo resumed-$$; i=0; while :; do i=$((i+1)); echo tick-$i; sleep 0.05; done", "claude", "--resume", strings.clone_to_cstring(id, context.temp_allocator), nil}
 	g_dterm_test_argv = argv
@@ -424,4 +627,61 @@ test_dup_two_upgrades_keep_one_resumed_process :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect_value(t, dr_count_procs(id), 0)
+}
+
+// Headless PNGs of the read-only pane from fixture turns:
+// odin test ... -define:DUP_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_dup_view_png
+DUP_PNG_OUT :: #config(DUP_PNG_OUT, "")
+
+@(test)
+test_dup_view_png :: proc(t: ^testing.T) {
+	when DUP_PNG_OUT == "" do return
+	sync.mutex_lock(&g_dup_test_mu)
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(DUP_PNG_OUT)
+	W, H :: f32(900), f32(640)
+	app := dr_app()
+	defer free(app)
+	i := dr_row(app, "d1-1", dr_uid(9), "", 1)
+	app.agents[i].dup_ext_pid = 1
+	app.active_agent = i
+	turns := [?]Dup_Line{
+		{true, "Check the PDF engine rollout: error rate, p95 latency and the flag's percentage. Report anything off."},
+		{false, "Rollout is at **25%** of workspaces.\n\n- Error rate: 0.21% (flag on) vs 0.19% (off)\n- p95 render: 1.8 s vs 2.4 s\n\nNothing needs action. Next check in 6 hours."},
+		{true, "Check the PDF engine rollout again."},
+		{false, "Still at 25%. One spike at 14:10 (0.9% for four minutes), back to baseline since. It lines up with a deploy, not the flag:\n\n```\n14:08 deploy api@4c1e2\n14:10 errors 0.9%\n14:14 errors 0.2%\n```"},
+	}
+	Shot :: struct {name: string, lines: int, ended: bool, why: Dup_Why, app_label: string}
+	shots := [?]Shot{
+		{"running-in-diri-1", len(turns), false, .None, "Diri 1.0"},
+		{"ended-continue-here", len(turns), true, .None, "Diri 1.0"},
+		{"history-not-found", 0, false, .Not_Found, "Diri 1.0"},
+		{"running-elsewhere-unknown-app", 2, false, .None, ""},
+	}
+	for sh in shots {
+		g_dup = {}
+		v := &g_dup.views[0]
+		v.used = true
+		v.id_len = copy(v.id_buf[:], "d1-1")
+		v.agent = .Claude
+		v.app_len = copy(v.app_buf[:], sh.app_label)
+		v.ended = sh.ended
+		v.why = sh.why
+		v.size = 1
+		for k in 0 ..< sh.lines do append(&v.lines, Dup_Line{turns[k].user, strings.clone(turns[k].text)})
+		qcap: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		dl := Draw_List{quads = quads, cap = qcap, count = 0}
+		th := theme_build(.Neutral, true, false)
+		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+		_, handled := dup_resume_pane(&dl, app, i, Rect{0, 0, W, H}, &th)
+		testing.expect(t, handled)
+		bg := th.surfaces[0]
+		bg[3] = 1
+		path := fmt.tprintf("%s/%s.png", DUP_PNG_OUT, sh.name)
+		testing.expectf(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), "render %s", path)
+		dup_view_free_for_test(v)
+	}
+	g_dup = {}
 }
