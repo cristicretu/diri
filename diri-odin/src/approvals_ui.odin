@@ -246,6 +246,7 @@ perm_ui_control_w :: proc(lbl: string) -> f32 {return measure_text(lbl, 12.5, .R
 perm_mode_icon :: proc(m: Perm_Mode) -> UI_Icon {
 	switch m {
 	case .Unset, .Auto_Edit: return .Edit_03
+	case .Auto:              return .Check
 	case .Ask:               return .Message_Chat_Circle
 	case .Full:              return .Alert_Circle
 	case .Plan:              return .Book_Open
