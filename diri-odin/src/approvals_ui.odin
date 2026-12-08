@@ -93,11 +93,6 @@ approval_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 	return approval_card_height(a, max(160.0, comp_w - 12.0)) + 6.0
 }
 
-@(private = "file")
-approval_always_label :: proc(a: ^Tool_Approval) -> string {
-	return fmt.tprintf("Always: %s", a.rule_label)
-}
-
 // Draws the card `below_h` above the composer. Returns its height including the gap (0 = none).
 draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_h: f32, th: ^Theme, mx, my: f32, blocked: bool) -> f32 {
 	u := &g_perm_ui
@@ -154,7 +149,7 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	tip(u.allow_r, "Allow once", "Enter", 70, blocked)
 	bx = u.allow_r.x - 6.0
 	if len(a.rule_label) > 0 {
-		lbl := approval_always_label(a)
+		lbl := a.rule_label
 		max_w := max(80.0, (bx - x) * 0.7)
 		lw := min(max_w, measure_text(lbl, 12.0, .Regular) + 28.0)
 		u.always_r = Rect{bx - lw, by, lw, 28}

@@ -6919,7 +6919,7 @@ app_frame :: proc "c" (
 								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
 								act_buf: [32]u8
 								act_lbl, act_meta: string
-								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
+								if is_live_run && !agent_activity_card_shown(&g_app, g_app.active_agent) do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
 									&dl, Rect{rx, cy, rw, sh},
 									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,

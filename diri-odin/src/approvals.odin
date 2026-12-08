@@ -265,32 +265,100 @@ approval_command_is_compound :: proc(cmd: string) -> bool {
 	return strings.contains_any(cmd, ";|&`<>\n") || strings.contains(cmd, "$(")
 }
 
-// "git status --short" -> "git status"; "ls -la" -> "ls". A second word counts when it looks like a
-// subcommand (letters, digits, - _ : .), never a flag or a path.
-approval_command_prefix :: proc(cmd: string) -> string {
-	c := strings.trim_space(cmd)
-	sp := strings.index_any(c, " \t")
-	if sp < 0 do return c
-	first := c[:sp]
-	rest := strings.trim_left(c[sp:], " \t")
-	end := strings.index_any(rest, " \t")
-	second := end < 0 ? rest : rest[:end]
-	if len(second) == 0 || second[0] == '-' do return first
-	for ch in second {
-		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == ':'
-		if !ok do return first
-	}
-	return c[:sp + (len(c[sp:]) - len(rest)) + len(second)]
+// Read-only or build commands whose "Always" may cover any arguments. Everything else is
+// remembered word for word.
+@(rodata) APPROVAL_SAFE_PREFIXES := [?]string{
+	"git status", "git diff", "git log", "git show", "git branch", "git blame", "git rev-parse", "git ls-files",
+	"ls", "cat", "head", "tail", "wc", "pwd", "rg", "grep", "tree", "file", "stat", "which",
+	"npm test", "npm run test", "npm run build", "npm run lint", "pnpm test", "pnpm run test", "pnpm build", "pnpm run build", "pnpm lint",
+	"yarn test", "bun test", "cargo build", "cargo test", "cargo check", "cargo clippy", "cargo fmt --check",
+	"go test", "go build", "go vet", "make test", "make check", "pytest", "swift build", "swift test",
+	"odin check", "odin test", "./build.sh",
 }
 
-// The rule "Allow always" saves for this request. ok=false: nothing sensible to remember.
+// Words of a command, without leading VAR=value assignments. Temp-allocated.
+@(private = "file")
+approval_words :: proc(cmd: string) -> []string {
+	f := strings.fields(cmd, context.temp_allocator)
+	i := 0
+	for i < len(f) && strings.contains_rune(f[i], '=') && !strings.has_prefix(f[i], "-") do i += 1
+	return f[i:]
+}
+
+@(private = "file")
+approval_has_word :: proc(words: []string, ws: ..string) -> bool {
+	for w in words do for x in ws do if w == x do return true
+	return false
+}
+
+// Commands that delete, overwrite, escalate or rewrite history: never remembered.
+approval_command_is_destructive :: proc(cmd: string) -> bool {
+	w := approval_words(cmd)
+	if len(w) == 0 do return false
+	base := w[0]
+	if i := strings.last_index_byte(base, '/'); i >= 0 do base = base[i + 1:]
+	switch base {
+	case "rm", "rmdir", "mv", "sudo", "doas", "su", "dd", "shred", "truncate", "kill", "killall", "pkill",
+	     "reboot", "shutdown", "halt", "launchctl", "diskutil", "xargs", "eval", "exec":
+		return true
+	case "find":
+		return approval_has_word(w[1:], "-delete", "-exec", "-execdir", "-ok", "-okdir")
+	case "chmod", "chown", "chgrp":
+		return approval_has_word(w[1:], "-R", "-r", "--recursive")
+	case "git":
+		if len(w) < 2 do return false
+		switch w[1] {
+		case "push":
+			for x in w[2:] do if x == "-f" || strings.has_prefix(x, "--force") || strings.has_prefix(x, "+") || x == "--delete" || x == "-d" do return true
+		case "reset":
+			return approval_has_word(w[2:], "--hard", "--merge", "--keep")
+		case "clean", "filter-branch", "filter-repo", "reflog", "gc", "prune", "update-ref":
+			return true
+		case "branch":
+			return approval_has_word(w[2:], "-D", "-d", "--delete", "-f", "--force")
+		case "checkout", "restore", "switch":
+			return approval_has_word(w[2:], "--", ".", "-f", "--force", "--discard-changes")
+		case "stash":
+			return approval_has_word(w[2:], "drop", "clear")
+		}
+	}
+	if strings.has_prefix(base, "mkfs") do return true
+	return false
+}
+
+// The safe prefix a command starts with ("" = none).
+approval_safe_prefix :: proc(cmd: string) -> string {
+	w := approval_words(cmd)
+	for p in APPROVAL_SAFE_PREFIXES {
+		pw := strings.fields(p, context.temp_allocator)
+		if len(pw) > len(w) do continue
+		match := true
+		for x, i in pw {
+			if w[i] != x {
+				match = false
+				break
+			}
+		}
+		if match do return p
+	}
+	return ""
+}
+
+@(private = "file")
+approval_is_safe_prefix :: proc(p: string) -> bool {
+	for x in APPROVAL_SAFE_PREFIXES do if x == p do return true
+	return false
+}
+
+// The rule "Allow always" saves for this request. ok=false: no "Always" (destructive or compound
+// commands get Allow once and Deny only).
 approval_rule_for :: proc(tool: string, input: json.Object) -> (r: Approval_Rule, ok: bool) {
 	switch {
 	case tool == "Bash":
 		cmd := strings.trim_space(json_obj_str(input, "command", ""))
-		if len(cmd) == 0 do return {}, false
-		if approval_command_is_compound(cmd) do return {tool = "Bash", pattern = cmd, exact = true}, true
-		return {tool = "Bash", pattern = approval_command_prefix(cmd)}, true
+		if len(cmd) == 0 || approval_command_is_compound(cmd) || approval_command_is_destructive(cmd) do return {}, false
+		if p := approval_safe_prefix(cmd); len(p) > 0 do return {tool = "Bash", pattern = p}, true
+		return {tool = "Bash", pattern = cmd, exact = true}, true
 	case approval_is_edit_tool(tool):
 		return {tool = "Edit"}, true
 	case tool == "WebFetch":
@@ -301,6 +369,33 @@ approval_rule_for :: proc(tool: string, input: json.Object) -> (r: Approval_Rule
 		return {tool = tool}, true
 	}
 	return {}, false
+}
+
+// A stored rule still within the rules above. Older over-broad Bash rules fail and are dropped.
+approval_rule_valid :: proc(r: ^Approval_Rule) -> bool {
+	if r.tool != "Bash" do return true
+	if len(r.pattern) == 0 || approval_command_is_compound(r.pattern) || approval_command_is_destructive(r.pattern) do return false
+	return r.exact || approval_is_safe_prefix(r.pattern)
+}
+
+// The card's button: exactly what will be allowed from now on.
+approval_rule_button :: proc(r: Approval_Rule, allocator := context.temp_allocator) -> string {
+	switch r.tool {
+	case "Bash":
+		if r.exact do return fmt.aprintf("Always allow %s", r.pattern, allocator = allocator)
+		return fmt.aprintf("Always allow %s …", r.pattern, allocator = allocator)
+	case "Edit":
+		return strings.clone("Always allow edits", allocator)
+	case "WebFetch":
+		return fmt.aprintf("Always allow %s", r.pattern, allocator = allocator)
+	case "WebSearch":
+		return strings.clone("Always allow web search", allocator)
+	}
+	if strings.has_prefix(r.tool, "mcp__") {
+		parts := strings.split(r.tool, "__", context.temp_allocator)
+		if len(parts) >= 3 do return fmt.aprintf("Always allow %s", parts[2], allocator = allocator)
+	}
+	return fmt.aprintf("Always allow %s", r.tool, allocator = allocator)
 }
 
 // Plain words for a rule, as Settings lists it and the "Always" button says it.
@@ -338,9 +433,10 @@ approval_rule_matches :: proc(r: ^Approval_Rule, project, tool: string, input: j
 	case "Bash":
 		if tool != "Bash" do return false
 		cmd := strings.trim_space(json_obj_str(input, "command", ""))
+		if !approval_rule_valid(r) do return false
 		if r.exact do return cmd == r.pattern
-		if approval_command_is_compound(cmd) do return false
-		return cmd == r.pattern || strings.has_prefix(cmd, fmt.tprintf("%s ", r.pattern)) || strings.has_prefix(cmd, fmt.tprintf("%s\t", r.pattern))
+		if approval_command_is_compound(cmd) || approval_command_is_destructive(cmd) do return false
+		return approval_safe_prefix(cmd) == r.pattern
 	case "Edit":
 		if !approval_is_edit_tool(tool) do return false
 		path := json_obj_str(input, "file_path", "")
@@ -508,11 +604,13 @@ approvals_parse_state_json :: proc(root: json.Object, s: ^Store_State) {
 		project := json_obj_str(o, "project", "")
 		tool := json_obj_str(o, "tool", "")
 		if len(project) == 0 || len(tool) == 0 do continue
+		r := Approval_Rule{project = project, tool = tool, pattern = json_obj_str(o, "pattern", ""), exact = json_obj_bool(o, "exact", false)}
+		if !approval_rule_valid(&r) do continue // over-broad rule from an older build: dropped
 		append(&s.approval_rules, Approval_Rule{
 			project = strings.clone(project),
 			tool    = strings.clone(tool),
-			pattern = strings.clone(json_obj_str(o, "pattern", "")),
-			exact   = json_obj_bool(o, "exact", false),
+			pattern = strings.clone(r.pattern),
+			exact   = r.exact,
 		})
 	}
 }
@@ -675,7 +773,7 @@ approvals_daemon_request :: proc(d: ^Daemon, job: ^Daemon_Job, rid, tool, tuid: 
 	}
 	title, detail, reason := approval_describe(tool, input, req)
 	rule_label := ""
-	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 do rule_label = approval_rule_words(r)
+	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 do rule_label = approval_rule_button(r)
 	raw := ""
 	if b, err := json.marshal(input, allocator = context.temp_allocator); err == nil do raw = string(b)
 	append(&th.tool_approvals, Tool_Approval{

@@ -164,6 +164,7 @@ reply_tip_label :: proc(label: string, ts: i64, buf: []u8) -> string {
 // the breathing logo (no reply block yet); otherwise the reply above already carries it.
 draw_reply_thinking_row :: proc(dl: ^Draw_List, app: ^App_State, agent_idx: int, spec: Model_Spec, col_x, y, col_w: f32, logo: bool, th: ^Theme, blocked: bool) -> f32 {
 	if logo do draw_reply_logo(dl, spec, 0, col_x, y, true, app.elapsed_sec, th, blocked)
+	if agent_activity_card_shown(app, agent_idx) do return REPLY_THINK_H + 6.0 // agent_activity.odin
 	ebuf: [32]u8
 	mbuf: [40]u8
 	label, elapsed := agent_activity_display(app, agent_idx, ebuf[:])

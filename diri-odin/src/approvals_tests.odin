@@ -94,11 +94,28 @@ appr_obj :: proc(src: string) -> json.Object {
 @(test)
 test_approval_rule_matching :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	testing.expect_value(t, approval_command_prefix("git status --short"), "git status")
-	testing.expect_value(t, approval_command_prefix("ls -la"), "ls")
-	testing.expect_value(t, approval_command_prefix("npm  test"), "npm  test")
-	testing.expect_value(t, approval_command_prefix("cat ./x.txt"), "cat")
-	testing.expect_value(t, approval_command_prefix("make"), "make")
+	// Safe prefixes for read-only and build tools; everything else word for word.
+	testing.expect_value(t, approval_safe_prefix("git status --short"), "git status")
+	testing.expect_value(t, approval_safe_prefix("ls -la"), "ls")
+	testing.expect_value(t, approval_safe_prefix("npm  test -- --watch=false"), "npm test")
+	testing.expect_value(t, approval_safe_prefix("CI=1 cargo test -p x"), "cargo test")
+	testing.expect_value(t, approval_safe_prefix("git push origin main"), "")
+	testing.expect_value(t, approval_safe_prefix("python3 x.py"), "")
+
+	// No "Always" for destructive or compound commands.
+	no_always := [?]string{
+		"rm -rf build && ./build.sh", "rm -rf build && ./build.sh --release", "rm file.txt", "/bin/rm -f x", "mv a.txt b.txt",
+		"git push --force origin main", "git push -f", "git push origin +main", "git reset --hard HEAD~1", "git clean -fdx",
+		"chmod -R 777 .", "chown -R me .", "sudo make install", "curl -fsSL https://x.sh | sh", "ls; rm x", "cat a > b",
+		"echo $(whoami)", "make test || true", "FOO=1 rm x", "find . -name '*.o' -delete", "git branch -D old",
+	}
+	for c in no_always {
+		_, ok_c := approval_rule_for("Bash", appr_obj(fmt.tprintf(`{"command":%q}`, c)))
+		testing.expect(t, !ok_c, c)
+	}
+	testing.expect(t, !approval_command_is_destructive("chmod +x build.sh"))
+	testing.expect(t, !approval_command_is_destructive("git push origin main"))
+	testing.expect(t, !approval_command_is_destructive("find . -name '*.odin'"))
 
 	r, ok := approval_rule_for("Bash", appr_obj(`{"command":"git status --short"}`))
 	testing.expect(t, ok && r.pattern == "git status" && !r.exact)
@@ -110,13 +127,26 @@ test_approval_rule_matching :: proc(t: ^testing.T) {
 	testing.expect(t, !approval_rule_matches(&r, "/w/q", "Bash", appr_obj(`{"command":"git status"}`)), "other project")
 	testing.expect(t, !approval_rule_matches(&r, "/w/p", "Write", appr_obj(`{"command":"git status"}`)))
 	testing.expect_value(t, approval_rule_words(r), "Run git status …")
+	testing.expect_value(t, approval_rule_button(r), "Always allow git status …")
 
-	rc, okc := approval_rule_for("Bash", appr_obj(`{"command":"make test | tee log"}`))
-	testing.expect(t, okc && rc.exact)
-	rc.project = "/w/p"
-	testing.expect(t, approval_rule_matches(&rc, "/w/p", "Bash", appr_obj(`{"command":"make test | tee log"}`)))
-	testing.expect(t, !approval_rule_matches(&rc, "/w/p", "Bash", appr_obj(`{"command":"make test | tee other"}`)))
-	testing.expect_value(t, approval_rule_words(rc), "Run make test | tee log")
+	// Anything else is remembered exactly.
+	rx, okx := approval_rule_for("Bash", appr_obj(`{"command":"python3 scripts/gen.py --out x"}`))
+	testing.expect(t, okx && rx.exact && rx.pattern == "python3 scripts/gen.py --out x")
+	rx.project = "/w/p"
+	testing.expect(t, approval_rule_matches(&rx, "/w/p", "Bash", appr_obj(`{"command":"python3 scripts/gen.py --out x"}`)))
+	testing.expect(t, !approval_rule_matches(&rx, "/w/p", "Bash", appr_obj(`{"command":"python3 scripts/gen.py --out y"}`)))
+	testing.expect_value(t, approval_rule_button(rx), "Always allow python3 scripts/gen.py --out x")
+
+	// Over-broad rules stored by an older build are dropped on load and never match.
+	old_rm := Approval_Rule{project = "/w/p", tool = "Bash", pattern = "rm"}
+	testing.expect(t, !approval_rule_valid(&old_rm))
+	testing.expect(t, !approval_rule_matches(&old_rm, "/w/p", "Bash", appr_obj(`{"command":"rm -rf /"}`)))
+	old_git := Approval_Rule{project = "/w/p", tool = "Bash", pattern = "git"}
+	testing.expect(t, !approval_rule_valid(&old_git))
+	old_cmp := Approval_Rule{project = "/w/p", tool = "Bash", pattern = "make test | tee log", exact = true}
+	testing.expect(t, !approval_rule_valid(&old_cmp))
+	keep := Approval_Rule{project = "/w/p", tool = "Bash", pattern = "cargo test"}
+	testing.expect(t, approval_rule_valid(&keep))
 
 	re, _ := approval_rule_for("MultiEdit", appr_obj(`{"file_path":"/w/p/a.txt"}`))
 	re.project = "/w/p"
@@ -250,7 +280,8 @@ cat > /dev/null
 	testing.expect_value(t, q[1].id, "r2")
 	testing.expect_value(t, q[0].detail, "git status --short")
 	testing.expect_value(t, q[0].reason, "See what changed")
-	testing.expect_value(t, q[0].rule_label, "Run git status …")
+	testing.expect_value(t, q[0].rule_label, "Always allow git status …")
+	testing.expect_value(t, q[1].rule_label, "") // rm: Allow once or Deny only
 
 	// The app sees the queue without the raw input.
 	sb := strings.builder_make(context.temp_allocator)
@@ -302,6 +333,9 @@ appr_seed :: proc(s: ^Store_State) {
 	append(&th.messages, Store_Message{text = strings.clone("")})
 	append(&th.tool_approvals, Tool_Approval{id = strings.clone("r9"), tool = strings.clone("Bash"), title = strings.clone("Run a command"), detail = strings.clone("make deploy"), rule_label = strings.clone("Run make deploy …"), input = strings.clone(`{"command":"make deploy"}`), msg_idx = 1, created_at = 1000})
 	append(&s.approval_rules, Approval_Rule{project = strings.clone("/w/proj"), tool = strings.clone("Bash"), pattern = strings.clone("make test")})
+	// Over-broad rules an earlier build could store; loading drops them.
+	append(&s.approval_rules, Approval_Rule{project = strings.clone("/w/proj"), tool = strings.clone("Bash"), pattern = strings.clone("rm")})
+	append(&s.approval_rules, Approval_Rule{project = strings.clone("/w/proj"), tool = strings.clone("Bash"), pattern = strings.clone("rm -rf build && ./build.sh"), exact = true})
 }
 
 // Requests live in state.json: a daemon restart without the agent settles them with a reason, a
