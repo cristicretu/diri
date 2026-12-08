@@ -440,12 +440,116 @@ def run_app_crash(env):
     t.close(end=True)
 
 
+def coalition(pid):
+    """(resource, jetsam) coalition ids of a pid, via proc_pidinfo(PROC_PIDCOALITIONINFO)."""
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    buf = (ctypes.c_uint64 * 5)()
+    n = lib.proc_pidinfo(pid, 20, ctypes.c_uint64(0), buf, ctypes.sizeof(buf))
+    return (buf[0], buf[1]) if n == ctypes.sizeof(buf) else None
+
+
+def all_pids():
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    arr = (ctypes.c_int * 65536)()
+    n = lib.proc_listallpids(arr, ctypes.sizeof(arr))
+    return [arr[i] for i in range(max(0, n)) if arr[i] > 0]
+
+
+def launchd_job(label, argv, env):
+    """A transient launchd job: a stand-in for the app, in a coalition of its own."""
+    plist = os.path.join(os.environ.get("TMPDIR", "/tmp"), label + ".plist")
+    import plistlib
+    plistlib.dump({"Label": label, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": False,
+                   "EnvironmentVariables": env, "AbandonProcessGroup": True}, open(plist, "wb"))
+    r = subprocess.run(["/bin/launchctl", "bootstrap", "gui/%d" % os.getuid(), plist], capture_output=True)
+    os.unlink(plist)
+    return r.returncode == 0
+
+
+def job_pid(label):
+    out = subprocess.run(["/bin/launchctl", "list"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        f = line.split("\t")
+        if len(f) == 3 and f[2] == label and f[0] != "-":
+            return int(f[0])
+    return None
+
+
+def daemon_pid(env):
+    out = subprocess.run(["/usr/bin/pgrep", "-f", "daemon --sock %s --state" % env.sock], capture_output=True, text=True).stdout
+    pids = [int(p) for p in out.split()]
+    return pids[0] if pids else None
+
+
+def coalition_kill_case(env, through_launchd):
+    """The app (a launchd job here, so it has a coalition to itself) starts the daemon the way it
+    always does; then every process in the app's coalition is SIGKILLed, as loginwindow does on a
+    Dock force quit. Returns whether the daemon and its terminal survived."""
+    a, _ = env.bins
+    label = "dev.diri-odin.e2e-app.%d" % time.time_ns()
+    jenv = {k: v for k, v in env.env.items() if not k.startswith("XPC_")}
+    if not through_launchd:
+        jenv["DIRI_DAEMON_NO_LAUNCHD"] = "1"
+    script = '"$0" --daemon-spawn --sock "$1" --state "$2"; exec sleep 300'
+    assert launchd_job(label, ["/bin/sh", "-c", script, a, env.sock, env.state], jenv), "launchd job for the app"
+    try:
+        end = time.time() + 10
+        while daemon_pid(env) is None and time.time() < end:
+            time.sleep(0.05)
+        dpid = daemon_pid(env)
+        app = job_pid(label)
+        assert dpid and app, "app and daemon running"
+        t = Term(env, "dtco", cwd=env.work)
+        t.type("echo alive\n")
+        t.wait_data("alive")
+        spid = env.terms()["dtco"]["pid"]
+        app_co = coalition(app)
+        mine = coalition(os.getpid())
+        assert app_co and app_co != mine, "the stand-in app has its own coalition"
+        in_app = coalition(dpid) == app_co
+        victims = [p for p in all_pids() if coalition(p) == app_co]
+        assert app in victims and os.getpid() not in victims
+        for p in victims:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.5)
+        t.close()
+        survived = alive(dpid) and alive(spid)
+        if survived:
+            t = Term(env, "dtco", cwd=env.work)
+            t.type("echo still-here\n")
+            t.wait_data("still-here")
+            assert env.terms()["dtco"]["pid"] == spid
+            t.close(end=True)
+        return in_app, survived, dpid
+    finally:
+        subprocess.run(["/bin/launchctl", "bootout", "gui/%d/%s" % (os.getuid(), label)], capture_output=True)
+
+
+def run_coalition_kill(env):
+    in_app, survived, dpid = coalition_kill_case(env, True)
+    assert not in_app, "the daemon is not in the app's coalition"
+    assert survived, "daemon and terminal survive the coalition kill"
+    env.cli(env.bins[0], "--daemon-stop", "--force")
+    end = time.time() + 5
+    while alive(dpid) and time.time() < end:
+        time.sleep(0.05)
+    # Control: the old detached spawn shares the coalition and dies with the app.
+    in_app, survived, dpid = coalition_kill_case(env, False)
+    assert in_app and not survived, "control: a detached daemon dies with the app's coalition"
+
+
 SCENARIOS = {
     "upgrade_three": run_upgrade_three,
     "cat_no_stall": run_cat_no_stall,
     "reboot": run_reboot,
     "app_crash": run_app_crash,
     "shutdown": run_shutdown,
+    "coalition_kill": run_coalition_kill,
 }
 
 

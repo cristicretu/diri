@@ -32,6 +32,7 @@ Dterm_Frame :: enum u8 {
 	Close      = 12, // end the terminal (kills its process group)
 	Meta       = 13, // json {meta, resume, closed, dark}
 	Restart    = 14, // ended terminal: start a login shell in it
+	Resnap     = 15, // send a snapshot (the app dropped its history while the tab was hidden)
 }
 
 dterm_frame_write :: proc(out: ^[dynamic]u8, kind: Dterm_Frame, payload: []u8) {

@@ -132,7 +132,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	if fd < 0 {
 		clog := strings.clone_to_cstring(c.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(c.state_path, context.temp_allocator)
-		if diri_spawn_detached_daemon(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate) == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(25)
 				fd = diri_uds_connect(csock)

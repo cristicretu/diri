@@ -378,3 +378,44 @@ dterm_client_mark_closed :: proc(app: ^App_State, a: ^Agent_Thread, closed: bool
 	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return
 	dterm_client_meta(app.terms[a.term_slot], closed ? `{"closed":true}` : `{"closed":false}`)
 }
+
+// ── Hidden tabs ───────────────────────────────────────────────────────────────
+
+DTERM_PARK_AFTER_S :: f32(5)
+
+// A tab hidden for DTERM_PARK_AFTER_S keeps only its visible grid: its history (most of a
+// terminal's memory) lives in the daemon. Output still parses, so status, names and
+// notifications keep working. Shown again, it asks the daemon for a snapshot with the history.
+dterm_client_visibility :: proc(ts: ^Term_Session, visible: bool, now_sec: f32) {
+	if visible {
+		ts.dterm_seen_at = now_sec
+		if ts.dterm_parked {
+			ts.dterm_parked = false
+			dc_send(ts, .Resnap, nil)
+		}
+		return
+	}
+	if ts.dterm_parked || ts.master_fd < 0 do return
+	if ts.dterm_seen_at == 0 { // never shown since it was created here: start the clock now
+		ts.dterm_seen_at = max(now_sec, 0.001)
+		return
+	}
+	if now_sec - ts.dterm_seen_at >= DTERM_PARK_AFTER_S do dterm_client_park(ts)
+}
+
+dterm_client_park :: proc(ts: ^Term_Session) {
+	ts.dterm_parked = true
+	for &line in ts.sb_lines do delete(line)
+	delete(ts.sb_lines)
+	ts.sb_lines = {}
+	for &line in ts.sb_pool do delete(line)
+	delete(ts.sb_pool)
+	ts.sb_pool = {}
+	ts.scroll_offset = 0
+	term_screen_unring(&ts.primary)
+	term_screen_unring(&ts.alt)
+	term_screen_destroy(&ts.sync_snapshot)
+	ts.has_sync_snapshot = false
+	shrink(&ts.dterm_rx)
+	term_clear_selection(ts)
+}

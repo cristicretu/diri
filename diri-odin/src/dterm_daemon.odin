@@ -567,6 +567,8 @@ dt_handle_frames :: proc(t: ^Dterm) {
 			dt_apply_meta(t, string(payload))
 		case .Restart:
 			dt_restart(t)
+		case .Resnap:
+			dt_send_snapshot(t)
 		case .Snapshot, .Data, .Exit, .Fg, .Resize_Ack, .Info:
 		}
 		remove_range(&t.rx, 0, used)
@@ -1073,6 +1075,7 @@ dterm_service_start :: proc(sock_path, state_path: string) -> bool {
 		g_dterm.listen_fd = lfd
 	}
 	diri_fd_set_cloexec(g_dterm.listen_fd, 1)
+	posix.listen(posix.FD(g_dterm.listen_fd), 128) // every pane of a restored window may connect at once
 	fds: [2]posix.FD
 	if posix.pipe(&fds) != .OK do return false
 	g_dterm.wake_r, g_dterm.wake_w = i32(fds[0]), i32(fds[1])

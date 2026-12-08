@@ -1,8 +1,10 @@
 package diri
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -104,6 +106,8 @@ pump_until :: proc(ts: ^Term_Session, want: string, ms: int) -> bool {
 	return len(want) == 0
 }
 
+g_dterm_test_mu: sync.Mutex
+
 @(private = "file")
 daemon_term :: proc(id: string) -> ^Dterm {
 	for x in g_dterm.terms do if x.id == id do return x
@@ -126,6 +130,8 @@ scratch_dir :: proc(name: string) -> string {
 // and starts the program again in the directory it had moved to.
 @(test)
 test_dterm_reattach_and_reboot :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one daemon service per process
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	dir := scratch_dir("svc")
 	sock := fmt.aprintf("%s/d.sock", dir)
 	defer delete(sock)
@@ -219,6 +225,8 @@ test_dterm_reattach_and_reboot :: proc(t: ^testing.T) {
 // A daemon terminal's row: layout keeps its id; a terminal the layout never saw comes back as a row.
 @(test)
 test_dterm_layout_keeps_terminal_id :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one daemon service per process
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	doc := `{"version":1,"splits":[{"focused":1,"panes":[{"k":"chat","id":"t0"},{"k":"term","agent":"Shell","cwd":"/repo","project":"/repo","title":"Claude","ts":5,"dt":"dtabc"}],"tree":{"d":"row","r":0.4,"a":{"p":0},"b":{"p":1}}}],"active":{"split":0}}`
 	app := new(App_State)
 	defer free(app)
@@ -247,4 +255,53 @@ test_dterm_layout_keeps_terminal_id :: proc(t: ^testing.T) {
 	n := app.agent_count
 	layout_restore_from_bytes(app, transmute([]u8)string(doc))
 	testing.expect_value(t, app.agent_count, n)
+}
+
+// 20 hidden tabs: the app keeps only their visible grids; showing one brings its history back.
+@(test)
+test_dterm_hidden_tabs_drop_history :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one daemon service per process
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	dir := scratch_dir("park")
+	sock := fmt.aprintf("%s/d.sock", dir)
+	defer delete(sock)
+	argv := []cstring{"/bin/sh", "-c", "i=0; while [ $i -lt 3000 ]; do echo \"history line $i with some width to it ................\"; i=$((i+1)); done; echo end-of-output; sleep 60", nil}
+	g_dterm_test_argv = argv
+	defer g_dterm_test_argv = nil
+	g_dterm_client_watch = false
+	g_dterm_quitting = false
+	testing.expect(t, dterm_service_start(sock, ""), "service starts")
+	tsock := dterm_sock_path(sock, context.temp_allocator)
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	N :: 20
+	panes: [N]^Term_Session
+	{
+		context.allocator = mem.tracking_allocator(&track)
+		for i in 0 ..< N do panes[i] = attach(tsock, fmt.tprintf("dtp%d", i))
+		for p in panes do testing.expect(t, p != nil && pump_until(p, "end-of-output", 10000))
+		full := track.current_memory_allocated
+		for p in panes do dterm_client_visibility(p, false, 0) // starts the clock
+		for p in panes do dterm_client_visibility(p, false, 10)
+		parked := track.current_memory_allocated
+		fmt.printfln("dterm hidden tabs: %d terminals, app side %.1f MB shown, %.2f MB hidden (%.0f KB each)",
+			N, f64(full) / (1 << 20), f64(parked) / (1 << 20), f64(parked) / N / 1024)
+		testing.expect(t, parked * 10 < full, "hidden tabs keep under a tenth")
+		for p in panes do testing.expect(t, p.dterm_parked && len(p.sb_lines) == 0)
+
+		// Shown again: the history comes back from the daemon, identical to its copy.
+		p := panes[3]
+		dterm_client_visibility(p, true, 11)
+		testing.expect(t, pump_until(p, "history line 1500", 5000), "history is back")
+		testing.expect(t, len(p.sb_lines) >= TERM_SCROLLBACK_MAX - 1)
+		if dt := daemon_term("dtp3"); dt != nil do testing.expect(t, dterm_snapshots_equal(p, dt.ts), "same screen as the daemon's")
+		for &x in panes {
+			term_session_destroy(x) // closes the rows: the daemon ends them
+			x = nil
+		}
+	}
+	dterm_service_stop(true)
+	g_dterm_client_watch = true
 }

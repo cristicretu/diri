@@ -2111,6 +2111,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 		if a.kind != .Terminal do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
+		if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
 		_ = term_session_poll(ts, app.elapsed_sec)
 
 		a.term_agent = ts.agent_kind
@@ -7714,7 +7715,7 @@ bg_daemon_spawn_work :: proc "c" (_: rawptr) {
 	if fd < 0 {
 		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
-		if diri_spawn_detached_daemon(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate) == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(20)
 				fd = diri_uds_connect(csock)
@@ -8129,6 +8130,9 @@ main :: proc() {
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
 		}
+		if os.args[i] == "--daemon-relay" { // daemon_launchd.odin
+			os.exit(daemon_relay_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)
@@ -8141,7 +8145,7 @@ main :: proc() {
 			is_daemon = true
 		case "--daemon-stop":
 			is_daemon_stop = true
-		case "--daemon-status", "--daemon-upgrade", "--force", "--wait": // daemon_handoff.odin
+		case "--daemon-status", "--daemon-upgrade", "--force", "--wait", "--daemon-spawn": // daemon_handoff.odin, daemon_launchd.odin
 			daemon_cli_flags[arg] = true
 		case "--resume-handoff":
 			if i + 1 < len(os.args) {
@@ -8179,6 +8183,7 @@ main :: proc() {
 		delete(sock_path); delete(state_path); delete(log_path)
 		os.exit(code)
 	}
+	if daemon_cli_flags["--daemon-spawn"] do os.exit(daemon_spawn_cli(sock_path, state_path, log_path))
 	if is_daemon_stop || daemon_cli_flags["--daemon-status"] || daemon_cli_flags["--daemon-upgrade"] {
 		os.exit(daemon_cli_main(is_daemon_stop, sock_path, state_path, log_path))
 	}

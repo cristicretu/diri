@@ -237,6 +237,8 @@ Term_Session :: struct {
 	dterm_fails:         int,
 	dterm_retry_at:      f32,
 	dterm_dark:          i8,     // dark hint last told to the daemon (-1 unknown)
+	dterm_parked:        bool,   // hidden: only the visible grid is kept; the daemon has the history
+	dterm_seen_at:       f32,
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -643,7 +645,7 @@ term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
 // ── Screen Scrolling, Editing & Wide-Char-Safe Cell Writes ───────────────────
 
 term_push_scrollback_row :: proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) {
-	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows do return
+	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows || ts.dterm_parked do return
 	line := term_sb_take_line(ts, sc.cols)
 	copy(line[:], sc.cells[row_idx * sc.cols : (row_idx + 1) * sc.cols])
 	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX + TERM_SCROLLBACK_TRIM do term_sb_trim(ts)
@@ -664,7 +666,7 @@ term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
 			term_push_scrollback_row(ts, sc, k)
 		}
 		// Whole screen: move the window over the ring instead of copying every row up.
-		if term_screen_ring_scroll(sc, cnt, blank) do return
+		if !ts.dterm_parked && term_screen_ring_scroll(sc, cnt, blank) do return // parked: no 8-screen ring
 	}
 	for y := top; y <= bot - cnt; y += 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y + cnt) * sc.cols : (y + cnt + 1) * sc.cols])

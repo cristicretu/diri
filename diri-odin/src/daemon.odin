@@ -2367,6 +2367,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	if !dterm_service_start(sock_path, state_path) do fmt.eprintln("diri daemon: terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
 	defer dterm_service_stop(false)
 	dterm_catch_sigterm()
+	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
 
 	poll_fds: [128]i32

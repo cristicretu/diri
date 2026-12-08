@@ -902,7 +902,7 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 		}
 		break
 	}
-	if diri_spawn_detached_daemon(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 {
+	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 {
 		fmt.eprintln("Couldn't start the new daemon; the app starts one when it opens.")
 		return 1
 	}
