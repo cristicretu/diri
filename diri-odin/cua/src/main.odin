@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:thread"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -103,6 +104,10 @@ main :: proc() {
 	case "bench":
 		run_parallel_bench()
 		return
+
+	case "selftest-cursor":
+		run_cursor_selftest()
+		return
 	}
 
 	reg: Surface_Registry
@@ -112,11 +117,28 @@ main :: proc() {
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 
+	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
+	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
+	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
+
 	ctx := Mcp_Context{reg = &reg, sm = &sm}
 
 	switch cmd {
 	case "mcp":
-		mcp_run_stdio(&ctx)
+		if cua_hal_gui_session_available() {
+			// AppKit (the agent cursor) needs the main thread's run loop; MCP stdio moves to a
+			// worker. The loop sleeps in the kernel while idle.
+			worker := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Mcp_Context) {
+				mcp_run_stdio(c)
+				cua_hal_overlay_quit_main_loop()
+			})
+			cua_hal_overlay_run_main_loop()
+			thread.join(worker)
+			thread.destroy(worker)
+		} else {
+			sm.overlay_on = false
+			mcp_run_stdio(&ctx)
+		}
 		ab_shutdown()
 
 	case "call":

@@ -2,7 +2,9 @@ package diri
 
 // Diri's tools for Gemini chats (the `agy` CLI).
 //
-// agy has no per-session MCP flag: `--settings` rejects "mcpServers", and the only way to add a
+// Local Gemini turns now run `agy acp` and pass these servers in session/new (gemini_acp.odin), so
+// agy_turn_prepare no longer calls agy_mcp_ensure; the registration below is kept for an `agy -p`
+// path. Under `agy -p`, agy has no per-session MCP flag: `--settings` rejects "mcpServers", and the only way to add a
 // server is `agy mcp add`, which writes the user config ~/.gemini/config/mcp_config.json. agy
 // starts stdio servers with its own environment plus the entry's "env" (checked with a probe
 // server under a scratch HOME, agy 1.5.26), so two fixed entries cover every session:
@@ -39,10 +41,6 @@ Agy_Mcp_Cache :: struct {
 
 g_agy_mcp_cache: Agy_Mcp_Cache
 
-// Tests never register against the real HOME: under `odin test` agy_turn_prepare registers only
-// when a test sets this scratch HOME.
-g_agy_mcp_test_home: string
-
 agy_mcp_config_path :: proc(home: string, allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/.gemini/config/mcp_config.json", strings.trim_right(home, "/"), allocator = allocator)
 }
@@ -56,10 +54,11 @@ agy_mcp_desired :: proc(exe, cua_bin: string, allocator := context.temp_allocato
 	if len(cua_bin) > 0 {
 		cua_args := make([]string, 1, allocator)
 		cua_args[0] = "mcp"
-		cua_env := make([]string, 3, allocator)
+		cua_env := make([]string, 4, allocator)
 		cua_env[0] = "CUA_DRIVER_EMBEDDED=1"
 		cua_env[1] = "CUA_DRIVER_RS_TELEMETRY_ENABLED=0"
 		cua_env[2] = fmt.aprintf("CUA_DRIVER_HOST_BUNDLE_ID=%s", CUA_HOST_BUNDLE_ID, allocator = allocator)
+		cua_env[3] = fmt.aprintf("%s=%s", CUA_TINT_ENV, cua_tint_for_agent(.Agy), allocator = allocator)
 		append(&out, Agy_Mcp_Server{name = CUA_MCP_SERVER_NAME, command = cua_bin, args = cua_args, env = cua_env})
 	}
 	return out[:]
@@ -157,24 +156,12 @@ agy_mcp_ensure :: proc(agy_bin, home: string, servers: []Agy_Mcp_Server, env: []
 	return added, true
 }
 
-// Called on a local Gemini turn just before spawn. Registers the servers, then runs agy through
-// `/usr/bin/env` with the session's DIRI_* variables so the `diri` server agy starts inherits them.
-// The values travel as separate argv entries, never through a shell.
+// Called on a local Gemini turn just before spawn: runs agy through `/usr/bin/env` with the
+// session's DIRI_* variables. The values travel as separate argv entries, never through a shell.
+// It no longer registers the servers: `agy acp` takes them per session (gemini_acp.odin), and a
+// user-config entry loads after the session opens, racing the first prompt.
 agy_turn_prepare :: proc(argv: ^[dynamic]cstring, env_pairs: []Mcp_Env_Pair) {
 	if argv == nil || len(argv) == 0 || argv[0] == nil do return
-	agy_bin := string(argv[0])
-	if !strings.contains_rune(agy_bin, '/') do agy_bin = workspace_find_bin(agy_bin)
-	home := os.get_env("HOME", context.temp_allocator)
-	env: []string
-	if ODIN_TEST {
-		home = g_agy_mcp_test_home
-		env = []string{fmt.tprintf("HOME=%s", home), "PATH=/usr/bin:/bin"}
-	}
-	if len(agy_bin) > 0 && len(home) > 0 {
-		cua_bin, _ := computer_use_discover_binary("", context.temp_allocator)
-		exe := mcp_resolve_exe_path("", context.temp_allocator)
-		_, _ = agy_mcp_ensure(agy_bin, home, agy_mcp_desired(exe, cua_bin), env)
-	}
 	pre := make([dynamic]cstring, 0, len(env_pairs) + 1, context.temp_allocator)
 	append(&pre, cstring("/usr/bin/env"))
 	for p in env_pairs {
@@ -239,7 +226,7 @@ test_agy_mcp_registers_once_and_on_move :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(lines), 2)
 	if len(lines) == 2 {
 		testing.expect_value(t, lines[0], fmt.tprintf("HOME=%s mcp add diri -- /Apps/Diri Odin.app/Contents/MacOS/diri-odin --mcp", home))
-		testing.expect_value(t, lines[1], fmt.tprintf("HOME=%s mcp add --env CUA_DRIVER_EMBEDDED=1 --env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 --env CUA_DRIVER_HOST_BUNDLE_ID=%s diri-computer-use -- /Apps/cua/diri-cua mcp", home, CUA_HOST_BUNDLE_ID))
+		testing.expect_value(t, lines[1], fmt.tprintf("HOME=%s mcp add --env CUA_DRIVER_EMBEDDED=1 --env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 --env CUA_DRIVER_HOST_BUNDLE_ID=%s --env DIRI_CUA_TINT=%s diri-computer-use -- /Apps/cua/diri-cua mcp", home, CUA_HOST_BUNDLE_ID, cua_tint_for_agent(.Agy)))
 	}
 
 	// Every later turn: cached, no agy run.
@@ -248,9 +235,9 @@ test_agy_mcp_registers_once_and_on_move :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(agy_test_log_lines(home)), 2)
 
 	// New daemon (empty cache), config as agy wrote it: parsed, still no agy run.
-	written := `{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"},` +
+	written := strings.concatenate({`{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"},` +
 		`"diri":{"command":"/Apps/Diri Odin.app/Contents/MacOS/diri-odin","args":["--mcp"],"disabled":false},` +
-		`"diri-computer-use":{"command":"/Apps/cua/diri-cua","args":["mcp"],"env":{"CUA_DRIVER_EMBEDDED":"1","CUA_DRIVER_RS_TELEMETRY_ENABLED":"0","CUA_DRIVER_HOST_BUNDLE_ID":"com.dirijor.diri"}}}}`
+		`"diri-computer-use":{"command":"/Apps/cua/diri-cua","args":["mcp"],"env":{"CUA_DRIVER_EMBEDDED":"1","CUA_DRIVER_RS_TELEMETRY_ENABLED":"0","CUA_DRIVER_HOST_BUNDLE_ID":"com.dirijor.diri","DIRI_CUA_TINT":"`, cua_tint_for_agent(.Agy), `"}}}}`}, context.temp_allocator)
 	_ = os.write_entire_file(cfg_path, transmute([]u8)written)
 	delete(g_agy_mcp_cache.fingerprint)
 	g_agy_mcp_cache = {}
@@ -310,7 +297,7 @@ test_agy_turn_prepare_child_sees_session_env :: proc(t: ^testing.T) {
 	argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
 	append(&argv, cstring("/bin/sh"), cstring("-c"), cstring(`printf '%s|%s' "$DIRI_SOCKET" "$DIRI_SESSION_ID"`), nil)
 	pairs := []Mcp_Env_Pair{{"DIRI_SOCKET", "/tmp/odin d.sock"}, {"DIRI_SESSION_ID", "t-agy"}}
-	agy_turn_prepare(&argv, pairs) // /bin/sh has a '/': resolves, but no test HOME, so no registration
+	agy_turn_prepare(&argv, pairs)
 	pid, out_fd, err_fd: i32 = -1, -1, -1
 	testing.expect_value(t, diri_proc_spawn_argv(raw_data(argv), "", &pid, &out_fd, &err_fd), 0)
 	buf: [256]u8

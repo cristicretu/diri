@@ -26,13 +26,15 @@ fi
 if [[ ! -f build/cua_shims.a \
    || shims/cua_shims.h -nt build/cua_shims.a \
    || shims/macos_cua_shim.m -nt build/cua_shims.a \
+   || shims/macos_cua_overlay.m -nt build/cua_shims.a \
    || shims/sim_cua_shim.m -nt build/cua_shims.a \
    || shims/llama_cua_shim.c -nt build/cua_shims.a ]]; then
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_shim.m -o build/macos_cua_shim.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
     clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
     rm -f build/cua_shims.a
-    ar rcs build/cua_shims.a build/macos_cua_shim.o build/sim_cua_shim.o build/llama_cua_shim.o
+    ar rcs build/cua_shims.a build/macos_cua_shim.o build/macos_cua_overlay.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
 odin build src "${opt_flag}" \

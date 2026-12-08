@@ -100,7 +100,6 @@ Acp_Run :: struct {
 	set_mode:       string, // sent as session/set_mode before the prompt ("" = none)
 	use_fresh:      bool,   // the prompt goes to a new session (fresh_prompt)
 	denied:         bool,   // a tool was refused this turn
-	prompt_due_ms:  i64,    // Gemini: the prompt waits until then for agy's MCP servers (gemini_acp.odin)
 }
 
 @(private = "file")
@@ -279,7 +278,13 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		json_write_str(&sb, r.mcp_cua)
 		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
-		strings.write_string(&sb, "}]}")
+		strings.write_string(&sb, "}")
+		if r.provider == .Gemini {
+			strings.write_string(&sb, `,{"name":"` + CUA_TINT_ENV + `","value":`)
+			json_write_str(&sb, cua_tint_for_agent(.Agy))
+			strings.write_string(&sb, "}")
+		}
+		strings.write_string(&sb, "]}")
 	}
 	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)
@@ -370,8 +375,6 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 	case r.phase < .Set_Mode && len(r.set_mode) > 0:
 		r.phase = .Set_Mode
 		r.session_req_id = acp_request(job, "session/set_mode", params(r, "modeId", r.set_mode))
-	case r.provider == .Gemini && r.prompt_due_ms == 0:
-		r.prompt_due_ms = acp_now_ms() + GEMINI_MCP_SETTLE_MS // sent by acp_job_tick
 	case:
 		acp_send_prompt(job, r.use_fresh ? r.fresh_prompt : r.prompt)
 	}
@@ -1014,9 +1017,6 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.acp
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := acp_now_ms()
-	if r.prompt_due_ms > 0 && now >= r.prompt_due_ms && r.phase != .Prompt && r.phase != .Closing && !r.completed {
-		acp_after_session(job)
-	}
 	late := (r.phase == .Closing && now - r.close_at_ms > ACP_CLOSE_GRACE_MS) ||
 		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > ACP_CANCEL_GRACE_MS)
 	if late {
@@ -1075,7 +1075,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(r.phase), r.next_id, r.init_id, r.session_req_id, r.prompt_id)
 	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.completed, r.killed, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
-	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"prompt_due":%d`, r.use_fresh, r.denied, r.prompt_due_ms)
+	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v`, r.use_fresh, r.denied)
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
@@ -1135,7 +1135,6 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.set_mode = strings.clone(json_obj_str(a, "set_mode", ""))
 	r.use_fresh = json_obj_bool(a, "use_fresh", false)
 	r.denied = json_obj_bool(a, "denied", false)
-	r.prompt_due_ms = json_obj_i64(a, "prompt_due", 0)
 	r.next_id = json_obj_int(a, "next_id", 0)
 	r.init_id = json_obj_int(a, "init_id", 0)
 	r.session_req_id = json_obj_int(a, "session_req_id", 0)

@@ -640,12 +640,13 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	port, perr := ab_ensure()
 	if len(perr) > 0 do return "", "", perr
 
-	body, _, ok := cdp_http_request("127.0.0.1", port, "PUT", "/json/new?about:blank", "", "", 2000, context.temp_allocator)
-	if !ok do return "", "", "the agent browser refused to open a tab"
-	val, jerr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
-	if jerr != .None do return "", "", "unexpected reply when opening a tab"
-	obj, _ := val.(json.Object)
-	t := ab_tab_register(cdp_json_str(obj, "id"), cdp_json_str(obj, "webSocketDebuggerUrl"), true)
+	// Target.createTarget background:true, shared with cua_open's Chrome path:
+	// the tab is never selected, so an attached headed browser stays put too.
+	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator)
+	if !ok || len(info.ws_url) == 0 do return "", "", "the agent browser refused to open a tab"
+	tid := info.ws_url
+	if sl := strings.last_index_byte(tid, '/'); sl >= 0 do tid = tid[sl + 1:]
+	t := ab_tab_register(tid, info.ws_url, true)
 
 	// The init script only applies with the Page domain enabled.
 	_, _ = ab_call(t, "Page.enable")
@@ -656,6 +657,18 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	snap, sok := ab_snapshot(t)
 	if !sok do return "", t.surface_id, "could not read the page"
 	return ab_render_after(t, snap, find, max_chars, true, allocator), t.surface_id, ""
+}
+
+// A URL or bare host name ("cretu.dev"), as opposed to a file path.
+ab_is_web_target :: proc(s: string) -> bool {
+	u := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if len(u) == 0 do return false
+	if strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") do return true
+	if strings.contains(u, "://") || strings.has_prefix(u, "/") || strings.has_prefix(u, "~") || strings.has_prefix(u, ".") do return false
+	if strings.contains_any(u, " \t") do return false
+	host := u
+	if sl := strings.index_byte(host, '/'); sl >= 0 do host = host[:sl]
+	return strings.contains(host, ".") || strings.has_prefix(host, "localhost")
 }
 
 ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
@@ -721,7 +734,27 @@ Ab_Act_Report :: struct {
 }
 
 // Runs a batch of steps in the tab, waits for loads, and returns what changed.
-ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+// The lane whose cursor moves during the current ab_act (nil outside it).
+@(private = "file")
+g_ab_lane: struct {
+	sm:   ^Session_Manager,
+	sess: ^Agent_Session,
+}
+
+// Moves the agent's cursor in the page (the in-tab cursor that screenshots
+// show; a headless tab has no window for the desktop overlay to sit over)
+// and records the motion like every other surface does.
+@(private = "file")
+ab_cursor :: proc(t: ^Ab_Tab, kind: Motion_Kind, nx, ny: f64, label: string) {
+	if g_ab_lane.sm == nil || g_ab_lane.sess == nil do return
+	ev := session_record_motion(g_ab_lane.sm, g_ab_lane.sess, kind, f32(nx), f32(ny), {}, label)
+	if t.conn.open do cdp_inject_cursor_motion(&t.conn, &ev)
+}
+
+ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: int, allocator := context.allocator, sm: ^Session_Manager = nil, sess: ^Agent_Session = nil) -> (text: string, err: string) {
+	g_ab_lane.sm = sm
+	g_ab_lane.sess = sess
+	defer g_ab_lane = {}
 	t := ab_tab_for_surface(surface_id)
 	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 
@@ -770,15 +803,18 @@ ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
 
 // Scrolls the element into view and returns its centre in CSS pixels.
 @(private = "file")
-ab_locate :: proc(t: ^Ab_Tab, ref: string) -> (x, y: f64, err: string) {
-	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2) + ',' + r.width + ',' + r.height; }})()`, ab_ref_js(ref))
+ab_locate :: proc(t: ^Ab_Tab, ref: string, kind := Motion_Kind.Click) -> (x, y: f64, err: string) {
+	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight; }})()`, ab_ref_js(ref))
 	v, ok := ab_eval(t, expr)
 	if !ok do return 0, 0, "page is loading; try again"
 	if v == "missing" do return 0, 0, fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
 	parts := strings.split(v, ",", context.temp_allocator)
-	if len(parts) < 4 do return 0, 0, "could not locate element"
+	if len(parts) < 6 do return 0, 0, "could not locate element"
 	x = strconv.parse_f64(parts[0]) or_else 0
 	y = strconv.parse_f64(parts[1]) or_else 0
+	vw := strconv.parse_f64(parts[4]) or_else 1280
+	vh := strconv.parse_f64(parts[5]) or_else 900
+	ab_cursor(t, kind, x / max(vw, 1), y / max(vh, 1), strings.trim_prefix(ref, "@"))
 	w := strconv.parse_f64(parts[2]) or_else 0
 	h := strconv.parse_f64(parts[3]) or_else 0
 	if w <= 0 || h <= 0 do return 0, 0, "zero-size"
@@ -890,6 +926,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		if has_ref {
 			// Select the current contents so insertText replaces them; selects take a value directly.
+			_, _, _ = ab_locate(t, ref, .Fill) // moves the cursor to the field
 			focus := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); if (e.tagName === 'SELECT') {{ const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }})()`, ab_ref_js(ref), ab_json_quote(a.text))
 			v, ok := ab_eval(t, focus)
 			if !ok do return "page is loading; try again"

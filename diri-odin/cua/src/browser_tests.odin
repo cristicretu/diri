@@ -182,7 +182,7 @@ test_tool_list_is_prescriptive_and_calls_are_timed :: proc(t: ^testing.T) {
 	meta := rv.(json.Object)["result"].(json.Object)["_meta"].(json.Object)
 	_, has_ms := meta["diri.cua/ms"]
 	testing.expect(t, has_ms, "every call reports its wall time")
-	testing.expect(t, meta["diri.cua/bytes"].(json.Integer) > 0)
+	testing.expect(t, meta["diri.cua/bytes"].(json.Float) > 0)
 }
 
 @(test)

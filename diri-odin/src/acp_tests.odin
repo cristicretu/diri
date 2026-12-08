@@ -40,7 +40,8 @@ acp_test_daemon :: proc(d: ^Daemon, model: string) {
 @(private = "file")
 acp_test_cleanup :: proc(d: ^Daemon) {
 	for &j in d.jobs {
-		if j.pid > 0 do diri_proc_kill_group(j.pid)
+		// A reaped pid may already belong to another test's agent: kill only live ones.
+		if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
@@ -274,6 +275,10 @@ test_acp_missing_agent_reports_install :: proc(t: ^testing.T) {
 @(test)
 test_acp_update_mapping_and_malformed_lines :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	// Same thread id ("t-acp") and approval hooks as the other ACP tests: one at a time, or a
+	// parallel turn's plan replaces this thread's todos between clear and append.
+	acp_test_lock_dirs("/nonexistent-diri-acp")
+	defer acp_test_unlock_dirs()
 	d: Daemon
 	acp_test_daemon(&d, "acp:cursor")
 	defer acp_test_cleanup(&d)

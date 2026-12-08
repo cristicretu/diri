@@ -24,6 +24,7 @@ Ca_Mark :: struct {
 	speed:    f32, // phase rate multiplier (Connecting runs at 0.55)
 	q0, q1:   i32, // the loader's quads in the frame's draw list
 	dl:       uintptr, // which draw list (only the frame's main one is hosted)
+	key:      u64, // owner (a sidebar row's thread id hash); 0 = keyed by draw order
 }
 
 // What the platform receives (matches DiriMark in platform.h).
@@ -31,12 +32,17 @@ Ca_Mark_Out :: struct {
 	cx, cy, dot, gap: f32,
 	r, g, b, a:       f32,
 	speed:            f32,
+	key:              u64, // the platform keeps one layer per key across frames
 }
 
 g_ca_marks: [CA_MARKS_MAX]Ca_Mark
 g_ca_mark_count: int
 g_ca_marks_unhosted: int // loaders this frame that still need animation frames
 g_ca_marks_force := false // tests and benches: host without a window
+g_ca_marks_test_view := false // tests: also hand marks to diri_os_marks_test_attach's view
+// Owner of the loaders drawn next (sbg_draw_row sets it to the row's thread id), so a row's layer
+// follows the row when rows above it are inserted, removed or reordered.
+g_ca_mark_key: u64
 
 ca_marks_frame_begin :: proc() {
 	g_ca_mark_count = 0
@@ -49,7 +55,7 @@ ca_mark_record :: proc(dl: ^Draw_List, q0: i32, cx, cy, dot, gap, speed: f32, co
 		if dl.count > q0 do g_ca_marks_unhosted += 1
 		return
 	}
-	g_ca_marks[g_ca_mark_count] = Ca_Mark{cx = cx, cy = cy, dot = dot, gap = gap, color = color, speed = speed, q0 = q0, q1 = dl.count, dl = uintptr(dl)}
+	g_ca_marks[g_ca_mark_count] = Ca_Mark{cx = cx, cy = cy, dot = dot, gap = gap, color = color, speed = speed, q0 = q0, q1 = dl.count, dl = uintptr(dl), key = g_ca_mark_key}
 	g_ca_mark_count += 1
 }
 
@@ -68,15 +74,22 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 			continue
 		}
 		for qi in m.q0 ..< m.q1 do main.quads[qi].a = 0
-		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = m.color[0], g = m.color[1], b = m.color[2], a = m.color[3], speed = m.speed}
+		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = m.color[0], g = m.color[1], b = m.color[2], a = m.color[3], speed = m.speed, key = m.key != 0 ? m.key : (u64(1) << 63) | u64(mi)}
 		n += 1
 	}
-	if !g_ca_marks_force do diri_os_marks_set(raw_data(out[:]), i32(n))
+	if !g_ca_marks_force || g_ca_marks_test_view do diri_os_marks_set(raw_data(out[:]), i32(n))
 	g_ca_mark_hosted_last = n
 	return g_ca_marks_unhosted > 0
 }
 
 g_ca_mark_hosted_last: int // for tests and benches
+
+// A thread's mark key: its id hashed, never 0 (0 means "no owner").
+ca_mark_key_for :: proc(id: string) -> u64 {
+	h: u64 = 14695981039346656037
+	for b in transmute([]u8)id do h = (h ~ u64(b)) * 1099511628211
+	return h == 0 ? 1 : h & ~(u64(1) << 63)
+}
 
 @(private = "file")
 ca_mark_hostable :: proc(dl: ^Draw_List, m: ^Ca_Mark) -> bool {

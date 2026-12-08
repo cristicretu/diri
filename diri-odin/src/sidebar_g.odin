@@ -1621,6 +1621,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	a := &app.agents[idx]
 	c := &app.sbg
 	rad := r.h * 0.5
+	g_ca_mark_key = ca_mark_key_for(string(a.id_buf[:a.id_len])) // ca_marks.odin: the row's spinner layer follows the thread
+	defer g_ca_mark_key = 0
 	if lifted > 0.01 {
 		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
 		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})

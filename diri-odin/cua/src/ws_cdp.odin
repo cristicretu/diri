@@ -768,7 +768,6 @@ cdp_extract_object_id :: proc(raw_json: string) -> (string, bool) {
 
 // Injects a tiny, GPU-composited Shadow-DOM multiplayer agent cursor inside the
 // specific Chrome tab — smooth CSS spring glide + click ripple + auto-fade idle (0% CPU).
-@(private = "file")
 cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 	if conn == nil || ev == nil do return
 	r := (ev.rgba >> 24) & 0xFF
@@ -786,6 +785,7 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 			host = document.createElement('div');
 			host.id = '__diri_cua_cursor';
 			host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+			host.setAttribute('aria-hidden', 'true'); // keep it out of the AX tree the agent reads
 			const sh = host.attachShadow({mode:'open'});
 			sh.innerHTML = '<style>.p{position:fixed;top:0;left:0;will-change:transform,opacity;transition:transform 190ms cubic-bezier(.22,1,.36,1),opacity 220ms ease;display:flex;align-items:flex-start;gap:4px}.pill{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap}.ring{position:fixed;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:999px;border:2px solid currentColor;opacity:0;transform:scale(.4);pointer-events:none;transition:transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease}</style><div class="p"><svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="pill"></span></div><div class="ring"></div>';
 			document.documentElement.appendChild(host);

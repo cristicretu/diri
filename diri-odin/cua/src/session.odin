@@ -31,12 +31,15 @@ Agent_Session :: struct {
 	arenas:        [2]mem.Arena,
 	snaps:         [2]Ui_Snapshot,
 	curr_idx:      int,
+
+	focus_note:    string, // set when an app came to the front during the running batch (heap)
 }
 
 Session_Manager :: struct {
 	sessions:    [MAX_SESSIONS]Agent_Session,
 	motion_log:  [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
 	overlay_on:  bool,
+	tint:        u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
 }
 
 session_manager_init :: proc(sm: ^Session_Manager, enable_overlay := true) {
@@ -83,7 +86,7 @@ session_acquire :: proc(
 	agent_id: string,
 ) -> (sess: ^Agent_Session, err_msg: string) {
 	if len(surface_id) == 0 do return nil, "surface_id is required"
-	eff_agent := len(agent_id) > 0 ? agent_id : "agent-0"
+	eff_agent := len(agent_id) > 0 ? agent_id : DEFAULT_AGENT_ID
 
 	if existing := session_find_by_surface(sm, surface_id); existing != nil {
 		if existing.agent_id == eff_agent {
@@ -109,7 +112,7 @@ session_acquire :: proc(
 	s.slot = u32(free_slot)
 	s.agent_id = strings.clone(eff_agent)
 	s.surface_id = strings.clone(surface_id)
-	s.rgba = agent_color_for_slot(s.slot)
+	s.rgba = sm.tint != 0 ? sm.tint : CURSOR_NEUTRAL_RGBA
 	s.last_x = 0.5
 	s.last_y = 0.5
 
@@ -128,6 +131,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	if !s.active do return
 	delete(s.agent_id)
 	delete(s.surface_id)
+	delete(s.focus_note)
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
 	s^ = {}
@@ -233,6 +237,19 @@ Batch_Report :: struct {
 	diff_text:     string,
 	diff_stats:    Ui_Diff_Stats,
 	error_msg:     string,
+	foreground:    string, // what came to the front, and whether it was undone ("" = nothing did)
+}
+
+// Records that an app came to the front during this session's action (kept until the batch reports it).
+session_note_focus :: proc(s: ^Agent_Session, note: string) {
+	if s == nil || len(note) == 0 do return
+	if len(s.focus_note) == 0 {
+		s.focus_note = strings.clone(note)
+		return
+	}
+	joined := strings.concatenate({s.focus_note, " ", note})
+	delete(s.focus_note)
+	s.focus_note = joined
 }
 
 // Executes an atomic batch of actions on `surface_id`, emitting cursor telemetry
@@ -290,6 +307,11 @@ session_act_batch :: proc(
 	}
 	report.diff_text = diff_text
 	report.diff_stats = dstats
+	if len(s.focus_note) > 0 {
+		report.foreground = strings.clone(s.focus_note, allocator)
+		delete(s.focus_note)
+		s.focus_note = ""
+	}
 	report.elapsed_ms = time.duration_milliseconds(time.since(t0))
 	return report
 }

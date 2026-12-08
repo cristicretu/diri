@@ -21,7 +21,7 @@ static void copy_cstr(char *dst, size_t cap, NSString *src) {
     strlcpy(dst, utf8, cap);
 }
 
-static bool cua_window_bounds(uint32_t window_id, CGRect *out_rect) {
+bool cua_window_bounds(uint32_t window_id, CGRect *out_rect) {
     if (!out_rect) return false;
     CFArrayRef list = CGWindowListCopyWindowInfo(
         kCGWindowListOptionIncludingWindow,
@@ -348,6 +348,30 @@ static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double dead
     return found;
 }
 
+// Private but stable since 10.x (used by every window manager): AX element -> CGWindowID.
+extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *out);
+
+// Returns a +1 AX window of `app` whose CGWindowID is `window_id`, or NULL.
+static AXUIElementRef ax_window_for_id(AXUIElementRef app, uint32_t window_id) {
+    if (!app || window_id == 0) return NULL;
+    CFTypeRef wins = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &wins) != kAXErrorSuccess || !wins) return NULL;
+    AXUIElementRef found = NULL;
+    if (CFGetTypeID(wins) == CFArrayGetTypeID()) {
+        CFArrayRef arr = (CFArrayRef)wins;
+        for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+            AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+            CGWindowID wid = 0;
+            if (_AXUIElementGetWindow(w, &wid) == kAXErrorSuccess && wid == window_id) {
+                found = (AXUIElementRef)CFRetain(w);
+                break;
+            }
+        }
+    }
+    CFRelease(wins);
+    return found;
+}
+
 int32_t cua_hal_read_ax_tree(
     int32_t pid,
     uint32_t window_id,
@@ -360,19 +384,24 @@ int32_t cua_hal_read_ax_tree(
     @autoreleasepool {
         AXUIElementRef app = AXUIElementCreateApplication(pid);
         if (!app) return 0;
+        cua_ax_enable_web_tree(app, pid);
 
         CGRect win_rect = CGRectMake(0, 0, 1280, 800);
         cua_window_bounds(window_id, &win_rect);
 
         AXUIElementRef root = app;
         CFTypeRef win_ref = NULL;
-        if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+        // Read the requested window, not whichever one has focus: the target is usually in
+        // the background, and its focused window may be another document entirely.
+        AXUIElementRef exact = ax_window_for_id(app, window_id);
+        if (exact) {
+            win_ref = exact;
+            root = exact;
+        } else if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
         } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
         }
-
-        cua_ax_enable_web_tree(app, pid);
 
         AxWalkCtx ctx;
         ctx.skip = NULL;
@@ -646,204 +675,4 @@ bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, flo
         CFRelease(up);
     }
     return true;
-}
-
-// ── GPU-Composited Agent Cursor Overlay (CALayer + CASpringAnimation, 0% Idle CPU) ─
-
-#define CUA_MAX_OVERLAY_CURSORS 10
-
-@interface CuaCursorNode : NSObject
-@property (strong) CALayer      *container;
-@property (strong) CAShapeLayer *pointer;
-@property (strong) CALayer      *pillBg;
-@property (strong) CATextLayer  *pillText;
-@property (strong) CAShapeLayer *ripple;
-@property (strong) CAShapeLayer *highlight;
-@end
-
-@implementation CuaCursorNode
-@end
-
-static NSWindow          *g_overlay_win = nil;
-static CuaCursorNode     *g_cursors[CUA_MAX_OVERLAY_CURSORS];
-
-static void ensure_overlay_window_on_main(void) {
-    if (g_overlay_win) return;
-    if (!NSApp) return; // Headless CLI without NSApplication: skip overlay safely
-    NSScreen *screen = [NSScreen mainScreen];
-    if (!screen) return;
-
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:screen.frame
-                                              styleMask:NSWindowStyleMaskBorderless
-                                                backing:NSBackingStoreBuffered
-                                                  defer:NO];
-    w.opaque = NO;
-    w.backgroundColor = [NSColor clearColor];
-    w.ignoresMouseEvents = YES; // 100% click-through: never blocks user mouse!
-    w.hasShadow = NO;
-    w.level = NSScreenSaverWindowLevel;
-    w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                           NSWindowCollectionBehaviorStationary |
-                           NSWindowCollectionBehaviorIgnoresCycle;
-    w.contentView.wantsLayer = YES;
-    w.contentView.layer.masksToBounds = NO;
-    [w orderFrontRegardless];
-    g_overlay_win = w;
-}
-
-static CuaCursorNode *ensure_cursor_slot(uint32_t slot, CGColorRef accent) {
-    uint32_t idx = slot % CUA_MAX_OVERLAY_CURSORS;
-    if (!g_cursors[idx]) {
-        CuaCursorNode *node = [CuaCursorNode new];
-        CALayer *root = g_overlay_win.contentView.layer;
-
-        // Target bounding-box highlight (subtle crisp outline)
-        CAShapeLayer *hl = [CAShapeLayer layer];
-        hl.fillColor = [[NSColor clearColor] CGColor];
-        hl.lineWidth = 1.5;
-        hl.opacity = 0.0f;
-        [root addSublayer:hl];
-        node.highlight = hl;
-
-        // Expanding click ripple ring
-        CAShapeLayer *rip = [CAShapeLayer layer];
-        rip.bounds = CGRectMake(0, 0, 28, 28);
-        rip.path = CGPathCreateWithEllipseInRect(rip.bounds, NULL);
-        rip.fillColor = [[NSColor clearColor] CGColor];
-        rip.lineWidth = 2.0;
-        rip.opacity = 0.0f;
-        [root addSublayer:rip];
-        node.ripple = rip;
-
-        // Pointer + multiplayer pill container
-        CALayer *cont = [CALayer layer];
-        cont.bounds = CGRectMake(0, 0, 120, 32);
-        cont.anchorPoint = CGPointMake(0.0, 1.0); // Top-left hotspot
-        cont.opacity = 0.0f;
-
-        // Crisp vector cursor path
-        CGMutablePathRef path = CGPathCreateMutable();
-        CGPathMoveToPoint(path, NULL, 0, 32);
-        CGPathAddLineToPoint(path, NULL, 0, 12);
-        CGPathAddLineToPoint(path, NULL, 6, 17);
-        CGPathAddLineToPoint(path, NULL, 13, 15);
-        CGPathCloseSubpath(path);
-
-        CAShapeLayer *ptr = [CAShapeLayer layer];
-        ptr.path = path;
-        ptr.strokeColor = [[NSColor whiteColor] CGColor];
-        ptr.lineWidth = 1.5;
-        ptr.lineJoin = kCALineJoinRound;
-        ptr.shadowColor = [[NSColor blackColor] CGColor];
-        ptr.shadowOpacity = 0.28f;
-        ptr.shadowRadius = 3.0f;
-        ptr.shadowOffset = CGSizeMake(0, -1);
-        CGPathRelease(path);
-        [cont addSublayer:ptr];
-
-        CALayer *pill = [CALayer layer];
-        pill.frame = CGRectMake(14, 4, 72, 18);
-        pill.cornerRadius = 5.0;
-        [cont addSublayer:pill];
-
-        CATextLayer *txt = [CATextLayer layer];
-        txt.frame = CGRectMake(5, 2, 62, 14);
-        txt.fontSize = 10.5;
-        txt.contentsScale = [[NSScreen mainScreen] backingScaleFactor] ?: 2.0;
-        txt.foregroundColor = [[NSColor whiteColor] CGColor];
-        txt.truncationMode = kCATruncationEnd;
-        [pill addSublayer:txt];
-
-        [root addSublayer:cont];
-        node.container = cont;
-        node.pointer = ptr;
-        node.pillBg = pill;
-        node.pillText = txt;
-        g_cursors[idx] = node;
-    }
-
-    CuaCursorNode *node = g_cursors[idx];
-    node.pointer.fillColor = accent;
-    node.pillBg.backgroundColor = accent;
-    node.ripple.strokeColor = accent;
-    node.highlight.strokeColor = accent;
-    return node;
-}
-
-void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) {
-    if (!ev) return;
-    CuaCursorOverlayEvent copy_ev = *ev;
-
-    // Only animate when a GUI Cocoa RunLoop is active; never block headless MCP stdio!
-    if (!NSApp) return;
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        ensure_overlay_window_on_main();
-        if (!g_overlay_win) return;
-
-        CGFloat r = ((copy_ev.rgba >> 24) & 0xFF) / 255.0;
-        CGFloat g = ((copy_ev.rgba >> 16) & 0xFF) / 255.0;
-        CGFloat b = ((copy_ev.rgba >> 8)  & 0xFF) / 255.0;
-        NSColor *col = [NSColor colorWithRed:r green:g blue:b alpha:1.0];
-        CuaCursorNode *node = ensure_cursor_slot(copy_ev.agent_slot, col.CGColor);
-
-        if (copy_ev.kind == CUA_MOTION_HIDE) {
-            node.container.opacity = 0.0f;
-            node.highlight.opacity = 0.0f;
-            return;
-        }
-
-        NSScreen *screen = [NSScreen mainScreen];
-        CGFloat sh = screen ? screen.frame.size.height : 900.0;
-        CGPoint dst = CGPointMake(copy_ev.screen_x, sh - copy_ev.screen_y);
-
-        NSString *lbl = copy_ev.agent_label[0] ? [NSString stringWithUTF8String:copy_ev.agent_label] : @"Agent";
-        node.pillText.string = lbl;
-
-        // Spring-glided position animation runs purely on WindowServer GPU (0% CPU once settled!)
-        CASpringAnimation *posAnim = [CASpringAnimation animationWithKeyPath:@"position"];
-        posAnim.fromValue = [NSValue valueWithPoint:node.container.presentationLayer ? node.container.presentationLayer.position : dst];
-        posAnim.toValue = [NSValue valueWithPoint:dst];
-        posAnim.damping = 22.0;
-        posAnim.stiffness = 320.0;
-        posAnim.mass = 0.9;
-        posAnim.duration = posAnim.settlingDuration;
-
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        node.container.position = dst;
-        node.container.opacity = 1.0f;
-        [node.container addAnimation:posAnim forKey:@"springPos"];
-
-        if (copy_ev.kind == CUA_MOTION_CLICK || copy_ev.kind == CUA_MOTION_FILL) {
-            node.ripple.position = dst;
-            CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            scale.fromValue = @(0.35);
-            scale.toValue = @(1.55);
-            scale.duration = 0.24;
-            scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-
-            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            fade.fromValue = @(0.85);
-            fade.toValue = @(0.0);
-            fade.duration = 0.24;
-
-            [node.ripple addAnimation:scale forKey:@"ripScale"];
-            [node.ripple addAnimation:fade forKey:@"ripFade"];
-        }
-
-        if (copy_ev.target_w > 2.0f && copy_ev.target_h > 2.0f) {
-            CGRect hlRect = CGRectMake(
-                copy_ev.target_x,
-                sh - copy_ev.target_y - copy_ev.target_h,
-                copy_ev.target_w,
-                copy_ev.target_h
-            );
-            CGPathRef rpath = CGPathCreateWithRoundedRect(hlRect, 6.0, 6.0, NULL);
-            node.highlight.path = rpath;
-            CGPathRelease(rpath);
-            node.highlight.opacity = 0.75f;
-        }
-        [CATransaction commit];
-    });
 }

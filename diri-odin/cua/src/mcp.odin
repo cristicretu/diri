@@ -31,10 +31,10 @@ Mcp_Context :: struct {
 mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	return strings.clone(
 `Diri CUA 0.1.0
-  cua_open: Open a web page in a background agent-browser tab and read it as text
   cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
   cua_observe: Read a compact @ref UI tree, incremental diff, or OCR vision view of a surface
   cua_act: Execute an atomic batch of click/fill/key/scroll/swipe actions and return the UI diff
+  cua_open: Open a URL, file, or app in the background without taking the person's focus
   cua_run_task: Run a multi-step goal or form fill locally via System-0/System-1 with confidence escalation
   cua_lease: Acquire or release an exclusive surface lease, spawn a background tab, or boot a simulator
   check_permissions: Check macOS Accessibility and Screen Recording permissions
@@ -43,12 +43,20 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	)
 }
 
+// Sent in `initialize`: clients put it in the model's context next to the tool list.
+MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps working on this Mac. " +
+	"For web pages use cua_open with a URL: it opens a tab in Diri's own headless browser and returns the page as text with @eN refs, " +
+	"then cua_act batches clicks, typing and Enter. Never bring an app to the front: open files and apps with cua_open too, " +
+	"never with a shell `open` command, `osascript ... activate`, or keyboard shortcuts that switch apps. " +
+	"Only pass foreground:true to cua_open when the person asked to see the app. " +
+	"If a tool result has a `foreground` message, tell the person which app came to the front."
+
 // Descriptions are what the model reads before every call: short, and they
 // say which tool to reach for and how to keep the number of calls low.
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_open","description":"Open a web page in a new background tab of Diri's own headless browser (separate profile; never the user's browser, no window) and return the page as text with @eN refs. Start every web task here. Pass find to get only lines containing a word, e.g. \"2025\" or \"price|total\". Screenshots are not needed to read a page.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"max_chars":{"type":"integer"}},"required":["url"]}},` +
+		`{"name":"cua_open","description":"Start every web task here: opens the URL in a background tab of Diri's own headless browser (separate profile, never the person's browser, no window) and returns the page as text with @eN refs. Pass find to get only lines containing a word, e.g. \"2025\" or \"price|total\". With app, or a file path, opens it on the desktop without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
 		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Use @eN refs from the last snapshot. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","wait","goto","swipe"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"text":{"type":"string","description":"fill: text to type. wait: text to wait for"},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, ArrowDown, PageDown, or one character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["surface","actions"]}},` +
 		`{"name":"cua_observe","description":"Read a surface again. Browser tabs: text snapshot (default), diff since the last read, or screenshot only when layout or images matter. Desktop windows: accessibility tree, or vision for OCR.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"max_nodes":{"type":"integer"},"agent_id":{"type":"string"}},"required":["surface"]}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows, iOS simulators and open agent-browser tabs. Not needed for web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
@@ -219,14 +227,6 @@ mcp_dispatch_tool :: proc(
 		fmt.sbprintf(&sb, `],"count":%d}}`, len(list))
 		return strings.to_string(sb), false
 
-	case "cua_open":
-		url := jstr(args, "url")
-		if len(url) == 0 do return strings.clone("url is required", allocator), true
-		text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
-		if len(err) > 0 do return strings.clone(err, allocator), true
-		_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", "agent-0"))
-		return text, false
-
 	case "cua_observe":
 		surface := jstr(args, "surface")
 		if surface_id_prefix(surface) == "tab" {
@@ -236,7 +236,7 @@ mcp_dispatch_tool :: proc(
 			g_mcp_image_b64 = img
 			return text, false
 		}
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		mode_s := strings.to_lower(jstr(args, "mode", "diff"), context.temp_allocator)
 		mode := Observe_Mode.Diff
 		if mode_s == "tree" do mode = .Tree
@@ -252,7 +252,7 @@ mcp_dispatch_tool :: proc(
 
 	case "cua_act":
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		stop_ch := jbool(args, "stop_on_change", false)
 		arr_v, has_a := args["actions"]
 		if !has_a do return strings.clone("actions array is required", allocator), true
@@ -261,8 +261,9 @@ mcp_dispatch_tool :: proc(
 
 		acts := mcp_parse_actions_array(arr, context.temp_allocator)
 		if surface_id_prefix(surface) == "tab" {
-			if _, lerr := session_acquire(ctx.sm, surface, agent); lerr != "" do return strings.clone(lerr, allocator), true
-			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			sess, lerr := session_acquire(ctx.sm, surface, agent)
+			if lerr != "" do return strings.clone(lerr, allocator), true
+			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator, ctx.sm, sess)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			return text, false
 		}
@@ -279,12 +280,32 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"error":`)
 			write_json_string(&sb, rep.error_msg)
 		}
+		if len(rep.foreground) > 0 {
+			strings.write_string(&sb, `,"foreground":`)
+			write_json_string(&sb, rep.foreground)
+		}
 		strings.write_byte(&sb, '}')
 		return strings.to_string(sb), false
 
+	case "cua_open":
+		url := jstr(args, "url")
+		app := jstr(args, "app")
+		fg := jbool(args, "foreground", false)
+		// Web pages go to the agent browser (background by construction, read as
+		// text); files, named apps and foreground requests open on the desktop.
+		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
+			text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			if len(err) > 0 do return strings.clone(err, allocator), true
+			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
+			return text, false
+		}
+		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), jbool(args, "foreground", false), context.temp_allocator)
+		if !rep.ok do return strings.clone(rep.error, allocator), true
+		return open_report_json(rep, allocator), false
+
 	case "cua_run_task":
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		goal := jstr(args, "goal")
 		max_steps := jint(args, "max_steps", 12)
 
@@ -321,7 +342,7 @@ mcp_dispatch_tool :: proc(
 	case "cua_lease":
 		action := strings.to_lower(jstr(args, "action"), context.temp_allocator)
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		switch action {
 		case "acquire":
 			s, err := session_acquire(ctx.sm, surface, agent)
@@ -398,9 +419,11 @@ mcp_handle_line :: proc(
 	switch method {
 	case "initialize":
 		fmt.sbprintf(&sb,
-			`,"result":{{"protocolVersion":"%s","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"diri-cua","version":"%s"}}}}}}`,
+			`,"result":{{"protocolVersion":"%s","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"diri-cua","version":"%s"}},"instructions":`,
 			MCP_PROTO_VERSION, DIRI_CUA_VERSION,
 		)
+		write_json_string(&sb, MCP_INSTRUCTIONS)
+		strings.write_string(&sb, `}}`)
 	case "ping":
 		strings.write_string(&sb, `,"result":{}}`)
 	case "tools/list":
