@@ -683,7 +683,18 @@ project_icon_uv :: proc(root: string, resolve := true) -> (uv: [4]f32, ok: bool)
 
 // Draws the project's icon in a rounded square of side `size` centred on (cx, cy); false when it has
 // none (yet), so the caller draws its letter tile.
-draw_project_icon :: proc(dl: ^Draw_List, root: string, cx, cy, size: f32, th: ^Theme, alpha: f32 = 1.0, resolve := true) -> bool {
+// A style the person picked (project_style.odin) wins over the detected icon; `label` feeds its letter.
+draw_project_icon :: proc(dl: ^Draw_List, root: string, cx, cy, size: f32, th: ^Theme, alpha: f32 = 1.0, resolve := true, label := "") -> bool {
+	if len(root) > 0 {
+		lbl := label
+		if len(lbl) == 0 do lbl = pi_base(strings.trim_right(root, "/"))
+		if project_style_draw(dl, project_style_effective(&g_app, root), lbl, cx, cy, size, th, alpha) do return true
+	}
+	return draw_project_icon_auto(dl, root, cx, cy, size, th, alpha, resolve)
+}
+
+// The detected icon only (favicon / app icon), ignoring any picked style.
+draw_project_icon_auto :: proc(dl: ^Draw_List, root: string, cx, cy, size: f32, th: ^Theme, alpha: f32 = 1.0, resolve := true) -> bool {
 	uv, ok := project_icon_uv(root, resolve)
 	if !ok do return false
 	r := Rect{cx - size * 0.5, cy - size * 0.5, size, size}
