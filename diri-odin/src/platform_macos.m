@@ -2829,6 +2829,53 @@ void diri_os_headless_run_loop(double seconds) {
 float diri_os_footprint_mb(void) { return current_rss_mb(); }
 double diri_os_uptime_ms(void) { return elapsed_since_start_ms(); }
 
+// GPU time (median of `reps`, ms) to draw the quads in the shared quad buffer into a
+// logical_w x logical_h target at the backing scale: the whole target (sw <= 0), or only the
+// scissor rect (logical units, the rest of the target kept), as a partial redraw would.
+double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps) {
+    if (!g_device || quad_count <= 0 || reps <= 0) return -1;
+    @autoreleasepool {
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+        double *t = calloc((size_t)reps, sizeof(double));
+        for (int32_t i = 0; i < reps; i++) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = tex;
+            rp.colorAttachments[0].loadAction = sw > 0 ? MTLLoadActionLoad : MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            if (sw > 0) {
+                NSUInteger x = (NSUInteger)fmax(0, sx * sc), y = (NSUInteger)fmax(0, sy * sc);
+                NSUInteger w = (NSUInteger)fmin(W - x, sw * sc), h = (NSUInteger)fmin(H - y, sh * sc);
+                [enc setScissorRect:(MTLScissorRect){x, y, w, h}];
+            }
+            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            [enc setRenderPipelineState:g_pipeline];
+            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setFragmentTexture:g_atlas_tex atIndex:0];
+            [enc setFragmentSamplerState:g_sampler atIndex:0];
+            [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+            [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+            [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            t[i] = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+        }
+        for (int32_t i = 1; i < reps; i++) for (int32_t j = i; j > 0 && t[j] < t[j - 1]; j--) { double x = t[j]; t[j] = t[j - 1]; t[j - 1] = x; }
+        double med = t[reps / 2];
+        free(t);
+        return med;
+    }
+}
+
 // Draws the quads currently in the shared quad buffer into an offscreen texture and writes a PNG.
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
     if (!g_device || !path || logical_w < 1 || logical_h < 1) return false;
@@ -2970,6 +3017,91 @@ static int32_t g_wake_render_count = 0, g_wake_after_count = 0;
 void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (render) *render = g_wake_render_count;
     if (after) *after = g_wake_after_count;
+}
+
+// ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
+// Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
+// opacity keyframe animation in the window server, phase-locked to a shared clock, so the app
+// draws no frames for it. Containers are reused by index and rebuilt only when a mark's look
+// changes; a frame only moves them.
+static CALayer *g_marks_host = nil;
+static NSMutableArray<CALayer *> *g_mark_layers = nil;
+
+bool diri_os_marks_supported(void) {
+    DiriMetalView *v = g_active_view;
+    return v != nil && v.window != nil && ![v isOffScreen];
+}
+
+static void mark_build(CALayer *box, const DiriMark *m, float z) {
+    for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
+    double period = 2.0 * M_PI / (5.2 * (m->speed > 0.01f ? m->speed : 1.0));
+    double now = CACurrentMediaTime();
+    static const float phase[9] = {0.0f, 0.7f, 1.4f, 4.9f, 2.8f, 2.1f, 4.2f, 3.5f, 2.8f};
+    float step = (m->dot + m->gap) * z, d = m->dot * z;
+    CGColorRef col = CGColorCreateSRGB(m->r, m->g, m->b, 1.0);
+    for (int i = 0; i < 9; i++) {
+        CALayer *dot = [CALayer layer];
+        dot.frame = CGRectMake((i % 3) * step, (i / 3) * step, d, d);
+        dot.cornerRadius = 0.65f * z;
+        dot.backgroundColor = col;
+        CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        NSMutableArray *vals = [NSMutableArray arrayWithCapacity:33];
+        for (int k = 0; k <= 32; k++) {
+            double w = 0.5 + 0.5 * sin(2.0 * M_PI * k / 32.0 - phase[i] * 0.85);
+            [vals addObject:@((0.18 + 0.82 * w * w) * m->a)];
+        }
+        a.values = vals;
+        a.duration = period;
+        a.repeatCount = HUGE_VALF;
+        a.beginTime = now - fmod(now, period); // same phase as every other mark (and the Metal loader)
+        a.removedOnCompletion = NO;
+        dot.opacity = (float)(0.18 + 0.82 * 0.25) * m->a;
+        [dot addAnimation:a forKey:@"mark"];
+        [box addSublayer:dot];
+    }
+    CGColorRelease(col);
+}
+
+void diri_os_marks_set(const DiriMark *marks, int32_t n) {
+    DiriMetalView *v = g_active_view;
+    if (!v) return;
+    if (n <= 0 && g_mark_layers.count == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!g_marks_host) {
+        g_marks_host = [CALayer layer];
+        g_marks_host.geometryFlipped = YES; // Odin's coordinates are top-left
+        g_marks_host.zPosition = 1;
+        g_mark_layers = [NSMutableArray array];
+        [v.layer addSublayer:g_marks_host];
+    }
+    g_marks_host.frame = v.layer.bounds;
+    float z = g_ui_zoom;
+    for (int32_t i = 0; i < n; i++) {
+        const DiriMark *m = &marks[i];
+        CALayer *box = i < (int32_t)g_mark_layers.count ? g_mark_layers[i] : nil;
+        if (!box) {
+            box = [CALayer layer];
+            box.anchorPoint = CGPointMake(0, 0);
+            [g_mark_layers addObject:box];
+            [g_marks_host addSublayer:box];
+        }
+        NSString *key = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z];
+        if (![box.name isEqualToString:key]) {
+            box.name = key;
+            mark_build(box, m, z);
+        }
+        float total = (m->dot * 3 + m->gap * 2) * z;
+        box.bounds = CGRectMake(0, 0, total, total);
+        box.position = CGPointMake(m->cx * z - total * 0.5f, m->cy * z - total * 0.5f);
+        box.hidden = NO;
+    }
+    // Unused containers go: a hidden layer keeps its animation running in the window server.
+    while ((int32_t)g_mark_layers.count > n) {
+        [g_mark_layers.lastObject removeFromSuperlayer];
+        [g_mark_layers removeLastObject];
+    }
+    [CATransaction commit];
 }
 
 // One main-queue block per burst: background threads (PTY drain, workers) may ask thousands of

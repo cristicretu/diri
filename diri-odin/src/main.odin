@@ -3848,6 +3848,7 @@ app_frame :: proc "c" (
 ) -> bool {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	ca_marks_frame_begin() // ca_marks.odin
 	perf_frame_begin(events, event_count)
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
@@ -3996,6 +3997,7 @@ app_frame :: proc "c" (
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
 			anim := draw_onboarding_screen(&dl, &g_app, &th, width, height, dt)
+			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
 			perf_frame_end(&g_app, width, height, dl.count)
@@ -6241,7 +6243,9 @@ app_frame :: proc "c" (
 		}
 	}
 	for ai in 0 ..< g_app.agent_count {
-		if g_app.agents[ai].is_thinking {
+		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
+		// working mark moves, and Core Animation runs that (ca_marks.odin).
+		if g_app.agents[ai].is_thinking && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
 			ambient_anim = true
 			break
 		}
@@ -7649,6 +7653,7 @@ app_frame :: proc "c" (
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
 	ambient_anim |= layout_store_tick(&g_app) // debounced layout.json save (one more frame for a trailing write)
+	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)

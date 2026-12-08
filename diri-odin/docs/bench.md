@@ -154,6 +154,81 @@ What blocks the rest:
    main thread (`src/wrap_cache.odin`). Headless on the owner's state the idle frame goes from
    0.55 to 0.45 ms p50 (1280x800, one thread); the live window is larger and was not re-measured.
 
+## Round 5: the 199 MB, a spinner Odin doesn't draw, partial redraws
+
+### The 199 MB is held only while frames run
+
+Ghostty showed 2 MB in this category in round 2 because it was idle when measured. Every variant
+below shows the same allocation right after one render pass (no window), and all of it
+gone 1-1.5 s later (`scripts/bench/metal_driver_mem.m` and the probes listed with it):
+
+| Variant | Right after a pass | 1.5 s idle |
+|---|---|---|
+| device + queue + texture, no pass | 0 | - |
+| one 64x64 clear pass into a private texture | 193 MB | 0.7 MB |
+| the same on the "low power" device (an M4 Max has one GPU, so it's the same device) | 193 MB | 0.7 MB |
+| a CAMetalLayer drawable, framebufferOnly on, no transaction | 193 MB | 0.6 MB |
+| a CAMetalLayer drawable, framebufferOnly off, presentsWithTransaction, no drawable timeout, 3 drawables | 193 MB | 0.6 MB |
+| memoryless target, store action don't-care | 193 MB | 0.6 MB |
+| a compute pass writing 4112x2580 | 178 MB | - |
+| a pass every 0.5 s, 1 s or 2 s | 185-193 MB, never released | - |
+
+No pipeline, shader or texture of ours is involved: the first variant with a pass has none.
+Odin's shaders are a precompiled metallib loaded with `newLibraryWithData` (no runtime
+compile). No setting brings it under 20 MB while frames run. The only cut is to stop drawing,
+so the remaining work is about frames.
+
+### Working marks run in Core Animation
+
+A running agent's sidebar mark (the 3x3 matrix loader) kept the whole window drawing at 20 Hz,
+and so kept the 193 MB. Each frame now records where loaders were drawn
+(`src/ca_marks.odin`). A loader that nothing later in the frame covers, that sits inside its
+clip and outside scroll-edge fades, and that isn't in a frame that is moving anyway (springs,
+scrolling) is handed to the window: its quads are made transparent and a nine-dot layer above
+the Metal surface runs the same animation (same curve, period and phase clock) in the window
+server (`diri_os_marks_set`, `platform_macos.m`). A covered, clipped or moving loader is drawn
+by frames as before, and taken over once things settle. A thread's "thinking" state also no
+longer keeps frames running when that thread isn't on screen.
+
+An offscreen probe window running the same Core Animation spinner for 5 s used 0.3 ms of the
+app's CPU, made 0 context switches and showed no driver memory.
+
+`--bench working` (2 agents running, an idle thread shown, no output):
+
+| Working marks drawn by | Frames/s | Frame CPU/s |
+|---|---|---|
+| frames (before) | 20 | 0.26 ms |
+| Core Animation | **0.3** (the first frame only) | 0.00 ms |
+
+Test: `test_ca_marks_host_uncovered_loaders_only`.
+
+### Partial redraws: measured, not adopted
+
+`--bench partial`, the streaming thread shown, 1,010 quads, a 2560x1600 target:
+
+| | GPU per frame | App CPU per frame |
+|---|---|---|
+| full redraw | 0.66 ms | 0.045 ms |
+| scissor over the streaming reply (60 % x 320 pt) | 0.065 ms | 0.045 ms (unchanged) |
+
+The GPU work drops 10x, but the app's CPU doesn't change: Odin builds the whole draw list every
+frame (immediate mode), and that, not the GPU, is the frame's CPU. And a partial frame needs the
+rest of the window kept between frames. CAMetalLayer doesn't keep a drawable's contents, so that
+means a persistent full-size canvas copied to each drawable: +42 MB at 4112x2580 for about 1 ms
+of GPU per streaming frame. With memory the target, it was not built. Every frame, partial or
+not, keeps the driver's 193 MB, so it wouldn't help the memory either.
+
+### Where the live app should land (to be measured on the installed build)
+
+| | Before (live) | Expected |
+|---|---|---|
+| At rest, no agent running | 525 MB | ~200 MB a second after the last frame: 83 MB drawables, 47 MB small malloc, 25 MB Metal objects, the rest code and data |
+| Agents running, none on screen | 525 MB, 20 Hz frames | the same ~200 MB, 0 frames |
+| An agent streaming into the shown thread | 525 MB | ~400 MB (the driver's 193 MB returns while frames run), at most 60 Hz |
+
+Under 150 MB at rest would need the 83 MB of drawables gone while idle. That isn't possible with
+CAMetalLayer, which keeps both drawables while the layer is on screen.
+
 ## Round 4: where the live app's 525 MB goes, and CPU while agents stream
 
 The owner's running app (an older build), one window of 2056x1290 pt (4112x2580 px), 2 agents
@@ -350,6 +425,9 @@ rsync -a --exclude worktrees --exclude perf --exclude daemon.sock --exclude host
 HOME=/tmp/realhome ./build/diri-odin --bench soak --secs 70 --state /tmp/realhome/.diri-odin/state.json --hold 60 &
 leaks <pid printed on stderr>
 
+# Frames with agents running off screen, and partial-redraw GPU cost:
+HOME=/tmp/bench-home ./build/diri-odin --bench working --state /tmp/states/streams.json
+HOME=/tmp/bench-home ./build/diri-odin --bench partial --state /tmp/states/streams.json
 # Stream pacing (frames the window would draw while two agents stream):
 HOME=/tmp/bench-home ./build/diri-odin --bench stream --state /tmp/states/streams.json
 # Live app, read-only (pids from pgrep):

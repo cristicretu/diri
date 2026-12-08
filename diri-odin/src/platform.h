@@ -177,6 +177,10 @@ typedef bool (*DiriFrameFn)(
     float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
 );
 
+typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; } DiriMark;
+bool diri_os_marks_supported(void);
+double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
+void diri_os_marks_set(const DiriMark *marks, int32_t n);
 typedef bool (*DiriPumpFn)(void);
 void diri_os_set_pump_fn(DiriPumpFn fn);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);

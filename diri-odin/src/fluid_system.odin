@@ -1166,7 +1166,9 @@ draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
 }
 
 // Crisp 3x3 Matrix Dot Loader (smooth diagonal wave brightness pulse, zero bitmaps!)
-draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6) {
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0) {
+	q0 := dl.count
+	defer ca_mark_record(dl, q0, cx, cy, dot_sz, gap, speed, color) // ca_marks.odin: Core Animation may take it over
 	step := dot_sz + gap
 	total := dot_sz * 3.0 + gap * 2.0
 	x0 := cx - total * 0.5
@@ -1177,7 +1179,7 @@ draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Colo
 		4.9, 2.8, 2.1,
 		4.2, 3.5, 2.8,
 	}
-	t := elapsed_sec * 5.2
+	t := elapsed_sec * 5.2 * speed
 	for r in 0 ..< 3 {
 		for c in 0 ..< 3 {
 			idx := r * 3 + c

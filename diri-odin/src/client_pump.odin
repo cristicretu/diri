@@ -21,9 +21,18 @@ app_daemon_pump :: proc "c" () -> bool {
 	defer free_all(context.temp_allocator)
 	if !g_app.client.connected do return true // the frame reconnects
 	visible := false
-	_ = daemon_client_poll(&g_app.client, &visible, app_thread_on_screen)
+	_ = daemon_client_poll(&g_app.client, &visible, pump_thread_on_screen)
 	diri_os_fd_watches_rearm() // socket drained: its next byte wakes us again
 	return visible
+}
+
+@(private = "file")
+pump_thread_on_screen :: proc(tid: string) -> bool {
+	app := &g_app
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && (agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid) {
+		app.pump_active_delta = true // the frame follows the bottom for it (main.odin)
+	}
+	return app_thread_on_screen(tid)
 }
 
 // Whether a thread's messages are on screen: the focused thread, or any pane of its split.
@@ -31,10 +40,7 @@ app_daemon_pump :: proc "c" () -> bool {
 app_thread_on_screen :: proc(tid: string) -> bool {
 	app := &g_app
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return true
-	if agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid {
-		app.pump_active_delta = true
-		return true
-	}
+	if agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid do return true
 	si, _ := find_split_for_agent(app, app.active_agent)
 	if si < 0 do return false
 	sp := &app.splits[si]

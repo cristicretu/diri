@@ -159,6 +159,8 @@ bench_main :: proc(args: []string) -> int {
 	case "cat":       return bench_cat(state_path, dir)
 	case "catd":      return bench_cat_daemon(state_path, dir)
 	case "stream":    return bench_stream(state_path, secs_s)
+	case "working":   return bench_working(state_path)
+	case "partial":   return bench_partial(state_path)
 	case "soak":      return bench_soak(state_path, secs_s)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
@@ -777,5 +779,69 @@ bench_stream :: proc(state_path, secs_s: string) -> int {
 		fmt.printf(`{{"case":"stream","view":"%s","fps":%.1f,"data_fps":%.1f,"anim_fps":%.1f,"last_anim_rate":%d,"frame_cpu_ms_per_s":%.1f}}` + "\n",
 			view == "t-bench-12" ? "other thread" : "streaming thread", f64(frames) / secs, f64(data_frames) / secs, f64(anim_frames) / secs, want_anim ? anim_fps : 0, cpu / secs)
 	}
+	return 0
+}
+
+// `--bench working`: two agents running (working marks in the sidebar), neither on screen, no
+// output. Frames the window draws per second over 3 s, with the marks drawn by frames (as without
+// a window) and with Core Animation running them (ca_marks.odin, hosting forced headless).
+@(private = "file")
+bench_working :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0") // idle thread on screen
+	set_running :: proc() {
+		for ai in 0 ..< g_app.agent_count {
+			id := agent_id(&g_app.agents[ai])
+			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].is_thinking = true
+		}
+	}
+	for host in ([?]bool{false, true}) {
+		g_ca_marks_force = host
+		set_running()
+		_, _ = bench_settle(600)
+		TICK :: 1000.0 / 120.0
+		frames := 0
+		cpu := 0.0
+		last := -1000.0
+		want, fps := true, i32(120)
+		for t := 0.0; t < 3000; t += TICK {
+			if !want do continue
+			if fps < 120 && t - last < 1000.0 / f64(fps) - TICK * 0.5 do continue
+			set_running()
+			ms, more := bench_frame(nil)
+			free_all(context.temp_allocator)
+			cpu += ms
+			frames += 1
+			last = t
+			want, fps = more, diri_os_anim_fps()
+		}
+		fmt.printf(`{{"case":"working","marks_by":"%s","marks":%d,"hosted":%d,"unhosted":%d,"fps":%.1f,"frame_cpu_ms_per_s":%.2f}}` + "\n",
+			host ? "core animation" : "frames", g_ca_mark_count, g_ca_mark_hosted_last, g_ca_marks_unhosted, f64(frames) / 3, cpu / 3)
+	}
+	g_ca_marks_force = false
+	return 0
+}
+
+// `--bench partial`: what a partial redraw would save while text streams into the shown thread.
+// CPU: app_frame builds the whole window's draw list either way (it is immediate mode), so the
+// CPU cost of a frame is what bench_frame measures. GPU: the same frame's quads drawn into a
+// 2x target the size of the bench window, whole vs only a scissor over the streaming reply
+// (the bottom 320 pt of the chat column).
+@(private = "file")
+bench_partial :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-10")
+	_, _ = bench_settle(600)
+	cpu := make([dynamic]f64, 0, 120)
+	defer delete(cpu)
+	for i in 0 ..< 120 {
+		line := fmt.tprintf(`{{"ev":"delta","thread_id":"t-bench-10","msg_idx":3,"text":"word%d "}}`, i)
+		_ = daemon_client_apply_line(&g_app.client, line)
+		ms, _ := bench_frame(nil)
+		append(&cpu, ms)
+	}
+	full := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, 0, 0, 0, 0, 41)
+	part := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, BENCH_W * 0.3, BENCH_H - 320, BENCH_W * 0.6, 320, 41)
+	fmt.printf(`{{"case":"partial","quads":%d,"frame_cpu_ms_p50":%.3f,"gpu_full_ms":%.3f,"gpu_scissor_ms":%.3f}}` + "\n", g_bench.qc, pct(cpu[:], 0.5), full, part)
 	return 0
 }

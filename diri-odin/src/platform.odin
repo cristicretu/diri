@@ -216,6 +216,9 @@ when ODIN_OS == .Darwin {
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_anim_fps         :: proc() -> i32 ---
 		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
+		diri_os_marks_supported  :: proc() -> bool ---
+		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
+		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
