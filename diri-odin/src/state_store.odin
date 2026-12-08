@@ -90,6 +90,7 @@ Store_Message :: struct {
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
+	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 }
 
 Queued_Message :: struct {
@@ -100,9 +101,11 @@ Queued_Message :: struct {
 	attachments: [dynamic]string,
 	queued_at:   i64,
 	effort:      Effort_Level,
+	jid:         string, // journal id of the prompt (thread_journal.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
+	delete(q.jid)
 	delete(q.id)
 	delete(q.prompt)
 	delete(q.model_id)
@@ -263,6 +266,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
 	ask_message_destroy(m)
+	delete(m.jid)
 	m^ = {}
 }
 
@@ -550,6 +554,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				message_mention_info_write_json(sb, &m.mention)
 			}
 			ask_write_message_json(sb, &m)
+			if len(m.jid) > 0 {
+				strings.write_string(sb, ",\"jid\":")
+				json_write_str(sb, m.jid)
+			}
 			strings.write_byte(sb, '}')
 		}
 		strings.write_byte(sb, ']')
@@ -581,6 +589,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				}
 				if q.queued_at > 0 {
 					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
+				}
+				if len(q.jid) > 0 {
+					strings.write_string(sb, ",\"jid\":")
+					json_write_str(sb, q.jid)
 				}
 				strings.write_byte(sb, '}')
 			}
@@ -765,6 +777,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										text        = strings.clone(json_obj_str(mobj, "text", "")),
 										started_at  = json_obj_i64(mobj, "started_at", 0),
 										worked_secs = json_obj_int(mobj, "worked_secs", 0),
+										jid         = strings.clone(json_obj_str(mobj, "jid", "")),
 									}
 									if sv, sok := mobj["steps"]; sok {
 										if sarr, is_sa := sv.(json.Array); is_sa {
@@ -805,6 +818,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										model_id  = strings.clone(json_obj_str(qobj, "model_id", "")),
 										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
 										queued_at = json_obj_i64(qobj, "queued_at", 0),
+										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {

@@ -64,6 +64,7 @@ Hist_Row :: struct {
 	cwd:       string,         // where the session ran
 	prompt:    string,         // first prompt, clipped
 	path:      string,         // transcript file
+	journal:   bool,           // from the conversation journal: closed or lost, reopened on Enter
 }
 
 HIST_PROMPT_CLIP :: 200
@@ -114,6 +115,7 @@ history_agent_for_source :: proc(source: int) -> Tui_Agent_Kind {
 	switch source {
 	case SRC_CLAUDE, SRC_CLAUDE_HISTORY: return .Claude
 	case SRC_CODEX, SRC_CODEX_HISTORY:   return .Codex
+	case SRC_GEMINI_HISTORY:             return .Gemini
 	}
 	return .Shell
 }
@@ -122,7 +124,7 @@ history_agent_for_source :: proc(source: int) -> Tui_Agent_Kind {
 
 Hist_Load_Stats :: struct {
 	rows:      int,
-	by_source: [5]int, // indexed by SRC_*
+	by_source: [6]int, // indexed by SRC_*
 	peeked:    int,    // transcripts whose origin was read this pass
 }
 
@@ -301,7 +303,20 @@ history_merge :: proc(diri, tr: []Hist_Row, out: ^[dynamic]Hist_Row) {
 		if r.kind == .Diri_Chat && strings.has_prefix(r.key, "rs-") do in_diri[r.key[3:]] = true
 	}
 	claimed := make([]bool, len(tr), context.temp_allocator)
+	// Journal rows (thread_journal.odin): only conversations the live state no longer has; they
+	// hide their own transcripts like live rows do.
+	live_keys := make(map[string]bool, len(diri) + 8, context.temp_allocator)
+	for &r in diri do live_keys[r.key] = true
 	for &r, i in tr {
+		if !r.journal do continue
+		if live_keys[r.key] {
+			claimed[i] = true
+		} else if len(r.sid) > 0 {
+			in_diri[r.sid] = true
+		}
+	}
+	for &r, i in tr {
+		if r.journal do continue
 		if in_diri[r.sid] || in_diri[search_safe_id(r.sid)] do claimed[i] = true
 	}
 	for d in diri {
@@ -505,6 +520,7 @@ Hist_Action :: enum u8 {
 	Unarchive,       // archived Diri row: unarchive, then select
 	Resume_Terminal, // on-disk session -> agent terminal running the CLI's resume
 	Resume_Chat,     // on-disk session -> Diri chat thread (daemon resume_session)
+	Reopen,          // journal-only Diri chat -> back in the sidebar (thread_journal.odin)
 }
 
 // Enter opens a session the way it was used: terminal sessions in a terminal, headless ones
@@ -513,6 +529,7 @@ Hist_Action :: enum u8 {
 history_action_for :: proc(r: ^Hist_Row, alt: bool) -> Hist_Action {
 	switch r.kind {
 	case .Diri_Chat, .Diri_Terminal:
+		if r.journal do return .Reopen
 		return r.archived ? .Unarchive : .Select
 	case .Transcript:
 		if !r.resumable do return .Resume_Chat

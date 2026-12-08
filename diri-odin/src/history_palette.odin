@@ -147,6 +147,7 @@ history_bg_load_work :: proc "c" (_: rawptr) {
 	g_hist.job_arena = hist_arena_new()
 	g_hist.job_rows = make([dynamic]Hist_Row, 0, 1024)
 	g_hist.job_stats = history_load_transcript_rows(g_hist.load_db, g_search.writer, &g_search.writer_mu, &g_hist.job_rows, virtual.arena_allocator(g_hist.job_arena))
+	journal_history_rows(journal_default_dir(), &g_hist.job_rows, virtual.arena_allocator(g_hist.job_arena)) // every Diri conversation ever started
 	g_hist.job_ms = time.duration_milliseconds(time.tick_since(t0))
 }
 
@@ -416,6 +417,8 @@ history_activate :: proc(app: ^App_State, item_idx: int, alt: bool) {
 	case .Resume_Chat:
 		h := history_hit_for_row(&r)
 		search_resume_hit(app, &h)
+	case .Reopen:
+		journal_gui_reopen(app, key) // thread_journal.odin
 	}
 	diri_os_request_render()
 }
@@ -588,7 +591,7 @@ history_section_label :: proc(sec: Hist_Section, loc: Locale) -> string {
 
 history_action_label :: proc(act: Hist_Action, loc: Locale) -> string {
 	#partial switch act {
-	case .Select:          return tr(loc, .History_Act_Open)
+	case .Select, .Reopen: return tr(loc, .History_Act_Open)
 	case .Unarchive:       return tr(loc, .History_Act_Unarchive)
 	case .Resume_Terminal: return tr(loc, .History_Act_Resume_Terminal)
 	case .Resume_Chat:     return tr(loc, .History_Act_Resume_Chat)

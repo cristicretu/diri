@@ -1,0 +1,1068 @@
+package diri
+
+// Durable conversation journal: no conversation is lost to a crash, a kill or a daemon swap.
+//
+// state.json is a snapshot. The journal is the record it can be rebuilt from, written the way
+// T3 Code commits a message before any provider effect runs (event appended in the same
+// transaction as its projection, then the provider start is dispatched from an outbox):
+//
+//   <state dir>/journal/threads.jsonl  conversation log: every prompt the moment Enter is pressed
+//                                      (app) and again when the daemon takes it, titles, session
+//                                      ids, turn ends, closes and reopens. Small: about the size
+//                                      of everything the person ever typed.
+//   <state dir>/journal/stream.jsonl   reply progress: text and step deltas per turn, appended at
+//                                      most every JOURNAL_FLUSH_MS while a reply streams. Written
+//                                      only by the daemon.
+//
+// Order of a send:
+//   1. App, on Enter: `u` record written (one write(2), O_APPEND) before the socket write and
+//      before the session shows. A write that returned survives any process death; fsync follows.
+//   2. Daemon, on receipt: `u` record again (same id), fsync, then state.json, then the agent spawns.
+//   3. While streaming: `a` records (text from an offset, steps from an index) every ≤ 200 ms.
+//   4. Turn end: last `a` flush, `e` record, fsync of both files.
+//
+// Records are one JSON object per line. A torn last line (crash mid-write) fails to parse and is
+// skipped; the next writer starts on a fresh line, so the rest stays readable. Every message has
+// a journal id (`jid`, kept in state.json too), so replay is idempotent: a record whose message is
+// already in the snapshot is not applied twice.
+//
+// Daemon start replays both files into the snapshot. A thread missing from state.json comes back;
+// a turn that never got its `e` record and has no running agent is marked interrupted with a plain
+// "send a message to continue" (the provider session id is journaled, so the CLI resumes).
+//
+// Nothing is removed from the journal. Closing a session writes `x` and keeps it searchable in
+// history (⌘⇧H), which reads threads.jsonl and can reopen any of them.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:hash"
+import "core:mem"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sys/posix"
+import "core:time"
+
+JOURNAL_FLUSH_MS     :: 200
+JOURNAL_THREADS_FILE :: "threads.jsonl"
+JOURNAL_STREAM_FILE  :: "stream.jsonl"
+JOURNAL_INTERRUPTED  :: "This reply was interrupted. Send a message to continue."
+F_FULLFSYNC          :: 51 // <sys/fcntl.h>: flush the drive's cache too
+
+Journal_Sync :: enum u8 {
+	None, // write(2) only: survives a killed process
+	Fsync,
+	Full, // F_FULLFSYNC: survives power loss
+}
+
+Journal_Stats :: struct {
+	records:   int,
+	bytes:     int,
+	fsyncs:    int,
+	write_ns:  i64,
+	fsync_ns:  i64,
+	max_write: i64,
+}
+
+// ── Files ────────────────────────────────────────────────────────────────────
+
+journal_dir_for_state :: proc(state_path: string, allocator := context.allocator) -> string {
+	if len(state_path) == 0 do return ""
+	slash := strings.last_index_byte(state_path, '/')
+	base := slash > 0 ? state_path[:slash] : "."
+	return fmt.aprintf("%s/journal", base, allocator = allocator)
+}
+
+// O_APPEND, so the app and the daemon can both write threads.jsonl: each record is one write(2).
+journal_open :: proc(dir, name: string) -> i32 {
+	if len(dir) == 0 do return -1
+	diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
+	path := fmt.tprintf("%s/%s", dir, name)
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd := posix.open(cpath, {.WRONLY, .APPEND, .CREAT, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if fd < 0 do return -1
+	// A record cut short by a crash has no newline: start the next one on a fresh line.
+	rfd := posix.open(cpath, {.CLOEXEC})
+	if rfd >= 0 {
+		if posix.lseek(rfd, -1, .END) >= 0 {
+			b: [1]u8
+			if posix.read(rfd, &b[0], 1) == 1 && b[0] != '\n' {
+				nl := [1]u8{'\n'}
+				_ = posix.write(fd, &nl[0], 1)
+			}
+		}
+		posix.close(rfd)
+	}
+	return i32(fd)
+}
+
+journal_close :: proc(fd: ^i32) {
+	if fd^ >= 0 do posix.close(posix.FD(fd^))
+	fd^ = -1
+}
+
+journal_sync :: proc(fd: i32, mode: Journal_Sync, stats: ^Journal_Stats = nil) {
+	if fd < 0 || mode == .None do return
+	t0 := time.tick_now()
+	if mode == .Full {
+		if posix.fcntl(posix.FD(fd), posix.FCNTL_Cmd(F_FULLFSYNC)) != 0 do _ = posix.fsync(posix.FD(fd))
+	} else {
+		_ = posix.fsync(posix.FD(fd))
+	}
+	if stats != nil {
+		stats.fsyncs += 1
+		stats.fsync_ns += i64(time.tick_since(t0))
+	}
+}
+
+// One record = one write(2) of `line` plus its newline.
+journal_append :: proc(fd: i32, line: string, mode: Journal_Sync = .None, stats: ^Journal_Stats = nil) -> bool {
+	if fd < 0 || len(line) == 0 do return false
+	t0 := time.tick_now()
+	buf := make([]u8, len(line) + 1, context.temp_allocator)
+	copy(buf, line)
+	buf[len(line)] = '\n'
+	off := 0
+	for off < len(buf) {
+		n := posix.write(posix.FD(fd), raw_data(buf[off:]), uint(len(buf)) - uint(off))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return false
+		}
+		off += int(n)
+	}
+	if stats != nil {
+		ns := i64(time.tick_since(t0))
+		stats.records += 1
+		stats.bytes += len(buf)
+		stats.write_ns += ns
+		stats.max_write = max(stats.max_write, ns)
+	}
+	journal_sync(fd, mode, stats)
+	return true
+}
+
+// "m-<unix>-<hex>": unique per message, shared by the app and daemon records of one send.
+journal_new_jid :: proc(allocator := context.allocator) -> string {
+	@(static) seq: u32
+	seq += 1
+	return fmt.aprintf("m-%d-%x%04x%04x", diri_now_unix(), posix.getpid(), seq & 0xFFFF, u32(time.tick_now()._nsec) & 0xFFFF, allocator = allocator)
+}
+
+// ── Records ──────────────────────────────────────────────────────────────────
+
+Journal_User_Rec :: struct {
+	tid, jid:           string,
+	text, model:        string,
+	attachments:        []string,
+	group_path:         string,
+	group_idx:          int,
+	cwd, parent:        string,
+	host, rcwd, origin: string,
+	turn:               bool, // written by the daemon as it starts the turn (assistant jid = jid + ".a")
+	ts:                 i64,
+}
+
+@(private = "file")
+jw_kv :: proc(sb: ^strings.Builder, key, val: string, always := false) {
+	if len(val) == 0 && !always do return
+	strings.write_string(sb, ",\"")
+	strings.write_string(sb, key)
+	strings.write_string(sb, "\":")
+	json_write_str(sb, val)
+}
+
+journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, 0, len(r.text) + 256, allocator)
+	strings.write_string(&sb, "{\"r\":\"u\",\"th\":")
+	json_write_str(&sb, r.tid)
+	jw_kv(&sb, "j", r.jid, true)
+	fmt.sbprintf(&sb, ",\"ts\":%d,\"gi\":%d", r.ts, r.group_idx)
+	if r.turn do strings.write_string(&sb, ",\"turn\":true")
+	jw_kv(&sb, "m", r.model)
+	jw_kv(&sb, "g", r.group_path)
+	jw_kv(&sb, "cwd", r.cwd)
+	jw_kv(&sb, "p", r.parent)
+	jw_kv(&sb, "host", r.host)
+	jw_kv(&sb, "rcwd", r.rcwd)
+	jw_kv(&sb, "org", r.origin)
+	if len(r.attachments) > 0 {
+		strings.write_string(&sb, ",\"atts\":[")
+		for a, i in r.attachments {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, a)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	jw_kv(&sb, "text", r.text, true)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+journal_simple_line :: proc(kind, tid: string, extra := "", allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "{{\"r\":\"%s\",\"th\":", kind)
+	json_write_str(&sb, tid)
+	fmt.sbprintf(&sb, ",\"ts\":%d%s}}", diri_now_unix(), extra)
+	return strings.to_string(sb)
+}
+
+journal_title_line :: proc(tid, title: string) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, ",\"title\":")
+	json_write_str(&sb, title)
+	return journal_simple_line("t", tid, strings.to_string(sb))
+}
+
+journal_sid_line :: proc(tid, provider, sid: string) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	jw_kv(&sb, "p", provider, true)
+	jw_kv(&sb, "sid", sid, true)
+	return journal_simple_line("s", tid, strings.to_string(sb))
+}
+
+journal_end_line :: proc(tid, ajid, err: string, worked: int, interrupted: bool) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	jw_kv(&sb, "j", ajid, true)
+	jw_kv(&sb, "err", err)
+	if worked > 0 do fmt.sbprintf(&sb, ",\"w\":%d", worked)
+	if interrupted do strings.write_string(&sb, ",\"int\":true")
+	return journal_simple_line("e", tid, strings.to_string(sb))
+}
+
+// ── App side: the prompt is on disk before anything else happens ─────────────
+
+Journal_Gui :: struct {
+	fd:    i32,
+	dir:   string,
+	stats: Journal_Stats,
+}
+
+g_journal_gui := Journal_Gui{fd = -1}
+g_journal_test_gui_dir: string // tests: where the app journal goes (unset = none in tests)
+
+journal_gui_fd :: proc(c: ^Daemon_Client) -> i32 {
+	when ODIN_TEST {
+		if len(g_journal_test_gui_dir) == 0 do return -1
+		dir := g_journal_test_gui_dir
+	} else {
+		dir := journal_dir_for_state(c != nil && len(c.state_path) > 0 ? c.state_path : diri_default_state_path(context.temp_allocator), context.temp_allocator)
+	}
+	if g_journal_gui.fd >= 0 && g_journal_gui.dir == dir do return g_journal_gui.fd
+	journal_close(&g_journal_gui.fd)
+	delete(g_journal_gui.dir)
+	g_journal_gui.dir = strings.clone(dir)
+	g_journal_gui.fd = journal_open(dir, JOURNAL_THREADS_FILE)
+	return g_journal_gui.fd
+}
+
+// Called by daemon_client_send_prompt and send_instant before the prompt leaves the app.
+journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target) {
+	fd := journal_gui_fd(c)
+	if fd < 0 || len(jid) == 0 do return
+	gpath := ""
+	if c != nil && group_idx >= 0 && group_idx < len(c.state.groups) do gpath = c.state.groups[group_idx].path
+	parent := ""
+	if c != nil && len(thread_id) > 0 {
+		if ti := store_find_thread(&c.state, thread_id); ti >= 0 do parent = c.state.threads[ti].parent_id
+	}
+	line := journal_user_line({
+		tid = thread_id, jid = jid, text = prompt, model = model_id, attachments = attachments,
+		group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
+		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(),
+	})
+	// write(2) now (survives any crash of either process); fsync off the main thread.
+	if journal_append(fd, line, .None, &g_journal_gui.stats) {
+		when ODIN_TEST {
+			journal_sync(fd, .Fsync, &g_journal_gui.stats)
+		} else {
+			diri_os_dispatch_async_bg(journal_gui_fsync_work, nil, nil)
+		}
+	}
+}
+
+@(private = "file")
+journal_gui_fsync_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	if g_journal_gui.fd >= 0 do _ = posix.fsync(posix.FD(g_journal_gui.fd))
+}
+
+// History / search: bring a closed or lost conversation back from the journal, then select it.
+journal_gui_reopen :: proc(app: ^App_State, tid: string) {
+	if len(tid) == 0 do return
+	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], tid)
+	g_search.pending_open_slen = 0
+	g_search.pending_open_until = app.elapsed_sec + 10.0
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"journal_reopen\",\"thread_id\":")
+	json_write_str(&sb, tid)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+// ── Daemon side ──────────────────────────────────────────────────────────────
+
+Journal_Turn :: struct {
+	ajid:        string,
+	text_len:    int,
+	text_hash:   u64,
+	step_hashes: [dynamic]u64,
+	sids:        [3]string, // claude, codex, gemini as last journaled
+}
+
+Daemon_Journal :: struct {
+	ready:       bool,
+	dir:         string,
+	threads_fd:  i32,
+	stream_fd:   i32,
+	pending_jid: string, // jid of the send being handled; taken by the next launch
+	turns:       map[string]Journal_Turn,
+	last_flush:  time.Tick,
+	stats:       Journal_Stats,
+	replay_ms:   f64,
+}
+
+@(private = "file")
+jt_turn_destroy :: proc(t: ^Journal_Turn) {
+	delete(t.ajid)
+	delete(t.step_hashes)
+	for s in t.sids do delete(s)
+	t^ = {}
+}
+
+journal_daemon_close :: proc(d: ^Daemon) {
+	j := &d.journal
+	journal_close(&j.threads_fd)
+	journal_close(&j.stream_fd)
+	for k, &v in j.turns {
+		delete(k)
+		jt_turn_destroy(&v)
+	}
+	delete(j.turns)
+	delete(j.pending_jid)
+	delete(j.dir)
+	j^ = {threads_fd = -1, stream_fd = -1}
+}
+
+// Opens the journal next to state.json and replays it into the loaded snapshot.
+// Call after state.json is loaded and handoff agents are adopted.
+journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
+	j := &d.journal
+	j.dir = len(dir) > 0 ? strings.clone(dir) : journal_dir_for_state(d.state_path)
+	j.threads_fd = journal_open(j.dir, JOURNAL_THREADS_FILE)
+	j.stream_fd = journal_open(j.dir, JOURNAL_STREAM_FILE)
+	j.ready = j.threads_fd >= 0
+	j.last_flush = time.tick_now()
+	if !j.ready do return {}
+
+	t0 := time.tick_now()
+	jr: Journal_Replay
+	journal_load(&jr, j.dir, false)
+	defer journal_replay_destroy(&jr)
+	running := make(map[string]bool, len(d.jobs) + 1, context.temp_allocator)
+	for &job in d.jobs do running[job.thread_id] = true
+	res := journal_apply(&jr, &d.state, running)
+	for &it in res.interrupted {
+		_ = journal_append(j.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &j.stats)
+	}
+	if len(res.interrupted) > 0 do journal_sync(j.threads_fd, .Fsync, &j.stats)
+	j.replay_ms = time.duration_milliseconds(time.tick_since(t0))
+	if res.changed {
+		fmt.eprintfln("diri daemon: journal restored %d sessions and %d messages (%d interrupted) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), j.replay_ms)
+		daemon_save_state(d)
+	}
+	return res
+}
+
+// daemon_handle_send: remember the app's message id for the launch it leads to.
+journal_daemon_take_send :: proc(d: ^Daemon, obj: json.Object) {
+	delete(d.journal.pending_jid)
+	d.journal.pending_jid = strings.clone(json_obj_str(obj, "msg_id", ""))
+}
+
+// daemon_launch_thread_turn, after the user message and reply placeholder are appended and
+// before state.json is written or the agent spawns.
+journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_idx: int) {
+	j := &d.journal
+	jid := j.pending_jid
+	j.pending_jid = ""
+	if len(jid) == 0 || !journal_jid_ok(jid) {
+		delete(jid)
+		jid = journal_new_jid()
+	}
+	if user_idx >= 0 && user_idx < len(th.messages) {
+		delete(th.messages[user_idx].jid)
+		th.messages[user_idx].jid = jid
+	} else {
+		delete(jid)
+		return
+	}
+	ajid := fmt.aprintf("%s.a", jid)
+	if asst_idx >= 0 && asst_idx < len(th.messages) {
+		delete(th.messages[asst_idx].jid)
+		th.messages[asst_idx].jid = strings.clone(ajid)
+	}
+	if !j.ready {
+		delete(ajid)
+		return
+	}
+	um := &th.messages[user_idx]
+	gpath := ""
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
+	line := journal_user_line({
+		tid = th.id, jid = jid, text = um.text, model = th.model_id, attachments = um.attachments[:],
+		group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
+		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
+	})
+	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
+	// Title so far (provisional) for history, until the generated one arrives.
+	if len(th.title) > 0 do _ = journal_append(j.threads_fd, journal_title_line(th.id, th.title), .None, &j.stats)
+
+	if old, ok := j.turns[th.id]; ok {
+		// Steered: the reply it replaces ends here.
+		o := old
+		journal_daemon_flush_turn(d, th.id, &o)
+		_ = journal_append(j.threads_fd, journal_end_line(th.id, o.ajid, "", 0, false), .None, &j.stats)
+		jt_turn_destroy(&o)
+		j.turns[th.id] = Journal_Turn{ajid = ajid}
+	} else {
+		j.turns[strings.clone(th.id)] = Journal_Turn{ajid = ajid}
+	}
+	tt := &j.turns[th.id]
+	journal_daemon_sids(d, th, tt)
+}
+
+// A queued follow-up is journaled when it is queued, not only when it runs.
+journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message) {
+	j := &d.journal
+	jid := j.pending_jid
+	j.pending_jid = ""
+	if len(jid) == 0 || !journal_jid_ok(jid) {
+		delete(jid)
+		jid = journal_new_jid()
+	}
+	delete(q.jid)
+	q.jid = jid
+	if !j.ready do return
+	gpath := ""
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
+	line := journal_user_line({
+		tid = th.id, jid = jid, text = q.prompt, model = q.model_id, attachments = q.attachments[:],
+		group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
+		host = th.host, rcwd = th.remote_cwd, origin = th.origin, ts = diri_now_unix(),
+	})
+	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
+}
+
+journal_jid_ok :: proc(jid: string) -> bool {
+	if len(jid) < 3 || len(jid) > 64 do return false
+	for b in transmute([]u8)jid {
+		ok := (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '.' || b == '_'
+		if !ok do return false
+	}
+	return true
+}
+
+@(private = "file")
+journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
+	cur := [3]string{th.claude_sid, th.codex_sid, th.gemini_sid}
+	names := [3]string{"claude", "codex", "gemini"}
+	for i in 0 ..< 3 {
+		if len(cur[i]) == 0 || cur[i] == tt.sids[i] do continue
+		_ = journal_append(d.journal.threads_fd, journal_sid_line(th.id, names[i], cur[i]), .None, &d.journal.stats)
+		delete(tt.sids[i])
+		tt.sids[i] = strings.clone(cur[i])
+	}
+}
+
+@(private = "file")
+journal_find_msg :: proc(th: ^Store_Thread, jid: string) -> int {
+	if len(jid) == 0 do return -1
+	#reverse for &m, i in th.messages do if m.jid == jid do return i
+	return -1
+}
+
+// Writes what changed in the reply since the last flush: text from the first changed byte,
+// steps from the first changed index. Cost is one hash pass over the reply; nothing when idle.
+@(private = "file")
+journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
+	ti := store_find_thread(&d.state, tid)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	journal_daemon_sids(d, th, tt)
+	mi := journal_find_msg(th, tt.ajid)
+	if mi < 0 do return
+	m := &th.messages[mi]
+
+	text_at := -1
+	if len(m.text) != tt.text_len || (len(m.text) > 0 && hash.fnv64a(transmute([]u8)m.text[:tt.text_len]) != tt.text_hash) {
+		text_at = 0
+		if len(m.text) >= tt.text_len && hash.fnv64a(transmute([]u8)m.text[:tt.text_len]) == tt.text_hash do text_at = tt.text_len
+	}
+	steps_at := -1
+	for s, si in m.steps {
+		h := hash.fnv64a(transmute([]u8)s)
+		if si >= len(tt.step_hashes) || tt.step_hashes[si] != h {
+			steps_at = si
+			break
+		}
+	}
+	if steps_at < 0 && len(m.steps) < len(tt.step_hashes) do steps_at = len(m.steps)
+	if text_at < 0 && steps_at < 0 do return
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"r\":\"a\",\"th\":")
+	json_write_str(&sb, tid)
+	strings.write_string(&sb, ",\"j\":")
+	json_write_str(&sb, tt.ajid)
+	if text_at >= 0 {
+		fmt.sbprintf(&sb, ",\"ta\":%d,\"t\":", text_at)
+		json_write_str(&sb, m.text[text_at:])
+		tt.text_len = len(m.text)
+		tt.text_hash = hash.fnv64a(transmute([]u8)m.text)
+	}
+	if steps_at >= 0 {
+		fmt.sbprintf(&sb, ",\"sa\":%d,\"s\":[", steps_at)
+		for s, i in m.steps[steps_at:] {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, s)
+		}
+		strings.write_byte(&sb, ']')
+		resize(&tt.step_hashes, len(m.steps))
+		for s, si in m.steps do tt.step_hashes[si] = hash.fnv64a(transmute([]u8)s)
+	}
+	strings.write_byte(&sb, '}')
+	_ = journal_append(d.journal.stream_fd, strings.to_string(sb), .None, &d.journal.stats)
+}
+
+// daemon_poll_jobs: bounded flush interval for streamed replies.
+journal_daemon_tick :: proc(d: ^Daemon) {
+	j := &d.journal
+	if !j.ready || len(d.jobs) == 0 do return
+	if time.duration_milliseconds(time.tick_since(j.last_flush)) < JOURNAL_FLUSH_MS do return
+	j.last_flush = time.tick_now()
+	for &job in d.jobs {
+		tt, ok := &j.turns[job.thread_id]
+		if !ok {
+			// Adopted from a handoff: pick up the turn from the message's id in the snapshot.
+			ti := store_find_thread(&d.state, job.thread_id)
+			if ti < 0 || job.msg_idx < 0 || job.msg_idx >= len(d.state.threads[ti].messages) do continue
+			m := &d.state.threads[ti].messages[job.msg_idx]
+			if len(m.jid) == 0 do m.jid = fmt.aprintf("%s.a", journal_new_jid(context.temp_allocator))
+			j.turns[strings.clone(job.thread_id)] = Journal_Turn{ajid = strings.clone(m.jid)}
+			tt = &j.turns[job.thread_id]
+		}
+		journal_daemon_flush_turn(d, job.thread_id, tt)
+	}
+}
+
+// daemon_finish_job, before state.json is written: final flush, end record, fsync both files.
+journal_daemon_turn_end :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
+	j := &d.journal
+	if !j.ready do return
+	tt, ok := &j.turns[th.id]
+	if !ok do return
+	journal_daemon_flush_turn(d, th.id, tt)
+	worked := 0
+	if mi := journal_find_msg(th, tt.ajid); mi >= 0 do worked = th.messages[mi].worked_secs
+	journal_sync(j.stream_fd, .Fsync, &j.stats)
+	_ = journal_append(j.threads_fd, journal_end_line(th.id, tt.ajid, th.last_error, worked, false), .Full, &j.stats)
+	key := th.id
+	for k, &v in j.turns {
+		if k == key {
+			jt_turn_destroy(&v)
+			delete_key(&j.turns, k)
+			delete(k)
+			break
+		}
+	}
+}
+
+journal_daemon_title :: proc(d: ^Daemon, tid, title: string) {
+	if !d.journal.ready || len(title) == 0 do return
+	_ = journal_append(d.journal.threads_fd, journal_title_line(tid, title), .None, &d.journal.stats)
+}
+
+journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
+	if !d.journal.ready || len(tid) == 0 do return
+	_ = journal_append(d.journal.threads_fd, journal_simple_line(closed ? "x" : "o", tid), .Fsync, &d.journal.stats)
+}
+
+// {"op":"journal_reopen"}: a conversation history found that the sidebar no longer has.
+journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
+	if len(tid) == 0 || store_find_thread(&d.state, tid) >= 0 {
+		daemon_broadcast_state(d)
+		return
+	}
+	// Still on the ⌘Z stack: put that copy back.
+	for i := len(d.closed_undo) - 1; i >= 0; i -= 1 {
+		if d.closed_undo[i].thread.id != tid do continue
+		th := d.closed_undo[i].thread
+		ordered_remove(&d.closed_undo, i)
+		inject_at(&d.state.threads, 0, th)
+		journal_daemon_closed(d, tid, false)
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return
+	}
+	if !d.journal.ready do return
+	jr: Journal_Replay
+	journal_load(&jr, d.journal.dir, false)
+	defer journal_replay_destroy(&jr)
+	jt, ok := jr.by_id[tid]
+	if !ok || jt.dropped do return
+	th := journal_build_thread(jt, &d.state)
+	inject_at(&d.state.threads, 0, th)
+	journal_daemon_closed(d, tid, false)
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+}
+
+// ── Replay ───────────────────────────────────────────────────────────────────
+
+Jr_Msg :: struct {
+	jid:         string,
+	from_user:   bool,
+	text:        [dynamic]u8,
+	steps:       [dynamic]string,
+	atts:        []string,
+	model:       string,
+	ts:          i64,
+	ended:       bool,
+	worked:      int,
+	err:         string,
+}
+
+Jr_Thread :: struct {
+	id:                 string,
+	group_path, cwd:    string,
+	model, title:       string,
+	parent:             string,
+	host, rcwd, origin: string,
+	group_idx:          int,
+	created, updated:   i64,
+	sids:               [3]string,
+	closed:             bool,
+	dropped:            bool, // its only messages turned out to belong to another thread id
+	msgs:               [dynamic]^Jr_Msg,
+	order:              int,
+}
+
+Journal_Replay :: struct {
+	arena:   virtual.Arena,
+	alloc:   mem.Allocator,
+	threads: [dynamic]^Jr_Thread,
+	by_id:   map[string]^Jr_Thread,
+	by_jid:  map[string]^Jr_Msg,
+	owner:   map[string]^Jr_Thread, // jid -> thread that holds it
+	lines:   int,
+	bad:     int,
+	bytes:   int,
+}
+
+journal_replay_destroy :: proc(jr: ^Journal_Replay) {
+	virtual.arena_destroy(&jr.arena)
+	jr^ = {}
+}
+
+@(private = "file")
+jr_str :: proc(jr: ^Journal_Replay, obj: json.Object, key: string) -> string {
+	return strings.clone(json_obj_str(obj, key, ""), jr.alloc)
+}
+
+@(private = "file")
+jr_thread :: proc(jr: ^Journal_Replay, tid: string) -> ^Jr_Thread {
+	if t, ok := jr.by_id[tid]; ok do return t
+	t := new(Jr_Thread, jr.alloc)
+	t.id = strings.clone(tid, jr.alloc)
+	t.group_idx = -1
+	t.msgs = make([dynamic]^Jr_Msg, jr.alloc)
+	t.order = len(jr.threads)
+	append(&jr.threads, t)
+	jr.by_id[t.id] = t
+	return t
+}
+
+@(private = "file")
+jr_remove_msg :: proc(t: ^Jr_Thread, m: ^Jr_Msg) {
+	for x, i in t.msgs {
+		if x == m {
+			ordered_remove(&t.msgs, i)
+			break
+		}
+	}
+	if len(t.msgs) == 0 do t.dropped = true
+}
+
+@(private = "file")
+jr_new_msg :: proc(jr: ^Journal_Replay, t: ^Jr_Thread, jid: string, from_user: bool, after: ^Jr_Msg = nil) -> ^Jr_Msg {
+	m := new(Jr_Msg, jr.alloc)
+	m.jid = strings.clone(jid, jr.alloc)
+	m.from_user = from_user
+	m.text = make([dynamic]u8, jr.alloc)
+	m.steps = make([dynamic]string, jr.alloc)
+	pos := len(t.msgs)
+	if after != nil {
+		for x, i in t.msgs do if x == after do pos = i + 1
+	}
+	inject_at(&t.msgs, pos, m)
+	jr.by_jid[m.jid] = m
+	jr.owner[m.jid] = t
+	t.dropped = false
+	return m
+}
+
+@(private = "file")
+jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
+	kind := json_obj_str(obj, "r", "")
+	tid := json_obj_str(obj, "th", "")
+	ts := json_obj_i64(obj, "ts", 0)
+	switch kind {
+	case "u":
+		jid := json_obj_str(obj, "j", "")
+		if len(jid) == 0 do return
+		turn := json_obj_bool(obj, "turn", false)
+		// The app may not know the id yet (older send path): key the thread by the message.
+		if len(tid) == 0 do tid = fmt.tprintf("t-%s", jid[2:] if len(jid) > 2 else jid)
+		t := jr_thread(jr, tid)
+		if prev, ok := jr.owner[jid]; ok && prev != t {
+			// Same message under another id (daemon minted its own): the daemon's record wins.
+			if !turn do return
+			jr_remove_msg(prev, jr.by_jid[jid])
+			delete_key(&jr.by_jid, jid)
+			delete_key(&jr.owner, jid)
+		}
+		if t.created == 0 do t.created = ts
+		t.updated = max(t.updated, ts)
+		t.closed = false
+		if v := json_obj_str(obj, "g", ""); len(v) > 0 do t.group_path = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "cwd", ""); len(v) > 0 do t.cwd = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "m", ""); len(v) > 0 do t.model = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "p", ""); len(v) > 0 do t.parent = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "host", ""); len(v) > 0 do t.host = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "rcwd", ""); len(v) > 0 do t.rcwd = strings.clone(v, jr.alloc)
+		if v := json_obj_str(obj, "org", ""); len(v) > 0 do t.origin = strings.clone(v, jr.alloc)
+		t.group_idx = json_obj_int(obj, "gi", t.group_idx)
+		m, have := jr.by_jid[jid]
+		if !have {
+			m = jr_new_msg(jr, t, jid, true)
+			strings_append(&m.text, json_obj_str(obj, "text", ""))
+			m.model = jr_str(jr, obj, "m")
+			m.ts = ts
+			if av, aok := obj["atts"].(json.Array); aok {
+				atts := make([]string, len(av), jr.alloc)
+				for a, i in av do atts[i] = strings.clone(json_val_str(a), jr.alloc)
+				m.atts = atts
+			}
+		}
+		if turn {
+			ajid := fmt.tprintf("%s.a", jid)
+			if _, ok := jr.by_jid[ajid]; !ok {
+				a := jr_new_msg(jr, t, ajid, false, m)
+				a.model = m.model
+				a.ts = ts
+			}
+		}
+	case "a":
+		jid := json_obj_str(obj, "j", "")
+		m, ok := jr.by_jid[jid]
+		if !ok {
+			t := jr_thread(jr, tid)
+			after: ^Jr_Msg
+			if strings.has_suffix(jid, ".a") do after = jr.by_jid[jid[:len(jid) - 2]]
+			m = jr_new_msg(jr, t, jid, false, after)
+			m.ts = ts
+		}
+		if _, has := obj["t"]; has {
+			ta := clamp(json_obj_int(obj, "ta", 0), 0, len(m.text))
+			resize(&m.text, ta)
+			strings_append(&m.text, json_obj_str(obj, "t", ""))
+		}
+		if sv, has := obj["s"].(json.Array); has {
+			sa := clamp(json_obj_int(obj, "sa", 0), 0, len(m.steps))
+			resize(&m.steps, sa)
+			for s in sv do append(&m.steps, strings.clone(json_val_str(s), jr.alloc))
+		}
+	case "e":
+		if m, ok := jr.by_jid[json_obj_str(obj, "j", "")]; ok {
+			m.ended = true
+			m.worked = json_obj_int(obj, "w", 0)
+			m.err = jr_str(jr, obj, "err")
+		}
+		if t, ok := jr.by_id[tid]; ok do t.updated = max(t.updated, ts)
+	case "t":
+		if t, ok := jr.by_id[tid]; ok {
+			if v := json_obj_str(obj, "title", ""); len(v) > 0 do t.title = strings.clone(v, jr.alloc)
+		}
+	case "s":
+		if t, ok := jr.by_id[tid]; ok {
+			sid := jr_str(jr, obj, "sid")
+			switch json_obj_str(obj, "p", "") {
+			case "claude": t.sids[0] = sid
+			case "codex":  t.sids[1] = sid
+			case "gemini": t.sids[2] = sid
+			}
+		}
+	case "x":
+		if t, ok := jr.by_id[tid]; ok do t.closed = true
+	case "o":
+		if t, ok := jr.by_id[tid]; ok do t.closed = false
+	}
+}
+
+@(private = "file")
+strings_append :: proc(buf: ^[dynamic]u8, s: string) {
+	append(buf, ..transmute([]u8)s)
+}
+
+// Reads threads.jsonl (and stream.jsonl unless `threads_only`). Lines that do not parse (a
+// torn last record) are skipped; everything else is applied in order.
+journal_load :: proc(jr: ^Journal_Replay, dir: string, threads_only: bool) {
+	_ = virtual.arena_init_growing(&jr.arena)
+	jr.alloc = virtual.arena_allocator(&jr.arena)
+	jr.threads = make([dynamic]^Jr_Thread, jr.alloc)
+	jr.by_id = make(map[string]^Jr_Thread, 64, jr.alloc)
+	jr.by_jid = make(map[string]^Jr_Msg, 256, jr.alloc)
+	jr.owner = make(map[string]^Jr_Thread, 256, jr.alloc)
+	if len(dir) == 0 do return
+	line_arena: virtual.Arena
+	_ = virtual.arena_init_growing(&line_arena)
+	defer virtual.arena_destroy(&line_arena)
+	la := virtual.arena_allocator(&line_arena)
+	names := threads_only ? []string{JOURNAL_THREADS_FILE} : []string{JOURNAL_THREADS_FILE, JOURNAL_STREAM_FILE}
+	for name in names {
+		data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s", dir, name), context.allocator)
+		if err != nil do continue
+		defer delete(data)
+		jr.bytes += len(data)
+		rest := string(data)
+		for len(rest) > 0 {
+			nl := strings.index_byte(rest, '\n')
+			line := nl < 0 ? rest : rest[:nl]
+			rest = nl < 0 ? "" : rest[nl + 1:]
+			if len(line) < 2 do continue
+			jr.lines += 1
+			val, perr := json.parse(transmute([]u8)line, allocator = la)
+			obj, is_obj := val.(json.Object)
+			if perr != .None || !is_obj {
+				jr.bad += 1
+				free_all(la)
+				continue
+			}
+			{
+				context.temp_allocator = la
+				jr_apply_record(jr, obj)
+			}
+			free_all(la)
+		}
+	}
+}
+
+Journal_Interrupted :: struct {
+	tid, ajid: string,
+}
+
+Journal_Apply_Result :: struct {
+	changed:       bool,
+	threads_added: int,
+	msgs_added:    int,
+	msgs_updated:  int,
+	interrupted:   [dynamic]Journal_Interrupted, // temp allocator
+}
+
+journal_group_for :: proc(st: ^Store_State, jt: ^Jr_Thread) -> int {
+	gp := strings.trim_right(jt.group_path, "/")
+	if len(gp) > 0 {
+		for &g, gi in st.groups do if strings.trim_right(g.path, "/") == gp do return gi
+		return -1
+	}
+	return jt.group_idx >= 0 && jt.group_idx < len(st.groups) ? jt.group_idx : -1
+}
+
+@(private = "file")
+jr_store_msg :: proc(m: ^Jr_Msg) -> Store_Message {
+	sm := Store_Message{
+		from_user   = m.from_user,
+		model_id    = strings.clone(m.model),
+		text        = strings.clone(string(m.text[:])),
+		started_at  = m.from_user ? 0 : m.ts,
+		worked_secs = m.worked,
+		jid         = strings.clone(m.jid),
+	}
+	for s in m.steps do append(&sm.steps, strings.clone(s))
+	for a in m.atts do append(&sm.attachments, strings.clone(a))
+	return sm
+}
+
+journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
+	first := ""
+	for m in jt.msgs {
+		if m.from_user {
+			first = string(m.text[:])
+			break
+		}
+	}
+	title := len(jt.title) > 0 ? strings.clone(jt.title) : clean_provisional_title(first, context.allocator)
+	th := Store_Thread{
+		id         = strings.clone(jt.id),
+		parent_id  = strings.clone(jt.parent),
+		group_idx  = journal_group_for(st, jt),
+		title      = title,
+		cwd        = strings.clone(jt.cwd),
+		model_id   = strings.clone(jt.model),
+		claude_sid = strings.clone(jt.sids[0]),
+		codex_sid  = strings.clone(jt.sids[1]),
+		gemini_sid = strings.clone(jt.sids[2]),
+		updated_at = max(jt.updated, jt.created),
+		host       = strings.clone(jt.host),
+		remote_cwd = strings.clone(jt.rcwd),
+		origin     = strings.clone(jt.origin),
+	}
+	if len(jt.model) > 0 do th.last_provider = strings.clone(provider_name(model_spec_by_id(jt.model).provider))
+	for m in jt.msgs do append(&th.messages, jr_store_msg(m))
+	return th
+}
+
+// Merges the journal into a loaded snapshot. Idempotent: messages already present (by jid) are
+// only extended when the journal holds more of them. `running` = threads with a live agent.
+journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string]bool) -> (res: Journal_Apply_Result) {
+	res.interrupted = make([dynamic]Journal_Interrupted, context.temp_allocator)
+	added := make([dynamic]Store_Thread, 0, 4, context.temp_allocator)
+	for jt in jr.threads {
+		if jt.dropped || len(jt.msgs) == 0 do continue
+		ti := store_find_thread(st, jt.id)
+		if ti < 0 {
+			if jt.closed do continue // closed on purpose: history keeps it, the sidebar does not
+			append(&added, journal_build_thread(jt, st))
+			res.threads_added += 1
+			res.msgs_added += len(jt.msgs)
+			res.changed = true
+		} else {
+			th := &st.threads[ti]
+			for m in jt.msgs {
+				mi := journal_find_msg(th, m.jid)
+				if mi >= 0 {
+					sm := &th.messages[mi]
+					if !m.from_user && running[th.id] do continue
+					if len(m.text) > len(sm.text) {
+						delete(sm.text)
+						sm.text = strings.clone(string(m.text[:]))
+						res.msgs_updated += 1
+						res.changed = true
+					}
+					if len(m.steps) > len(sm.steps) {
+						for s in sm.steps do delete(s)
+						clear(&sm.steps)
+						for s in m.steps do append(&sm.steps, strings.clone(s))
+						res.msgs_updated += 1
+						res.changed = true
+					}
+					continue
+				}
+				queued := false
+				for &q in th.queued do if q.jid == m.jid do queued = true
+				if queued do continue
+				// A user message whose reply never started is still the person's words: keep it.
+				append(&th.messages, jr_store_msg(m))
+				res.msgs_added += 1
+				res.changed = true
+			}
+			sids := [3]^string{&th.claude_sid, &th.codex_sid, &th.gemini_sid}
+			for sp, i in sids {
+				if len(sp^) == 0 && len(jt.sids[i]) > 0 {
+					sp^ = strings.clone(jt.sids[i])
+					res.changed = true
+				}
+			}
+			if res.changed do th.updated_at = max(th.updated_at, jt.updated)
+		}
+	}
+	// Oldest first, so the newest recovered session ends up on top.
+	slice.sort_by(added[:], proc(a, b: Store_Thread) -> bool { return a.updated_at < b.updated_at })
+	for th in added do inject_at(&st.threads, 0, th)
+
+	// Unfinished turns with no agent behind them.
+	for jt in jr.threads {
+		if jt.dropped || len(jt.msgs) == 0 do continue
+		ti := store_find_thread(st, jt.id)
+		if ti < 0 || running[jt.id] do continue
+		th := &st.threads[ti]
+		// A prompt the agent never got (the app wrote it, the daemon never took it).
+		if lm := jt.msgs[len(jt.msgs) - 1]; lm.from_user && len(th.messages) > 0 && th.messages[len(th.messages) - 1].jid == lm.jid {
+			if len(th.last_error) == 0 {
+				th.last_error = strings.clone(JOURNAL_INTERRUPTED)
+				res.changed = true
+			}
+			th.running = false
+		}
+		for m in jt.msgs {
+			if m.from_user || m.ended do continue
+			mi := journal_find_msg(th, m.jid)
+			if mi >= 0 && th.messages[mi].worked_secs > 0 do continue // the snapshot saw it finish
+			append(&res.interrupted, Journal_Interrupted{strings.clone(th.id, context.temp_allocator), strings.clone(m.jid, context.temp_allocator)})
+			th.running = false
+			if m == jt.msgs[len(jt.msgs) - 1] && len(th.last_error) == 0 do th.last_error = strings.clone(JOURNAL_INTERRUPTED)
+			res.changed = true
+		}
+	}
+	return res
+}
+
+// ── History rows (app, background) ───────────────────────────────────────────
+
+// Every conversation the journal knows, as history rows (closed and lost ones included).
+// Rows the live state also has are dropped by history_merge.
+journal_history_rows :: proc(dir: string, out: ^[dynamic]Hist_Row, allocator: mem.Allocator) -> int {
+	if len(dir) == 0 do return 0
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	n := 0
+	for jt in jr.threads {
+		if jt.dropped || len(jt.msgs) == 0 do continue
+		first := ""
+		for m in jt.msgs {
+			if m.from_user && len(m.text) > 0 {
+				first = string(m.text[:])
+				break
+			}
+		}
+		if len(strings.trim_space(first)) == 0 do continue
+		r: Hist_Row
+		r.kind = .Diri_Chat
+		r.origin = .Gui
+		r.journal = true
+		r.agent = len(jt.model) > 0 ? history_provider_agent(model_spec_by_id(jt.model).provider) : .Shell
+		r.ts = max(jt.updated, jt.created)
+		r.key = strings.clone(jt.id, allocator)
+		sid := jt.sids[0]
+		if r.agent == .Codex do sid = jt.sids[1]
+		if r.agent == .Gemini do sid = jt.sids[2]
+		r.sid = strings.clone(sid, allocator)
+		title := len(jt.title) > 0 ? jt.title : clean_provisional_title(first, context.temp_allocator)
+		r.title = strings.clone(strings.trim_space(title), allocator)
+		r.prompt = strings.clone(history_one_line(first, HIST_PROMPT_CLIP), allocator)
+		r.cwd = strings.clone(jt.cwd, allocator)
+		r.project = strings.clone(len(jt.group_path) > 0 ? jt.group_path : jt.cwd, allocator)
+		append(out, r)
+		n += 1
+	}
+	return n
+}
+
+journal_default_dir :: proc(allocator := context.temp_allocator) -> string {
+	when ODIN_TEST {
+		return strings.clone(g_journal_test_gui_dir, allocator)
+	} else {
+		return journal_dir_for_state(diri_default_state_path(context.temp_allocator), allocator)
+	}
+}
