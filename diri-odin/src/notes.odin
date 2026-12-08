@@ -48,6 +48,7 @@ Note_Block :: struct {
 	checked:   bool,   // Completion state for .Todo_Item
 	collapsed: bool,   // Fold state for .Toggle
 	indent:    int,    // 0..4 nesting level for lists/todos
+	col_widths: [8]u16, // .Table: column widths the user dragged to, in points; all zero = fit to content
 }
 
 Note_Doc :: struct {
@@ -173,7 +174,6 @@ notes_dir_path :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/notes", base, allocator = allocator)
 }
 
-@(private = "file")
 note_is_safe_id :: proc(id: string) -> bool {
 	if len(id) == 0 || len(id) > 128 do return false
 	if id == "." || id == ".." do return false
@@ -189,13 +189,11 @@ note_is_safe_id :: proc(id: string) -> bool {
 	return true
 }
 
-@(private = "file")
 note_resolve_dir :: proc(dir: string) -> string {
 	if len(dir) > 0 do return strings.trim_right(dir, "/")
 	return notes_dir_path(context.temp_allocator)
 }
 
-@(private = "file")
 note_ensure_dir :: proc(dir: string) {
 	if len(dir) == 0 do return
 	// Ensure parent ~/.diri-odin exists when saving under the default path
@@ -208,7 +206,6 @@ note_ensure_dir :: proc(dir: string) {
 	diri_posix_mkdir_0700(cdir)
 }
 
-@(private = "file")
 note_file_path :: proc(id: string, dir := "", allocator := context.temp_allocator) -> (path: string, ok: bool) {
 	if !note_is_safe_id(id) do return "", false
 	d := note_resolve_dir(dir)
@@ -263,6 +260,15 @@ note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
 		}
 		if b.indent > 0 {
 			fmt.sbprintf(sb, ",\"indent\":%d", clamp(b.indent, 0, 4))
+		}
+		if b.kind == .Table && b.col_widths[0] > 0 {
+			strings.write_string(sb, ",\"col_widths\":[")
+			for w, wi in b.col_widths {
+				if w == 0 do break
+				if wi > 0 do strings.write_byte(sb, ',')
+				fmt.sbprintf(sb, "%d", w)
+			}
+			strings.write_byte(sb, ']')
 		}
 		strings.write_byte(sb, '}')
 	}
@@ -343,6 +349,18 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 					checked   = json_obj_bool(bobj, "checked", false),
 					collapsed = json_obj_bool(bobj, "collapsed", false),
 					indent    = clamp(json_obj_int(bobj, "indent", 0), 0, 4),
+				}
+				if cwv, has_cw := bobj["col_widths"]; has_cw {
+					if cwa, is_cwa := cwv.(json.Array); is_cwa {
+						for wv, wi in cwa {
+							if wi >= len(blk.col_widths) do break
+							wf, is_num := wv.(json.Float)
+							if !is_num {
+								if wn, is_int := wv.(json.Integer); is_int do wf = json.Float(wn)
+							}
+							blk.col_widths[wi] = u16(clamp(wf, 0, 4000))
+						}
+					}
 				}
 				append(&out.blocks, blk)
 			}
@@ -472,7 +490,6 @@ note_find_block :: proc(doc: ^Note_Doc, block_id: string) -> int {
 	return -1
 }
 
-@(private = "file")
 note_next_block_id :: proc(doc: ^Note_Doc) -> string {
 	seq := max(1, doc.next_block_seq)
 	for {

@@ -295,6 +295,7 @@ Cmd_Item_Kind :: enum {
 	Toggle_Auto_Speak,
 	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
 	Host_Item,    // a host on that page
+	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 }
 
 Cmd_Entry :: struct {
@@ -1523,6 +1524,7 @@ find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
 create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true) -> int {
 	if app == nil || app.agent_count >= MAX_AGENTS do return -1
 	if len(note_id) > 0 {
+		notes_closed_forget(&g_notes_closed, note_id) // opened again: no longer closed
 		if existing := find_note_agent_by_id(app, note_id); existing >= 0 {
 			if select_now do select_agent(app, existing)
 			return existing
@@ -1611,6 +1613,7 @@ hydrate_saved_notes_once :: proc(app: ^App_State) {
 	for s in sums {
 		if app.agent_count >= MAX_AGENTS do break
 		if find_note_agent_by_id(app, s.id) >= 0 do continue
+		if !notes_hydrate_keep(&g_notes_closed, s) do continue // closed or blank (notes_closed.odin)
 		gidx := -1
 		if len(s.project_path) > 0 {
 			sp := strings.trim_right(s.project_path, "/")
@@ -2346,6 +2349,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		close_session_at(app, idx, false)
 		return
 	}
+	record_undo := record_undo && !note_on_close(app, idx) // notes_closed.odin: stays closed; blank ones go to .trash
 	if record_undo {
 		saved := app.agents[idx]
 		saved.is_thinking = false
@@ -2426,6 +2430,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.agents[ins] = entry.agent
 		app.agent_count += 1
+		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
 		// Shift split indices above insertion point cleanly
 		for si in 0 ..< MAX_SPLITS {
 			if !app.splits[si].active do continue
@@ -2987,6 +2992,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	n = notes_closed_palette_append(query, out, n, search_room)
 	return search_palette_append_entries(app, query, out, n)
 }
 
@@ -3049,6 +3055,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		remote_palette_enter(app)
 	case .Host_Item:
 		remote_palette_execute(app, entry)
+	case .Open_Closed_Note:
+		notes_reopen_closed(app, entry.search_idx)
 	}
 }
 
@@ -3852,6 +3860,7 @@ app_frame :: proc "c" (
 
 	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
+	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
 
@@ -4997,6 +5006,12 @@ app_frame :: proc "c" (
 					start_new_chat_home(&g_app, grp)
 				}
 				continue
+			}
+			if active_is_note && g_app.beh.overlay_count == 0 {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
+					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec) // ⌘D duplicates selected blocks
+					continue
+				}
 			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .D {
 				// ⌘D / ⇧⌘D: new session in a pane right of / below the focused one (split_panes.odin)
@@ -7196,6 +7211,8 @@ app_frame :: proc "c" (
 								draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
 							}
 						}
+					} else if e.kind == .Open_Closed_Note {
+						// a note row: no icon, like an open note's row
 					} else if e.kind == .New_Terminal {
 						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
 					} else if e.kind == .Open_Folder {

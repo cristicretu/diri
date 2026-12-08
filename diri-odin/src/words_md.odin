@@ -1596,7 +1596,8 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
-				draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, col, fstyle)
+				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
+				if !is_ws do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, col, fstyle)
 				if is_link {
 					draw_rect(dl, Rect{cx, cy + line_h - 3.0, min(tw, avail), 1.0}, Color{col.r, col.g, col.b, 0.48})
 					words_record_link(wi, tr_r, sp.url)

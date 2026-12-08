@@ -452,7 +452,7 @@ g_cmd_layout: Cmd_Layout
 
 cmd_entry_section :: proc(k: Cmd_Item_Kind) -> Cmd_Section {
 	#partial switch k {
-	case .Select_Agent:   return .Threads
+	case .Select_Agent, .Open_Closed_Note: return .Threads
 	case .Open_Message:   return .Messages
 	case .Resume_Session: return .Older
 	case .Host_Item:      return .Hosts
