@@ -454,6 +454,24 @@ Scroll_Area :: struct {
 	dragging:          bool,
 	drag_start_y:      f32,
 	drag_start_offset: f32,
+	// Overlay scroll bars (system "Show scroll bars: When scrolling"): hidden at rest.
+	last_offset:       f32,
+	moved_at:          f32, // app clock of the last scroll movement (0 = never)
+	show_t:            Spring,
+}
+
+SCROLLBAR_LINGER :: f32(1.0) // overlay bar stays this long after scrolling stops, then fades
+
+// Whether a scroll bar shows now, and how long until that changes (0 = no change pending).
+// Legacy style ("Always"): always. Overlay style: while dragged, while the pointer is on its track,
+// and for SCROLLBAR_LINGER after the last scroll.
+scrollbar_visibility :: proc(overlay: bool, now, moved_at: f32, hovering, dragging: bool) -> (show: bool, wake_in: f32) {
+	if !overlay || dragging || hovering do return true, 0
+	if moved_at > 0 {
+		left := SCROLLBAR_LINGER - (now - moved_at)
+		if left > 0 do return true, left
+	}
+	return false, 0
 }
 
 scroll_area_thumb_metrics :: proc(vp: Rect, sa: ^Scroll_Area) -> (track_r, thumb_r: Rect, max_scroll, travel: f32, visible: bool) {
@@ -518,11 +536,28 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 		sa.hover_t.target = 0
 		return spring_step(&sa.hover_t, dt, 0.14)
 	}
-	sa.hover_t.target = (sa.dragging || rect_contains(track_r, mx, my)) ? 1.0 : 0.0
+	on_track := rect_contains(track_r, mx, my)
+	sa.hover_t.target = (sa.dragging || on_track) ? 1.0 : 0.0
 	anim := spring_step(&sa.hover_t, dt, 0.14)
 
+	now := g_app.elapsed_sec
+	if abs(sa.offset - sa.last_offset) > 0.25 {
+		sa.last_offset = sa.offset
+		sa.moved_at = max(now, 0.001)
+	}
+	overlay := diri_os_scroller_overlay()
+	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
+	if wake > 0 do diri_os_request_render_after(f64(wake) * 1000.0 + 16.0) // one redraw for the fade-out
+	sa.show_t.target = show ? 1.0 : 0.0
+	if overlay {
+		anim |= spring_step(&sa.show_t, dt, 0.12)
+	} else {
+		sa.show_t.value = 1
+	}
+	if sa.show_t.value < 0.01 do return anim
+
 	w := 4.0 + sa.hover_t.value * 3.0
-	alpha := (th.dark ? f32(0.22) : f32(0.18)) + sa.hover_t.value * (sa.dragging ? 0.34 : 0.22)
+	alpha := ((th.dark ? f32(0.22) : f32(0.18)) + sa.hover_t.value * (sa.dragging ? 0.34 : 0.22)) * sa.show_t.value
 	col := th.dark ? Color{1, 1, 1, alpha} : Color{0, 0, 0, alpha}
 	draw_rect(dl, Rect{vp.x + vp.w - w - 3, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
 	return anim
