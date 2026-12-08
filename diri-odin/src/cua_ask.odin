@@ -264,7 +264,7 @@ bext_work :: proc "c" (_: rawptr) {
 	bin, found := computer_use_discover_binary("", context.temp_allocator)
 	if !found || !computer_use_is_native_binary(bin) do return
 	cmd := g_bext_job_setup ? []string{bin, "browser-setup", "--open"} : []string{bin, "browser-status"}
-	st, stdout, _, err := os.process_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
+	st, stdout, _, err := proc_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
 	if err != nil || !st.exited do return
 	g_bext_out_len = copy(g_bext_out[:], stdout)
 }

@@ -6285,7 +6285,7 @@ app_frame :: proc "c" (
 		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
 		// working mark moves, and Core Animation runs that (ca_marks.odin).
 		if g_app.agents[ai].is_thinking && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
-			ambient_anim = true
+			idle_label_tick_seconds() // idle_ticks.odin: the label changes once a second, not 20x
 			break
 		}
 	}
@@ -6928,7 +6928,8 @@ app_frame :: proc "c" (
 							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
 							r_live := m_live || m.mention.pending
 							if r_head != .Continue {
-								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, r_live, g_app.elapsed_sec, &th, blocked)
+								// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
+								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, false, g_app.elapsed_sec, &th, blocked)
 							}
 							if r_head == .Named do group_register_name_hit(&g_app, &m, col_x, cy, mspec.label)
 							cy += reply_content_pad(&m, len(m.steps) > 0)
@@ -6972,7 +6973,7 @@ app_frame :: proc "c" (
 									}
 									g_app.steps_hit_count += 1
 								}
-								if is_live_run do ambient_anim = true
+								if is_live_run do idle_label_tick_seconds() // idle_ticks.odin: only its "· 4s" changes (a loader, if shown, runs in Core Animation)
 								cy += sh + 10.0
 							}
 							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, is_live_run, &th, mx, my, blocked); sa_h > 0 {
@@ -6988,7 +6989,7 @@ app_frame :: proc "c" (
 							}
 							if grp_inline && m_live && !last_had_steps {
 								cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), rx, cy, rw, false, &th, blocked) + 8.0
-								ambient_anim = true
+								idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 							}
 							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
 							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
@@ -7005,7 +7006,11 @@ app_frame :: proc "c" (
 							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
 						}
 						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
-						ambient_anim = true
+						if pend {
+							ambient_anim = true // the breathing logo
+						} else {
+							idle_label_tick_seconds() // idle_ticks.odin
+						}
 					}
 					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
 					if g_app.client.has_state {
@@ -7096,7 +7101,7 @@ app_frame :: proc "c" (
 					}
 					if a.is_thinking {
 						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
-						ambient_anim = true
+						idle_label_tick_seconds() // idle_ticks.odin: its loader runs in Core Animation (ca_marks_finish)
 						cy += 32.0
 					}
 				}
@@ -7710,6 +7715,7 @@ app_frame :: proc "c" (
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
+	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
 	if anim {
 		diri_os_set_anim_fps(120)
 		return true

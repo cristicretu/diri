@@ -1,7 +1,6 @@
 package diri
 
 import "core:fmt"
-import "core:math"
 import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
@@ -429,7 +428,7 @@ draw_ff_thinking_steps_live :: proc(
 	blocked: bool,
 	live_label: string = "", // current activity while running (agent_activity.odin)
 	live_meta: string = "",  // elapsed run time while running
-	show_loader := true,     // false when the reply's breathing logo already marks the work (msg_header.odin)
+	show_loader := true,     // false when the reply logo already sits beside it (msg_header.odin)
 	sa: ^Scroll_Area = nil,  // list scroll state for the shared overlay scrollbar (subagents.odin steps_list_follow)
 ) -> (toggle_r: Rect, list_r: Rect, max_scroll_y: f32) {
 	sm := size_metrics(tier)
@@ -462,11 +461,9 @@ draw_ff_thinking_steps_live :: proc(
 		tx += 18.0
 	}
 
+	// Steady while running: the loader beside it is the motion. A pulsing label kept the whole
+	// window drawing at 20 Hz for as long as an agent worked (idle_ticks.odin).
 	lbl_col := hov ? th.text : th.text_secondary
-	if running {
-		pulse := 0.58 + 0.36 * (0.5 + 0.5 * math.sin(phase_sec * 3.0))
-		lbl_col = Color{th.text[0], th.text[1], th.text[2], pulse}
-	}
 	draw_text_ellipsized(dl, label, tx, toggle_r, lw + 1.0, pt, lbl_col, .Regular)
 	cx := tx + lw + 6.0
 	if len(meta) > 0 {

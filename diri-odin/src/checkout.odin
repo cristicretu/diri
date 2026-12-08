@@ -287,7 +287,7 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 	}
 	wt_path := fmt.tprintf("%s/%s-%s", wt_root, repo_slug, wt_tag)
 
-	state, _, _, err := os.process_exec(
+	state, _, _, err := proc_exec(
 		os.Process_Desc{
 			command = {"git", "-C", clean, "worktree", "add", "-b", new_branch, wt_path, base_br},
 		},

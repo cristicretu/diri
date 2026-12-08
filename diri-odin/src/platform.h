@@ -150,6 +150,12 @@ bool diri_os_headless_init(float backing_scale, float ui_zoom);
 void diri_os_headless_frame_tick(void);
 void diri_os_headless_run_loop(double seconds);
 void diri_os_wake_counts(int32_t *render, int32_t *after);
+void diri_os_headless_live(bool on, bool occluded, bool key);
+bool diri_os_headless_wait(double seconds);
+double diri_os_headless_timer_in_ms(void);
+bool diri_os_headless_take_timer(void);
+void diri_os_headless_live_counts(int32_t *out_wakes4, int32_t *out_loop_wakes);
+void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t *out_interrupt_wakeups);
 float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
 double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
 void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)

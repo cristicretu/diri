@@ -503,7 +503,7 @@ cua_verify_codesign :: proc(binary_path: string, expected_team_id: string) -> bo
 		return true
 	} else {
 		if len(expected_team_id) == 0 do return true
-		st1, _, _, err1 := os.process_exec(
+		st1, _, _, err1 := proc_exec(
 			os.Process_Desc{
 				command = {"/usr/bin/codesign", "--verify", "--strict", binary_path},
 			},
@@ -513,7 +513,7 @@ cua_verify_codesign :: proc(binary_path: string, expected_team_id: string) -> bo
 			return false
 		}
 
-		st2, _, stderr2, err2 := os.process_exec(
+		st2, _, stderr2, err2 := proc_exec(
 			os.Process_Desc{
 				command = {"/usr/bin/codesign", "-dv", "--verbose=2", binary_path},
 			},
@@ -553,7 +553,7 @@ computer_use_probe_blocking :: proc(s: ^Computer_Use_State, install_dir := "") -
 
 	// 1. Version check
 	is_native := computer_use_is_native_binary(bin)
-	if st, stdout, _, err := os.process_exec(
+	if st, stdout, _, err := proc_exec(
 		os.Process_Desc{
 			command = {bin, "--version"},
 			env     = env_vars[:],
@@ -568,7 +568,7 @@ computer_use_probe_blocking :: proc(s: ^Computer_Use_State, install_dir := "") -
 	}
 
 	// 2. Tool count (`list-tools`)
-	if st, stdout, _, err := os.process_exec(
+	if st, stdout, _, err := proc_exec(
 		os.Process_Desc{
 			command = {bin, "list-tools"},
 			env     = env_vars[:],
@@ -579,7 +579,7 @@ computer_use_probe_blocking :: proc(s: ^Computer_Use_State, install_dir := "") -
 	}
 
 	// 3. Permission grants (`call check_permissions {}`)
-	if st, stdout, _, err := os.process_exec(
+	if st, stdout, _, err := proc_exec(
 		os.Process_Desc{
 			command = {bin, "call", "check_permissions", "{}"},
 			env     = env_vars[:],
@@ -672,7 +672,7 @@ computer_use_download_blocking :: proc(
 			return false
 		}
 	} else {
-		st, _, stderr_bytes, err := os.process_exec(
+		st, _, stderr_bytes, err := proc_exec(
 			os.Process_Desc{
 				command = {
 					"/usr/bin/curl",
@@ -713,7 +713,7 @@ computer_use_download_blocking :: proc(
 
 	// 3. Extract `cua-driver` via direct-exec `/usr/bin/tar`
 	s.download_progress = 0.72
-	tar_st, _, tar_stderr, tar_err := os.process_exec(
+	tar_st, _, tar_stderr, tar_err := proc_exec(
 		os.Process_Desc{
 			command = {"/usr/bin/tar", "-xzf", archive_path, "-C", staging_dir, CUA_DRIVER_BINARY_NAME},
 		},
@@ -755,7 +755,7 @@ computer_use_download_blocking :: proc(
 	s.download_progress = 0.90
 	detected_ver := effective.expected_version
 	if !effective.skip_version_check {
-		vst, vout, _, verr := os.process_exec(
+		vst, vout, _, verr := proc_exec(
 			os.Process_Desc{
 				command = {staged_bin, "--version"},
 			},
@@ -1107,7 +1107,7 @@ test_computer_use_atomic_download_and_sha256_verification :: proc(t: ^testing.T)
 	_ = os.chmod(fake_bin, os.perm_number(0o700))
 
 	archive := fmt.tprintf("%s/cua-driver.tar.gz", root)
-	tst, _, _, terr := os.process_exec(
+	tst, _, _, terr := proc_exec(
 		os.Process_Desc{
 			command = {"/usr/bin/tar", "-czf", archive, "-C", src_dir, "cua-driver"},
 		},

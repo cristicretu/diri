@@ -523,7 +523,7 @@ workspace_parse_numstat :: proc(out_txt: string) -> (files, adds, dels: int) {
 }
 
 ws_run :: proc(cwd: string, cmd: []string, env: []string = nil) -> (string, bool) {
-	st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = cwd, command = cmd, env = env}, context.temp_allocator)
+	st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = cwd, command = cmd, env = env}, context.temp_allocator)
 	if err != nil || !st.exited || st.exit_code != 0 do return "", false
 	return strings.trim_right(string(stdout), "\r\n"), true
 }

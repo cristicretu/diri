@@ -273,7 +273,7 @@ browser_path_inside :: proc(path, root: string) -> bool {
 
 @(private = "file")
 browser_run_capture :: proc(cmd: []string) -> string {
-	_, stdout, _, err := os.process_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
+	_, stdout, _, err := proc_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
 	if err != nil do return ""
 	return string(stdout) // lsof exits 1 when some pids were unreadable; the rows it printed still count
 }

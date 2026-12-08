@@ -470,7 +470,7 @@ diff_git_stdin :: proc(cwd: string, args: []string, input: string) -> (string, b
 	cmd := make([dynamic]string, 0, len(args) + 7, context.temp_allocator)
 	append(&cmd, checkpoint_git_bin(), "-c", "core.quotePath=false", "-c", "core.fsmonitor=false")
 	append(&cmd, ..args)
-	st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = cwd, command = cmd[:], stdin = f}, context.temp_allocator)
+	st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = cwd, command = cmd[:], stdin = f}, context.temp_allocator)
 	if err != nil || !st.exited || st.exit_code != 0 do return "", false
 	return string(stdout), true
 }

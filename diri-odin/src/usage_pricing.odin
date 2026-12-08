@@ -484,7 +484,7 @@ usage_prices_fetch :: proc(home: string) -> bool {
 	tmp_path := fmt.tprintf("%s/.%s.%d.%x.tmp", dir, USAGE_PRICES_FILE, os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
 	defer if os.exists(tmp_path) do _ = os.remove(tmp_path)
 
-	st, _, _, err := os.process_exec(
+	st, _, _, err := proc_exec(
 		os.Process_Desc{
 			command = {"/usr/bin/curl", "-fsSL", "--compressed", "--max-time", "90", "-o", tmp_path, USAGE_PRICES_URL},
 		},
