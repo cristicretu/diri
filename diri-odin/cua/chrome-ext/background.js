@@ -447,11 +447,40 @@ function pageStep(step, sel) {
   return { err: 'unsupported step' };
 }
 
+// ── Timing (Diri's local trace: where a command spent its time; no page content) ──
+
+const timing = new Map(); // tabId -> { load, script, shot, busy }
+
+function tm(tabId) {
+  let x = timing.get(tabId);
+  if (!x) {
+    x = { load: 0, script: 0, shot: 0, busy: 0 };
+    timing.set(tabId, x);
+  }
+  return x;
+}
+
+// Time inside a load wait is load, even when the wait runs page scripts.
+async function timed(tabId, kind, fn) {
+  const x = tm(tabId);
+  const outer = x.busy === 0;
+  x.busy++;
+  const t0 = performance.now();
+  try {
+    return await fn();
+  } finally {
+    x.busy--;
+    if (outer) x[kind] += performance.now() - t0;
+  }
+}
+
 // ── Running page scripts ──
 
 async function run(tabId, func, args = [], world = "ISOLATED") {
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world });
-  return r ? r.result : undefined;
+  return await timed(tabId, "script", async () => {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world });
+    return r ? r.result : undefined;
+  });
 }
 
 // The tab may be between documents; one retry after it loads.
@@ -465,6 +494,10 @@ async function runSafe(tabId, func, args = []) {
 }
 
 async function waitLoad(tabId, cap) {
+  return await timed(tabId, "load", () => waitLoadRaw(tabId, cap));
+}
+
+async function waitLoadRaw(tabId, cap) {
   let tab;
   try {
     tab = await chrome.tabs.get(tabId);
@@ -486,6 +519,10 @@ async function waitLoad(tabId, cap) {
 // Loaded, and no DOM change for `quietMs`. A navigation in flight shows as a failed probe
 // (the old document is gone) or a status of "loading".
 async function settle(tabId, capMs, quietMs) {
+  return await timed(tabId, "load", () => settleRaw(tabId, capMs, quietMs));
+}
+
+async function settleRaw(tabId, capMs, quietMs) {
   const t0 = performance.now();
   while (performance.now() - t0 < capMs) {
     let q, p;
@@ -726,11 +763,11 @@ const OPS = {
       const vw = m.cssVisualViewport.clientWidth;
       const vh = m.cssVisualViewport.clientHeight;
       const scale = Math.min(1, 800 / Math.max(vw, 1));
-      const shot = await withTimeout(
+      const shot = await timed(tab.id, "shot", () => withTimeout(
         cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 60, clip: { x: 0, y: 0, width: vw, height: vh, scale } }),
         3000,
         null,
-      );
+      ));
       if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
       return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale) };
     } finally {
@@ -772,14 +809,23 @@ const OPS = {
 
 async function handle(msg) {
   inflight++;
+  const t0 = performance.now();
+  const tabOf = (res) => Number((res && res.tab) || msg.tab || 0);
+  // Milliseconds only: the trace in Diri splits the round trip with these.
+  const took = (tabId) => {
+    const x = timing.get(tabId) || { load: 0, script: 0, shot: 0 };
+    timing.delete(tabId);
+    const r = (v) => Math.round(v * 10) / 10;
+    return { ext: r(performance.now() - t0), load: r(x.load), script: r(x.script), shot: r(x.shot) };
+  };
   try {
     const fn = OPS[msg.op];
     if (!fn) throw fail("bad_op", "unknown command");
     if (msg.op !== "status" && !msg.lane) throw fail("bad_lane", "missing lane");
     const res = await fn(msg);
-    post(Object.assign({ id: msg.id, ok: true }, res));
+    post(Object.assign({ id: msg.id, ok: true }, res, { t: took(tabOf(res)) }));
   } catch (e) {
-    post({ id: msg.id, ok: false, error: String((e && e.message) || e), code: (e && e.code) || "" });
+    post({ id: msg.id, ok: false, error: String((e && e.message) || e), code: (e && e.code) || "", t: took(tabOf(null)) });
   } finally {
     inflight--;
   }

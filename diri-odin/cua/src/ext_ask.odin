@@ -100,6 +100,7 @@ cua_ask_wait :: proc(fd: posix.FD, request_id: string, timeout_ms: int) -> (answ
 
 // Shows the card and waits. `why` explains a "no" that was not the person's choice.
 cua_ask :: proc(kind, tab_title, tab_url: string) -> (allow: bool, why: string) {
+	trace_scope(.Ask) // trace.odin: waiting on the person, not on the tool
 	sock := cua_ask_socket()
 	thread := cua_ask_thread()
 	if len(sock) == 0 || len(thread) == 0 do return false, "Diri could not ask the person here (no Diri chat)."

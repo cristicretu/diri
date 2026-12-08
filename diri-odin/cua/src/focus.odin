@@ -160,6 +160,7 @@ open_target :: proc(
 	// Apps like Chrome and Safari may activate themselves after launch; watch long enough to
 	// catch that and undo it.
 	fr := focus_guard_after(before, r.pid, "open", 1500, allocator)
+	trace_focus(fr.taken, fr.restored) // trace.odin
 	rep.foreground = fr.note
 	return rep
 }

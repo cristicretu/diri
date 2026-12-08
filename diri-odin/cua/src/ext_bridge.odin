@@ -30,7 +30,7 @@ Ext_Client :: struct {
 	browser: string,
 }
 
-g_ext: Ext_Client
+@(thread_local) g_ext: Ext_Client // one MCP worker per process; thread-local keeps tests apart
 
 ext_lane :: proc() -> string {
 	for k in ([2]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID"}) {
@@ -113,6 +113,7 @@ ext_connect :: proc() -> bool {
 @(private = "file")
 ext_roundtrip :: proc(req: string, timeout_ms: int) -> (json.Value, bool) {
 	if !g_ext.open do return nil, false
+	trace_scope(.Nm) // trace.odin; the extension's own work is split out in ext_call
 	if !ext_send_frame(g_ext.fd, req) {
 		ext_disconnect()
 		return nil, false
@@ -172,18 +173,33 @@ ext_call :: proc(op: string, extra: string, timeout_ms := EXT_CALL_TIMEOUT_MS) -
 	}
 	strings.write_byte(&sb, '}')
 	v, ok := ext_roundtrip(strings.to_string(sb), timeout_ms)
-	if !ok do return {code = "unreachable", error = "the browser stopped answering"}
+	if !ok {
+		trace_set_err("unreachable")
+		return {code = "unreachable", error = "the browser stopped answering"}
+	}
 	o, _ := v.(json.Object)
 	r := Ext_Reply{obj = o}
 	if b, bok := o["ok"].(json.Boolean); bok do r.ok = b
 	if s, sok := o["error"].(json.String); sok do r.error = s
 	if s, sok := o["code"].(json.String); sok do r.code = s
+	if tm, tok := o["t"].(json.Object); tok {
+		trace_ext_split(ext_obj_f64(tm, "ext"), ext_obj_f64(tm, "load"), ext_obj_f64(tm, "script"), ext_obj_f64(tm, "shot"))
+	}
+	if !r.ok do trace_set_err(len(r.code) > 0 ? r.code : "ext_error")
 	return r
 }
 
 ext_obj_str :: proc(o: json.Object, key: string) -> string {
 	if s, ok := o[key].(json.String); ok do return s
 	return ""
+}
+
+ext_obj_f64 :: proc(o: json.Object, key: string) -> f64 {
+	#partial switch v in o[key] {
+	case json.Integer: return f64(v)
+	case json.Float:   return f64(v)
+	}
+	return 0
 }
 
 ext_obj_int :: proc(o: json.Object, key: string) -> int {
@@ -235,10 +251,12 @@ ext_with_approval :: proc(op, tab, extra: string, timeout_ms := EXT_CALL_TIMEOUT
 	title, url := ext_tab_info(tab)
 	allow, why := cua_ask_tab(title, url)
 	if !allow {
+		trace_set_err("denied")
 		return {code = "denied", error = len(why) > 0 ? why : fmt.tprintf("The person did not allow using the tab %q. Open a new tab with cua_open instead.", title)}
 	}
 	a := ext_call("approve", fmt.tprintf(`"tab":%s`, tab))
 	if !a.ok do return a
+	trace_retry()
 	return ext_call(op, args, timeout_ms)
 }
 

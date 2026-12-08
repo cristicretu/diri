@@ -8191,6 +8191,9 @@ main :: proc() {
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
 		}
+		if os.args[i] == "--cua-report" {
+			os.exit(cua_report_main(os.args[i + 1:])) // cua_report.odin
+		}
 		if os.args[i] == "--daemon-relay" { // daemon_launchd.odin
 			os.exit(daemon_relay_main(os.args[i + 1:]))
 		}

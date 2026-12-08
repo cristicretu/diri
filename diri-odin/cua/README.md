@@ -51,7 +51,7 @@ python3 bench/browser_bench.py --agent-browser                         # Vercel 
 - `DIRI_CUA_LABEL`, `DIRI_CUA_AGENT`, `DIRI_SESSION_ID`, `DIRI_SOCKET` — Set per chat by Diri: the tab group name, the cursor label, the chat that owns the tabs, and where approval cards go.
 - `DIRI_CUA_BROWSER` — Chromium-family binary for the agent browser (default: first of Chrome, Chromium, Brave, Edge, Helium, Chrome Canary).
 - `DIRI_CUA_BROWSER_PROFILE` — Agent browser profile (default `~/Library/Application Support/Diri Odin/agent-browser`).
-- `DIRI_CUA_TRACE` — Append one JSON line per tool call (tool, ms, bytes, estimated tokens) to this file.
+- `DIRI_CUA_TRACE_DIR` — Where the local trace goes (default `~/.diri-odin/traces`): one JSON line per tool call (phases, bytes, error code; never page text, typed text or full URLs) in `cua-YYYY-MM-DD.jsonl`, kept 14 days or 50 MB. `DIRI_CUA_TRACE=0` turns it off. Read it with `diri-odin --cua-report [--since 1d] [--thread ID] [--json]`.
 - `DIRI_CUA_S1_MODEL` — Path to a local GGUF model for `cua_run_task` constrained action routing via `llama.cpp`.
 - `DIRI_CUA_NO_CURSOR` — Don't draw the agent cursor (and don't start AppKit).
 - `DIRI_CUA_LLAMA_LIB` — Optional explicit path to `libllama.dylib` / `libllama.so`.

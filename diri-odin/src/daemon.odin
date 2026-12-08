@@ -53,6 +53,7 @@ Daemon_Job :: struct {
 	drain_only:          bool, // adopted from a handoff this build can't read: drain + reap only (daemon_handoff.odin)
 	limit:               Job_Limit, // usage limit seen in this turn (usage_limit.odin)
 	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
+	cua_turn:            Cua_Turn, // local trace of where the turn's time went (cua_trace.odin)
 }
 
 Daemon_Title_Job :: struct {
@@ -792,6 +793,7 @@ daemon_launch_thread_turn :: proc(
 		stdin_fd   = in_fd,
 	})
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
+	cua_turn_begin(&d.jobs[len(d.jobs) - 1], spec.effort) // cua_trace.odin
 	if spec.provider == .Acp || spec.provider == .Gemini {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
 		if spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
@@ -1725,6 +1727,7 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
 	if job.drain_only do return
+	cua_turn_line(job, raw_line) // cua_trace.odin: tool start/end timestamps
 	if job.acp != nil {
 		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin; Gemini too, gemini_acp.odin)
 		return
@@ -1884,6 +1887,7 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 }
 
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
 	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)

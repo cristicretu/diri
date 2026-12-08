@@ -157,6 +157,7 @@ ab_ensure :: proc() -> (port: int, err: string) {
 		return 0, fmt.tprintf("no browser answers on DIRI_CUA_CDP_PORT=%d", cdp_resolve_port())
 	}
 
+	trace_scope(.Launch) // trace.odin
 	bin := ab_find_browser()
 	if len(bin) == 0 {
 		return 0, "no Chromium-family browser found (install Google Chrome or set DIRI_CUA_BROWSER)"
@@ -243,12 +244,14 @@ ab_tab_drop_conn :: proc(t: ^Ab_Tab) {
 
 // One CDP call on the tab's persistent socket; reconnects once on a dead socket.
 ab_call :: proc(t: ^Ab_Tab, method: string, params := "{}") -> (string, bool) {
+	trace_scope_default(.Script) // trace.odin: a call inside a load wait stays load
 	for attempt in 0 ..< 2 {
 		if !ab_tab_connect(t) do return "", false
 		res, ok := cdp_call(&t.conn, method, params, context.temp_allocator)
 		if ok do return res, true
 		// A reply with an error keeps the socket usable; a dead socket does not.
 		if attempt == 0 && !ab_socket_healthy(t) {
+			trace_retry()
 			ab_tab_drop_conn(t)
 			continue
 		}
@@ -300,6 +303,7 @@ ab_eval_value :: proc(raw: string) -> (value: string, ok: bool) {
 // `quiet_ms`, following navigations (a destroyed context means a new document
 // is loading; try again on it).
 ab_settle :: proc(t: ^Ab_Tab, cap_ms: int, quiet_ms: int) {
+	trace_scope(.Load) // trace.odin
 	start := time.tick_now()
 	for {
 		left := cap_ms - int(time.duration_milliseconds(time.tick_since(start)))
@@ -485,7 +489,10 @@ ab_snapshot :: proc(t: ^Ab_Tab) -> (snap: Ab_Snapshot, ok: bool) {
 		if eok {
 			return ab_split_snapshot(raw), true
 		}
-		if attempt < 2 do ab_settle(t, 2000, 50) // navigating: wait for the new document
+		if attempt < 2 {
+			trace_retry()
+			ab_settle(t, 2000, 50) // navigating: wait for the new document
+		}
 	}
 	return {}, false
 }
@@ -643,7 +650,9 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 
 	// Target.createTarget background:true, shared with cua_open's Chrome path:
 	// the tab is never selected, so an attached headed browser stays put too.
+	tprev := trace_switch_to(.Browser)
 	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator)
+	trace_leave(tprev)
 	if !ok || len(info.ws_url) == 0 do return "", "", "the agent browser refused to open a tab"
 	tid := info.ws_url
 	if sl := strings.last_index_byte(tid, '/'); sl >= 0 do tid = tid[sl + 1:]
@@ -712,6 +721,8 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 			}
 		}
 		scale := min(1.0, 800.0 / f64(max(w, 1)))
+		tprev := trace_switch_to(.Shot)
+		defer trace_leave(tprev)
 		raw, ok := ab_call(t, "Page.captureScreenshot", fmt.tprintf(
 			`{{"format":"jpeg","quality":60,"clip":{{"x":0,"y":0,"width":%d,"height":%d,"scale":%.3f}}}}`, w, h, scale))
 		if !ok do return "", "", "screenshot failed"

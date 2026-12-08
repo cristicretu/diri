@@ -598,6 +598,7 @@ registry_exec_action :: proc(
 		// AX actions return synchronously; posted events are handled a beat later, so watch briefly.
 		fr := focus_guard_after(before, info.pid, action_name(act), posted ? 120 : 0, context.temp_allocator)
 		if len(fr.note) > 0 do session_note_focus(sess, fr.note)
+		trace_focus(fr.taken, fr.restored) // trace.odin
 		return ok_d, err_d
 
 	case .Ios_Simulator:

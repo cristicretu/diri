@@ -250,6 +250,7 @@ ext_offer_setup :: proc() -> bool {
 	if g_setup_asked || ext_setup_done() || !ext_any_browser_installed() || os.exists(ext_declined_path()) do return false
 	if len(cua_ask_thread()) == 0 do return false
 	g_setup_asked = true
+	trace_scope(.Ask)
 	allow, why := cua_ask("setup", "", "")
 	if !allow {
 		if len(why) == 0 && ext_ensure_dir(ext_bridge_dir()) do _ = os.write_entire_file(ext_declined_path(), transmute([]u8)string("1\n"))

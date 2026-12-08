@@ -6,7 +6,6 @@ import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UNIFIED MCP JSON-RPC 2.0 SERVER (`diri-cua mcp`)
@@ -203,6 +202,7 @@ mcp_dispatch_tool :: proc(
 		), false
 
 	case "cua_list_surfaces":
+		trace_backend(ctx.reg.mock_only ? "desktop" : "mixed")
 		filter := jstr(args, "filter", "")
 		list := registry_list_surfaces(ctx.reg, ctx.sm, filter, context.temp_allocator)
 		sb: strings.Builder
@@ -232,18 +232,24 @@ mcp_dispatch_tool :: proc(
 	case "cua_observe":
 		surface := jstr(args, "surface")
 		if ext_is_surface(surface) {
+			trace_backend("extension")
+			defer trace_tab_origin(surface)
 			text, img, err := ext_observe(surface, strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			g_mcp_image_b64 = img
 			return text, false
 		}
 		if surface_id_prefix(surface) == "tab" {
+			trace_backend("headless")
+			defer trace_tab_origin(surface)
 			mode_b := strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator)
 			text, img, err := ab_observe(surface, mode_b, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			g_mcp_image_b64 = img
 			return text, false
 		}
+		trace_backend("desktop")
+		trace_scope(.Ax)
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		mode_s := strings.to_lower(jstr(args, "mode", "diff"), context.temp_allocator)
 		mode := Observe_Mode.Diff
@@ -268,6 +274,8 @@ mcp_dispatch_tool :: proc(
 		if !ok_a do return strings.clone("actions must be an array", allocator), true
 
 		if ext_is_surface(surface) {
+			trace_backend("extension")
+			defer trace_tab_origin(surface)
 			raw, merr := json.marshal(arr, allocator = context.temp_allocator)
 			if merr != nil do return strings.clone("could not read the actions", allocator), true
 			text, err := ext_act(surface, string(raw), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
@@ -276,12 +284,16 @@ mcp_dispatch_tool :: proc(
 		}
 		acts := mcp_parse_actions_array(arr, context.temp_allocator)
 		if surface_id_prefix(surface) == "tab" {
+			trace_backend("headless")
+			defer trace_tab_origin(surface)
 			sess, lerr := session_acquire(ctx.sm, surface, agent)
 			if lerr != "" do return strings.clone(lerr, allocator), true
 			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator, ctx.sm, sess)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			return text, false
 		}
+		trace_backend("desktop")
+		trace_scope(.Ax)
 		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator)
 		if len(rep.error_msg) > 0 && rep.executed == 0 {
 			return strings.clone(rep.error_msg, allocator), true
@@ -306,22 +318,27 @@ mcp_dispatch_tool :: proc(
 		url := jstr(args, "url")
 		app := jstr(args, "app")
 		fg := jbool(args, "foreground", false)
+		trace_set_origin_url(len(url) > 0 ? url : "")
 		// Web pages go to the agent browser (background by construction, read as
 		// text); files, named apps and foreground requests open on the desktop.
 		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
 			// The person's browser first (their sign-ins), Diri's headless one otherwise.
 			if ext_connect() || ext_offer_setup() {
+				trace_backend("extension")
 				text, _, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 				if !unreachable {
 					if len(err) > 0 do return strings.clone(err, allocator), true
 					return text, false
 				}
 			}
+			trace_backend("headless")
 			text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), context.temp_allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
 			return strings.concatenate({EXT_LOGGED_OUT_NOTE, text}, allocator), false
 		}
+		trace_backend("desktop")
+		trace_scope(.Ax)
 		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), jbool(args, "foreground", false), context.temp_allocator)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
 		return open_report_json(rep, allocator), false
@@ -343,6 +360,8 @@ mcp_dispatch_tool :: proc(
 			}
 		}
 
+		trace_backend("desktop")
+		trace_scope(.Ax)
 		rep := brain_run_task(ctx.reg, ctx.sm, surface, agent, goal, entries[:], max_steps, context.temp_allocator)
 		sb: strings.Builder
 		strings.builder_init(&sb, allocator)
@@ -467,15 +486,9 @@ mcp_handle_line :: proc(
 			}
 		}
 		g_mcp_image_b64 = ""
-		t0 := time.tick_now()
+		trace_call_begin(len(trimmed)) // trace.odin
 		payload, is_err := mcp_dispatch_tool(ctx, tname, targs, context.temp_allocator)
-		tr := Tool_Trace{
-			tool   = tname,
-			ms     = time.duration_milliseconds(time.tick_since(t0)),
-			bytes  = len(payload) + len(g_mcp_image_b64),
-			is_err = is_err,
-		}
-		trace_record(tr)
+		tr := trace_call_end(tname, len(payload) + len(g_mcp_image_b64), is_err, is_err ? payload : "")
 		strings.write_string(&sb, `,"result":{"isError":`)
 		strings.write_string(&sb, is_err ? "true" : "false")
 		strings.write_string(&sb, `,"content":[{"type":"text","text":`)
@@ -506,6 +519,7 @@ mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
 		n, rerr := os.read(os.stdin, tmp[:])
 		if n > 0 {
 			append(&buf, ..tmp[:n])
+			trace_mark_rx() // trace.odin: queue time
 			for {
 				nl := -1
 				for i := 0; i < len(buf); i += 1 {
