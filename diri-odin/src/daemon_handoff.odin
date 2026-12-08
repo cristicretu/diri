@@ -184,6 +184,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 	}
 	strings.write_byte(sb, ']')
 	handoff_write_closed(d, sb)
+	dterm_handoff_write(sb, &g_dterm_handoff_fds) // dterm_daemon.odin: terminal masters + saved screens
 	strings.write_byte(sb, '}')
 }
 
@@ -304,6 +305,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	daemon_save_state(d)
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
+	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
 	base := len(d.state_path) > 0 ? d.state_path : d.sock_path
 	path := fmt.tprintf("%s.handoff-%d.json", base, diri_getpid())
@@ -312,15 +314,18 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	daemon_handoff_write_json(d, &sb)
 	bytes := transmute([]u8)strings.to_string(sb)
 	if diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) != 0 {
+		dterm_handoff_unpark()
 		return "couldn't write the handoff file", false
 	}
 	if back, rerr := os.read_entire_file_from_path(path, context.temp_allocator); rerr != nil || string(back) != string(bytes) {
 		diri_unlink_file(cpath)
+		dterm_handoff_unpark()
 		return "handoff file didn't read back", false
 	}
 
 	fds := make([dynamic]i32, 0, 16, context.temp_allocator)
 	handoff_fds(d, &fds)
+	append(&fds, ..g_dterm_handoff_fds[:]) // parked by daemon_handoff_write_json
 	for fd in fds do diri_fd_set_cloexec(fd, 0)
 
 	target := len(g_handoff_exec_override) > 0 ? g_handoff_exec_override : exe
@@ -341,6 +346,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Still here: exec failed. Undo and keep serving.
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
+	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
 	return fmt.tprintf("couldn't start %s (errno %d)", target, errno), false
 }
@@ -379,6 +385,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	known := version >= 1 && version <= HANDOFF_VERSION
 
 	if fd := handoff_adopt_fd(json_obj_int(root, "listen_fd", -1)); fd >= 0 do d.listen_fd = fd
+	dterm_handoff_adopt(root, handoff_adopt_fd) // dterm_daemon.odin: terminals keep running
 	if known do d.next_seq = i64(json_obj_int(root, "next_seq", 0))
 
 	if cv, ok := root["clients"].(json.Array); ok {
@@ -581,7 +588,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			}
 		}
 	case "shutdown":
-		running := 0
+		running := dterm_running_count() // terminals end with the daemon too (dterm_daemon.odin)
 		for &j in d.jobs do if !j.exited do running += 1
 		if running > 0 && !json_obj_bool(obj, "force", false) {
 			daemon_send_line(client_fd, fmt.tprintf(`{{"ev":"shutdown","ok":false,"running":%d}`, running))

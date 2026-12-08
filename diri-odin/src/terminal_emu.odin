@@ -222,6 +222,21 @@ Term_Session :: struct {
 	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
 	sb_pool:             [dynamic][dynamic]Term_Cell, // evicted scrollback rows kept for reuse (terminal_scroll_ring.odin)
 	end:                 Term_End_State, // how the tab ended and what the pane offers (term_end.odin)
+	// Daemon-owned terminals (dterm_daemon.odin, dterm_client.odin)
+	headless:            bool,   // daemon copy: no platform fd watch, it reads the PTY itself
+	headless_resize:     bool,   // resize the screens only (the PTY / connection is resized separately)
+	spawn_session_id:    string, // Claude --session-id for the next spawn, so a restore can resume it
+	dterm:               bool,   // master_fd is a connection to the daemon's copy of this terminal
+	dterm_rx:            [dynamic]u8,
+	dterm_feeding:       bool,   // parsing daemon output: the daemon already answered its queries
+	dterm_req_cols:      int,
+	dterm_req_rows:      int,
+	dterm_fg:            [dynamic]u8, // latest foreground report not applied yet (json)
+	dterm_hello:         string, // attach line minus size: how to reattach (or recreate) after a drop
+	dterm_got_snap:      bool,
+	dterm_fails:         int,
+	dterm_retry_at:      f32,
+	dterm_dark:          i8,     // dark hint last told to the daemon (-1 unknown)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -421,8 +436,9 @@ term_session_create :: proc(cols, rows: int, dark_mode: bool = true) -> ^Term_Se
 
 term_session_destroy :: proc(ts: ^Term_Session) {
 	if ts == nil do return
+	if ts.dterm do dterm_client_detach(ts) // ends the daemon's terminal unless the app is quitting
 	if ts.master_fd >= 0 {
-		diri_os_unwatch_extra_fd(ts.master_fd)
+		if !ts.headless do diri_os_unwatch_extra_fd(ts.master_fd)
 		diri_fd_close(ts.master_fd)
 		ts.master_fd = -1
 	}
@@ -444,6 +460,10 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 		delete(uri)
 	}
 	delete(ts.hyperlinks)
+	delete(ts.dterm_rx)
+	delete(ts.dterm_fg)
+	delete(ts.dterm_hello)
+	delete(ts.spawn_session_id)
 	free(ts)
 }
 
@@ -473,6 +493,10 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 		bin := term_manifest_binary(agent)
 		if len(bin) == 0 do return false
 		append(&argv, bin)
+		if agent == .Claude && len(ts.spawn_session_id) > 0 {
+			append(&argv, cstring("--session-id"))
+			append(&argv, strings.clone_to_cstring(ts.spawn_session_id, context.temp_allocator))
+		}
 	}
 
 	// Auto-inject Diri MCP + optional Computer Use MCP into TUI agents (Claude, Codex, Agy, Pi, OpenCode)!
@@ -518,7 +542,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	}
 	ts.pid = pid
 	ts.master_fd = mfd
-	diri_os_watch_extra_fd(mfd)
+	if !ts.headless do diri_os_watch_extra_fd(mfd)
 	return true
 }
 
@@ -544,7 +568,7 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 	}
 	ts.pid = pid
 	ts.master_fd = mfd
-	diri_os_watch_extra_fd(mfd)
+	if !ts.headless do diri_os_watch_extra_fd(mfd)
 	return true
 }
 
@@ -552,6 +576,10 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 	c := max(10, cols)
 	r := max(4, rows)
 	if c == ts.primary.cols && r == ts.primary.rows do return
+	if ts.dterm && !ts.headless_resize {
+		dterm_client_request_resize(ts, c, r) // the daemon resizes first; its ack resizes this copy
+		return
+	}
 	term_screen_resize_with_scrollback(ts, &ts.primary, c, r, true)
 	term_screen_resize_with_scrollback(ts, &ts.alt, c, r, false)
 	if ts.has_sync_snapshot {
@@ -559,7 +587,7 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 		ts.sync_output = false
 	}
 	term_clear_selection(ts)
-	if ts.master_fd >= 0 {
+	if ts.master_fd >= 0 && !ts.headless_resize {
 		if ts.remote {
 			remote_term_resize(ts.master_fd, c, r)
 		} else {
@@ -570,6 +598,10 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 
 term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
 	if ts == nil || ts.master_fd < 0 || len(data) == 0 do return
+	if ts.dterm {
+		if !ts.dterm_feeding do dterm_client_input(ts, data) // replies to queries come from the daemon's copy
+		return
+	}
 	diri_fd_write_all(ts.master_fd, raw_data(data), i32(len(data)))
 	term_fg_note_input(ts)
 }
@@ -1475,7 +1507,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 			b64 := strings.trim_space(body[s2 + 1:])
 			if len(b64) > 0 && b64 != "?" {
 				decoded, derr := base64.decode(b64, allocator = context.temp_allocator)
-				if derr == nil && len(decoded) > 0 {
+				if derr == nil && len(decoded) > 0 && !ts.headless { // the app's copy sets it
 					diri_os_clipboard_set(raw_data(decoded), i32(len(decoded)))
 				}
 			}
@@ -1832,7 +1864,7 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	if ts == nil do return false
 	if ts.master_fd >= 0 {
-		diri_os_unwatch_extra_fd(ts.master_fd)
+		if !ts.headless do diri_os_unwatch_extra_fd(ts.master_fd)
 		diri_fd_close(ts.master_fd)
 		ts.master_fd = -1
 	}
@@ -1855,7 +1887,9 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	if ts == nil do return false
 	got_data := false
-	if ts.master_fd >= 0 {
+	if ts.dterm {
+		got_data = dterm_client_poll(ts, now_sec) // dterm_client.odin
+	} else if ts.master_fd >= 0 {
 		buf: [TERM_PARSE_SLICE]u8
 		for {
 			if term_parse_budget_spent() {
@@ -1887,7 +1921,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	}
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
-	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote {
+	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote && !ts.dterm && !ts.headless {
 		if term_fallback_to_shell(ts) {
 			got_data = true
 		}
