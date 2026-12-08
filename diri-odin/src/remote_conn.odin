@@ -602,7 +602,7 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		for &a in arts do if a.platform == plat do art = &a
 		if len(plat) == 0 || art == nil {
 			cn.fatal = true
-			return false, len(f) >= 3 ? fmt.tprintf("unsupported host platform %s %s", f[1], f[2]) : "unsupported host platform"
+			return false, len(f) >= 3 ? fmt.tprintf("%s %s is not supported", f[1], f[2]) : "This system is not supported"
 		}
 		if attempt == 2 do break
 		uok, uerr := upload(cn, art^)
@@ -735,7 +735,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		s := remote_find_sess(cn, sid)
 		if s == nil do return
 		if !ok {
-			sess_note(s, fmt.tprintf("\r\n[diri] %s on %s\r\n", len(msg) > 0 ? msg : "session unavailable", cn.name))
+			sess_note(s, fmt.tprintf("\r\n[diri] %s on %s\r\n", len(msg) > 0 ? msg : "Session unavailable", cn.name))
 			s.close_after = true
 			return
 		}
@@ -755,7 +755,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		if s := remote_find_sess(cn, sid); s != nil {
 			s.exited = true
 			s.close_after = true
-			if code != 0 do sess_note(s, fmt.tprintf("\r\n[diri] exited with code %d\r\n", code))
+			if code != 0 do sess_note(s, fmt.tprintf("\r\n[diri] Exited with code %d\r\n", code))
 		}
 	case .Detach:
 		// The holder dropped this attach (another client took it, or the holder died). Ask the
@@ -773,7 +773,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		msg := rp.get_str(&r)
 		if !ok {
 			if s := remote_find_sess(cn, sid); s != nil {
-				sess_note(s, fmt.tprintf("\r\n[diri] could not start on %s: %s\r\n", cn.name, msg))
+				sess_note(s, fmt.tprintf("\r\n[diri] Could not start on %s: %s\r\n", cn.name, msg))
 				s.close_after = true
 			}
 		}
@@ -795,14 +795,14 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 				if l.sid != s.sid do continue
 				found = true
 				if !l.alive && l.code == -1 && !s.close_after {
-					sess_note(s, fmt.tprintf("\r\n[diri] this session ended on %s (host restarted?)\r\n", cn.name))
+					sess_note(s, fmt.tprintf("\r\n[diri] Session ended on %s. The host may have restarted.\r\n", cn.name))
 					s.close_after = true
 				} else if l.alive && !s.attached && time.tick_diff(s.reattach_at, time.tick_now()) >= 0 {
 					send_attach(cn, s)
 				}
 			}
 			if !found && !s.close_after && s.attached == false {
-				sess_note(s, fmt.tprintf("\r\n[diri] session not found on %s\r\n", cn.name))
+				sess_note(s, fmt.tprintf("\r\n[diri] Session not found on %s\r\n", cn.name))
 				s.close_after = true
 			}
 		}

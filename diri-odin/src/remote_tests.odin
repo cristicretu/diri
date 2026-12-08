@@ -740,3 +740,33 @@ test_settings_hosts_nav_position :: proc(t: ^testing.T) {
 	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 5)
 	testing.expect_value(t, settings_nav_pos(5), 6) // About stays last
 }
+
+@(test)
+test_settings_hosts_remove_confirms_live_sessions :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	saved, saved_set := g_remote, g_rset
+	defer {g_remote = saved; g_rset = saved_set}
+	g_remote = {}
+	g_rset = {}
+	defer {
+		delete(g_remote.hosts)
+		delete(g_remote.conns)
+		delete(g_remote.records)
+	}
+	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"})
+	append(&g_remote.conns, nil)
+	append(&g_remote.records, Remote_Record{sid = "a1", host = "forge"})
+	testing.expect_value(t, remote_host_session_count("forge"), 1)
+	g_rset.count = 1
+	g_rset.more_r[0] = Rect{500, 100, 26, 24}
+	testing.expect(t, remote_settings_click(app, 510, 110)) // ⋯ opens the menu
+	testing.expect(t, g_rset.menu_open && !g_rset.confirm)
+	g_rset.item_r = Rect{400, 130, 180, 28}
+	testing.expect(t, remote_settings_click(app, 450, 140)) // Remove asks first: a session still runs
+	testing.expect(t, g_rset.menu_open && g_rset.confirm)
+	testing.expect_value(t, len(g_remote.hosts), 1)
+	testing.expect(t, remote_settings_escape())
+	testing.expect(t, !g_rset.menu_open && !g_rset.confirm)
+	testing.expect_value(t, len(g_remote.hosts), 1)
+}

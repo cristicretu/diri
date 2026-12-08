@@ -26,8 +26,6 @@ Remote_Str :: enum {
 	Connecting,
 	Reconnecting,
 	Offline,
-	Src_Ssh,
-	Src_Tailscale,
 	Connected,
 	Connect_To,
 	New_Shell,
@@ -35,19 +33,17 @@ Remote_Str :: enum {
 	Run_On,
 	Remove,
 	Connect,
-	Settings_Sub,
-	No_Hosts,
 	Not_On,       // %s = host
 	Looking_On,   // %s = host
 	Sessions_1,
 	Sessions_N,   // %d
-	Tip_Remove,
-	Tip_Connect,
 	Tip_On,       // %s = host
 	Tip_Connecting,   // %s
 	Tip_Reconnecting, // %s
 	Tip_Offline,      // %s host, %s ssh error
 	Tip_Offline_Bare, // %s host
+	Keep_Running_1,   // %s host
+	Keep_Running_N,   // %d, %s host
 }
 
 @(rodata)
@@ -57,62 +53,54 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Placeholder = "SSH host or Tailscale name",
 		.Chip = "Hosts",
 		.This_Mac = "This Mac",
-		.Connecting = "connecting",
-		.Reconnecting = "reconnecting",
-		.Offline = "offline",
-		.Src_Ssh = "SSH config",
-		.Src_Tailscale = "Tailscale",
-		.Connected = "connected",
+		.Connecting = "Connecting…",
+		.Reconnecting = "Reconnecting…",
+		.Offline = "Offline",
+		.Connected = "Connected",
 		.Connect_To = "Connect to",
-		.New_Shell = "new shell",
-		.Empty = "No hosts in ~/.ssh/config. Type a host name.",
+		.New_Shell = "New shell",
+		.Empty = "No hosts in your SSH config",
 		.Run_On = "Run on",
 		.Remove = "Remove",
 		.Connect = "Connect",
-		.Settings_Sub = "Diri reaches each host over SSH and keeps a small helper in ~/.diri-odin-host there.",
-		.No_Hosts = "No hosts yet.",
 		.Not_On = "Not on %s",
 		.Looking_On = "Looking on %s…",
 		.Sessions_1 = "1 session",
 		.Sessions_N = "%d sessions",
-		.Tip_Remove = "Forget this host. Its sessions keep running there.",
-		.Tip_Connect = "Try to connect now",
 		.Tip_On = "On %s",
 		.Tip_Connecting = "Connecting to %s",
 		.Tip_Reconnecting = "Reconnecting to %s",
 		.Tip_Offline = "%s is offline: %s",
 		.Tip_Offline_Bare = "%s is offline",
+		.Keep_Running_1 = "1 session keeps running on %s.",
+		.Keep_Running_N = "%d sessions keep running on %s.",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
 		.Placeholder = "Host SSH o nombre de Tailscale",
 		.Chip = "Hosts",
 		.This_Mac = "Este Mac",
-		.Connecting = "conectando",
-		.Reconnecting = "reconectando",
-		.Offline = "sin conexión",
-		.Src_Ssh = "Config. SSH",
-		.Src_Tailscale = "Tailscale",
-		.Connected = "conectado",
+		.Connecting = "Conectando…",
+		.Reconnecting = "Reconectando…",
+		.Offline = "Sin conexión",
+		.Connected = "Conectado",
 		.Connect_To = "Conectar a",
-		.New_Shell = "nuevo shell",
-		.Empty = "No hay hosts en ~/.ssh/config. Escribe un nombre.",
+		.New_Shell = "Nuevo shell",
+		.Empty = "No hay hosts en tu configuración SSH",
 		.Run_On = "Ejecutar en",
 		.Remove = "Quitar",
 		.Connect = "Conectar",
-		.Settings_Sub = "Diri llega a cada host por SSH y deja un pequeño ayudante en ~/.diri-odin-host.",
-		.No_Hosts = "Aún no hay hosts.",
 		.Not_On = "No está en %s",
 		.Looking_On = "Buscando en %s…",
 		.Sessions_1 = "1 sesión",
 		.Sessions_N = "%d sesiones",
-		.Tip_Remove = "Olvidar este host. Sus sesiones siguen en marcha allí.",
-		.Tip_Connect = "Intentar conectar ahora",
 		.Tip_On = "En %s",
 		.Tip_Connecting = "Conectando con %s",
 		.Tip_Reconnecting = "Reconectando con %s",
 		.Tip_Offline = "%s sin conexión: %s",
 		.Tip_Offline_Bare = "%s sin conexión",
+		.Keep_Running_1 = "1 sesión sigue en marcha en %s.",
+		.Keep_Running_N = "%d sesiones siguen en marcha en %s.",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -122,28 +110,24 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connecting = "正在连接",
 		.Reconnecting = "正在重新连接",
 		.Offline = "离线",
-		.Src_Ssh = "SSH 配置",
-		.Src_Tailscale = "Tailscale",
 		.Connected = "已连接",
 		.Connect_To = "连接到",
 		.New_Shell = "新建 Shell",
-		.Empty = "~/.ssh/config 中没有主机。请输入主机名。",
+		.Empty = "SSH 配置中没有主机",
 		.Run_On = "运行于",
 		.Remove = "移除",
 		.Connect = "连接",
-		.Settings_Sub = "Diri 通过 SSH 连接每台主机，并在 ~/.diri-odin-host 中放置一个小助手。",
-		.No_Hosts = "还没有主机。",
 		.Not_On = "%s 上没有",
 		.Looking_On = "正在 %s 上查找…",
 		.Sessions_1 = "1 个会话",
 		.Sessions_N = "%d 个会话",
-		.Tip_Remove = "忘记此主机。其上的会话会继续运行。",
-		.Tip_Connect = "立即尝试连接",
 		.Tip_On = "在 %s 上",
 		.Tip_Connecting = "正在连接 %s",
 		.Tip_Reconnecting = "正在重新连接 %s",
 		.Tip_Offline = "%s 离线：%s",
 		.Tip_Offline_Bare = "%s 离线",
+		.Keep_Running_1 = "%s 上的 1 个会话会继续运行。",
+		.Keep_Running_N = "%d 个会话会继续在 %s 上运行。",
 	},
 }
 
@@ -471,17 +455,17 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 	case .Host:
 		h := g_remote.hosts[row.idx]
 		st := remote_host_state(h.name)
-		detail = remote_state_label(app, st)
-		dcol = remote_state_color(st, th)
+		// Connected is the normal state: no word. Selected, the row says what Enter does.
 		if st != .Online {
+			detail = remote_state_label(app, st)
+			dcol = remote_state_color(st, th)
 			tip(ir, remote_host_tip(app, h.name), "", 300 + row.idx)
-		} else if st == .Online && sel {
+		} else if sel {
 			detail = rtr(app.locale, .New_Shell)
 		}
 	case .Cand:
 		c := g_rui.cands[row.idx]
-		detail = c.source == .Tailscale ? rtr(app.locale, .Src_Tailscale) : rtr(app.locale, .Src_Ssh)
-		if len(c.detail) > 0 do detail = strings.concatenate({c.detail, "  ", detail}, context.temp_allocator)
+		detail = c.detail // where a candidate came from (SSH config, Tailscale) is not the user's concern
 	case .Typed:
 		lbl := strings.concatenate({rtr(app.locale, .Connect_To), " ", e.label}, context.temp_allocator)
 		draw_text_ellipsized(dl, lbl, label_x, ir, ir.w - 44, 13.0, sel ? th.text : th.text_secondary, .Regular)
