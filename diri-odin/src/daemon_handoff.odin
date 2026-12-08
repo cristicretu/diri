@@ -156,6 +156,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		raw := ""
 		if tidx := store_find_thread(&d.state, j.thread_id); tidx >= 0 do raw = d.state.threads[tidx].pending_ask.questions_raw
 		json_write_str(sb, raw)
+		acp_handoff_write(sb, &j) // acp_driver.odin
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"title_jobs":[`)
@@ -368,6 +369,7 @@ provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
 	case "gemini": return .Gemini, true
+	case "acp":    return .Acp, true
 	}
 	return .Claude, false
 }
@@ -433,6 +435,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				if tidx >= 0 do d.state.threads[tidx].running = true
 			} else {
 				j.provider = prov
+				acp_handoff_read(o, &j) // acp_driver.odin
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))
 				j.duration_ms = i64(json_obj_int(o, "duration_ms", 0))

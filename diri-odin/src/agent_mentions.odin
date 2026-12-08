@@ -107,6 +107,7 @@ mention_provider_display :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Gemini: return "Gemini"
+	case .Acp:    return "Agent"
 	}
 	return "Agent"
 }
@@ -134,6 +135,7 @@ mention_canonical_handle :: proc(spec: Model_Spec, allocator := context.temp_all
 		if strings.contains(low_id, "carbon") || strings.contains(low_lbl, "carbon") do return strings.clone("@Carbon", allocator)
 		if strings.contains(low_id, "hydrogen") || strings.contains(low_lbl, "hydrogen") do return strings.clone("@Hydrogen", allocator)
 		return strings.clone("@Gemini", allocator)
+	case .Acp: // falls through to the agent's own name below
 	}
 	if len(spec.short) > 0 {
 		clean := strings.trim_space(spec.short)

@@ -268,6 +268,7 @@ analytics_agent_from_provider :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Gemini: return .Gemini
+	case .Acp:    return .Generic
 	}
 	return .Generic
 }

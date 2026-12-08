@@ -11,6 +11,7 @@ Agent_Provider :: enum {
 	Claude,
 	Codex,
 	Gemini,
+	Acp, // any Agent Client Protocol agent (acp_driver.odin); the agent is in the model ID
 }
 
 Model_Spec :: struct {
@@ -24,7 +25,7 @@ Model_Spec :: struct {
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
-MAX_MODELS :: 24
+MAX_MODELS :: 32 // 4 providers * MODEL_LISTED_PER_PROVIDER
 
 Model_Str_Storage :: struct {
 	id:    [64]u8,
@@ -41,6 +42,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
 	case .Gemini: return "gemini"
+	case .Acp:    return "acp"
 	}
 	return "claude"
 }
@@ -223,6 +225,8 @@ Store_Thread :: struct {
 	origin:                  string,
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
+	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 }
 
 Store_State :: struct {
@@ -294,6 +298,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.host)
 	delete(t.remote_cwd)
 	delete(t.origin)
+	delete(t.acp_agent)
+	delete(t.acp_sid)
 	pending_ask_destroy(&t.pending_ask)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
@@ -537,6 +543,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.origin)
 		}
 		ask_write_thread_json(sb, &t)
+		acp_write_thread_json(sb, &t) // acp_driver.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
 			if mi > 0 do strings.write_byte(sb, ',')
@@ -791,6 +798,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 					}
 					ask_parse_thread_json(tobj, &th)
+					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {
