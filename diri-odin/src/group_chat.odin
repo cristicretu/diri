@@ -315,7 +315,7 @@ group_stop_children :: proc(d: ^Daemon, parent_id: string) {
 	for cid in group_pending_children(&d.state.threads[pi]) {
 		if ji := daemon_find_job(d, cid); ji >= 0 {
 			d.jobs[ji].stopped_by_user = true
-			diri_proc_kill_group(d.jobs[ji].pid)
+			if !d.jobs[ji].exited || len(d.jobs[ji].remote_host) > 0 do diri_proc_kill_group(d.jobs[ji].pid) // a reaped pid may be reused
 		}
 	}
 }

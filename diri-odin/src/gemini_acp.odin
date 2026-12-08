@@ -18,8 +18,14 @@ package diri
 //   Auto-edit  mode accept-edits   agy approves workspace edits itself; commands and MCP tools ask
 //   Full       --dangerously-skip-permissions: nothing asks
 //   Plan       mode plan           anything that asks is denied
-// MCP servers named in agy's user config win over session ones with the same name, so the
-// `agy mcp add` registration (agy_mcp.odin) and the DIRI_* env prefix still apply.
+// Diri's MCP servers go in session/new|load "mcpServers", never in agy's user config: agy answers
+// session/new|load only once those servers have listed their tools (or after its own ~5 s
+// per-server limit), so the reply is the readiness signal and the prompt follows it at once.
+// Servers from the user config (~/.gemini/config/mcp_config.json) load in the background after
+// the reply instead: a prompt sent straight away missed them in 3 of 3 runs when one took 1.5 s
+// to list, while session servers were there in every run, new and load alike (agy 1.5.26, fake
+// Gemini API, scratch HOME). An entry an older Diri wrote to the user config with the same name
+// still takes the calls; the session entry still gates the prompt.
 //
 // Remote Gemini chats (th.host) still run `agy -p`: the ACP driver is local only. There a tool
 // step is named, and a denial reads as one (agy_stream_tool_step).
@@ -28,12 +34,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
-
-// agy loads MCP servers in the background once a session opens and builds the model request
-// from whatever has loaded when the prompt arrives: sent at once, computer use and Diri's tools
-// were missing from about one first turn in three (real agy 1.5.26, fast fake API). `agy -p`
-// waits for them; over ACP there is no "loaded" signal, so the prompt waits this long.
-GEMINI_MCP_SETTLE_MS :: 300
 
 // agy's ACP session mode for a Diri permission mode ("" = leave agy's default).
 gemini_acp_mode :: proc(m: Perm_Mode) -> string {

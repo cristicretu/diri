@@ -7,6 +7,8 @@
 # text, as agy does.
 # argv and every received line are appended to $AGY_FAKE_LOG. With --dangerously-skip-permissions
 # nothing asks. session/load accepts any id (agy loads the ids `agy -p` wrote) and replays one turn.
+# Like agy, the session has computer use only if session/new|load named it in "mcpServers" (agy
+# answers those only once the servers listed their tools); without it the turn just says so.
 import json
 import os
 import sys
@@ -31,6 +33,7 @@ def update(sid, upd):
 
 log("ARGV " + json.dumps(sys.argv[1:]))
 pending = None  # (prompt id, sid, tool id)
+servers = {}  # sid -> MCP server names from session/new|load
 CALL = {"Arguments": {"app": "Safari"}, "ServerName": "diri-computer-use", "ToolName": "open_app"}
 
 
@@ -54,9 +57,11 @@ for line in sys.stdin:
     if meth == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
     elif meth == "session/new":
+        servers["agy-new-1"] = [s.get("name") for s in p.get("mcpServers", [])]
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-new-1"}})
     elif meth == "session/load":
         sid = p["sessionId"]
+        servers[sid] = [s.get("name") for s in p.get("mcpServers", [])]
         update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier"}})
         update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OLD REPLY"}})
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
@@ -65,6 +70,10 @@ for line in sys.stdin:
     elif meth == "session/prompt":
         sid = p["sessionId"]
         tid = "tc-1"
+        if "diri-computer-use" not in servers.get(sid, []):
+            update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "No tools loaded."}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+            continue
         tool(sid, tid, "in_progress")
         if SKIP:
             tool(sid, tid, "completed", {"rawOutput": "opened"})

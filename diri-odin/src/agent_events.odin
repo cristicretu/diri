@@ -21,6 +21,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 Agent_Todo_Status :: enum u8 {
@@ -84,6 +85,9 @@ AGENT_EVENTS_MAX_PERMISSIONS :: 16
 AGENT_EVENTS_MAX_WIRE_BYTES  :: 256 * 1024
 
 g_agent_events: map[string]^Agent_Thread_Events
+// The app and the daemon each touch the store from one thread, but tests run daemons in parallel:
+// an insert that grows the map under a concurrent lookup loses entries. Uncontended in the app.
+g_agent_events_mu: sync.Mutex
 
 @(private = "file")
 ae_heap :: proc() -> runtime.Allocator {
@@ -309,6 +313,8 @@ agent_events_parse_line :: proc(provider: Agent_Provider, line: string, allocato
 // ── Per-thread store ─────────────────────────────────────────────────────────
 
 agent_events_for_thread :: proc(thread_id: string) -> ^Agent_Thread_Events {
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
 	if g_agent_events == nil do return nil
 	return g_agent_events[thread_id] or_else nil
 }
@@ -339,8 +345,10 @@ ae_clear_questions :: proc(list: ^[dynamic]Agent_Question) {
 agent_events_apply :: proc(thread_id: string, events: []Agent_Event) {
 	if len(thread_id) == 0 || len(events) == 0 do return
 	h := ae_heap()
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
 	if g_agent_events == nil do g_agent_events = make(map[string]^Agent_Thread_Events, 16, h)
-	st := agent_events_for_thread(thread_id)
+	st := g_agent_events[thread_id] or_else nil
 	if st == nil {
 		st = new(Agent_Thread_Events, h)
 		st.todos = make([dynamic]Agent_Todo, 0, 8, h)

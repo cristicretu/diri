@@ -69,7 +69,8 @@ ask_test_has_question :: proc(d: ^Daemon) -> bool {
 @(private = "file")
 ask_test_daemon_cleanup :: proc(d: ^Daemon) {
 	for &j in d.jobs {
-		if j.pid > 0 do diri_proc_kill_group(j.pid)
+		// A reaped pid may already belong to another test's agent: kill only live ones.
+		if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
