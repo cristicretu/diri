@@ -1,0 +1,654 @@
+package diri
+
+import "base:runtime"
+import "core:os"
+import "core:strings"
+
+// ── Inline @mention tokens: agents and files ─────────────────────────────────
+// A mention is stored as plain text ("@Neon", "@src/main.odin"), so copy, paste, undo and the
+// sent prompt need nothing special. What makes it a token is how the composer treats it:
+//   - it draws as a quiet pill: the "@" glyph's advance holds the agent logo or a file icon,
+//     the rest of the text keeps its own glyphs, so widths, wrapping, caret x and hit-testing
+//     are the plain-text ones and the baseline never moves;
+//   - the pill's padding is drawn outward (into the neighbouring space) and its height stays
+//     inside the line box, so line metrics are unchanged;
+//   - backspace / forward delete at its edge removes the whole token, and the caret and
+//     selection ends snap out of its interior.
+// Sent bubbles use the same tokens with a shared measure/draw layout (mention_flow_layout).
+
+Mention_Kind :: enum u8 {
+	Agent,
+	File,
+}
+
+Mention_Token :: struct {
+	start, end: int, // byte range of "@..." in the source text
+	kind:       Mention_Kind,
+	model:      Model_Spec, // .Agent only
+}
+
+MENTION_PILL_PAD_X :: f32(3.0)
+
+@(private = "file")
+mt_boundary_before :: proc(b: u8) -> bool {
+	if b <= ' ' do return true
+	switch b {
+	case '(', '[', '{', '"', '\'', ':', ',', ';', '!', '?', '>', '/':
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+mt_agent_byte :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+}
+
+@(private = "file")
+mt_path_byte :: proc(b: u8) -> bool {
+	if b <= ' ' do return false
+	switch b {
+	case '"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '@', '\\':
+		return false
+	}
+	return true
+}
+
+// "src/main.odin", "README.md", "./x.ts": a slash, or a dotted name with a letter in its
+// extension. Bare words ("@team") are never files.
+mention_looks_like_file :: proc(p: string) -> bool {
+	if len(p) < 2 do return false
+	if strings.contains(p, "://") do return false
+	if strings.index_byte(p, '/') >= 0 do return p[len(p) - 1] != '/' || len(p) > 1
+	dot := strings.last_index_byte(p, '.')
+	if dot <= 0 || dot >= len(p) - 1 do return false
+	ext := p[dot + 1:]
+	if len(ext) > 10 do return false
+	letter := false
+	for i in 0 ..< len(ext) {
+		c := ext[i]
+		is_l := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !is_l && !(c >= '0' && c <= '9') do return false
+		if is_l do letter = true
+	}
+	return letter
+}
+
+// All agent and file mentions in `text`, skipping fenced and inline code. Appends to `out`.
+mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
+	n := len(text)
+	in_fence := false
+	in_code := false
+	i := 0
+	for i < n {
+		if !in_code && (i == 0 || text[i - 1] == '\n') && strings.has_prefix(text[i:], "```") {
+			in_fence = !in_fence
+			i += 3
+			continue
+		}
+		if in_fence { i += 1; continue }
+		if text[i] == '`' { in_code = !in_code; i += 1; continue }
+		if in_code || text[i] != '@' { i += 1; continue }
+		if i > 0 && !mt_boundary_before(text[i - 1]) { i += 1; continue }
+
+		// Longest path-shaped run, minus trailing sentence punctuation.
+		j := i + 1
+		for j < n && mt_path_byte(text[j]) do j += 1
+		for j > i + 1 && (text[j - 1] == '.' || text[j - 1] == ':' || text[j - 1] == '!' || text[j - 1] == '?') do j -= 1
+		raw := text[i + 1:j]
+
+		if mention_looks_like_file(raw) {
+			if spec, ok := mention_resolve_model(raw); !ok || !strings.equal_fold(spec.id, raw) {
+				append(out, Mention_Token{start = i, end = j, kind = .File})
+				i = j
+				continue
+			}
+		}
+		// Agent: the handle-shaped prefix (same rules as mention_parse_all).
+		k := i + 1
+		for k < n && mt_agent_byte(text[k]) do k += 1
+		for k > i + 1 && (text[k - 1] == '.' || text[k - 1] == '-' || text[k - 1] == '_') do k -= 1
+		if k > i + 1 && (k >= n || text[k] != '/') {
+			if spec, ok := mention_resolve_model(text[i + 1:k]); ok {
+				append(out, Mention_Token{start = i, end = k, kind = .Agent, model = spec})
+				i = k
+				continue
+			}
+		}
+		i += 1
+	}
+}
+
+// ── Cache (main thread): one entry for the composer, a few for sent bubbles ──
+
+@(private = "file")
+Mt_Cache_Entry :: struct {
+	hash: u64,
+	n:    int,
+	toks: [dynamic]Mention_Token,
+	used: u64,
+}
+
+@(private = "file")
+g_mt_cache: [8]Mt_Cache_Entry
+@(private = "file")
+g_mt_seq: u64
+
+@(private = "file")
+mt_hash :: proc(s: string) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	for i in 0 ..< len(s) do h = (h ~ u64(s[i])) * 0x100000001b3
+	return h | 1
+}
+
+// Tokens for `text`, parsed once per distinct text. The slice is valid until the next call
+// that misses the cache 8 times over; callers use it within the frame.
+mention_tokens_cached :: proc(text: string) -> []Mention_Token {
+	if len(text) == 0 || strings.index_byte(text, '@') < 0 do return nil
+	h := mt_hash(text)
+	g_mt_seq += 1
+	oldest := 0
+	for &e, i in g_mt_cache {
+		if e.hash == h && e.n == len(text) {
+			e.used = g_mt_seq
+			return e.toks[:]
+		}
+		if e.used < g_mt_cache[oldest].used do oldest = i
+	}
+	e := &g_mt_cache[oldest]
+	if e.toks == nil do e.toks = make([dynamic]Mention_Token, 0, 8, runtime.heap_allocator())
+	clear(&e.toks)
+	mention_tokens_parse(text, &e.toks)
+	e.hash = h
+	e.n = len(text)
+	e.used = g_mt_seq
+	return e.toks[:]
+}
+
+// ── Composer: tokens the editor treats atomically ────────────────────────────
+
+// Committed tokens in the composer. A mention still being typed (the popup is open on it)
+// is not a token yet, so backspace edits its query normally.
+composer_mention_tokens :: proc(f: ^Text_Field) -> []Mention_Token {
+	if f == nil || f != &g_app.composer_field do return nil
+	toks := mention_tokens_cached(field_str(f))
+	st := &g_app.mention_popup
+	if st.open && len(toks) > 0 {
+		for t, i in toks {
+			if t.start == st.trigger_start {
+				// Copy out without the in-progress one (rare; temp is fine within the frame).
+				out := make([dynamic]Mention_Token, 0, len(toks), context.temp_allocator)
+				append(&out, ..toks[:i])
+				append(&out, ..toks[i + 1:])
+				return out[:]
+			}
+		}
+	}
+	return toks
+}
+
+// Token whose interior strictly contains `pos` (start < pos < end), or -1.
+mention_token_inside :: proc(toks: []Mention_Token, pos: int) -> int {
+	for t, i in toks {
+		if pos > t.start && pos < t.end do return i
+		if t.start >= pos do break
+	}
+	return -1
+}
+
+// Deletes a whole token at the caret for backspace-like (back) or delete-like keys. Returns
+// true when it consumed the key.
+mention_tokens_delete_at :: proc(f: ^Text_Field, toks: []Mention_Token, back: bool) -> bool {
+	if _, _, has := field_sel_range(f); has do return false
+	c := field_cursor(f)
+	for t in toks {
+		if (back && c == t.end) || (!back && c == t.start) {
+			field_sync_cursor(f)
+			return field_delete_range(f, t.start, t.end)
+		}
+	}
+	return false
+}
+
+// Key handling before the field's own: whole-token deletion. Returns true when consumed.
+mention_tokens_handle_key :: proc(f: ^Text_Field, ev: Event, toks: []Mention_Token) -> bool {
+	if ev.kind != .Key_Down || len(toks) == 0 || f.marked_len > 0 do return false
+	has_cmd := (ev.mods & MOD_CMD) != 0
+	has_ctrl := (ev.mods & MOD_CTRL) != 0
+	if has_cmd do return false
+	#partial switch ev.key {
+	case .Backspace:
+		return mention_tokens_delete_at(f, toks, true)
+	case .Delete:
+		return mention_tokens_delete_at(f, toks, false)
+	}
+	if has_ctrl && ev.text_len > 0 {
+		ch := ev.text[0] | 0x20
+		if ch == 'w' || ch == 'h' do return mention_tokens_delete_at(f, toks, true)
+		if ch == 'd' do return mention_tokens_delete_at(f, toks, false)
+	}
+	return false
+}
+
+// After any caret move: the caret and the selection anchor never rest inside a token. The
+// caret leaves in the direction it was moving (from `prev`), a selection grows to cover it.
+mention_tokens_snap :: proc(f: ^Text_Field, prev: int, toks: []Mention_Token) {
+	if f == nil || len(toks) == 0 || !f.cursor_active || f.select_all do return
+	c := clamp(f.cursor, 0, f.len)
+	if ti := mention_token_inside(toks, c); ti >= 0 {
+		t := toks[ti]
+		if f.sel_anchor >= 0 && f.sel_anchor != c {
+			f.cursor = f.sel_anchor < c ? t.end : t.start
+		} else if prev <= t.start {
+			f.cursor = t.end
+		} else if prev >= t.end {
+			f.cursor = t.start
+		} else {
+			f.cursor = (c - t.start) <= (t.end - c) ? t.start : t.end
+		}
+	}
+	if f.sel_anchor >= 0 {
+		if ai := mention_token_inside(toks, f.sel_anchor); ai >= 0 {
+			t := toks[ai]
+			f.sel_anchor = f.cursor >= f.sel_anchor ? t.start : t.end
+		}
+		if f.sel_anchor == f.cursor do f.sel_anchor = -1
+	}
+}
+
+// Composer key path: call before field_handle_event; returns true when the key was consumed.
+// Always pair with composer_mentions_after(f, prev) after the field handled the event.
+composer_mentions_before :: proc(f: ^Text_Field, ev: Event) -> (consumed: bool, prev: int) {
+	prev = field_cursor(f)
+	return mention_tokens_handle_key(f, ev, composer_mention_tokens(f)), prev
+}
+
+composer_mentions_after :: proc(f: ^Text_Field, prev: int) {
+	mention_tokens_snap(f, prev, composer_mention_tokens(f))
+}
+
+// ── Pill drawing ─────────────────────────────────────────────────────────────
+
+@(private = "file")
+mt_pill_colors :: proc(t: Mention_Token, th: ^Theme) -> (bg, border, icon: Color) {
+	if t.kind == .File {
+		bg = th.dark ? Color{1, 1, 1, 0.07} : Color{0, 0, 0, 0.05}
+		border = th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.08}
+		icon = th.text_secondary
+		return
+	}
+	b, bd, _, lc := mention_pill_colors(t.model.logo_id, th)
+	b[3] *= 0.75
+	bd[3] *= 0.6
+	return b, bd, lc
+}
+
+// The pill behind a token spanning [x0, x1] of a line whose box is `line_box`. Height stays
+// inside the line box; padding goes outward. `with_icon` draws the logo in the "@" slot.
+draw_mention_pill :: proc(dl: ^Draw_List, t: Mention_Token, x0, x1, at_w: f32, line_box: Rect, pt: f32, th: ^Theme, with_icon: bool, round_l := true, round_r := true) {
+	h := min(line_box.h - 2.0, pt + 6.0)
+	cy := line_box.y + line_box.h * 0.5 + pt * 0.03 // the optical centre draw_text_centered_y uses for x-height
+	r := Rect{x0 - MENTION_PILL_PAD_X, cy - h * 0.5, (x1 - x0) + MENTION_PILL_PAD_X * 2.0, h}
+	if !round_l { r.x += MENTION_PILL_PAD_X; r.w -= MENTION_PILL_PAD_X }
+	if !round_r do r.w -= MENTION_PILL_PAD_X
+	bg, bd, ic := mt_pill_colors(t, th)
+	draw_rect(dl, r, bg, min(6.0, h * 0.5), bd, 1.0)
+	if !with_icon do return
+	isz := min(at_w, pt * 0.8)
+	icx := x0 + at_w * 0.5
+	if t.kind == .File {
+		draw_ui_icon(dl, .File_06, icx, cy, isz, ic)
+	} else {
+		draw_agent_logo(dl, t.model.logo_id, icx, cy, isz, ic)
+	}
+}
+
+// Draws one composer line [ls, le) of `full` with any tokens as pills. Returns false (and
+// draws nothing) when the line has no tokens, so the caller draws it the plain way.
+composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, col: Color, th: ^Theme) -> bool {
+	if f != &g_app.composer_field || f.marked_len > 0 do return false
+	toks := composer_mention_tokens(f)
+	if len(toks) == 0 || len(full) != f.len do return false
+	any := false
+	for t in toks {
+		if t.end > ls && t.start < le { any = true; break }
+	}
+	if !any do return false
+	at_w := measure_text("@", pt, .Regular)
+	xat :: proc(full: string, ls, p: int, x, pt: f32) -> f32 {
+		return p > ls ? x + measure_text(full[ls:p], pt, .Regular) : x
+	}
+	// Pills first, then the text over them. The input clips at its text edge; a pill's outward
+	// padding may sit in the composer's margin.
+	old_clip := dl.clip
+	if old_clip.w > 0 do dl.clip = Rect{old_clip.x - MENTION_PILL_PAD_X - 1.0, old_clip.y, old_clip.w + MENTION_PILL_PAD_X * 2.0 + 2.0, old_clip.h}
+	defer dl.clip = old_clip
+	for t in toks {
+		if t.end <= ls || t.start >= le do continue
+		s := max(t.start, ls)
+		e := min(t.end, le)
+		draw_mention_pill(dl, t, xat(full, ls, s, x, pt), xat(full, ls, e, x, pt), at_w, line_box, pt, th, t.start >= ls, t.start >= ls, t.end <= le)
+	}
+	p := ls
+	for t in toks {
+		if t.end <= ls || t.start >= le do continue
+		if t.start > p do draw_text_centered_y(dl, full[p:t.start], xat(full, ls, p, x, pt), line_box, pt, col, .Regular)
+		body := max(t.start + (t.start >= ls ? 1 : 0), ls) // the "@" is drawn as the icon
+		e := min(t.end, le)
+		if e > body do draw_text_centered_y(dl, full[body:e], xat(full, ls, body, x, pt), line_box, pt, col, .Regular)
+		p = e
+	}
+	if p < le do draw_text_centered_y(dl, full[p:le], xat(full, ls, p, x, pt), line_box, pt, col, .Regular)
+	return true
+}
+
+// ── Sent bubbles: one layout for measure and draw ─────────────────────────────
+
+Mention_Flow_Item :: struct {
+	start, end: int, // byte range in the text
+	x:          f32, // offset from the left edge
+	w:          f32, // advance, including a token's outward padding
+	line:       int,
+	tok:        int, // index into tokens, or -1 for plain text
+}
+
+// Lays out `text` into lines no wider than `max_w`. Breaks only at spaces and newlines
+// (a word longer than a line breaks between characters); a token never splits. Tokens
+// advance by their text width plus pill padding on both sides; line height is the caller's.
+mention_flow_layout :: proc(text: string, toks: []Mention_Token, max_w, pt: f32, style: Font_Style, out: ^[dynamic]Mention_Flow_Item) -> (used_w: f32, lines: int) {
+	clear(out)
+	lines = 1
+	if len(text) == 0 do return 0, 1
+	x: f32 = 0
+	line := 0
+	ti := 0
+	i := 0
+	n := len(text)
+	newline :: proc(x: ^f32, line: ^int, used: ^f32) {
+		used^ = max(used^, x^)
+		x^ = 0
+		line^ += 1
+	}
+	for i < n {
+		c := text[i]
+		if c == '\n' {
+			newline(&x, &line, &used_w)
+			i += 1
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			j := i
+			for j < n && (text[j] == ' ' || text[j] == '\t') do j += 1
+			if x > 0 {
+				w := measure_text(text[i:j], pt, style)
+				append(out, Mention_Flow_Item{start = i, end = j, x = x, w = w, line = line, tok = -1})
+				x += w
+			}
+			i = j
+			continue
+		}
+		// A word: plain runs and tokens up to the next space/newline, kept together.
+		j := i
+		for j < n && text[j] != ' ' && text[j] != '\t' && text[j] != '\n' do j += 1
+		for ti < len(toks) && toks[ti].end <= i do ti += 1
+		// Pieces of the word.
+		Piece :: struct { s, e, tok: int, w: f32 }
+		pieces: [16]Piece
+		np := 0
+		p := i
+		k := ti
+		for p < j && np < len(pieces) - 1 {
+			if k < len(toks) && toks[k].start == p && toks[k].end <= j {
+				t := toks[k]
+				pieces[np] = Piece{t.start, t.end, k, measure_text(text[t.start:t.end], pt, style) + MENTION_PILL_PAD_X * 2.0}
+				np += 1
+				p = t.end
+				k += 1
+				continue
+			}
+			e := j
+			if k < len(toks) && toks[k].start > p && toks[k].start < j do e = toks[k].start
+			pieces[np] = Piece{p, e, -1, measure_text(text[p:e], pt, style)}
+			np += 1
+			p = e
+		}
+		if p < j {
+			pieces[np] = Piece{p, j, -1, measure_text(text[p:j], pt, style)}
+			np += 1
+		}
+		word_w: f32 = 0
+		for q in 0 ..< np do word_w += pieces[q].w
+		if x > 0 && x + word_w > max_w {
+			// Drop the trailing space item of this line from the width, then wrap.
+			if len(out) > 0 && out[len(out) - 1].tok < 0 && out[len(out) - 1].line == line && text[out[len(out) - 1].start] == ' ' {
+				x -= out[len(out) - 1].w
+				pop(out)
+			}
+			newline(&x, &line, &used_w)
+		}
+		for q in 0 ..< np {
+			pc := pieces[q]
+			if pc.tok < 0 && pc.w > max_w - x && x + pc.w > max_w {
+				// Too long for any line: break between characters.
+				s := pc.s
+				for s < pc.e {
+					e := s
+					w: f32 = 0
+					for e < pc.e {
+						nx := e + 1
+						for nx < pc.e && (text[nx] & 0xC0) == 0x80 do nx += 1
+						nw := measure_text(text[s:nx], pt, style)
+						if x + nw > max_w && e > s do break
+						e = nx
+						w = nw
+					}
+					append(out, Mention_Flow_Item{start = s, end = e, x = x, w = w, line = line, tok = -1})
+					x += w
+					s = e
+					if s < pc.e do newline(&x, &line, &used_w)
+				}
+				continue
+			}
+			append(out, Mention_Flow_Item{start = pc.s, end = pc.e, x = x, w = pc.w, line = line, tok = pc.tok})
+			x += pc.w
+		}
+		for ti < len(toks) && toks[ti].end <= j do ti += 1
+		i = j
+	}
+	used_w = max(used_w, x)
+	return min(used_w, max_w), line + 1
+}
+
+// Draws a laid-out text with token pills at (x, y); line `k` has its box at y + k*line_h.
+draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, items: []Mention_Flow_Item, x, y, line_h, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
+	at_w := measure_text("@", pt, style)
+	for it in items {
+		if it.tok < 0 do continue
+		box := Rect{x, y + f32(it.line) * line_h, 0, line_h}
+		x0 := x + it.x + MENTION_PILL_PAD_X
+		draw_mention_pill(dl, toks[it.tok], x0, x0 + it.w - MENTION_PILL_PAD_X * 2.0, at_w, box, pt, th, true)
+	}
+	for it in items {
+		box := Rect{x + it.x - 1.0, y + f32(it.line) * line_h, it.w + 2.0, line_h}
+		baseline := box.y + line_h * 0.5 + pt * 0.35
+		if it.tok < 0 {
+			if text[it.start] != ' ' && text[it.start] != '\t' do draw_text(dl, text[it.start:it.end], x + it.x, baseline, pt, col, style)
+			continue
+		}
+		body := it.start + 1
+		if it.end > body do draw_text(dl, text[body:it.end], x + it.x + MENTION_PILL_PAD_X + at_w, baseline, pt, col, style)
+	}
+}
+
+// ── Sending: what each agent understands ──────────────────────────────────────
+
+// Claude Code and Gemini CLI read "@path" as a file reference themselves. Codex has no such
+// syntax, so it gets the bare path.
+mention_files_for_provider :: proc(text: string, prov: Agent_Provider, allocator := context.temp_allocator) -> string {
+	if prov != .Codex || strings.index_byte(text, '@') < 0 do return text
+	toks := make([dynamic]Mention_Token, 0, 4, context.temp_allocator)
+	mention_tokens_parse(text, &toks)
+	any := false
+	for t in toks do if t.kind == .File { any = true; break }
+	if !any do return text
+	sb := strings.builder_make(allocator)
+	p := 0
+	for t in toks {
+		if t.kind != .File do continue
+		strings.write_string(&sb, text[p:t.start])
+		strings.write_string(&sb, text[t.start + 1:t.end])
+		p = t.end
+	}
+	strings.write_string(&sb, text[p:])
+	return strings.to_string(sb)
+}
+
+// ── Project files for the @ picker (loaded off the main thread) ──────────────
+
+MENTION_FILES_MAX :: 40_000
+
+@(private = "file")
+Mt_Files :: struct {
+	root:      string,
+	blob:      []u8,
+	paths:     [dynamic]string,
+	loaded_at: i64,
+}
+
+@(private = "file")
+g_mt_files: Mt_Files
+@(private = "file")
+g_mt_files_busy: bool
+@(private = "file")
+g_mt_files_req: string
+@(private = "file")
+g_mt_files_out: ^Mt_Files
+
+// Repo-relative paths of the project at `root` (empty until the first load lands).
+mention_project_files :: proc(root: string) -> []string {
+	if len(root) == 0 do return nil
+	if g_mt_files.root == root {
+		if diri_now_unix() - g_mt_files.loaded_at > 30 do mention_files_request(root)
+		return g_mt_files.paths[:]
+	}
+	mention_files_request(root)
+	return nil
+}
+
+@(private = "file")
+mention_files_request :: proc(root: string) {
+	if g_mt_files_busy do return
+	g_mt_files_busy = true
+	g_mt_files_req = strings.clone(root, runtime.heap_allocator())
+	diri_os_dispatch_async_bg(mention_files_work, mention_files_done, nil)
+}
+
+// List files under root: tracked + untracked-not-ignored via git, else a bounded walk.
+mention_files_list :: proc(root: string, allocator: runtime.Allocator) -> (blob: []u8, paths: [dynamic]string) {
+	paths = make([dynamic]string, 0, 256, allocator)
+	if git := workspace_find_bin("git"); len(git) > 0 {
+		cmd := []string{git, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"}
+		st, stdout, _, err := os.process_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
+		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
+			blob = make([]u8, len(stdout), allocator)
+			copy(blob, stdout)
+			s := string(blob)
+			start := 0
+			for i in 0 ..< len(s) {
+				if s[i] != 0 do continue
+				p := s[start:i]
+				start = i + 1
+				if len(p) == 0 || strings.index_byte(p, ' ') >= 0 do continue
+				append(&paths, p)
+				if len(paths) >= MENTION_FILES_MAX do break
+			}
+			return
+		}
+	}
+	// No git: a shallow walk that skips dot folders and build output.
+	sb := strings.builder_make(context.temp_allocator)
+	Dir :: struct { rel: string, depth: int }
+	queue := make([dynamic]Dir, 0, 32, context.temp_allocator)
+	append(&queue, Dir{"", 0})
+	rels := make([dynamic]string, 0, 256, context.temp_allocator)
+	for qi := 0; qi < len(queue) && len(rels) < 5000; qi += 1 {
+		d := queue[qi]
+		dir := len(d.rel) > 0 ? strings.concatenate({root, "/", d.rel}, context.temp_allocator) : root
+		fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		if err != nil do continue
+		for fi in fis {
+			if len(fi.name) == 0 || fi.name[0] == '.' || strings.index_byte(fi.name, ' ') >= 0 do continue
+			rel := len(d.rel) > 0 ? strings.concatenate({d.rel, "/", fi.name}, context.temp_allocator) : fi.name
+			if fi.type == .Directory {
+				switch fi.name {
+				case "node_modules", "target", "build", "dist", "out", "DerivedData", "Pods", "vendor", "venv", "__pycache__":
+					continue
+				}
+				if d.depth < 6 do append(&queue, Dir{rel, d.depth + 1})
+			} else {
+				append(&rels, rel)
+			}
+		}
+	}
+	for r in rels {
+		strings.write_string(&sb, r)
+		strings.write_byte(&sb, 0)
+	}
+	raw := strings.to_string(sb)
+	blob = make([]u8, len(raw), allocator)
+	copy(blob, raw)
+	start := 0
+	for i in 0 ..< len(blob) {
+		if blob[i] != 0 do continue
+		append(&paths, string(blob[start:i]))
+		start = i + 1
+	}
+	return
+}
+
+@(private = "file")
+mention_files_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	h := runtime.heap_allocator()
+	r := new(Mt_Files, h)
+	r.root = strings.clone(g_mt_files_req, h)
+	r.blob, r.paths = mention_files_list(g_mt_files_req, h)
+	r.loaded_at = diri_now_unix()
+	g_mt_files_out = r
+}
+
+@(private = "file")
+mention_files_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	h := runtime.heap_allocator()
+	r := g_mt_files_out
+	g_mt_files_out = nil
+	g_mt_files_busy = false
+	delete(g_mt_files_req, h)
+	g_mt_files_req = ""
+	if r != nil {
+		delete(g_mt_files.root, h)
+		delete(g_mt_files.blob, h)
+		delete(g_mt_files.paths)
+		g_mt_files = r^
+		free(r, h)
+		// The picker may be waiting on this list.
+		st := &g_app.mention_popup
+		f := &g_app.composer_field
+		if st.query_len > 0 || st.open do mention_popup_sync(st, field_str(f), field_cursor(f))
+	}
+	diri_os_request_render()
+}
+
+// Root of the project the composer is writing into (the active session's, else the new
+// chat's), or "".
+mention_project_root :: proc() -> string {
+	app := &g_app
+	gidx := app.new_chat_group
+	if app.active_agent >= 0 && app.active_agent < app.agent_count do gidx = app.agents[app.active_agent].group
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		return string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	}
+	return ""
+}

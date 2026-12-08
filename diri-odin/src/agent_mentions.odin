@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 //   official brand SVG logo rendering
 // - Structured cross-agent reply metadata (`Message_Mention_Info`)
 // - Metal renderer helpers:
-//     * Branded inline `@Model` pill chips (SVG logo + `@Name`)
+//     * Inline @mention pills (mention_tokens.odin)
 //     * Compact reply-preview quote bar (`Replying to @Claude: ...`)
 //     * Indented child-session sidebar tree elbow indicator
 // ═════════════════════════════════════════════════════════════════════════════
@@ -46,6 +46,9 @@ Mention_Candidate :: struct {
 	provider_buf:     [16]u8,
 	provider_len:     int,
 	score:            int,
+	is_file:          bool, // a project file (path in path_buf) rather than an agent
+	path_buf:         [240]u8,
+	path_len:         int,
 }
 
 Mention_Popup_State :: struct {
@@ -71,6 +74,11 @@ Message_Mention_Info :: struct {
 	child_thread_id:  string, // Spawned/linked child session ID (clickable!)
 	parent_thread_id: string, // Owning parent session ID
 	is_cross_agent:   bool,
+	// Group chat (group_chat.odin): a tagged agent's reply block is posted when the agent starts,
+	// so its place in the timeline is fixed by start time. pending until the agent's turn ends.
+	pending:          bool,
+	failed:           bool,
+	error_text:       string,
 }
 
 Sidebar_Tree_Entry :: struct {
@@ -401,13 +409,13 @@ mention_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: strin
 			q := text[i + 1:pos]
 			// Reject queries containing spaces or invalid control bytes
 			for k := 0; k < len(q); k += 1 {
-				if !is_mention_token_byte(q[k]) {
+				if !is_mention_token_byte(q[k]) && q[k] != '/' {
 					return "", -1, false
 				}
 			}
 			return q, i, true
 		}
-		if b <= ' ' || !is_mention_token_byte(b) {
+		if b <= ' ' || (!is_mention_token_byte(b) && b != '/') {
 			return "", -1, false
 		}
 		i -= 1
@@ -551,6 +559,7 @@ mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: 
 		return
 	}
 	cnt := mention_build_candidates(q, st.candidates[:])
+	cnt = mention_add_file_candidates(q, mention_project_root(), st.candidates[:], cnt) // mention_picker.odin
 	if cnt == 0 {
 		mention_popup_close(st)
 		return
@@ -598,6 +607,9 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	if idx < 0 || idx >= st.candidate_count do return false
 
 	handle := mention_candidate_handle(&st.candidates[idx])
+	if st.candidates[idx].is_file {
+		handle = mention_candidate_file_handle(&st.candidates[idx])
+	}
 	cur := field_str(f)
 	s0 := clamp(st.trigger_start, 0, len(cur))
 	s1 := clamp(st.trigger_end, s0, len(cur))
@@ -649,6 +661,9 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		child_thread_id  = strings.clone(src.child_thread_id, allocator),
 		parent_thread_id = strings.clone(src.parent_thread_id, allocator),
 		is_cross_agent   = src.is_cross_agent,
+		pending          = src.pending,
+		failed           = src.failed,
+		error_text       = strings.clone(src.error_text, allocator),
 	}
 }
 
@@ -660,6 +675,7 @@ message_mention_info_destroy :: proc(info: ^Message_Mention_Info) {
 	delete(info.reply_to_preview)
 	delete(info.child_thread_id)
 	delete(info.parent_thread_id)
+	delete(info.error_text)
 	info^ = {}
 }
 
@@ -678,6 +694,12 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	json_write_str(sb, info.child_thread_id)
 	strings.write_string(sb, ",\"parent_thread_id\":")
 	json_write_str(sb, info.parent_thread_id)
+	if info.pending do strings.write_string(sb, ",\"pending\":true")
+	if info.failed do strings.write_string(sb, ",\"failed\":true")
+	if len(info.error_text) > 0 {
+		strings.write_string(sb, ",\"error_text\":")
+		json_write_str(sb, info.error_text)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -690,6 +712,9 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		reply_to_preview = strings.clone(json_obj_str(obj, "reply_to_preview", ""), allocator),
 		child_thread_id  = strings.clone(json_obj_str(obj, "child_thread_id", ""), allocator),
 		parent_thread_id = strings.clone(json_obj_str(obj, "parent_thread_id", ""), allocator),
+		pending          = json_obj_bool(obj, "pending", false),
+		failed           = json_obj_bool(obj, "failed", false),
+		error_text       = strings.clone(json_obj_str(obj, "error_text", ""), allocator),
 	}
 }
 
@@ -880,110 +905,29 @@ mention_pill_colors :: proc(logo_id: i32, th: ^Theme) -> (bg, border, text_col, 
 	return
 }
 
-// Measures an inline branded `@Model` pill chip (`[logo @Handle]`).
-measure_mention_chip :: proc(handle: string, size_pt: f32) -> (w, h: f32) {
-	label := strings.has_prefix(handle, "@") ? handle : fmt.tprintf("@%s", handle)
-	chip_pt := max(10.5, size_pt - 0.5)
-	icon_sz := max(10.0, size_pt * 0.80)
-	pad_l: f32 = 5.5
-	gap: f32 = 4.0
-	pad_r: f32 = 6.5
-	tw := measure_text(label, chip_pt, .Medium)
-	w = pad_l + icon_sz + gap + tw + pad_r
-	h = max(18.0, size_pt + 5.5)
-	return
-}
-
-// Draws an inline branded `@Model` pill chip (official brand SVG logo + `@Name` in tinted capsule).
-draw_mention_chip :: proc(
-	dl: ^Draw_List,
-	x, baseline_y: f32,
-	spec: Model_Spec,
-	handle: string,
-	size_pt: f32,
-	th: ^Theme,
-	hovered: bool = false,
-) -> Rect {
-	label := strings.has_prefix(handle, "@") ? handle : fmt.tprintf("@%s", handle)
-	chip_pt := max(10.5, size_pt - 0.5)
-	icon_sz := max(10.0, size_pt * 0.80)
-	cw, ch := measure_mention_chip(label, size_pt)
-	cy := baseline_y - size_pt * 0.35
-	r := Rect{x, math.round(cy - ch * 0.5), cw, ch}
-
-	bg, bdr, tcol, lcol := mention_pill_colors(spec.logo_id, th)
-	if hovered {
-		bg[3] = min(0.32, bg[3] + 0.08)
-		bdr[3] = min(0.55, bdr[3] + 0.14)
-	}
-	draw_rect(dl, r, bg, ch * 0.5, bdr, 1.0)
-	draw_agent_logo(dl, spec.logo_id, r.x + 5.5 + icon_sz * 0.5, r.y + r.h * 0.5, icon_sz, lcol)
-	draw_text_centered_y(dl, label, r.x + 5.5 + icon_sz + 4.0, r, chip_pt, tcol, .Medium)
-	return r
-}
-
-// Measures single-line or wrapped text containing inline `@Model` pill chips.
-// Uses the exact same wrapping math as `draw_text_with_mentions` so user bubbles NEVER overflow!
+// Measures text containing inline @mention pills (agents and files). Measure and draw share
+// mention_flow_layout, so a bubble sized from this always holds what draw_text_with_mentions
+// draws at the same `max_w`. Pills never change the line height.
 measure_text_with_mentions :: proc(
 	text: string,
 	max_w, size_pt, line_h: f32,
 	style: Font_Style = .Regular,
 ) -> (used_w: f32, total_h: f32) {
 	if len(text) == 0 || max_w <= 0 do return 0, 0
-	runs := mention_split_inline_runs(text, context.temp_allocator)
-	if len(runs) == 1 && !runs[0].is_mention {
+	toks := mention_tokens_cached(text)
+	if len(toks) == 0 {
 		raw_w := measure_text(text, size_pt, style)
 		w_use := min(raw_w, max_w)
 		_, h := measure_text_wrapped(text, max(1.0, w_use + 1.0), size_pt, line_h, style)
 		return w_use, h
 	}
-	cx: f32 = 0
-	max_line_w: f32 = 0
-	line_count := 1
-	for run in runs {
-		if run.is_mention {
-			cw, _ := measure_mention_chip(run.text, size_pt)
-			if cx > 0 && (cx + cw) > max_w {
-				if cx > max_line_w do max_line_w = cx
-				cx = 0
-				line_count += 1
-			}
-			cx += cw + 2.5
-			if cx > max_line_w do max_line_w = cx
-			continue
-		}
-		s := run.text
-		i := 0
-		for i < len(s) {
-			if s[i] == '\n' {
-				if cx > max_line_w do max_line_w = cx
-				cx = 0
-				line_count += 1
-				i += 1
-				continue
-			}
-			start := i
-			if s[i] == ' ' || s[i] == '\t' {
-				for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
-			} else {
-				for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' do i += 1
-			}
-			tok := s[start:i]
-			tw := measure_text(tok, size_pt, style)
-			if cx > 0 && (cx + tw) > max_w && tok[0] != ' ' {
-				if cx > max_line_w do max_line_w = cx
-				cx = 0
-				line_count += 1
-			}
-			if cx == 0 && tok[0] == ' ' do continue
-			cx += tw
-			if cx > max_line_w do max_line_w = cx
-		}
-	}
-	return min(max_w, max_line_w), f32(line_count) * line_h
+	items := make([dynamic]Mention_Flow_Item, 0, 32, context.temp_allocator)
+	w, lines := mention_flow_layout(text, toks, max_w, size_pt, style, &items)
+	return w, f32(lines) * line_h
 }
 
-// Renders single-line or wrapped text where any `@Model` mention is drawn inline as a rich branded pill chip!
+// Draws text with inline @mention pills at (x, y), wrapped at `max_w` (pass the width the
+// text was measured with). Returns the height drawn.
 draw_text_with_mentions :: proc(
 	dl: ^Draw_List,
 	text: string,
@@ -993,65 +937,12 @@ draw_text_with_mentions :: proc(
 	style: Font_Style = .Regular,
 ) -> f32 {
 	if len(text) == 0 || max_w <= 0 do return 0
-
-	runs := mention_split_inline_runs(text, context.temp_allocator)
-	// Fast path: zero mentions -> standard wrapped text
-	if len(runs) == 1 && !runs[0].is_mention {
-		return draw_text_wrapped(dl, text, x, y, max_w, size_pt, line_h, color, style)
-	}
-
-	cx := x
-	cy := y
-	line_count := 1
-
-	for run in runs {
-		if run.is_mention {
-			cw, _ := measure_mention_chip(run.text, size_pt)
-			if cx > x && (cx + cw) > (x + max_w) {
-				cx = x
-				cy += line_h
-				line_count += 1
-			}
-			baseline := cy + line_h * 0.5 + size_pt * 0.35
-			_ = draw_mention_chip(dl, cx, baseline, run.model, run.text, size_pt, th)
-			cx += cw + 2.5
-			continue
-		}
-
-		// Render plain-text run word-by-word with newline preservation
-		s := run.text
-		i := 0
-		for i < len(s) {
-			if s[i] == '\n' {
-				cx = x
-				cy += line_h
-				line_count += 1
-				i += 1
-				continue
-			}
-			// Consume next token (either whitespace run or non-whitespace word)
-			start := i
-			if s[i] == ' ' || s[i] == '\t' {
-				for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
-			} else {
-				for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' do i += 1
-			}
-			tok := s[start:i]
-			tw := measure_text(tok, size_pt, style)
-			if cx > x && (cx + tw) > (x + max_w) && tok[0] != ' ' {
-				cx = x
-				cy += line_h
-				line_count += 1
-			}
-			if cx == x && tok[0] == ' ' {
-				continue
-			}
-			baseline := cy + line_h * 0.5 + size_pt * 0.35
-			draw_text(dl, tok, cx, baseline, size_pt, color, style)
-			cx += tw
-		}
-	}
-	return f32(line_count) * line_h
+	toks := mention_tokens_cached(text)
+	if len(toks) == 0 do return draw_text_wrapped(dl, text, x, y, max_w, size_pt, line_h, color, style)
+	items := make([dynamic]Mention_Flow_Item, 0, 32, context.temp_allocator)
+	_, lines := mention_flow_layout(text, toks, max_w, size_pt, style, &items)
+	draw_mention_flow(dl, text, toks, items[:], x, y, line_h, size_pt, color, style, th)
+	return f32(lines) * line_h
 }
 
 // Draws a whisper-quiet, w-fit iMessage-style reply quote caption above a cross-agent reply:
@@ -1163,101 +1054,6 @@ draw_agent_typing_bubble :: proc(
 		hit_r.w = min(max_w, pill_w + 10.0 + min(sw, measure_text(status_step, 11.5, .Regular) + 6.0))
 	}
 	return hit_r, 22.0 + pill_h + 10.0
-}
-
-// Draws the crisp composer `@mention` autocomplete dropdown anchored above `anchor_r`.
-// Returns clicked candidate index (-1 if none) and whether spring animation is still running.
-draw_mention_autocomplete_popup :: proc(
-	dl: ^Draw_List,
-	st: ^Mention_Popup_State,
-	anchor_r: Rect,
-	th: ^Theme,
-	mx, my, dt: f32,
-	mouse_released: bool = false,
-) -> (clicked_idx: int, anim: bool) {
-	clicked_idx = -1
-	st.open_sp.target = (st.open && st.candidate_count > 0) ? 1.0 : 0.0
-	anim = spring_step(&st.open_sp, dt, 0.14)
-	alpha := clamp(st.open_sp.value, 0.0, 1.0)
-	if alpha < 0.02 || st.candidate_count <= 0 {
-		st.popup_rect = {}
-		return -1, anim
-	}
-
-	visible := min(st.candidate_count, 7)
-	row_h: f32 = 34.0
-	hdr_h: f32 = 24.0
-	pad: f32 = 6.0
-	pop_w := clamp(anchor_r.w * 0.55, 250.0, 340.0)
-	pop_h := hdr_h + f32(visible) * row_h + pad * 2.0
-	pop_r := Rect{
-		anchor_r.x + 8.0,
-		anchor_r.y - pop_h - 8.0,
-		pop_w,
-		pop_h,
-	}
-	sc := 0.96 + 0.04 * alpha
-	sr := rect_scale_center(pop_r, sc)
-	st.popup_rect = sr
-
-	// Elevated Fluid surface
-	sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
-	draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
-	bg := surface_color(th, 4); bg[3] *= alpha
-	bdr := th.border_strong; bdr[3] *= alpha
-	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
-
-	old := clip_push(dl, sr)
-	defer dl.clip = old
-
-	// Subtle header caption ("Mention agent")
-	hdr_r := Rect{sr.x + 12.0, sr.y + pad, sr.w - 24.0, hdr_h}
-	hcol := th.text_muted; hcol[3] *= alpha
-	draw_text_centered_y(dl, "Mention agent", hdr_r.x, hdr_r, 11.0, hcol, .Medium)
-	draw_text_right(dl, "Tab / ↵", hdr_r, 0, 10.5, hcol, .Regular)
-
-	// Hover + selection fluid pill
-	hov_idx := -1
-	for i in 0 ..< visible {
-		ir := Rect{sr.x + pad, sr.y + pad + hdr_h + f32(i) * row_h, sr.w - pad * 2.0, row_h}
-		st.item_rects[i] = ir
-		if rect_contains(ir, mx, my) {
-			hov_idx = i
-			if mouse_released {
-				clicked_idx = i
-			}
-		}
-	}
-	hi := hov_idx >= 0 ? hov_idx : st.selected
-	if hi >= 0 && hi < visible {
-		fluid_hover_target(&st.hover, st.item_rects[hi], true)
-	} else {
-		fluid_hover_target(&st.hover, {}, false)
-	}
-	anim |= fluid_hover_step(&st.hover, dt)
-	hc := th.active_fill; hc[3] *= alpha
-	draw_fluid_hover(dl, &st.hover, hc, 8.0)
-
-	for i in 0 ..< visible {
-		c := &st.candidates[i]
-		ir := st.item_rects[i]
-		mid_y := ir.y + ir.h * 0.5
-		lcol := agent_logo_tint(c.model.logo_id, th); lcol[3] *= alpha
-		draw_agent_logo(dl, c.model.logo_id, ir.x + 16.0, mid_y, 13.5, lcol)
-
-		tcol := th.text; tcol[3] *= alpha
-		scol := th.text_muted; scol[3] *= alpha
-		handle := mention_candidate_handle(c)
-		hw := draw_text_centered_y(dl, handle, ir.x + 30.0, ir, 12.5, tcol, .Medium)
-
-		sub := mention_candidate_subtitle(c)
-		sx := ir.x + 30.0 + hw + 8.0
-		smax := max(0, (ir.x + ir.w - 8.0) - sx)
-		if smax > 20.0 {
-			draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
-		}
-	}
-	return clicked_idx, anim
 }
 
 // Draws a refined tree elbow connector (`│` + `└─` / `├─`) in the left sidebar gutter
