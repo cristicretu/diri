@@ -30,6 +30,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:testing"
 import "core:time"
 
 ACP_PROTOCOL_VERSION :: 1
@@ -88,6 +89,7 @@ Acp_Run :: struct {
 	perm_seq:       int,
 	mcp_exe:        string, // Diri MCP server offered in session/new|load ("" = none)
 	mcp_sock:       string,
+	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
 }
 
 @(private = "file")
@@ -119,7 +121,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
-	delete(r.mcp_exe); delete(r.mcp_sock)
+	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
 	delete(r.tools)
@@ -248,7 +250,17 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		json_write_str(&sb, p[1])
 		strings.write_byte(&sb, '}')
 	}
-	strings.write_string(&sb, "]}]")
+	strings.write_string(&sb, "]}")
+	if len(r.mcp_cua) > 0 {
+		strings.write_string(&sb, `,{"name":`)
+		json_write_str(&sb, CUA_MCP_SERVER_NAME)
+		strings.write_string(&sb, `,"command":`)
+		json_write_str(&sb, r.mcp_cua)
+		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
+		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
+		strings.write_string(&sb, "}]}")
+	}
+	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)
 }
 
@@ -271,6 +283,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	if len(d.sock_path) > 0 {
 		r.mcp_exe = strings.clone(mcp_resolve_exe_path(""))
 		r.mcp_sock = strings.clone(d.sock_path)
+		if cua, found := computer_use_discover_binary("", context.temp_allocator); found do r.mcp_cua = strings.clone(cua)
 	}
 	r.init_id = acp_request(job, "initialize", fmt.tprintf(
 		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
@@ -889,6 +902,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
+		{"mcp_cua", r.mcp_cua},
 	}
 	for p in kv {
 		fmt.sbprintf(sb, `,"%s":`, p[0])
@@ -956,6 +970,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.error = strings.clone(json_obj_str(a, "error", ""))
 	r.mcp_exe = strings.clone(json_obj_str(a, "mcp_exe", ""))
 	r.mcp_sock = strings.clone(json_obj_str(a, "mcp_sock", ""))
+	r.mcp_cua = strings.clone(json_obj_str(a, "mcp_cua", ""))
 	if tv, has := acp_arr(a, "tools"); has {
 		for v in tv {
 			to := v.(json.Object) or_continue
@@ -978,5 +993,25 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 			}
 			append(&r.perms, p)
 		}
+	}
+}
+
+@(test)
+test_acp_mcp_servers_offer_computer_use :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	r := Acp_Run{mcp_exe = "/a/diri-odin", mcp_sock = "/s.sock"}
+	v, err := json.parse(transmute([]u8)acp_mcp_servers(&r, "t-1"), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	testing.expect_value(t, len(v.(json.Array)), 1)
+	r.mcp_cua = "/c/diri-cua"
+	v, err = json.parse(transmute([]u8)acp_mcp_servers(&r, "t-1"), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	arr := v.(json.Array)
+	testing.expect_value(t, len(arr), 2)
+	if len(arr) == 2 {
+		cu := arr[1].(json.Object)
+		testing.expect_value(t, string(cu["name"].(json.String)), CUA_MCP_SERVER_NAME)
+		testing.expect_value(t, string(cu["command"].(json.String)), "/c/diri-cua")
+		testing.expect_value(t, len(cu["env"].(json.Array)), 3)
 	}
 }
