@@ -331,6 +331,8 @@ Str_Id :: enum {
 	Us_Prices_Not_Loaded,
 	Us_Unpriced,
 	Us_Files_Skipped,
+	Bc_Hidden_One,
+	Bc_Hidden_Many,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -658,6 +660,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Prices_Not_Loaded = "Prices not loaded yet",
 		.Us_Unpriced = "Excludes %s tokens with no known price",
 		.Us_Files_Skipped = "%d files skipped",
+		.Bc_Hidden_One = "1 hidden session",
+		.Bc_Hidden_Many = "%d hidden sessions",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -982,6 +986,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Prices_Not_Loaded = "Precios aún no cargados",
 		.Us_Unpriced = "Excluye %s tokens sin precio conocido",
 		.Us_Files_Skipped = "%d archivos omitidos",
+		.Bc_Hidden_One = "1 sesión oculta",
+		.Bc_Hidden_Many = "%d sesiones ocultas",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1306,6 +1312,8 @@ STRINGS := [Locale][Str_Id]string{
 		.Us_Prices_Not_Loaded = "价格尚未加载",
 		.Us_Unpriced = "不含 %s 个无已知价格的 Token",
 		.Us_Files_Skipped = "跳过了 %d 个文件",
+		.Bc_Hidden_One = "1 个隐藏的会话",
+		.Bc_Hidden_Many = "%d 个隐藏的会话",
 	},
 }
 

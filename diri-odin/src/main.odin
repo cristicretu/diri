@@ -4068,7 +4068,6 @@ app_frame :: proc "c" (
 	steps_toggle_r: Rect
 	code_copy_r: Rect
 	ask_hit: Ask_Questions_Hit
-	bc_parent_r: Rect
 	chat_above_pad: f32 = 0.0
 	if !is_home && active_live != nil {
 		qt_h := composer_queue_tray_height(len(active_live.queued))
@@ -4096,9 +4095,6 @@ app_frame :: proc "c" (
 
 	if !is_home {
 		a := &g_app.agents[g_app.active_agent]
-		grp_lbl := (a.group >= 0 && a.group < g_app.group_count) ? group_label(&g_app.groups[a.group], g_app.locale) : tr(g_app.locale, .No_Project)
-		bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
-		bc_parent_r = Rect{bc_x, sheet.y + (hdr_h - 24.0) * 0.5, measure_text(grp_lbl, sm.body_pt - 0.5, .Regular) + 12, 24}
 
 		// Only run pre-event hit-rect layout when a click actually arrived on a Chat pane (saves 33%+ CPU on steady frames!)
 		has_click := false
@@ -4387,6 +4383,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_hover(&g_app, ev.x, ev.y)
+				case ID_BC_MENU:
+					bc_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
 					for i in 0 ..< picker_count {
 						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
@@ -5090,6 +5088,8 @@ app_frame :: proc "c" (
 					execute_ctx_action(&g_app, ctx_items[idx].action)
 				} else if oid == ID_SBG_MENU {
 					sbg_menu_confirm(&g_app, int(idx), false)
+				} else if oid == ID_BC_MENU {
+					bc_menu_confirm(&g_app, int(idx))
 				} else if oid == ID_PROJECT_PICKER_MENU && idx >= 0 && int(idx) < picker_count {
 					execute_launcher_item(&g_app, picker_items[idx], g_app.picker_group, want_split)
 				} else if oid == ID_MORE_LAUNCHERS_MENU && idx >= 0 && int(idx) < lg.more_count {
@@ -5308,6 +5308,8 @@ app_frame :: proc "c" (
 					}
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
+				case ID_BC_MENU:
+					bc_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
 					for i in 0 ..< picker_count {
 						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
@@ -5657,6 +5659,7 @@ app_frame :: proc "c" (
 			}
 
 			// 4. Workspace clicks
+			if bc_handle_click(&g_app, active_si, is_home, ev.x, ev.y) do continue // pane breadcrumbs (breadcrumb.odin)
 			titlebar_bottom := max(44.0, sheet.y + hdr_h)
 			if active_si >= 0 {
 				sp := &g_app.splits[active_si]
@@ -5706,8 +5709,6 @@ app_frame :: proc "c" (
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
-			} else if !is_home && active_si < 0 && rect_contains(bc_parent_r, ev.x, ev.y) {
-				start_new_chat_home(&g_app)
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()
 			} else if !active_no_composer && g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, ev.x, ev.y) {
@@ -6356,6 +6357,8 @@ app_frame :: proc "c" (
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if msg_rail_hov {
 		cursor = .Pointer
+	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
+		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
 		cursor = .IBeam
 	} else if behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
@@ -6443,7 +6446,6 @@ app_frame :: proc "c" (
 				is_foc := (pi == sp.focused)
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
-				grp_lbl := (pa.group >= 0 && pa.group < g_app.group_count) ? group_label(&g_app.groups[pa.group], g_app.locale) : tr(g_app.locale, .No_Project)
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, g_app.sidebar_side)
 				bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, g_app.sidebar_side)
 				if pa.kind == .Browser {
@@ -6465,7 +6467,7 @@ app_frame :: proc "c" (
 					bc_x += 20.0
 					bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
 				}
-				draw_ff_breadcrumb(&dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, agent_title(pa, g_app.locale), &th, g_app.size_tier, mx, my, blocked, !is_foc)
+				anim |= bc_draw(&dl, &g_app, pi, ai, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), &th, mx, my, blocked, !is_foc, dt) // breadcrumb.odin
 
 				pc_hov := !blocked && rect_contains(p_close, mx, my)
 				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
@@ -6638,7 +6640,6 @@ app_frame :: proc "c" (
 		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
-				grp_lbl := (a.group >= 0 && a.group < g_app.group_count) ? group_label(&g_app.groups[a.group], g_app.locale) : tr(g_app.locale, .No_Project)
 				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
 				bc_right := ws_btn_r.x - 10.0
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
@@ -6668,7 +6669,7 @@ app_frame :: proc "c" (
 					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				}
 				bc_max := max(0, bc_right - bc_x)
-				draw_ff_breadcrumb(&dl, bc_x, sheet.y, hdr_h, bc_max, grp_lbl, agent_title(a, g_app.locale), &th, g_app.size_tier, mx, my, blocked)
+				anim |= bc_draw(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, sheet.y, hdr_h, bc_max, &th, mx, my, blocked, false, dt) // breadcrumb.odin
 
 				// Top-right Workspace + Captured Links inspector trigger (T3 Code + Diri 1.0!)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
@@ -7421,6 +7422,9 @@ app_frame :: proc "c" (
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
+		case ID_BC_MENU:
+			bc_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
 
 		case ID_PROJECT_PICKER_MENU:
 			pr := rect_scale_center(picker_popup_r, sc)

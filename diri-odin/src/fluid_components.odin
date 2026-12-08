@@ -171,7 +171,8 @@ draw_ff_banner :: proc(
 	return action_r, dismiss_r
 }
 
-// Fluid Functionalism Breadcrumb: Group / Item trail with clickable parent crumb
+// Fluid Functionalism Breadcrumb, static form (no session behind it yet). The live, interactive
+// trail with ancestors, collapse and hover is bc_draw in breadcrumb.odin.
 draw_ff_breadcrumb :: proc(
 	dl: ^Draw_List,
 	x, y, h, max_w: f32,
@@ -182,24 +183,7 @@ draw_ff_breadcrumb :: proc(
 	blocked: bool,
 	dimmed: bool = false,
 ) -> (parent_r: Rect) {
-	sm := size_metrics(tier)
-	box := Rect{x, y, max_w, h}
-	old := clip_push(dl, box)
-	defer dl.clip = old
-
-	pw := measure_text(parent_lbl, sm.body_pt - 0.5, .Regular)
-	parent_r = Rect{x, y + (h - 24) * 0.5, pw + 12, 24}
-	p_hov := !blocked && rect_contains(parent_r, mx, my)
-	if p_hov do draw_rect(dl, parent_r, th.hover_fill, 12.0)
-	draw_text_centered_y(dl, parent_lbl, x + 6, box, sm.body_pt - 0.5, p_hov ? th.text : th.text_muted, .Regular)
-
-	sep_x := parent_r.x + parent_r.w + 2
-	draw_text_centered_y(dl, "/", sep_x, box, sm.body_pt - 0.5, th.text_muted, .Regular)
-
-	cur_x := sep_x + 12
-	cur_max := max(0, (x + max_w) - cur_x)
-	draw_text_ellipsized(dl, current_lbl, cur_x, box, cur_max, sm.body_pt - 0.5, dimmed ? th.text_muted : th.text, .Regular)
-	return parent_r
+	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
 // Fluid Functionalism Tooltip: elevated dark/high-contrast capsule with fast spring entrance
