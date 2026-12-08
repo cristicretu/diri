@@ -63,8 +63,21 @@ term_screen_ring_scroll :: proc(sc: ^Term_Screen, cnt: int, blank: Term_Cell) ->
 		sc.ring_base = 0
 	}
 	term_screen_set_view(sc)
-	for i in n - step ..< n do sc.cells[i] = blank
+	term_cells_fill(sc.cells[n - step:n], blank)
 	return true
+}
+
+// Fills cells with one value by doubling memmoves: a per-cell loop of 20-byte stores was the
+// largest self cost of line feeds (sample of `--bench vt` ascii).
+term_cells_fill :: proc(dst: []Term_Cell, v: Term_Cell) {
+	if len(dst) == 0 do return
+	dst[0] = v
+	filled := 1
+	for filled < len(dst) {
+		c := min(filled, len(dst) - filled)
+		copy(dst[filled:filled + c], dst[:c])
+		filled += c
+	}
 }
 
 term_sb_take_line :: proc(ts: ^Term_Session, cols: int) -> [dynamic]Term_Cell {

@@ -18,9 +18,14 @@ import "base:runtime"
 // Returns nil when the thread never touched its temp allocator.
 @(export, link_name = "diri_bg_temp_detach")
 diri_bg_temp_detach :: proc "c" () -> rawptr {
+	context = runtime.default_context()
+	// core:os keeps its own thread-local scratch arenas (4 MiB malloc blocks, os/allocators.odin)
+	// for env lookups, path and process calls. Only Odin threads run the cleaner at exit; on a
+	// GCD worker the block leaked when the worker retired: 32 leaked blocks (128 MB) in 4 min of
+	// the live app (`leaks`), "HOME" from os.get_env in each. Release them after every job.
+	runtime.run_thread_local_cleaners()
 	d := &runtime.global_default_temp_allocator_data
 	if d.arena.curr_block == nil do return nil
-	context = runtime.default_context()
 	held, err := new(runtime.Default_Temp_Allocator, runtime.heap_allocator())
 	if err != nil || held == nil {
 		runtime.default_temp_allocator_destroy(d) // cannot box it: drop it now rather than keep it

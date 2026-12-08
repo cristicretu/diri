@@ -146,6 +146,8 @@ typedef struct {
 void diri_os_last_frame_stats(DiriFrameStats *out);
 bool diri_os_headless_init(float backing_scale, float ui_zoom);
 void diri_os_headless_frame_tick(void);
+void diri_os_headless_run_loop(double seconds);
+void diri_os_wake_counts(int32_t *render, int32_t *after);
 float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
 double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
 void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)
@@ -230,6 +232,7 @@ void diri_os_watch_extra_fd(int32_t fd);
 void diri_os_unwatch_extra_fd(int32_t fd);
 int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap);
 int32_t diri_os_fd_watch_pump(int32_t fd);
+int32_t diri_os_fd_pending(int32_t fd);
 void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);

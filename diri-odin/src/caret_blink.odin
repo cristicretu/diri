@@ -10,8 +10,8 @@ import "core:time"
 // click, or caret move, and no caret at all while the window is not key.
 //
 // Idle cost: the app renders only on events, so a blinking caret asks the platform for exactly one
-// redraw at its next toggle (diri_os_request_render_after). A focused, idle field therefore costs
-// ~2 frames per second instead of a continuous display link.
+// redraw at its next toggle (diri_os_request_render_after): ~2 frames per second while it blinks,
+// and none once it settles to a steady caret CARET_BLINK_STOP_SEC after the last input.
 //
 // Callers: caret_frame_begin at the top of app_frame, caret_visible wherever a caret is drawn,
 // caret_frame_end once all carets of the frame are drawn.
@@ -19,6 +19,11 @@ import "core:time"
 CARET_ON_SEC :: 0.53
 CARET_OFF_SEC :: 0.53
 CARET_MAX_PER_FRAME :: 8
+// After this long with no input or caret move the caret stops blinking and stays visible, so an
+// idle focused window makes no wakeups at all (it was ~1.9 frames/s forever: the only timed wake
+// left in an idle app, `diri-odin --bench soak`). Ten whole periods: the stop lands on the start
+// of a visible phase, so the last blink wake is the one that shows the caret for good.
+CARET_BLINK_STOP_SEC :: 10 * (CARET_ON_SEC + CARET_OFF_SEC)
 CARET_EARLY_SEC :: 0.002 // a wake that fires a hair before its toggle still counts as the toggle
 
 Caret_Blink :: struct {
@@ -95,6 +100,7 @@ caret_visible_in :: proc(cb: ^Caret_Blink, r: [4]f32, blink := true, keep_when_i
 	}
 	if !cb.window_key do return keep_when_inactive
 	if !blink do return true
+	if cb.now - cb.reset_at + CARET_EARLY_SEC >= CARET_BLINK_STOP_SEC do return true // settled: steady
 	cb.blinking = true
 	vis, _ := caret_phase(cb.reset_at, cb.now)
 	return vis
@@ -241,4 +247,36 @@ test_caret_idle_wakes_only_at_toggles :: proc(t: ^testing.T) {
 	_, req := caret_frame_end_in(&cb)
 	testing.expect(t, !req)
 	testing.expect_value(t, cb.wakes, w)
+}
+
+// An idle focused field blinks for CARET_BLINK_STOP_SEC, ends visible, then asks for no frames.
+@(test)
+test_caret_settles_visible_and_stops_waking :: proc(t: ^testing.T) {
+	cb: Caret_Blink
+	r := [4]f32{40, 10, 1.5, 18}
+	now := 0.0
+	frames := 0
+	last_vis := false
+	for frames < 100 {
+		caret_frame_begin_at(&cb, nil, now, true)
+		last_vis = caret_visible_in(&cb, r)
+		frames += 1
+		delay, req := caret_frame_end_in(&cb)
+		if !req do break
+		now += delay
+	}
+	testing.expect(t, last_vis, "the caret ends visible")
+	testing.expect(t, math.abs(now - CARET_BLINK_STOP_SEC) < 1e-6, "the last wake is the stop boundary")
+	testing.expect(t, frames >= 19 && frames <= 21)
+	// Much later: still steady, still no wake.
+	caret_frame_begin_at(&cb, nil, now + 60, true)
+	testing.expect(t, caret_visible_in(&cb, r))
+	_, req := caret_frame_end_in(&cb)
+	testing.expect(t, !req)
+	// Typing restarts the blink.
+	ev := [1]Event{{kind = .Key_Down}}
+	caret_frame_begin_at(&cb, ev[:], now + 61, true)
+	_ = caret_visible_in(&cb, r)
+	_, req = caret_frame_end_in(&cb)
+	testing.expect(t, req)
 }

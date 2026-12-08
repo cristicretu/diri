@@ -2073,6 +2073,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 
 poll_all_terminals :: proc(app: ^App_State) -> bool {
 	any_anim := false
+	term_parse_frame_begin() // terminal_pty_read.odin
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
 		if a.kind != .Terminal do continue

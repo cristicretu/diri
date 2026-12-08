@@ -10,6 +10,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ImageIO/ImageIO.h>
 #include <stdatomic.h>
+#include <os/lock.h>
 #import <CoreText/CoreText.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -2786,6 +2787,11 @@ DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
 }
 
 void diri_os_headless_frame_tick(void) { g_frame_serial++; }
+// Headless benches: services the main run loop (dispatch sources, main-queue blocks) for up to
+// `seconds`, the way the window's run loop does between vsyncs.
+void diri_os_headless_run_loop(double seconds) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds > 0 ? seconds : 0, false);
+}
 float diri_os_footprint_mb(void) { return current_rss_mb(); }
 double diri_os_uptime_ms(void) { return elapsed_since_start_ms(); }
 
@@ -2925,7 +2931,15 @@ NSView *diri_os_get_metal_view(void) {
 static dispatch_source_t g_fd_source = nil;
 static int32_t g_watched_fd = -1;
 
+// Wake requests since launch, for the idle bench (diri-odin --bench soak).
+static int32_t g_wake_render_count = 0, g_wake_after_count = 0;
+void diri_os_wake_counts(int32_t *render, int32_t *after) {
+    if (render) *render = g_wake_render_count;
+    if (after) *after = g_wake_after_count;
+}
+
 void diri_os_request_render(void) {
+    g_wake_render_count++;
     dispatch_async(dispatch_get_main_queue(), ^{
         DiriMetalView *v = g_active_view;
         if (v) [v requestCoalescedRender];
@@ -2943,6 +2957,7 @@ void diri_os_request_render_after(double delay_ms) {
     double at = now + delay_ms;
     if (g_render_after_deadline_ms > now && g_render_after_deadline_ms <= at + 0.5) return;
     g_render_after_deadline_ms = at;
+    g_wake_after_count++;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
         if (g_render_after_deadline_ms != at) return; // superseded by an earlier wake
         g_render_after_deadline_ms = 0;
@@ -3058,19 +3073,21 @@ void diri_os_watch_fd(int32_t fd) {
 }
 
 // PTY watches. macOS PTYs hold only 1 KiB of unread output, so a writer blocks as soon as the
-// reader falls 1 KiB behind. Draining PTYs only inside frames capped terminal output at ~1 KiB
-// per frame (measured 99 KB/s at 120 Hz, 64 KB/s at the 15 ms coalesce), which throttled Claude
-// Code's fullscreen repaints while scrolling. The source handler now drains the PTY into a
-// per-fd buffer as soon as bytes arrive (one main-thread read per KiB, no spinning) and asks for
-// a frame; the frame parses the buffered bytes via diri_os_fd_take. The buffer is bounded: past
-// PTY_PENDING_CAP the source is suspended, which back-pressures the program until the frame
-// catches up.
+// reader falls 1 KiB behind. Each watched PTY is drained by a dispatch source on one background
+// serial queue (g_pty_q) into a per-fd buffer, so a program keeps writing at full speed while the
+// main thread is busy parsing or drawing (reading on the main queue held `cat` to what the frame
+// loop could drain between frames). The frame takes the buffered bytes with diri_os_fd_take.
+// The buffer is bounded: past PTY_PENDING_CAP the source is suspended, which back-pressures the
+// program until the frame catches up. Slot fields other than the buffer are written on the main
+// thread only; the buffer, `suspended` and `eof` are guarded by the slot lock.
 #define MAX_EXTRA_FD_WATCHES 32 // == MAX_TERM_SESSIONS (terminal_emu.odin)
 #define PTY_PENDING_CAP (4u << 20)
+#define PTY_READ_CHUNK 65536
 
 typedef struct {
     int32_t fd;
     dispatch_source_t src;
+    os_unfair_lock lock;
     BOOL suspended;
     BOOL eof;
     uint8_t *buf;
@@ -3079,11 +3096,15 @@ typedef struct {
 
 static DiriFdWatch g_extra[MAX_EXTRA_FD_WATCHES];
 static BOOL g_extra_init = NO;
+static dispatch_queue_t g_pty_q;
+static atomic_bool g_pty_notify_pending;
 
 static void extra_init_once(void) {
     if (g_extra_init) return;
     g_extra_init = YES;
     for (int i = 0; i < MAX_EXTRA_FD_WATCHES; i++) g_extra[i].fd = -1;
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+    g_pty_q = dispatch_queue_create("diri.pty", attr);
 }
 
 static DiriFdWatch *extra_find(int32_t fd) {
@@ -3095,6 +3116,7 @@ static DiriFdWatch *extra_find(int32_t fd) {
     return NULL;
 }
 
+// Lock held.
 static void extra_suspend(DiriFdWatch *w) {
     if (w->src && !w->suspended) {
         w->suspended = YES;
@@ -3102,6 +3124,7 @@ static void extra_suspend(DiriFdWatch *w) {
     }
 }
 
+// Lock held.
 static void extra_resume(DiriFdWatch *w) {
     if (w->src && w->suspended) {
         w->suspended = NO;
@@ -3109,43 +3132,68 @@ static void extra_resume(DiriFdWatch *w) {
     }
 }
 
+// Lock held. Makes room for `need` more bytes at the end of the buffer.
+static BOOL extra_reserve(DiriFdWatch *w, size_t need) {
+    size_t live = w->len - w->head;
+    if (w->head > 0 && (w->head >= w->cap / 2 || w->len + need > w->cap)) {
+        memmove(w->buf, w->buf + w->head, live);
+        w->len = live;
+        w->head = 0;
+    }
+    if (w->len + need <= w->cap) return YES;
+    size_t nc = w->cap ? w->cap * 2 : 65536;
+    while (nc < w->len + need) nc *= 2;
+    uint8_t *nb = realloc(w->buf, nc);
+    if (!nb) return NO;
+    w->buf = nb;
+    w->cap = nc;
+    return YES;
+}
+
 // Reads everything the fd has right now into the watch buffer. Returns bytes appended.
-// Main thread only (the source runs on the main queue).
+// Runs on g_pty_q (the source handler, or diri_os_fd_watch_pump through dispatch_sync).
 static size_t extra_drain(DiriFdWatch *w) {
+    uint8_t chunk[PTY_READ_CHUNK];
     size_t added = 0;
-    while (!w->eof) {
-        size_t live = w->len - w->head;
-        if (live >= PTY_PENDING_CAP) {
-            extra_suspend(w); // back-pressure: resumes once diri_os_fd_take drains below half
-            break;
-        }
-        if (w->head > 0 && (w->head >= w->cap / 2 || w->len + 16384 > w->cap)) {
-            memmove(w->buf, w->buf + w->head, live);
-            w->len = live;
-            w->head = 0;
-        }
-        if (w->len + 16384 > w->cap) {
-            size_t nc = w->cap ? w->cap * 2 : 65536;
-            while (nc < w->len + 16384) nc *= 2;
-            uint8_t *nb = realloc(w->buf, nc);
-            if (!nb) break;
-            w->buf = nb;
-            w->cap = nc;
-        }
-        ssize_t n = read(w->fd, w->buf + w->len, 16384);
+    for (;;) {
+        os_unfair_lock_lock(&w->lock);
+        BOOL stop = w->eof || (w->len - w->head) >= PTY_PENDING_CAP;
+        if (!w->eof && stop) extra_suspend(w); // back-pressure: diri_os_fd_take resumes below half
+        os_unfair_lock_unlock(&w->lock);
+        if (stop) break;
+        ssize_t n = read(w->fd, chunk, sizeof chunk);
         if (n > 0) {
-            w->len += (size_t)n;
+            os_unfair_lock_lock(&w->lock);
+            BOOL ok = extra_reserve(w, (size_t)n);
+            if (ok) {
+                memcpy(w->buf + w->len, chunk, (size_t)n);
+                w->len += (size_t)n;
+            }
+            os_unfair_lock_unlock(&w->lock);
+            if (!ok) break;
             added += (size_t)n;
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
         // EOF / EIO: the child is gone. Stop watching; the frame reports the exit once the
         // buffered output is consumed.
+        os_unfair_lock_lock(&w->lock);
         w->eof = YES;
         extra_suspend(w);
+        os_unfair_lock_unlock(&w->lock);
         break;
     }
     return added;
+}
+
+// One main-queue block per burst, however many sources fire before the frame runs.
+static void extra_notify_main(void) {
+    if (atomic_exchange(&g_pty_notify_pending, true)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&g_pty_notify_pending, false);
+        DiriMetalView *v = g_active_view;
+        if (v) [v requestCoalescedRender];
+    });
 }
 
 void diri_os_watch_extra_fd(int32_t fd) {
@@ -3157,16 +3205,12 @@ void diri_os_watch_extra_fd(int32_t fd) {
         if (g_extra[i].fd < 0 && free_slot < 0) free_slot = i;
     }
     if (free_slot < 0) return; // unwatched fds are still read directly by the frame
-    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, g_pty_q);
     if (!src) return;
     DiriFdWatch *w = &g_extra[free_slot];
-    *w = (DiriFdWatch){ .fd = fd, .src = src };
+    *w = (DiriFdWatch){ .fd = fd, .src = src, .lock = OS_UNFAIR_LOCK_INIT };
     dispatch_source_set_event_handler(src, ^{
-        DiriFdWatch *ww = extra_find(fd);
-        if (!ww) return;
-        size_t added = extra_drain(ww);
-        DiriMetalView *v = g_active_view;
-        if (v && (added > 0 || ww->eof)) [v requestCoalescedRender];
+        if (extra_drain(w) > 0 || w->eof) extra_notify_main(); // eof: only this queue writes it
     });
     dispatch_resume(src);
 }
@@ -3175,8 +3219,11 @@ void diri_os_unwatch_extra_fd(int32_t fd) {
     DiriFdWatch *w = extra_find(fd);
     if (!w) return;
     if (w->src) {
+        os_unfair_lock_lock(&w->lock);
         extra_resume(w);
+        os_unfair_lock_unlock(&w->lock);
         dispatch_source_cancel(w->src);
+        dispatch_sync(g_pty_q, ^{}); // a handler already running finishes before the slot is freed
         w->src = nil;
     }
     free(w->buf);
@@ -3184,29 +3231,49 @@ void diri_os_unwatch_extra_fd(int32_t fd) {
 }
 
 // Moves up to `cap` buffered bytes of a watched fd into `out`.
-// Returns n > 0 bytes, 0 when nothing is buffered (or the fd is not watched), -1 at EOF once the
-// buffered output has been consumed.
+// Returns n > 0 bytes, 0 when nothing is buffered, -1 at EOF once the buffered output has been
+// consumed, -2 when the fd is not watched (the caller may read it directly; a watched fd must
+// never be read directly: the background drain owns it and a direct read would reorder bytes).
 int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap) {
     DiriFdWatch *w = extra_find(fd);
-    if (!w || !out || cap <= 0) return 0;
+    if (!w) return -2;
+    if (!out || cap <= 0) return 0;
+    os_unfair_lock_lock(&w->lock);
     size_t live = w->len - w->head;
     if (live == 0) {
         w->head = w->len = 0;
-        return w->eof ? -1 : 0;
+        // A burst (cat of a big file) grew the buffer to megabytes: give it back once drained.
+        if (w->cap > (1u << 20)) { free(w->buf); w->buf = NULL; w->cap = 0; }
+        BOOL eof = w->eof;
+        os_unfair_lock_unlock(&w->lock);
+        return eof ? -1 : 0;
     }
     size_t n = live < (size_t)cap ? live : (size_t)cap;
     memcpy(out, w->buf + w->head, n);
     w->head += n;
     if (w->head == w->len) w->head = w->len = 0;
     if (!w->eof && w->suspended && (w->len - w->head) < PTY_PENDING_CAP / 2) extra_resume(w);
+    os_unfair_lock_unlock(&w->lock);
     return (int32_t)n;
 }
 
-// Runs the watch's read path synchronously (tests; no main run loop there). Returns bytes read.
+// Bytes buffered for a watched fd and not yet taken.
+int32_t diri_os_fd_pending(int32_t fd) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w) return 0;
+    os_unfair_lock_lock(&w->lock);
+    size_t live = w->len - w->head;
+    os_unfair_lock_unlock(&w->lock);
+    return (int32_t)live;
+}
+
+// Runs the watch's read path synchronously on the PTY queue (tests). Returns bytes read.
 int32_t diri_os_fd_watch_pump(int32_t fd) {
     DiriFdWatch *w = extra_find(fd);
     if (!w) return -1;
-    return (int32_t)extra_drain(w);
+    __block size_t added = 0;
+    dispatch_sync(g_pty_q, ^{ added = extra_drain(w); });
+    return (int32_t)added;
 }
 
 // Called by the frame after it has drained the daemon socket: lets the next byte wake us again.

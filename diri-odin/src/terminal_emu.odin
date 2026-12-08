@@ -634,9 +634,7 @@ term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
 	for y := top; y <= bot - cnt; y += 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y + cnt) * sc.cols : (y + cnt + 1) * sc.cols])
 	}
-	for y := bot - cnt + 1; y <= bot; y += 1 {
-		for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
-	}
+	term_cells_fill(sc.cells[(bot - cnt + 1) * sc.cols:(bot + 1) * sc.cols], blank)
 }
 
 term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
@@ -648,9 +646,7 @@ term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
 	for y := bot; y >= top + cnt; y -= 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y - cnt) * sc.cols : (y - cnt + 1) * sc.cols])
 	}
-	for y := top; y < top + cnt; y += 1 {
-		for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
-	}
+	term_cells_fill(sc.cells[top * sc.cols:(top + cnt) * sc.cols], blank)
 }
 
 // Clears any orphaned half of a wide character before overwriting column `x` on row `y`.
@@ -1558,7 +1554,18 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 	ts.content_seq += 1
 	if now_sec > 0 do ts.last_output_sec = now_sec
 
-	for b in data {
+	i := 0
+	for i < len(data) {
+		b := data[i]
+		i += 1
+		// Printable ASCII runs bypass the per-byte state machine (terminal_ascii_run.odin).
+		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
+			j := i
+			for j < len(data) && data[j] >= 0x20 && data[j] < 0x7F do j += 1
+			term_put_ascii_run(ts, data[i - 1:j])
+			i = j
+			continue
+		}
 		switch ts.parse_state {
 		case .Ground:
 			if ts.utf8_need > 0 {
@@ -1839,18 +1846,16 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	if ts == nil do return false
 	got_data := false
 	if ts.master_fd >= 0 {
-		buf: [16384]u8
-		fed := 0
-		for _ in 0 ..< 256 {
-			if fed >= TERM_POLL_BYTE_BUDGET {
-				diri_os_request_render() // more is buffered: parse it next frame
+		buf: [TERM_PARSE_SLICE]u8
+		for {
+			if term_parse_budget_spent() {
+				if diri_os_fd_pending(ts.master_fd) > 0 do diri_os_request_render() // parse the rest next frame
 				break
 			}
 			n := term_pty_read(ts.master_fd, buf[:])
 			if n > 0 {
 				term_feed(ts, buf[:n], now_sec)
 				got_data = true
-				fed += int(n)
 			} else if n < 0 {
 				diri_os_unwatch_extra_fd(ts.master_fd)
 				diri_fd_close(ts.master_fd)

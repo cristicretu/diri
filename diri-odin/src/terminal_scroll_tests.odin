@@ -112,9 +112,11 @@ test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^tes
 	diri_os_watch_extra_fd(r)
 	defer diri_os_unwatch_extra_fd(r)
 
+	// The background source may drain on its own; pumping runs the same drain synchronously.
 	_ = diri_fd_write_all(w, raw_data(string("hello ")), 6)
-	testing.expect_value(t, diri_os_fd_watch_pump(r), 6) // what the source handler does on wake
-	_ = diri_fd_write_all(w, raw_data(string("world")), 5) // not pumped yet: still in the pipe
+	_ = diri_os_fd_watch_pump(r)
+	_ = diri_fd_write_all(w, raw_data(string("world")), 5)
+	_ = diri_os_fd_watch_pump(r)
 
 	buf: [64]u8
 	sb := strings.builder_make(context.temp_allocator)
@@ -134,9 +136,9 @@ test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^tes
 	diri_fd_close(r)
 }
 
-// macOS PTYs hold 1 KiB of unread output. Before the watch drained on wake, a frame could only
-// ever see ~1 KiB of a program's output; this drives a real PTY writer and checks the watch keeps
-// pulling while the program writes, and that one frame then parses up to its byte budget.
+// macOS PTYs hold 1 KiB of unread output. The watch drains the PTY on a background queue, so a
+// program keeps writing while no frame runs; one frame then parses what is buffered within its
+// time budget.
 @(test)
 test_pty_watch_drains_more_than_the_kernel_buffer_between_frames :: proc(t: ^testing.T) {
 	argv := []cstring{"/bin/sh", "-c", "head -c 200000 /dev/zero | tr '\\000' x; sleep 2", nil}
@@ -147,27 +149,18 @@ test_pty_watch_drains_more_than_the_kernel_buffer_between_frames :: proc(t: ^tes
 	defer {diri_os_unwatch_extra_fd(mfd); diri_fd_close(mfd); posix.kill(posix.pid_t(pid), .SIGKILL)}
 	diri_os_watch_extra_fd(mfd)
 
-	// 30 ms of wakeups (the dispatch source fires on every readable edge) with no frame in between.
-	total := 0
+	// No frame and no main run loop: only the background source reads.
 	sw: time.Stopwatch
 	time.stopwatch_start(&sw)
-	for time.duration_milliseconds(time.stopwatch_duration(sw)) < 300 && total < 200000 {
-		total += int(max(0, diri_os_fd_watch_pump(mfd)))
-		time.sleep(100 * time.Microsecond)
+	for time.duration_milliseconds(time.stopwatch_duration(sw)) < 2000 && diri_os_fd_pending(mfd) < 200000 {
+		time.sleep(time.Millisecond)
 	}
-	testing.expectf(t, total >= 200000, "watch pulled only %d bytes", total)
+	testing.expectf(t, diri_os_fd_pending(mfd) >= 200000, "watch buffered only %d bytes", diri_os_fd_pending(mfd))
 
 	ts := term_session_create(120, 40, true)
 	defer {ts.master_fd = -1; term_session_destroy(ts)}
 	ts.master_fd = mfd
-	_ = term_session_poll(ts, 0)
-	left := 0
-	buf: [16384]u8
-	for {
-		n := diri_os_fd_take(mfd, raw_data(buf[:]), i32(len(buf)))
-		if n <= 0 do break
-		left += int(n)
-	}
-	consumed := total - left
-	testing.expectf(t, consumed >= TERM_POLL_BYTE_BUDGET && consumed <= TERM_POLL_BYTE_BUDGET + 16384, "one frame parsed %d bytes", consumed)
+	_ = term_session_poll(ts, 0) // no frame deadline set: parses everything buffered
+	testing.expect_value(t, diri_os_fd_pending(mfd), 0)
+	testing.expect_value(t, ts.primary.cells[0].ch, 'x')
 }

@@ -31,15 +31,15 @@ until they are measured on screen.
 | Typing lag p95 while 5 agents stream (ms) | 57 (ADEMark); 2.0-3.3 key-to-GPU headless (PERF.md) | 0.47 key frame p95, 0.40 stream frame p95 | Paseo 45 | Odin likely |
 | Long thread, open 2,000 messages (ms) | 141 (ADEMark) | 42 cold, 27 warm (all frames to settled) | super.engineering 59 | Odin likely |
 | Long thread, scroll frames over 8.3 ms | not published | 0 of 100 (p95 0.34 ms) | not published | - |
-| Memory at rest, app (MB) | not measured by ADEMark; 62-102 packaged window, 394-446 real use (PERF.md) | 14 headless with 5 threads; **790 live** (owner's running app, 2026-12-08) | super.engineering 119 | **Odin loses (live)** |
-| Idle CPU (% of one core) | 0.78 (ADEMark) | 0 frames requested when idle headless; **14.9 live** (app) + 2.3 (daemon) over 60 s while in use | super.engineering 0.16 | **Odin loses (live)**; see usage scan fix |
+| Memory at rest, app (MB) | not measured by ADEMark; 62-102 packaged window, 394-446 real use (PERF.md) | 18 headless synthetic, 61-69 headless on a copy of the owner's state; live 381 at 22 s, 527 at 10 min, of which 199 graphics and a leak growing ~25 MB/min (fixed below, not yet installed) | super.engineering 119 | **Odin loses (live)** |
+| Idle CPU (% of one core) | 0.78 (ADEMark) | headless on the owner's state, 60 s after settling: 0 render requests, **0 timed wakes/s (was 1.9/s)**, 0 frames wanting more. Live 14.9 was measured while in use with an agent running (20 fps spinner); a true-idle live number is still to take | super.engineering 0.16 | Odin likely; unverified live |
 | Memory per extra thread (MB) | 2.6 (ADEMark, best of field) | 0.07 app; idle threads keep no agent process | Diri 1.0 2.6 | Odin |
 | Memory under load, 5 agents (MB) | not measured | not measured (needs 5 real agent processes) | super.engineering 824 | unknown |
-| Terminal parse, ascii (MB/s) | 659 (core v2, re-run here) | **83** (was 7) | not in ADEMark | **Odin loses** |
-| Terminal parse, unicode (MB/s) | 958 (re-run here) | **93** (was 10) | - | **Odin loses** |
-| Terminal parse, csi (MB/s) | 289 (re-run here) | **76** (was ~73) | - | **Odin loses** |
+| Terminal parse, ascii (MB/s) | 659 (core v2, re-run here) | **218-231** (83 before this pass, 7 originally) | not in ADEMark | **Odin loses** |
+| Terminal parse, unicode (MB/s) | 958 (re-run here) | **104** (93 before, 10 originally) | - | **Odin loses** |
+| Terminal parse, csi (MB/s) | 289 (re-run here) | **80** (76 before) | - | **Odin loses** |
 | Terminal parse, unique_unicode / images / long escapes (MB/s) | 133 / 5,655 / 27,221 (PERF.md, not re-run) | 264 / 751 / 543 | - | Odin wins unique_unicode; loses images, long escapes |
-| `cat` 100 MB in a terminal (s) | 0.667 (PERF.md) | not measured; bounded at about 13 s by the 64 KiB-per-frame parse budget (100 MB / (64 KiB x 120 fps)) | - | **Odin loses** |
+| `cat` 100 MB in a terminal (s) | 0.667 (PERF.md) | **0.95-0.96** real PTY, visible terminal, 120 Hz frames (was 15.4). The PTY itself caps this machine at 0.76 (`script -q /dev/null cat`). Worst frame 8.3 ms, p95 4.6 ms | - | **Odin loses by 0.3 s** |
 | Live frame pacing (owner's perf log, 540 windows of 10 s) | - | interval p50 8.34 ms in the median window, 50 ms in the worst 10 % of windows; CPU work p95 1.67 ms | - | being fixed on odin/perf-scroll |
 
 ADEMark rows not covered: chat locks (C3: Diri 1.0 had 13, best 0), leak rate, agent-killed and
@@ -73,26 +73,59 @@ network-cut recovery. They need real agent work and are left for the harness pha
    `mmap` and `munmap` them on release: a 256 MB worker arena returned the footprint from 538 MB to
    282 MB. How much of the live app's 394 MB "Malloc Large" this removes is not measured yet.
 
+## Fixed in pass 2
+
+5. **`cat` 100 MB: 15.4 s to 0.95 s** (`--bench cat`: real `/bin/cat` in a PTY, the terminal tab
+   selected and drawn, frames on a 120 Hz grid with the main run loop serviced between them).
+   Two caps were in the way. The frame parsed at most 64 KiB, so output ran at 64 KiB x 120 fps;
+   and the PTY was drained on the main queue, so `cat` (1 KiB kernel buffer) stalled whenever the
+   main thread was busy. A background serial queue now drains every watched PTY into its buffer
+   (`os_unfair_lock`, 4 MiB back-pressure cap as before, buffer freed once drained after a
+   burst), and the frame parses for up to 5 ms in 64 KiB slices, shared by all terminals
+   (`TERM_PARSE_BUDGET_MS`, `src/terminal_pty_read.odin`), then asks for the next frame. Input
+   waits at most one frame. A watched fd is never read directly any more (that would reorder
+   bytes against the background drain).
+6. **Terminal parse, ascii 83 to 218-231 MB/s.** Printable ASCII runs skip the per-byte state
+   machine and are written a row segment at a time, wide-char orphans cleared only at the segment
+   edges (`src/terminal_ascii_run.odin`, test `test_ascii_run_matches_per_rune` against the
+   per-rune path on 400 random screens). Row blanking and run writes use doubling `memmove`
+   fills instead of a loop of 20-byte stores, which was the top self cost of a line feed.
+7. **Leak: 4 MiB per retired worker thread, ~105 MB in the live app's first 4 minutes.** `leaks`
+   on the live app: 25 to 32 root leaks of 4,210,688 bytes. Reproduced headless with a copy of
+   the owner's state (`--bench soak`: 3 leaks in 90 s, 7 in 120 s) and traced under lldb: each
+   block is one of core:os's private thread-local scratch arenas (used by `os.get_env`,
+   `os.exists`, `os.process_exec`; the leaked block held the cstring `HOME`). Odin threads free
+   them at exit, GCD workers never do. Background jobs now run `runtime.run_thread_local_cleaners`
+   when they finish (`diri_bg_temp_detach`): 0 leaks in a 120 s soak. Headless footprint is 69 MB
+   against 61.5 MB without the fix, because a freed block is re-zeroed when reused; that cost is
+   bounded by the number of concurrent jobs, while the leak grew without bound.
+8. **Idle wakeups: 1.9/s to 0.** After settling, the only wake left in an idle app with real
+   state was the caret blink (lldb on `diri_os_request_render_after`: 57 of 57 from
+   `caret_frame_end`). The caret now blinks for 10.6 s after the last input or caret move, then
+   stays visible and asks for no frames until the next input (test
+   `test_caret_settles_visible_and_stops_waking`).
+9. **Wrapped text is cached.** A sample of the live app (5 s, in use) spent most of the frame in
+   CoreText under `wrap_text_lines`: it shapes a prefix per word, and text over 128 bytes is not
+   in the shaped-line cache. Wrap results are now cached per text, width, size and style on the
+   main thread (`src/wrap_cache.odin`). Headless on the owner's state the idle frame goes from
+   0.55 to 0.45 ms p50 (1280x800, one thread); the live window is larger and was not re-measured.
+
 ## Where Odin still loses, with hypotheses
 
-- **Memory at rest, 790 MB live vs 14-36 MB headless.** `footprint` on the live app: 394 MB
-  Malloc Large (285 MB of it freed but still dirty), 207 MB unmapped graphics, 83 MB IOSurface,
-  25 MB IOAccelerator. Hypotheses: freed large blocks from main-thread work (full-state JSON parses
-  on every daemon `state` event, about 413 KB each) and worker arenas (fix 4 covers the latter);
-  window drawables at 2056x1290 at 2x plus glyph and image atlases; WKWebView tabs. Next step:
-  `footprint` before and after fix 4 in the installed app, then a heap snapshot (`heap -s`) of the
-  live process.
-- **Idle CPU, 14.9 % live.** The usage rescan was about 5.7 % of it (3.4 s per 60 s); fix 2
-  removes that. The rest is unexplained. Hypotheses: the 20 fps ambient animation while any agent
-  runs (perf log shows 50 ms-paced continuous frames on the home view), the daemon at 2.3 %, and
-  the `state` broadcast plus full re-parse on every send. Measure with the app idle and no agent
-  running.
-- **Terminal throughput, 8x behind Diri 1.0.** Remaining cost is per byte: `term_put_rune` (wide-char
-  checks and a 20-byte cell write per character, against 8 bytes in 1.0's core v2), a byte-at-a-time
-  state machine without an ASCII run fast path, and blanking a full row per line feed. Beyond parse
-  speed, the app parses on the main thread with a 64 KiB-per-frame budget, which caps output at
-  about 7.5 MB/s: a 100 MB `cat` takes about 13 s against 0.67 s in 1.0. Moving the parser off the
-  main thread (1.0 parses in the Holder/Engine) removes that cap.
+- **Graphics memory, 199 MB live**, identical across three launches and not growing:
+  "owned physical footprint (unmapped) (graphics)", 24 regions of 8 MB plus small ones, none of
+  it Odin's own Metal objects (atlases and the quad buffer are the 25 MB mapped IOAccelerator; the
+  two 4112x2580 drawables are the 83 MB IOSurface). Headless runs have none of it. Diri 1.0 (GPUI,
+  also behind an `NSVisualEffectView`) shows 258 MB in the same category; Ghostty shows 2 MB.
+  Hypothesis: the behind-window glass (`NSVisualEffectView`, `HUDWindow` material) over a
+  full-window transparent layer, whose compositor buffers are charged to the app. Test: launch
+  once with the effect view replaced by an opaque background and compare `footprint`; this
+  needs a visible window, so it was not run here.
+- **Terminal throughput, 3x behind Diri 1.0 on ascii.** Each line feed still copies a full
+  120-cell row (2.4 KB) into scrollback and blanks one; 1.0's cells are 8 bytes against Odin's 20.
+  Dropping scrollback entirely only reached 344 MB/s, so the cell size is the limit. Storing
+  trimmed scrollback rows was tried and was slower (187 MB/s): the trailing-blank scan and
+  resizing pooled rows cost more than the copy saved.
 - **Metal setup, 31 ms of the 53 ms headless start**, and the first frame 13 ms (font and glyph
   atlas warm-up). Window creation is not in these numbers; the windowed startup probe
   (`DIRI_BENCH_STARTUP`) needs a visible window and was not run.
@@ -115,6 +148,15 @@ HOME=/tmp/bench-home ./build/diri-odin --bench typing --state /tmp/states/stream
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw real   # real Claude CLI, local replay API, dummy key
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw fake   # stand-in CLI: app + daemon path only
 ./build/diri-odin --bench memattr --state /tmp/states/seeded.json   # reads ~/.claude, writes nothing
+
+# Real PTY `cat` (absolute path; the file is any 100 MB text file):
+HOME=/tmp/bench-home ./build/diri-odin --bench cat --state /tmp/states/seeded.json --dir /tmp/cat100.txt
+# Idle wakes and leaks on a copy of the real state (never the live ~/.diri-odin):
+# hosts.json is left out so the copy does not open SSH links to remote hosts (the numbers above
+# were taken with it in, one remote link open).
+rsync -a --exclude worktrees --exclude perf --exclude daemon.sock --exclude hosts.json ~/.diri-odin/ /tmp/realhome/.diri-odin/
+HOME=/tmp/realhome ./build/diri-odin --bench soak --secs 70 --state /tmp/realhome/.diri-odin/state.json --hold 60 &
+leaks <pid printed on stderr>
 
 # Live app, read-only (pids from pgrep):
 python3 scripts/bench/sample_live.py 60 odin-app=<pid> odin-daemon=<pid>

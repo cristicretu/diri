@@ -210,6 +210,7 @@ when ODIN_OS == .Darwin {
 		diri_os_unwatch_extra_fd :: proc(fd: i32) ---
 		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
+		diri_os_fd_pending       :: proc(fd: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
@@ -301,6 +302,8 @@ when ODIN_OS == .Darwin {
 		diri_os_headless_init      :: proc(backing_scale, ui_zoom: f32) -> bool ---
 		diri_os_headless_quad_buf  :: proc(out_cap: ^i32) -> [^]Quad ---
 		diri_os_headless_frame_tick :: proc() ---
+		diri_os_headless_run_loop  :: proc(seconds: f64) ---
+		diri_os_wake_counts        :: proc(render, after: ^i32) ---
 		diri_os_footprint_mb       :: proc() -> f32 ---
 		diri_os_uptime_ms          :: proc() -> f64 ---
 		diri_vm_alloc              :: proc(size: uint) -> rawptr ---
@@ -657,7 +660,18 @@ wrap_text_lines :: proc(
 	out_lines: []Wrapped_Line,
 ) -> int {
 	if len(text) == 0 || max_w <= 0 || len(out_lines) == 0 do return 0
+	if n, hit := wrap_cache_get(text, max_w, size_pt, style, out_lines); hit do return n // wrap_cache.odin
+	n := wrap_text_lines_uncached(text, max_w, size_pt, style, out_lines)
+	wrap_cache_put(text, max_w, size_pt, style, out_lines[:n], len(out_lines))
+	return n
+}
 
+wrap_text_lines_uncached :: proc(
+	text: string,
+	max_w, size_pt: f32,
+	style: Font_Style,
+	out_lines: []Wrapped_Line,
+) -> int {
 	line_count := 0
 	pos := 0
 	n := len(text)
