@@ -401,7 +401,7 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 	return c.has_state
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default) -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"send\",\"thread_id\":")
@@ -420,6 +420,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		strings.write_string(&sb, ",\"effort\":")
 		json_write_str(&sb, effort_wire(effort))
 	}
+	remote_chat_target_write(&sb, remote)
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

@@ -63,6 +63,7 @@ Remote_Cmd :: struct {
 	cols:   u16,
 	rows:   u16,
 	frame:  []u8, // Spawn: pre-encoded frame (heap)
+	chat:   bool, // Attach: a chat turn (remote_chat.odin): endings are reported, never written into the stream
 }
 
 Remote_Sess :: struct {
@@ -75,6 +76,7 @@ Remote_Sess :: struct {
 	exited:       bool,
 	close_after:  bool, // shut the app end once pending is flushed
 	reattach_at:  time.Tick,
+	chat:         bool,
 }
 
 Remote_Listed :: struct {
@@ -119,6 +121,8 @@ Remote_Conn :: struct {
 	repos:     [dynamic]Remote_Repo,
 	repo_reqs: [dynamic]string,
 	repo_sent: [dynamic]string,
+	// remote_chat.odin: how chat sessions ended (under mu)
+	exits:     [dynamic]Remote_Exit,
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -134,7 +138,7 @@ g_remote_cfg: Remote_Config
 remote_set_state :: proc(cn: ^Remote_Conn, s: Remote_Host_State) {
 	if sync.atomic_load(&cn.state) == s do return
 	sync.atomic_store(&cn.state, s)
-	diri_os_request_render()
+	remote_request_render()
 }
 
 remote_conn_state :: proc(cn: ^Remote_Conn) -> Remote_Host_State {
@@ -200,6 +204,8 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.cmds)
 	for l in cn.listed do remote_listed_free(l)
 	delete(cn.listed)
+	for e in cn.exits {delete(e.sid); delete(e.msg)}
+	delete(cn.exits)
 	delete(cn.err)
 	delete(cn.name)
 	delete(cn.host_os)
@@ -645,6 +651,20 @@ sess_note :: proc(s: ^Remote_Sess, msg: string) {
 	append(&s.pending.buf, ..transmute([]u8)msg)
 }
 
+// A session is over: a terminal shows why in its own stream; a chat turn's stream is the agent's
+// JSON, so the ending is reported beside it (remote_conn_take_exit). Closes after the flush.
+@(private = "file")
+sess_end :: proc(cn: ^Remote_Conn, s: ^Remote_Sess, code: i32, msg: string) {
+	s.close_after = true
+	if s.chat {
+		sync.mutex_lock(&cn.mu)
+		append(&cn.exits, Remote_Exit{sid = strings.clone(s.sid), code = code, msg = strings.clone(msg)})
+		sync.mutex_unlock(&cn.mu)
+		return
+	}
+	if len(msg) > 0 do sess_note(s, fmt.tprintf("\r\n[diri] %s\r\n", msg))
+}
+
 // Commands from the main thread. Bookkeeping happens even while disconnected; wire frames only
 // when `online`.
 @(private = "file")
@@ -673,6 +693,7 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 			s.sid = cmd.sid
 			s.mux_fd = cmd.mux_fd
 			s.cols, s.rows = cmd.cols, cmd.rows
+			s.chat = cmd.chat
 			append(&cn.sess, s)
 			if online do send_attach(cn, s)
 		case .Resize:
@@ -714,7 +735,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		if end <= s.seq do return // duplicate
 		if seq > s.seq {
 			// Should not happen on one link (holder sends in order); never show a silent gap.
-			sess_note(s, "\x1bc")
+			if !s.chat do sess_note(s, "\x1bc")
 		} else {
 			data = data[s.seq - seq:]
 		}
@@ -735,14 +756,13 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		s := remote_find_sess(cn, sid)
 		if s == nil do return
 		if !ok {
-			sess_note(s, fmt.tprintf("\r\n[diri] %s on %s\r\n", len(msg) > 0 ? msg : "Session unavailable", cn.name))
-			s.close_after = true
+			sess_end(cn, s, -1, fmt.tprintf("%s on %s", len(msg) > 0 ? msg : "Session unavailable", cn.name))
 			return
 		}
 		if start != s.seq {
 			// Ring overflowed while away (or the app restarted): reset, replay what is kept, and
 			// nudge the size so full-screen programs repaint.
-			if s.seq != 0 || start != 0 do sess_note(s, "\x1bc")
+			if (s.seq != 0 || start != 0) && !s.chat do sess_note(s, "\x1bc")
 			s.seq = start
 			if s.rows > 2 {
 				rp.write_resize(&cn.out, s.sid, s.cols, s.rows - 1)
@@ -754,8 +774,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		code := rp.get_i32(&r)
 		if s := remote_find_sess(cn, sid); s != nil {
 			s.exited = true
-			s.close_after = true
-			if code != 0 do sess_note(s, fmt.tprintf("\r\n[diri] Exited with code %d\r\n", code))
+			sess_end(cn, s, code, code != 0 ? fmt.tprintf("Exited with code %d", code) : "")
 		}
 	case .Detach:
 		// The holder dropped this attach (another client took it, or the holder died). Ask the
@@ -773,8 +792,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		msg := rp.get_str(&r)
 		if !ok {
 			if s := remote_find_sess(cn, sid); s != nil {
-				sess_note(s, fmt.tprintf("\r\n[diri] Could not start on %s: %s\r\n", cn.name, msg))
-				s.close_after = true
+				sess_end(cn, s, -1, fmt.tprintf("Could not start on %s: %s", cn.name, msg))
 			}
 		}
 	case .Sessions:
@@ -795,15 +813,13 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 				if l.sid != s.sid do continue
 				found = true
 				if !l.alive && l.code == -1 && !s.close_after {
-					sess_note(s, fmt.tprintf("\r\n[diri] Session ended on %s. The host may have restarted.\r\n", cn.name))
-					s.close_after = true
+					sess_end(cn, s, -1, fmt.tprintf("Session ended on %s. The host may have restarted.", cn.name))
 				} else if l.alive && !s.attached && time.tick_diff(s.reattach_at, time.tick_now()) >= 0 {
 					send_attach(cn, s)
 				}
 			}
 			if !found && !s.close_after && s.attached == false {
-				sess_note(s, fmt.tprintf("\r\n[diri] Session not found on %s\r\n", cn.name))
-				s.close_after = true
+				sess_end(cn, s, -1, fmt.tprintf("Session not found on %s", cn.name))
 			}
 		}
 		sync.mutex_lock(&cn.mu)
@@ -812,7 +828,7 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		cn.listed = fresh
 		cn.list_gen += 1
 		sync.mutex_unlock(&cn.mu)
-		diri_os_request_render()
+		remote_request_render()
 	case .Error:
 		_ = rp.get_u16(&r)
 		remote_set_err(cn, rp.get_str(&r))

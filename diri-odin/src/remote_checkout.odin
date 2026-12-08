@@ -264,3 +264,15 @@ ckm_open :: proc(app: ^App_State, pill: Rect, width, height: f32, animate := tru
 		trigger_overlay_entrance(app)
 	}
 }
+
+// The new chat's host and its checkout there, when "Run on" names a host.
+remote_chat_target_new :: proc(app: ^App_State) -> Remote_Chat_Target {
+	hi := ckm_host()
+	if hi < 0 do return {}
+	st, path, _ := ckm_remote_clone(app)
+	return Remote_Chat_Target{
+		host       = g_remote.hosts[hi].name,
+		remote_cwd = st == .Found ? path : "",
+		origin     = ckm_project_origin(app),
+	}
+}

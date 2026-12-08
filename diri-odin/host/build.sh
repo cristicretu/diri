@@ -11,8 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=build/host
 mkdir -p "$out"
-build_id=$(cat host/*.odin rproto/rproto.odin | shasum -a 256 | cut -c1-16)
-def="-define:BUILD_ID=${build_id}"
+flags="-o:size -source-code-locations:filename"
+build_id=$({ cat host/*.odin rproto/rproto.odin; echo "$flags"; } | shasum -a 256 | cut -c1-16)
+# File names only in source locations: the same sources give the same bytes from any checkout, so
+# two Diri builds with one build id never replace each other's helper on a host.
+def="-define:BUILD_ID=${build_id} $flags"
 manifest="$out/manifest.tsv.tmp"
 : > "$manifest"
 
@@ -22,13 +25,13 @@ add() { # platform file
     printf '%s\t%s\t%s\t%s\n' "$1" "$build_id" "$sha" "$2" >> "$manifest"
 }
 
-odin build host -o:size "$def" -out:"$out/diri-odin-host-darwin-arm64"
+odin build host $def -out:"$out/diri-odin-host-darwin-arm64"
 add darwin-arm64 diri-odin-host-darwin-arm64
 
 if command -v zig >/dev/null 2>&1; then
     for pair in "amd64 x86_64" "arm64 aarch64"; do
         set -- $pair
-        odin build host -o:size "$def" -target:linux_$1 -build-mode:obj -out:"$out/host-linux-$1.o"
+        odin build host $def -target:linux_$1 -build-mode:obj -out:"$out/host-linux-$1.o"
         zig cc -target "$2-linux-musl" -static -s -o "$out/diri-odin-host-linux-$1" "$out/host-linux-$1.o"
         rm -f "$out/host-linux-$1.o"
         add "linux-$1" "diri-odin-host-linux-$1"

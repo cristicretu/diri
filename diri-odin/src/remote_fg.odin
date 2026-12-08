@@ -66,7 +66,7 @@ remote_on_fg :: proc(cn: ^Remote_Conn, payload: []u8) {
 	for a, i in f.argv do e.argv[i] = strings.clone(a)
 	sync.mutex_unlock(&cn.mu)
 	sync.atomic_add(&g_remote_fg_gen, 1)
-	diri_os_request_render()
+	remote_request_render()
 }
 
 // Link thread teardown.
@@ -169,7 +169,7 @@ remote_on_repo_found :: proc(cn: ^Remote_Conn, payload: []u8) {
 	}
 	sync.mutex_unlock(&cn.mu)
 	delete(key)
-	diri_os_request_render()
+	remote_request_render()
 }
 
 // Main thread: the host's clone of the project with origin `key`. Asks once; Pending until the

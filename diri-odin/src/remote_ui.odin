@@ -483,9 +483,8 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 // unreachable (the only state the user must act on). Host, state and ssh's own error live in the
 // glyph's tooltip. Draws right-aligned ending at `right`; returns the width used (0 for local rows).
 remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics, hov := false) -> f32 {
-	a := &app.agents[idx]
-	if !remote_agent_is(a) do return 0
-	host := remote_agent_host(a)
+	host := remote_row_host(&app.agents[idx])
+	if len(host) == 0 do return 0
 	st := remote_host_state(host)
 	x := right
 	mid := r.y + r.h * 0.5

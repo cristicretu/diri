@@ -674,6 +674,7 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 sync_app_from_daemon :: proc(app: ^App_State) {
 	if !app.client.has_state do return
 	st := &app.client.state
+	remote_chat_sync_hosts(app) // remote_chat.odin: which chat rows run on a host
 
 	// Apply saved preferences on initial boot (skipping onboarding if already completed!)
 	first_boot := !app.prefs_synced_once
@@ -2239,7 +2240,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		}
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
-			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// 0ms instant response (zero main-thread beachball!):
 				// Show optimistic chat view immediately & create git worktree on GCD background queue!
 				if app.agent_count < MAX_AGENTS {
@@ -2304,7 +2305,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
 		} else {
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)))
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {})
 		}
 		composer_clear_attachments(app)
 		field_clear(&app.composer_field)

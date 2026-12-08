@@ -11,10 +11,10 @@ package diri
 // that no holder process or socket is left. Prints connect / bootstrap / input->echo / reconnect
 // timings as REAL lines.
 //
-// Cleanup: every session the test opens is killed through the holder protocol. If any check
-// failed, leftover helper processes (only ~/.diri-odin-host/bin/* ones) are killed and
-// ~/.diri-odin-host is removed, unless it existed before the test; if everything passed the
-// helper stays installed. Nothing else on the host is touched: no sudo, no packages, no services.
+// Cleanup: every session the test opens is ended through the helper protocol; Diri's own
+// sessions on the host are never counted or touched. If a check failed and the test created
+// ~/.diri-odin-host, it is removed when nothing else lives there; if everything passed the helper
+// stays installed. Nothing else on the host is touched: no sudo, no packages, no services.
 // Needs build/host/manifest.tsv (./build.sh).
 
 import "base:runtime"
@@ -128,21 +128,37 @@ test_remote_real_host :: proc(t: ^testing.T) {
 	defer {delete(g_remote_cfg.artifact_dir); g_remote_cfg = {}}
 
 	existed := rh_ssh(host, `test -e "$HOME/.diri-odin-host" && echo yes || echo no`) == "yes"
-	HELPERS :: `pgrep -u "$(id -u)" -f '[.]diri-odin-host/bin/' | wc -l`
-	SOCKS :: `ls "$HOME/.diri-odin-host/s" 2>/dev/null | grep -c '[.]sock$'`
-	fmt.printfln("REAL host=%s preexisting=%v helpers_before=%s", host, existed, rh_ssh(host, HELPERS))
+	// Diri itself may have sessions on the host: only this test's sessions are counted or touched.
+	HOLDERS :: `pgrep -u "$(id -u)" -f '[.]diri-odin-host/bin/.* holder' | wc -l`
+	holders_before := rh_ssh(host, HOLDERS)
+	fmt.printfln("REAL host=%s preexisting=%v holders_before=%s", host, existed, holders_before)
 
 	sids: [dynamic]string
 	defer {
 		for s in sids do delete(s)
 		delete(sids)
 	}
+	ours :: proc(host: string, sids: []string) -> string {
+		if len(sids) == 0 do return "0"
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `ls "$HOME/.diri-odin-host/s" 2>/dev/null | grep -c`)
+		for s in sids do fmt.sbprintf(&sb, " -e %s", s) // sids are [a-z0-9]
+		return rh_ssh(host, strings.to_string(sb))
+	}
 	defer {
-		// Leave the host as found unless every check passed.
+		// On failure: end this test's sessions through the helper (never a broad kill), and remove
+		// ~/.diri-odin-host only if the test created it and nothing else lives there.
 		if testing.failed(t) {
-			_ = rh_ssh(host, `pkill -u "$(id -u)" -f '[.]diri-odin-host/bin/diri-odin-host-' ; true`)
-			if !existed do _ = rh_ssh(host, `rm -rf "$HOME/.diri-odin-host"`)
-			fmt.printfln("REAL cleanup: removed helpers%s", existed ? "" : " and ~/.diri-odin-host")
+			if c2 := remote_conn_start(host); c2 != nil {
+				if rh_wait(c2, .Online, 30_000) {
+					for s in sids do remote_conn_push(c2, Remote_Cmd{kind = .Kill, sid = strings.clone(s)})
+					remote_conn_wake(c2)
+					time.sleep(1500 * time.Millisecond)
+				}
+				remote_conn_stop(c2)
+			}
+			if !existed do _ = rh_ssh(host, `[ -z "$(ls -A "$HOME/.diri-odin-host/s" 2>/dev/null)" ] && rm -rf "$HOME/.diri-odin-host"; true`)
+			fmt.printfln("REAL cleanup: ended this test's sessions")
 		} else {
 			fmt.printfln("REAL cleanup: all passed, helper left installed")
 		}
@@ -256,7 +272,7 @@ test_remote_real_host :: proc(t: ^testing.T) {
 	ready := 0
 	for i in 0 ..< 10 do if rh_read_until(many[i].fd, &many[i].acc, fmt.tprintf("READY%02d", i + 10), 30_000) do ready += 1
 	testing.expect_value(t, ready, 10)
-	fmt.printfln("REAL ten_shells_ms=%.0f ready=%d holders=%s", rh_ms(m0), ready, rh_ssh(host, HELPERS))
+	fmt.printfln("REAL ten_shells_ms=%.0f ready=%d our_sockets=%s", rh_ms(m0), ready, ours(host, sids[:]))
 
 	// 7. Close everything: no holder process or socket may remain.
 	for s in sids do remote_conn_push(cn, Remote_Cmd{kind = .Kill, sid = strings.clone(s)})
@@ -264,18 +280,120 @@ test_remote_real_host :: proc(t: ^testing.T) {
 	left_socks, left_procs := "", ""
 	for _ in 0 ..< 40 {
 		time.sleep(250 * time.Millisecond)
-		left_socks = rh_ssh(host, SOCKS)
+		left_socks = ours(host, sids[:])
 		if left_socks == "0" do break
 	}
 	remote_conn_stop(cn)
 	cn = nil
 	time.sleep(500 * time.Millisecond)
-	left_procs = rh_ssh(host, HELPERS)
-	testing.expectf(t, left_socks == "0", "sockets left: %s", left_socks)
-	testing.expectf(t, left_procs == "0", "helper processes left: %s", left_procs)
-	fmt.printfln("REAL after close: sockets=%s helpers=%s", left_socks, left_procs)
+	left_procs = rh_ssh(host, HOLDERS)
+	testing.expectf(t, left_socks == "0", "this test's sockets left: %s", left_socks)
+	testing.expectf(t, left_procs == holders_before, "holders %s, %s before the test", left_procs, holders_before)
+	fmt.printfln("REAL after close: our_sockets=%s holders=%s (before %s)", left_socks, left_procs, holders_before)
 
 	posix.close(sh.fd); delete(sh.acc); delete(sh.sid)
 	posix.close(st.fd); delete(st.acc); delete(st.sid)
 	for &m in many {posix.close(m.fd); delete(m.acc); delete(m.sid)}
+}
+
+// Chat on the real host (same opt-in, DIRI_REAL_HOST). Two parts:
+//  1. One real turn of the host's own `claude` (whatever it is logged into; nothing local is
+//     sent): "Reply with exactly PONG". If the host CLI is not logged in, that is reported and
+//     the rest still runs.
+//  2. Ten chats opened at once under one parent through the daemon's open_session op (the path
+//     diri_open_sessions uses), each running a fake agent placed in ~/.diri-odin-host/test-bin
+//     for the test and removed after. Checks nesting, output, and that nothing is left running.
+@(private = "file")
+RH_FAKE_AGENT :: `#!/bin/sh
+for a; do last=$a; done
+echo '{"type":"system","subtype":"init","session_id":"fake-'$$'"}'
+i=0; while [ $i -lt 40 ]; do i=$((i+1)); printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"w%d "}}}\n' $i; done
+printf '{"type":"result","is_error":false,"duration_ms":10,"result":"done: %s"}\n' "$last"
+`
+
+@(private = "file")
+rh_daemon_run :: proc(d: ^Daemon, ms: int) -> bool {
+	for _ in 0 ..< ms / 10 {
+		daemon_poll_jobs(d)
+		if len(d.jobs) == 0 do return true
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+@(test)
+test_remote_real_host_chat :: proc(t: ^testing.T) {
+	host := os.get_env("DIRI_REAL_HOST", context.temp_allocator)
+	if len(host) == 0 do return
+	context.allocator = runtime.heap_allocator()
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	for cand in ([]string{"build/host", "../build/host", "diri-odin/build/host"}) {
+		p := strings.concatenate({cwd, "/", cand}, context.temp_allocator)
+		if os.exists(strings.concatenate({p, "/manifest.tsv"}, context.temp_allocator)) do g_remote_cfg.artifact_dir = strings.clone(p)
+	}
+	defer {delete(g_remote_cfg.artifact_dir); g_remote_cfg = {}}
+	// Diri itself may be using the host meanwhile: compare against what ran before the test.
+	COUNTS :: `ls "$HOME/.diri-odin-host/s" 2>/dev/null | grep -c '[.]sock$'; pgrep -u "$(id -u)" -f '[.]diri-odin-host/bin/.* holder' | wc -l`
+	before := rh_ssh(host, COUNTS)
+	defer {
+		remote_chat_shutdown()
+		_ = rh_ssh(host, `rm -rf "$HOME/.diri-odin-host/test-bin"`)
+	}
+
+	// 1. One real turn.
+	{
+		d: Daemon
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-real"), model_id = strings.clone(DEFAULT_MODEL_ID), host = strings.clone(host)})
+		t0 := time.tick_now()
+		daemon_launch_thread_turn(&d, 0, model_spec_by_id(DEFAULT_MODEL_ID), "Reply with exactly the word PONG and nothing else.", "", nil, false)
+		finished := rh_daemon_run(&d, 180_000)
+		th := &d.state.threads[0]
+		reply := len(th.messages) > 1 ? strings.trim_space(th.messages[1].text) : ""
+		fmt.printfln("REAL chat real_cli finished=%v ms=%.0f reply=%q error=%q resume_id_set=%v", finished, rh_ms(t0), reply, th.last_error, len(th.claude_sid) > 0)
+		testing.expect(t, finished)
+		if len(th.last_error) == 0 {
+			testing.expectf(t, strings.contains(reply, "PONG"), "reply %q", reply)
+			testing.expect(t, len(th.claude_sid) > 0)
+		}
+	}
+
+	// 2. Ten at once under one parent, fake agent.
+	home := rh_ssh(host, `printf %s "$HOME"`)
+	_ = rh_ssh(host, fmt.tprintf("umask 077; mkdir -p \"$HOME/.diri-odin-host/test-bin\" && cat > \"$HOME/.diri-odin-host/test-bin/claude\" <<'DIRI_EOF'\n%sDIRI_EOF\nchmod 700 \"$HOME/.diri-odin-host/test-bin/claude\"", RH_FAKE_AGENT))
+	g_remote_chat_env = []string{fmt.tprintf("PATH=%s/.diri-odin-host/test-bin:/usr/bin:/bin", home)}
+	defer g_remote_chat_env = nil
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-lead"), model_id = strings.clone(DEFAULT_MODEL_ID)})
+	m0 := time.tick_now()
+	for i in 0 ..< 10 {
+		line := strings.concatenate({`{"op":"open_session","kind":"chat","parent_session_id":"t-lead","prompt":"task `, fmt.tprint(i + 1), `","host":"`, host, `"}`}, context.temp_allocator)
+		daemon_handle_client_line(&d, -1, line)
+	}
+	testing.expect_value(t, len(d.jobs), 10)
+	running := rh_ssh(host, COUNTS)
+	ok := rh_daemon_run(&d, 60_000)
+	fmt.printfln("REAL chat ten_fake finished=%v ms=%.0f sockets/holders_while_running=%q", ok, rh_ms(m0), running)
+	testing.expect(t, ok)
+	done := 0
+	for &th in d.state.threads {
+		if th.id == "t-lead" do continue
+		testing.expect_value(t, th.parent_id, "t-lead")
+		testing.expect_value(t, th.host, host)
+		if len(th.messages) > 1 && strings.has_prefix(th.messages[1].text, "done: task") && len(th.last_error) == 0 do done += 1
+	}
+	testing.expect_value(t, done, 10)
+
+	remote_chat_shutdown()
+	left := ""
+	for _ in 0 ..< 20 {
+		time.sleep(250 * time.Millisecond)
+		left = rh_ssh(host, COUNTS)
+		if left == before do break
+	}
+	fmt.printfln("REAL chat sockets/holders before=%q after=%q", before, left)
+	testing.expect_value(t, left, before)
 }

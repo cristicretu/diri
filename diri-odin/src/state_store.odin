@@ -208,6 +208,11 @@ Store_Thread :: struct {
 	ctx_used_tokens:         i64,
 	ctx_window_tokens:       i64,
 	ctx_model:               string,
+	// Chat on a host (remote_chat.odin): ssh target, host-side checkout ("" = the host finds
+	// the clone of `origin` under $HOME)
+	host:                    string,
+	remote_cwd:              string,
+	origin:                  string,
 }
 
 Store_State :: struct {
@@ -270,6 +275,9 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.event_thread_key)
 	delete(t.taint_source)
 	delete(t.ctx_model)
+	delete(t.host)
+	delete(t.remote_cwd)
+	delete(t.origin)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -485,6 +493,14 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			fmt.sbprintf(sb, ",\"ctx_used\":%d,\"ctx_window\":%d", t.ctx_used_tokens, t.ctx_window_tokens)
 			strings.write_string(sb, ",\"ctx_model\":")
 			json_write_str(sb, t.ctx_model)
+		}
+		if len(t.host) > 0 {
+			strings.write_string(sb, ",\"host\":")
+			json_write_str(sb, t.host)
+			strings.write_string(sb, ",\"remote_cwd\":")
+			json_write_str(sb, t.remote_cwd)
+			strings.write_string(sb, ",\"origin\":")
+			json_write_str(sb, t.origin)
 		}
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages {
@@ -713,6 +729,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						ctx_used_tokens         = json_obj_i64(tobj, "ctx_used", 0),
 						ctx_window_tokens       = json_obj_i64(tobj, "ctx_window", 0),
 						ctx_model               = strings.clone(json_obj_str(tobj, "ctx_model", "")),
+						host                    = strings.clone(json_obj_str(tobj, "host", "")),
+						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
+						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 					}
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
