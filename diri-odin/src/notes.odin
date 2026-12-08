@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // NATIVE BLOCK NOTES ENGINE (1-to-1 Notion Data Model + Atomic JSON + Markdown)
@@ -395,6 +396,15 @@ note_doc_peek_version :: proc(id: string, dir := "") -> (version: u64, ok: bool)
 	v := json_obj_i64(root, "version", 0)
 	if v <= 0 do return 0, false
 	return u64(v), true
+}
+
+// Cheap change stamp (mtime ns ^ size) so the editor re-parses a note file only after it changed.
+note_doc_stamp :: proc(id: string, dir := "") -> u64 {
+	path, ok := note_file_path(id, dir, context.temp_allocator)
+	if !ok do return 0
+	info, err := os.stat(path, context.temp_allocator)
+	if err != nil do return 0
+	return u64(time.to_unix_nanoseconds(info.modification_time)) ~ (u64(info.size) << 40)
 }
 
 note_doc_delete_file :: proc(id: string, dir := "") -> bool {

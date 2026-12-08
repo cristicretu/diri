@@ -1256,9 +1256,7 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 			_ = split_add_session(app, new_idx, .Right)
 		}
 	case .Browser:
-		ubuf: [512]u8
-		def_url := browser_detect_default_url(app, group_idx, ubuf[:])
-		new_idx := create_browser_session(app, group_idx, def_url)
+		new_idx := create_browser_session(app, group_idx, "") // opens on the new-tab page (browser_newtab.odin)
 		anc := find_agent_idx_by_id(app, anchor_id)
 		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
 			app.active_agent = anc
@@ -1620,7 +1618,9 @@ hydrate_saved_notes_once :: proc(app: ^App_State) {
 				}
 			}
 		}
-		_ = create_note_session(app, gidx, s.id, s.title, false)
+		if ni := create_note_session(app, gidx, s.id, note_title_is_default(s.title) ? NOTE_UNTITLED : s.title, false); ni >= 0 {
+			app.agents[ni].sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
+		}
 	}
 }
 
@@ -1650,8 +1650,7 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 
 	bt := &app.browsers[slot]
 	browser_tab_init(bt, initial_url)
-	curl := strings.clone_to_cstring(browser_tab_url(bt), context.temp_allocator)
-	bt.native_slot = diri_os_browser_create(curl)
+	browser_ensure_native(bt) // browser_newtab.odin: a new empty tab has no web view until it navigates
 	app.browser_used[slot] = true
 
 	app.next_browser_seq += 1
@@ -1675,7 +1674,7 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	id_str := fmt.bprintf(a.id_buf[:], "browser-%d", app.next_browser_seq)
 	a.id_len = len(id_str)
 	tbuf: [128]u8
-	lbl := browser_tab_display_title(bt, tbuf[:], "Browser")
+	lbl := browser_tab_display_title(bt, tbuf[:])
 	tn := min(len(lbl), len(a.title_buf))
 	copy(a.title_buf[:tn], lbl[:tn])
 	a.title_len = tn
@@ -1694,7 +1693,7 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	case .Forward:
 		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
 	case .Reload:
-		if bt.native_slot >= 0 do diri_os_browser_reload(bt.native_slot)
+		browser_reload(bt) // browser_newtab.odin
 	case .Stop:
 		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
 	case .Focus_Url:
@@ -1709,10 +1708,7 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			field_clear(&bt.url_field)
 			field_append_text(&bt.url_field, norm, false)
 			bt.editing_url = false
-			if bt.native_slot >= 0 {
-				cu := strings.clone_to_cstring(norm, context.temp_allocator)
-				diri_os_browser_navigate(bt.native_slot, cu)
-			}
+			browser_navigate(bt, norm) // browser_newtab.odin
 		}
 	case .Open_External:
 		u := browser_tab_url(bt)
@@ -1720,6 +1716,8 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			cu := strings.clone_to_cstring(u, context.temp_allocator)
 			diri_os_open_url(cu)
 		}
+	case .Open_Suggestion:
+		browser_open_suggestion(bt) // browser_newtab.odin
 	}
 }
 
@@ -1813,12 +1811,7 @@ app_sync_pending_daemon_split :: proc(app: ^App_State) {
 		gidx := (anc_idx >= 0 && anc_idx < app.agent_count) ? app.agents[anc_idx].group : app.new_chat_group
 		new_idx := -1
 		if kind == "browser" {
-			u := url
-			if len(u) == 0 {
-				ubuf: [512]u8
-				u = browser_detect_default_url(app, gidx, ubuf[:])
-			}
-			new_idx = create_browser_session(app, gidx, u)
+			new_idx = create_browser_session(app, gidx, url)
 			if new_idx >= 0 && len(title) > 0 {
 				tn := min(len(title), len(app.agents[new_idx].title_buf))
 				copy(app.agents[new_idx].title_buf[:tn], title[:tn])
@@ -3867,7 +3860,7 @@ app_frame :: proc "c" (
 		if diri_os_browser_get_state(bt.native_slot, &ns) {
 			if browser_tab_sync_native(bt, &ns) {
 				tbuf: [128]u8
-				lbl := browser_tab_display_title(bt, tbuf[:], "Browser")
+				lbl := browser_tab_display_title(bt, tbuf[:])
 				tn := min(len(lbl), len(g_app.agents[ai].title_buf))
 				copy(g_app.agents[ai].title_buf[:tn], lbl[:tn])
 				g_app.agents[ai].title_len = tn
@@ -3883,6 +3876,7 @@ app_frame :: proc "c" (
 		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] do continue
 		ed := &g_app.notes[slot]
 		note_editor_sync_disk(ed, g_app.elapsed_sec)
+		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
 		if len(ed.doc.title) > 0 {
 			cur_t := string(g_app.agents[ai].title_buf[:g_app.agents[ai].title_len])
 			if cur_t != ed.doc.title {
@@ -6525,13 +6519,13 @@ app_frame :: proc "c" (
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
-					if bt != nil && bt.native_slot >= 0 && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
-					} else if bt != nil && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
 						browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
 					}
 					continue
@@ -6742,13 +6736,13 @@ app_frame :: proc "c" (
 				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
-				if bt != nil && bt.native_slot >= 0 && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
-				} else if bt != nil && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
 					browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
 				}
 			} else if active_is_note {

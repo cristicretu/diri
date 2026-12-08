@@ -729,9 +729,6 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		if _, has_p := args["parent_session_id"]; has_p {
 			parent_sid = strings.trim_space(json_obj_str(args, "parent_session_id", ""))
 		}
-		if kind == "browser" && len(url) == 0 {
-			url = "http://localhost:3000"
-		}
 		op_sb: strings.Builder
 		strings.builder_init(&op_sb, context.temp_allocator)
 		strings.write_string(&op_sb, "{\"op\":\"open_tool_tab\",\"kind\":")
@@ -1478,7 +1475,7 @@ mcp_tool_report_to_parent :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 @(private = "file")
 mcp_tool_open_browser :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	url := strings.trim_space(json_obj_str(args, "url", ""))
-	if len(url) == 0 do url = "http://localhost:3000"
+	// No URL: the tab opens on the new-tab page (browser_newtab.odin), never a guessed port.
 	title := strings.trim_space(json_obj_str(args, "title", ""))
 	split_dir := strings.to_lower(strings.trim_space(json_obj_str(args, "split", "right")), context.temp_allocator)
 	if split_dir != "left" && split_dir != "right" && split_dir != "bottom" && split_dir != "none" {

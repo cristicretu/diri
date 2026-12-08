@@ -20,34 +20,46 @@ import "core:strings"
 
 MAX_NOTE_SESSIONS :: 16
 
-Note_Slash_Item :: struct {
-	kind:     Note_Block_Kind,
-	group:    string,
-	title:    string,
-	desc:     string,
-	shortcut: string,
-	keywords: string,
-	icon:     UI_Icon,
+NOTE_UNTITLED :: "Untitled note"
+NOTE_TITLE_PT :: f32(24.0)
+NOTE_TITLE_LH :: f32(32.0)
+
+// True for an empty title or any spelling of the placeholder ("Untitled Note", "Untitled").
+note_title_is_default :: proc(t: string) -> bool {
+	s := strings.trim_space(t)
+	return len(s) == 0 || strings.equal_fold(s, NOTE_UNTITLED) || strings.equal_fold(s, "untitled")
 }
 
+// What the title field holds while editing: empty for an untitled note, so typing replaces nothing.
+note_title_field_text :: proc(t: string) -> string {
+	return note_title_is_default(t) ? "" : t
+}
+
+Note_Slash_Item :: struct {
+	kind:     Note_Block_Kind,
+	title:    string,
+	shortcut: string,
+	keywords: string,
+}
+
+// Labels plus the markdown that makes the same block, so the menu teaches the shortcut. Only
+// shortcuts `note_try_markdown_shortcut` really accepts are shown. No icons: the shortcut column
+// already says what each block is, and generic icons only guessed at it.
 NOTE_SLASH_ITEMS := [14]Note_Slash_Item{
-	// Basic
-	{kind = .Paragraph,     group = "Basic",  title = "Text",          desc = "", shortcut = "",    keywords = "text paragraph p body",           icon = .File_06},
-	{kind = .Heading_1,     group = "Basic",  title = "Heading 1",     desc = "", shortcut = "#",   keywords = "h1 heading 1 title",              icon = .Edit_03},
-	{kind = .Heading_2,     group = "Basic",  title = "Heading 2",     desc = "", shortcut = "##",  keywords = "h2 heading 2 subtitle",           icon = .Edit_03},
-	{kind = .Heading_3,     group = "Basic",  title = "Heading 3",     desc = "", shortcut = "###", keywords = "h3 heading 3",                    icon = .Edit_03},
-	{kind = .Quote,         group = "Basic",  title = "Quote",         desc = "", shortcut = ">",   keywords = "quote blockquote cite",           icon = .Message_Chat_Circle},
-	{kind = .Callout,       group = "Basic",  title = "Callout",       desc = "", shortcut = "!",   keywords = "callout note tip info alert",     icon = .Lightbulb_02},
-	{kind = .Divider,       group = "Basic",  title = "Divider",       desc = "", shortcut = "---", keywords = "divider hr rule line separator",  icon = .Switch_Horizontal_01},
-	// Lists
-	{kind = .Todo_Item,     group = "Lists",  title = "To-do",         desc = "", shortcut = "[]",  keywords = "todo task checkbox check done",   icon = .Check},
-	{kind = .Bulleted_List, group = "Lists",  title = "Bullet list",   desc = "", shortcut = "-",   keywords = "bullet ul unordered list",        icon = .Dots_Horizontal},
-	{kind = .Numbered_List, group = "Lists",  title = "Numbered list", desc = "", shortcut = "1.",  keywords = "number ol ordered list",          icon = .Bar_Chart_01},
-	{kind = .Toggle,        group = "Lists",  title = "Toggle",        desc = "", shortcut = ">>",  keywords = "toggle collapse details summary", icon = .Chevron_Right},
-	// Blocks
-	{kind = .Code_Block,    group = "Blocks", title = "Code",          desc = "", shortcut = "```", keywords = "code snippet fence mono",         icon = .Terminal_Square},
-	{kind = .Table,         group = "Blocks", title = "Table",         desc = "", shortcut = "|",   keywords = "table grid pipe columns rows",    icon = .Columns_02},
-	{kind = .Math_Equation, group = "Blocks", title = "Math",          desc = "", shortcut = "$$",  keywords = "math latex equation formula tex", icon = .Info_Circle},
+	{kind = .Paragraph,     title = "Text",          shortcut = "",    keywords = "text paragraph p body plain"},
+	{kind = .Heading_1,     title = "Heading 1",     shortcut = "#",   keywords = "h1 heading title"},
+	{kind = .Heading_2,     title = "Heading 2",     shortcut = "##",  keywords = "h2 heading subtitle"},
+	{kind = .Heading_3,     title = "Heading 3",     shortcut = "###", keywords = "h3 heading"},
+	{kind = .Bulleted_List, title = "Bullet list",   shortcut = "-",   keywords = "bullet ul unordered list"},
+	{kind = .Numbered_List, title = "Numbered list", shortcut = "1.",  keywords = "number ol ordered list"},
+	{kind = .Todo_Item,     title = "To-do",         shortcut = "[]",  keywords = "todo task checkbox check"},
+	{kind = .Toggle,        title = "Toggle",        shortcut = ">>",  keywords = "toggle collapse details"},
+	{kind = .Quote,         title = "Quote",         shortcut = ">",   keywords = "quote blockquote cite"},
+	{kind = .Code_Block,    title = "Code",          shortcut = "```", keywords = "code snippet fence"},
+	{kind = .Divider,       title = "Divider",       shortcut = "---", keywords = "divider hr rule line separator"},
+	{kind = .Callout,       title = "Callout",       shortcut = "",    keywords = "callout note tip info"},
+	{kind = .Table,         title = "Table",         shortcut = "",    keywords = "table grid columns rows"},
+	{kind = .Math_Equation, title = "Equation",      shortcut = "$$",  keywords = "math latex equation formula"},
 }
 
 Note_Slash_Menu_State :: struct {
@@ -65,6 +77,12 @@ Note_Slash_Menu_State :: struct {
 	scroll_y:        f32,
 	max_scroll_y:    f32,
 	scroll_to_sel:   bool,
+}
+
+Note_Block_Geom :: struct {
+	block, check, handle, copy_code, add_row, add_col, detail: Rect,
+	h:   f32, // last laid-out height (valid while `key` matches)
+	key: u64, // content + width fingerprint the height was measured for
 }
 
 Note_Editor_State :: struct {
@@ -90,29 +108,24 @@ Note_Editor_State :: struct {
 
 	// Cached hit rects from last draw frame (stack-sized, zero per-frame alloc!)
 	title_r:              Rect,
-	block_rects:          [256]Rect,
+	// Per-block hit rects + cached layout height, one entry per block (grown on demand, never per frame).
+	geom:                 [dynamic]Note_Block_Geom,
 	block_rect_count:     int,
-	check_rects:          [256]Rect,
-	plus_rects:           [256]Rect,
-	handle_rects:         [256]Rect,
-	copy_code_rects:      [256]Rect,
 	slash_item_rects:     [16]Rect,
 	slash_popup_r:        Rect,
 	add_bottom_r:         Rect,
-	table_add_row_r:      [256]Rect,
-	table_add_col_r:      [256]Rect,
 	toolbar_save_r:       Rect,
 	toolbar_copy_md_r:    Rect,
 	toolbar_export_r:     Rect,
 
 	// Internal zero-heap interaction tracking
-	detail_rects:         [256]Rect,
 	copied_code_idx:      int,
 	copied_code_flash:    f32,
 	copied_md_flash:      f32,
 	export_flash:         f32,
 	content_x:            f32,
 	content_w:            f32,
+	disk_stamp:           u64, // note_doc_stamp at the last external-change check
 }
 
 // ── Internal Field & Document Sync Helpers ───────────────────────────────────
@@ -138,7 +151,7 @@ note_commit_active_field :: proc(ed: ^Note_Editor_State) {
 	if ed == nil || !ed.loaded do return
 	if ed.editing_title {
 		t := strings.trim_space(field_str(&ed.title_field))
-		if len(t) == 0 do t = "Untitled note"
+		if note_title_is_default(t) do t = NOTE_UNTITLED
 		if t != ed.doc.title {
 			cloned := strings.clone(t)
 			delete(ed.doc.title)
@@ -228,6 +241,7 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 		if ed.dirty do _ = note_save_now(ed)
 		note_doc_destroy(&ed.doc)
 	}
+	delete(ed.geom)
 	ed^ = Note_Editor_State{
 		active_block_idx  = -1,
 		hovered_block_idx = -1,
@@ -236,19 +250,31 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 		copied_code_idx   = -1,
 	}
 
+	fresh := false
 	if !note_doc_load(note_id, &ed.doc) {
-		note_doc_init(&ed.doc, note_id, title_fallback, project_path)
+		note_doc_init(&ed.doc, note_id, note_title_is_default(title_fallback) ? NOTE_UNTITLED : title_fallback, project_path)
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 		_ = note_doc_save(&ed.doc)
+		fresh = true
+	}
+	if note_title_is_default(ed.doc.title) && ed.doc.title != NOTE_UNTITLED {
+		delete(ed.doc.title)
+		ed.doc.title = strings.clone(NOTE_UNTITLED)
 	}
 	if len(ed.doc.blocks) == 0 {
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 	}
 
-	note_set_field_text(&ed.title_field, ed.doc.title, true)
+	note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 	ed.loaded = true
 	ed.editing_title = false
 	note_focus_block(ed, 0, false, -1)
+	if fresh && note_title_is_default(ed.doc.title) {
+		// A new note starts in its title, like a new document.
+		note_commit_active_field(ed)
+		ed.active_block_idx = -1
+		ed.editing_title = true
+	}
 }
 
 note_editor_destroy :: proc(ed: ^Note_Editor_State) {
@@ -257,6 +283,7 @@ note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 		if ed.dirty do _ = note_save_now(ed)
 		note_doc_destroy(&ed.doc)
 	}
+	delete(ed.geom)
 	ed^ = Note_Editor_State{
 		active_block_idx  = -1,
 		hovered_block_idx = -1,
@@ -278,6 +305,9 @@ note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
 	// 2. Live external reload when an Agent MCP call bumps disk version
 	if !ed.dirty && (elapsed_sec - ed.last_disk_check_sec) >= 0.75 {
 		ed.last_disk_check_sec = elapsed_sec
+		stamp := note_doc_stamp(ed.doc.id)
+		if stamp == ed.disk_stamp do return // unchanged on disk: no read, no parse
+		ed.disk_stamp = stamp
 		if disk_ver, ok := note_doc_peek_version(ed.doc.id); ok && disk_ver > ed.doc.version {
 			fresh: Note_Doc
 			if note_doc_load(ed.doc.id, &fresh) {
@@ -290,7 +320,7 @@ note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
 
 				note_doc_destroy(&ed.doc)
 				ed.doc = fresh
-				note_set_field_text(&ed.title_field, ed.doc.title, true)
+				note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 
 				if was_title {
 					ed.editing_title = true
@@ -332,7 +362,6 @@ note_slash_refresh :: proc(sm: ^Note_Slash_Menu_State) {
 	for item, idx in NOTE_SLASH_ITEMS {
 		if len(q) == 0 ||
 		   contains_ci(item.title, q) ||
-		   contains_ci(item.desc, q) ||
 		   contains_ci(item.keywords, q) ||
 		   contains_ci(item.shortcut, q) {
 			if sm.filtered_count < len(sm.filtered) {
@@ -644,7 +673,7 @@ note_editor_handle_event :: proc(
 			cnt := min(ed.block_rect_count, len(ed.doc.blocks))
 			drop_idx := cnt - 1
 			for i in 0 ..< cnt {
-				br := ed.block_rects[i]
+				br := ed.geom[i].block
 				if ev.y < br.y + br.h * 0.5 {
 					drop_idx = i
 					break
@@ -727,11 +756,11 @@ note_editor_handle_event :: proc(
 			ed.active_block_idx = -1
 			ed.editing_detail = false
 			ed.editing_title = true
-			note_set_field_text(&ed.title_field, ed.doc.title, true)
+			note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 			// Place caret at clicked X position
 			rel_x := ev.x - ed.title_r.x
 			if rel_x >= 0 {
-				pos := words_byte_for_x(field_str(&ed.title_field), rel_x, 30.0, .Semibold)
+				pos := words_byte_for_x(field_str(&ed.title_field), rel_x, NOTE_TITLE_PT, .Semibold)
 				field_move_cursor(&ed.title_field, pos, false)
 			}
 			return true, false
@@ -740,14 +769,8 @@ note_editor_handle_event :: proc(
 		// Block-level controls & content clicks
 		cnt := min(ed.block_rect_count, len(ed.doc.blocks))
 		for i in 0 ..< cnt {
-			// Left-margin `+` button -> open Slash Command Menu
-			if ed.plus_rects[i].w > 0 && rect_contains(ed.plus_rects[i], ev.x, ev.y) {
-				note_commit_active_field(ed)
-				note_slash_open(ed, i, -1, ed.plus_rects[i].x + 24.0, ed.plus_rects[i].y + ed.plus_rects[i].h + 4.0)
-				return true, false
-			}
 			// Left-margin `⋮⋮` drag handle -> begin drag-to-reorder
-			if ed.handle_rects[i].w > 0 && rect_contains(ed.handle_rects[i], ev.x, ev.y) {
+			if ed.geom[i].handle.w > 0 && rect_contains(ed.geom[i].handle, ev.x, ev.y) {
 				note_commit_active_field(ed)
 				ed.drag_active = true
 				ed.drag_src_idx = i
@@ -756,7 +779,7 @@ note_editor_handle_event :: proc(
 				return true, false
 			}
 			// Todo checkbox OR Toggle chevron
-			if ed.check_rects[i].w > 0 && rect_contains(ed.check_rects[i], ev.x, ev.y) {
+			if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, ev.x, ev.y) {
 				b := &ed.doc.blocks[i]
 				if b.kind == .Todo_Item {
 					b.checked = !b.checked
@@ -776,7 +799,7 @@ note_editor_handle_event :: proc(
 				}
 			}
 			// Code block Copy button
-			if ed.copy_code_rects[i].w > 0 && rect_contains(ed.copy_code_rects[i], ev.x, ev.y) {
+			if ed.geom[i].copy_code.w > 0 && rect_contains(ed.geom[i].copy_code, ev.x, ev.y) {
 				if ed.active_block_idx == i do note_commit_active_field(ed)
 				txt := ed.doc.blocks[i].text
 				when ODIN_OS == .Darwin {
@@ -789,7 +812,7 @@ note_editor_handle_event :: proc(
 				return true, false
 			}
 			// Table `+ Row` / `+ Col` controls
-			if ed.table_add_row_r[i].w > 0 && rect_contains(ed.table_add_row_r[i], ev.x, ev.y) {
+			if ed.geom[i].add_row.w > 0 && rect_contains(ed.geom[i].add_row, ev.x, ev.y) {
 				if ed.active_block_idx == i do note_commit_active_field(ed)
 				note_table_add_row(&ed.doc.blocks[i])
 				if ed.active_block_idx == i {
@@ -798,7 +821,7 @@ note_editor_handle_event :: proc(
 				note_mark_dirty(ed, elapsed_sec)
 				return true, false
 			}
-			if ed.table_add_col_r[i].w > 0 && rect_contains(ed.table_add_col_r[i], ev.x, ev.y) {
+			if ed.geom[i].add_col.w > 0 && rect_contains(ed.geom[i].add_col, ev.x, ev.y) {
 				if ed.active_block_idx == i do note_commit_active_field(ed)
 				note_table_add_col(&ed.doc.blocks[i])
 				if ed.active_block_idx == i {
@@ -808,12 +831,12 @@ note_editor_handle_event :: proc(
 				return true, false
 			}
 			// Toggle expanded detail body click
-			if ed.detail_rects[i].w > 0 && rect_contains(ed.detail_rects[i], ev.x, ev.y) {
+			if ed.geom[i].detail.w > 0 && rect_contains(ed.geom[i].detail, ev.x, ev.y) {
 				note_focus_block(ed, i, true, -1)
 				return true, false
 			}
 			// Main block body click
-			if rect_contains(ed.block_rects[i], ev.x, ev.y) {
+			if rect_contains(ed.geom[i].block, ev.x, ev.y) {
 				b := &ed.doc.blocks[i]
 				note_focus_block(ed, i, false, -1)
 				// Approximate horizontal caret placement for single-line text blocks
@@ -829,7 +852,7 @@ note_editor_handle_event :: proc(
 					} else if b.kind == .Callout {
 						left_pad = 40.0
 					}
-					rel_x := ev.x - (ed.block_rects[i].x + left_pad)
+					rel_x := ev.x - (ed.geom[i].block.x + left_pad)
 					if rel_x >= 0 && strings.index_byte(b.text, '\n') < 0 {
 						pos := words_byte_for_x(field_str(&ed.active_field), rel_x, pt, st)
 						field_move_cursor(&ed.active_field, pos, false)
@@ -1280,7 +1303,7 @@ note_editor_handle_event :: proc(
 				note_commit_active_field(ed)
 				ed.active_block_idx = -1
 				ed.editing_title = true
-				note_set_field_text(&ed.title_field, ed.doc.title, true)
+				note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 				return true, false
 			}
 		}
@@ -1322,7 +1345,7 @@ note_editor_handle_event :: proc(
 				slash_pos := c - 1
 				at_word_start := (slash_pos == 0) || (slash_pos > 0 && (ed.active_field.buf[slash_pos - 1] == ' ' || ed.active_field.buf[slash_pos - 1] == '\n'))
 				if at_word_start {
-					br := (ed.active_block_idx < ed.block_rect_count) ? ed.block_rects[ed.active_block_idx] : Rect{vp.x + 80, vp.y + 120, 300, 28}
+					br := (ed.active_block_idx < ed.block_rect_count) ? ed.geom[ed.active_block_idx].block : Rect{vp.x + 80, vp.y + 120, 300, 28}
 					note_slash_open(ed, ed.active_block_idx, slash_pos, br.x + 12.0, br.y + br.h + 4.0)
 					return true, false
 				}
@@ -1525,7 +1548,7 @@ draw_or_measure_note_block :: proc(
 	switch b.kind {
 	case .Paragraph, .Heading_1, .Heading_2, .Heading_3:
 		ph := ""
-		if b.kind == .Paragraph && is_active_main do ph = "Type '/' for commands…"
+		if b.kind == .Paragraph && is_active_main && len(ed.doc.blocks) == 1 do ph = "Type / for blocks"
 		else if b.kind == .Heading_1 do ph = "Heading 1"
 		else if b.kind == .Heading_2 do ph = "Heading 2"
 		else if b.kind == .Heading_3 do ph = "Heading 3"
@@ -1580,11 +1603,11 @@ draw_or_measure_note_block :: proc(
 		tw := max(40.0, col_x + col_w - tx - 4.0)
 		chk_r := Rect{bx + 2.0, y + (lh - 16.0) * 0.5, 16.0, 16.0}
 		if dl != nil {
-			if idx < len(ed.check_rects) do ed.check_rects[idx] = chk_r
+			if idx < len(ed.geom) do ed.geom[idx].check = chk_r
 			chk_hov := !blocked && rect_contains(chk_r, mx, my)
 			if b.checked {
-				draw_rect(dl, chk_r, rgba_hex(0x2383E2), 4.5)
-				draw_ui_icon(dl, .Check, chk_r.x + 8.0, chk_r.y + 8.0, 11.5, rgba_hex(0xFFFFFF))
+				draw_rect(dl, chk_r, th.primary_bg, 4.5)
+				draw_ui_icon(dl, .Check, chk_r.x + 8.0, chk_r.y + 8.0, 11.5, th.primary_fg)
 			} else {
 				fill := chk_hov ? th.hover_fill : Color{0, 0, 0, 0}
 				bdr := chk_hov ? th.text_secondary : th.border_strong
@@ -1602,7 +1625,7 @@ draw_or_measure_note_block :: proc(
 		tx := col_x + 26.0
 		tw := max(40.0, col_w - 30.0)
 		if dl != nil {
-			if idx < len(ed.check_rects) do ed.check_rects[idx] = chev_r
+			if idx < len(ed.geom) do ed.geom[idx].check = chev_r
 			chev_hov := !blocked && rect_contains(chev_r, mx, my)
 			if chev_hov do draw_rect(dl, chev_r, th.hover_fill, 5.0)
 			ic: UI_Icon = b.collapsed ? .Chevron_Right : .Chevron_Down
@@ -1610,9 +1633,9 @@ draw_or_measure_note_block :: proc(
 		}
 		hdr_h: f32
 		if is_active_main {
-			hdr_h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Medium, txt_col, "Toggle heading", th, true, out_ime_rect)
+			hdr_h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Medium, txt_col, "Toggle", th, true, out_ime_rect)
 		} else if len(b.text) == 0 {
-			if dl != nil do draw_text_ellipsized(dl, "Toggle heading", tx, Rect{tx, y, tw, lh}, tw, pt, th.text_muted, .Medium)
+			if dl != nil do draw_text_ellipsized(dl, "Toggle", tx, Rect{tx, y, tw, lh}, tw, pt, th.text_muted, .Medium)
 			hdr_h = lh
 		} else {
 			hdr_h = draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Medium, txt_col, th)
@@ -1626,10 +1649,11 @@ draw_or_measure_note_block :: proc(
 		det_w := max(40.0, tw - 8.0)
 		det_h: f32
 		if is_active_detail {
-			det_h = draw_note_editable_field(dl, &ed.active_field, det_x, det_y, det_w, sm.body_pt + 0.5, 21.0, .Regular, th.text_secondary, "Toggle details…", th, true, out_ime_rect)
+			det_h = draw_note_editable_field(dl, &ed.active_field, det_x, det_y, det_w, sm.body_pt + 0.5, 21.0, .Regular, th.text_secondary, "Details", th, true, out_ime_rect)
 		} else if len(b.detail) == 0 {
-			if dl != nil {
-				draw_text_ellipsized(dl, "Click to add details…", det_x, Rect{det_x, det_y, det_w, 21.0}, det_w, sm.body_pt, th.text_muted, .Regular)
+			// Empty body: a quiet placeholder only while the pointer is on this toggle.
+			if dl != nil && ed.hovered_block_idx == idx {
+				draw_text_ellipsized(dl, "Details", det_x, Rect{det_x, det_y, det_w, 21.0}, det_w, sm.body_pt, th.text_muted, .Regular)
 			}
 			det_h = 21.0
 		} else {
@@ -1637,8 +1661,8 @@ draw_or_measure_note_block :: proc(
 		}
 		if dl != nil {
 			draw_rect(dl, Rect{col_x + 11.5, det_y + 2.0, 1.5, max(12.0, det_h - 4.0)}, th.border_strong, 0.75)
-			if idx < len(ed.detail_rects) {
-				ed.detail_rects[idx] = Rect{det_x - 4.0, det_y - 2.0, det_w + 8.0, det_h + 4.0}
+			if idx < len(ed.geom) {
+				ed.geom[idx].detail = Rect{det_x - 4.0, det_y - 2.0, det_w + 8.0, det_h + 4.0}
 			}
 		}
 		return hdr_h + 4.0 + det_h + 4.0
@@ -1648,9 +1672,9 @@ draw_or_measure_note_block :: proc(
 		tw := max(40.0, col_w - 22.0)
 		h: f32
 		if is_active_main {
-			h = draw_note_editable_field(dl, &ed.active_field, tx, y + 2.0, tw, pt, lh, .Italic, th.text_secondary, "Empty quote", th, true, out_ime_rect)
+			h = draw_note_editable_field(dl, &ed.active_field, tx, y + 2.0, tw, pt, lh, .Italic, th.text_secondary, "Quote", th, true, out_ime_rect)
 		} else if len(b.text) == 0 {
-			if dl != nil do draw_text_ellipsized(dl, "Empty quote", tx, Rect{tx, y + 2.0, tw, lh}, tw, pt, th.text_muted, .Italic)
+			if dl != nil do draw_text_ellipsized(dl, "Quote", tx, Rect{tx, y + 2.0, tw, lh}, tw, pt, th.text_muted, .Italic)
 			h = lh
 		} else {
 			h = draw_note_rich_text(dl, b.text, tx, y + 2.0, tw, pt, lh, .Italic, th.text_secondary, th)
@@ -1663,12 +1687,13 @@ draw_or_measure_note_block :: proc(
 
 	case .Callout:
 		pad_y: f32 = 12.0
-		tx := col_x + 42.0
-		tw := max(40.0, col_w - 56.0)
+		has_icon := len(b.icon) > 0 && b.icon != "💡" // the old default mark is decoration, not content
+		tx := col_x + (has_icon ? 42.0 : 16.0)
+		tw := max(40.0, col_x + col_w - 14.0 - tx)
 		// Measure text height first so we can draw the card background behind it
 		body_h: f32
 		if is_active_main {
-			body_h = draw_note_editable_field(nil, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout text…", th, false, nil)
+			body_h = draw_note_editable_field(nil, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout", th, false, nil)
 		} else if len(b.text) == 0 {
 			body_h = lh
 		} else {
@@ -1677,16 +1702,12 @@ draw_or_measure_note_block :: proc(
 		card_h := max(46.0, body_h + pad_y * 2.0)
 		if dl != nil {
 			cr := Rect{col_x, y, col_w, card_h}
-			draw_surface(dl, cr, 2, 10.0, th, 0)
+			draw_rect(dl, cr, th.hover_fill, 8.0)
+			if has_icon do draw_text_centered_y(dl, b.icon, col_x + 14.0, Rect{col_x + 10.0, y + pad_y, 24.0, lh}, 16.5, th.text, .Regular)
 			if is_active_main {
-				draw_rect(dl, cr, Color{0, 0, 0, 0}, 10.0, th.focus_ring, 1.0)
-			}
-			ic := len(b.icon) > 0 ? b.icon : "💡"
-			draw_text_centered_y(dl, ic, col_x + 14.0, Rect{col_x + 10.0, y + pad_y, 24.0, lh}, 16.5, th.text, .Regular)
-			if is_active_main {
-				_ = draw_note_editable_field(dl, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout text…", th, true, out_ime_rect)
+				_ = draw_note_editable_field(dl, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout", th, true, out_ime_rect)
 			} else if len(b.text) == 0 {
-				draw_text_ellipsized(dl, "Callout text…", tx, Rect{tx, y + pad_y, tw, lh}, tw, pt, th.text_muted, .Regular)
+				draw_text_ellipsized(dl, "Callout", tx, Rect{tx, y + pad_y, tw, lh}, tw, pt, th.text_muted, .Regular)
 			} else {
 				_ = draw_note_rich_text(dl, b.text, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, th)
 			}
@@ -1694,13 +1715,13 @@ draw_or_measure_note_block :: proc(
 		return card_h
 
 	case .Code_Block:
-		hdr_h: f32 = 30.0
-		pad_y: f32 = 10.0
+		hdr_h: f32 = (len(b.lang) > 0 && b.lang != "text") ? 22.0 : 4.0
+		pad_y: f32 = 8.0
 		code_x := col_x + 14.0
 		code_w := max(40.0, col_w - 28.0)
 		body_h: f32
 		if is_active_main {
-			body_h = draw_note_editable_field(nil, &ed.active_field, code_x, y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "// Write code…", th, false, nil)
+			body_h = draw_note_editable_field(nil, &ed.active_field, code_x, y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "Code", th, false, nil)
 		} else {
 			clines := strings.split_lines(b.text, context.temp_allocator)
 			body_h = f32(max(1, len(clines))) * lh
@@ -1715,29 +1736,27 @@ draw_or_measure_note_block :: proc(
 			old := clip_push(dl, cr)
 			defer dl.clip = old
 
-			// Code header strip
-			draw_rect(dl, Rect{cr.x, cr.y + hdr_h, cr.w, 1.0}, th.border)
-			lang_lbl := len(b.lang) > 0 ? b.lang : "text"
-			draw_text_ellipsized(dl, lang_lbl, cr.x + 14.0, Rect{cr.x + 14.0, cr.y, max(40.0, cr.w - 110.0), hdr_h}, max(40.0, cr.w - 110.0), 11.5, th.text_muted, .Mono)
-
-			// Copy pill button
-			is_copied := ed.copied_code_idx == idx && ed.copied_code_flash > 0
-			clbl := is_copied ? "Copied" : "Copy"
-			bw := max(58.0, measure_text(clbl, 11.0, .Regular) + 26.0)
-			cbtn := Rect{cr.x + cr.w - bw - 6.0, cr.y + 4.0, bw, 22.0}
-			if idx < len(ed.copy_code_rects) do ed.copy_code_rects[idx] = cbtn
-			chov := !blocked && rect_contains(cbtn, mx, my)
-			if chov || is_copied {
-				draw_rect(dl, cbtn, th.hover_fill, 11.0)
+			// Header line: the language when one is set, and Copy only while the pointer is on the block.
+			lang_lbl := (len(b.lang) > 0 && b.lang != "text") ? b.lang : ""
+			if len(lang_lbl) > 0 {
+				draw_text_ellipsized(dl, lang_lbl, cr.x + 14.0, Rect{cr.x + 14.0, cr.y + 2.0, max(40.0, cr.w - 110.0), hdr_h}, max(40.0, cr.w - 110.0), 11.0, th.text_muted, .Mono)
 			}
-			draw_ui_icon(dl, is_copied ? .Check : .Copy_01, cbtn.x + 12.0, cbtn.y + 11.0, 12.0, is_copied ? th.status_active : (chov ? th.text : th.text_muted))
-			draw_text_centered_y(dl, clbl, cbtn.x + 21.0, cbtn, 11.0, is_copied ? th.text : th.text_secondary, .Regular)
+			is_copied := ed.copied_code_idx == idx && ed.copied_code_flash > 0
+			if is_copied || ed.hovered_block_idx == idx {
+				clbl := is_copied ? "Copied" : "Copy"
+				bw := measure_text(clbl, 11.0, .Regular) + 18.0
+				cbtn := Rect{cr.x + cr.w - bw - 6.0, cr.y + 5.0, bw, 22.0}
+				if idx < len(ed.geom) do ed.geom[idx].copy_code = cbtn
+				chov := !blocked && rect_contains(cbtn, mx, my)
+				if chov do draw_rect(dl, cbtn, th.hover_fill, 6.0)
+				draw_text_centered_y(dl, clbl, cbtn.x + 9.0, cbtn, 11.0, chov ? th.text : th.text_secondary, .Regular)
+			}
 
 			// Body
 			if is_active_main {
-				_ = draw_note_editable_field(dl, &ed.active_field, code_x, cr.y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "// Write code… (⌘↵ exits)", th, true, out_ime_rect)
+				_ = draw_note_editable_field(dl, &ed.active_field, code_x, cr.y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "Code", th, true, out_ime_rect)
 			} else if len(b.text) == 0 {
-				draw_text_ellipsized(dl, "// Empty code block", code_x, Rect{code_x, cr.y + hdr_h + pad_y, code_w, lh}, code_w, pt, th.text_muted, .Mono)
+				draw_text_ellipsized(dl, "Code", code_x, Rect{code_x, cr.y + hdr_h + pad_y, code_w, lh}, code_w, pt, th.text_muted, .Mono)
 			} else {
 				clines := strings.split_lines(b.text, context.temp_allocator)
 				cy := cr.y + hdr_h + pad_y
@@ -1767,11 +1786,11 @@ draw_or_measure_note_block :: proc(
 		}
 		row_h: f32 = 30.0
 		grid_h := f32(row_count) * row_h
-		show_controls := is_active || ed.hovered_block_idx == idx
+		show_controls := is_active
 		ctrl_h: f32 = show_controls ? 28.0 : 0.0
 		edit_h: f32 = 0.0
 		if is_active_main {
-			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 10.0, y + grid_h + 10.0, max(40.0, col_w - 20.0), pt, lh, .Mono, txt_col, "Col A | Col B", th, false, nil) + 18.0
+			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 10.0, y + grid_h + 10.0, max(40.0, col_w - 20.0), pt, lh, .Mono, txt_col, "Column | Column", th, false, nil) + 18.0
 		}
 		total_h := grid_h + ctrl_h + edit_h
 
@@ -1809,12 +1828,12 @@ draw_or_measure_note_block :: proc(
 			// Subtle `+ Row` / `+ Col` controls
 			cy_after := y + grid_h
 			if show_controls {
-				ar := Rect{col_x, cy_after + 4.0, 62.0, 22.0}
-				ac := Rect{col_x + 68.0, cy_after + 4.0, 62.0, 22.0}
-				if idx < len(ed.table_add_row_r) do ed.table_add_row_r[idx] = ar
-				if idx < len(ed.table_add_col_r) do ed.table_add_col_r[idx] = ac
-				draw_ff_button(dl, ar, "+ Row", .Ghost, th, .Compact, !blocked && rect_contains(ar, mx, my), false, false)
-				draw_ff_button(dl, ac, "+ Col", .Ghost, th, .Compact, !blocked && rect_contains(ac, mx, my), false, false)
+				ar := Rect{col_x, cy_after + 4.0, 70.0, 22.0}
+				ac := Rect{col_x + 74.0, cy_after + 4.0, 88.0, 22.0}
+				if idx < len(ed.geom) do ed.geom[idx].add_row = ar
+				if idx < len(ed.geom) do ed.geom[idx].add_col = ac
+				draw_ff_button(dl, ar, "Add row", .Ghost, th, .Compact, !blocked && rect_contains(ar, mx, my), false, false)
+				draw_ff_button(dl, ac, "Add column", .Ghost, th, .Compact, !blocked && rect_contains(ac, mx, my), false, false)
 				cy_after += ctrl_h
 			}
 
@@ -1822,7 +1841,7 @@ draw_or_measure_note_block :: proc(
 			if is_active_main {
 				er := Rect{col_x, cy_after + 2.0, col_w, edit_h - 4.0}
 				draw_surface(dl, er, 2, 8.0, th, 0)
-				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 10.0, er.y + 7.0, max(40.0, er.w - 20.0), pt, lh, .Mono, th.text, "Col A | Col B (↵ new row, ⌘↵ exit)", th, true, out_ime_rect)
+				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 10.0, er.y + 7.0, max(40.0, er.w - 20.0), pt, lh, .Mono, th.text, "Column | Column", th, true, out_ime_rect)
 			}
 		}
 		return total_h
@@ -1830,11 +1849,11 @@ draw_or_measure_note_block :: proc(
 	case .Math_Equation:
 		tex := is_active_main ? field_str(&ed.active_field) : b.text
 		mpt: f32 = 19.0
-		mw, masc, mdesc, mroot := words_math_measure(len(tex) > 0 ? tex : "E = mc^2", mpt)
+		mw, masc, mdesc, mroot := words_math_measure(len(tex) > 0 ? tex : " ", mpt)
 		preview_h := max(58.0, masc + mdesc + 30.0)
 		edit_h: f32 = 0.0
 		if is_active_main {
-			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 12.0, y + preview_h + 8.0, max(40.0, col_w - 24.0), pt, lh, .Mono, th.text, "\\int_0^1 x^2 \\, dx", th, false, nil) + 18.0
+			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 12.0, y + preview_h + 8.0, max(40.0, col_w - 24.0), pt, lh, .Mono, th.text, "LaTeX", th, false, nil) + 18.0
 		}
 		total_h := preview_h + edit_h
 
@@ -1847,14 +1866,17 @@ draw_or_measure_note_block :: proc(
 			old := clip_push(dl, mr)
 			mx_draw := mr.x + max(16.0, (mr.w - mw) * 0.5)
 			base_y := mr.y + (mr.h - (masc + mdesc)) * 0.5 + masc
-			mcol := len(tex) > 0 ? th.text : th.text_muted
-			math_draw_node(dl, mroot, mx_draw, base_y, mpt, mcol)
+			if len(tex) > 0 {
+				math_draw_node(dl, mroot, mx_draw, base_y, mpt, th.text)
+			} else {
+				draw_text_center(dl, "Equation", mr, sm.body_pt, th.text_muted, .Regular)
+			}
 			dl.clip = old
 
 			if is_active_main {
 				er := Rect{col_x, y + preview_h + 4.0, col_w, edit_h - 4.0}
 				draw_surface(dl, er, 2, 8.0, th, 0)
-				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 12.0, er.y + 7.0, max(40.0, er.w - 24.0), pt, lh, .Mono, th.text, "LaTeX equation… (⌘↵ exits)", th, true, out_ime_rect)
+				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 12.0, er.y + 7.0, max(40.0, er.w - 24.0), pt, lh, .Mono, th.text, "LaTeX", th, true, out_ime_rect)
 			}
 		}
 		return total_h
@@ -1862,29 +1884,33 @@ draw_or_measure_note_block :: proc(
 	return lh
 }
 
+// Fingerprint of everything a block's height depends on: content, kind, nesting, fold state and
+// column width. FNV over the text, so a reused string allocation can never alias a stale height.
+note_block_layout_key :: proc(b: ^Note_Block, width_bits: u64) -> u64 {
+	h := u64(0xcbf29ce484222325)
+	for i in 0 ..< len(b.text) do h = (h ~ u64(b.text[i])) * 0x100000001b3
+	h = (h ~ 0xff) * 0x100000001b3
+	if b.kind == .Toggle && !b.collapsed {
+		for i in 0 ..< len(b.detail) do h = (h ~ u64(b.detail[i])) * 0x100000001b3
+	}
+	h = (h ~ (u64(b.kind) | u64(b.indent) << 8 | u64(b.collapsed) << 16)) * 0x100000001b3
+	h = (h ~ width_bits) * 0x100000001b3
+	return h | 1 // never 0 (0 means "no cached height")
+}
+
 // ── Floating `/` Slash Command Menu Renderer ─────────────────────────────────
 
+// Six-dot drag grip (2 columns x 3 rows), the conventional "drag to move" mark.
 @(private = "file")
-draw_note_slash_glyph :: proc(dl: ^Draw_List, item: Note_Slash_Item, cx, cy: f32, col: Color) {
-	// Crisp, unmistakable typographic glyphs for headings/text/lists/math; official Untitled UI icons for the rest
-	badge := ""
-	#partial switch item.kind {
-	case .Paragraph:     badge = "T"
-	case .Heading_1:     badge = "H1"
-	case .Heading_2:     badge = "H2"
-	case .Heading_3:     badge = "H3"
-	case .Bulleted_List: badge = "•"
-	case .Numbered_List: badge = "1."
-	case .Code_Block:    badge = "</>"
-	case .Math_Equation: badge = "Σ"
+draw_note_grip :: proc(dl: ^Draw_List, cx, cy: f32, col: Color) {
+	d: f32 = 2.4
+	for r in 0 ..< 3 {
+		for c in 0 ..< 2 {
+			x := math.round(cx - 3.0 + f32(c) * 4.5 - d * 0.5 + 0.75)
+			y := math.round(cy - 4.5 + f32(r) * 4.5 - d * 0.5)
+			draw_rect(dl, Rect{x, y, d, d}, col, d * 0.5)
+		}
 	}
-	if len(badge) > 0 {
-		pt: f32 = (len(badge) >= 3) ? 9.5 : 11.5
-		bw := measure_text(badge, pt, .Medium)
-		draw_text_centered_y(dl, badge, cx - bw * 0.5, Rect{cx - 12.0, cy - 9.0, 24.0, 18.0}, pt, col, .Medium)
-		return
-	}
-	draw_ui_icon(dl, item.icon, cx, cy, 13.0, col)
 }
 
 @(private = "file")
@@ -1899,25 +1925,17 @@ draw_note_slash_menu :: proc(
 ) -> (over_item: bool) {
 	if !ed.slash.open do return false
 
-	pop_w: f32 = min(244.0, max(204.0, vp.w - 32.0))
+	pop_w: f32 = min(220.0, max(180.0, vp.w - 32.0))
 	q := note_slash_query_str(&ed.slash)
 	show_hdr := (ed.slash.slash_byte_pos < 0 && len(q) > 0)
 	hdr_h: f32 = show_hdr ? 28.0 : 0.0
-	item_h: f32 = 30.0
-	grp_h: f32 = 22.0
-	pad: f32 = 6.0
+	item_h: f32 = 28.0
+	pad: f32 = 5.0
 
-	// Compute exact content height & per-item top Y (for keyboard scroll-into-view!)
+	// Content height & per-item top Y (for keyboard scroll-into-view).
 	item_tops: [16]f32
 	list_content_h: f32 = pad
-	last_grp := ""
 	for i in 0 ..< ed.slash.filtered_count {
-		item := NOTE_SLASH_ITEMS[ed.slash.filtered[i]]
-		if item.group != last_grp {
-			if len(last_grp) > 0 do list_content_h += 4.0
-			list_content_h += grp_h
-			last_grp = item.group
-		}
 		if i < len(item_tops) do item_tops[i] = list_content_h
 		list_content_h += item_h
 	}
@@ -1938,7 +1956,7 @@ draw_note_slash_menu :: proc(
 		sel_top := item_tops[sel]
 		sel_bot := sel_top + item_h + pad
 		if sel_top < ed.slash.scroll_y + pad {
-			ed.slash.scroll_y = max(0.0, sel_top - grp_h - pad)
+			ed.slash.scroll_y = max(0.0, sel_top - pad)
 		} else if sel_bot > ed.slash.scroll_y + list_vis_h {
 			ed.slash.scroll_y = sel_bot - list_vis_h
 		}
@@ -1971,21 +1989,14 @@ draw_note_slash_menu :: proc(
 	defer dl.clip = list_old
 
 	cy := list_clip.y + pad - ed.slash.scroll_y
-	last_grp = ""
 	if ed.slash.filtered_count == 0 {
-		draw_text_center(dl, "No matching blocks", Rect{pr.x, cy, pr.w, 34.0}, 12.0, th.text_muted, .Regular)
+		draw_text_center(dl, "No matches", Rect{pr.x, cy, pr.w, 34.0}, 12.0, th.text_muted, .Regular)
 		return false
 	}
 
 	for i in 0 ..< ed.slash.filtered_count {
 		item := NOTE_SLASH_ITEMS[ed.slash.filtered[i]]
-		if item.group != last_grp {
-			if len(last_grp) > 0 do cy += 4.0
-			draw_text_centered_y(dl, item.group, pr.x + 12.0, Rect{pr.x, cy, pr.w, grp_h}, 10.5, th.text_muted, .Regular)
-			cy += grp_h
-			last_grp = item.group
-		}
-		ir := Rect{pr.x + 5.0, cy, pr.w - 10.0, item_h - 2.0}
+		ir := Rect{pr.x + 5.0, cy, pr.w - 10.0, item_h}
 		if i < len(ed.slash_item_rects) {
 			// Only expose hit rect while visible inside the scroll clip!
 			ed.slash_item_rects[i] = (ir.y + ir.h >= list_clip.y && ir.y <= list_clip.y + list_clip.h) ? ir : Rect{}
@@ -2000,13 +2011,10 @@ draw_note_slash_menu :: proc(
 			draw_rect(dl, ir, th.hover_fill, 7.0)
 		}
 
-		// Clean left glyph + single-line .Regular title + quiet inline shortcut
-		draw_note_slash_glyph(dl, item, ir.x + 15.0, ir.y + ir.h * 0.5, (is_sel || hov) ? th.text : th.text_muted)
-
-		tx := ir.x + 30.0
+		tx := ir.x + 10.0
 		sc_w := len(item.shortcut) > 0 ? (measure_text(item.shortcut, 10.5, .Mono) + 8.0) : 0.0
 		avail_w := max(40.0, (ir.x + ir.w - sc_w - 6.0) - tx)
-		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, 12.5, (is_sel || hov) ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, 12.5, th.text, .Regular)
 
 		if len(item.shortcut) > 0 {
 			sr := Rect{ir.x + ir.w - sc_w - 4.0, ir.y, sc_w, ir.h}
@@ -2045,26 +2053,15 @@ draw_note_editor :: proc(
 	if dl == nil || ed == nil || vp.w <= 1 || vp.h <= 1 do return false, .Arrow
 
 	// Decay transient UI flashes cleanly to 0 (0 Hz idle once settled!)
-	if ed.saved_flash_sec > 0 {
-		ed.saved_flash_sec = max(0.0, ed.saved_flash_sec - dt)
-		anim = true
-	}
-	if ed.agent_sync_flash_sec > 0 {
-		ed.agent_sync_flash_sec = max(0.0, ed.agent_sync_flash_sec - dt)
-		anim = true
-	}
+	// Saved / agent-sync flashes are not drawn, so they decay without requesting frames.
+	ed.saved_flash_sec = max(0.0, ed.saved_flash_sec - dt)
+	ed.agent_sync_flash_sec = max(0.0, ed.agent_sync_flash_sec - dt)
 	if ed.copied_code_flash > 0 {
 		ed.copied_code_flash = max(0.0, ed.copied_code_flash - dt)
 		anim = true
 	}
-	if ed.copied_md_flash > 0 {
-		ed.copied_md_flash = max(0.0, ed.copied_md_flash - dt)
-		anim = true
-	}
-	if ed.export_flash > 0 {
-		ed.export_flash = max(0.0, ed.export_flash - dt)
-		anim = true
-	}
+	ed.copied_md_flash = max(0.0, ed.copied_md_flash - dt)
+	ed.export_flash = max(0.0, ed.export_flash - dt)
 
 	old_vp_clip := clip_push(dl, vp)
 	defer dl.clip = old_vp_clip
@@ -2094,16 +2091,16 @@ draw_note_editor :: proc(
 	ed.content_x = col_x
 	ed.content_w = col_w
 
-	// Reset cached hit rects for this frame
+	// Reset cached hit rects for this frame (heights stay cached).
 	ed.block_rect_count = 0
-	for i in 0 ..< min(len(ed.doc.blocks), len(ed.block_rects)) {
-		ed.check_rects[i] = {}
-		ed.plus_rects[i] = {}
-		ed.handle_rects[i] = {}
-		ed.copy_code_rects[i] = {}
-		ed.table_add_row_r[i] = {}
-		ed.table_add_col_r[i] = {}
-		ed.detail_rects[i] = {}
+	if len(ed.geom) < len(ed.doc.blocks) do resize(&ed.geom, len(ed.doc.blocks))
+	for i in 0 ..< len(ed.doc.blocks) {
+		ed.geom[i].check = {}
+		ed.geom[i].handle = {}
+		ed.geom[i].copy_code = {}
+		ed.geom[i].add_row = {}
+		ed.geom[i].add_col = {}
+		ed.geom[i].detail = {}
 	}
 
 	body_clip_old := clip_push(dl, body_vp)
@@ -2116,25 +2113,30 @@ draw_note_editor :: proc(
 	title_w := max(80.0, col_w)
 	title_h: f32
 	if ed.editing_title && focused {
-		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, 30.0, 38.0, .Semibold, th.text, "Untitled", th, true, out_ime_rect)
+		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, NOTE_TITLE_PT, NOTE_TITLE_LH, .Semibold, th.text, NOTE_UNTITLED, th, true, out_ime_rect)
 	} else {
-		disp_title := len(ed.doc.title) > 0 ? ed.doc.title : "Untitled"
-		tcol := (len(ed.doc.title) > 0 && ed.doc.title != "Untitled note" && ed.doc.title != "Untitled Note") ? th.text : th.text_muted
-		title_h = max(38.0, draw_text_wrapped(dl, disp_title, title_x, y, title_w, 30.0, 38.0, tcol, .Semibold))
+		untitled := note_title_is_default(ed.doc.title)
+		disp_title := untitled ? NOTE_UNTITLED : ed.doc.title
+		title_h = max(NOTE_TITLE_LH, draw_text_wrapped(dl, disp_title, title_x, y, title_w, NOTE_TITLE_PT, NOTE_TITLE_LH, untitled ? th.text_muted : th.text, .Semibold))
 	}
 
-	ed.title_r = Rect{col_x, y, col_w, max(38.0, title_h)}
+	ed.title_r = Rect{col_x, y, col_w, max(NOTE_TITLE_LH, title_h)}
 	if !blocked && rect_contains(body_vp, mx, my) && rect_contains(ed.title_r, mx, my) && !ed.slash.open {
 		cursor = .IBeam
 	}
 
-	y += ed.title_r.h + 18.0
+	y += ed.title_r.h + 14.0
 
 	// ── 4. Render All Blocks + Left-Margin Notion Hover Handles ──────────────
 	new_hovered := -1
 	num_counters: [5]int
-	max_draw_blocks := min(len(ed.doc.blocks), len(ed.block_rects))
+	max_draw_blocks := len(ed.doc.blocks)
 	ed.block_rect_count = max_draw_blocks
+	width_bits := u64(transmute(u32)col_w) | u64(transmute(u32)sm.body_pt) << 32
+	// Blocks outside this band are laid out from their cached height and never drawn, so a long
+	// note costs the same per frame as a short one (the active block is always measured live).
+	vis_top := body_vp.y - 40.0
+	vis_bot := body_vp.y + body_vp.h + 40.0
 
 	for i in 0 ..< max_draw_blocks {
 		b := &ed.doc.blocks[i]
@@ -2149,10 +2151,25 @@ draw_note_editor :: proc(
 		}
 		num_lbl := (b.kind == .Numbered_List) ? num_counters[clamp(b.indent, 0, 4)] : 1
 
-		// Pre-measure or draw block
-		blk_h := draw_or_measure_note_block(dl, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, blocked || ed.slash.open, focused, out_ime_rect)
+		g := &ed.geom[i]
+		is_live := focused && !ed.editing_title && ed.active_block_idx == i
+		blk_h: f32
+		if !is_live && g.key != 0 && (y > vis_bot || y + g.h < vis_top) && g.key == note_block_layout_key(b, width_bits) {
+			blk_h = g.h
+		} else if !is_live && (y > vis_bot) {
+			// Offscreen below: measure once without drawing.
+			blk_h = draw_or_measure_note_block(nil, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, true, focused, nil)
+			g.h, g.key = blk_h, note_block_layout_key(b, width_bits)
+		} else {
+			blk_h = draw_or_measure_note_block(dl, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, blocked || ed.slash.open, focused, out_ime_rect)
+			if is_live {
+				g.key = 0
+			} else {
+				g.h, g.key = blk_h, note_block_layout_key(b, width_bits)
+			}
+		}
 		br := Rect{col_x, y, col_w, max(20.0, blk_h)}
-		ed.block_rects[i] = br
+		ed.geom[i].block = br
 
 		// Hover row band includes left-margin handle gutter so moving mouse onto `+` / `⋮⋮` never flickers!
 		hover_band := Rect{col_x - gutter_w, y - 2.0, col_w + gutter_w, br.h + 4.0}
@@ -2160,38 +2177,33 @@ draw_note_editor :: proc(
 			new_hovered = i
 		}
 
-		// Draw left-margin `+` and `⋮⋮` handles for hovered, active, or dragged block
-		show_handles := (new_hovered == i) || (ed.hovered_block_idx == i) || (ed.active_block_idx == i && focused) || (ed.drag_active && ed.drag_src_idx == i)
+		// One drag grip in the margin, only under the pointer (or while dragging). Inserting a block
+		// is `/` or Enter, so there is no separate `+` button.
+		show_handles := (new_hovered == i) || (ed.drag_active && ed.drag_src_idx == i)
 		if show_handles && br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
-			hy := br.y + min(11.0, br.h * 0.5) - 10.0
-			plus_r := Rect{col_x - 44.0, hy, 20.0, 20.0}
-			hand_r := Rect{col_x - 22.0, hy, 20.0, 20.0}
-			ed.plus_rects[i] = plus_r
-			ed.handle_rects[i] = hand_r
-
-			p_hov := !blocked && !ed.slash.open && rect_contains(plus_r, mx, my)
+			pt0, lh0, _ := note_block_typography(b.kind, sm)
+			_ = pt0
+			hy := br.y + min(lh0, br.h) * 0.5 - 10.0
+			if b.kind == .Callout || b.kind == .Code_Block || b.kind == .Math_Equation do hy = br.y + 4.0
+			hand_r := Rect{col_x - 24.0, hy, 18.0, 20.0}
+			ed.geom[i].handle = hand_r
 			h_hov := !blocked && !ed.slash.open && rect_contains(hand_r, mx, my)
-			if p_hov {
-				draw_rect(dl, plus_r, th.hover_fill, 5.0)
-				cursor = .Pointer
-			}
 			if h_hov || (ed.drag_active && ed.drag_src_idx == i) {
-				draw_rect(dl, hand_r, th.hover_fill, 5.0)
+				draw_rect(dl, hand_r, th.hover_fill, 4.0)
 				cursor = .Pointer
 			}
-			draw_ui_icon(dl, .Plus, plus_r.x + 10.0, plus_r.y + 10.0, 12.5, p_hov ? th.text : th.text_muted)
-			draw_ui_icon(dl, .Chevron_Selector_Vertical, hand_r.x + 10.0, hand_r.y + 10.0, 12.5, h_hov ? th.text : th.text_muted)
+			draw_note_grip(dl, hand_r.x + hand_r.w * 0.5, hand_r.y + hand_r.h * 0.5, h_hov ? th.text_secondary : th.text_muted)
 		}
 
 		// Cursor feedback for interactive targets inside block
 		if !blocked && !ed.slash.open && rect_contains(body_vp, mx, my) {
-			if ed.check_rects[i].w > 0 && rect_contains(ed.check_rects[i], mx, my) {
+			if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, mx, my) {
 				cursor = .Pointer
-			} else if ed.copy_code_rects[i].w > 0 && rect_contains(ed.copy_code_rects[i], mx, my) {
+			} else if ed.geom[i].copy_code.w > 0 && rect_contains(ed.geom[i].copy_code, mx, my) {
 				cursor = .Pointer
-			} else if ed.table_add_row_r[i].w > 0 && rect_contains(ed.table_add_row_r[i], mx, my) {
+			} else if ed.geom[i].add_row.w > 0 && rect_contains(ed.geom[i].add_row, mx, my) {
 				cursor = .Pointer
-			} else if ed.table_add_col_r[i].w > 0 && rect_contains(ed.table_add_col_r[i], mx, my) {
+			} else if ed.geom[i].add_col.w > 0 && rect_contains(ed.geom[i].add_col, mx, my) {
 				cursor = .Pointer
 			} else if b.kind != .Divider && rect_contains(br, mx, my) {
 				cursor = .IBeam
@@ -2204,9 +2216,9 @@ draw_note_editor :: proc(
 
 	// Drag-to-reorder drop indicator line
 	if ed.drag_active && ed.drag_drop_idx >= 0 && ed.drag_drop_idx < ed.block_rect_count {
-		dr := ed.block_rects[ed.drag_drop_idx]
+		dr := ed.geom[ed.drag_drop_idx].block
 		line_y := (ed.drag_drop_idx > ed.drag_src_idx) ? (dr.y + dr.h + 1.0) : (dr.y - 2.0)
-		accent := rgba_hex(0x2383E2)
+		accent := th.focus_ring
 		draw_rect(dl, Rect{col_x, line_y, col_w, 2.0}, accent, 1.0)
 		draw_rect(dl, Rect{col_x - 3.0, line_y - 2.5, 7.0, 7.0}, accent, 3.5)
 		cursor = .Pointer
