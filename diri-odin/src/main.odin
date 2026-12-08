@@ -574,7 +574,7 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	seam_x := (side == .Left) ? (sheet_x - 4.0) : (sheet_x + sheet_w - 4.0)
 	seam_r := Rect{seam_x, SHELL_INSET + 12, 8.0, max(0, height - SHELL_INSET * 2 - 24)}
 
-	sb_top_y := 52.0 * (1.0 - side_t) + 16.0 * side_t
+	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
 	// When Left: toggle sits at left edge of sheet (gliding clear of traffic lights on collapse).
 	// When Right: toggle sits at RIGHT edge of sheet (directly beside the right sidebar!).
 	zoom_safe := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
@@ -4052,7 +4052,7 @@ app_frame :: proc "c" (
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := diri_os_titlebar_center_y()
-	hdr_h := max(32.0, (hdr_cy - sheet.y) * 2.0)
+	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
 	sb_toggle_r := Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	ws_btn_r := Rect{
 		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet.x + sheet.w - 38.0),
