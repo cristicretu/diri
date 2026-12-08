@@ -760,7 +760,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	atts := daemon_extract_attachments(obj, context.temp_allocator)
 	if len(prompt) == 0 && len(atts) == 0 do return
 	if len(prompt) == 0 && len(atts) > 0 {
-		prompt = "Please review the attached files."
+		prompt = "Review the attached files."
 	}
 
 	req_tid := json_obj_str(obj, "thread_id", "")
@@ -1299,7 +1299,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
 		atts := daemon_extract_attachments(obj, context.temp_allocator)
 		if len(prompt) == 0 && len(atts) == 0 do return
-		if len(prompt) == 0 do prompt = "Please review the attached files."
+		if len(prompt) == 0 do prompt = "Review the attached files."
 		req_model := json_obj_str(obj, "model_id", "")
 		if len(req_model) == 0 do req_model = json_obj_str(obj, "agent", "")
 		sender_mid := json_obj_str(obj, "sender_model_id", "user")

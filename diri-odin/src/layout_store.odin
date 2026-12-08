@@ -155,6 +155,7 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "cwd", string(a.term_cwd_buf[:a.term_cwd_len]))
 		write_kv(sb, "project", string(a.term_group_path_buf[:a.term_group_path_len]))
 		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
+		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
 		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
@@ -376,6 +377,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
 	a.title_len = copy(a.title_buf[:], title)
 	a.term_resume_len = copy(a.term_resume_buf[:], resume)
+	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
 	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
 	a.id_len = len(id_str)
 	return strings.clone(id_str, context.temp_allocator)

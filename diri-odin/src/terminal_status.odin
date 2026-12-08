@@ -110,11 +110,10 @@ term_has_spinner_rune :: proc(s: string) -> bool {
 term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	if ts == nil do return
 
-	// 1. Poll foreground process name (~3 Hz when alive)
-	if ts.master_fd >= 0 && !ts.exited && (now_sec - ts.last_fg_poll_sec >= 0.35 || ts.last_fg_poll_sec == 0) {
+	// 1. Foreground program: inspected after output / input only, debounced (terminal_names.odin)
+	if term_fg_tick(ts, now_sec) {
 		ts.last_fg_poll_sec = now_sec
-		n := diri_pty_fg_process_name(ts.master_fd, raw_data(ts.fg_proc_buf[:]), i32(len(ts.fg_proc_buf)))
-		ts.fg_proc_len = int(max(0, n))
+		ts.fg_proc_len = copy(ts.fg_proc_buf[:], term_fg_program(ts))
 	}
 
 	// 2. Extract visible screen lines when dirty or periodic tick
@@ -128,7 +127,9 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 
 	// 3. Recognize active TUI agent (fg_proc -> OSC title -> screen signature -> launch preset)
 	detected := ts.launch_agent
-	if fg := term_fg_proc(ts); len(fg) > 0 {
+	if fk, fok := term_fg_agent(ts); fok {
+		detected = fk
+	} else if fg := term_fg_proc(ts); len(fg) > 0 {
 		if ak, ok := term_identify_agent_from_str(fg); ok {
 			detected = ak
 		} else if fg == "zsh" || fg == "bash" || fg == "fish" || fg == "sh" {
@@ -136,12 +137,13 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 		}
 	}
 	title := term_osc_title(ts)
-	if detected == .Shell && len(title) > 0 {
+	_, fg_known := term_fg_agent(ts)
+	if detected == .Shell && len(title) > 0 && !fg_known {
 		if ak, ok := term_identify_agent_from_str(title); ok {
 			detected = ak
 		}
 	}
-	if detected == .Shell && len(lines) > 0 {
+	if detected == .Shell && len(lines) > 0 && !fg_known {
 		_, whole_low := term_join_lower(term_region_whole_recent(lines))
 		if ak, ok := term_identify_agent_from_screen(whole_low); ok {
 			detected = ak
@@ -282,6 +284,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	}
 
 	if auth == .Process_Only {
+		if term_fg_shell_status(ts, now_sec) do return
 		// Shell / Pi / Generic: honor Braille title spinner if present, otherwise OSC 133 / OSC 9;4
 		if term_has_spinner_rune(title) {
 			term_reducer_go_working(ts, false)

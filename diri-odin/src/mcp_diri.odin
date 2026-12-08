@@ -1616,7 +1616,7 @@ mcp_tool_notes_read :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 @(private = "file")
 mcp_tool_notes_create :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	title := strings.trim_space(json_obj_str(args, "title", ""))
-	if len(title) == 0 do title = "Untitled Note"
+	if len(title) == 0 do title = "Untitled note"
 	icon := strings.trim_space(json_obj_str(args, "icon", ""))
 	project_path := strings.trim_space(json_obj_str(args, "project_path", ""))
 	md := json_obj_str(args, "markdown", "")

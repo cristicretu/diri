@@ -86,3 +86,23 @@ test_origin_key :: proc(t: ^testing.T) {
 	cfg := "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@x.com:a/b\n[remote \"origin\"]\n\turl = git@github.com:Cristi/Diri.git\n\tfetch = +refs/heads/*\n"
 	testing.expect_value(t, config_origin_url(cfg), "git@github.com:Cristi/Diri.git")
 }
+
+@(test)
+test_fg_roundtrip :: proc(t: ^testing.T) {
+	buf: [dynamic]u8
+	defer delete(buf)
+	write_fg(&buf, Fg_Info{sid = "abcd1234", pid = 42, exe = "/usr/bin/vim", argv = {"vim", "README.md"}, cwd = "/home/c/diri"})
+	typ, payload, used, st := next_frame(buf[:])
+	testing.expect_value(t, st, Parse.Ok)
+	testing.expect_value(t, typ, Msg.Fg)
+	testing.expect_value(t, used, len(buf))
+	f, ok := read_fg(payload, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, f.pid, i32(42))
+	testing.expect_value(t, f.exe, "/usr/bin/vim")
+	testing.expect_value(t, len(f.argv), 2)
+	testing.expect_value(t, f.argv[1], "README.md")
+	testing.expect_value(t, f.cwd, "/home/c/diri")
+	_, bad := read_fg(payload[:len(payload) - 3], context.temp_allocator)
+	testing.expect(t, !bad)
+}

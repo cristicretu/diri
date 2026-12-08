@@ -1628,7 +1628,7 @@ is_code_keyword :: proc(tok: string) -> bool {
 	return false
 }
 
-draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme) {
+draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0) {
 	if len(line) == 0 do return
 	col_kw  := th.dark ? Color{0.78, 0.57, 0.96, 1.0} : Color{0.53, 0.22, 0.74, 1.0}
 	col_str := th.dark ? Color{0.56, 0.84, 0.62, 1.0} : Color{0.11, 0.50, 0.25, 1.0}
@@ -1647,7 +1647,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 		   (b == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) ||
 		   (b == '-' && i + 1 < len(line) && line[i + 1] == '-' && (i + 2 == len(line) || line[i + 2] == ' ')) {
 			seg := line[i:]
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, 18.0}, limit - cx, 12.0, col_cmt, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_cmt, .Mono)
 			return
 		}
 		// String literals (`"..."`, `'...'`, `` `...` ``)
@@ -1666,8 +1666,8 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 				j += 1
 			}
 			seg := line[i:j]
-			tw := measure_text(seg, 12.0, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, 18.0}, limit - cx, 12.0, col_str, .Mono)
+			tw := measure_text(seg, pt, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_str, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1679,8 +1679,8 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 				j += 1
 			}
 			seg := line[i:j]
-			tw := measure_text(seg, 12.0, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, 18.0}, limit - cx, 12.0, col_num, .Mono)
+			tw := measure_text(seg, pt, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_num, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1693,8 +1693,8 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 			c := col_def
 			if is_code_keyword(seg) do c = col_kw
 			else if seg[0] >= 'A' && seg[0] <= 'Z' && len(seg) > 1 do c = col_typ
-			tw := measure_text(seg, 12.0, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, 18.0}, limit - cx, 12.0, c, .Mono)
+			tw := measure_text(seg, pt, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, c, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1709,8 +1709,8 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 			j += 1
 		}
 		seg := line[i:j]
-		tw := measure_text(seg, 12.0, .Mono)
-		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, 18.0}, limit - cx, 12.0, col_def, .Mono)
+		tw := measure_text(seg, pt, .Mono)
+		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_def, .Mono)
 		cx += tw
 		i = j
 	}
@@ -1727,6 +1727,7 @@ draw_words_code_block :: proc(
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
+	code_pt: f32 = 12.0,
 ) -> (copy_btn_r: Rect) {
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
@@ -1741,15 +1742,17 @@ draw_words_code_block :: proc(
 	draw_text_ellipsized(dl, hdr_lbl, r.x + 14, Rect{r.x + 14, r.y, max(0, r.w - 108), hdr_h}, max(0, r.w - 108), 11.5, th.text_muted, .Mono)
 
 	lbl := copied ? copied_lbl : copy_lbl
-	bw := max(56.0, measure_text(lbl, 11.5, .Regular) + 20.0)
-	copy_btn_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
-	hov := !blocked && rect_contains(copy_btn_r, mx, my)
-	draw_ff_button(dl, copy_btn_r, lbl, .Ghost, th, .Compact, hov, false, false)
+	if len(lbl) > 0 { // no label: a read-only preview (composer quote)
+		bw := max(56.0, measure_text(lbl, 11.5, .Regular) + 20.0)
+		copy_btn_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
+		hov := !blocked && rect_contains(copy_btn_r, mx, my)
+		draw_ff_button(dl, copy_btn_r, lbl, .Ghost, th, .Compact, hov, false, false)
+	}
 
 	cy := r.y + hdr_h + 10.0
 	for line in lines {
-		draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th)
-		cy += 18.0
+		draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th, code_pt)
+		cy += code_pt + 6.0
 	}
 	return copy_btn_r
 }
@@ -1797,9 +1800,11 @@ words_layout_or_draw_metal :: proc(
 
 		case .Code_Fence:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
-			cb_h := 34.0 + 18.0 + f32(max(1, len(clines))) * 18.0
+			cpt: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0 // 0 = default size
+			clh := cpt + 6.0
+			cb_h := 34.0 + 18.0 + f32(max(1, len(clines))) * clh
 			if dl != nil {
-				cbtn := draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked)
+				cbtn := draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt)
 				// Record copy payload + selectable code lines
 				csb: strings.Builder
 				strings.builder_init(&csb, context.temp_allocator)
@@ -1807,12 +1812,12 @@ words_layout_or_draw_metal :: proc(
 				for cl, cli in clines {
 					if cli > 0 do strings.write_byte(&csb, '\n')
 					strings.write_string(&csb, cl)
-					lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), 18.0}
-					if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, 12.0, .Mono, sel); hit {
-						draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), 18.0}, sel_col, 1.5)
+					lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
+					if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, cpt, .Mono, sel); hit {
+						draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), clh}, sel_col, 1.5)
 					}
-					words_record_run(wi, lr, cl, 12.0, .Mono)
-					cy_line += 18.0
+					words_record_run(wi, lr, cl, cpt, .Mono)
+					cy_line += clh
 				}
 				words_record_copy(wi, cbtn, strings.to_string(csb))
 			}

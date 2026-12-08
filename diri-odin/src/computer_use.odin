@@ -652,7 +652,7 @@ computer_use_download_blocking :: proc(
 			cua_append_log(s, string(stderr_bytes))
 		}
 		if err != nil || !st.exited || st.exit_code != 0 {
-			cua_set_error(s, "Couldn't download the Cua driver. Check your connection and try again.")
+			cua_set_error(s, "Couldn't download. Check your connection and try again.")
 			return false
 		}
 	}
@@ -731,7 +731,7 @@ computer_use_download_blocking :: proc(
 			return false
 		}
 		if computer_use_version_older_than(parsed_ver, effective.expected_version) {
-			cua_set_error(s, fmt.tprintf("Downloaded Cua Driver %s; Diri requires >= %s.", parsed_ver, effective.expected_version))
+			cua_set_error(s, fmt.tprintf("This version (%s) is too old. Diri needs %s or newer.", parsed_ver, effective.expected_version))
 			return false
 		}
 		detected_ver = parsed_ver
@@ -917,28 +917,21 @@ computer_use_status_text :: proc(s: ^Computer_Use_State, buf: []u8) -> string {
 	if s == nil do return ""
 	switch s.status {
 	case .Not_Installed:
-		return fmt.bprintf(buf, "Not installed")
+		return fmt.bprintf(buf, "Lets agents use apps on this Mac")
 	case .Downloading:
 		pct := int(s.download_progress * 100.0 + 0.5)
 		if pct < 0 do pct = 0
 		if pct > 100 do pct = 100
-		return fmt.bprintf(buf, "Installing Cua driver… %d%%", pct)
+		return fmt.bprintf(buf, "Installing… %d%%", pct)
 	case .Ready:
-		ver := computer_use_version(s)
 		if s.accessibility == .Denied || s.screen_recording == .Denied {
-			return fmt.bprintf(buf, "Permissions needed (v%s)", len(ver) > 0 ? ver : CUA_DRIVER_TESTED_VERSION)
+			return fmt.bprintf(buf, "Needs Accessibility and Screen Recording access")
 		}
-		if s.tool_count > 0 {
-			return fmt.bprintf(buf, "Ready · v%s (%d tools)", len(ver) > 0 ? ver : CUA_DRIVER_TESTED_VERSION, s.tool_count)
-		}
-		if len(ver) > 0 {
-			return fmt.bprintf(buf, "Ready · v%s", ver)
-		}
-		return fmt.bprintf(buf, "Ready")
+		return fmt.bprintf(buf, "Agents can use apps on this Mac")
 	case .Error:
 		err := computer_use_error(s)
-		if len(err) > 0 do return fmt.bprintf(buf, "Error: %s", err)
-		return fmt.bprintf(buf, "Install failed")
+		if len(err) > 0 do return fmt.bprintf(buf, "%s", err)
+		return fmt.bprintf(buf, "Couldn't install")
 	}
 	return ""
 }
@@ -1128,5 +1121,5 @@ test_computer_use_atomic_download_and_sha256_verification :: proc(t: ^testing.T)
 	testing.expect_value(t, state.screen_recording, Permission_Grant.Denied)
 
 	sbuf: [128]u8
-	testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Permissions needed (v0.53.1)")
+	testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Needs Accessibility and Screen Recording access")
 }

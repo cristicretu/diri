@@ -608,3 +608,135 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	sbg_rebuild(app, now)
 	testing.expect_value(t, c.count, 12)
 }
+
+// ── Foreground program from the host, clone lookup, checkout menu ────────────
+
+@(test)
+test_remote_fg_report_and_clone_lookup :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	// A clone of the project on the "host", on branch feat/x.
+	clone := strings.concatenate({f.home, "/src/proj"}, context.temp_allocator)
+	_ = os.make_directory_all(strings.concatenate({clone, "/.git"}, context.temp_allocator))
+	_ = os.write_entire_file(strings.concatenate({clone, "/.git/config"}, context.temp_allocator), transmute([]u8)string("[remote \"origin\"]\n\turl = git@github.com:someone/proj.git\n"))
+	_ = os.write_entire_file(strings.concatenate({clone, "/.git/HEAD"}, context.temp_allocator), transmute([]u8)string("ref: refs/heads/feat/x\n"))
+
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+
+	// Clone lookup: Pending, then Found with its branch; an unknown repo is Missing.
+	st, _, _ := remote_repo_lookup(cn, "github.com/someone/proj")
+	testing.expect_value(t, st, Remote_Repo_State.Pending)
+	_, _, _ = remote_repo_lookup(cn, "github.com/nobody/none")
+	path, branch: string
+	for _ in 0 ..< 500 {
+		st, path, branch = remote_repo_lookup(cn, "github.com/someone/proj")
+		if st != .Pending do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, st, Remote_Repo_State.Found)
+	testing.expect_value(t, path, clone)
+	testing.expect_value(t, branch, "feat/x")
+	st2: Remote_Repo_State
+	for _ in 0 ..< 500 {
+		st2, _, _ = remote_repo_lookup(cn, "github.com/nobody/none")
+		if st2 != .Pending do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, st2, Remote_Repo_State.Missing)
+
+	// Foreground program: the holder reports `sleep 30` once the shell execs it.
+	sid := "eeee00000001"
+	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = spawn_frame(sid, {"/bin/sh", "-c", "echo go; exec /bin/sleep 30"})})
+	sv: [2]posix.FD
+	posix.socketpair(.UNIX, .STREAM, .IP, &sv)
+	remote_fd_flags(sv[0], true)
+	remote_fd_flags(sv[1], true)
+	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 80, rows = 24})
+	defer posix.close(sv[0])
+	exe: string
+	argv: []string
+	pid: i32
+	for _ in 0 ..< 500 {
+		sync.mutex_lock(&cn.mu)
+		for e in cn.fgs {
+			if e.sid == sid && strings.has_suffix(e.exe, "sleep") {
+				exe = strings.clone(e.exe, context.temp_allocator)
+				argv = make([]string, len(e.argv), context.temp_allocator)
+				for a, i in e.argv do argv[i] = strings.clone(a, context.temp_allocator)
+				pid = e.pid
+			}
+		}
+		sync.mutex_unlock(&cn.mu)
+		if len(exe) > 0 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	if len(exe) == 0 {
+		sync.mutex_lock(&cn.mu)
+		for e in cn.fgs do fmt.eprintfln("fg sid=%s exe=%s argv=%v", e.sid, e.exe, e.argv)
+		sync.mutex_unlock(&cn.mu)
+	}
+	testing.expectf(t, len(exe) > 0, "holder reported the foreground program")
+	testing.expect(t, pid > 0)
+	testing.expect_value(t, len(argv), 2)
+	if len(argv) == 2 do testing.expect_value(t, argv[1], "30")
+	// The app names the row from it like a local terminal.
+	ts := new(Term_Session)
+	defer free(ts)
+	testing.expect(t, remote_fg_apply(ts, pid, exe, argv, "/tmp", 1.0))
+	testing.expect_value(t, term_prog_name(&ts.tn.prog), "sleep")
+	testing.expect(t, !ts.tn.prog.at_shell)
+	testing.expect(t, !remote_fg_apply(ts, pid, exe, argv, "/tmp", 2.0)) // same report: no change
+}
+
+@(test)
+test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	saved := g_remote
+	defer g_remote = saved
+	g_remote = {}
+	defer {
+		delete(g_remote.hosts)
+		delete(g_remote.conns)
+	}
+	app.checkout.branch_count = 3
+	// No hosts: This Mac, Connect a host…, Local, New worktree, 3 branches.
+	L := ckm_layout(app)
+	testing.expect_value(t, L.count, 7)
+	testing.expect_value(t, L.rows[0].kind, Ckm_Kind.Machine)
+	testing.expect_value(t, L.rows[1].kind, Ckm_Kind.Connect_Host)
+	testing.expect_value(t, L.rows[2].kind, Ckm_Kind.Checkout)
+	testing.expect_value(t, ckm_initial_index(app, &L), 2)
+	for i in 1 ..< L.count do testing.expect(t, L.rows[i].y >= L.rows[i - 1].y + CKM_ROW_H)
+
+	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"}, Remote_Host_Entry{name = "gpu-box"})
+	append(&g_remote.conns, nil, nil)
+	L = ckm_layout(app)
+	testing.expect_value(t, L.count, 9)
+	// Picking a host keeps the menu open and replaces the checkout rows with the host's clone.
+	testing.expect(t, ckm_execute(app, &L, 1))
+	testing.expect_value(t, g_remote.machine, 1)
+	L = ckm_layout(app)
+	testing.expect_value(t, L.count, 5)
+	testing.expect_value(t, L.rows[4].kind, Ckm_Kind.Remote_Clone)
+	testing.expect_value(t, ckm_initial_index(app, &L), 4)
+	buf: [96]u8
+	testing.expect_value(t, ckm_pill_label(app, buf[:]), "forge") // no link: no branch claimed
+	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Server)
+	testing.expect(t, ckm_execute(app, &L, 0))
+	testing.expect_value(t, g_remote.machine, 0)
+	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Git_Branch_02)
+}
+
+@(test)
+test_settings_hosts_nav_position :: proc(t: ^testing.T) {
+	seen: [SETTINGS_TAB_COUNT]bool
+	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
+	for s in seen do testing.expect(t, s)
+	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 5)
+	testing.expect_value(t, settings_nav_pos(5), 6) // About stays last
+}

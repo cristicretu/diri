@@ -760,6 +760,7 @@ draw_sidebar_split_pill :: proc(
 			c_hov := rect_contains(cr, mx, my)
 			if c_hov do draw_rect(dl, cr, th.active_fill, 8.0)
 			draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, c_hov ? th.text : th.text_muted)
+			tip_hov(c_hov, cr, tr(app.locale, .Tip_Close_Pane), "", pi)
 			// Only draw title if segment still has room beside icon + close button
 			tx := seg.x + 22.0
 			tmax := (cr.x - 2.0) - tx

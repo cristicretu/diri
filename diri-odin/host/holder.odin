@@ -37,6 +37,14 @@ Holder :: struct {
 	created:   i64,
 	origin:    string,
 	frame:     [dynamic]u8,
+	// Foreground program report (fg.odin)
+	fg_due:     i64, // monotonic ms of the pending check, 0 = none
+	fg_checked: i64,
+	fg_sig:     string,
+	fg_pid:     i32,
+	fg_exe:     string,
+	fg_argv:    [dynamic]string,
+	fg_cwd:     string,
 }
 
 g_sig_w: posix.FD = -1
@@ -167,6 +175,7 @@ holder_drain_master :: proc(h: ^Holder) {
 		seq := h.head
 		holder_ring_push(h, rd[:n])
 		if h.client >= 0 do rp.write_data(&h.cout.buf, h.sid, seq, rd[:n])
+		holder_fg_note(h)
 	}
 }
 
@@ -234,6 +243,7 @@ holder_on_frame :: proc(h: ^Holder, t: rp.Msg, payload: []u8) {
 		rp.put_str(w, "")
 		rp.end(w, s)
 		holder_queue_range(h, start)
+		holder_fg_send(h) // the program the client may have missed while detached
 		if h.exited {
 			w2, s2 := rp.begin(&h.cout.buf, .Exited)
 			rp.put_str(w2, h.sid)
@@ -244,7 +254,10 @@ holder_on_frame :: proc(h: ^Holder, t: rp.Msg, payload: []u8) {
 		_ = rp.get_str(&r)
 		_ = rp.get_u64(&r)
 		b := rp.get_bytes(&r)
-		if r.ok && h.child > 0 do write_all(h.master, b)
+		if r.ok && h.child > 0 {
+			write_all(h.master, b)
+			holder_fg_note(h)
+		}
 	case .Resize:
 		_ = rp.get_str(&r)
 		cols := rp.get_u16(&r)
@@ -351,7 +364,7 @@ holder_main :: proc() -> int {
 		pfds[2] = {fd = sp[0], events = {.IN}}
 		pfds[3] = {fd = h.client, events = {.IN}}
 		if h.client >= 0 && rp.queue_len(&h.cout) > 0 do pfds[3].events += {.OUT}
-		if posix.poll(&pfds[0], 4, -1) < 0 {
+		if posix.poll(&pfds[0], 4, holder_fg_timeout(h)) < 0 {
 			if posix.errno() == .EINTR do continue
 			return 5
 		}
@@ -364,6 +377,7 @@ holder_main :: proc() -> int {
 			if n > 0 {
 				seq := h.head
 				holder_ring_push(h, rd[:n])
+				holder_fg_note(h)
 				if h.client >= 0 {
 					rp.write_data(&h.cout.buf, h.sid, seq, rd[:n])
 					holder_flush(h)
@@ -408,6 +422,7 @@ holder_main :: proc() -> int {
 				}
 			}
 		}
+		holder_fg_check(h)
 		holder_flush(h)
 	}
 }

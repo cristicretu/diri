@@ -367,7 +367,7 @@ diff_resolve_range :: proc(cwd, thread_id: string, scope: Diff_Scope) -> (from, 
 	switch scope {
 	case .Turn:
 		n := checkpoint_latest_turn(cwd, thread_id)
-		if n <= 0 do return "", "", "", "No turn checkpoints for this thread yet"
+		if n <= 0 do return "", "", "", "No checkpoints for this session yet"
 		to = checkpoint_turn_ref(thread_id, n)
 		from = checkpoint_pre_ref(thread_id, n)
 		if _, ok := cp_resolve_commit(cwd, from); !ok do from = checkpoint_turn_ref(thread_id, n - 1)

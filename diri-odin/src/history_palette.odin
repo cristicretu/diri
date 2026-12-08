@@ -637,6 +637,7 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	esc_r := Rect{g.panel.x + g.panel.w - 42, g.panel.y + 15, 30, 22}
 	draw_rect(dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 	draw_text_center(dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+	tip(esc_r, tr(loc, .Tip_Close), "Esc")
 	draw_rect(dl, Rect{g.panel.x, g.panel.y + 50, g.panel.w, 1}, th.border)
 
 	v := &g_hist.view

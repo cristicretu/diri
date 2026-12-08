@@ -340,8 +340,8 @@ compute_launchpad_geom :: proc(
 	pill_y := home_top_y - 34.0
 	if app.checkout.is_git_repo && app.new_chat_group >= 0 {
 		cbuf: [96]u8
-		clbl := checkout_pill_label(&app.checkout, app.locale, cbuf[:])
-		cw := min(col_w * 0.44, measure_text(clbl, 11.5, .Regular) + 44.0)
+		clbl := ckm_pill_label(app, cbuf[:]) // remote_checkout.odin
+		cw := min(col_w * 0.44, measure_text(clbl, 11.5, .Regular) + 48.0) // text inset 23 + chevron 22 + rounding
 		gap_p: f32 = 8.0
 		tot_w := pw + gap_p + cw
 		sx := col_x + (col_w - tot_w) * 0.5

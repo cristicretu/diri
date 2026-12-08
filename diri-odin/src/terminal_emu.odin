@@ -216,6 +216,7 @@ Term_Session :: struct {
 	last_screen_scan:    f32,
 	dirty:               bool,
 	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
+	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
 	remote:              bool, // master_fd is a remote host link (remote.odin): no local pid, resize, or shell fallback
 }
 
@@ -558,6 +559,7 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
 	if ts == nil || ts.master_fd < 0 || len(data) == 0 do return
 	diri_fd_write_all(ts.master_fd, raw_data(data), i32(len(data)))
+	term_fg_note_input(ts)
 }
 
 term_write_str :: proc(ts: ^Term_Session, s: string) {
@@ -1374,6 +1376,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 		if trimmed != term_osc_title(ts) {
 			term_copy_buf(ts.osc_title_buf[:], &ts.osc_title_len, trimmed)
 			ts.content_seq += 1
+			ts.tn.title_set_sec = max(ts.last_output_sec, 0.001)
 		}
 
 	case 4:
@@ -1799,6 +1802,8 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	}
 
 	// Clear stale TUI agent telemetry & status so sidebar returns cleanly to Terminal
+	term_fg_note_exit(ts)
+	ts.tn = Term_Fg_State{failed = ts.tn.failed}
 	ts.exited = false
 	ts.exit_code = 0
 	ts.osc_title_len = 0

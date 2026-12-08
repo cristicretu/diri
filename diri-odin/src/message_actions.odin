@@ -135,25 +135,6 @@ msg_timestamp :: proc(msgs: []Store_Message, mi: int) -> i64 {
 	return 0
 }
 
-// "> " quote of a reply for the composer (capped so a long reply doesn't flood the draft).
-msg_quote :: proc(text: string, allocator := context.temp_allocator) -> string {
-	src := strings.trim_space(text)
-	if len(src) > 1200 {
-		cut := 1200
-		for cut > 0 && (src[cut] & 0xC0) == 0x80 do cut -= 1
-		src = strings.concatenate({src[:cut], "…"}, context.temp_allocator)
-	}
-	sb := strings.builder_make(allocator)
-	rest := src
-	for line in strings.split_lines_iterator(&rest) {
-		strings.write_string(&sb, len(line) > 0 ? "> " : ">")
-		strings.write_string(&sb, line)
-		strings.write_byte(&sb, '\n')
-	}
-	strings.write_byte(&sb, '\n')
-	return strings.to_string(sb)
-}
-
 // Which actions a message offers right now.
 msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_this, git_ok: bool, out: ^[8]Msg_Action) -> int {
 	n := 0
@@ -258,6 +239,7 @@ msg_actions_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 				if a.pend_text_n > 0 {
 					field_clear(&app.composer_field)
 					_ = field_append_text(&app.composer_field, string(a.pend_text[:a.pend_text_n]), true)
+					composer_quotes_absorb(app)
 				}
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				a.pend_tid_len = 0
@@ -450,7 +432,7 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	r := Rect{comp_r.x + 14, comp_r.y - 30, comp_r.w - 28, 26}
 	draw_surface(dl, r, 2, 9.0, th, 0)
 	draw_ui_icon(dl, .Edit_03, r.x + 14, r.y + 13, 12.0, th.text_secondary)
-	draw_text_ellipsized(dl, "Editing message · sending rewinds the thread to before it", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
+	draw_text_ellipsized(dl, "Editing · sending rewinds the session to this message", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
 	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
 	hov := !blocked && rect_contains(xr, mx, my)
 	if hov do draw_rect(dl, xr, th.hover_fill, 6.0)
@@ -496,6 +478,7 @@ clip_set :: proc(s: string) {
 msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	a := &g_msg_act
 	if a.edit_mi < 0 {
+		composer_quotes_flatten(app) // the stashed draft keeps its quotes as markdown
 		cur := field_str(&app.composer_field)
 		n := min(len(cur), len(a.edit_draft))
 		copy(a.edit_draft[:n], cur[:n])
@@ -507,6 +490,7 @@ msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	a.edit_tid_len = n
 	field_clear(&app.composer_field)
 	_ = field_append_text(&app.composer_field, text, true)
+	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 }
 
@@ -517,6 +501,7 @@ msg_edit_cancel :: proc(app: ^App_State) {
 	field_clear(&app.composer_field)
 	if a.edit_draft_n > 0 do _ = field_append_text(&app.composer_field, string(a.edit_draft[:a.edit_draft_n]), true)
 	a.edit_draft_n = 0
+	composer_quotes_absorb(app)
 }
 
 msg_edit_escape :: proc(app: ^App_State) -> bool {
@@ -551,10 +536,9 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		if len(txt) == 0 do return
 		switch act {
 		case .Sel_Quote:
-			if field_str(&app.composer_field) != "" && !strings.has_suffix(field_str(&app.composer_field), "\n") {
-				_ = field_append_text(&app.composer_field, "\n", true)
-			}
-			_ = field_append_text(&app.composer_field, msg_quote(txt), true)
+			who := ""
+			if st != nil do who = model_spec_by_id(st.model_id).label
+			_ = composer_quote_add(txt, who, true) // composer_quotes.odin
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		case .Sel_Copy:
 			clip_set(txt)
@@ -616,9 +600,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.confirm_t = 0
 		_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, restore_files = true)
 	case .Reply:
-		cur := field_str(&app.composer_field)
-		if len(cur) > 0 && !strings.has_suffix(cur, "\n") do _ = field_append_text(&app.composer_field, "\n", true)
-		_ = field_append_text(&app.composer_field, msg_quote(m.text), true)
+		_ = composer_quote_add(m.text, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false) // composer_quotes.odin
 		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Read_Aloud:
 		cvoice_toggle_read_aloud(app, st.id, mi, m.text)
@@ -731,8 +713,6 @@ test_msg_actions_availability :: proc(t: ^testing.T) {
 
 @(test)
 test_msg_quote_and_timestamp :: proc(t: ^testing.T) {
-	q := msg_quote("Line one\n\nLine two\n", context.temp_allocator)
-	testing.expect_value(t, q, "> Line one\n>\n> Line two\n\n")
 	msgs := []Store_Message{{from_user = true, text = "p"}, {from_user = false, text = "r", started_at = 1700}, {from_user = true, text = "p2"}}
 	testing.expect_value(t, msg_timestamp(msgs, 0), i64(1700)) // prompt borrows its reply's start
 	testing.expect_value(t, msg_timestamp(msgs, 1), i64(1700))

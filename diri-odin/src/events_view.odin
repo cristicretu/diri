@@ -214,7 +214,7 @@ draw_composer_approval_card :: proc(
 	// Right-side compact buttons: [Approve & Send] [Edit/Cancel] [Dismiss]
 	dis_lbl :: "Dismiss"
 	ed_lbl := is_editing ? "Cancel" : "Edit"
-	app_lbl := (pa.status == .Failed) ? "Retry Send" : "Approve & Send"
+	app_lbl := (pa.status == .Failed) ? "Try again" : "Approve and send"
 
 	dis_w := measure_text(dis_lbl, 11.0, .Regular) + 16.0
 	ed_w := measure_text(ed_lbl, 11.0, .Regular) + 16.0
@@ -229,7 +229,7 @@ draw_composer_approval_card :: proc(
 
 	title_s := len(pa.target_label) > 0 ? pa.target_label : fmt.tprintf("External %s", pa.action_kind)
 	if cnt > 1 {
-		title_s = fmt.tprintf("%s  (+%d pending)", title_s, cnt - 1)
+		title_s = fmt.tprintf("%s  (%d more)", title_s, cnt - 1)
 	}
 	title_max := max(40.0, app_r.x - (card_r.x + 24.0) - 8.0)
 	draw_text_ellipsized(dl, title_s, card_r.x + 24.0, Rect{card_r.x + 24.0, hdr_y, title_max, hdr_h}, title_max, 12.0, th.text, .Medium)
@@ -251,7 +251,7 @@ draw_composer_approval_card :: proc(
 		cur_txt := field_str(&ev_ui.edit_field)
 		pad_r := Rect{body_r.x + 10.0, body_r.y + 6.0, max(20.0, body_r.w - 20.0), max(16.0, body_r.h - 12.0)}
 		if len(cur_txt) == 0 {
-			draw_text_ellipsized(dl, "Edit draft reply before sending…", pad_r.x, pad_r, pad_r.w, 12.0, th.text_muted, .Regular)
+			draw_text_ellipsized(dl, "Edit reply…", pad_r.x, pad_r, pad_r.w, 12.0, th.text_muted, .Regular)
 		} else {
 			draw_text_wrapped(dl, cur_txt, pad_r.x, pad_r.y, pad_r.w, 12.0, 17.0, th.text, .Regular)
 		}
@@ -324,26 +324,26 @@ events_outcome_colors :: proc(outcome: string, th: ^Theme) -> (label: string, fg
 	switch outcome {
 	case "dispatched":
 		c := th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)
-		return "Dispatched", c, Color{c[0], c[1], c[2], 0.13}
+		return "Sent", c, Color{c[0], c[1], c[2], 0.13}
 	case "debounced":
 		c := th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
-		return "Debounced", c, Color{c[0], c[1], c[2], 0.13}
+		return "Merged", c, Color{c[0], c[1], c[2], 0.13}
 	case "throttled":
 		c := th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
-		return "Throttled", c, Color{c[0], c[1], c[2], 0.13}
+		return "Slowed", c, Color{c[0], c[1], c[2], 0.13}
 	case "filtered_when":
-		return "Filtered", th.text_muted, th.hover_fill
+		return "Skipped", th.text_muted, th.hover_fill
 	case "bad_signature":
 		c := rgba_hex(0xEF4444)
-		return "Bad Sig", c, Color{c[0], c[1], c[2], 0.14}
+		return "Signature failed", c, Color{c[0], c[1], c[2], 0.14}
 	case "rate_limited":
 		c := rgba_hex(0xEF4444)
-		return "Rate Limit", c, Color{c[0], c[1], c[2], 0.14}
+		return "Rate limited", c, Color{c[0], c[1], c[2], 0.14}
 	case "failed":
 		c := rgba_hex(0xEF4444)
 		return "Failed", c, Color{c[0], c[1], c[2], 0.14}
 	case:
-		return "No Route", th.text_muted, th.hover_fill
+		return "No route", th.text_muted, th.hover_fill
 	}
 }
 
@@ -352,7 +352,7 @@ events_status_colors :: proc(status: string, th: ^Theme) -> (label: string, fg: 
 	switch status {
 	case "live":
 		c := th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)
-		return "Live", c, Color{c[0], c[1], c[2], 0.14}
+		return "Connected", c, Color{c[0], c[1], c[2], 0.14}
 	case "connecting":
 		c := th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
 		return "Connecting", c, Color{c[0], c[1], c[2], 0.14}
@@ -401,7 +401,7 @@ draw_events_settings_page :: proc(
 	dot_col := snap.webhook_running ? (th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)) : th.text_muted
 	draw_rect(dl, Rect{card_r.x + 14.0, card_r.y + 16.0, 7.0, 7.0}, dot_col, 3.5)
 
-	copy_lbl := (ev_ui.copied_timer > 0) ? "Copied ✓" : "Copy URL"
+	copy_lbl := (ev_ui.copied_timer > 0) ? "Copied" : "Copy link"
 	copy_w := measure_text(copy_lbl, 11.5, .Regular) + 20.0
 	copy_r := Rect{card_r.x + card_r.w - 12.0 - copy_w, card_r.y + 8.0, copy_w, 26.0}
 	ev_ui.copy_url_r = copy_r
@@ -412,7 +412,7 @@ draw_events_settings_page :: proc(
 	url_max := max(60.0, copy_r.x - (card_r.x + 28.0) - 10.0)
 	draw_text_ellipsized(dl, hook_url, card_r.x + 28.0, Rect{card_r.x + 28.0, card_r.y + 9.0, url_max, 22.0}, url_max, 12.0, th.text, .Mono)
 
-	tip := "Loopback-only (127.0.0.1) · Tunnel externally via tailscale funnel or cloudflared -> /hook/"
+	tip := "Only this Mac can reach this link. For outside events, use a tunnel such as Tailscale Funnel or cloudflared."
 	draw_text_ellipsized(dl, tip, card_r.x + 14.0, Rect{card_r.x + 14.0, card_r.y + 36.0, card_r.w - 28.0, 18.0}, card_r.w - 28.0, 11.0, th.text_muted, .Regular)
 	y += 74.0
 
@@ -420,7 +420,7 @@ draw_events_settings_page :: proc(
 	tab_labels := [3]string{
 		fmt.tprintf("Sources (%d)", len(snap.sources)),
 		fmt.tprintf("Routes (%d)", len(snap.routes)),
-		fmt.tprintf("Event Log (%d)", len(snap.log)),
+		fmt.tprintf("Event log (%d)", len(snap.log)),
 	}
 	seg_x := px
 	seg_h: f32 = 28.0
@@ -442,7 +442,7 @@ draw_events_settings_page :: proc(
 
 	// Quick action on right side of tab strip for Routes tab
 	if ev_ui.sub_tab == 1 {
-		ar_lbl :: "+ Add Route"
+		ar_lbl :: "+ Add route"
 		ar_w := measure_text(ar_lbl, 11.5, .Medium) + 20.0
 		ar_r := Rect{px + pw - ar_w, y + 1.0, ar_w, 26.0}
 		ev_ui.add_route_r = ar_r
@@ -454,7 +454,7 @@ draw_events_settings_page :: proc(
 
 	// ── 3. Contextual Action Bar (Add Source Presets OR 1-Click Test Event) ──
 	if ev_ui.sub_tab == 0 {
-		preset_names := [9]string{"+ Slack", "+ GitHub", "+ Linear", "+ Sentry", "+ Vercel", "+ Webhook", "+ Folder", "+ Git", "+ Cmd"}
+		preset_names := [9]string{"+ Slack", "+ GitHub", "+ Linear", "+ Sentry", "+ Vercel", "+ Webhook", "+ Folder", "+ Git", "+ Command"}
 		bx := px
 		by := y
 		for i in 0 ..< 9 {
@@ -473,7 +473,7 @@ draw_events_settings_page :: proc(
 		}
 		y = by + 34.0
 	} else if ev_ui.sub_tab == 2 {
-		draw_text_centered_y(dl, "Test event:", px, Rect{px, y, 72.0, 24.0}, 11.5, th.text_muted, .Regular)
+		draw_text_centered_y(dl, "Send test:", px, Rect{px, y, 72.0, 24.0}, 11.5, th.text_muted, .Regular)
 		test_provs := [5]string{"Slack", "GitHub", "Linear", "Sentry", "Vercel"}
 		bx := px + 74.0
 		for i in 0 ..< 5 {
@@ -501,7 +501,7 @@ draw_events_settings_page :: proc(
 	switch ev_ui.sub_tab {
 	case 0: // Sources
 		if len(snap.sources) == 0 {
-			draw_text_center(dl, "No event sources configured yet. Click a preset above to add one.", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
+			draw_text_center(dl, "No sources yet", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
 			content_h = 80.0
 		} else {
 			for &s, i in snap.sources {
@@ -537,15 +537,15 @@ draw_events_settings_page :: proc(
 				// Subtitle: endpoint path, Slack socket mode, or local watch path
 				sub := ""
 				if s.kind == .Slack {
-					sub = len(s.last_error) > 0 ? fmt.tprintf("Socket Mode error: %s", s.last_error) : "Slack Socket Mode (outbound wss:// · zero tunnel)"
+					sub = len(s.last_error) > 0 ? fmt.tprintf("Slack error: %s", s.last_error) : "Connects to Slack directly, no tunnel needed"
 				} else if event_source_is_webhook_kind(s.kind) {
-					sub = fmt.tprintf("POST /hook/%s · %s", s.name, s.open ? "open" : (len(s.secret) > 0 ? "HMAC/Bearer signed" : "secret required"))
+					sub = fmt.tprintf("/hook/%s · %s", s.name, s.open ? "accepts unsigned requests" : (len(s.secret) > 0 ? "signed requests only" : "needs a secret"))
 				} else if s.kind == .Folder {
-					sub = fmt.tprintf("Watch dir: %s (%s)", len(s.path) > 0 ? s.path : "~", len(s.glob) > 0 ? s.glob : "*")
+					sub = fmt.tprintf("Watching %s (%s)", len(s.path) > 0 ? s.path : "~", len(s.glob) > 0 ? s.glob : "*")
 				} else if s.kind == .Git {
-					sub = fmt.tprintf("Git HEAD: %s", len(s.path) > 0 ? s.path : ".")
+					sub = fmt.tprintf("Watching commits in %s", len(s.path) > 0 ? s.path : ".")
 				} else if s.kind == .Command {
-					sub = fmt.tprintf("Every %ds · %d argv", max(5, s.interval_secs), len(s.command_argv))
+					sub = fmt.tprintf("Runs every %ds", max(5, s.interval_secs))
 				}
 				sub_max := max(40.0, tog_r.x - tx - 10.0)
 				draw_text_ellipsized(dl, sub, tx, Rect{tx, rr.y + 28.0, sub_max, 18.0}, sub_max, 11.0, len(s.last_error) > 0 ? rgba_hex(0xEF4444) : th.text_muted, .Regular)
@@ -562,7 +562,7 @@ draw_events_settings_page :: proc(
 
 	case 1: // Routes
 		if len(snap.routes) == 0 {
-			draw_text_center(dl, "No routes yet. Click '+ Add Route' or add a source preset to start routing events.", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
+			draw_text_center(dl, "No routes yet", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
 			content_h = 80.0
 		} else {
 			for &r, i in snap.routes {
@@ -587,23 +587,23 @@ draw_events_settings_page :: proc(
 
 				tx := rr.x + 12.0
 				title_max := max(40.0, tog_r.x - tx - 14.0)
-				hdr_s := fmt.tprintf("%s   (%s -> %s)", r.name, r.source_name, r.event_glob)
+				hdr_s := fmt.tprintf("%s · %s → %s", r.name, r.source_name, r.event_glob)
 				draw_text_ellipsized(dl, hdr_s, tx, Rect{tx, rr.y + 7.0, title_max, 20.0}, title_max, 12.5, th.text, .Medium)
 
 				// Badges row: routing mode + approval policy + timing + when summary
 				bx := tx
 				by := rr.y + 32.0
-				rm_lbl := (r.routing_mode == .Thread_Keyed) ? "Thread-Keyed" : "Shared"
+				rm_lbl := (r.routing_mode == .Thread_Keyed) ? "Per thread" : "Shared"
 				bx += draw_events_chip(dl, bx, by, rm_lbl, th.text_secondary, th.hover_fill, th.border) + 5.0
 				ap_lbl := (r.approval_policy == .Review_Before_Send) ? "Review" : "Auto"
 				ap_col := (r.approval_policy == .Review_Before_Send) ? (th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)) : (th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669))
 				bx += draw_events_chip(dl, bx, by, ap_lbl, ap_col, Color{ap_col[0], ap_col[1], ap_col[2], 0.12}, {}) + 5.0
 
 				if r.debounce_ms > 0 {
-					bx += draw_events_chip(dl, bx, by, fmt.tprintf("deb %dms", r.debounce_ms), th.text_muted, th.hover_fill, {}) + 5.0
+					bx += draw_events_chip(dl, bx, by, fmt.tprintf("Merges within %d ms", r.debounce_ms), th.text_muted, th.hover_fill, {}) + 5.0
 				}
 				if r.throttle_ms > 0 {
-					bx += draw_events_chip(dl, bx, by, fmt.tprintf("thr %dms", r.throttle_ms), th.text_muted, th.hover_fill, {}) + 5.0
+					bx += draw_events_chip(dl, bx, by, fmt.tprintf("At most every %d ms", r.throttle_ms), th.text_muted, th.hover_fill, {}) + 5.0
 				}
 				if len(r.when_conds) > 0 {
 					wc0 := r.when_conds[0]
@@ -628,7 +628,7 @@ draw_events_settings_page :: proc(
 
 	case 2: // Event Log
 		if len(snap.log) == 0 {
-			draw_text_center(dl, "No events recorded yet. Click a Test Event button above to run a live synthetic event.", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
+			draw_text_center(dl, "No events yet", Rect{vp.x, vp.y + 24.0, vp.w, 28.0}, 12.5, th.text_muted, .Regular)
 			content_h = 80.0
 		} else {
 			for &e, i in snap.log {
@@ -654,7 +654,7 @@ draw_events_settings_page :: proc(
 
 				top_s := fmt.tprintf("%s · %s", e.source, e.event_type)
 				if len(e.route_name) > 0 {
-					top_s = fmt.tprintf("%s -> %s", top_s, e.route_name)
+					top_s = fmt.tprintf("%s → %s", top_s, e.route_name)
 				}
 				top_max := max(40.0, rp_r.x - (tx + cw + 8.0) - 8.0)
 				draw_text_ellipsized(dl, top_s, tx + cw + 8.0, Rect{tx + cw + 8.0, rr.y + 6.0, top_max, 20.0}, top_max, 12.0, th.text, .Regular)
@@ -707,7 +707,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			bot_token = strings.clone("${SLACK_BOT_TOKEN}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("Slack Mentions"),
+			name            = strings.clone("Slack mentions"),
 			enabled         = true,
 			source_name     = strings.clone("slack"),
 			event_glob      = strings.clone("app_mention"),
@@ -723,7 +723,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			api_token = strings.clone("${GITHUB_TOKEN}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("GitHub PRs & Comments"),
+			name            = strings.clone("GitHub pull requests and comments"),
 			enabled         = true,
 			source_name     = strings.clone("github"),
 			event_glob      = strings.clone("pull_request.*"),
@@ -739,7 +739,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			api_token = strings.clone("${LINEAR_API_KEY}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("Linear Issues"),
+			name            = strings.clone("Linear issues"),
 			enabled         = true,
 			source_name     = strings.clone("linear"),
 			event_glob      = strings.clone("issue.*"),
@@ -754,7 +754,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			secret  = strings.clone("${SENTRY_CLIENT_SECRET}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("Sentry Errors"),
+			name            = strings.clone("Sentry errors"),
 			enabled         = true,
 			source_name     = strings.clone("sentry"),
 			event_glob      = strings.clone("issue.*"),
@@ -769,7 +769,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			secret  = strings.clone("${VERCEL_WEBHOOK_SECRET}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("Vercel Deploy Errors"),
+			name            = strings.clone("Vercel deploy errors"),
 			enabled         = true,
 			source_name     = strings.clone("vercel"),
 			event_glob      = strings.clone("deployment.error"),
@@ -784,7 +784,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			secret  = strings.clone("${DIRI_WEBHOOK_SECRET}"),
 		}
 		rt = Event_Route{
-			name            = strings.clone("Generic Webhook"),
+			name            = strings.clone("Webhook"),
 			enabled         = true,
 			source_name     = strings.clone("webhook"),
 			event_glob      = strings.clone("*"),
@@ -801,7 +801,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			interval_secs = 5,
 		}
 		rt = Event_Route{
-			name            = strings.clone("Inbox Folder Watcher"),
+			name            = strings.clone("Inbox folder"),
 			enabled         = true,
 			source_name     = strings.clone("inbox"),
 			event_glob      = strings.clone("folder.file_changed"),
@@ -818,7 +818,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 			interval_secs = 5,
 		}
 		rt = Event_Route{
-			name            = strings.clone("Git Commit & Branch Watcher"),
+			name            = strings.clone("Git commits and branches"),
 			enabled         = true,
 			source_name     = strings.clone("repo"),
 			event_glob      = strings.clone("git.*"),
@@ -834,7 +834,7 @@ events_make_preset_source_and_route :: proc(preset_idx: int, daemon: ^Daemon_Cli
 		}
 		append(&src.command_argv, strings.clone("/usr/bin/true"))
 		rt = Event_Route{
-			name            = strings.clone("Healthcheck Command"),
+			name            = strings.clone("Health check command"),
 			enabled         = true,
 			source_name     = strings.clone("healthcheck"),
 			event_glob      = strings.clone("command.failed"),

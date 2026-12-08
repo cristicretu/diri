@@ -138,7 +138,7 @@ note_commit_active_field :: proc(ed: ^Note_Editor_State) {
 	if ed == nil || !ed.loaded do return
 	if ed.editing_title {
 		t := strings.trim_space(field_str(&ed.title_field))
-		if len(t) == 0 do t = "Untitled Note"
+		if len(t) == 0 do t = "Untitled note"
 		if t != ed.doc.title {
 			cloned := strings.clone(t)
 			delete(ed.doc.title)
@@ -222,7 +222,7 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 
 // ── Public Lifecycle & Sync API ──────────────────────────────────────────────
 
-note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback := "Untitled Note", project_path := "") {
+note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback := "Untitled note", project_path := "") {
 	if ed == nil do return
 	if ed.loaded {
 		if ed.dirty do _ = note_save_now(ed)
@@ -2119,7 +2119,7 @@ draw_note_editor :: proc(
 		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, 30.0, 38.0, .Semibold, th.text, "Untitled", th, true, out_ime_rect)
 	} else {
 		disp_title := len(ed.doc.title) > 0 ? ed.doc.title : "Untitled"
-		tcol := (len(ed.doc.title) > 0 && ed.doc.title != "Untitled Note") ? th.text : th.text_muted
+		tcol := (len(ed.doc.title) > 0 && ed.doc.title != "Untitled note" && ed.doc.title != "Untitled Note") ? th.text : th.text_muted
 		title_h = max(38.0, draw_text_wrapped(dl, disp_title, title_x, y, title_w, 30.0, 38.0, tcol, .Semibold))
 	}
 

@@ -150,6 +150,7 @@ Agent_Thread :: struct {
 	status_connecting:    bool,
 	status_forced_unread: bool,
 	last_viewed_at:       i64,
+	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -243,7 +244,7 @@ Ctx_Menu_State :: struct {
 }
 
 agent_title :: proc(a: ^Agent_Thread, loc: Locale) -> string {
-	if a.title_len > 0 do return string(a.title_buf[:a.title_len])
+	if a.title_len > 0 do return term_title_clean(string(a.title_buf[:a.title_len]))
 	if a.has_key do return tr(loc, a.title_key)
 	return ""
 }
@@ -1258,7 +1259,7 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 			_ = split_add_session(app, new_idx, .Right)
 		}
 	case .Notes:
-		new_idx := create_note_session(app, group_idx, "", "Untitled Note")
+		new_idx := create_note_session(app, group_idx, "", "Untitled note")
 		anc := find_agent_idx_by_id(app, anchor_id)
 		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
 			app.active_agent = anc
@@ -1483,7 +1484,7 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 		a.note_id_len = nn
 	}
 	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
-	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled Note"
+	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
 	note_editor_open(&app.notes[slot], nid, tfb, proj)
 	app.note_used[slot] = true
 	a.note_slot = slot
@@ -1511,7 +1512,7 @@ find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
 	return -1
 }
 
-create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled Note", select_now: bool = true) -> int {
+create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true) -> int {
 	if app == nil || app.agent_count >= MAX_AGENTS do return -1
 	if len(note_id) > 0 {
 		if existing := find_note_agent_by_id(app, note_id); existing >= 0 {
@@ -1573,7 +1574,7 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 	id_str := fmt.bprintf(a.id_buf[:], "note-%s", eff_nid)
 	a.id_len = len(id_str)
 
-	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled Note"
+	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled note"
 	if slot >= 0 {
 		note_editor_open(&app.notes[slot], eff_nid, disp_title, proj)
 		app.note_used[slot] = true
@@ -1818,7 +1819,7 @@ app_sync_pending_daemon_split :: proc(app: ^App_State) {
 				app.agents[new_idx].title_len = tn
 			}
 		} else if kind == "note" {
-			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled Note", true)
+			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled note", true)
 		}
 		resolved_anc := find_agent_idx_by_id(app, anc_id)
 		if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
@@ -2098,17 +2099,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 			any_anim = true
 		}
 
-		// Keep sidebar & breadcrumb title synced live from OSC title — NEVER overwrite a migrated/custom title with generic agent name!
-		live_title := term_osc_title(ts)
-		if len(live_title) == 0 && a.title_len == 0 {
-			live_title = tui_agent_display_name(ts.agent_kind)
-		}
-		if len(live_title) > 0 {
-			tn := min(len(live_title), len(a.title_buf))
-			copy(a.title_buf[:tn], live_title[:tn])
-			a.title_len = tn
-			a.has_key = false
-		}
+		term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
 	}
 	return any_anim
 }
@@ -2205,6 +2196,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	// Load queued prompt + attachments back into composer cleanly!
 	field_clear(&app.composer_field)
 	_ = field_append_text(&app.composer_field, prompt_copy, true)
+	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
 	composer_clear_attachments(app)
 	for att in q.attachments {
 		_ = composer_add_attachment(app, att)
@@ -2217,10 +2209,11 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
-	prompt := prompt_in
+	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
+	composer_quotes_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
-	if len(prompt) == 0 do prompt = "Please review the attached files."
+	if len(prompt) == 0 do prompt = "Review the attached files."
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
@@ -2306,7 +2299,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.auto_scroll_chat = false
 		}
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		mentions := mention_extract_targets(prompt, context.temp_allocator)
+		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		if len(mentions) > 0 {
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:])
@@ -2978,7 +2971,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		}
 	}
 	n = remote_cmd_append(app, query, out, n)
-	if lbl := "Toggle auto-speak replies"; contains_ci(lbl, query) && n < len(out) {
+	if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
 	}
@@ -2987,14 +2980,14 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	more_tuis: [8]Launcher_Item
 	inst_n, more_n := launchers_build_tui_lists(&app.launchers, &inst_tuis, &more_tuis)
 	for i in 0 ..< inst_n {
-		lbl := fmt.tprintf("%s (TUI)", inst_tuis[i].label)
+		lbl := fmt.tprintf("%s (terminal)", inst_tuis[i].label)
 		if contains_ci(lbl, query) && n < len(out) {
 			out[n] = Cmd_Entry{kind = .Launch_Tui, agent_idx = -1, tui_agent = inst_tuis[i].tui_agent, label = lbl}
 			n += 1
 		}
 	}
 	for i in 0 ..< more_n {
-		lbl := fmt.tprintf("%s (TUI)", more_tuis[i].label)
+		lbl := fmt.tprintf("%s (terminal)", more_tuis[i].label)
 		if contains_ci(lbl, query) && n < len(out) {
 			out[n] = Cmd_Entry{kind = .Launch_Tui, agent_idx = -1, tui_agent = more_tuis[i].tui_agent, label = lbl}
 			n += 1
@@ -3088,8 +3081,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[2] = tr(loc, .Lang_ZH)
 		return 3, int(g_app.locale)
 	case .Followup_Mode:
-		out[0] = "Queue (⌘↵ steers)"
-		out[1] = "Steer (⌘↵ queues)"
+		out[0] = "Queue"
+		out[1] = "Steer"
 		return 2, g_app.followup_mode == .Steer ? 1 : 0
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
@@ -3531,6 +3524,7 @@ draw_sidebar_contents :: proc(
 			ccol := th.text_muted; ccol[3] *= 0.72
 			draw_text_right(dl, cstr, ar, 24.0, sm.cap_pt - 1.0, ccol, .Mono)
 			draw_chevron_down(dl, ar.x + ar.w - 12.0, ar.y + ar.h * 0.5, th.text_muted, app.archived_expanded)
+			tip_hov(a_hov, ar, tr(app.locale, app.archived_expanded ? .Tip_Collapse : .Tip_Expand), "", 1)
 		}
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
@@ -3545,10 +3539,12 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
 				draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(row.r, tr(app.locale, .Tip_Search), "⌘K", 0, blocked || is_floating)
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(Rect{row.r.x, row.r.y, sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
 			case .Agent:
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
@@ -3613,6 +3609,8 @@ draw_sidebar_contents :: proc(
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
 	if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
+	tip_hov(u_hov && !u_open, sg.usage_r, tr(app.locale, .Tip_Usage))
+	tip_hov(set_hov, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
 	return fast_anim, ambient_anim
 }
 
@@ -3642,7 +3640,7 @@ Settings_Geom :: struct {
 	rail_r:      Rect,
 	pane_r:      Rect,
 	close_r:     Rect,
-	nav_rects:   [6]Rect,
+	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
 	row_sel_r:   [4]Rect,
 	row_kinds:   [4]Settings_Select_Kind,
 	row_count:   int,
@@ -3658,15 +3656,15 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
-	for i in 0 ..< 6 {
-		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 84 + f32(i) * 36, rail_w - 24, 32}
+	for i in 0 ..< SETTINGS_TAB_COUNT {
+		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 84 + f32(settings_nav_pos(i)) * 36, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
 	for i in 0 ..< 4 {
-		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + f32(i) * 76, sel_w, sel_h}
+		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * 76, sel_w, sel_h}
 	}
 
 	switch app.settings_tab {
@@ -3692,6 +3690,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 3
 	case 5:
 		sg.row_count = 0 // About & Shortcuts
+	case SETTINGS_TAB_HOSTS:
+		sg.row_count = 0 // remote_settings.odin
 	}
 	return sg
 }
@@ -3715,7 +3715,7 @@ measure_chat_content_height :: proc(
 				pad_x: f32 = in_split ? 24.0 : 28.0
 				pad_y: f32 = in_split ? 16.0 : 18.0
 				gap_y: f32 = in_split ? 14.0 : 16.0
-				_, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
+				_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
 				att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 				cy += (th_h + pad_y + att_h) + gap_y
 			} else {
@@ -4019,9 +4019,8 @@ app_frame :: proc "c" (
 	proj_tgt_h := min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
 	proj_tgt_popup_r := anchor_popup(lg.project_pill_r, max(224.0, lg.project_pill_r.w + 36.0), proj_tgt_h, width, height)
 
-	checkout_item_count := 2 + g_app.checkout.branch_count
-	checkout_popup_h := min(height - 64.0, f32(checkout_item_count) * 30.0 + (g_app.checkout.branch_count > 0 ? 18.0 : 12.0))
-	checkout_popup_r := anchor_popup(lg.checkout_pill_r, max(216.0, lg.checkout_pill_r.w + 32.0), checkout_popup_h, width, height)
+	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
+	checkout_item_count := ckm.count
 
 	cmd_entries: [48]Cmd_Entry
 	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
@@ -4129,7 +4128,7 @@ app_frame :: proc "c" (
 			for &m, mi in active_live.messages {
 				if m.from_user {
 					max_bw := min(col_w * 0.74, 680.0)
-					_, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - 28.0), sm.body_pt, 22.0, .Regular)
+					_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, 22.0, .Regular)
 					att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 					cy += (th_h + 18.0 + att_h) + 16.0
 				} else {
@@ -4430,8 +4429,7 @@ app_frame :: proc "c" (
 					}
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
-						iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-						ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 							break
@@ -5113,7 +5111,7 @@ app_frame :: proc "c" (
 				} else if oid == ID_PROJECT_TARGET_MENU && idx >= 0 && int(idx) < proj_tgt_count {
 					execute_project_target_entry(&g_app, proj_tgt_entries[idx])
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
-					execute_checkout_menu_choice(&g_app, int(idx))
+					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 				}
 				continue
 			}
@@ -5215,6 +5213,7 @@ app_frame :: proc "c" (
 					if len(txt) > 0 || len(g_app.composer_attachments) > 0 do submit_prompt(&g_app, txt, false)
 					continue
 				}
+				if ev.key == .Backspace && composer_quotes_backspace(&g_app) do continue // empty input: drop last quote
 				if voice_on_user_typing(&g_app.voice) {
 					diri_os_tts_stop()
 				}
@@ -5357,11 +5356,10 @@ app_frame :: proc "c" (
 					}
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
-						iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-						ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_dismiss_top(&g_app.beh)
-							execute_checkout_menu_choice(&g_app, i)
+							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 							break
 						}
 					}
@@ -5468,6 +5466,8 @@ app_frame :: proc "c" (
 						// Handled range / metric toggle inside Usage Graphs!
 					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
 						// Handled Sources / Routes / Log actions inside Events Settings!
+					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
+						// remote_settings.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -5490,7 +5490,7 @@ app_frame :: proc "c" (
 							}
 						}
 						if !clicked_sel {
-							for ni in 0 ..< 6 {
+							for ni in 0 ..< SETTINGS_TAB_COUNT {
 								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
 									g_app.settings_tab = ni
 									if ni == 3 && g_app.client.connected {
@@ -5810,6 +5810,7 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
 				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -5828,16 +5829,7 @@ app_frame :: proc "c" (
 						trigger_overlay_entrance(&g_app)
 					}
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
-					checkout_item_count = 2 + g_app.checkout.branch_count
-					checkout_popup_h = min(height - 64.0, f32(checkout_item_count) * 30.0 + (g_app.checkout.branch_count > 0 ? 18.0 : 12.0))
-					checkout_popup_r = anchor_popup(lg.checkout_pill_r, max(216.0, lg.checkout_pill_r.w + 32.0), checkout_popup_h, width, height)
-					if behavior_open_overlay(&g_app.beh, Overlay_Layer{
-						id = ID_CHECKOUT_MENU, kind = .Dropdown,
-						bounds = checkout_popup_r, trigger_bounds = lg.checkout_pill_r,
-						roving_count = i32(checkout_item_count), roving_index = (g_app.checkout.mode == .New_Worktree) ? 1 : 0,
-					}) {
-						trigger_overlay_entrance(&g_app)
-					}
+					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
 				} else {
 					clicked_chip := false
 					for i in 0 ..< lg.row1_count {
@@ -6259,7 +6251,7 @@ app_frame :: proc "c" (
 	snav_r: Rect
 	snav_on := false
 	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
-		for ni in 0 ..< 6 {
+		for ni in 0 ..< SETTINGS_TAB_COUNT {
 			if rect_contains(set_g.nav_rects[ni], mx, my) {
 				snav_r = set_g.nav_rects[ni]
 				snav_on = true
@@ -6298,38 +6290,15 @@ app_frame :: proc "c" (
 	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
 	anim |= fluid_hover_step(&g_app.cmd_hover, dt)
 
-	// Tooltip target detection
+	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	tip_frame_begin(mx, my)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
 	g_app.tooltip.active = false
-	if !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active {
-		if rect_contains(sb_toggle_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Tip_Sidebar)
-			g_app.tooltip.anchor = sb_toggle_r
-			g_app.tooltip.active = true
-		} else if sb_visible && rect_contains(active_sg.settings_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Tip_Settings)
-			g_app.tooltip.anchor = active_sg.settings_r
-			g_app.tooltip.active = true
-		} else if sb_visible && rect_contains(active_sg.sbg.scope_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Sbg_Tip_Filter_Project)
-			g_app.tooltip.anchor = active_sg.sbg.scope_r
-			g_app.tooltip.active = true
-		} else if sb_visible {
-			for grp in 0 ..< active_sg.group_count {
-				if active_sg.group_plus_r[grp].w > 0 && rect_contains(active_sg.group_plus_r[grp], mx, my) { // zero rect = hidden plus button
-					g_app.tooltip.text = tr(g_app.locale, .Tip_New_In_Group)
-					g_app.tooltip.anchor = active_sg.group_plus_r[grp]
-					g_app.tooltip.active = true
-					break
-				}
-			}
-		}
-	}
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
-	cvoice_tooltip(&g_app.tooltip, mx, my, blocked)
+	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
-	g_app.tooltip.vis.target = g_app.tooltip.active ? 1.0 : 0.0
-	anim |= spring_step(&g_app.tooltip.vis, dt, 0.11)
+	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -6504,6 +6473,7 @@ app_frame :: proc "c" (
 				pc_hov := !blocked && rect_contains(p_close, mx, my)
 				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
 				draw_close_icon(&dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
+				tip_hov(pc_hov, p_close, tr(g_app.locale, .Tip_Close_Pane), "", pi)
 
 				// Native WKWebView Browser preview pane!
 				if pa.kind == .Browser {
@@ -6635,7 +6605,7 @@ app_frame :: proc "c" (
 						g_app.composer_followup_hit.row_count = 0
 					}
 					p_ph := active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
-					draw_ff_input_message(
+					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
 						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 						behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -6645,6 +6615,7 @@ app_frame :: proc "c" (
 						&g_app.voice, &g_app.composer_voice_hit,
 						g_app.followup_mode, p_qcnt, &g_app.composer_followup_hit,
 					)
+					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, active_running, blocked)
 				} else {
 					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
 					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
@@ -6696,6 +6667,7 @@ app_frame :: proc "c" (
 					draw_rect(&dl, ws_btn_r, th.hover_fill, 7.0)
 				}
 				draw_ui_icon(&dl, .Git_Branch_02, ws_btn_r.x + ws_btn_r.w * 0.5, ws_btn_r.y + ws_btn_r.h * 0.5, 15.0, (ws_hov || ws_open) ? th.text : th.text_muted)
+				tip_hov(ws_hov && !ws_open, ws_btn_r, tr(g_app.locale, .Tip_Workspace))
 				if ws_art_count > 0 || g_app.ws_inspect.has_pr || g_app.ws_inspect.additions > 0 || g_app.ws_inspect.deletions > 0 {
 					dot_col := (g_app.ws_inspect.pr_checks_failed > 0) ? rgba_hex(0xEF4444) : th.status_active
 					draw_rect(&dl, Rect{ws_btn_r.x + ws_btn_r.w - 7.5, ws_btn_r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
@@ -6748,6 +6720,7 @@ app_frame :: proc "c" (
 					draw_files_icon(&dl, pr.x + 13.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, 11.5)
 					draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open) ? th.text : th.text_muted, .Regular)
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, p_open)
+					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
 
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
@@ -6759,11 +6732,12 @@ app_frame :: proc "c" (
 						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
 						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
-						clbl := checkout_pill_label(&g_app.checkout, g_app.locale, cbuf[:])
+						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
 						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
 						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
+						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
 					}
 				}
 
@@ -6778,10 +6752,6 @@ app_frame :: proc "c" (
 				for i in 0 ..< lg.row2_count {
 					ch := lg.row2[i]
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
-				}
-				if g_app.prev_active_agent >= 0 && g_app.prev_active_agent < g_app.agent_count && active_si < 0 {
-					hcol := th.text_muted; hcol[3] *= 0.65
-					draw_text_center(&dl, tr(g_app.locale, .Launch_Shift_Hint), Rect{col_x, lg.hint_y, col_w, 16.0}, 11.0, hcol, .Regular)
 				}
 			} else {
 				a := &g_app.agents[g_app.active_agent]
@@ -6834,7 +6804,7 @@ app_frame :: proc "c" (
 							max_bw := min(col_w * 0.74, 680.0)
 							has_m := strings.index_byte(m.text, '@') >= 0
 							lh: f32 = has_m ? 22.0 : 20.0
-							used_w, th_h := measure_text_with_mentions(m.text, max(60.0, max_bw - 28.0), sm.body_pt, lh, .Regular)
+							used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), sm.body_pt, lh, .Regular)
 							att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
 							bw := min(max_bw, max(used_w + 28.0, len(m.attachments) > 0 ? 180.0 : 56.0))
 							bh := th_h + 18.0 + att_h
@@ -6866,11 +6836,13 @@ app_frame :: proc "c" (
 									}
 								}
 							}
+							uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+							u_body := user_bubble_body(m.text)
 							if has_m {
-								draw_text_with_mentions(&dl, m.text, br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
+								draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, th.text, &th)
 							} else {
-								user_sp := [1]Words_Span{{text = m.text}}
-								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
+								user_sp := [1]Words_Span{{text = u_body}}
+								words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + att_h + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
 							}
 							cy += bh + 16.0
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
@@ -7100,7 +7072,7 @@ app_frame :: proc "c" (
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
-			_, _, drawn_mode_r, _ := draw_ff_input_message(
+			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -7110,6 +7082,7 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
+			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
 			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
@@ -7126,7 +7099,7 @@ app_frame :: proc "c" (
 		dz := rect_inset(sheet, 10.0)
 		dz_bg := th.dark ? Color{0.10, 0.12, 0.16, 0.52} : Color{0.94, 0.96, 1.0, 0.60}
 		draw_rect(&dl, dz, dz_bg, 14.0, th.status_active, 2.0)
-		lbl := active_is_term ? "Drop files to insert path into terminal" : "Drop images or files to attach to message"
+		lbl := active_is_term ? "Drop to insert file paths" : "Drop to attach"
 		draw_text_center(&dl, lbl, dz, 15.0, th.text, .Medium)
 	}
 
@@ -7153,7 +7126,6 @@ app_frame :: proc "c" (
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
 	if !blocked {
-		draw_ff_tooltip(&dl, &g_app.tooltip, width, height, &th)
 		if g_app.split_vis.hover_split_idx >= 0 && g_app.split_vis.hover_card_sp.value > 0.01 {
 			draw_split_hover_card(&dl, g_app.split_vis.hover_split_r, g_app.split_vis.hover_split_idx, g_app.split_vis.hover_card_sp.value, width, height, &g_app, &th)
 		}
@@ -7194,6 +7166,7 @@ app_frame :: proc "c" (
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc")
 			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 
 			if cmd_count == 0 {
@@ -7272,15 +7245,16 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Section_App), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 56, set_g.rail_r.w - 32, 18}, set_g.rail_r.w - 32, 11.5, th.text_muted, .Regular)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, 16.0)
-			nav_titles := [6]string{
+			nav_titles := [SETTINGS_TAB_COUNT]string{
 				tr(g_app.locale, .Settings_General),
 				tr(g_app.locale, .Appearance),
 				"Usage",
 				"Events",
 				tr(g_app.locale, .Settings_Notifications),
 				tr(g_app.locale, .Settings_About),
+				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
 			}
-			for ni in 0 ..< 6 {
+			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
 				sel := (ni == g_app.settings_tab)
 				if sel {
@@ -7296,6 +7270,7 @@ app_frame :: proc "c" (
 				case 3: draw_ui_icon(&dl, .Switch_Horizontal_01, ix, iy, 13.5, ic)
 				case 4: draw_bell_icon(&dl, ix, iy, ic)
 				case 5: draw_info_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7304,20 +7279,13 @@ app_frame :: proc "c" (
 			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
 			if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
 			draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, c_hov ? th.text : th.text_muted)
+			tip_hov(c_hov, set_g.close_r, tr(g_app.locale, .Tip_Settings_Close), "Esc")
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			sub_titles := [6]string{
-				tr(g_app.locale, .Settings_General_Sub),
-				tr(g_app.locale, .Settings_Appearance_Sub),
-				"Costs, token history, and cache savings across your agents.",
-				"Webhooks, Slack Socket Mode, local triggers, routes, and event log.",
-				tr(g_app.locale, .Settings_Notifications_Sub),
-				tr(g_app.locale, .Settings_About_Sub),
-			}
-			tab_i := clamp(g_app.settings_tab, 0, 5)
+			tab_i := clamp(g_app.settings_tab, 0, SETTINGS_TAB_COUNT - 1)
 			draw_text_ellipsized(&dl, nav_titles[tab_i], px, Rect{px, set_g.pane_r.y + 18, pw - 36, 24}, pw - 36, 17.0, th.text, .Medium)
-			draw_text_ellipsized(&dl, sub_titles[tab_i], px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
+			if sub := settings_tab_subtitle(tab_i); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			if g_app.settings_tab == 2 {
 				g_app.settings_update_btn_r = {}
@@ -7328,6 +7296,10 @@ app_frame :: proc "c" (
 				g_app.settings_cua_btn_r = {}
 				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
 				anim |= ev_anim
+			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
 			} else if g_app.settings_tab == 5 {
 				// Clean About / Keyboard Shortcuts panel
 				shortcuts := [?]struct { l: Str_Id, k: string }{
@@ -7344,10 +7316,10 @@ app_frame :: proc "c" (
 					{.Tip_Sidebar, "⌘B"},
 					{.Cmd_Toggle_Theme, "⌘⇧L"},
 				}
-				ry := set_g.pane_r.y + 78
+				ry := set_g.pane_r.y + 78 + settings_content_shift(5)
 				for sc_item in shortcuts {
 					rr := Rect{px, ry, pw, 34}
-					draw_text_ellipsized(&dl, tr(g_app.locale, sc_item.l), px, rr, max(60, pw - 96), 12.5, th.text_secondary, .Regular)
+					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 96), 12.5, th.text_secondary, .Regular)
 					kw := max(42.0, measure_text(sc_item.k, 11.0, .Regular) + 16.0)
 					kr := Rect{px + pw - kw, ry + 5, kw, 22}
 					draw_rect(&dl, kr, th.hover_fill, 11.0, th.border, 1.0)
@@ -7359,12 +7331,12 @@ app_frame :: proc "c" (
 				ry += 10
 				ubuf: [96]u8
 				ustatus := updater_status_text(&g_app.updater, ubuf[:])
-				draw_text_ellipsized(&dl, "Software Updates", px, Rect{px, ry, max(60, pw - 148), 20}, max(60, pw - 148), 13.0, th.text, .Regular)
+				draw_text_ellipsized(&dl, "Updates", px, Rect{px, ry, max(60, pw - 148), 20}, max(60, pw - 148), 13.0, th.text, .Regular)
 				draw_text_ellipsized(&dl, ustatus, px, Rect{px, ry + 20, max(60, pw - 148), 18}, max(60, pw - 148), 11.5, th.text_muted, .Regular)
 				ub_w: f32 = 138.0
 				ub_r := Rect{px + pw - ub_w, ry + 4, ub_w, 30}
 				g_app.settings_update_btn_r = ub_r
-				ub_lbl := (g_app.updater.status == .Checking) ? "Checking…" : "Check for Updates…"
+				ub_lbl := (g_app.updater.status == .Checking) ? "Checking…" : "Check for updates…"
 				draw_ff_button(&dl, ub_r, ub_lbl, .Outline, &th, .Compact, is_top && rect_contains(ub_r, mx, my), false, false)
 			} else {
 				g_app.settings_update_btn_r = {}
@@ -7380,24 +7352,20 @@ app_frame :: proc "c" (
 					case .None:
 					case .Sidebar_Side:
 						rt = tr(g_app.locale, .Sidebar_Side)
-						rd = tr(g_app.locale, .Desc_Sidebar)
 						rv = tr(g_app.locale, g_app.sidebar_side == .Right ? .Side_Right : .Side_Left)
 					case .Language:
 						rt = tr(g_app.locale, .Language)
-						rd = tr(g_app.locale, .Desc_Language)
 						lang_keys := [3]Str_Id{.Lang_EN, .Lang_ES, .Lang_ZH}
 						rv = tr(g_app.locale, lang_keys[int(g_app.locale)])
 					case .Followup_Mode:
-						rt = "Follow-up behavior"
-						rd = "When sending while busy (⌘↵ flips, ⌘⇧↵ steers oldest, ⌥↑ edits)"
-						rv = g_app.followup_mode == .Steer ? "Steer (⌘↵ queues)" : "Queue (⌘↵ steers)"
+						rt = "Follow-up messages"
+						rd = "When you send while an agent is working"
+						rv = g_app.followup_mode == .Steer ? "Steer" : "Queue"
 					case .Theme:
-						rt = tr(g_app.locale, .Appearance)
-						rd = tr(g_app.locale, .Desc_Theme)
+						rt = tr(g_app.locale, .Theme_Mode)
 						rv = tr(g_app.locale, g_app.dark_mode ? .Theme_Dark : .Theme_Light)
 					case .Palette:
 						rt = tr(g_app.locale, .Theme_Palette)
-						rd = tr(g_app.locale, .Desc_Palette)
 						p_keys := [6]Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
 						rv = tr(g_app.locale, p_keys[int(g_app.theme_preset)])
 					case .Surface_Tint:
@@ -7406,7 +7374,6 @@ app_frame :: proc "c" (
 						rv = tr(g_app.locale, g_app.tint_surfaces ? .Val_On : .Val_Off)
 					case .Density:
 						rt = tr(g_app.locale, .Density_Label)
-						rd = tr(g_app.locale, .Desc_Density)
 						rv = tr(g_app.locale, g_app.size_tier == .Compact ? .Density_Compact : .Density_Default)
 					case .Alerts:
 						rt = tr(g_app.locale, .Notify_Alerts)
@@ -7418,14 +7385,14 @@ app_frame :: proc "c" (
 						rv = tr(g_app.locale, g_app.sounds_on ? .Val_Subtle : .Val_Off)
 					case .Auto_Speak:
 						rt = "Read replies aloud"
-						rd = "Speak each finished reply. Any reply can also be read from its hover actions."
+						rd = "Read each finished reply aloud."
 						rv = tr(g_app.locale, g_app.voice.auto_speak_enabled ? .Val_On : .Val_Off)
 					}
 
 					text_max := max(60.0, (sr.x - 16) - px)
-					ry_top := sr.y - 4.0
+					ry_top := settings_row_title_y(sr, len(rd) > 0)
 					draw_text_ellipsized(&dl, rt, px, Rect{px, ry_top, text_max, 20}, text_max, 13.5, th.text, .Regular)
-					draw_text_ellipsized(&dl, rd, px, Rect{px, ry_top + 22, text_max, 18}, text_max, 12.0, th.text_muted, .Regular)
+					if len(rd) > 0 do draw_text_ellipsized(&dl, rd, px, Rect{px, ry_top + 22, text_max, 18}, text_max, 12.0, th.text_muted, .Regular)
 					r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 					draw_ff_select_trigger(&dl, sr, rv, r_open, is_top && rect_contains(sr, mx, my), false, &th)
 					if ri < set_g.row_count - 1 {
@@ -7437,16 +7404,16 @@ app_frame :: proc "c" (
 					draw_rect(&dl, Rect{px, last_row_y - 14, pw, 1}, th.border)
 					cbuf: [96]u8
 					cstatus := computer_use_status_text(&g_app.computer_use, cbuf[:])
-					draw_text_ellipsized(&dl, "Computer Use (MCP)", px, Rect{px, last_row_y, max(60, pw - 140), 20}, max(60, pw - 140), 13.5, th.text, .Regular)
+					draw_text_ellipsized(&dl, "Computer use", px, Rect{px, last_row_y, max(60, pw - 140), 20}, max(60, pw - 140), 13.5, th.text, .Regular)
 					draw_text_ellipsized(&dl, cstatus, px, Rect{px, last_row_y + 22, max(60, pw - 140), 18}, max(60, pw - 140), 12.0, th.text_muted, .Regular)
 					cb_w: f32 = 128.0
 					cb_r := Rect{px + pw - cb_w, last_row_y + 4, cb_w, 30}
 					g_app.settings_cua_btn_r = cb_r
-					cb_lbl := "Install Driver"
+					cb_lbl := "Install"
 					switch g_app.computer_use.status {
-					case .Ready:       cb_lbl = "Ready ✓"
+					case .Ready:       cb_lbl = "Installed"
 					case .Downloading: cb_lbl = "Installing…"
-					case .Error:       cb_lbl = "Retry Install"
+					case .Error:       cb_lbl = "Try again"
 					case .Not_Installed:
 					}
 					draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
@@ -7600,7 +7567,7 @@ app_frame :: proc "c" (
 			bhov := is_top && rect_contains(btn_r, mx, my)
 			if bhov do draw_rect(&dl, btn_r, th.hover_fill, 8.0)
 			draw_ui_icon(&dl, .Bar_Chart_01, btn_r.x + 14.0, btn_r.y + 14.0, 12.5, bhov ? th.text : th.text_secondary)
-			draw_text_ellipsized(&dl, "View usage & graphs", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
+			draw_text_ellipsized(&dl, "Usage details", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
 			draw_ui_icon(&dl, .Chevron_Right, btn_r.x + btn_r.w - 12.0, btn_r.y + 14.0, 12.0, th.text_muted)
 			dl.clip = old
 
@@ -7608,39 +7575,7 @@ app_frame :: proc "c" (
 			pr := rect_scale_center(checkout_popup_r, sc)
 			draw_surface(&dl, pr, 4, 12.0, &th, 2)
 			old := clip_push(&dl, pr)
-			cur_br := checkout_selected_branch(&g_app.checkout)
-			for i in 0 ..< checkout_item_count {
-				iy := checkout_popup_r.y + 6 + f32(i) * 30 + (i >= 2 ? 6.0 : 0.0)
-				if i == 2 {
-					draw_rect(&dl, Rect{checkout_popup_r.x + 10, iy - 3.5, checkout_popup_r.w - 20, 1.0}, th.border)
-				}
-				ir := Rect{checkout_popup_r.x + 6, iy, checkout_popup_r.w - 12, 28}
-				rov := (ov.roving_index == i32(i))
-				if rov do draw_rect(&dl, ir, th.hover_fill, 8.0)
-
-				lbl := ""
-				sel := false
-				if i == 0 {
-					lbl = tr(g_app.locale, .Checkout_Local)
-					sel = (g_app.checkout.mode == .Local)
-				} else if i == 1 {
-					lbl = tr(g_app.locale, .Checkout_New_Worktree)
-					sel = (g_app.checkout.mode == .New_Worktree)
-				} else {
-					lbl = checkout_branch_at(&g_app.checkout, i - 2)
-					sel = (lbl == cur_br)
-				}
-				ic := (sel || rov) ? th.text : th.text_muted
-				if i == 0 {
-					draw_files_icon(&dl, ir.x + 15.0, ir.y + 14.0, ic, 12.5)
-				} else {
-					draw_ui_icon(&dl, .Git_Branch_02, ir.x + 15.0, ir.y + 14.0, 12.5, (i == 1 && sel) ? th.status_active : ic)
-				}
-				draw_text_ellipsized(&dl, lbl, ir.x + 28.0, ir, max(16.0, ir.w - 48.0), 12.5, (sel || rov) ? th.text : th.text_secondary, .Regular)
-				if sel {
-					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 14.0, th.text_secondary)
-				}
-			}
+			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
 			dl.clip = old
 
 
@@ -7759,7 +7694,7 @@ app_frame :: proc "c" (
 			// 4. Links found in this thread's messages; PRs show their live GitHub number, title and state.
 			draw_rect(&dl, Rect{ws_popup_r.x + 12, gy - 2, ws_popup_r.w - 24, 1.0}, th.border)
 			albl_r := Rect{ws_popup_r.x + 12, gy + 4, ws_popup_r.w - 24, 22}
-			draw_text_ellipsized(&dl, "Links in this thread", albl_r.x, albl_r, 170, 11.0, th.text_muted, .Medium)
+			draw_text_ellipsized(&dl, "Links in this session", albl_r.x, albl_r, 170, 11.0, th.text_muted, .Medium)
 			if ws_art_count > 0 {
 				cbuf: [12]u8
 				draw_text_right(&dl, fmt.bprintf(cbuf[:], "%d", ws_art_count), albl_r, 0, 11.0, th.text_muted, .Mono)
@@ -7801,6 +7736,8 @@ app_frame :: proc "c" (
 	}
 
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
+	draw_tip(&dl, width, height, &th)
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {

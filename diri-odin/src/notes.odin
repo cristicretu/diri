@@ -154,7 +154,7 @@ note_doc_init :: proc(doc: ^Note_Doc, id, title, project_path: string) {
 	now := diri_now_unix()
 	doc^ = Note_Doc{
 		id             = strings.clone(len(id) > 0 ? id : "note-1"),
-		title          = strings.clone(len(title) > 0 ? title : "Untitled Note"),
+		title          = strings.clone(len(title) > 0 ? title : "Untitled note"),
 		icon           = strings.clone("📝"),
 		project_path   = strings.clone(project_path),
 		created_at     = now,
@@ -282,7 +282,7 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 	id_s := json_obj_str(root, "id", "")
 	if len(id_s) == 0 do return false
 
-	title_s := json_obj_str(root, "title", "Untitled Note")
+	title_s := json_obj_str(root, "title", "Untitled note")
 	icon_s := json_obj_str(root, "icon", "📝")
 	if len(icon_s) == 0 do icon_s = "📝"
 	proj_s := json_obj_str(root, "project_path", "")
@@ -436,7 +436,7 @@ notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> 
 
 		append(&out, Note_Summary{
 			id           = strings.clone(id_s, allocator),
-			title        = strings.clone(json_obj_str(root, "title", "Untitled Note"), allocator),
+			title        = strings.clone(json_obj_str(root, "title", "Untitled note"), allocator),
 			icon         = strings.clone(icon_s, allocator),
 			project_path = strings.clone(json_obj_str(root, "project_path", ""), allocator),
 			last_editor  = strings.clone(editor_s, allocator),

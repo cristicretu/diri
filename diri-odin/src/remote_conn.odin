@@ -53,6 +53,7 @@ Remote_Cmd_Kind :: enum u8 {
 	Kill,
 	List,
 	Stop,
+	Repo_Find, // sid = origin key (remote_fg.odin)
 }
 
 Remote_Cmd :: struct {
@@ -113,6 +114,11 @@ Remote_Conn :: struct {
 	// Test / instrumentation counters (thread writes, tests read after joins / waits).
 	stat_connects: int,
 	stat_uploads:  int,
+	// remote_fg.odin: foreground programs and clone lookups (fgs / repos under mu; reqs thread-only)
+	fgs:       [dynamic]Remote_Fg,
+	repos:     [dynamic]Remote_Repo,
+	repo_reqs: [dynamic]string,
+	repo_sent: [dynamic]string,
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -686,6 +692,10 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 		case .List:
 			if online do append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.List))
 			delete(cmd.sid)
+		case .Repo_Find:
+			remote_repo_request(cn, cmd.sid)
+			delete(cmd.sid)
+			if online do remote_repo_flush(cn)
 		}
 	}
 }
@@ -806,6 +816,10 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 	case .Error:
 		_ = rp.get_u16(&r)
 		remote_set_err(cn, rp.get_str(&r))
+	case .Fg:
+		remote_on_fg(cn, payload)
+	case .Repo_Found:
+		remote_on_repo_found(cn, payload)
 	}
 }
 
@@ -827,6 +841,10 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 		delete(sp)
 	}
 	clear(&cn.spawns)
+	// Lookups the previous link never answered go out again.
+	for k in cn.repo_sent do append(&cn.repo_reqs, k)
+	clear(&cn.repo_sent)
+	remote_repo_flush(cn)
 	for s in cn.sess do send_attach(cn, s)
 	nonce: u64 = 0
 	buf: [64 * 1024]u8
@@ -930,11 +948,12 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 				remote_set_err(cn, "")
 				remote_set_state(cn, .Online)
 				remote_link_run(cn)
+				// Say so before reaping: a hung ssh can take a second to die.
+				if !sync.atomic_load(&cn.stop) do remote_set_state(cn, .Reconnecting)
 				_ = reap_ssh(cn)
 				for s in cn.sess do s.attached = false
 				backoff = 1000
 				if sync.atomic_load(&cn.stop) do break
-				remote_set_state(cn, .Reconnecting)
 				continue
 			}
 			cn.fails += 1
@@ -963,6 +982,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 	delete(cn.spawns)
 	delete(cn.out)
 	rp.queue_destroy(&cn.inq)
+	remote_fgs_destroy(cn)
 }
 
 // ── Small utilities ──────────────────────────────────────────────────────────

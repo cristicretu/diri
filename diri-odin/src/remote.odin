@@ -39,9 +39,11 @@ Remote_Record :: struct {
 }
 
 Remote_Term_Link :: struct {
-	app_fd: i32,
-	host:   string,
-	sid:    string,
+	app_fd:  i32,
+	host:    string,
+	sid:     string,
+	fg_seen: u32, // g_remote_fg_gen last looked at (remote_fg.odin)
+	fg_gen:  u32, // this session's Fg report last applied
 }
 
 Remote_Registry :: struct {
@@ -58,6 +60,7 @@ Remote_Registry :: struct {
 	machine:       int,             // new sessions: 0 = this Mac, i+1 = hosts[i]
 	scope_machine: int,             // sidebar filter: 0 = all, 1 = this Mac, i+2 = hosts[i]
 	origin_cache:  map[string]string,
+	checkout_pill: Rect, // last ⌘T checkout pill (headless probes click it)
 }
 
 g_remote: Remote_Registry

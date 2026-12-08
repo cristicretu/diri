@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(0)
+MINOR :: u16(1) // 1: Fg frames, branch in Repo_Found
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -41,7 +41,8 @@ Msg :: enum u8 {
 	Exited    = 15, // sid str, code i32
 	Error     = 16, // code u16, msg str
 	Repo_Find = 17, // req u32, origin key str
-	Repo_Found = 18, // req u32, path str ("" = none)
+	Repo_Found = 18, // req u32, path str ("" = none), branch str (minor >= 1; "" = detached / unknown)
+	Fg        = 19, // sid str, pid i32, exe str, argc u16, argv str..., cwd str (holder -> client, on change)
 }
 
 Err :: enum u16 {
@@ -461,4 +462,43 @@ origin_from_git_dir :: proc(git_dir: string, allocator := context.allocator) -> 
 	data, err := os.read_entire_file_from_path(strings.concatenate({git_dir, "/config"}, context.temp_allocator), context.temp_allocator)
 	if err != nil do return ""
 	return origin_key(config_origin_url(string(data)), allocator)
+}
+
+// Foreground program of a holder's PTY (minor 1). The client names the row from it.
+Fg_Info :: struct {
+	sid:  string,
+	pid:  i32,
+	exe:  string,
+	argv: []string,
+	cwd:  string,
+}
+
+FG_ARGV_MAX :: 32
+
+write_fg :: proc(buf: ^[dynamic]u8, f: Fg_Info) {
+	w, s := begin(buf, .Fg)
+	put_str(w, f.sid)
+	put_i32(w, f.pid)
+	put_str(w, f.exe)
+	n := min(len(f.argv), FG_ARGV_MAX)
+	put_u16(w, u16(n))
+	for a in f.argv[:n] do put_str(w, a)
+	put_str(w, f.cwd)
+	end(w, s)
+}
+
+// Strings point into `p`; argv is allocated with `allocator`.
+read_fg :: proc(p: []u8, allocator := context.temp_allocator) -> (f: Fg_Info, ok: bool) {
+	r := reader(p)
+	f.sid = get_str(&r)
+	f.pid = get_i32(&r)
+	f.exe = get_str(&r)
+	n := int(get_u16(&r))
+	if !r.ok || n > FG_ARGV_MAX do return
+	argv := make([]string, n, allocator)
+	for i in 0 ..< n do argv[i] = get_str(&r)
+	f.argv = argv
+	f.cwd = get_str(&r)
+	ok = r.ok && valid_sid(f.sid)
+	return
 }

@@ -81,6 +81,7 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	case .Terminal:
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
 		f.awaiting_input = a.needs_attention
+		f.failed_unseen = a.status_failed_at > 0 // non-zero exit, cleared when seen (terminal_names.odin)
 	case .Browser, .Note, .Diff:
 	}
 	f.working = a.is_thinking

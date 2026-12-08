@@ -339,6 +339,24 @@ serve_route :: proc(s: ^Serve, t: rp.Msg, payload: []u8) {
 }
 
 // A clone of the same repository under $HOME (depth <= 3, dot dirs and heavy dirs skipped).
+// Current branch of a clone from .git/HEAD ("" when detached or unreadable). Worktree .git files
+// point at their gitdir.
+repo_branch :: proc(dir: string) -> string {
+	if len(dir) == 0 do return ""
+	gd := strings.concatenate({dir, "/.git"}, context.temp_allocator)
+	if data, err := os.read_entire_file_from_path(gd, context.temp_allocator); err == nil {
+		if t := strings.trim_space(string(data)); strings.has_prefix(t, "gitdir: ") {
+			gd = t[8:]
+			if !strings.has_prefix(gd, "/") do gd = strings.concatenate({dir, "/", gd}, context.temp_allocator)
+		}
+	}
+	head, err := os.read_entire_file_from_path(strings.concatenate({gd, "/HEAD"}, context.temp_allocator), context.temp_allocator)
+	if err != nil do return ""
+	t := strings.trim_space(string(head))
+	if !strings.has_prefix(t, "ref: refs/heads/") do return ""
+	return t[len("ref: refs/heads/"):]
+}
+
 find_repo :: proc(key: string) -> string {
 	if len(key) == 0 do return ""
 	Dir :: struct {
@@ -482,7 +500,9 @@ serve_main :: proc() -> int {
 						key := rp.get_str(&r)
 						w, st2 := rp.begin(&s.out, .Repo_Found)
 						rp.put_u32(w, req)
-						rp.put_str(w, find_repo(key))
+						path := find_repo(key)
+						rp.put_str(w, path)
+						rp.put_str(w, repo_branch(path))
 						rp.end(w, st2)
 					}
 				}

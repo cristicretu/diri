@@ -435,6 +435,7 @@ Cmd_Section :: enum u8 {
 	Folder_Projects,
 	Folder_Recent,
 	Folder_Results,
+	Hosts, // remote_ui.odin: the ⌘K hosts page
 }
 
 Cmd_Layout :: struct {
@@ -454,6 +455,7 @@ cmd_entry_section :: proc(k: Cmd_Item_Kind) -> Cmd_Section {
 	case .Select_Agent:   return .Threads
 	case .Open_Message:   return .Messages
 	case .Resume_Session: return .Older
+	case .Host_Item:      return .Hosts
 	}
 	return .Actions
 }
@@ -552,6 +554,7 @@ cmd_section_label :: proc(sec: Cmd_Section, loc: Locale) -> string {
 	case .Folder_Projects: return tr(loc, .Folder_Sec_Projects)
 	case .Folder_Recent:   return tr(loc, .Folder_Sec_Recent)
 	case .Folder_Results:  return tr(loc, .Folder_Chip)
+	case .Hosts:           return rtr(loc, .Chip)
 	}
 	return ""
 }

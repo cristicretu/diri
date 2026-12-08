@@ -14,6 +14,7 @@ package diri
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 
@@ -31,6 +32,22 @@ Remote_Str :: enum {
 	Connect_To,
 	New_Shell,
 	Empty,
+	Run_On,
+	Remove,
+	Connect,
+	Settings_Sub,
+	No_Hosts,
+	Not_On,       // %s = host
+	Looking_On,   // %s = host
+	Sessions_1,
+	Sessions_N,   // %d
+	Tip_Remove,
+	Tip_Connect,
+	Tip_On,       // %s = host
+	Tip_Connecting,   // %s
+	Tip_Reconnecting, // %s
+	Tip_Offline,      // %s host, %s ssh error
+	Tip_Offline_Bare, // %s host
 }
 
 @(rodata)
@@ -49,6 +66,22 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connect_To = "Connect to",
 		.New_Shell = "new shell",
 		.Empty = "No hosts in ~/.ssh/config. Type a host name.",
+		.Run_On = "Run on",
+		.Remove = "Remove",
+		.Connect = "Connect",
+		.Settings_Sub = "Diri reaches each host over SSH and keeps a small helper in ~/.diri-odin-host there.",
+		.No_Hosts = "No hosts yet.",
+		.Not_On = "Not on %s",
+		.Looking_On = "Looking on %s…",
+		.Sessions_1 = "1 session",
+		.Sessions_N = "%d sessions",
+		.Tip_Remove = "Forget this host. Its sessions keep running there.",
+		.Tip_Connect = "Try to connect now",
+		.Tip_On = "On %s",
+		.Tip_Connecting = "Connecting to %s",
+		.Tip_Reconnecting = "Reconnecting to %s",
+		.Tip_Offline = "%s is offline: %s",
+		.Tip_Offline_Bare = "%s is offline",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
@@ -64,6 +97,22 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connect_To = "Conectar a",
 		.New_Shell = "nuevo shell",
 		.Empty = "No hay hosts en ~/.ssh/config. Escribe un nombre.",
+		.Run_On = "Ejecutar en",
+		.Remove = "Quitar",
+		.Connect = "Conectar",
+		.Settings_Sub = "Diri llega a cada host por SSH y deja un pequeño ayudante en ~/.diri-odin-host.",
+		.No_Hosts = "Aún no hay hosts.",
+		.Not_On = "No está en %s",
+		.Looking_On = "Buscando en %s…",
+		.Sessions_1 = "1 sesión",
+		.Sessions_N = "%d sesiones",
+		.Tip_Remove = "Olvidar este host. Sus sesiones siguen en marcha allí.",
+		.Tip_Connect = "Intentar conectar ahora",
+		.Tip_On = "En %s",
+		.Tip_Connecting = "Conectando con %s",
+		.Tip_Reconnecting = "Reconectando con %s",
+		.Tip_Offline = "%s sin conexión: %s",
+		.Tip_Offline_Bare = "%s sin conexión",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -79,6 +128,22 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connect_To = "连接到",
 		.New_Shell = "新建 Shell",
 		.Empty = "~/.ssh/config 中没有主机。请输入主机名。",
+		.Run_On = "运行于",
+		.Remove = "移除",
+		.Connect = "连接",
+		.Settings_Sub = "Diri 通过 SSH 连接每台主机，并在 ~/.diri-odin-host 中放置一个小助手。",
+		.No_Hosts = "还没有主机。",
+		.Not_On = "%s 上没有",
+		.Looking_On = "正在 %s 上查找…",
+		.Sessions_1 = "1 个会话",
+		.Sessions_N = "%d 个会话",
+		.Tip_Remove = "忘记此主机。其上的会话会继续运行。",
+		.Tip_Connect = "立即尝试连接",
+		.Tip_On = "在 %s 上",
+		.Tip_Connecting = "正在连接 %s",
+		.Tip_Reconnecting = "正在重新连接 %s",
+		.Tip_Offline = "%s 离线：%s",
+		.Tip_Offline_Bare = "%s 离线",
 	},
 }
 
@@ -341,6 +406,7 @@ remote_palette_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Ent
 		g_rui.typed_len = copy(g_rui.typed_buf[:], q)
 		push(out, &n, Remote_Ui_Row{kind = .Typed}, string(g_rui.typed_buf[:g_rui.typed_len]))
 	}
+	cmd_layout_build(out[:n]) // one "Hosts" header over the list
 	return n
 }
 
@@ -407,10 +473,8 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 		st := remote_host_state(h.name)
 		detail = remote_state_label(app, st)
 		dcol = remote_state_color(st, th)
-		if st == .Offline {
-			if cn := remote_host_conn(h.name); cn != nil {
-				if err := remote_conn_err(cn); len(err) > 0 do detail = strings.concatenate({detail, ": ", err}, context.temp_allocator)
-			}
+		if st != .Online {
+			tip(ir, remote_host_tip(app, h.name), "", 300 + row.idx)
 		} else if st == .Online && sel {
 			detail = rtr(app.locale, .New_Shell)
 		}
@@ -431,28 +495,48 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
 
-// Server glyph on remote rows, plus the host name and link state while the link is not healthy.
-// Draws right-aligned ending at `right`; returns the width used (0 for local rows).
-remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics) -> f32 {
+// Server glyph on remote rows, tinted by the link state; the word "offline" only when the host is
+// unreachable (the only state the user must act on). Host, state and ssh's own error live in the
+// glyph's tooltip. Draws right-aligned ending at `right`; returns the width used (0 for local rows).
+remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics, hov := false) -> f32 {
 	a := &app.agents[idx]
 	if !remote_agent_is(a) do return 0
 	host := remote_agent_host(a)
 	st := remote_host_state(host)
 	x := right
 	mid := r.y + r.h * 0.5
-	if st != .Online {
-		lbl := strings.concatenate({host, " ", remote_state_label(app, st)}, context.temp_allocator)
-		pt := sm.cap_pt - 0.5
-		lw := measure_text(lbl, pt, .Regular)
-		x -= lw
-		draw_text_centered_y(dl, lbl, x, r, pt, remote_state_color(st, th), .Regular)
-		x -= 6
-	}
 	col := remote_state_color(st, th)
 	if st == .Online do col[3] *= 0.8
+	if st == .Offline {
+		lbl := rtr(app.locale, .Offline)
+		pt := sm.cap_pt - 0.5
+		x -= measure_text(lbl, pt, .Regular)
+		draw_text_centered_y(dl, lbl, x, r, pt, col, .Regular)
+		x -= 6
+	}
 	draw_ui_icon(dl, .Server, x - 6, mid, 11.0, col)
 	x -= 14
+	tip(Rect{x, r.y, right - x, r.h}, remote_host_tip(app, host), "", idx, !hov)
 	return right - x
+}
+
+// One line: where it runs and, when it is not connected, why.
+remote_host_tip :: proc(app: ^App_State, host: string) -> string {
+	st := remote_host_state(host)
+	switch st {
+	case .Online:
+		return fmt.tprintf(rtr(app.locale, .Tip_On), host)
+	case .Connecting:
+		return fmt.tprintf(rtr(app.locale, .Tip_Connecting), host)
+	case .Reconnecting:
+		return fmt.tprintf(rtr(app.locale, .Tip_Reconnecting), host)
+	case .Offline:
+		err := ""
+		if cn := remote_host_conn(host); cn != nil do err = remote_first_line(remote_conn_err(cn))
+		if len(err) == 0 do return fmt.tprintf(rtr(app.locale, .Tip_Offline_Bare), host)
+		return fmt.tprintf(rtr(app.locale, .Tip_Offline), host, err)
+	}
+	return host
 }
 
 remote_scope_menu_extra :: proc() -> int {
@@ -512,7 +596,10 @@ remote_machine_label :: proc(app: ^App_State) -> string {
 
 remote_machine_chip_layout :: proc(app: ^App_State, lg: ^Launchpad_Geom, col_x, col_w: f32) {
 	lg.machine_pill_r = {}
-	if len(g_remote.hosts) == 0 do return
+	g_remote.checkout_pill = lg.has_checkout ? lg.checkout_pill_r : {}
+	// With a git checkout pill the machines live in its menu ("Run on"); the chip is only for
+	// projects without one.
+	if len(g_remote.hosts) == 0 || lg.has_checkout do return
 	if g_remote.machine > len(g_remote.hosts) do g_remote.machine = 0
 	mw := min(col_w * 0.34, measure_text(remote_machine_label(app), 11.5, .Regular) + 46.0)
 	x0 := lg.project_pill_r.x

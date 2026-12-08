@@ -431,7 +431,7 @@ draw_onboarding_screen :: proc(
 				draw_text_centered_y(dl, ag.name, rr.x + 34, rr, 14.0, th.text, .Regular)
 
 				if ag.ready {
-					st_lbl := fmt.tprintf("✓  %s", tr(app.locale, .Ob_Ready))
+					st_lbl := tr(app.locale, .Ob_Ready)
 					st_w := measure_text(st_lbl, 12.5, .Regular)
 					draw_text_right(dl, st_lbl, rr, 6, 12.5, th.status_active, .Regular)
 					if ag.session_count > 0 {
@@ -472,7 +472,7 @@ draw_onboarding_screen :: proc(
 					draw_agent_logo(dl, ag.logo_id, sr.x + 12, sr.y + 18, 15.0, ag.ready ? agent_brand_color(ag.logo_id, th) : th.text_muted)
 					draw_text_centered_y(dl, ag.name, sr.x + 32, sr, 13.0, ag.ready ? th.text : th.text_secondary, .Regular)
 					if ag.ready {
-						st_lbl := fmt.tprintf("✓  %s", tr(app.locale, .Ob_Ready))
+						st_lbl := tr(app.locale, .Ob_Ready)
 						st_w := measure_text(st_lbl, 12.0, .Regular)
 						draw_text_right(dl, st_lbl, sr, 6, 12.0, th.status_active, .Regular)
 						if ag.session_count > 0 {

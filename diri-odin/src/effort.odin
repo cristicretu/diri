@@ -63,7 +63,7 @@ effort_label :: proc(e: Effort_Level) -> string {
 	case .Low:     return "Low"
 	case .Medium:  return "Medium"
 	case .High:    return "High"
-	case .XHigh:   return "Extra High"
+	case .XHigh:   return "Extra high"
 	case .Max:     return "Max"
 	case .Ultra:   return "Ultra"
 	}

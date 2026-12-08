@@ -618,6 +618,7 @@ draw_browser_toolbar :: proc(
 	url_hov := !blocked && rect_contains(geom.url_r, mx, my)
 	ext_hov := !blocked && rect_contains(geom.ext_r, mx, my)
 
+	tips_browser(geom, loading, blocked)
 	draw_browser_nav_btn(dl, geom.back_r, BROWSER_ICON_BACK, can_back, back_hov, th)
 	draw_browser_nav_btn(dl, geom.fwd_r, BROWSER_ICON_FORWARD, can_fwd, fwd_hov, th)
 	if loading {
@@ -741,7 +742,7 @@ draw_browser_toolbar :: proc(
 			}
 			draw_surface(dl, card_r, 2, 14.0, th, 1)
 			draw_ui_icon(dl, .Globe_02, card_r.x + 22.0, card_r.y + 26.0, 15.0, th.text_muted)
-			draw_text_ellipsized(dl, "Unable to load page", card_r.x + 38.0, Rect{card_r.x + 38.0, card_r.y + 14.0, card_r.w - 52.0, 24.0}, card_r.w - 52.0, sm.body_pt, th.text, .Medium)
+			draw_text_ellipsized(dl, "Couldn't load page", card_r.x + 38.0, Rect{card_r.x + 38.0, card_r.y + 14.0, card_r.w - 52.0, 24.0}, card_r.w - 52.0, sm.body_pt, th.text, .Medium)
 			draw_text_wrapped(dl, err_txt, card_r.x + 18.0, card_r.y + 44.0, card_r.w - 36.0, sm.cap_pt, 16.0, th.text_secondary, .Regular)
 		}
 	}

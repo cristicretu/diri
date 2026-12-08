@@ -2773,7 +2773,7 @@ events_emit_synthetic_test :: proc(d: ^Daemon, provider_str: string, source_over
 	case .Vercel:
 		raw = `{"type":"deployment.error","payload":{"project":{"name":"diri-web"},"target":"production","deployment":{"url":"diri-web-abc123.vercel.app","meta":{"githubCommitRef":"main"}}}}`
 	case .Webhook:
-		raw = `{"event_type":"custom.ping","sender":"test-runner","title":"Synthetic Webhook Test","text":"Hello from Diri Events test button."}`
+		raw = `{"event_type":"custom.ping","sender":"test-runner","title":"Test webhook","text":"Hello from Diri Events test button."}`
 	case .Folder:
 		raw = `{"event_type":"folder.file_changed","title":"notes.md","text":"File changed: /tmp/notes.md (1024 bytes)","thread_key":"folder:test:notes.md"}`
 	case .Git:

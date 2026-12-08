@@ -593,6 +593,7 @@ draw_message_scroller_overlay :: proc(
 			bh,
 		}
 		rad := bw * 0.5
+		tip_hov(ms.jump_hovered, ms.jump_btn_r, tr(g_app.locale, .Tip_Jump_Latest))
 
 		sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
 		draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
