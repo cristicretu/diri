@@ -32,6 +32,7 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
   cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
   cua_observe: Read a compact @ref UI tree, incremental diff, or OCR vision view of a surface
   cua_act: Execute an atomic batch of click/fill/key/scroll/swipe actions and return the UI diff
+  cua_open: Open a URL, file, or app in the background without taking the person's focus
   cua_run_task: Run a multi-step goal or form fill locally via System-0/System-1 with confidence escalation
   cua_lease: Acquire or release an exclusive surface lease, spawn a background tab, or boot a simulator
   check_permissions: Check macOS Accessibility and Screen Recording permissions
@@ -40,14 +41,23 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	)
 }
 
+// Sent in `initialize`: clients put it in the model's context next to the tool list.
+MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps working on this Mac. " +
+	"Never bring an app to the front: open pages, files and apps with cua_open (it opens them behind the person's current app, " +
+	"and web pages in a background Chrome tab when Chrome allows it), never with a shell `open` command, `osascript ... activate`, " +
+	"or keyboard shortcuts that switch apps. cua_observe reads and cua_act acts on background windows directly, so there is no need " +
+	"to focus or raise anything first. Only pass foreground:true to cua_open when the person asked to see the app. " +
+	"If a tool result has a `foreground` message, tell the person which app came to the front."
+
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_list_surfaces","description":"List all available surfaces (Chrome background tabs, macOS apps like TikTok, iOS Simulators, iPhone Mirroring) with lease status.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Optional substring filter on title, app, URL, or kind"}}}},` +
-		`{"name":"cua_observe","description":"Observe a surface as a compact @ref tree, incremental structural diff, or Neural Engine OCR vision view.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"mode":{"type":"string","enum":["tree","diff","vision"]},"max_nodes":{"type":"integer"}},"required":["surface"]}},` +
-		`{"name":"cua_act","description":"Execute an atomic batch of UI actions (click, fill, key, scroll, swipe, wait) on a surface without stealing user focus, returning the resulting UI diff.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","swipe","wait"]},"ref":{"type":"integer"},"text":{"type":"string"},"key":{"type":"string"},"mods":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"dx":{"type":"number"},"dy":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"submit":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}}},"required":["surface","actions"]}},` +
+		`{"name":"cua_list_surfaces","description":"List all available surfaces (Chrome tabs, macOS app windows including background ones, iOS Simulators, iPhone Mirroring) with lease status.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Optional substring filter on title, app, URL, or kind"}}}},` +
+		`{"name":"cua_observe","description":"Read a surface as a compact @ref tree, incremental diff, or OCR vision view. Works on background and covered windows (accessibility and per-window capture); never focus or raise a window to read it.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"mode":{"type":"string","enum":["tree","diff","vision"]},"max_nodes":{"type":"integer"}},"required":["surface"]}},` +
+		`{"name":"cua_act","description":"Execute an atomic batch of UI actions (click, fill, key, scroll, swipe, wait) on a surface in the background, returning the resulting UI diff. Actions go to the target app directly, so do not activate or focus it first. If the app came to the front anyway, the result has a foreground message and the person's app was put back.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","swipe","wait"]},"ref":{"type":"integer"},"text":{"type":"string"},"key":{"type":"string"},"mods":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"dx":{"type":"number"},"dy":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"submit":{"type":"boolean"},"duration_ms":{"type":"integer"}},"required":["op"]}}},"required":["surface","actions"]}},` +
+		`{"name":"cua_open","description":"Open a web page, file, or app without taking the person's focus. Web pages open in a background Chrome tab when Chrome's debugging port is on (the result names the tab surface); otherwise the app opens behind the person's current app. Use this instead of a shell open command. Then find the window with cua_list_surfaces.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"URL or file path to open"},"app":{"type":"string","description":"Optional app: bundle id, name, or .app path"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."}}}},` +
 		`{"name":"cua_run_task","description":"Delegate a multi-step navigation or form-fill sub-goal to the local fast System-0/System-1 router. Escalates back to you if confidence drops below threshold.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"goal":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["surface","goal"]}},` +
-		`{"name":"cua_lease","description":"Acquire or release an exclusive surface lease for parallel agents, spawn an isolated background browser tab, or boot a headless iOS Simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_lease","description":"Acquire or release an exclusive surface lease for parallel agents, open a background Chrome tab (spawn_tab, never selected or raised), or boot a headless iOS Simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility and Screen Recording permissions and current daemon memory usage.","inputSchema":{"type":"object","properties":{}}}` +
 	`]}`
 }
@@ -183,7 +193,7 @@ mcp_dispatch_tool :: proc(
 
 	case "cua_observe":
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		mode_s := strings.to_lower(jstr(args, "mode", "diff"), context.temp_allocator)
 		mode := Observe_Mode.Diff
 		if mode_s == "tree" do mode = .Tree
@@ -199,7 +209,7 @@ mcp_dispatch_tool :: proc(
 
 	case "cua_act":
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		stop_ch := jbool(args, "stop_on_change", false)
 		arr_v, has_a := args["actions"]
 		if !has_a do return strings.clone("actions array is required", allocator), true
@@ -220,12 +230,21 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"error":`)
 			write_json_string(&sb, rep.error_msg)
 		}
+		if len(rep.foreground) > 0 {
+			strings.write_string(&sb, `,"foreground":`)
+			write_json_string(&sb, rep.foreground)
+		}
 		strings.write_byte(&sb, '}')
 		return strings.to_string(sb), false
 
+	case "cua_open":
+		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), jbool(args, "foreground", false), context.temp_allocator)
+		if !rep.ok do return strings.clone(rep.error, allocator), true
+		return open_report_json(rep, allocator), false
+
 	case "cua_run_task":
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		goal := jstr(args, "goal")
 		max_steps := jint(args, "max_steps", 12)
 
@@ -262,7 +281,7 @@ mcp_dispatch_tool :: proc(
 	case "cua_lease":
 		action := strings.to_lower(jstr(args, "action"), context.temp_allocator)
 		surface := jstr(args, "surface")
-		agent := jstr(args, "agent_id", "agent-0")
+		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		switch action {
 		case "acquire":
 			s, err := session_acquire(ctx.sm, surface, agent)
@@ -273,7 +292,7 @@ mcp_dispatch_tool :: proc(
 			return fmt.aprintf(`{{"ok":%s,"surface":"%s"}}`, ok ? "true" : "false", surface, allocator = allocator), false
 		case "spawn_tab":
 			url := jstr(args, "url", "about:blank")
-			info, ok := cdp_spawn_tab(url, ctx.reg.cdp_port, context.temp_allocator)
+			info, ok := cdp_spawn_background_tab(url, ctx.reg.cdp_port, context.temp_allocator)
 			if !ok do return strings.clone("could not spawn Chrome tab (is CDP or Diri Tab Bridge connected?)", allocator), true
 			_, _ = session_acquire(ctx.sm, info.id, agent)
 			return fmt.aprintf(`{{"ok":true,"surface":"%s","url":"%s"}}`, info.id, info.app_or_url, allocator = allocator), false
@@ -338,9 +357,11 @@ mcp_handle_line :: proc(
 	switch method {
 	case "initialize":
 		fmt.sbprintf(&sb,
-			`,"result":{{"protocolVersion":"%s","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"diri-cua","version":"%s"}}}}}}`,
+			`,"result":{{"protocolVersion":"%s","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"diri-cua","version":"%s"}},"instructions":`,
 			MCP_PROTO_VERSION, DIRI_CUA_VERSION,
 		)
+		write_json_string(&sb, MCP_INSTRUCTIONS)
+		strings.write_string(&sb, `}}`)
 	case "ping":
 		strings.write_string(&sb, `,"result":{}}`)
 	case "tools/list":

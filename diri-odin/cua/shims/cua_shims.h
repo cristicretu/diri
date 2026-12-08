@@ -79,10 +79,12 @@ enum {
 typedef struct {
     uint32_t agent_slot;
     uint8_t  kind;
-    float    screen_x, screen_y;
-    float    target_x, target_y, target_w, target_h;
+    uint32_t window_id;                          // target CGWindowID; 0 = use win_* below
+    float    win_x, win_y, win_w, win_h;         // target frame (CG top-left points) when window_id == 0
+    float    norm_x, norm_y;                     // action point, 0..1 within the target
+    float    target_x, target_y, target_w, target_h; // element rect, 0..1 within the target
     uint32_t rgba; // 0xRRGGBBAA
-    char     agent_label[32];
+    char     agent_label[32];                    // "" = no label
 } CuaCursorOverlayEvent;
 
 // ── Platform HAL (macOS implemented now; Linux / Windows drop into same ABI) ─
@@ -119,8 +121,40 @@ bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods);
 bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 
-// Optional GPU-composited click-through cursor overlay (CALayer + CASpringAnimation, 0% idle CPU)
-void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
+// ── Agent cursor overlay (shims/macos_cua_overlay.m) ─────────────────────────
+// One click-through, non-activating panel per lane, pinned just above the target window,
+// created on the first action and closed ~1.2 s after the last one. Needs the AppKit main
+// run loop: `diri-cua mcp` runs it on the main thread and MCP on a worker thread. Without
+// the loop (CLI `call`, tests) cursor events are dropped.
+bool    cua_hal_gui_session_available(void);
+void    cua_hal_overlay_run_main_loop(void);   // main thread only; returns after quit
+void    cua_hal_overlay_quit_main_loop(void);  // any thread
+bool    cua_hal_overlay_loop_running(void);
+void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
+int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
+// Writes JSON describing lane `slot`'s window (style, focus, mouse, sharing) into `out`.
+int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
+// Renders `lanes` cursors (pointer, ripple, label) over a synthetic window to a PNG. Any thread.
+// `rgba[i]` / `labels[i]` per lane; the first lane is frozen mid-click.
+bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
+
+// ── Background-first focus control ───────────────────────────────────────────
+
+typedef struct {
+    bool    ok;
+    int32_t pid;           // app that received the open (0 if unknown)
+    char    app_name[128];
+    char    error[160];
+} CuaOpenResult;
+
+int32_t       cua_hal_frontmost_pid(void);
+// Asks `pid` to become frontmost again; true once it is (checked for up to ~400 ms).
+bool          cua_hal_activate_pid(int32_t pid);
+// Opens a URL / file (`target`, may be "") with an optional app (bundle id, name or .app path).
+// `activate` false: LaunchServices is told not to activate, and the app's windows stay behind.
+CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate);
+bool          cua_hal_app_is_active(int32_t pid);
+int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
 
 // ── iOS Simulator HAL (Headless CoreSimulator / simctl + Vision OCR) ─────────
 

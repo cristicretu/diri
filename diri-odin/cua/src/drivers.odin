@@ -58,14 +58,26 @@ Cua_Sim_Info :: struct {
 Cua_Cursor_Overlay_Event :: struct {
 	agent_slot:  u32,
 	kind:        u8,
-	screen_x:    f32,
-	screen_y:    f32,
+	window_id:   u32, // target CGWindowID; 0 = use win_* below
+	win_x:       f32,
+	win_y:       f32,
+	win_w:       f32,
+	win_h:       f32,
+	norm_x:      f32,
+	norm_y:      f32,
 	target_x:    f32,
 	target_y:    f32,
 	target_w:    f32,
 	target_h:    f32,
 	rgba:        u32,
-	agent_label: [32]u8,
+	agent_label: [32]u8, // "" = no label
+}
+
+Cua_Open_Result :: struct {
+	ok:       bool,
+	pid:      i32,
+	app_name: [128]u8,
+	error:    [160]u8,
 }
 
 Cua_Llama_Result :: struct {
@@ -92,6 +104,18 @@ foreign cua_shims {
 	cua_hal_post_text          :: proc(pid: i32, utf8_text: cstring) -> bool ---
 	cua_hal_post_swipe         :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_cursor_overlay     :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
+	cua_hal_gui_session_available :: proc() -> bool ---
+	cua_hal_overlay_run_main_loop  :: proc() ---
+	cua_hal_overlay_quit_main_loop :: proc() ---
+	cua_hal_overlay_loop_running   :: proc() -> bool ---
+	cua_hal_overlay_window_count   :: proc() -> i32 ---
+	cua_hal_overlay_describe_lane  :: proc(slot: u32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32, rgba: [^]u32, labels: [^]cstring) -> bool ---
+	cua_hal_frontmost_pid          :: proc() -> i32 ---
+	cua_hal_activate_pid           :: proc(pid: i32) -> bool ---
+	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---
+	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
+	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
 
 	cua_sim_list               :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
 	cua_sim_boot_headless      :: proc(udid: cstring) -> bool ---
@@ -108,7 +132,6 @@ foreign cua_shims {
 	cua_llama_infer_constrained :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
 }
 
-@(private = "file")
 cstr_buf_to_string :: proc(buf: []u8) -> string {
 	for i := 0; i < len(buf); i += 1 {
 		if buf[i] == 0 do return string(buf[:i])
@@ -433,24 +456,36 @@ key_name_to_macos_keycode :: proc(key: string) -> u16 {
 	return 36
 }
 
+// Moves this lane's on-screen agent cursor to the action point (desktop windows and iPhone
+// Mirroring; browser tabs draw their own in-page cursor). No-op without the AppKit loop.
 @(private = "file")
 emit_macos_overlay :: proc(sm: ^Session_Manager, info: Surface_Info, ev: Motion_Event) {
 	if !sm.overlay_on do return
 	if info.kind != .Desktop_Window && info.kind != .Iphone_Mirror do return
+	oe := cursor_overlay_event(info, ev)
+	cua_hal_cursor_overlay(&oe)
+}
 
+cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor_Overlay_Event {
 	oe: Cua_Cursor_Overlay_Event
 	oe.agent_slot = ev.agent_slot
 	oe.kind = u8(ev.kind)
-	oe.screen_x = ev.to_x * info.viewport_w
-	oe.screen_y = ev.to_y * info.viewport_h
-	oe.target_x = ev.target.x * info.viewport_w
-	oe.target_y = ev.target.y * info.viewport_h
-	oe.target_w = ev.target.w * info.viewport_w
-	oe.target_h = ev.target.h * info.viewport_h
+	oe.window_id = info.window_id
+	oe.win_w = info.viewport_w
+	oe.win_h = info.viewport_h
+	oe.norm_x = clamp(ev.to_x, 0, 1)
+	oe.norm_y = clamp(ev.to_y, 0, 1)
+	oe.target_x = ev.target.x
+	oe.target_y = ev.target.y
+	oe.target_w = ev.target.w
+	oe.target_h = ev.target.h
 	oe.rgba = ev.rgba
-	n := min(len(ev.agent_name), len(oe.agent_label) - 1)
-	if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
-	cua_hal_cursor_overlay(&oe)
+	// Label only names the agent when the model gave it a name; the default id says nothing.
+	if ev.agent_name != DEFAULT_AGENT_ID {
+		n := min(len(ev.agent_name), len(oe.agent_label) - 1)
+		if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
+	}
+	return oe
 }
 
 // Executes one Action on the resolved surface and records cursor telemetry.
@@ -528,34 +563,12 @@ registry_exec_action :: proc(
 		return cdp_exec_action(info.ws_url, &ev, act, target_node)
 
 	case .Desktop_Window, .Iphone_Mirror:
-		switch a in act {
-		case Act_Click:
-			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
-				if cua_hal_ax_press(info.pid, target_node.native_id) {
-					return true, ""
-				}
-			}
-			return cua_hal_post_mouse(info.pid, info.window_id, tx, ty, a.right, a.double), ""
-		case Act_Fill:
-			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
-				if cua_hal_ax_set_value(info.pid, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator)) {
-					if a.submit do _ = cua_hal_post_key(info.pid, 36, 0)
-					return true, ""
-				}
-			}
-			_ = cua_hal_post_mouse(info.pid, info.window_id, tx, ty, false, false)
-			ok_t := cua_hal_post_text(info.pid, strings.clone_to_cstring(a.text, context.temp_allocator))
-			if a.submit do _ = cua_hal_post_key(info.pid, 36, 0)
-			return ok_t, ""
-		case Act_Key:
-			return cua_hal_post_key(info.pid, key_name_to_macos_keycode(a.key), u32(a.mods)), ""
-		case Act_Scroll:
-			return cua_hal_post_scroll(info.pid, info.window_id, tx, ty, a.dx, a.dy), ""
-		case Act_Swipe:
-			return cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
-		case Act_Wait_Idle:
-			return true, ""
-		}
+		before := focus_frontmost()
+		ok_d, err_d, posted := desktop_exec_action(info, act, target_node, tx, ty)
+		// AX actions return synchronously; posted events are handled a beat later, so watch briefly.
+		fr := focus_guard_after(before, info.pid, action_name(act), posted ? 120 : 0, context.temp_allocator)
+		if len(fr.note) > 0 do session_note_focus(sess, fr.note)
+		return ok_d, err_d
 
 	case .Ios_Simulator:
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
@@ -581,6 +594,57 @@ registry_exec_action :: proc(
 		return false, "remote surface proxy not connected"
 	}
 	return false, "unsupported surface action"
+}
+
+// Runs one action on a desktop window / iPhone Mirroring without activating its app: AX press
+// and set-value first, else events posted to the app's pid (never the HID or session tap).
+// `posted` reports whether synthetic events were used.
+@(private = "file")
+desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, posted: bool) {
+	switch a in act {
+	case Act_Click:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 && !a.right && !a.double {
+			if cua_hal_ax_press(info.pid, target_node.native_id) {
+				return true, "", false
+			}
+		}
+		return cua_hal_post_mouse(info.pid, info.window_id, tx, ty, a.right, a.double), "", true
+	case Act_Fill:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			if cua_hal_ax_set_value(info.pid, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator)) {
+				if a.submit {
+					_ = cua_hal_post_key(info.pid, 36, 0)
+					return true, "", true
+				}
+				return true, "", false
+			}
+		}
+		_ = cua_hal_post_mouse(info.pid, info.window_id, tx, ty, false, false)
+		ok_t := cua_hal_post_text(info.pid, strings.clone_to_cstring(a.text, context.temp_allocator))
+		if a.submit do _ = cua_hal_post_key(info.pid, 36, 0)
+		return ok_t, "", true
+	case Act_Key:
+		return cua_hal_post_key(info.pid, key_name_to_macos_keycode(a.key), u32(a.mods)), "", true
+	case Act_Scroll:
+		return cua_hal_post_scroll(info.pid, info.window_id, tx, ty, a.dx, a.dy), "", true
+	case Act_Swipe:
+		return cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms), "", true
+	case Act_Wait_Idle:
+		return true, "", false
+	}
+	return false, "unsupported action", false
+}
+
+action_name :: proc(act: Action) -> string {
+	switch _ in act {
+	case Act_Click:     return "click"
+	case Act_Fill:      return "fill"
+	case Act_Key:       return "key"
+	case Act_Scroll:    return "scroll"
+	case Act_Swipe:     return "swipe"
+	case Act_Wait_Idle: return "wait"
+	}
+	return "action"
 }
 
 @(private = "file")
