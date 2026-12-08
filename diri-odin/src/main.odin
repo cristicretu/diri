@@ -471,6 +471,7 @@ App_State :: struct {
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
+	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 }
 
 g_app: App_State
@@ -2153,7 +2154,6 @@ toggle_full_width :: proc(app: ^App_State) {
 	persist_prefs_to_daemon(app)
 }
 
-// Notion-style chat column width: Centered reading measure (680pt) vs Full-width canvas (sheet.w - 56pt)!
 // While the sidebar slides, chat text wraps at the narrower (sidebar-open) width, centred in
 // the moving sheet, so it reflows once instead of on every animation frame.
 chat_wrap_sheet :: proc(sheet: Rect, width, height: f32) -> Rect {
@@ -2164,16 +2164,14 @@ chat_wrap_sheet :: proc(sheet: Rect, width, height: f32) -> Rect {
 	return Rect{sheet.x + (sheet.w - w) * 0.5, sheet.y, w, sheet.h}
 }
 
-chat_column_rect :: proc(sheet: Rect, full_width_t: f32, is_home: bool) -> (col_x, col_w: f32) {
+// The shared conversation column and the reply indent for the author logo (chat_column.odin).
+chat_column_rect :: proc(sheet: Rect, is_home: bool) -> (col_x, col_w, reply_inset: f32) {
 	if is_home {
-		w := min(max(260.0, sheet.w - 64.0), 600.0)
-		return sheet.x + (sheet.w - w) * 0.5, w
+		col_x, col_w = chat_lane_column(sheet.x, sheet.w, CHAT_HOME_COL_MAX, CHAT_COL_MIN, CHAT_COL_MARGIN)
+		return
 	}
-	centered_w := min(max(260.0, sheet.w - 64.0), 680.0)
-	full_w := max(260.0, sheet.w - 56.0)
-	t := clamp(full_width_t, 0.0, 1.0)
-	w := centered_w + (full_w - centered_w) * t
-	return sheet.x + (sheet.w - w) * 0.5, w
+	col_x, col_w = chat_lane_column(sheet.x, sheet.w, CHAT_COL_MAX, CHAT_COL_MIN, CHAT_COL_MARGIN)
+	return col_x, col_w, chat_reply_inset(sheet.x, col_x)
 }
 
 trigger_overlay_entrance :: proc(app: ^App_State) {
@@ -2938,7 +2936,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [11]struct {
+	actions := [10]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   string,
@@ -2952,7 +2950,6 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Flip_Sidebar, .Cmd_Flip_Sidebar, "⌘\\"},
 		{.Open_Settings, .Cmd_Open_Settings, "⌘,"},
 		{.Import_Diri1, .Cmd_Import_Diri1, ""},
-		{.Toggle_Full_Width, .Cmd_Toggle_Full_Width, ""},
 		{.Open_Onboarding, .Cmd_Welcome_Import, ""},
 	}
 	for act in actions {
@@ -3707,8 +3704,10 @@ measure_chat_content_height :: proc(
 	th: ^Theme,
 	in_split: bool,
 	code_lines: []string,
+	reply_inset: f32 = 0, // chat_column.odin
 ) -> f32 {
 	cy: f32 = in_split ? 16.0 : 18.0
+	rw := col_w - reply_inset // reply content width
 	if live != nil {
 		last_had_steps := false
 		for &m, mi in live.messages {
@@ -3740,12 +3739,12 @@ measure_chat_content_height :: proc(
 					cy += sh + 10.0
 					if is_last do last_had_steps = true
 				}
-				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, col_w, live.running && mi == len(live.messages) - 1, th)
+				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, rw, live.running && mi == len(live.messages) - 1, th)
 				if len(m.text) > 0 {
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
-					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, col_w, sm, th, false, "", "", 0, 0, true) + 8.0
+					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 				}
-				cy += ask_answered_rows(nil, &m, 0, cy, col_w, th, .EN) // ask_ui.odin
+				cy += ask_answered_rows(nil, &m, 0, cy, rw, th, .EN) // ask_ui.odin
 				if !in_split do cy += reply_meta_h(r_live)
 			}
 		}
@@ -3987,7 +3986,7 @@ app_frame :: proc "c" (
 		28.0,
 	}
 
-	col_x, col_w := chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
+	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
 
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
@@ -4085,7 +4084,7 @@ app_frame :: proc "c" (
 	_, _, ws_git_h := ws_git_rows(&g_app.ws_inspect)
 	ws_art_h: f32 = 30.0 + f32(max(1, ws_vis_arts)) * 28.0 + 6.0
 	ws_popup_w: f32 = 296.0
-	ws_popup_h: f32 = min(height - 72.0, 134.0 + ws_git_h + ws_art_h + 12.0)
+	ws_popup_h: f32 = min(height - 72.0, 96.0 + ws_git_h + ws_art_h + 12.0)
 	ws_popup_r := Rect{
 		clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0)),
 		sheet.y + hdr_h + 8.0,
@@ -5400,14 +5399,10 @@ app_frame :: proc "c" (
 					}
 				case ID_WORKSPACE_POPOVER:
 					ws_cwd := (g_app.ws_inspect.cwd_len > 0 && !g_app.ws_inspect.pr_only) ? string(g_app.ws_inspect.cwd_buf[:g_app.ws_inspect.cwd_len]) : active_session_cwd(&g_app)
-					fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
-					ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 74, ws_popup_r.w - 16, 28}
-					fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 104, ws_popup_r.w - 16, 28}
+					ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 28}
+					fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 66, ws_popup_r.w - 16, 28}
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if rect_contains(fw_r, ev.x, ev.y) {
-						// Live Notion-style toggle (keep popover open so you watch width glide smoothly!)
-						toggle_full_width(&g_app)
 					} else if rect_contains(ed_r, ev.x, ev.y) {
 						wi := &g_app.ws_inspect
 						if wi.editor_app_len > 0 || wi.editor_id_len > 0 {
@@ -5418,7 +5413,7 @@ app_frame :: proc "c" (
 						workspace_open_in_finder(ws_cwd)
 						behavior_dismiss_top(&g_app.beh)
 					} else {
-						gy := ws_popup_r.y + 140.0
+						gy := ws_popup_r.y + 102.0
 						wi := &g_app.ws_inspect
 						if wi.is_git_repo {
 							pr_h, cr_h, _ := ws_git_rows(wi)
@@ -6154,7 +6149,7 @@ app_frame :: proc "c" (
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
-	col_x, col_w = chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
+	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
@@ -6221,7 +6216,7 @@ app_frame :: proc "c" (
 			g_app.last_chat_vp_h = chat_vp.h
 			need_measure := (g_app.active_agent != pre_ev_agent) || g_app.chat_scroll.content_h <= 1.0 || g_app.resizing_sidebar || fw_anim
 			if need_measure {
-				mh := measure_chat_content_height(&g_app, a, active_live, col_w, sm, &th, false, code_lines[:])
+				mh := measure_chat_content_height(&g_app, a, active_live, col_w, sm, &th, false, code_lines[:], g_app.reply_inset)
 				g_app.chat_scroll.content_h = g_app.anchor_last_turn ? max(mh, g_app.chat_scroll.content_h) : mh
 			}
 			max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
@@ -6740,7 +6735,7 @@ app_frame :: proc "c" (
 				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
 			}
 
-			col_x, col_w = chat_column_rect(chat_wrap_sheet(sheet, width, height), g_app.full_width_sp.value, is_home)
+			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
@@ -6844,7 +6839,7 @@ app_frame :: proc "c" (
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := active_live.running && m_is_last
-						m_key := chat_msg_height_key(&m, col_w, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
 						if !m.from_user do m_key = reply_head_key(m_key, r_head)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
@@ -6902,17 +6897,18 @@ app_frame :: proc "c" (
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, true, "You", m.text, paired)
 						} else {
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
+							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
 							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
 							r_live := active_live.running && mi == len(active_live.messages) - 1
 							if r_head != .Continue {
-								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), col_x, cy, r_live, g_app.elapsed_sec, &th, blocked)
+								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, cy, r_live, g_app.elapsed_sec, &th, blocked)
 							}
 							cy += reply_content_pad(&m, len(m.steps) > 0)
 
 							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
 							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 {
-								rbar_r, rbar_h, _ := draw_reply_quote_bar(&dl, col_x, cy, col_w, &m.mention, &th, mx, my, blocked)
+								rbar_r, rbar_h, _ := draw_reply_quote_bar(&dl, rx, cy, rw, &m.mention, &th, mx, my, blocked)
 								if g_app.reply_hit_count < len(g_app.reply_hits) && len(m.mention.child_thread_id) > 0 {
 									rh := &g_app.reply_hits[g_app.reply_hit_count]
 									rh^ = Reply_Bar_Hit{r = rbar_r}
@@ -6936,7 +6932,7 @@ app_frame :: proc "c" (
 								act_lbl, act_meta: string
 								if is_live_run do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
 								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
-									&dl, Rect{col_x, cy, col_w, sh},
+									&dl, Rect{rx, cy, rw, sh},
 									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
 									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue, steps_sa,
 								)
@@ -6952,16 +6948,16 @@ app_frame :: proc "c" (
 								if is_live_run do ambient_anim = true
 								cy += sh + 10.0
 							}
-							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, col_x, cy, col_w, is_live_run, &th, mx, my, blocked); sa_h > 0 {
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, is_live_run, &th, mx, my, blocked); sa_h > 0 {
 								cy += sa_h
 								if sa_anim do ambient_anim = true
 							}
 							if len(m.text) > 0 {
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, col_x, cy, col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
-							cy += ask_answered_rows(&dl, &m, col_x, cy, col_w, &th, g_app.locale) // ask_ui.odin
+							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
 							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
-							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{col_x, msg_y_start, col_w, cy - msg_y_start}, cy - REPLY_META_H, col_x, col_w, chat_vp, &th, mx, my, blocked)
+							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
 					}
@@ -6973,7 +6969,7 @@ app_frame :: proc "c" (
 							pk := reply_head_for(active_live.messages[:], active_live.model_id, active_live.model_id)
 							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
 						}
-						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x, cy, col_w, pend, &th, blocked)
+						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
 						ambient_anim = true
 					}
 					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
@@ -7636,27 +7632,19 @@ app_frame :: proc "c" (
 				draw_text_right(&dl, "Worktree", hdr_r, 0, 11.0, th.status_active, .Regular)
 			}
 
-			// 1.5 Notion-style Full width pill toggle (Centered vs Full-width canvas!)
-			fw_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 30}
-			if rect_contains(fw_r, mx, my) do draw_rect(&dl, fw_r, th.hover_fill, 8.0)
-			draw_ui_icon(&dl, .Switch_Horizontal_01, fw_r.x + 14, fw_r.y + 15, 13.5, th.text_secondary)
-			draw_text_ellipsized(&dl, tr(g_app.locale, .Full_Width), fw_r.x + 28, fw_r, fw_r.w - 76, 12.5, th.text, .Regular)
-			draw_pill_toggle(&dl, Rect{fw_r.x + fw_r.w - 38.0, fw_r.y + 6.0, 32.0, 18.0}, g_app.full_width_sp.value, &th)
-			draw_rect(&dl, Rect{ws_popup_r.x + 12, ws_popup_r.y + 70, ws_popup_r.w - 24, 1.0}, th.border)
-
 			// 2. Open in Editor & Open in Finder actions
 			ed_lbl := (g_app.ws_inspect.editor_label_len > 0) ? string(g_app.ws_inspect.editor_label_buf[:g_app.ws_inspect.editor_label_len]) : "No editor found"
-			ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 74, ws_popup_r.w - 16, 28}
+			ed_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 36, ws_popup_r.w - 16, 28}
 			if rect_contains(ed_r, mx, my) do draw_rect(&dl, ed_r, th.hover_fill, 8.0)
 			draw_agent_logo(&dl, 5, ed_r.x + 14, ed_r.y + 14, 13.0, th.text_secondary)
 			draw_text_ellipsized(&dl, ed_lbl, ed_r.x + 28, ed_r, ed_r.w - 38, 12.5, th.text, .Regular)
 
-			fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 104, ws_popup_r.w - 16, 28}
+			fi_r := Rect{ws_popup_r.x + 8, ws_popup_r.y + 66, ws_popup_r.w - 16, 28}
 			if rect_contains(fi_r, mx, my) do draw_rect(&dl, fi_r, th.hover_fill, 8.0)
 			draw_files_icon(&dl, fi_r.x + 14, fi_r.y + 14, th.text_muted, 13.0)
 			draw_text_ellipsized(&dl, "Open in Finder", fi_r.x + 28, fi_r, fi_r.w - 38, 12.5, th.text_secondary, .Regular)
 
-			gy := ws_popup_r.y + 140.0
+			gy := ws_popup_r.y + 102.0
 			// 3. Branch, PR + CI checks, Create PR, Changes (T3 Code thread details semantics)
 			wi := &g_app.ws_inspect
 			if wi.is_git_repo {

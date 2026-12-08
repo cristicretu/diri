@@ -379,8 +379,7 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 		vis.pane_rects[pi] = pr
 		top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
 		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (top_right ? reserve : 0), pr.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
-		col_w := min(max(160.0, pr.w - 36.0), 540.0)
-		col_x := pr.x + (pr.w - col_w) * 0.5
+		col_x, col_w := chat_lane_column(pr.x, pr.w, CHAT_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // chat_column.odin
 		pcr := Rect{col_x, pr.y + pr.h - comp_h - 16.0, col_w, comp_h}
 		vis.pane_comp_rects[pi] = pcr
 		vis.pane_vp_rects[pi] = Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pcr.y - (pr.y + hdr_h + 1.0) - 10.0)}

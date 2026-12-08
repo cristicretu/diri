@@ -196,7 +196,7 @@ split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x,
 // (only the focused draft owns the composer); unfocused drafts use the empty height.
 split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_field: bool) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	body := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
-	col_x, col_w = chat_column_rect(body, 0, true)
+	col_x, col_w, _ = chat_column_rect(body, true)
 	comp_h = live_field ? composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments)) : composer_desired_height(nil, col_w, true)
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y = max(body.y + 24.0, body.y + (body.h - home_block_h) * 0.44)
