@@ -5013,6 +5013,12 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if active_is_note && g_app.beh.overlay_count == 0 {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
+					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec) // ⌘D duplicates selected blocks
+					continue
+				}
+			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .D {
 				// ⌘D / ⇧⌘D: new session in a pane right of / below the focused one (split_panes.odin)
 				for g_app.beh.overlay_count > 0 {

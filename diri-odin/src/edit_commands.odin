@@ -580,11 +580,22 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		case .Paste:      note_forward_key(app, ed, .V, env.note_vp)
 		case .Select_All: note_forward_key(app, ed, .A, env.note_vp)
 		case .Undo, .Redo:
+			// Block edits (delete, duplicate, move, indent, table changes) undo as one step each;
+			// text being typed undoes first and falls back to them (notes_blocks.odin).
+			if note_editor_undo_first(ed) && note_editor_undo(ed, cmd == .Redo, now) {
+				res.handled = true
+				return
+			}
 			f, key, _ := edit_surface_field(app, .Note)
-			if f == nil do return
-			h := field_history_for(f, key)
-			ok := cmd == .Undo ? field_history_undo(h, now) : field_history_redo(h, now)
-			if !ok do return
+			ok := false
+			if f != nil {
+				h := field_history_for(f, key)
+				ok = cmd == .Undo ? field_history_undo(h, now) : field_history_redo(h, now)
+			}
+			if !ok {
+				res.handled = note_editor_undo(ed, cmd == .Redo, now)
+				return
+			}
 			note_editor_after_external_edit(ed, now)
 			if ed.editing_title do edit_sync_note_title(app, ed)
 		}
