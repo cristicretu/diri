@@ -277,6 +277,7 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		a := &app.agents[i]
 		if a.kind != .Terminal do continue
 		if a.term_agent == .Shell && a.term_resume_len == 0 do continue
+		if a.dup_hidden do continue // dup_resume.odin
 		r: Hist_Row
 		r.kind = .Diri_Terminal
 		r.origin = .Tui

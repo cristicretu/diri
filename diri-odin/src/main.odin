@@ -157,6 +157,9 @@ Agent_Thread :: struct {
 	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
 	dterm_id_len:         int,
 	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
+	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
+	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
+	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -1887,6 +1890,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	}
 	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
+	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
 
 	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
 		app.terms[slot] = dts
@@ -2058,7 +2062,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 				break
 			}
 		}
-		if dup do continue
+		if dup || dup_row_with_resume(app, s.resume_id) do continue // dup_resume.odin: already a row
 
 		gidx := -1
 		proj_path_for_agent := ""
@@ -3931,6 +3935,7 @@ app_frame :: proc "c" (
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
+	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
 	alerts_tick(&g_app)
 	voice_fast_anim := false
 
@@ -5392,6 +5397,7 @@ app_frame :: proc "c" (
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
 			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
+			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Continue here / Close the other copy
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -6594,7 +6600,8 @@ app_frame :: proc "c" (
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
 				if pa.kind == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
-					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_term_vp, is_foc && !blocked, &th, g_app.elapsed_sec)
+					p_grid, p_ro := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
+					if !p_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
 					continue
 				}
 
@@ -6792,7 +6799,8 @@ app_frame :: proc "c" (
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
-				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), term_vp, !blocked, &th, g_app.elapsed_sec)
+				t_grid, t_ro := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
+				if !t_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
 			} else {
 			if is_home {
 				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)
