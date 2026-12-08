@@ -549,6 +549,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.settled_at[i] = 0
 		run_started: i64 = 0
 		c.logo[i] = -1
+		sched_run := false // schedules_ui.odin: runs live under their schedule
 		id := agent_id(a)
 		if a.kind == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
@@ -564,6 +565,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				ti = found + 1
 				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
 				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
+				sched_run = sched_thread_is_run(&st.threads[found])
 			}
 		}
 		if a.archived {
@@ -604,6 +606,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		}
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
+		if sched_run && !a.pinned do sec = .Hidden
 		c.section[i] = sec
 	}
 	if changed do ui_view_save(app)
@@ -1060,6 +1063,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		}
 		if sl > 0 do y += 6
 	}
+	y = sched_sidebar_layout(app, &sg.sched, inner_x, inner_w, y, row_h, row_step) // schedules_ui.odin
 
 	// Project folders: active threads by your latest message, first 6 shown.
 	sg.group_count = min(app.group_count, MAX_GROUPS)
@@ -1260,6 +1264,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		sbg_open_scope_menu(app, g.scope_r, true)
 		return true
 	}
+	if sched_sidebar_click(app, &sg.sched, x, y) do return true // schedules_ui.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {

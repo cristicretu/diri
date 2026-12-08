@@ -1,0 +1,641 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import "core:time/datetime"
+import "core:time/timezone"
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+@(private = "file")
+tz_offset :: proc(t: i64, user: rawptr) -> i64 {
+	reg := (^datetime.TZ_Region)(user)
+	// +1 s: the library picks the earlier record at the exact instant of a transition.
+	dt, ok := time.time_to_datetime(time.unix(t + 1, 0))
+	if !ok do return 0
+	loc, ok2 := timezone.datetime_to_tz(dt, reg)
+	if !ok2 do return 0
+	lsec := sched_days_from_civil(i64(loc.year), i64(loc.month), i64(loc.day)) * 86400 + i64(loc.hour) * 3600 + i64(loc.minute) * 60 + i64(loc.second)
+	return lsec - (t + 1)
+}
+
+@(private = "file")
+utc_zone :: proc(t: i64, _: rawptr) -> i64 {return 0}
+
+@(private = "file")
+UTC :: Sched_Zone{offset = utc_zone}
+
+@(private = "file")
+load_zone :: proc(t: ^testing.T, name: string) -> (Sched_Zone, ^datetime.TZ_Region) {
+	reg, ok := timezone.region_load(name)
+	testing.expectf(t, ok, "tz %s loads", name)
+	return Sched_Zone{offset = tz_offset, user = reg}, reg
+}
+
+// Unix seconds of a UTC civil time.
+@(private = "file")
+utc :: proc(y, mo, d, h, mi: i64) -> i64 {
+	return sched_days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60
+}
+
+@(private = "file")
+local_hm :: proc(z: Sched_Zone, t: i64) -> string {
+	l := sched_local(z, t)
+	return fmt.tprintf("%04d-%02d-%02d %s %02d:%02d", l.year, l.month, l.mday, SCHED_DAY_SHORT[l.wday], l.hour, l.minute)
+}
+
+@(private = "file")
+scratch_dir :: proc(name: string) -> string {
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if len(base) == 0 do base = "/tmp"
+	dir := fmt.tprintf("%s/diri-sched-test-%s-%d", strings.trim_right(base, "/"), name, time.now()._nsec)
+	os.make_directory_all(dir)
+	return dir
+}
+
+// ── Calendar and labels ─────────────────────────────────────────────────────
+
+@(test)
+test_sched_civil_roundtrip :: proc(t: ^testing.T) {
+	for day in i64(-800_000) ..< 800_000 {
+		if day % 997 != 0 do continue
+		y, m, d := sched_civil_from_days(day)
+		testing.expect_value(t, sched_days_from_civil(y, m, d), day)
+	}
+	testing.expect_value(t, sched_days_from_civil(1970, 1, 1), 0)
+	testing.expect_value(t, sched_weekday(0), 4) // Thursday
+	testing.expect_value(t, sched_weekday(sched_days_from_civil(2026, 12, 8)), 2) // Tuesday
+}
+
+@(test)
+test_sched_labels :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540}, UTC), "Every weekday at 9:00")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 18 * 60 + 30}, UTC), "Every day at 18:30")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Weekly, days = 0b0000010, minute = 600}, UTC), "Every Monday at 10:00")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Weekly, days = 0b0101010, minute = 540}, UTC), "Every Mon, Wed and Fri at 9:00")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Interval, every_min = 60}, UTC), "Every hour")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Interval, every_min = 60, phase_min = 15}, UTC), "Every hour at :15")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Interval, every_min = 30}, UTC), "Every 30 minutes")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Interval, every_min = 120}, UTC), "Every 2 hours")
+	testing.expect_value(t, sched_rule_label(Sched_Rule{kind = .Once, at = utc(2026, 12, 9, 9, 0)}, UTC), "Once, Wed Dec 9 at 9:00")
+
+	now := utc(2026, 12, 8, 14, 0) // Tuesday
+	b: [48]u8
+	testing.expect_value(t, sched_when_label(b[:], utc(2026, 12, 9, 9, 0), now, UTC), "tomorrow 9:00")
+	testing.expect_value(t, sched_when_label(b[:], utc(2026, 12, 8, 18, 30), now, UTC), "today 18:30")
+	testing.expect_value(t, sched_when_label(b[:], utc(2026, 12, 8, 14, 12), now, UTC), "in 12 min")
+	testing.expect_value(t, sched_when_label(b[:], utc(2026, 12, 14, 9, 0), now, UTC), "Mon 9:00")
+	testing.expect_value(t, sched_when_label(b[:], utc(2026, 12, 24, 9, 0), now, UTC), "Dec 24 9:00")
+	testing.expect_value(t, sched_when_label(b[:], 0, now, UTC), "")
+}
+
+// ── Parsing ─────────────────────────────────────────────────────────────────
+
+@(test)
+test_sched_parse_phrases :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	now := utc(2026, 12, 8, 14, 0) // Tuesday 14:00
+
+	Case :: struct {
+		text:  string,
+		label: string, // "" = no schedule offered
+		task:  string,
+	}
+	cases := [?]Case{
+		{"every weekday at 9, check CI and fix flakes", "Every weekday at 9:00", "check CI and fix flakes"},
+		{"Every weekday at 9am: check CI", "Every weekday at 9:00", "check CI"},
+		{"every weekday at 9 check CI", "Every weekday at 9:00", "check CI"},
+		{"check CI and fix flakes every weekday at 9", "Every weekday at 9:00", "check CI and fix flakes"},
+		{"daily at 18:30, summarise open PRs", "Every day at 18:30", "summarise open PRs"},
+		{"every morning, triage new issues", "Every day at 9:00", "triage new issues"},
+		{"every evening: write the changelog", "Every day at 18:00", "write the changelog"},
+		{"every monday at 10am, plan the week", "Every Monday at 10:00", "plan the week"},
+		{"every mon, wed and fri at 8:30 - bump deps", "Every Mon, Wed and Fri at 8:30", "bump deps"},
+		{"every hour, check the deploy", "Every hour", "check the deploy"},
+		{"hourly: check the deploy", "Every hour", "check the deploy"},
+		{"every 30 minutes, poll the queue", "Every 30 minutes", "poll the queue"},
+		{"every 2 hours, run the e2e suite", "Every 2 hours", "run the e2e suite"},
+		{"every hour at :15, rotate logs", "Every hour at :15", "rotate logs"},
+		{"weekdays at 5pm, write a standup note", "Every weekday at 17:00", "write a standup note"},
+		{"every weekday at 5, write a standup note", "Every weekday at 17:00", "write a standup note"},
+		{"every weekday at 05:00, warm the cache", "Every weekday at 5:00", "warm the cache"},
+		{"every weekend at 10, clean branches", "Every weekend day at 10:00", "clean branches"},
+		{"at noon every day, eat", "Every day at 12:00", "eat"},
+		{"tomorrow at 8, review the RFC", "Once, Wed Dec 9 at 8:00", "review the RFC"},
+		{"review the RFC tomorrow morning", "Once, Wed Dec 9 at 9:00", "review the RFC"},
+		{"today at 17:30, ship it", "Once, Tue Dec 8 at 17:30", "ship it"},
+		{"on friday at 16:00, tag the release", "Once, Fri Dec 11 at 16:00", "tag the release"},
+		{"on fridays at 16:00, tag the release", "Every Friday at 16:00", "tag the release"},
+		{"in 20 minutes, check the build", "Once, Tue Dec 8 at 14:20", "check the build"},
+		{"check the build in 2 hours", "Once, Tue Dec 8 at 16:00", "check the build"},
+		// Normal messages stay messages.
+		{"why does this fail every day?", "", ""},
+		{"fix the bug at 9", "", ""},
+		{"every time I run the tests they fail", "", ""},
+		{"the daily build is broken", "", ""},
+		{"every other day, water plants", "", ""},
+		{"every minute, spam", "", ""},
+		{"every 2 minutes, spam", "", ""},
+		{"today at 9, too late", "", ""},
+		{"hello", "", ""},
+	}
+	for c in cases {
+		got := sched_detect(c.text, now, UTC, false)
+		if len(c.label) == 0 {
+			testing.expectf(t, !got.ok, "%q should stay a message, got %s", c.text, got.ok ? sched_rule_label(got.rule, UTC) : "")
+			continue
+		}
+		testing.expectf(t, got.ok, "%q should be a schedule", c.text)
+		if !got.ok do continue
+		testing.expectf(t, sched_rule_label(got.rule, UTC) == c.label, "%q: label %q, want %q", c.text, sched_rule_label(got.rule, UTC), c.label)
+		testing.expectf(t, got.task == c.task, "%q: task %q, want %q", c.text, got.task, c.task)
+	}
+
+	// "repeat this every morning" in a chat repeats the chat; outside a chat it's nothing.
+	r := sched_detect("repeat this every morning", now, UTC, true)
+	testing.expect(t, r.ok && r.repeat_this, "repeat this every morning repeats the chat")
+	testing.expect_value(t, sched_rule_label(r.rule, UTC), "Every day at 9:00")
+	testing.expect(t, !sched_detect("repeat this every morning", now, UTC, false).ok, "nothing to repeat on the home screen")
+	b := sched_detect("every weekday at 9", now, UTC, true)
+	testing.expect(t, b.ok && b.repeat_this, "a bare phrase in a chat repeats it")
+
+	// The phrase the edit flow writes parses back to the same rule.
+	rules := [?]Sched_Rule{
+		{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540},
+		{kind = .Weekly, days = 0b0101010, minute = 510},
+		{kind = .Weekly, days = SCHED_WEEKEND, minute = 600},
+		{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 0},
+		{kind = .Interval, every_min = 60},
+		{kind = .Interval, every_min = 60, phase_min = 15},
+		{kind = .Interval, every_min = 45},
+		{kind = .Interval, every_min = 180},
+		{kind = .Once, at = utc(2026, 12, 9, 8, 0)},
+		{kind = .Once, at = utc(2026, 12, 11, 16, 0)},
+	}
+	for rr in rules {
+		phrase := sched_rule_phrase(rr, now, UTC)
+		got := sched_detect(fmt.tprintf("%s, do it", phrase), now, UTC, false)
+		testing.expectf(t, got.ok && got.rule == rr, "%q parses back (%v vs %v)", phrase, got.rule, rr)
+	}
+}
+
+@(test)
+test_sched_cron :: proc(t: ^testing.T) {
+	r, ok := sched_rule_from_cron("0 9 * * 1-5")
+	testing.expect(t, ok && r == Sched_Rule{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540}, "weekdays 9:00")
+	r, ok = sched_rule_from_cron("30 18 * * *")
+	testing.expect(t, ok && r.days == SCHED_EVERY_DAY && r.minute == 18 * 60 + 30, "daily 18:30")
+	r, ok = sched_rule_from_cron("0 10 * * 0,6")
+	testing.expect(t, ok && r.days == SCHED_WEEKEND, "weekends")
+	r, ok = sched_rule_from_cron("*/15 * * * *")
+	testing.expect(t, ok && r.kind == .Interval && r.every_min == 15, "every 15 minutes")
+	r, ok = sched_rule_from_cron("5 * * * *")
+	testing.expect(t, ok && r.every_min == 60 && r.phase_min == 5, "hourly at :05")
+	_, ok = sched_rule_from_cron("0 9 1 * *")
+	testing.expect(t, !ok, "monthly is not supported")
+	_, ok = sched_rule_from_cron("*/1 * * * *")
+	testing.expect(t, !ok, "every minute is refused")
+}
+
+// ── Next run across DST and zones ───────────────────────────────────────────
+
+@(test)
+test_sched_next_run_dst_and_zones :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	ny, nyr := load_zone(t, "America/New_York")
+	defer timezone.region_destroy(nyr)
+	buc, bucr := load_zone(t, "Europe/Bucharest")
+	defer timezone.region_destroy(bucr)
+	kol, kolr := load_zone(t, "Asia/Kolkata")
+	defer timezone.region_destroy(kolr)
+
+	daily9 := Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 540}
+	// New York, spring forward Sun 2026-03-08 02:00 -> 03:00. 9:00 stays 9:00 local on both sides.
+	n := sched_next_after(daily9, utc(2026, 3, 7, 15, 0), ny) // Sat 10:00 EST
+	testing.expect_value(t, local_hm(ny, n), "2026-03-08 Sun 09:00")
+	testing.expect_value(t, n, utc(2026, 3, 8, 13, 0)) // EDT = UTC-4
+	n2 := sched_next_after(daily9, utc(2026, 3, 6, 15, 0), ny)
+	testing.expect_value(t, n2, utc(2026, 3, 7, 14, 0)) // EST = UTC-5
+	// 02:30 doesn't exist on 2026-03-08: it runs right after the jump, 03:30 EDT.
+	r230 := Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 150}
+	g := sched_next_after(r230, utc(2026, 3, 8, 5, 0), ny) // Sun 00:00 EST
+	testing.expect_value(t, local_hm(ny, g), "2026-03-08 Sun 03:30")
+	// Fall back Sun 2026-11-01 02:00 -> 01:00: 01:30 happens twice and runs once, at the first.
+	r130 := Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 90}
+	f1 := sched_next_after(r130, utc(2026, 11, 1, 4, 0), ny) // 00:00 EDT
+	testing.expect_value(t, f1, utc(2026, 11, 1, 5, 30)) // 01:30 EDT
+	f2 := sched_next_after(r130, f1, ny)
+	testing.expect_value(t, local_hm(ny, f2), "2026-11-02 Mon 01:30")
+
+	// Bucharest, spring forward Sun 2026-03-29 03:00 -> 04:00.
+	daily8 := Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 480}
+	b1 := sched_next_after(daily8, utc(2026, 3, 28, 10, 0), buc)
+	testing.expect_value(t, b1, utc(2026, 3, 29, 5, 0)) // 08:00 EEST = UTC+3
+	testing.expect_value(t, sched_next_after(daily8, b1, buc), utc(2026, 3, 30, 5, 0))
+	b0 := sched_next_after(daily8, utc(2026, 3, 27, 10, 0), buc)
+	testing.expect_value(t, b0, utc(2026, 3, 28, 6, 0)) // 08:00 EET = UTC+2
+
+	// Weekdays skip the weekend in local time, not UTC.
+	wk := Sched_Rule{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540}
+	fri := sched_next_after(wk, utc(2026, 12, 11, 15, 0), buc) // Fri 17:00 local
+	testing.expect_value(t, local_hm(buc, fri), "2026-12-14 Mon 09:00")
+
+	// Every hour sits on the local hour, also in a half-hour zone and across a DST change.
+	hourly := Sched_Rule{kind = .Interval, every_min = 60}
+	k := sched_next_after(hourly, utc(2026, 6, 1, 10, 10), kol) // 15:40 IST
+	testing.expect_value(t, local_hm(kol, k), "2026-06-01 Mon 16:00")
+	h := sched_next_after(hourly, utc(2026, 3, 8, 6, 30), ny) // 01:30 EST, next is 03:00 EDT
+	testing.expect_value(t, h, utc(2026, 3, 8, 7, 0))
+	testing.expect_value(t, local_hm(ny, h), "2026-03-08 Sun 03:00")
+	q := sched_next_after(Sched_Rule{kind = .Interval, every_min = 60, phase_min = 15}, utc(2026, 6, 1, 10, 10), UTC)
+	testing.expect_value(t, q, utc(2026, 6, 1, 10, 15))
+
+	// Once: only in the future.
+	once := Sched_Rule{kind = .Once, at = utc(2026, 12, 9, 8, 0)}
+	testing.expect_value(t, sched_next_after(once, utc(2026, 12, 8, 8, 0), UTC), once.at)
+	testing.expect_value(t, sched_next_after(once, once.at, UTC), 0)
+}
+
+// ── Daemon: firing, catch-up, skip, persistence ─────────────────────────────
+
+@(private = "file", thread_local)
+g_test_launches: int
+
+@(private = "file")
+test_launch :: proc(d: ^Daemon, tidx: int, s: ^Schedule) {
+	g_test_launches += 1
+	th := &d.state.threads[tidx]
+	th.running = true
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone(s.prompt)})
+}
+
+@(private = "file")
+test_daemon :: proc(dir: string, now: i64) -> ^Daemon {
+	d := new(Daemon)
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	d.state_path = fmt.aprintf("%s/state.json", dir)
+	d.schedules.now_override = now
+	d.schedules.zone = UTC
+	sched_engine_init(&d.schedules, fmt.tprintf("%s/journal", dir), "")
+	d.schedules.launch_hook = test_launch
+	d.schedules.no_fsync = true
+	return d
+}
+
+@(private = "file")
+test_daemon_free :: proc(d: ^Daemon) {
+	sched_engine_destroy(&d.schedules)
+	store_state_destroy(&d.state)
+	delete(d.state_path)
+	delete(d.clients)
+	free(d)
+}
+
+@(private = "file")
+op :: proc(d: ^Daemon, line: string) -> json.Object {
+	v, err := json.parse_string(line, allocator = context.temp_allocator)
+	if err != .None do return nil
+	o, _ := v.(json.Object)
+	reply := sched_handle_op(d, json_obj_str(o, "op", ""), o)
+	rv, _ := json.parse_string(reply, allocator = context.temp_allocator)
+	ro, _ := rv.(json.Object)
+	return ro
+}
+
+@(private = "file")
+finish_thread :: proc(d: ^Daemon, tid, reply, err: string) {
+	ti := store_find_thread(&d.state, tid)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	th.running = false
+	append(&th.messages, Store_Message{text = strings.clone(reply)})
+	if len(err) > 0 do th.last_error = strings.clone(err)
+}
+
+@(test)
+test_sched_daemon_fires_with_app_closed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("fire")
+	defer os.remove_all(dir)
+	t0 := utc(2026, 12, 8, 8, 0) // Tuesday
+	d := test_daemon(dir, t0)
+	defer test_daemon_free(d)
+	g_test_launches = 0
+
+	// No app is connected: the daemon alone owns and fires the schedule.
+	testing.expect_value(t, len(d.clients), 0)
+	rep := op(d, `{"op":"sched_upsert","when":"every weekday at 9","prompt":"Check CI and fix flakes","cwd":"/tmp/proj","model_id":"claude-opus-4-5"}`)
+	testing.expect(t, json_obj_bool(rep, "ok", false), "created")
+	testing.expect_value(t, json_obj_str(rep, "label", ""), "Every weekday at 9:00")
+	testing.expect_value(t, json_obj_str(rep, "next", ""), "today 9:00")
+	s := &d.schedules.list[0]
+	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 9, 0))
+
+	sched_tick(d) // 8:00: nothing yet
+	testing.expect_value(t, len(d.state.threads), 0)
+	d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+	sched_tick(d)
+	testing.expect_value(t, len(d.state.threads), 1)
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.title, "Check CI and fix flakes")
+	testing.expect_value(t, th.cwd, "/tmp/proj")
+	testing.expect_value(t, sched_thread_schedule_id(th), s.id)
+	testing.expect_value(t, th.messages[0].text, "Check CI and fix flakes")
+	testing.expect_value(t, len(s.runs), 1)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Running)
+	testing.expect_value(t, s.runs[0].why, Sched_Why.On_Time)
+	testing.expect_value(t, s.next_due, utc(2026, 12, 9, 9, 0))
+
+	// The agent finishes: the run records its result line, unread.
+	finish_thread(d, s.runs[0].tid, "All green. Fixed one flaky test in auth.spec.ts.\n\nDetails...", "")
+	d.schedules.now_override += 60
+	sched_tick(d)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Done)
+	testing.expect_value(t, s.runs[0].result, "All green. Fixed one flaky test in auth.spec.ts.")
+	testing.expect(t, !s.runs[0].seen, "waits to be opened")
+	_ = op(d, fmt.tprintf(`{{"op":"sched_seen","id":"%s","rid":"%s"}}`, s.id, s.runs[0].rid))
+	testing.expect(t, s.runs[0].seen, "opened")
+
+	// A failure is a failed run with the error.
+	d.schedules.now_override = utc(2026, 12, 9, 9, 0)
+	sched_tick(d)
+	testing.expect_value(t, len(s.runs), 2)
+	finish_thread(d, s.runs[1].tid, "", "Claude exited with code 1")
+	d.schedules.now_override += 5
+	sched_tick(d)
+	testing.expect_value(t, s.runs[1].state, Sched_Run_State.Failed)
+	testing.expect_value(t, s.runs[1].err, "Claude exited with code 1")
+	testing.expect_value(t, g_test_launches, 2)
+}
+
+@(test)
+test_sched_catch_up_once_after_sleep :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("catchup")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	g_test_launches = 0
+	_ = op(d, `{"op":"sched_upsert","when":"every 30 minutes","prompt":"poll"}`)
+	s := &d.schedules.list[0]
+	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 8, 30))
+
+	// Asleep from 8:10 to 11:05: six half-hours went by, one run fires, late, and says why.
+	d.schedules.sleep_from = utc(2026, 12, 8, 8, 10)
+	d.schedules.sleep_to = utc(2026, 12, 8, 11, 5)
+	d.schedules.now_override = utc(2026, 12, 8, 11, 5)
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 1)
+	testing.expect_value(t, len(s.runs), 1)
+	testing.expect_value(t, s.runs[0].due, utc(2026, 12, 8, 11, 0))
+	testing.expect_value(t, s.runs[0].missed, 5)
+	testing.expect_value(t, s.runs[0].why, Sched_Why.Asleep)
+	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 11, 30))
+}
+
+@(test)
+test_sched_catch_up_reasons_and_window :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("reasons")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 7, 20, 0)) // Monday evening
+	defer test_daemon_free(d)
+	g_test_launches = 0
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 9","prompt":"standup"}`)
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 7","prompt":"early"}`)
+	a := &d.schedules.list[0]
+	b := &d.schedules.list[1]
+
+	// Asleep all night, woken at 9:40: the 9:00 run fires once, late because the Mac was asleep.
+	// The 7:00 run is 2h40 late: still inside the 12 h catch-up window.
+	d.schedules.sleep_from = utc(2026, 12, 7, 23, 0)
+	d.schedules.sleep_to = utc(2026, 12, 8, 9, 40)
+	d.schedules.now_override = utc(2026, 12, 8, 9, 40)
+	sched_tick(d)
+	testing.expect_value(t, len(a.runs), 1)
+	testing.expect_value(t, a.runs[0].why, Sched_Why.Asleep)
+	testing.expect_value(t, a.runs[0].state, Sched_Run_State.Running)
+	testing.expect_value(t, b.runs[0].why, Sched_Why.Asleep)
+	testing.expect_value(t, g_test_launches, 2)
+	testing.expect_value(t, a.next_due, utc(2026, 12, 9, 9, 0))
+
+	// Diri closed for three days: one "missed" record, no run, next run tomorrow.
+	for &r in a.runs do finish_thread(d, r.tid, "ok", "")
+	for &r in b.runs do finish_thread(d, r.tid, "ok", "")
+	d.schedules.now_override = utc(2026, 12, 8, 9, 41)
+	sched_tick(d)
+	d.schedules.sleep_to = 0
+	d.schedules.boot_at = utc(2026, 12, 11, 23, 0)
+	d.schedules.now_override = utc(2026, 12, 11, 23, 0)
+	sched_tick(d)
+	testing.expect_value(t, len(a.runs), 2)
+	testing.expect_value(t, a.runs[1].state, Sched_Run_State.Missed)
+	testing.expect_value(t, a.runs[1].missed, 2)
+	testing.expect_value(t, g_test_launches, 2)
+	testing.expect_value(t, a.next_due, utc(2026, 12, 12, 9, 0))
+
+	// Closed (not asleep) and back within the window: runs, says Diri wasn't running.
+	d.schedules.boot_at = utc(2026, 12, 12, 10, 0)
+	d.schedules.now_override = utc(2026, 12, 12, 10, 0)
+	sched_tick(d)
+	testing.expect_value(t, a.runs[2].why, Sched_Why.Closed)
+	testing.expect_value(t, a.runs[2].state, Sched_Run_State.Running)
+}
+
+@(test)
+test_sched_skip_if_running :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("skip")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	g_test_launches = 0
+	_ = op(d, `{"op":"sched_upsert","when":"every hour","prompt":"long job"}`)
+	s := &d.schedules.list[0]
+	d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 1)
+	// Still working at 10:00: that run is skipped, not stacked.
+	d.schedules.now_override = utc(2026, 12, 8, 10, 0)
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 1)
+	testing.expect_value(t, len(s.runs), 2)
+	testing.expect_value(t, s.runs[1].state, Sched_Run_State.Skipped)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Running)
+	// Run now is refused while it works, allowed after.
+	rep := op(d, fmt.tprintf(`{{"op":"sched_run_now","id":"%s"}}`, s.id))
+	testing.expect(t, !json_obj_bool(rep, "ok", true), "run now refused while working")
+	finish_thread(d, s.runs[0].tid, "done", "")
+	d.schedules.now_override = utc(2026, 12, 8, 10, 5)
+	sched_tick(d)
+	rep = op(d, fmt.tprintf(`{{"op":"sched_run_now","id":"%s"}}`, s.id))
+	testing.expect(t, json_obj_bool(rep, "ok", false), "run now")
+	testing.expect_value(t, s.runs[len(s.runs) - 1].why, Sched_Why.Manual)
+	testing.expect_value(t, g_test_launches, 2)
+	// A manual run doesn't move the schedule.
+	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 11, 0))
+
+	// Paused: nothing fires; resuming doesn't catch up the paused time.
+	_ = op(d, fmt.tprintf(`{{"op":"sched_set","id":"%s","paused":true}}`, s.id))
+	finish_thread(d, s.runs[len(s.runs) - 1].tid, "done", "")
+	d.schedules.now_override = utc(2026, 12, 8, 15, 0)
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 2)
+	_ = op(d, fmt.tprintf(`{{"op":"sched_set","id":"%s","paused":false}}`, s.id))
+	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 16, 0))
+}
+
+@(test)
+test_sched_persistence_and_replay :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("persist")
+	defer os.remove_all(dir)
+	t0 := utc(2026, 12, 8, 8, 0)
+	id: string
+	{
+		d := test_daemon(dir, t0)
+		defer test_daemon_free(d)
+		_ = op(d, `{"op":"sched_upsert","when":"every weekday at 9","prompt":"Check CI","name":"CI check","host":"","wake_mac":true}`)
+		_ = op(d, `{"op":"sched_upsert","when":"tomorrow at 8","prompt":"one-off"}`)
+		_ = op(d, `{"op":"sched_upsert","when":"every hour","prompt":"gone soon"}`)
+		id = strings.clone(d.schedules.list[0].id, context.temp_allocator)
+		_ = op(d, fmt.tprintf(`{{"op":"sched_delete","id":"%s"}}`, d.schedules.list[2].id))
+		d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+		sched_tick(d)
+		finish_thread(d, d.schedules.list[0].runs[0].tid, "Two failures, both flaky.", "")
+		d.schedules.now_override += 30
+		sched_tick(d)
+		// Edit: new prompt, same time keeps its history and position.
+		_ = op(d, fmt.tprintf(`{{"op":"sched_upsert","id":"%s","prompt":"Check CI and fix flakes"}}`, id))
+	}
+	// A crash mid-write leaves a torn last line.
+	path := fmt.tprintf("%s/journal/%s", dir, SCHED_FILE)
+	if f, err := os.open(path, {.Write, .Append}); err == nil {
+		os.write_string(f, `{"k":"s","id":"torn","na`)
+		os.close(f)
+	}
+	{
+		d := test_daemon(dir, utc(2026, 12, 8, 9, 2))
+		defer test_daemon_free(d)
+		e := &d.schedules
+		testing.expect_value(t, len(e.list), 2)
+		s := &e.list[sched_find(e, id)]
+		testing.expect_value(t, s.name, "CI check")
+		testing.expect_value(t, s.prompt, "Check CI and fix flakes")
+		testing.expect(t, s.wake_mac, "wake kept")
+		testing.expect_value(t, len(s.runs), 1)
+		testing.expect_value(t, s.runs[0].state, Sched_Run_State.Done)
+		testing.expect_value(t, s.runs[0].result, "Two failures, both flaky.")
+		// The 9:00 run happened before the restart: the replayed daemon doesn't run it again.
+		testing.expect_value(t, s.next_due, utc(2026, 12, 9, 9, 0))
+		sched_tick(d)
+		testing.expect_value(t, len(s.runs), 1)
+		o := &e.list[1 - sched_find(e, id)]
+		testing.expect_value(t, o.rule.kind, Sched_Kind.Once)
+		testing.expect_value(t, o.next_due, utc(2026, 12, 9, 8, 0))
+
+		// Compaction keeps the same state.
+		testing.expect(t, sched_compact(e), "compacts")
+	}
+	{
+		d := test_daemon(dir, utc(2026, 12, 9, 8, 0))
+		defer test_daemon_free(d)
+		e := &d.schedules
+		testing.expect_value(t, len(e.list), 2)
+		s := &e.list[sched_find(e, id)]
+		testing.expect_value(t, len(s.runs), 1)
+		testing.expect_value(t, s.runs[0].result, "Two failures, both flaky.")
+		// The once schedule fires once and then has no next run.
+		sched_tick(d)
+		oi := 1 - sched_find(e, id)
+		testing.expect_value(t, len(e.list[oi].runs), 1)
+		testing.expect_value(t, e.list[oi].next_due, 0)
+	}
+}
+
+@(test)
+test_sched_daemon_ops_and_state_wire :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("wire")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-caller"), cwd = strings.clone("/src/app"), model_id = strings.clone("gpt-5.5-codex"), host = strings.clone("forge"), group_idx = 2})
+	// Through the daemon's client-line switch, as the app and MCP send it.
+	daemon_handle_client_line(d, -1, `{"op":"sched_upsert","caller_session_id":"t-caller","cron":"0 9 * * 1-5","prompt":"Triage issues"}`)
+	testing.expect_value(t, len(d.schedules.list), 1)
+	s := &d.schedules.list[0]
+	testing.expect_value(t, s.cwd, "/src/app")
+	testing.expect_value(t, s.host, "forge")
+	testing.expect_value(t, s.group_idx, 2)
+	testing.expect_value(t, s.name, "Triage issues")
+
+	wire := sched_build_state_json(&d.schedules, "sched_state", 20)
+	v, err := json.parse_string(wire, allocator = context.temp_allocator)
+	testing.expect_value(t, err, json.Error.None)
+	o := v.(json.Object)
+	arr := o["schedules"].(json.Array)
+	testing.expect_value(t, len(arr), 1)
+	so := arr[0].(json.Object)
+	testing.expect_value(t, json_obj_str(so, "label", ""), "Every weekday at 9:00")
+	testing.expect_value(t, json_obj_i64(so, "next_due", 0), utc(2026, 12, 8, 9, 0))
+
+	bad := op(d, `{"op":"sched_upsert","when":"whenever you like","prompt":"x"}`)
+	testing.expect(t, !json_obj_bool(bad, "ok", true), "unreadable time refused")
+	testing.expect(t, strings.contains(json_obj_str(bad, "error", ""), "every weekday at 9:00"), "error says what works")
+	daemon_handle_client_line(d, -1, fmt.tprintf(`{{"op":"sched_delete","id":"%s"}}`, s.id))
+	testing.expect_value(t, len(d.schedules.list), 0)
+}
+
+@(test)
+test_sched_wake_merge_keeps_others :: proc(t: ^testing.T) {
+	out: [dynamic]i64
+	defer delete(out)
+	existing := []i64{1000, 2000, 3000}
+	ours := []i64{2000}
+	wanted := []i64{4000, 1000}
+	sched_wake_merge(existing, ours, wanted, &out)
+	testing.expect_value(t, len(out), 3)
+	testing.expect_value(t, out[0], 1000)
+	testing.expect_value(t, out[1], 3000)
+	testing.expect_value(t, out[2], 4000)
+}
+
+@(test)
+test_sched_mcp_tools :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("mcp")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-agent"), cwd = strings.clone("/src/app"), model_id = strings.clone(DEFAULT_MODEL_ID)})
+	srv := Mcp_Server{caller_session_id = "t-agent", direct_daemon = d}
+
+	args, _ := json.parse_string(`{"prompt":"Bump dependencies and open a PR","when":"every monday at 10","name":"Dependency bumps","wake_mac":true}`, allocator = context.temp_allocator)
+	res, is_err := mcp_dispatch_tool(&srv, "schedule_agent", args.(json.Object), context.temp_allocator)
+	testing.expectf(t, !is_err, "schedule_agent ok: %s", res)
+	testing.expect(t, strings.contains(res, `"label":"Every Monday at 10:00"`), "label in words")
+	testing.expect(t, strings.contains(res, `"next":"Mon 10:00"`), "next in words")
+	testing.expect_value(t, len(d.schedules.list), 1)
+	testing.expect_value(t, d.schedules.list[0].cwd, "/src/app")
+	testing.expect(t, d.schedules.list[0].wake_mac, "wake flag")
+
+	bad, _ := json.parse_string(`{"prompt":"x","when":"at some point"}`, allocator = context.temp_allocator)
+	msg, bad_err := mcp_dispatch_tool(&srv, "diri_schedule_agent", bad.(json.Object), context.temp_allocator)
+	testing.expect(t, bad_err && strings.contains(msg, "every weekday"), "unreadable time explains")
+
+	empty, _ := json.parse_string(`{}`, allocator = context.temp_allocator)
+	list, list_err := mcp_dispatch_tool(&srv, "list_schedules", empty.(json.Object), context.temp_allocator)
+	testing.expect(t, !list_err && strings.contains(list, "Dependency bumps"), "listed")
+
+	del, _ := json.parse_string(fmt.tprintf(`{{"schedule_id":"%s"}}`, d.schedules.list[0].id), allocator = context.temp_allocator)
+	_, del_err := mcp_dispatch_tool(&srv, "delete_schedule", del.(json.Object), context.temp_allocator)
+	testing.expect(t, !del_err, "deleted")
+	testing.expect_value(t, len(d.schedules.list), 0)
+}
