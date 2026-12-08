@@ -1358,8 +1358,12 @@ words_layout_or_draw_spans :: proc(
 	th: ^Theme,
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
+	out_used_w: ^f32 = nil, // widest line, without trailing spaces (bubble_text.odin)
 ) -> f32 {
 	if len(spans) == 0 || max_w <= 10 do return 0
+	used_w: f32 = 0
+	defer if out_used_w != nil do out_used_w^ = min(used_w, max_w)
+	after_break := false // a hard line break keeps the next line's leading indent
 
 	cx := x
 	cy := start_y
@@ -1455,6 +1459,8 @@ words_layout_or_draw_spans :: proc(
 				words_record_run(wi, kr, sp.text, kpt, .Medium)
 			}
 			cx += pw + 2.0
+			used_w = max(used_w, cx - x)
+			after_break = false
 			continue
 		}
 
@@ -1490,6 +1496,8 @@ words_layout_or_draw_spans :: proc(
 				words_record_run(wi, mr, sp.text, mpt, .Italic)
 			}
 			cx += pw + 1.0
+			used_w = max(used_w, cx - x)
+			after_break = false
 			continue
 		}
 
@@ -1513,6 +1521,8 @@ words_layout_or_draw_spans :: proc(
 				draw_text_center(dl, sp.text, fr, fn_pt, fn_col, .Medium)
 			}
 			cx += pw + 2.0
+			used_w = max(used_w, cx - x)
+			after_break = false
 			continue
 		}
 
@@ -1554,23 +1564,38 @@ words_layout_or_draw_spans :: proc(
 				words_record_run(wi, Rect{cx + pad_x, cy, max(0, pw - pad_x * 2.0), line_h}, sp.text, fpt, .Mono)
 			}
 			cx += pw
+			used_w = max(used_w, cx - x)
+			after_break = false
 			continue
 		}
 
 		// 5. Stream prose tokens (whitespace + words) across wrapped lines
 		rem := sp.text
 		for len(rem) > 0 {
+			// Hard line break: "\n", "\r\n" or a lone "\r" (bubble_text.odin)
+			if rem[0] == '\n' || rem[0] == '\r' {
+				rem = rem[(rem[0] == '\r' && len(rem) > 1 && rem[1] == '\n') ? 2 : 1:]
+				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
+				line_has_sel = false
+				cx = x
+				cy += line_h
+				line_count += 1
+				sel_slot = reserve_sel_slot(dl, can_sel)
+				after_break = true
+				continue
+			}
 			end := 0
 			is_ws := rem[0] == ' ' || rem[0] == '\t'
 			if is_ws {
 				for end < len(rem) && (rem[end] == ' ' || rem[end] == '\t') do end += 1
 			} else {
-				for end < len(rem) && rem[end] != ' ' && rem[end] != '\t' do end += 1
+				for end < len(rem) && rem[end] != ' ' && rem[end] != '\t' && rem[end] != '\n' && rem[end] != '\r' do end += 1
 			}
 			tok := rem[:end]
 			rem = rem[end:]
 
-			if is_ws && cx == x do continue
+			if is_ws && cx == x && !after_break do continue
+			if !is_ws do after_break = false
 
 			tw := measure_text(tok, fpt, fstyle)
 			if !is_ws && cx > x && (cx - x) + tw > max_w {
@@ -1608,6 +1633,7 @@ words_layout_or_draw_spans :: proc(
 				words_record_run(wi, tr_r, tok, fpt, fstyle)
 			}
 			cx += tw
+			if !is_ws do used_w = max(used_w, cx - x)
 		}
 	}
 

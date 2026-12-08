@@ -851,7 +851,7 @@ daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_a
 }
 
 daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
-	prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
+	prompt := strings.trim_space(text_lf(json_obj_str(obj, "prompt", ""))) // "\r\n" from MCP or remote senders (bubble_text.odin)
 	atts := daemon_extract_attachments(obj, context.temp_allocator)
 	if len(prompt) == 0 && len(atts) == 0 do return
 	if len(prompt) == 0 && len(atts) > 0 {

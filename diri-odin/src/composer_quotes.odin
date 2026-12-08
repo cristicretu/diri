@@ -363,12 +363,12 @@ uq_quotes_h :: proc(qs: []string, w: f32) -> f32 {
 
 // measure_text_with_mentions for a user bubble, counting its quote blocks.
 user_bubble_measure :: proc(text: string, max_w, size_pt, line_h: f32, style: Font_Style = .Regular) -> (used_w, total_h: f32) {
-	if len(text) == 0 || text[0] != '>' do return measure_text_with_mentions(text, max_w, size_pt, line_h, style)
+	if len(text) == 0 || text[0] != '>' do return user_text_measure(text, max_w, size_pt, line_h) // bubble_text.odin
 	qs, body := prompt_split_quotes(text)
 	body = strings.trim_left(body, " \t\r\n")
 	total_h = uq_quotes_h(qs, max_w)
 	if len(body) > 0 {
-		_, bh := measure_text_with_mentions(body, max_w, size_pt, line_h, style)
+		_, bh := user_text_measure(body, max_w, size_pt, line_h)
 		total_h += UQ_GAP + bh
 	}
 	return max_w, total_h

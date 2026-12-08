@@ -785,6 +785,11 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 		} else if b == '\n' {
 			norm[nn] = allow_newlines ? '\n' : ' '
 			nn += 1
+		} else if b == 0xE2 && i + 2 < len(txt) && txt[i + 1] == 0x80 && (txt[i + 2] == 0xA8 || txt[i + 2] == 0xA9) {
+			// U+2028 / U+2029 line and paragraph separators (some web pages, rich editors)
+			norm[nn] = allow_newlines ? '\n' : ' '
+			nn += 1
+			i += 2
 		} else {
 			norm[nn] = b
 			nn += 1

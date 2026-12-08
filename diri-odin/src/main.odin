@@ -6907,12 +6907,10 @@ app_frame :: proc "c" (
 							if bh > 0 {
 								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
 								u_body := user_bubble_body(m.text)
-								if has_m {
-									draw_text_with_mentions(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th) // measured width (msg_header.odin)
-								} else {
-									user_sp := [1]Words_Span{{text = u_body}}
-									words_layout_or_draw_spans(&dl, user_sp[:], br.x + 14, br.y + 9 + uq_h, max(40, br.w - 28), sm.body_pt, lh, .Regular, th.text, &th, &g_app.words_wi, &g_app.words_sel)
-								}
+								_ = has_m
+								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
+								user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								dl.clip = u_clip
 							}
 							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
