@@ -201,6 +201,7 @@ when ODIN_OS == .Darwin {
 		diri_os_request_render         :: proc() ---
 		diri_os_request_render_after   :: proc(delay_ms: f64) ---
 		diri_os_window_is_key          :: proc() -> bool ---
+		diri_os_scroller_overlay       :: proc() -> bool ---
 		diri_clamp_window_frame        :: proc(desired: Screen_Rect, screens: [^]Screen_Rect, screen_count: i32, min_w, min_h: f32) -> Screen_Rect ---
 		diri_parse_window_frame_json   :: proc(json: cstring, out_rect: ^Screen_Rect, out_zoomed, out_fullscreen: ^bool) -> bool ---
 		diri_format_window_frame_json  :: proc(rect: Screen_Rect, zoomed, fullscreen: bool, out_buf: [^]u8, cap: i32) -> i32 ---

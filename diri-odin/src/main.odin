@@ -3517,6 +3517,7 @@ draw_sidebar_contents :: proc(
 			ccol := th.text_muted; ccol[3] *= 0.72
 			draw_text_right(dl, cstr, ar, 24.0, sm.cap_pt - 1.0, ccol, .Mono)
 			draw_chevron_down(dl, ar.x + ar.w - 12.0, ar.y + ar.h * 0.5, th.text_muted, app.archived_expanded)
+			tip_hov(a_hov, ar, tr(app.locale, app.archived_expanded ? .Tip_Collapse : .Tip_Expand), "", 1)
 		}
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
@@ -3531,10 +3532,12 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
 				draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(row.r, tr(app.locale, .Tip_Search), "⌘K", 0, blocked || is_floating)
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(Rect{row.r.x, row.r.y, sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
 			case .Agent:
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
@@ -3599,6 +3602,8 @@ draw_sidebar_contents :: proc(
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
 	if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
+	tip_hov(u_hov && !u_open, sg.usage_r, tr(app.locale, .Tip_Usage))
+	tip_hov(set_hov, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
 	return fast_anim, ambient_anim
 }
 
@@ -6280,38 +6285,14 @@ app_frame :: proc "c" (
 	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
 	anim |= fluid_hover_step(&g_app.cmd_hover, dt)
 
-	// Tooltip target detection
+	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	tip_frame_begin(mx, my)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
 	g_app.tooltip.active = false
-	if !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active {
-		if rect_contains(sb_toggle_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Tip_Sidebar)
-			g_app.tooltip.anchor = sb_toggle_r
-			g_app.tooltip.active = true
-		} else if sb_visible && rect_contains(active_sg.settings_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Tip_Settings)
-			g_app.tooltip.anchor = active_sg.settings_r
-			g_app.tooltip.active = true
-		} else if sb_visible && rect_contains(active_sg.sbg.scope_r, mx, my) {
-			g_app.tooltip.text = tr(g_app.locale, .Sbg_Tip_Filter_Project)
-			g_app.tooltip.anchor = active_sg.sbg.scope_r
-			g_app.tooltip.active = true
-		} else if sb_visible {
-			for grp in 0 ..< active_sg.group_count {
-				if active_sg.group_plus_r[grp].w > 0 && rect_contains(active_sg.group_plus_r[grp], mx, my) { // zero rect = hidden plus button
-					g_app.tooltip.text = tr(g_app.locale, .Tip_New_In_Group)
-					g_app.tooltip.anchor = active_sg.group_plus_r[grp]
-					g_app.tooltip.active = true
-					break
-				}
-			}
-		}
-	}
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
-	cvoice_tooltip(&g_app.tooltip, mx, my, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
-	g_app.tooltip.vis.target = g_app.tooltip.active ? 1.0 : 0.0
-	anim |= spring_step(&g_app.tooltip.vis, dt, 0.11)
+	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -6486,6 +6467,7 @@ app_frame :: proc "c" (
 				pc_hov := !blocked && rect_contains(p_close, mx, my)
 				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
 				draw_close_icon(&dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
+				tip_hov(pc_hov, p_close, tr(g_app.locale, .Tip_Close_Pane), "", pi)
 
 				// Native WKWebView Browser preview pane!
 				if pa.kind == .Browser {
@@ -6617,7 +6599,7 @@ app_frame :: proc "c" (
 						g_app.composer_followup_hit.row_count = 0
 					}
 					p_ph := active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
-					draw_ff_input_message(
+					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
 						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 						behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -6627,6 +6609,7 @@ app_frame :: proc "c" (
 						&g_app.voice, &g_app.composer_voice_hit,
 						g_app.followup_mode, p_qcnt, &g_app.composer_followup_hit,
 					)
+					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, active_running, blocked)
 				} else {
 					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
 					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
@@ -6678,6 +6661,7 @@ app_frame :: proc "c" (
 					draw_rect(&dl, ws_btn_r, th.hover_fill, 7.0)
 				}
 				draw_ui_icon(&dl, .Git_Branch_02, ws_btn_r.x + ws_btn_r.w * 0.5, ws_btn_r.y + ws_btn_r.h * 0.5, 15.0, (ws_hov || ws_open) ? th.text : th.text_muted)
+				tip_hov(ws_hov && !ws_open, ws_btn_r, tr(g_app.locale, .Tip_Workspace))
 				if ws_art_count > 0 || g_app.ws_inspect.has_pr || g_app.ws_inspect.additions > 0 || g_app.ws_inspect.deletions > 0 {
 					dot_col := (g_app.ws_inspect.pr_checks_failed > 0) ? rgba_hex(0xEF4444) : th.status_active
 					draw_rect(&dl, Rect{ws_btn_r.x + ws_btn_r.w - 7.5, ws_btn_r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
@@ -6730,6 +6714,7 @@ app_frame :: proc "c" (
 					draw_files_icon(&dl, pr.x + 13.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, 11.5)
 					draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open) ? th.text : th.text_muted, .Regular)
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, p_open)
+					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
 
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
@@ -6745,6 +6730,7 @@ app_frame :: proc "c" (
 						clbl := checkout_pill_label(&g_app.checkout, g_app.locale, cbuf[:])
 						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
 						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
+						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
 					}
 				}
 
@@ -7081,7 +7067,7 @@ app_frame :: proc "c" (
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
-			_, _, drawn_mode_r, _ := draw_ff_input_message(
+			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -7091,6 +7077,7 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
 			)
+			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
 			if !is_home do draw_context_meter(&dl, drawn_mode_r, comp_r, active_live, &th)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
@@ -7134,7 +7121,6 @@ app_frame :: proc "c" (
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
 	if !blocked {
-		draw_ff_tooltip(&dl, &g_app.tooltip, width, height, &th)
 		if g_app.split_vis.hover_split_idx >= 0 && g_app.split_vis.hover_card_sp.value > 0.01 {
 			draw_split_hover_card(&dl, g_app.split_vis.hover_split_r, g_app.split_vis.hover_split_idx, g_app.split_vis.hover_card_sp.value, width, height, &g_app, &th)
 		}
@@ -7174,6 +7160,7 @@ app_frame :: proc "c" (
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc")
 			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 
 			if cmd_count == 0 {
@@ -7278,6 +7265,7 @@ app_frame :: proc "c" (
 			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
 			if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
 			draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, c_hov ? th.text : th.text_muted)
+			tip_hov(c_hov, set_g.close_r, tr(g_app.locale, .Tip_Settings_Close), "Esc")
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
@@ -7775,6 +7763,8 @@ app_frame :: proc "c" (
 	}
 
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
+	draw_tip(&dl, width, height, &th)
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {

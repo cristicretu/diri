@@ -2653,6 +2653,25 @@ void diri_os_request_render_after(double delay_ms) {
     });
 }
 
+// System scroll bar style (System Settings > Appearance > Show scroll bars). Overlay = hide at rest.
+// Cached; the notification observer keeps it current and redraws.
+static int g_scroller_overlay = -1;
+
+bool diri_os_scroller_overlay(void) {
+    if (g_scroller_overlay < 0) {
+        g_scroller_overlay = [NSScroller preferredScrollerStyle] == NSScrollerStyleOverlay ? 1 : 0;
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSPreferredScrollerStyleDidChangeNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            (void)note;
+            g_scroller_overlay = [NSScroller preferredScrollerStyle] == NSScrollerStyleOverlay ? 1 : 0;
+            diri_os_request_render();
+        }];
+    }
+    return g_scroller_overlay == 1;
+}
+
 bool diri_os_window_is_key(void) {
     NSWindow *w = g_main_window;
     if (!w) return true; // headless / tests: behave as the focused window
