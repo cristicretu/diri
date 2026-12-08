@@ -35,7 +35,8 @@ gem_test_daemon :: proc(d: ^Daemon, mode: Perm_Mode, sid := "") {
 @(private = "file")
 gem_test_cleanup :: proc(d: ^Daemon) {
 	for &j in d.jobs {
-		if j.pid > 0 do diri_proc_kill_group(j.pid)
+		// A reaped pid may already belong to another test's agent: kill only live ones.
+		if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
@@ -58,8 +59,15 @@ gem_test_turn :: proc(t: ^testing.T, d: ^Daemon, agy, prompt: string) {
 	pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
 	testing.expect_value(t, diri_proc_spawn_argv_stdin(raw_data(argv), "", &pid, &in_fd, &out_fd, &err_fd), 0)
 	append(&d.jobs, Daemon_Job{thread_id = strings.clone(th.id), msg_idx = len(th.messages) - 1, provider = .Gemini, model_id = strings.clone(th.model_id), pid = pid, stdout_fd = out_fd, stderr_fd = err_fd, stdin_fd = in_fd, started_at = diri_now_unix()})
-	acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective, fresh, "/tmp")
-	gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], spec, th.perm_mode)
+	job := &d.jobs[len(d.jobs) - 1]
+	acp_job_begin(d, job, effective, fresh, "/tmp")
+	gemini_acp_job_setup(job, spec, th.perm_mode)
+	// The servers session/new|load names (no daemon socket here): the fake has computer use only then.
+	if len(job.acp.mcp_sock) == 0 {
+		job.acp.mcp_exe = strings.clone("/fake/diri-odin")
+		job.acp.mcp_sock = strings.clone("/fake/diri.sock")
+		job.acp.mcp_cua = strings.clone("/fake/diri-cua")
+	}
 }
 
 @(private = "file")
@@ -156,6 +164,7 @@ test_gemini_acp_computer_use_asks_and_deny_is_visible :: proc(t: ^testing.T) {
 	wire := gem_test_read(log)
 	testing.expect(t, strings.contains(wire, `ARGV ["acp"]`), "agy acp, no skip flag in Auto-edit")
 	testing.expect(t, strings.contains(wire, `"method":"session/load","params":{"sessionId":"p-conv-1"`), "the -p conversation id resumes")
+	testing.expect(t, strings.contains(wire, `"mcpServers":[{"name":"diri"`) && strings.contains(wire, `{"name":"diri-computer-use","command":"/fake/diri-cua"`), "Diri's servers go in the session, where agy waits for them")
 	testing.expect(t, strings.contains(wire, `"session/set_model","params":{"sessionId":"p-conv-1","modelId":"gemini-4-neon-high"}`), "model + effort variant set")
 	testing.expect(t, strings.contains(wire, `"session/set_mode","params":{"sessionId":"p-conv-1","modeId":"accept-edits"}`), "Auto-edit = accept-edits")
 	testing.expect(t, strings.contains(wire, `"optionId":"deny"`), "Deny answered reject_once")

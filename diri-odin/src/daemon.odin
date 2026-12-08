@@ -403,6 +403,8 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			remote_chat_kill(d.jobs[ji].remote_host, d.jobs[ji].remote_sid)
 			d.jobs[ji].exited = true
 			d.jobs[ji].exit_code = -1
+		} else if d.jobs[ji].exited {
+			// Already reaped, only its pipes are draining: the pid may belong to another process now.
 		} else if !acp_job_cancel(d, &d.jobs[ji]) { // ACP: session/cancel first (acp_driver.odin)
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
@@ -433,7 +435,9 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 		}
 	}
 	if len(job.remote_host) > 0 do remote_chat_kill(job.remote_host, job.remote_sid)
-	if job.pid > 0 {
+	// A local job marked exited was reaped and its pid may belong to another process now (a remote
+	// job's local pid is not reaped until it finishes).
+	if job.pid > 0 && (!job.exited || len(job.remote_host) > 0) {
 		diri_proc_kill_group(job.pid)
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(job.pid, &ec) == 0 {
@@ -740,7 +744,7 @@ daemon_launch_thread_turn :: proc(
 			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
 				for ca in cua_args do append(&extra, ca)
 			}
-		case .Gemini: // agy has no per-session flag; agy_turn_prepare registers it (agy_mcp.odin)
+		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)
 		case .Acp: // MCP servers go in session/new (acp_driver.odin)
 		}
 	}
