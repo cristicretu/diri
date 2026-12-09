@@ -95,6 +95,7 @@ Schedule :: struct {
 	next_due:   i64, // derived
 	runs:       [dynamic]Sched_Run, // oldest first
 	note:       string, // a quiet line under "Paused", e.g. why an imported schedule waits
+	d1_taken:   bool,   // taken over from Diri 1.0 (diri1_takeover.odin): 1.0 turning it on pauses it here
 }
 
 Sched_Launch_Fn :: proc(d: ^Daemon, tidx: int, s: ^Schedule)
@@ -343,6 +344,7 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 		strings.write_string(sb, `,"note":`)
 		json_write_str(sb, s.note)
 	}
+	if s.d1_taken do strings.write_string(sb, `,"d1_taken":true`)
 }
 
 sched_from_obj :: proc(o: json.Object) -> Schedule {
@@ -361,6 +363,7 @@ sched_from_obj :: proc(o: json.Object) -> Schedule {
 		created    = json_obj_i64(o, "created", 0),
 		last_due   = json_obj_i64(o, "last_due", 0),
 		note       = strings.clone(json_obj_str(o, "note", "")),
+		d1_taken   = json_obj_bool(o, "d1_taken", false),
 	}
 	if rv, ok := o["rule"]; ok {
 		if ro, is_o := rv.(json.Object); is_o do s.rule = sched_rule_from_obj(ro)
@@ -1132,6 +1135,7 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 		was_paused := s.paused
 		s.paused = json_obj_bool(obj, "paused", s.paused)
 		s.wake_mac = json_obj_bool(obj, "wake_mac", s.wake_mac)
+		if was_paused && !s.paused && d1_note_waiting(s.note) do s.d1_taken = false // on here while 1.0 runs: "run in both"
 		if nv, has := obj["note"].(json.String); has {
 			delete(s.note)
 			s.note = strings.clone(nv)

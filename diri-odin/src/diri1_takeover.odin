@@ -14,7 +14,8 @@ import "core:sys/posix"
 //
 // Noticing, event-driven (one kqueue, in the daemon's poll set, so it adds no wakeups of its own):
 //   1.0 running      EVFILT_PROC NOTE_EXIT on its Engine (the socket peer's pid), and NOTE_WRITE on
-//                    schedules-v1.sqlite (a schedule made there is imported paused, waiting)
+//                    schedules-v1.sqlite (a schedule made there is imported paused, waiting; one
+//                    taken over and turned back on there pauses here until 1.0 closes again)
 //   1.0 closed       NOTE_WRITE on 1.0's folder (starting creates daemon.sock and writes its files)
 //   not installed    nothing at all
 //
@@ -249,6 +250,15 @@ d1_takeover_pass :: proc(d: ^Daemon, d1_running: bool) -> bool {
 		si := sched_find(e, oid)
 		if si < 0 do continue
 		if s.enabled do on_in_d1[oid] = true
+		// Turned back on in 1.0 while it runs: 1.0 has it until it closes again.
+		if d1_running && s.enabled && e.list[si].d1_taken && !e.list[si].paused {
+			c := &e.list[si]
+			c.paused = true
+			delete(c.note)
+			c.note = strings.clone(D1_NOTE_RUNNING)
+			sched_journal_schedule(e, c)
+			e.dirty = true
+		}
 		// On there, or an interrupted takeover (off there with our mark, still waiting here).
 		if s.enabled || (s.taken_ms > 0 && e.list[si].paused && d1_note_waiting(e.list[si].note)) {
 			append(&want, s.id)
@@ -288,6 +298,7 @@ d1_take_one :: proc(e: ^Sched_Engine, odin_id: string, last: i64) {
 	si := sched_find(e, odin_id)
 	if si < 0 do return
 	s := &e.list[si]
+	s.d1_taken = true
 	if !s.paused {
 		// Already on here too ("run in both"): only 1.0 stopped.
 		if len(s.note) > 0 {delete(s.note); s.note = ""}

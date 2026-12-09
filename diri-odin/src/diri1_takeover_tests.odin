@@ -431,3 +431,63 @@ test_d1_takeover_idle_has_no_wakeups :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, c.int(0))
 	testing.expect_value(t, d.d1.passes, passes)
 }
+
+// Taken over, then turned back on in 1.0 while it runs: 1.0 has it until it closes, then Odin
+// again. Every occurrence runs once, in one app.
+@(test)
+test_d1_reenabled_in_d1_pauses_here_until_it_closes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	defer fires_reset(true)
+	dir := scratch("reenable")
+	defer os.remove_all(dir)
+	write_db(dir, fixture())
+	d := daemon_at(dir, NOW) // 20:00
+	defer daemon_free(d)
+	d1_takeover_boot(d, dir)
+	expect_taken(t, d, dir, {"sched_b"})
+	ob := d1_odin_id("sched_b")
+	tick := proc(d: ^Daemon, from, to: i64) {
+		for now := from; now <= to; now += 60 {
+			d.schedules.now_override = now
+			sched_tick(d)
+		}
+	}
+	tick(d, NOW, NOW + 3600 - 60)
+	testing.expect_value(t, g_fires[ob], 1) // 20:00, here
+
+	// 21:00: 1.0 starts, and the owner turns it back on there (its schedule.update re-saves the
+	// spec: on, armed for 22:00, our mark gone).
+	lfd := diri_uds_listen(fmt.ctprintf("%s/daemon.sock", dir))
+	pid := spawn_sleep()
+	d.d1.test_pid = pid
+	testing.expect(t, wait_kq(d, 2000), "1.0's start is noticed")
+	testing.expect_value(t, d.d1.pid, pid)
+	db_exec(dir, "UPDATE schedules_v1 SET record=?1 WHERE id='sched_b'", rec("sched_b", "Every two hours", "0 */2 * * *", true, fmt.tprintf(`,"nextDue":%d000.0`, NOW + 7200)))
+	testing.expect(t, wait_kq(d, 2000), "the change is noticed")
+	b := copy_of(d, "sched_b")
+	testing.expect(t, b.paused && b.note == D1_NOTE_RUNNING, "paused here at once, waiting")
+
+	// 22:00 is 1.0's: it fires there (its claim records the run), not here.
+	tick(d, NOW + 3600, NOW + 3 * 3600 - 60)
+	testing.expect_value(t, g_fires[ob], 1)
+	db_exec(dir, "UPDATE schedules_v1 SET record=?1 WHERE id='sched_b'", rec("sched_b", "Every two hours", "0 */2 * * *", true, fmt.tprintf(`,"nextDue":%d000.0,"runs":[{{"dueAt":%d000.0,"firedAt":%d000.0,"outcome":"onTime"}}]`, NOW + 4 * 3600, NOW + 7200, NOW + 7200)))
+	for wait_kq(d, 200) {} // drain
+
+	// 23:00: 1.0 closes. Odin takes it back from midnight on; 22:00 isn't run again.
+	d.schedules.now_override = NOW + 3 * 3600
+	diri_fd_close(lfd)
+	posix.kill(posix.pid_t(pid), .SIGKILL)
+	ec: i32
+	for _ in 0 ..< 200 {
+		if diri_proc_wait_nonblock(pid, &ec) != 0 do break
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, wait_kq(d, 2000), "the exit is noticed")
+	b = copy_of(d, "sched_b")
+	testing.expect(t, !b.paused && b.note == "", "on here again")
+	r, _ := d1_get(dir, "sched_b")
+	testing.expect(t, !r.enabled && r.taken_ms > 0, "off in 1.0 again")
+	tick(d, NOW + 3 * 3600, NOW + 5 * 3600)
+	testing.expect_value(t, g_fires[ob], 2) // 20:00 and 0:00 here; 22:00 was 1.0's
+	testing.expect_value(t, d1_would_fire(dir, NOW + 2 * DAY), 0)
+}
