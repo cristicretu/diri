@@ -163,6 +163,7 @@ Agent_Thread :: struct {
 	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
 	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
 	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
+	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -494,6 +495,7 @@ App_State :: struct {
 	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
 	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
 	pump_active_delta:      bool, // client_pump.odin: text streamed into the focused thread since the last frame
+	chat_follow:            Chat_Follow, // chat_follow.odin: follow the bottom only when the person is there
 }
 
 g_app: App_State
@@ -754,7 +756,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			}
 		}
 		if ui_changed do ui_view_save(app)
-		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) {
+		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) && app.follow_chat_bottom {
 			app.auto_scroll_chat = true
 		}
 		return
@@ -1048,8 +1050,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 		// Auto-scroll when the currently visible thread streams new tokens (only if user is near bottom!)
 		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) {
-			max_off := max(0.0, app.chat_scroll.content_h - 400.0)
-			if app.chat_scroll.content_h <= 1.0 || app.chat_scroll.offset >= max_off - 80.0 {
+			if app.chat_scroll.content_h <= 1.0 || app.follow_chat_bottom { // chat_follow.odin
 				app.auto_scroll_chat = true
 			}
 		}
@@ -1395,13 +1396,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 			restore_split_scroll_positions(app, new_si)
 		}
 	} else if app.agents[idx].kind == .Chat {
-		if app.agents[idx].has_saved_scroll {
-			app.chat_scroll.offset = app.agents[idx].saved_scroll_offset
-			app.auto_scroll_chat = false
-		} else {
-			app.chat_scroll.offset = 0
-			app.auto_scroll_chat = true
-		}
+		chat_follow_restore(app, &app.agents[idx]) // chat_follow.odin
 	}
 	app.words_sel = {}
 	msg_scroller_reset(&app.msg_scroller)
@@ -2335,13 +2330,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.agents[app.active_agent].is_thinking = true
 			app.agents[app.active_agent].has_reply = false
 		}
-		// T3 Code style: anchor newly launched/steered user turn at top of viewport;
-		// when queueing a follow-up while busy, keep viewport stable so user keeps reading live stream!
-		if !is_queueing {
-			app.anchor_last_turn = true
-			app.pending_anchor_scroll = true
-			app.auto_scroll_chat = false
-		}
+		// Sending brings the new message into view, queued or not (chat_follow.odin).
+		_ = is_queueing
+		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
 		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
 			// already sent by send_instant_start, or held until its worktree exists
@@ -3912,12 +3903,8 @@ app_frame :: proc "c" (
 			defer g_app.pump_active_delta = false
 			if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
 				cur_tid := agent_id(&g_app.agents[g_app.active_agent])
-				if len(cur_tid) > 0 && (cur_tid == g_app.client.streamed_thread_id || g_app.pump_active_delta) && !g_app.anchor_last_turn {
-					vp_h := g_app.last_chat_vp_h > 100.0 ? g_app.last_chat_vp_h : 600.0
-					max_off := max(0.0, g_app.chat_scroll.content_h - vp_h)
-					if g_app.follow_chat_bottom || g_app.chat_scroll.offset >= max_off - MSG_FOLLOW_THRESHOLD {
-						g_app.auto_scroll_chat = true
-					}
+				if len(cur_tid) > 0 && (cur_tid == g_app.client.streamed_thread_id || g_app.pump_active_delta) {
+					if g_app.follow_chat_bottom do g_app.auto_scroll_chat = true // chat_follow.odin
 				}
 			}
 		}
@@ -4346,8 +4333,11 @@ app_frame :: proc "c" (
 				split_compute_pane_layout(&g_app.splits[active_si], &g_app.split_vis, sheet, hdr_h, comp_h)
 				continue
 			}
-			if scroll_area_pointer_move(&g_app.sidebar_scroll, sg.list_vp_r, ev.y) ||
-			   scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
+			if scroll_area_pointer_move(&g_app.sidebar_scroll, sg.list_vp_r, ev.y) {
+				continue
+			}
+			if scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
+				chat_follow_on_scrollbar_drag(&g_app) // chat_follow.odin
 				continue
 			}
 			if active_si >= 0 {
@@ -4650,7 +4640,9 @@ app_frame :: proc "c" (
 			g_app.split_vis.resizing_div = -1
 			g_app.msg_scroller.scrubbing = false
 			scroll_area_pointer_up(&g_app.sidebar_scroll)
+			chat_sb_was_dragging := g_app.chat_scroll.dragging
 			scroll_area_pointer_up(&g_app.chat_scroll)
+			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
 			for pi in 0 ..< MAX_SPLIT_PANES {
 				scroll_area_pointer_up(&g_app.split_vis.pane_scrolls[pi])
 			}
@@ -4856,14 +4848,7 @@ app_frame :: proc "c" (
 					// Reader-aware intent release: user wheel immediately cancels programmatic spring scroll!
 					msg_scroller_on_user_scroll(&g_app.msg_scroller)
 					scroll_area_wheel(&g_app.chat_scroll, ev.dy, chat_vp.h)
-					max_off_s := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-					if ev.dy > 0 {
-						g_app.auto_scroll_chat = false
-						g_app.follow_chat_bottom = false
-					} else if max_off_s - g_app.chat_scroll.offset <= MSG_FOLLOW_THRESHOLD {
-						// Remember bottom-follow intent for future streaming deltas without triggering a redundant re-measure!
-						g_app.follow_chat_bottom = true
-					}
+					chat_follow_on_wheel(&g_app, ev.dy, chat_vp.h) // chat_follow.odin
 					g_app.agents[g_app.active_agent].saved_scroll_offset = g_app.chat_scroll.offset
 					g_app.agents[g_app.active_agent].has_saved_scroll = true
 				}
@@ -5300,9 +5285,7 @@ app_frame :: proc "c" (
 					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
 						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
-							g_app.anchor_last_turn = true
-							g_app.pending_anchor_scroll = true
-							g_app.auto_scroll_chat = false
+							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 						}
 						continue
 					}
@@ -5838,9 +5821,7 @@ app_frame :: proc "c" (
 						if rect_contains(rh.steer_r, ev.x, ev.y) {
 							if g_app.client.connected {
 								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
-								g_app.anchor_last_turn = true
-								g_app.pending_anchor_scroll = true
-								g_app.auto_scroll_chat = false
+								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 							}
 							break
 						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
@@ -5866,9 +5847,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, ev.x, ev.y) {
 				if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 					daemon_client_steer_queued(&g_app.client, active_live.id, "")
-					g_app.anchor_last_turn = true
-					g_app.pending_anchor_scroll = true
-					g_app.auto_scroll_chat = false
+					chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 				}
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
@@ -6260,7 +6239,7 @@ app_frame :: proc "c" (
 			if g_app.msg_scroller.scroll_target_active {
 				anim |= msg_scroller_step_scroll(&g_app.msg_scroller, &g_app.chat_scroll, chat_vp.h, dt)
 				g_app.auto_scroll_chat = false
-			} else if g_app.auto_scroll_chat && !daemon_synced {
+			} else if (g_app.auto_scroll_chat && !daemon_synced) || (g_app.follow_chat_bottom && !g_app.chat_scroll.dragging) {
 				g_app.chat_scroll.offset = max_off
 				g_app.auto_scroll_chat = false
 				g_app.follow_chat_bottom = true
@@ -6273,6 +6252,7 @@ app_frame :: proc "c" (
 		// Smooth top/bottom edge auto-scroll while dragging chat text selection!
 		if g_app.words_sel.dragging && !is_home && !active_no_composer {
 			vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
+			if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
 			if vel != 0.0 {
 				max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				new_off := clamp(g_app.chat_scroll.offset + vel * dt, 0.0, max_off)
@@ -6892,7 +6872,7 @@ app_frame :: proc "c" (
 						}
 						defer {
 							total := cy - msg_y_start
-							if m_live || m.mention.pending do cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
+							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
 							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
 						}
 						if m.from_user {
@@ -7125,29 +7105,8 @@ app_frame :: proc "c" (
 				g_app.chat_scroll.content_h = max(0.0, exact_h)
 				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-				if g_app.pending_anchor_scroll && last_user_y_doc >= 0.0 {
-					g_app.pending_anchor_scroll = false
-					tgt_y := clamp(last_user_y_doc - 18.0, 0.0, exact_max_off)
-					g_app.msg_scroller.scroll_target_active = true
-					g_app.msg_scroller.scroll_target_y = tgt_y
-					g_app.msg_scroller.scroll_anim_sp = spring_init(g_app.chat_scroll.offset)
-					g_app.msg_scroller.scroll_anim_sp.target = tgt_y
-					anim = true
-				} else if g_app.auto_scroll_chat {
-					g_app.auto_scroll_chat = false
-					g_app.follow_chat_bottom = true
-					if abs(g_app.chat_scroll.offset - exact_max_off) > 0.5 {
-						g_app.chat_scroll.offset = exact_max_off
-						a.saved_scroll_offset = exact_max_off
-						a.has_saved_scroll = true
-						anim = true
-					}
-				} else if g_app.chat_scroll.offset > exact_max_off {
-					g_app.chat_scroll.offset = exact_max_off
-					a.saved_scroll_offset = exact_max_off
-					a.has_saved_scroll = true
-					anim = true
-				}
+				_ = exact_max_off
+				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : a.msg_count, &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
 				dl.fade = fade_old
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old

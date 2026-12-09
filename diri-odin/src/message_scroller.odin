@@ -22,7 +22,7 @@ import "core:testing"
 MSG_RAIL_MAX :: 64
 MSG_PREVIEW_TITLE_LIMIT :: 56
 MSG_PREVIEW_DESC_LIMIT :: 88
-MSG_FOLLOW_THRESHOLD :: f32(48.0)
+MSG_FOLLOW_THRESHOLD :: f32(32.0) // about one and a half body lines: within this of the end, the chat follows new output (chat_follow.odin)
 
 Msg_Rail_Item :: struct {
 	msg_idx:    int,
@@ -67,6 +67,7 @@ Message_Scroller_State :: struct {
 	tick_step:            f32,
 	jump_btn_r:           Rect,
 	jump_hovered:         bool,
+	to_end:               bool, // the running spring heads for the end: retarget as content grows
 }
 
 msg_scroller_reset :: proc(ms: ^Message_Scroller_State) {
@@ -281,6 +282,7 @@ msg_scroller_jump_to_item :: proc(
 	ms.scroll_anim_sp = spring_init(cur_scroll_off)
 	ms.scroll_anim_sp.target = target
 	ms.at_live_edge = is_last
+	ms.to_end = is_last
 	if auto_scroll != nil {
 		auto_scroll^ = is_last
 	}
@@ -297,6 +299,7 @@ msg_scroller_jump_to_latest :: proc(
 	ms.scroll_anim_sp = spring_init(cur_scroll_off)
 	ms.scroll_anim_sp.target = max_off
 	ms.at_live_edge = true
+	ms.to_end = true
 	if ms.item_count > 0 do ms.active_idx = ms.item_count - 1
 	if auto_scroll != nil {
 		auto_scroll^ = true
@@ -317,6 +320,7 @@ msg_scroller_step_scroll :: proc(
 ) -> bool {
 	if !ms.scroll_target_active do return false
 	max_off := max(0.0, sa.content_h - vp_h)
+	if ms.to_end do ms.scroll_target_y = max_off
 	ms.scroll_target_y = clamp(ms.scroll_target_y, 0.0, max_off)
 	ms.scroll_anim_sp.target = ms.scroll_target_y
 	moving := spring_step(&ms.scroll_anim_sp, dt, 0.14)
