@@ -186,7 +186,7 @@ remote_turns_adopt :: proc(d: ^Daemon) -> int {
 	}
 	g_rturns_sig = rturns_sig(d)
 	if n > 0 {
-		fmt.eprintfln("diri daemon: picked up %d remote turn(s) still running on their hosts", n)
+		dlog("picked up %d remote turn(s) still running on their hosts", n)
 		daemon_save_state(d)
 	}
 	return n

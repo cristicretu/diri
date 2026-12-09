@@ -7799,7 +7799,7 @@ bg_launchers_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-bg_daemon_spawn_work :: proc "c" (_: rawptr) {
+bg_daemon_spawn_work :: proc "c" (p: rawptr) { // p != nil: respawn after a lost connection
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	csock := strings.clone_to_cstring(g_app.client.sock_path, context.temp_allocator)
@@ -7807,7 +7807,7 @@ bg_daemon_spawn_work :: proc "c" (_: rawptr) {
 	if fd < 0 {
 		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
-		if daemon_spawn(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate, p != nil ? "app-reconnect" : "app") == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(20)
 				fd = diri_uds_connect(csock)
@@ -8244,6 +8244,11 @@ main :: proc() {
 			is_daemon_stop = true
 		case "--daemon-status", "--daemon-upgrade", "--force", "--wait", "--daemon-spawn": // daemon_handoff.odin, daemon_launchd.odin
 			daemon_cli_flags[arg] = true
+		case "--started-by": // daemon_life.odin
+			if i + 1 < len(os.args) {
+				i += 1
+				g_daemon_started_by = os.args[i]
+			}
 		case "--resume-handoff":
 			if i + 1 < len(os.args) {
 				i += 1
@@ -8268,7 +8273,7 @@ main :: proc() {
 
 	sock_path := len(custom_sock) > 0 ? strings.clone(custom_sock) : diri_default_sock_path()
 	state_path := len(custom_state) > 0 ? strings.clone(custom_state) : diri_default_state_path()
-	log_path := diri_default_log_path()
+	log_path := daemon_log_path_for(custom_sock) // daemon_life.odin: a scratch --sock logs next to it
 	defer {
 		delete(sock_path)
 		delete(state_path)

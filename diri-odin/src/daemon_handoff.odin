@@ -301,6 +301,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	ver, build, ok := daemon_handoff_probe(exe)
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
+	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
 	_ = ver // an older target drains what it can't read; see the header comment
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
@@ -343,7 +344,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	append(&argv, "--resume-handoff")
 	append(&argv, cpath)
 	append(&argv, nil)
-	fmt.eprintfln("diri daemon: handing %d agents to %s", len(d.jobs), target)
+	dlog("exit: handing %d agents to %s", len(d.jobs), target) // daemon_life.odin
 	errno := diri_exec_argv(argv[0], raw_data(argv))
 
 	// Still here: exec failed. Undo and keep serving.
@@ -379,7 +380,7 @@ provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
 daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	val, perr := json.parse(data, allocator = context.temp_allocator)
 	if perr != .None {
-		fmt.eprintfln("diri daemon: handoff file unreadable (%v)", perr)
+		dlog("handoff file unreadable (%v)", perr)
 		return 0
 	}
 	root, is_obj := val.(json.Object)
@@ -520,13 +521,13 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 		if data, rerr := os.read_entire_file_from_path(path, context.temp_allocator); rerr == nil {
 			adopted = daemon_handoff_adopt(d, data)
 		} else {
-			fmt.eprintfln("diri daemon: handoff file %s unreadable", path)
+			dlog("handoff file %s unreadable", path)
 		}
 		diri_unlink_file(strings.clone_to_cstring(path, context.temp_allocator))
 	}
 	for &th in d.state.threads do th.running = daemon_find_job(d, th.id) >= 0
 	if len(g_daemon_resume_handoff) > 0 {
-		fmt.eprintfln("diri daemon: resumed %d agents and %d connections (build %s)", adopted, len(d.clients), d.build_id)
+		dlog("resumed %d agents and %d connections (build %s)", adopted, len(d.clients), d.build_id)
 		daemon_save_state(d)
 		ev := daemon_build_state_event(d, context.temp_allocator)
 		eev := daemon_build_events_state_event(d, "events_state", context.temp_allocator)
@@ -577,6 +578,10 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		exe := json_obj_str(obj, "exe", "")
 		if len(exe) == 0 do exe = d.exe_path
 		err, noop := daemon_handoff_exec(d, exe, json_obj_bool(obj, "force", false))
+		if g_dlife_rehomed {
+			daemon_send_line(client_fd, dlife_rehomed_event()) // daemon_life.odin
+			return true
+		}
 		sb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&sb, `{{"ev":"daemon_upgrade","ok":%v,"noop":%v,"error":`, len(err) == 0, noop)
 		json_write_str(&sb, err)
@@ -589,7 +594,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		exe := json_obj_str(obj, "exe", "")
 		if len(build) > 0 && build != d.build_id && len(exe) > 0 && exe == d.exe_path {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
-				fmt.eprintfln("diri daemon: automatic upgrade failed: %s", err)
+				dlog("automatic upgrade failed: %s", err)
 			}
 		}
 	case "shutdown":
@@ -605,6 +610,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		}
 		daemon_save_state(d)
 		d.quit_requested = true
+		g_dlife_exit_reason = running > 0 ? fmt.aprintf("stopped from the command line, ending %d running", running) : "stopped from the command line"
 		daemon_send_line(client_fd, `{"ev":"shutdown","ok":true}`)
 	case:
 		return false
@@ -640,6 +646,9 @@ Cli_Conn :: struct {
 
 @(private = "file")
 cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
+	when ODIN_TEST {
+		if dlife_refuse_owner_path(sock) do return {fd = -1}, false // daemon_life.odin
+	}
 	fd := diri_uds_connect(strings.clone_to_cstring(sock, context.temp_allocator))
 	if fd < 0 do return {fd = -1}, false
 	return Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}, true
@@ -854,6 +863,10 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 			fmt.eprintln("No answer from the daemon after the upgrade request.")
 			return 1
 		}
+		if json_obj_bool(o, "rehomed", false) {
+			fmt.printfln("Nothing was running, so the daemon restarted in its own launchd job on build %s.", json_obj_str(o, "build", ""))
+			return 0
+		}
 		if json_obj_str(o, "ev", "") == "daemon_upgrade" {
 			if json_obj_bool(o, "noop", false) {
 				fmt.println("Daemon already runs this build.")
@@ -907,7 +920,7 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 		}
 		break
 	}
-	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 {
+	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator), "cli-upgrade") != 0 {
 		fmt.eprintln("Couldn't start the new daemon; the app starts one when it opens.")
 		return 1
 	}
@@ -963,7 +976,7 @@ bg_daemon_reconnect_work :: proc "c" (p: rawptr) {
 		}
 		diri_sleep_ms(100)
 	}
-	bg_daemon_spawn_work(p) // connects or spawns, then sets g_bg_daemon_fd
+	bg_daemon_spawn_work(rawptr(uintptr(1))) // connects or respawns ("app-reconnect"), then sets g_bg_daemon_fd
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

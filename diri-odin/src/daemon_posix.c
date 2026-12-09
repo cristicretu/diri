@@ -311,11 +311,16 @@ static void close_inherited_fds(void) {
     for (int fd = 3; fd < top; fd++) close(fd);
 }
 
-// Spawns a detached double-forked daemon running `<self> --daemon [--sock <sock> --state <state>]`.
+// Spawns a detached double-forked daemon running
+// `<exe> --daemon [--sock <sock> --state <state>] [--started-by <who>]` (exe NULL/empty = self).
 // Returns 0 if spawned, -1 on error.
-int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, const char *state_path) {
+int32_t diri_spawn_detached_daemon(const char *exe_override, const char *log_path, const char *sock_path, const char *state_path, const char *started_by) {
     char exe[4096];
-    if (diri_exe_path(exe, (int32_t)sizeof(exe)) <= 0) return -1;
+    if (exe_override && exe_override[0]) {
+        size_t n = strlen(exe_override);
+        if (n >= sizeof(exe)) return -1;
+        memcpy(exe, exe_override, n + 1);
+    } else if (diri_exe_path(exe, (int32_t)sizeof(exe)) <= 0) return -1;
 
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -354,7 +359,7 @@ int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, 
 
     close_inherited_fds();
 
-    const char *argv[8];
+    const char *argv[12];
     int argc = 0;
     argv[argc++] = exe;
     argv[argc++] = "--daemon";
@@ -365,6 +370,10 @@ int32_t diri_spawn_detached_daemon(const char *log_path, const char *sock_path, 
     if (state_path && state_path[0]) {
         argv[argc++] = "--state";
         argv[argc++] = state_path;
+    }
+    if (started_by && started_by[0]) {
+        argv[argc++] = "--started-by";
+        argv[argc++] = started_by;
     }
     argv[argc] = NULL;
 
@@ -778,4 +787,127 @@ int32_t diri_getpid(void) {
 int32_t diri_pid_alive(int32_t pid) {
     if (pid <= 0) return 0;
     return kill((pid_t)pid, 0) == 0 || errno == EPERM ? 1 : 0;
+}
+
+// ── Daemon life log (daemon_life.odin) ───────────────────────────────────────
+// Every daemon log line starts with a local timestamp. The exit line for a fatal signal is written
+// from the signal handler, so the timestamp is pure arithmetic on a UTC offset taken at start.
+
+static int64_t g_dlife_tz_off = 0;          // seconds east of UTC
+static char g_dlife_marker[1024];           // daemon.life; removed when an exit is logged
+static char g_dlife_prefix[64];             // " diri daemon[<pid>]: "
+
+static int dlife_put_num(char *b, int64_t v, int width) {
+    for (int i = width - 1; i >= 0; i--) { b[i] = (char)('0' + (v % 10)); v /= 10; }
+    return width;
+}
+
+// "YYYY-MM-DD HH:MM:SS.mmm" (23 bytes) for a UTC time in ms, shifted by `off` seconds.
+static int dlife_fmt(char *b, int64_t ms, int64_t off) {
+    int64_t s = ms / 1000 + off, msr = ms % 1000;
+    int64_t days = s / 86400, sod = s % 86400;
+    if (sod < 0) { sod += 86400; days -= 1; }
+    // civil_from_days (H. Hinnant)
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    int64_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y += 1;
+    int n = 0;
+    n += dlife_put_num(b + n, y, 4); b[n++] = '-';
+    n += dlife_put_num(b + n, m, 2); b[n++] = '-';
+    n += dlife_put_num(b + n, d, 2); b[n++] = ' ';
+    n += dlife_put_num(b + n, sod / 3600, 2); b[n++] = ':';
+    n += dlife_put_num(b + n, (sod / 60) % 60, 2); b[n++] = ':';
+    n += dlife_put_num(b + n, sod % 60, 2); b[n++] = '.';
+    n += dlife_put_num(b + n, msr, 3);
+    return n;
+}
+
+static int64_t dlife_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int64_t dlife_local_off(void) {
+    time_t now = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&now, &lt)) return 0;
+    return (int64_t)lt.tm_gmtoff;
+}
+
+// Local timestamp of now into buf (cap >= 24). Returns its length. Not for signal handlers.
+int32_t diri_log_timestamp(char *buf, int32_t cap) {
+    if (cap < 24) return 0;
+    return dlife_fmt(buf, dlife_now_ms(), dlife_local_off());
+}
+
+// Formats a given unix time (seconds) as local time; for tests and the "started" field.
+int32_t diri_log_format_time(int64_t unix_s, int64_t off_s, char *buf, int32_t cap) {
+    if (cap < 24) return 0;
+    return dlife_fmt(buf, unix_s * 1000, off_s);
+}
+
+static const char *dlife_sig_text(int sig) {
+    switch (sig) {
+    case SIGHUP:  return "signal 1 (SIGHUP, hangup)";
+    case SIGINT:  return "signal 2 (SIGINT, interrupt)";
+    case SIGQUIT: return "signal 3 (SIGQUIT)";
+    case SIGILL:  return "signal 4 (SIGILL), crashed";
+    case SIGTRAP: return "signal 5 (SIGTRAP), crashed (panic or assertion)";
+    case SIGABRT: return "signal 6 (SIGABRT), crashed (abort)";
+    case SIGFPE:  return "signal 8 (SIGFPE), crashed";
+    case SIGBUS:  return "signal 10 (SIGBUS), crashed";
+    case SIGSEGV: return "signal 11 (SIGSEGV), crashed";
+    case SIGSYS:  return "signal 12 (SIGSYS), crashed";
+    case SIGXCPU: return "signal 24 (SIGXCPU, CPU limit)";
+    case SIGXFSZ: return "signal 25 (SIGXFSZ, file size limit)";
+    default:      return "signal";
+    }
+}
+
+static void dlife_on_signal(int sig) {
+    int saved = errno;
+    char line[256];
+    int n = dlife_fmt(line, dlife_now_ms(), g_dlife_tz_off);
+    const char *parts[3] = {g_dlife_prefix, "exit: ", dlife_sig_text(sig)};
+    for (int i = 0; i < 3; i++) {
+        for (const char *p = parts[i]; *p && n < (int)sizeof(line) - 2; p++) line[n++] = *p;
+    }
+    line[n++] = '\n';
+    ssize_t w = write(STDERR_FILENO, line, (size_t)n);
+    (void)w;
+    if (g_dlife_marker[0]) unlink(g_dlife_marker);
+    signal(sig, SIG_DFL);
+    errno = saved;
+    // A fault re-executes the faulting instruction once the handler returns (so the crash report
+    // keeps the real stack); anything else is raised again with the default action.
+    if (sig != SIGSEGV && sig != SIGBUS && sig != SIGILL && sig != SIGFPE && sig != SIGTRAP) raise(sig);
+}
+
+// Arms the exit log: fatal signals write one timestamped "exit:" line and remove `marker`.
+// Signals that are currently ignored (a detached daemon ignores SIGHUP) stay ignored. SIGTERM is
+// left to the daemon's loop (dterm_daemon.odin), which saves and then logs its own exit.
+void diri_daemon_life_arm(const char *marker_path, int32_t pid) {
+    g_dlife_tz_off = dlife_local_off();
+    snprintf(g_dlife_prefix, sizeof(g_dlife_prefix), " diri daemon[%d]: ", (int)pid);
+    g_dlife_marker[0] = 0;
+    if (marker_path && strlen(marker_path) < sizeof(g_dlife_marker)) strcpy(g_dlife_marker, marker_path);
+    const int sigs[] = {SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGFPE, SIGBUS, SIGSEGV, SIGSYS, SIGXCPU, SIGXFSZ};
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        struct sigaction cur;
+        if (sigaction(sigs[i], NULL, &cur) == 0 && cur.sa_handler == SIG_IGN) continue;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = dlife_on_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND;
+        sigaction(sigs[i], &sa, NULL);
+    }
 }

@@ -131,7 +131,6 @@ dl_bootstrap_job :: proc(label: string, program: []string, log: string, dir: str
 	return code == 0
 }
 
-@(private = "file")
 dl_private_dir :: proc(state: string, sock: string) -> string {
 	base := len(state) > 0 ? state : sock
 	if i := strings.last_index_byte(base, '/'); i > 0 do return base[:i]
@@ -144,40 +143,53 @@ dl_stamp :: proc() -> string {
 }
 
 // The app (or a CLI) starts a daemon: through launchd when it can, else detached as before.
+// `by` says who asked (app, app-reconnect, cli, cli-upgrade, rehome); the daemon logs it at start.
 // 0 = started.
-daemon_spawn :: proc(log, sock, state: cstring) -> i32 {
-	if os.get_env("DIRI_DAEMON_NO_LAUNCHD", context.temp_allocator) != "1" {
-		buf: [4096]u8
-		n := diri_exe_path(&buf[0], i32(len(buf)))
-		if n > 0 {
-			exe := string(buf[:n])
-			ssock, sstate, slog := string(sock), string(state), string(log)
-			tag := dl_sock_tag(ssock)
-			stamp := dl_stamp()
-			relay := fmt.tprintf("%s%s.%s", RELAY_JOB_PREFIX, tag, stamp)
-			job := fmt.tprintf("%s%s.%s", DAEMON_JOB_PREFIX, tag, stamp)
-			prog := []string{exe, "--daemon-relay", job, slog, ssock, sstate}
-			if dl_bootstrap_job(relay, prog, slog, dl_private_dir(sstate, ssock)) do return 0
-		}
-	}
-	return diri_spawn_detached_daemon(log, sock, state)
+daemon_spawn :: proc(log, sock, state: cstring, by := "app") -> i32 {
+	return daemon_spawn_exe("", log, sock, state, by)
 }
 
-// `--daemon-relay <job> <log> <sock> <state>`: runs as the relay job, submits the daemon's job and
-// exits. If launchd refuses, serves as the daemon itself (still outside the app's coalition).
+// daemon_spawn with another binary (`exe`; empty = this one). daemon_life.odin's rehome starts
+// the build an upgrade asked for.
+daemon_spawn_exe :: proc(exe_in: string, log, sock, state: cstring, by: string) -> i32 {
+	when ODIN_TEST {
+		if dlife_refuse_owner_path(string(sock)) do return 1 // daemon_life.odin
+	}
+	exe := exe_in
+	if len(exe) == 0 {
+		buf: [4096]u8
+		if n := diri_exe_path(&buf[0], i32(len(buf))); n > 0 do exe = strings.clone(string(buf[:n]), context.temp_allocator)
+	}
+	if len(exe) > 0 && os.get_env("DIRI_DAEMON_NO_LAUNCHD", context.temp_allocator) != "1" {
+		ssock, sstate, slog := string(sock), string(state), string(log)
+		tag := dl_sock_tag(ssock)
+		stamp := dl_stamp()
+		relay := fmt.tprintf("%s%s.%s", RELAY_JOB_PREFIX, tag, stamp)
+		job := fmt.tprintf("%s%s.%s", DAEMON_JOB_PREFIX, tag, stamp)
+		prog := []string{exe, "--daemon-relay", job, slog, ssock, sstate, by}
+		if dl_bootstrap_job(relay, prog, slog, dl_private_dir(sstate, ssock)) do return 0
+	}
+	cexe: cstring = len(exe_in) > 0 ? strings.clone_to_cstring(exe_in, context.temp_allocator) : nil
+	return diri_spawn_detached_daemon(cexe, log, sock, state, strings.clone_to_cstring(by, context.temp_allocator))
+}
+
+// `--daemon-relay <job> <log> <sock> <state> [<by>]`: runs as the relay job, submits the daemon's
+// job and exits. If launchd refuses, serves as the daemon itself (still outside the app's coalition).
 daemon_relay_main :: proc(args: []string) -> int {
 	if len(args) < 4 do return 2
 	job, log, sock, state := args[0], args[1], args[2], args[3]
+	by := len(args) > 4 ? args[4] : ""
 	buf: [4096]u8
 	n := diri_exe_path(&buf[0], i32(len(buf)))
 	if n <= 0 do return 1
 	exe := string(buf[:n])
-	prog := make([dynamic]string, 0, 6, context.temp_allocator)
+	prog := make([dynamic]string, 0, 8, context.temp_allocator)
 	append(&prog, exe, "--daemon", "--sock", sock)
 	if len(state) > 0 do append(&prog, "--state", state)
+	if len(by) > 0 do append(&prog, "--started-by", by)
 	if dl_bootstrap_job(job, prog[:], log, dl_private_dir(state, sock)) do return 0
-	fmt.eprintfln("diri relay: launchd refused %s; serving directly", job)
-	argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+	dlog_as("diri relay", "launchd refused %s; serving directly", job) // daemon_life.odin
+	argv := make([dynamic]cstring, 0, 10, context.temp_allocator)
 	for a in prog do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
 	append(&argv, nil)
 	diri_exec_argv(argv[0], raw_data(argv))
@@ -203,7 +215,7 @@ daemon_launchd_sweep :: proc(sock: string) {
 // Command line: starts a daemon the way the app does and waits for its socket. For tests.
 daemon_spawn_cli :: proc(sock, state, log: string) -> int {
 	csock := strings.clone_to_cstring(sock, context.temp_allocator)
-	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator)) != 0 do return 1
+	if daemon_spawn(strings.clone_to_cstring(log, context.temp_allocator), csock, strings.clone_to_cstring(state, context.temp_allocator), "cli") != 0 do return 1
 	for _ in 0 ..< 250 {
 		if fd := diri_uds_connect(csock); fd >= 0 {
 			diri_fd_close(fd)

@@ -2389,6 +2389,9 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 }
 
 daemon_run :: proc(sock_path, state_path: string) -> int {
+	when ODIN_TEST {
+		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
+	}
 	diri_posix_ignore_sigpipe()
 
 	d: Daemon
@@ -2447,13 +2450,17 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
 	if lfd == -2 {
 		// Another daemon is already serving this socket!
+		dlife_not_started(sock_path, "another daemon already serves this socket") // daemon_life.odin
 		return 0
 	}
 	if lfd < 0 {
+		dlife_not_started(sock_path, "couldn't listen on the socket")
 		return 1
 	}
 	d.listen_fd = lfd
-	if !dterm_service_start(sock_path, state_path) do fmt.eprintln("diri daemon: terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
+	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
+	defer dlife_end(&d)
+	if !dterm_service_start(sock_path, state_path) do dlog("terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
 	defer dterm_service_stop(false)
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
@@ -2466,6 +2473,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
 			daemon_save_state(&d)
+			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
 		nfds: i32 = 0

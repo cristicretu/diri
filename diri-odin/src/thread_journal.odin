@@ -384,7 +384,7 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 	journal_daemon_settle_bg(d) // closed while working, and the agent did not survive the restart
 	j.replay_ms = time.duration_milliseconds(time.tick_since(t0))
 	if res.changed {
-		fmt.eprintfln("diri daemon: journal restored %d sessions and %d messages (%d interrupted) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), j.replay_ms)
+		dlog("journal restored %d sessions and %d messages (%d interrupted) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), j.replay_ms)
 		daemon_save_state(d)
 	}
 	return res

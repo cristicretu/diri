@@ -306,7 +306,10 @@ when ODIN_OS == .Darwin {
 		diri_fd_set_blocking       :: proc(fd: i32, blocking: i32) ---
 		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
-		diri_spawn_detached_daemon :: proc(log_path, sock_path, state_path: cstring) -> i32 ---
+		diri_spawn_detached_daemon :: proc(exe, log_path, sock_path, state_path, started_by: cstring) -> i32 --- // exe nil = self
+		diri_log_timestamp         :: proc(buf: [^]u8, cap: i32) -> i32 --- // daemon_life.odin
+		diri_log_format_time       :: proc(unix_s, off_s: i64, buf: [^]u8, cap: i32) -> i32 ---
+		diri_daemon_life_arm       :: proc(marker_path: cstring, pid: i32) ---
 		diri_proc_spawn_argv       :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_spawn_argv_stdin :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---

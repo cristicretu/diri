@@ -100,6 +100,9 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 	}
 	clear(&c.rx_buf)
 
+	when ODIN_TEST {
+		if dlife_refuse_owner_path(c.sock_path) do return false // daemon_life.odin
+	}
 	csock := strings.clone_to_cstring(c.sock_path, context.temp_allocator)
 	fd := diri_uds_connect(csock)
 	if fd < 0 do return false
@@ -128,12 +131,15 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	}
 	clear(&c.rx_buf)
 
+	when ODIN_TEST {
+		if dlife_refuse_owner_path(c.sock_path) do return false // daemon_life.odin
+	}
 	csock := strings.clone_to_cstring(c.sock_path, context.temp_allocator)
 	fd := diri_uds_connect(csock)
 	if fd < 0 {
 		clog := strings.clone_to_cstring(c.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(c.state_path, context.temp_allocator)
-		if daemon_spawn(clog, csock, cstate) == 0 {
+		if daemon_spawn(clog, csock, cstate, "client") == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(25)
 				fd = diri_uds_connect(csock)

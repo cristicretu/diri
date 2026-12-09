@@ -202,6 +202,15 @@ class Client:
         self.s.close()
 
 
+
+def refuse_real_daemon(*paths):
+    """Scratch only: never the real ~/.diri-odin (the passwd home, whatever HOME says)."""
+    import pwd
+    real = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".diri-odin")
+    for p in paths:
+        rp = os.path.realpath(p)
+        assert rp != real and not rp.startswith(real + os.sep), "refusing to run against the real daemon: %s" % p
+
 class Env:
     def __init__(self, root, name, bins):
         self.root = os.path.join(root, name)
@@ -219,7 +228,8 @@ class Env:
         self.sock = os.path.join(self.root, "d.sock")
         self.state = os.path.join(self.root, "state.json")
         self.log = open(os.path.join(self.root, "daemon.log"), "ab")
-        self.env = dict(os.environ, HOME=self.home, FAKE_DIR=self.fake)
+        self.env = dict(os.environ, HOME=self.home, FAKE_DIR=self.fake, DIRI_DAEMON_NO_REHOME="1")
+        refuse_real_daemon(self.sock, self.state, self.home)
         self.bins = bins
         self.proc = None
 
