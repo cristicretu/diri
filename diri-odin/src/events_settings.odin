@@ -328,7 +328,10 @@ draw_events_settings_page :: proc(
 		events_draw_kind_icon(dl, s.kind, px + 8.0, rr.y + 18.0, 14.0, th, !s.enabled)
 		tx := px + 28.0
 		right_w: f32 = 120.0
-		draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 8.0, pw - 28 - right_w, 20.0}, pw - 28 - right_w, 13.0, ink, .Medium)
+		// A source still named after its kind ("slack") shows the product's name ("Slack").
+		shown := s.name
+		if kl := event_source_kind_label(s.kind); strings.equal_fold(kl, s.name) do shown = kl
+		draw_text_ellipsized(dl, shown, tx, Rect{tx, rr.y + 8.0, pw - 28 - right_w, 20.0}, pw - 28 - right_w, 13.0, ink, .Medium)
 		// The connection in words; a source that can't run says what it needs (click offers the field).
 		sub, _, tone := events_source_status(snap.routes[:], &s, loc)
 		sub_col := th.text_muted
