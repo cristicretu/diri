@@ -293,7 +293,7 @@ remote_reconcile :: proc(app: ^App_State, hi: int) {
 		if remote_record_index(l.sid) >= 0 do continue
 		closed := false
 		for c in g_remote.closed do if c == l.sid do closed = true
-		if closed || !l.alive do continue
+		if closed || !l.alive || remote_listed_is_chat(l.agent) do continue // chat turns are the daemon's (remote_chat_adopt.odin)
 		project := remote_project_for_origin(app, l.origin)
 		r := Remote_Record{
 			sid = strings.clone(l.sid), host = strings.clone(host), agent = remote_agent_kind_from(l.agent),

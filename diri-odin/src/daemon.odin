@@ -2376,6 +2376,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			ji += 1
 		}
 	}
+	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
 	if len(d.jobs) > 0 do approvals_daemon_tick(d) // approvals.odin: stale requests time out
 }
@@ -2423,6 +2424,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
+		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
