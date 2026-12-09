@@ -74,6 +74,7 @@ Store_Prefs :: struct {
 	theme_id:              string, // selected custom theme id; empty = built-in preset
 	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
+	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
 }
 
 Store_Group :: struct {
@@ -460,6 +461,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		strings.write_string(sb, ",\"notify_sounds\":")
 		json_write_str(sb, p.notify_sounds)
 	}
+	if p.term_font_pt > 0 do fmt.sbprintf(sb, ",\"term_font_pt\":%.1f", p.term_font_pt)
 	strings.write_byte(sb, '}')
 }
 
@@ -751,6 +753,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 		delete(p.notify_sounds)
 		p.notify_sounds = strings.clone(ns)
 	}
+	p.term_font_pt = term_font_clamp(json_obj_f32(obj, "term_font_pt", 0))
 }
 
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {

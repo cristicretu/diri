@@ -29,6 +29,9 @@ Account :: struct {
 	limited_until: i64,    // unix; the account hit a limit that resets then
 	ident:         string, // Codex: the account id the slot's auth.json names (not secret)
 	has_login:     bool,
+	store:         string, // a login store this account reads in place (Diri 1.0's slot); "" = its own slot
+	diri1_id:      string, // the Diri 1.0 profile it came from (diri1_accounts.odin)
+	named:         bool,   // the name was chosen (in 1.0): sign-ins never rename it to the email
 }
 
 Accounts_Store :: struct {
@@ -39,6 +42,7 @@ Accounts_Store :: struct {
 	loaded:   bool,
 	next_seq: int,
 	home:     string, // tests: a scratch HOME ("" = $HOME)
+	diri1_done: [dynamic]string, // Diri 1.0 profiles already brought over (never again, even if removed)
 }
 
 g_accounts: Accounts_Store
@@ -63,6 +67,12 @@ accounts_count :: proc(s: ^Accounts_Store, p: Agent_Provider) -> int {
 }
 
 accounts_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := context.temp_allocator) -> string {
+	if len(a.store) > 0 do return strings.clone(a.store, allocator) // read in place, never written
+	return accounts_own_slot_dir(s, a, allocator)
+}
+
+// Where Odin itself writes this account's login.
+accounts_own_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/logins/%s/%s", s.dir, provider_name(a.provider), a.id, allocator = allocator)
 }
 
@@ -170,6 +180,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", home))
 			} else {
 				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", accounts_slot_dir(s, &a)))
+				if !has && len(a.store) > 0 do email, has = diri1_claude_store_identity(a.store) // diri1_accounts.odin
 			}
 		case .Codex:
 			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
@@ -185,7 +196,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 		case .Gemini:
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
-		if len(email) > 0 && email != a.name {
+		if len(email) > 0 && email != a.name && !a.named {
 			delete(a.name)
 			a.name = strings.clone(email)
 			changed = true
@@ -223,16 +234,36 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 			strings.write_string(sb, ",\"ident\":")
 			json_write_str(sb, a.ident)
 		}
+		if !for_clients && len(a.store) > 0 {
+			strings.write_string(sb, ",\"store\":")
+			json_write_str(sb, a.store)
+		}
+		if len(a.diri1_id) > 0 {
+			strings.write_string(sb, ",\"diri1\":")
+			json_write_str(sb, a.diri1_id)
+		}
+		if a.named do strings.write_string(sb, ",\"named\":true")
 		strings.write_byte(sb, '}')
 	}
-	strings.write_string(sb, "]}")
+	strings.write_byte(sb, ']')
+	if !for_clients && len(s.diri1_done) > 0 {
+		strings.write_string(sb, ",\"diri1_done\":[")
+		for d, i in s.diri1_done {
+			if i > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, d)
+		}
+		strings.write_byte(sb, ']')
+	}
+	strings.write_byte(sb, '}')
 }
 
 accounts_clear :: proc(s: ^Accounts_Store) {
 	for &a in s.accounts {
-		delete(a.id); delete(a.name); delete(a.ident)
+		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
 	}
 	clear(&s.accounts)
+	for d in s.diri1_done do delete(d)
+	clear(&s.diri1_done)
 	for p in Agent_Provider {
 		delete(s.active[p])
 		s.active[p] = ""
@@ -264,8 +295,16 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 					limited_until = json_obj_i64(o, "limited_until", 0),
 					ident         = strings.clone(json_obj_str(o, "ident", "")),
 					has_login     = json_obj_bool(o, "has_login", false),
+					store         = strings.clone(json_obj_str(o, "store", "")),
+					diri1_id      = strings.clone(json_obj_str(o, "diri1", "")),
+					named         = json_obj_bool(o, "named", false),
 				})
 			}
+		}
+	}
+	if dv, ok := root["diri1_done"]; ok {
+		if arr, is_a := dv.(json.Array); is_a {
+			for item in arr do if str, is_s := item.(json.String); is_s do append(&s.diri1_done, strings.clone(string(str)))
 		}
 	}
 }
@@ -305,6 +344,26 @@ acc_new :: proc(s: ^Accounts_Store, p: Agent_Provider, name: string, builtin := 
 		builtin  = builtin,
 	})
 	return &s.accounts[len(s.accounts) - 1]
+}
+
+accounts_new_entry :: proc(s: ^Accounts_Store, p: Agent_Provider, name: string, builtin := false) -> ^Account {
+	return acc_new(s, p, name, builtin)
+}
+
+// The command a sign-in tab runs for `a`. The login lands in Odin's own slot, so an account that
+// read Diri 1.0's store in place stops pointing there.
+accounts_signin_cmd :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	replace_str(&a.store, "")
+	dir := accounts_own_slot_dir(s, a)
+	acc_mkdirs(dir)
+	#partial switch a.provider {
+	case .Claude:
+		if a.builtin do return "claude auth login"
+		return fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
+	case .Codex:
+		return fmt.tprintf("env CODEX_HOME='%s' codex login", dir)
+	}
+	return ""
 }
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so
@@ -366,7 +425,7 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 		if a.id != id do continue
 		p := a.provider
 		was_active := s.active[p] == id
-		delete(a.id); delete(a.name); delete(a.ident)
+		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
 		ordered_remove(&s.accounts, i)
 		if was_active {
 			replace_str(&s.active[p], "")
@@ -395,9 +454,11 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			// Keep tokens Codex refreshed while it was in use, if the file is still that account's.
 			id, _ := accounts_codex_identity(cur_data)
 			if len(from.ident) == 0 || id == from.ident {
-				dir := accounts_slot_dir(s, from)
+				// Into Odin's own slot: a store read in place (Diri 1.0's) is never written. From here
+				// on the account uses its own slot, which holds the newer tokens.
+				dir := accounts_own_slot_dir(s, from)
 				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
+				if acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data) do replace_str(&from.store, "")
 			}
 		}
 		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
@@ -524,6 +585,23 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		}
 		accounts_daemon_broadcast(d)
 		return true
+	case "accounts_signin": // sign in again to an account that has no login
+		_ = accounts_refresh(s)
+		if a := accounts_find(s, json_obj_str(obj, "id", "")); a != nil && !a.has_login {
+			if cmd := accounts_signin_cmd(s, a); len(cmd) > 0 {
+				_ = accounts_save(s)
+				sb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
+				json_write_str(&sb, cmd)
+				strings.write_byte(&sb, '}')
+				daemon_send_line(client_fd, strings.to_string(sb))
+			}
+		}
+		accounts_daemon_broadcast(d)
+		return true
+	case "accounts_import_diri1": // diri1_accounts.odin: once per Diri 1.0 profile
+		if accounts_import_diri1_home(s, accounts_home(s)) > 0 do accounts_daemon_broadcast(d)
+		return true
 	case "accounts_remove":
 		_ = accounts_remove(s, json_obj_str(obj, "id", ""))
 		accounts_daemon_broadcast(d)
@@ -593,6 +671,18 @@ accounts_client_remove :: proc(c: ^Daemon_Client, id: string) {
 	json_write_str(&sb, id)
 	strings.write_byte(&sb, '}')
 	acc_send(c, strings.to_string(sb))
+}
+
+accounts_client_signin :: proc(c: ^Daemon_Client, id: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"accounts_signin\",\"id\":")
+	json_write_str(&sb, id)
+	strings.write_byte(&sb, '}')
+	acc_send(c, strings.to_string(sb))
+}
+
+accounts_client_import_diri1 :: proc(c: ^Daemon_Client) {
+	acc_send(c, "{\"op\":\"accounts_import_diri1\"}")
 }
 
 accounts_client_rotate :: proc(c: ^Daemon_Client, on: bool) {

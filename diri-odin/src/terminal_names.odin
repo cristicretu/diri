@@ -717,6 +717,7 @@ term_names_sync_row :: proc(app: ^App_State, ai: int, a: ^Agent_Thread, ts: ^Ter
 		lbl = term_title_clean(term_osc_title(ts))
 		if ts.agent_kind == .Shell do lbl = ""
 	}
+	if diri1_title_hold(a) do return // diri1_import_rest.odin: Diri 1.0's title stays
 	if len(lbl) == 0 && a.title_len == 0 do lbl = tui_agent_display_name(ts.agent_kind)
 	if len(lbl) == 0 do return
 	if lbl == string(a.title_buf[:a.title_len]) do return

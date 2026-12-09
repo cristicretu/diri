@@ -314,6 +314,7 @@ wl_import_start :: proc(app: ^App_State) {
 
 // Every frame, cheap: starts waiting imports, and hands first-run choices to the daemon.
 welcome_tick :: proc(app: ^App_State) {
+	diri1_rest_tick(app) // diri1_import_rest.odin: accounts, appearance, titles, layout from Diri 1.0, once
 	if !wl_import.waiting_for_scan || !wl.plan_ready do return
 	synced := app.prefs_synced_once || wl.headless || app.elapsed_sec - wl_import.done_at > 15
 	if !synced do return
