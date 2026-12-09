@@ -630,6 +630,7 @@ term_end_link_remote :: proc(ts: ^Term_Session, rec: ^Remote_Record, cn: ^Remote
 		kind = .Attach, sid = strings.clone(rec.sid), mux_fd = sv[1],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
 	})
+	remote_conn_kick(cn) // user action: connect now
 	return true
 }
 

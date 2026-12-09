@@ -17,11 +17,20 @@ package diri
 // host, chmod 700 and rename it into place, and retry. Builds are never overwritten in place
 // under another id; `serve` deletes builds no live holder references.
 //
-// Liveness: a Ping every 5 s; no frame for 12 s = dead link. States: Connecting (first try),
-// Online, Reconnecting (lost it, retrying), Offline (3+ failed attempts; keeps retrying with
-// backoff up to 30 s, and immediately when a command is queued).
+// Liveness: a Ping every 5 s; a ping unanswered for 7 s (and no frame for 12 s) = dead link. Time
+// the thread spent suspended (Mac asleep, App Nap) is never counted as silence: after a gap the
+// link is probed again instead of being declared dead. States: Connecting (first try), Online,
+// Reconnecting (lost it, retrying), Offline (3+ failed attempts), Idle (lazy links with nothing
+// to do: no ssh at all).
 //
-// Idle cost per host: one blocked thread, one wakeup per 5 s ping, one ssh process.
+// Retries back off exponentially with jitter (2 s, 4 s, 8 s ... capped at 5 min); a link that
+// dropped within 30 s of coming up counts as a failure, so a link that keeps dying cannot storm.
+// The back-off resets after a stable link or on a user action (remote_conn_kick); other commands
+// never cut it short. Lazy links (the app's per-host links, remote.odin) connect only while there
+// is something to do: an attached session, queued work, or a hold (Settings › Hosts open), and
+// drop the ssh REMOTE_IDLE_MS after the last of it.
+//
+// Idle cost per host: one blocked thread; while connected, one wakeup per 5 s ping, one ssh.
 
 import "base:runtime"
 import "core:c"
@@ -38,12 +47,17 @@ import rp "../rproto"
 REMOTE_PING_MS :: 5000
 REMOTE_DEAD_MS :: 12000
 REMOTE_PENDING_MAX :: 8 << 20
+REMOTE_BACKOFF_BASE_MS :: 2000
+REMOTE_BACKOFF_CAP_MS :: 300_000
+REMOTE_STABLE_MS :: 30_000 // a link up at least this long resets the back-off when it drops
+REMOTE_IDLE_MS :: 60_000   // lazy links: drop the ssh this long after the last thing to do
 
 Remote_Host_State :: enum u8 {
 	Offline,
 	Connecting,
 	Online,
 	Reconnecting,
+	Idle, // lazy link with nothing to do: not connected, no ssh
 }
 
 Remote_Cmd_Kind :: enum u8 {
@@ -129,6 +143,13 @@ Remote_Conn :: struct {
 	last_seen:  i64,
 	host_minor: u16,
 	stats_sent: time.Tick,
+	// Connection policy (remote_conn_policy below).
+	lazy:       bool,      // set before the thread starts: connect only while wanted
+	hold_until: i64,       // atomic, tick ns: wanted until then (Settings › Hosts open, a host just added)
+	kick:       bool,      // atomic: a user action; retry now and forget the back-off
+	next_try:   time.Tick, // thread: no connect attempt before this
+	ping_out:   time.Tick, // thread: when the unanswered ping went out ({} = none)
+	stat_idle_drops: int,  // tests: links dropped for having nothing to do
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -138,6 +159,10 @@ Remote_Config :: struct {
 	extra_env:    []string, // appended to ssh's environment (tests: fixture HOME for the fake ssh)
 	ping_ms:      int,      // 0 = REMOTE_PING_MS
 	dead_ms:      int,      // 0 = REMOTE_DEAD_MS
+	backoff_base_ms: int,   // 0 = REMOTE_BACKOFF_BASE_MS
+	backoff_cap_ms:  int,   // 0 = REMOTE_BACKOFF_CAP_MS
+	stable_ms:       int,   // 0 = REMOTE_STABLE_MS
+	idle_ms:         int,   // 0 = REMOTE_IDLE_MS
 }
 g_remote_cfg: Remote_Config
 
@@ -177,9 +202,10 @@ remote_conn_push :: proc(cn: ^Remote_Conn, cmd: Remote_Cmd) {
 	remote_conn_wake(cn)
 }
 
-remote_conn_start :: proc(name: string) -> ^Remote_Conn {
+remote_conn_start :: proc(name: string, lazy := false) -> ^Remote_Conn {
 	cn := new(Remote_Conn)
 	cn.name = strings.clone(name)
+	cn.lazy = lazy
 	cn.link = -1
 	cn.ssh_err_fd = -1
 	p: [2]posix.FD
@@ -187,7 +213,7 @@ remote_conn_start :: proc(name: string) -> ^Remote_Conn {
 	remote_fd_flags(p[0], true)
 	remote_fd_flags(p[1], true)
 	cn.wake_r, cn.wake_w = p[0], p[1]
-	cn.state = .Connecting
+	cn.state = lazy ? .Idle : .Connecting
 	cn.th = thread.create_and_start_with_poly_data(cn, remote_conn_thread)
 	return cn
 }
@@ -852,13 +878,24 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 	}
 }
 
-// Moves bytes between the link and the sessions until the link dies or stop is requested.
-remote_link_run :: proc(cn: ^Remote_Conn) {
+Remote_Link_End :: enum u8 {
+	Dropped, // the link died (or the host hung up)
+	Idle,    // lazy link with nothing left to do: closed on purpose
+	Stopped,
+}
+
+// Moves bytes between the link and the sessions until the link dies, stop is requested, or (lazy
+// links) there has been nothing to do for REMOTE_IDLE_MS.
+remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	now := time.tick_now()
 	cn.last_rx = now
+	cn.ping_out = {}
 	ping_ms := g_remote_cfg.ping_ms > 0 ? g_remote_cfg.ping_ms : REMOTE_PING_MS
 	dead_ms := g_remote_cfg.dead_ms > 0 ? g_remote_cfg.dead_ms : REMOTE_DEAD_MS
+	idle_ms := g_remote_cfg.idle_ms > 0 ? g_remote_cfg.idle_ms : REMOTE_IDLE_MS
 	cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
+	last_turn := now
+	busy_at := now
 	for k in cn.kills {
 		rp.write_sid(&cn.out, .Kill, k) // before List, so a session closed offline is never re-listed
 		delete(k)
@@ -880,6 +917,13 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 	for !sync.atomic_load(&cn.stop) {
 		free_all(context.temp_allocator)
 		take_cmds(cn, true)
+		if cn.lazy {
+			if remote_conn_wanted(cn) || len(cn.out) > 0 {
+				busy_at = time.tick_now()
+			} else if time.duration_milliseconds(time.tick_since(busy_at)) >= f64(idle_ms) {
+				return .Idle
+			}
+		}
 		pfds := make([dynamic]posix.pollfd, 0, 2 + len(cn.sess), context.temp_allocator)
 		ev: posix.Poll_Event = {.IN}
 		if len(cn.out) > 0 do ev += {.OUT}
@@ -895,21 +939,23 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 		}
 		wait := time.tick_diff(time.tick_now(), cn.next_ping)
 		ms := max(0, int(time.duration_milliseconds(wait))) + 1
+		if cn.lazy do ms = min(ms, idle_ms + 1)
 		posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), c.int(ms))
 		if pfds[1].revents != {} {
 			for posix.read(cn.wake_r, &buf[0], 256) > 0 {}
 		}
 		if pfds[0].revents & {.IN, .HUP, .ERR} != {} {
 			n := posix.read(cn.link, &buf[0], len(buf))
-			if n == 0 do return
-			if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR do return
+			if n == 0 do return .Dropped
+			if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR do return .Dropped
 			if n > 0 {
 				cn.last_rx = time.tick_now()
+				cn.ping_out = {} // any frame proves the link is alive
 				sync.atomic_store(&cn.last_seen, diri_now_unix())
 				append(&cn.inq.buf, ..buf[:n])
 				for {
 					t, payload, used, st := rp.next_frame(rp.queue_bytes(&cn.inq))
-					if st == .Too_Big do return
+					if st == .Too_Big do return .Dropped
 					if st != .Ok do break
 					on_frame(cn, t, payload)
 					rp.queue_consume(&cn.inq, used)
@@ -942,10 +988,19 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 			}
 		}
 		now = time.tick_now()
+		// The thread was suspended (Mac asleep, App Nap): that silence says nothing about the link.
+		// Probe it again rather than calling it dead.
+		if remote_link_was_suspended(last_turn, now, ping_ms) {
+			cn.ping_out = {}
+			cn.last_rx = now
+			cn.next_ping = now
+		}
+		last_turn = now
 		if time.tick_diff(cn.next_ping, now) >= 0 {
-			if time.duration_milliseconds(time.tick_diff(cn.last_rx, now)) > f64(dead_ms) do return
+			if remote_link_dead(cn.ping_out, cn.last_rx, now, ping_ms, dead_ms) do return .Dropped
 			nonce += 1
 			rp.write_u64_msg(&cn.out, .Ping, nonce)
+			if cn.ping_out == {} do cn.ping_out = now
 			cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
 		}
 		if len(cn.out) > 0 {
@@ -953,57 +1008,86 @@ remote_link_run :: proc(cn: ^Remote_Conn) {
 			if n > 0 {
 				remove_range(&cn.out, 0, int(n))
 			} else if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR {
-				return
+				return .Dropped
 			}
-			if len(cn.out) > 16 << 20 do return // link wedged
+			if len(cn.out) > 16 << 20 do return .Dropped // link wedged
 		}
 	}
+	return .Stopped
 }
 
 remote_conn_thread :: proc(cn: ^Remote_Conn) {
 	// Own thread-local temp allocator (the loop frees it every turn); heap for everything kept.
 	context = runtime.default_context()
 	context.allocator = runtime.heap_allocator()
-	backoff := 1000
 	for !sync.atomic_load(&cn.stop) {
+		free_all(context.temp_allocator)
 		take_cmds(cn, false)
-		if cn.fails >= 3 || cn.fatal {
+		if sync.atomic_exchange(&cn.kick, false) {
+			// A user action: try now, and give a fatal error (e.g. a rebuilt helper) another chance.
+			cn.fails = 0
+			cn.fatal = false
+			cn.next_try = {}
+		}
+		if cn.lazy {
+			remote_prune_closed_sess(cn)
+			if !remote_conn_wanted(cn) {
+				remote_set_state(cn, .Idle)
+				remote_conn_wait(cn, remote_hold_wait_ms(cn))
+				continue
+			}
+		}
+		if cn.fatal {
+			remote_set_state(cn, .Offline)
+			remote_conn_wait(cn, -1) // only a user action retries
+			continue
+		}
+		if cn.next_try != {} {
+			if wait := time.tick_diff(time.tick_now(), cn.next_try); wait > 0 {
+				ms := int(time.duration_milliseconds(wait)) + 1
+				if h := remote_hold_wait_ms(cn); cn.lazy && h > 0 do ms = min(ms, h)
+				remote_conn_wait(cn, ms)
+				continue
+			}
+		}
+		if cn.fails >= 3 {
 			remote_set_state(cn, .Offline)
 		} else {
 			remote_set_state(cn, cn.ever_online ? .Reconnecting : .Connecting)
 		}
-		if !cn.fatal {
-			ok, err := remote_link_open(cn)
-			if ok {
-				cn.fails = 0
-				cn.ever_online = true
-				remote_set_err(cn, "")
-				remote_set_state(cn, .Online)
-				remote_link_run(cn)
-				// Say so before reaping: a hung ssh can take a second to die.
-				if !sync.atomic_load(&cn.stop) do remote_set_state(cn, .Reconnecting)
-				_ = reap_ssh(cn)
-				for s in cn.sess do s.attached = false
-				backoff = 1000
-				if sync.atomic_load(&cn.stop) do break
-				continue
-			}
+		ok, err := remote_link_open(cn)
+		if !ok {
 			cn.fails += 1
 			remote_set_err(cn, err)
+			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_backoff_ms(cn.fails)) * time.Millisecond)
 			if cn.fails >= 3 || cn.fatal do remote_set_state(cn, .Offline)
+			continue
 		}
-		// Back off; a queued command (or stop) wakes us at once.
-		pfd := posix.pollfd{fd = cn.wake_r, events = {.IN}}
-		if posix.poll(&pfd, 1, c.int(backoff)) > 0 {
-			b: [256]u8
-			for posix.read(cn.wake_r, &b[0], len(b)) > 0 {}
-			if cn.fatal && !sync.atomic_load(&cn.stop) {
-				// A new command after a fatal error (e.g. the helper was rebuilt): try again.
-				cn.fatal = false
-				cn.fails = 2
-			}
+		cn.ever_online = true
+		remote_set_err(cn, "")
+		remote_set_state(cn, .Online)
+		up := time.tick_now()
+		end := remote_link_run(cn)
+		// Say so before reaping: a hung ssh can take a second to die.
+		if end == .Dropped do remote_set_state(cn, .Reconnecting)
+		_ = reap_ssh(cn)
+		for s in cn.sess do s.attached = false
+		if end == .Stopped do break
+		stable_ms := g_remote_cfg.stable_ms > 0 ? g_remote_cfg.stable_ms : REMOTE_STABLE_MS
+		if end == .Idle {
+			cn.stat_idle_drops += 1
+			cn.fails = 0
+			cn.next_try = {}
+		} else if time.duration_milliseconds(time.tick_since(up)) >= f64(stable_ms) {
+			// A link that held: come back quickly, once.
+			cn.fails = 0
+			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_jitter_ms(500)) * time.Millisecond)
+		} else {
+			// Up and straight down again: a failure like any other, so it backs off.
+			cn.fails += 1
+			remote_set_err(cn, "The connection keeps dropping")
+			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_backoff_ms(cn.fails)) * time.Millisecond)
 		}
-		backoff = min(backoff * 2, 30_000)
 	}
 	_ = reap_ssh(cn)
 	for len(cn.sess) > 0 do drop_sess(cn, len(cn.sess) - 1)
@@ -1015,6 +1099,102 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 	delete(cn.out)
 	rp.queue_destroy(&cn.inq)
 	remote_fgs_destroy(cn)
+}
+
+// ── Connection policy ────────────────────────────────────────────────────────
+
+// Main thread, on a user action (opening a remote tab or chat, Connect, a new session): connect
+// now and forget the back-off.
+remote_conn_kick :: proc(cn: ^Remote_Conn) {
+	if cn == nil do return
+	sync.atomic_store(&cn.kick, true)
+	remote_conn_wake(cn)
+}
+
+// Main thread: keep a lazy link wanted for `ms` more. Cheap to call every frame: it stores only
+// when the hold grows by a second or more, and wakes the thread only when it is idle.
+remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
+	if cn == nil do return
+	until := time.tick_add(time.tick_now(), time.Duration(ms) * time.Millisecond)._nsec
+	if until <= sync.atomic_load(&cn.hold_until) + i64(time.Second) do return
+	sync.atomic_store(&cn.hold_until, until)
+	if remote_conn_state(cn) == .Idle do remote_conn_wake(cn)
+}
+
+// Thread: does this link have anything to do?
+remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
+	if !cn.lazy do return true
+	for s in cn.sess do if !s.exited do return true
+	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 do return true
+	return sync.atomic_load(&cn.hold_until) > time.tick_now()._nsec
+}
+
+// ms until the hold runs out (-1 = no hold).
+@(private = "file")
+remote_hold_wait_ms :: proc(cn: ^Remote_Conn) -> int {
+	h := sync.atomic_load(&cn.hold_until)
+	now := time.tick_now()._nsec
+	if h <= now do return -1
+	return int((h - now) / i64(time.Millisecond)) + 1
+}
+
+// Blocks until a command, a stop or `ms` (-1 = no timeout). A lazy link also wakes when the app
+// closes a session's terminal, so it stops wanting the host.
+@(private = "file")
+remote_conn_wait :: proc(cn: ^Remote_Conn, ms: int) {
+	pfds := make([dynamic]posix.pollfd, 0, 1 + len(cn.sess), context.temp_allocator)
+	append(&pfds, posix.pollfd{fd = cn.wake_r, events = {.IN}})
+	if cn.lazy {
+		for s in cn.sess do if !s.exited do append(&pfds, posix.pollfd{fd = s.mux_fd, events = {}})
+	}
+	if posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), c.int(ms)) > 0 && pfds[0].revents != {} {
+		b: [256]u8
+		for posix.read(cn.wake_r, &b[0], len(b)) > 0 {}
+	}
+}
+
+// Lazy links, while disconnected: sessions whose terminal the app closed are forgotten (an online
+// link notices the same on its next read).
+@(private = "file")
+remote_prune_closed_sess :: proc(cn: ^Remote_Conn) {
+	for i := len(cn.sess) - 1; i >= 0; i -= 1 {
+		s := cn.sess[i]
+		if s.exited do continue
+		pfd := posix.pollfd{fd = s.mux_fd, events = {}}
+		if posix.poll(&pfd, 1, 0) > 0 && pfd.revents & {.HUP, .ERR, .NVAL} != {} do drop_sess(cn, i)
+	}
+}
+
+// Delay before the next attempt after `fails` failures in a row: base, 2x, 4x ... capped, each
+// with ±20 % jitter so links that failed together do not retry together.
+remote_backoff_ms :: proc(fails: int) -> int {
+	base := g_remote_cfg.backoff_base_ms > 0 ? g_remote_cfg.backoff_base_ms : REMOTE_BACKOFF_BASE_MS
+	cap_ms := g_remote_cfg.backoff_cap_ms > 0 ? g_remote_cfg.backoff_cap_ms : REMOTE_BACKOFF_CAP_MS
+	d := base
+	for _ in 1 ..< max(1, fails) {
+		d *= 2
+		if d >= cap_ms do break
+	}
+	d = min(d, cap_ms)
+	return max(1, d - d / 5 + remote_jitter_ms(2 * d / 5 + 1))
+}
+
+remote_jitter_ms :: proc(span: int) -> int {
+	if span <= 0 do return 0
+	return int(remote_rand_u64() % u64(span))
+}
+
+// A loop turn far later than its own poll timeout allows means the process was not running.
+remote_link_was_suspended :: proc(prev, now: time.Tick, ping_ms: int) -> bool {
+	return time.duration_milliseconds(time.tick_diff(prev, now)) > f64(2 * ping_ms + 1000)
+}
+
+// Dead = a ping has gone unanswered for (dead - ping) ms and nothing at all arrived for dead ms.
+remote_link_dead :: proc(ping_out, last_rx, now: time.Tick, ping_ms, dead_ms: int) -> bool {
+	if ping_out == {} do return false
+	waited := time.duration_milliseconds(time.tick_diff(ping_out, now))
+	silent := time.duration_milliseconds(time.tick_diff(last_rx, now))
+	return waited >= f64(max(dead_ms - ping_ms, ping_ms)) && silent >= f64(dead_ms)
 }
 
 // ── Small utilities ──────────────────────────────────────────────────────────

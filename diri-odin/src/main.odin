@@ -8163,6 +8163,9 @@ main :: proc() {
 		if os.args[i] == "--daemon-relay" { // daemon_launchd.odin
 			os.exit(daemon_relay_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--remote-soak" { // remote_soak.odin
+			os.exit(remote_soak_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)

@@ -26,6 +26,8 @@ Remote_Host_Entry :: struct {
 	name:      string,
 	added:     i64,
 	last_seen: i64, // unix; last time a frame arrived from it (remote_stats.odin)
+	dest:      string,           // "user@host:port" from `ssh -G` ("" = not resolved yet; remote_hosts_dedupe.odin)
+	aliases:   [dynamic]string,  // names of duplicates merged into this entry
 }
 
 Remote_Record :: struct {
@@ -88,7 +90,7 @@ remote_record_index :: proc(sid: string) -> int {
 
 remote_host_index :: proc(name: string) -> int {
 	for h, i in g_remote.hosts do if h.name == name do return i
-	return -1
+	return remote_alias_index(name) // remote_hosts_dedupe.odin: a merged duplicate's old name
 }
 
 // Host of a remote row ("" for local rows).
@@ -99,6 +101,7 @@ remote_agent_host :: proc(a: ^Agent_Thread) -> string {
 }
 
 remote_host_conn :: proc(name: string) -> ^Remote_Conn {
+	if cn := remote_retired_conn(name); cn != nil do return cn
 	hi := remote_host_index(name)
 	return hi >= 0 ? g_remote.conns[hi] : nil
 }
@@ -151,7 +154,9 @@ remote_hosts_json :: proc(hosts: []Remote_Host_Entry, allocator := context.temp_
 		if i > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, `{"name":`)
 		json_write_str(&sb, h.name)
-		fmt.sbprintf(&sb, `,"added":%d,"last_seen":%d}}`, h.added, h.last_seen)
+		fmt.sbprintf(&sb, `,"added":%d,"last_seen":%d`, h.added, h.last_seen)
+		remote_host_json_extra(&sb, h) // remote_hosts_dedupe.odin
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}\n")
 	return strings.to_string(sb)
@@ -174,6 +179,7 @@ remote_parse_hosts :: proc(data: []u8, allocator := context.allocator) -> [dynam
 		for h in out do if h.name == name do dup = true
 		if dup do continue
 		append(&out, Remote_Host_Entry{name = strings.clone(name, allocator), added = json_obj_i64(o, "added", 0), last_seen = json_obj_i64(o, "last_seen", 0)})
+		remote_parse_host_extra(o, &out[len(out) - 1], allocator) // remote_hosts_dedupe.odin
 	}
 	return out
 }
@@ -261,9 +267,10 @@ remote_boot :: proc(app: ^App_State) {
 	}
 	for r in g_remote.records do remote_make_row(app, r, false)
 	for h in g_remote.hosts {
-		append(&g_remote.conns, remote_conn_start(h.name))
+		append(&g_remote.conns, remote_conn_start(h.name, lazy = true)) // no ssh until something needs the host
 		append(&g_remote.list_seen, 0)
 	}
+	remote_dedupe_start() // remote_hosts_dedupe.odin: one entry per ssh destination
 	if len(g_remote.records) > 0 do sbg_mark_dirty(app, false)
 }
 
@@ -372,9 +379,11 @@ remote_add_host :: proc(name: string) -> int {
 	if !remote_valid_target(name) do return -1
 	if hi := remote_host_index(name); hi >= 0 do return hi
 	append(&g_remote.hosts, Remote_Host_Entry{name = strings.clone(name), added = diri_now_unix()})
-	append(&g_remote.conns, remote_conn_start(name))
+	append(&g_remote.conns, remote_conn_start(name, lazy = true))
 	append(&g_remote.list_seen, 0)
+	remote_conn_hold(g_remote.conns[len(g_remote.conns) - 1], REMOTE_HOLD_MS) // show its live state
 	remote_save_hosts()
+	remote_dedupe_start()
 	return len(g_remote.hosts) - 1
 }
 
@@ -382,6 +391,7 @@ remote_remove_host :: proc(name: string) {
 	hi := remote_host_index(name)
 	if hi < 0 do return
 	remote_conn_stop(g_remote.conns[hi])
+	remote_host_entry_free_extra(&g_remote.hosts[hi])
 	delete(g_remote.hosts[hi].name)
 	ordered_remove(&g_remote.hosts, hi)
 	ordered_remove(&g_remote.conns, hi)
@@ -433,6 +443,7 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 		cols = 96, rows = 30, flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0, origin = origin,
 	})
 	remote_conn_push(g_remote.conns[hi], Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
+	remote_conn_kick(g_remote.conns[hi])
 	remote_save_sessions()
 	idx := remote_make_row(app, r, true)
 	if idx >= 0 {
@@ -499,6 +510,7 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		kind = .Attach, sid = strings.clone(rec.sid), mux_fd = sv[1],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
 	})
+	remote_conn_kick(cn) // opening a remote tab is a user action: connect now
 	return ts
 }
 

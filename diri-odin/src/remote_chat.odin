@@ -85,7 +85,7 @@ remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, 
 	})
 	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
 	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 400, rows = 50, chat = true})
-	remote_conn_wake(cn)
+	remote_conn_kick(cn) // a new turn is a user action: connect now
 	return sv[0], true
 }
 

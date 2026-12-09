@@ -65,6 +65,8 @@ Remote_Str :: enum {
 	Dur_D,
 	Ago,
 	Just_Now,
+	Cant_Reach,    // host state after repeated failures
+	Not_Connected, // lazy link with nothing to do
 }
 
 @(rodata)
@@ -91,8 +93,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_On = "On %s",
 		.Tip_Connecting = "Connecting to %s",
 		.Tip_Reconnecting = "Reconnecting to %s",
-		.Tip_Offline = "%s is offline: %s",
-		.Tip_Offline_Bare = "%s is offline",
+		.Tip_Offline = "Can't reach %s: %s",
+		.Tip_Offline_Bare = "Can't reach %s",
 		.Keep_Running_1 = "1 session keeps running on %s.",
 		.Keep_Running_N = "%d sessions keep running on %s.",
 		.F_System = "System",
@@ -115,6 +117,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Dur_D = "%d days",
 		.Ago = "%s ago",
 		.Just_Now = "just now",
+		.Cant_Reach = "Can't reach",
+		.Not_Connected = "Not connected",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
@@ -138,8 +142,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_On = "En %s",
 		.Tip_Connecting = "Conectando con %s",
 		.Tip_Reconnecting = "Reconectando con %s",
-		.Tip_Offline = "%s sin conexión: %s",
-		.Tip_Offline_Bare = "%s sin conexión",
+		.Tip_Offline = "No se puede conectar con %s: %s",
+		.Tip_Offline_Bare = "No se puede conectar con %s",
 		.Keep_Running_1 = "1 sesión sigue en marcha en %s.",
 		.Keep_Running_N = "%d sesiones siguen en marcha en %s.",
 		.F_System = "Sistema",
@@ -162,6 +166,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Dur_D = "%d días",
 		.Ago = "hace %s",
 		.Just_Now = "ahora mismo",
+		.Cant_Reach = "No se puede conectar",
+		.Not_Connected = "Sin conectar",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -185,8 +191,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Tip_On = "在 %s 上",
 		.Tip_Connecting = "正在连接 %s",
 		.Tip_Reconnecting = "正在重新连接 %s",
-		.Tip_Offline = "%s 离线：%s",
-		.Tip_Offline_Bare = "%s 离线",
+		.Tip_Offline = "无法连接 %s：%s",
+		.Tip_Offline_Bare = "无法连接 %s",
 		.Keep_Running_1 = "%s 上的 1 个会话会继续运行。",
 		.Keep_Running_N = "%d 个会话会继续在 %s 上运行。",
 		.F_System = "系统",
@@ -209,6 +215,8 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Dur_D = "%d 天",
 		.Ago = "%s前",
 		.Just_Now = "刚刚",
+		.Cant_Reach = "无法连接",
+		.Not_Connected = "未连接",
 	},
 }
 
@@ -509,10 +517,16 @@ remote_state_label :: proc(app: ^App_State, s: Remote_Host_State) -> string {
 	switch s {
 	case .Connecting: return rtr(app.locale, .Connecting)
 	case .Reconnecting: return rtr(app.locale, .Reconnecting)
-	case .Offline: return rtr(app.locale, .Offline)
+	case .Offline: return rtr(app.locale, .Cant_Reach)
 	case .Online: return rtr(app.locale, .Connected)
+	case .Idle: return rtr(app.locale, .Not_Connected)
 	}
 	return ""
+}
+
+// States that need no word: connected, or idle (connects when something needs the host).
+remote_state_quiet :: proc(s: Remote_Host_State) -> bool {
+	return s == .Online || s == .Idle
 }
 
 remote_state_color :: proc(s: Remote_Host_State, th: ^Theme) -> Color {
@@ -536,8 +550,9 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 	case .Host:
 		h := g_remote.hosts[row.idx]
 		st := remote_host_state(h.name)
-		// Connected is the normal state: no word. Selected, the row says what Enter does.
-		if st != .Online {
+		// Connected (or idle, connecting on demand) is the normal state: no word. Selected, the row
+		// says what Enter does.
+		if !remote_state_quiet(st) {
 			detail = remote_state_label(app, st)
 			dcol = remote_state_color(st, th)
 			tip(ir, remote_host_tip(app, h.name), "", 300 + row.idx)
@@ -570,7 +585,7 @@ remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, rig
 	x := right
 	mid := r.y + r.h * 0.5
 	col := remote_state_color(st, th)
-	if st == .Online do col[3] *= 0.8
+	if remote_state_quiet(st) do col[3] *= 0.8
 	if st == .Offline {
 		lbl := rtr(app.locale, .Offline)
 		pt := sm.cap_pt - 0.5
@@ -588,7 +603,7 @@ remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, rig
 remote_host_tip :: proc(app: ^App_State, host: string) -> string {
 	st := remote_host_state(host)
 	switch st {
-	case .Online:
+	case .Online, .Idle:
 		return fmt.tprintf(rtr(app.locale, .Tip_On), host)
 	case .Connecting:
 		return fmt.tprintf(rtr(app.locale, .Tip_Connecting), host)
@@ -640,8 +655,8 @@ remote_scope_menu_draw_item :: proc(dl: ^Draw_List, app: ^App_State, k: int, ir:
 		st := remote_host_state(h)
 		lbl = h
 		on = g_remote.scope_machine == k + 1
-		draw_ui_icon(dl, .Server, ir.x + 17, cy, 13.0, st == .Online ? th.text_muted : remote_state_color(st, th))
-		if st != .Online && !on {
+		draw_ui_icon(dl, .Server, ir.x + 17, cy, 13.0, remote_state_quiet(st) ? th.text_muted : remote_state_color(st, th))
+		if !remote_state_quiet(st) && !on {
 			sl := remote_state_label(app, st)
 			draw_text_right(dl, sl, ir, 10, 11.5, remote_state_color(st, th), .Regular)
 		}
@@ -682,7 +697,7 @@ remote_machine_chip_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov: 
 	remote := g_remote.machine > 0
 	st := remote ? remote_host_state(g_remote.hosts[g_remote.machine - 1].name) : Remote_Host_State.Online
 	draw_rect(dl, r, hov ? th.hover_fill : Color{0, 0, 0, 0}, r.h * 0.5, (hov || remote) ? th.border_strong : th.border, 1.0)
-	ic := remote ? (st == .Online ? th.text_secondary : remote_state_color(st, th)) : (hov ? th.text_secondary : th.text_muted)
+	ic := remote ? (remote_state_quiet(st) ? th.text_secondary : remote_state_color(st, th)) : (hov ? th.text_secondary : th.text_muted)
 	draw_ui_icon(dl, remote ? .Server : .Laptop, r.x + 13.0, r.y + r.h * 0.5, 11.5, ic)
 	draw_text_ellipsized(dl, remote_machine_label(app), r.x + 23.0, r, max(16.0, r.w - 45.0), 11.5, (hov || remote) ? th.text : th.text_muted, .Regular)
 	draw_ui_icon(dl, .Chevron_Selector_Vertical, r.x + r.w - 12.0, r.y + r.h * 0.5, 11.5, hov ? th.text_secondary : th.text_muted)

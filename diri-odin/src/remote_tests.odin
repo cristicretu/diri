@@ -52,8 +52,7 @@ Fixture :: struct {
 @(private = "file")
 fixture_counter: int
 
-// Fixture tests share g_remote_cfg and the process env: one at a time.
-@(private = "file")
+// Fixture tests share g_remote_cfg and the process env: one at a time (remote_storm_tests.odin too).
 g_fixture_mu: sync.Mutex
 
 @(private = "file")

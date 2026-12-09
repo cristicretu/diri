@@ -213,6 +213,7 @@ remote_settings_refresh :: proc() {
 	g_rset.drawn_at = now
 	every := REMOTE_STATS_EVERY_S
 	for cn in g_remote.conns {
+		remote_conn_hold(cn, REMOTE_HOLD_MS) // the page is open: keep hosts connected while it is
 		if cn == nil || remote_conn_state(cn) != .Online do continue
 		s := remote_conn_stats(cn)
 		if !s.have || !s.h.agents_ready do every = 2.0
@@ -248,7 +249,7 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	}
 	for i in 0 ..< min(g_rset.count, len(g_remote.hosts)) {
 		if g_rset.connect_r[i].w > 0 && rect_contains(g_rset.connect_r[i], x, y) {
-			if cn := g_remote.conns[i]; cn != nil do remote_conn_wake(cn) // retry now, not after back-off
+			if cn := g_remote.conns[i]; cn != nil do remote_conn_kick(cn) // retry now, not after back-off
 			return true
 		}
 		if rect_contains(g_rset.more_r[i], x, y) {

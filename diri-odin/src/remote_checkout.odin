@@ -179,7 +179,7 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 				st := remote_host_state(name)
 				icol := (sel || rov) ? th.text : th.text_muted
 				draw_ui_icon(dl, .Server, ir.x + 15, cy, 12.5, icol)
-				if st != .Online {
+				if !remote_state_quiet(st) {
 					// The link state as a dot, like session status; the words are in the tooltip.
 					dx := ir.x + ir.w - (sel ? 32 : 14)
 					draw_rect(dl, Rect{dx - 3, cy - 3, 6, 6}, remote_state_color(st, th), 3)
