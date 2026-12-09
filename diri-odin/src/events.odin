@@ -147,6 +147,7 @@ Event_Log_Entry :: struct {
 	thread_id:    string,
 	summary:      string,
 	raw_payload:  string,
+	route_id:     string, // the route that took it ("" = none, or written before route ids were logged)
 }
 
 Pending_Debounce :: struct {
@@ -454,6 +455,7 @@ event_log_entry_destroy :: proc(e: ^Event_Log_Entry) {
 	delete(e.thread_id)
 	delete(e.summary)
 	delete(e.raw_payload)
+	delete(e.route_id)
 	e^ = {}
 }
 
@@ -848,6 +850,10 @@ event_log_entry_write_json :: proc(sb: ^strings.Builder, e: ^Event_Log_Entry) {
 	json_write_str(sb, e.summary)
 	strings.write_string(sb, ",\"raw_payload\":")
 	json_write_str(sb, e.raw_payload)
+	if len(e.route_id) > 0 {
+		strings.write_string(sb, ",\"route_id\":")
+		json_write_str(sb, e.route_id)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -864,6 +870,7 @@ event_log_entry_from_json :: proc(obj: json.Object) -> Event_Log_Entry {
 		thread_id    = strings.clone(json_obj_str(obj, "thread_id", "")),
 		summary      = strings.clone(json_obj_str(obj, "summary", "")),
 		raw_payload  = strings.clone(json_obj_str(obj, "raw_payload", "")),
+		route_id     = strings.clone(json_obj_str(obj, "route_id", "")),
 	}
 }
 
@@ -998,6 +1005,7 @@ events_log_save_trimmed :: proc(path: string, entries: []Event_Log_Entry) -> boo
 events_record_log :: proc(
 	eng: ^Event_Engine,
 	source, provider, event_type, trust, outcome, route_name, thread_id, summary, raw_payload: string,
+	route_id := "",
 ) -> string {
 	eng.next_seq += 1
 	now_ms := events_now_ms(eng)
@@ -1023,6 +1031,7 @@ events_record_log :: proc(
 		thread_id    = strings.clone(thread_id),
 		summary      = strings.clone(summary),
 		raw_payload  = strings.clone(clipped_raw),
+		route_id     = strings.clone(route_id),
 	}
 	if len(eng.log_entries) >= EVENTS_LOG_MEM_CAP {
 		event_log_entry_destroy(&eng.log_entries[0])
@@ -1811,7 +1820,7 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 	_ = events_record_log(
 		eng,
 		ev.source, event_source_kind_str(ev.provider), ev.event_type,
-		event_trust_str(trust), "dispatched", route.name, target_tid, summary, ev.raw_payload,
+		event_trust_str(trust), "dispatched", route.name, target_tid, summary, ev.raw_payload, route.id,
 	)
 
 	// Route into thread: queue if running, otherwise launch turn!
@@ -1862,7 +1871,7 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 		if !events_eval_when_conds(r.when_conds[:], ev, daemon_busy) {
 			_ = events_record_log(
 				eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-				event_trust_str(trust), "filtered_when", r.name, "", summary, ev.raw_payload,
+				event_trust_str(trust), "filtered_when", r.name, "", summary, ev.raw_payload, r.id,
 			)
 			continue
 		}
@@ -1877,7 +1886,7 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 				if now_ms - last_ms < i64(r.throttle_ms) {
 					_ = events_record_log(
 						eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-						event_trust_str(trust), "throttled", r.name, "", summary, ev.raw_payload,
+						event_trust_str(trust), "throttled", r.name, "", summary, ev.raw_payload, r.id,
 					)
 					continue
 				}
@@ -1906,7 +1915,7 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 			}
 			_ = events_record_log(
 				eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-				event_trust_str(trust), "debounced", r.name, "", summary, ev.raw_payload,
+				event_trust_str(trust), "debounced", r.name, "", summary, ev.raw_payload, r.id,
 			)
 			continue
 		}

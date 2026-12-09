@@ -546,15 +546,15 @@ test_events_mcp_tools_dispatch :: proc(t: ^testing.T) {
 		direct_daemon     = &d,
 	}
 
-	// 1. tools/list exposes all 7 diri_events_* tools
+	// 1. tools/list exposes the event tools (routes themselves: events_mcp.odin)
 	list_r, has_l := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	defer delete(list_r)
 	testing.expect(t, has_l, "tools/list replies")
 	for name in ([]string{
-		"diri_events_list_sources",
-		"diri_events_list_routes",
-		"diri_events_add_route",
-		"diri_events_remove_route",
+		"diri_list_event_sources",
+		"diri_list_routes",
+		"diri_create_route",
+		"diri_delete_route",
 		"diri_events_log",
 		"diri_events_replay",
 		"diri_events_reply",

@@ -13,6 +13,8 @@ import "core:testing"
 // starter route, and recent events only once there are any.
 
 EVENTS_LOG_SHOWN :: 20
+EVENTS_ADD_Y     :: f32(78) // the Add source button, under the page's one-line explanation
+EVENTS_INTRO     :: "When something happens in a connected app, a route starts an agent with that event."
 
 Events_Menu_Action :: enum u8 {
 	None,
@@ -192,7 +194,6 @@ events_detail_height :: proc(snap: ^Events_Client_Snapshot, s: ^Event_Source) ->
 	lines := 0
 	if event_source_is_webhook_kind(s.kind) do lines += 2
 	else do lines += 1
-	for &r in snap.routes do if r.source_name == s.name do lines += 1
 	return f32(lines) * 22.0 + 10.0
 }
 
@@ -212,6 +213,7 @@ menu_open_at :: proc(ev: ^Events_View_State, anchor: Rect, pane: Rect, right_ali
 	h := f32(ev.menu.count) * 30.0 + 12.0
 	for i in 0 ..< ev.menu.count do if ev.menu.items[i].sep_before do h += 9.0
 	for i in 0 ..< ev.menu.count do w = max(w, measure_text(events_menu_item_label(ev.menu.items[i], &g_app.client.events, ev.menu.target, g_app.locale), 13.0, .Regular) + 56.0)
+	if ev.menu.is_add do w = max(w, 300.0) // room for each kind's connection on the right
 	x := right_align ? anchor.x + anchor.w - w : anchor.x
 	y := anchor.y + anchor.h + 4.0
 	if y + h > pane.y + pane.h - 8.0 do y = max(pane.y + 8.0, anchor.y - h - 4.0)
@@ -287,9 +289,11 @@ draw_events_settings_page :: proc(
 	menu_open := ev_ui.menu.open
 	row_live := interactive && !menu_open
 
+	draw_text_ellipsized(dl, EVENTS_INTRO, px, Rect{px, pane.y + 44.0, pw, 20.0}, pw, 12.5, th.text_muted, .Regular)
+
 	// Add source: the page's one action.
 	add_lbl := tr(loc, .Ev_Add_Source)
-	add_r := Rect{px, pane.y + 62.0, measure_text(add_lbl, 12.5, .Regular) + 28.0, 30.0}
+	add_r := Rect{px, pane.y + EVENTS_ADD_Y, measure_text(add_lbl, 12.5, .Regular) + 28.0, 30.0}
 	ev_ui.add_src_r = add_r
 	add_hov := row_live && rect_contains(add_r, mx, my)
 	if add_hov do cursor_pointer = true
@@ -325,22 +329,19 @@ draw_events_settings_page :: proc(
 		tx := px + 28.0
 		right_w: f32 = 120.0
 		draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 8.0, pw - 28 - right_w, 20.0}, pw - 28 - right_w, 13.0, ink, .Medium)
-		sub := events_route_starts(events_source_route(snap, &s), loc)
+		// The connection in words; a source that can't run says what it needs (click offers the field).
+		sub, _, tone := events_source_status(snap.routes[:], &s, loc)
 		sub_col := th.text_muted
-		// A source that can't run says what it needs, in words, and offers the field on click.
-		if fix, needs := events_source_fixit(&s, loc); needs && s.enabled {
-			sub = fix
-			sub_col = th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)
-		} else if len(s.last_error) > 0 {
-			sub = s.last_error
-			sub_col = rgba_hex(0xEF4444)
+		switch tone {
+		case .Warn:  sub_col = th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)
+		case .Error: sub_col = rgba_hex(0xEF4444)
+		case .Quiet:
 		}
 		draw_text_ellipsized(dl, sub, tx, Rect{tx, rr.y + 29.0, pw - 28 - right_w, 18.0}, pw - 28 - right_w, 11.5, sub_col, .Regular)
 
 		// State only when it isn't the normal "running" one.
 		state := ""
 		if !s.enabled do state = tr(loc, .Ev_Paused)
-		else if s.status == "connecting" do state = tr(loc, .Ev_Connecting)
 		// The ⋯ button takes the state's place on hover, like Replay in the event list.
 		if hov || menu_here {
 			mh := hover_in(row_live, vp, more_r, mx, my)
@@ -372,48 +373,18 @@ draw_events_settings_page :: proc(
 				draw_text_ellipsized(dl, events_source_detail_line(&s, loc), tx, Rect{tx, dy, pw - 40.0, 22.0}, pw - 40.0, 11.5, th.text_muted, .Regular)
 				dy += 22.0
 			}
-			for &r in snap.routes {
-				if r.source_name != s.name do continue
-				line := fmt.tprintf(tr(loc, r.approval_policy == .Review_Before_Send ? .Ev_On_Review : .Ev_On_Auto), r.event_glob)
-				draw_text_ellipsized(dl, line, tx, Rect{tx, dy, pw - 40.0, 22.0}, pw - 40.0, 11.5, r.enabled ? th.text_muted : th.text_muted * {1, 1, 1, 0.6}, .Regular)
-				dy += 22.0
-			}
 		}
 		y += full_h + 2.0
 	}
 
-	// ── Routes: only the ones the user added beyond each source's starter route ──
-	any_custom := false
-	for _, ri in snap.routes do if !events_route_is_implicit(snap, ri) {any_custom = true; break}
-	if any_custom {
+	// ── Routes: every route, in words; a click opens it (events_routes_ui.odin) ──
+	if len(snap.routes) > 0 {
 		y += 18.0
 		section_label(dl, tr(loc, .Ev_Routes), px, y, pw, th)
 		y += 26.0
-		for &r, ri in snap.routes {
-			if events_route_is_implicit(snap, ri) do continue
-			rr := Rect{px - 10.0, y, pw + 20.0, 36.0}
-			more_r := Rect{rr.x + rr.w - 36.0, rr.y + 6.0, 26.0, 24.0}
-			menu_here := menu_open && !ev_ui.menu.is_add && ev_ui.menu.target == ri && ev_ui.menu.anchor == more_r
-			if in_vp(vp, rr) && ev_ui.rt_hit_count < EVENTS_MAX_UI_ROWS {
-				ev_ui.rt_hits[ev_ui.rt_hit_count] = Events_Row_Hit{idx = ri, row_r = rr, more_r = more_r}
-				ev_ui.rt_hit_count += 1
-			}
-			hov := hover_in(row_live, vp, rr, mx, my)
-			if hov do draw_rect(dl, rr, th.hover_fill, 10.0)
-			nw := min(measure_text(r.name, 13.0, .Regular) + 4.0, pw * 0.5)
-			draw_text_ellipsized(dl, r.name, px, Rect{px, rr.y, nw, rr.h}, nw, 13.0, r.enabled ? th.text : th.text_muted, .Regular)
-			meta := fmt.tprintf("%s · %s", r.source_name, r.event_glob)
-			mw := max(40.0, more_r.x - (px + nw + 10.0) - 60.0)
-			draw_text_ellipsized(dl, meta, px + nw + 10.0, Rect{px + nw + 10.0, rr.y, mw, rr.h}, mw, 12.0, th.text_muted, .Regular)
-			if hov || menu_here {
-				mh := hover_in(row_live, vp, more_r, mx, my)
-				if mh do cursor_pointer = true
-				draw_more_button(dl, more_r, mh, menu_here, th)
-			} else if !r.enabled {
-				draw_text_right(dl, tr(loc, .Val_Off), Rect{rr.x, rr.y, rr.w - 10.0, rr.h}, 0, 12.0, th.text_muted, .Regular)
-			}
-			y += 38.0
-		}
+		cp: bool
+		y, cp = events_routes_draw(dl, snap, px, y, pw, vp, th, mx, my, row_live)
+		cursor_pointer |= cp
 	}
 
 	// ── Recent events: only once there are any ──
@@ -482,6 +453,14 @@ events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Event
 		case .Add_Preset:
 			events_draw_kind_icon(dl, Event_Source_Kind(it.arg), it.r.x + 18.0, cy, 13.0, th, false)
 			lx = it.r.x + 34.0
+			// Already connected: its state on the right ("Connected", "Paused", or the error).
+			if st, tone, n := events_kind_status(snap, Event_Source_Kind(it.arg)); n > 0 {
+				lw := measure_text(lbl, 13.0, .Regular)
+				sw := max(0.0, it.r.w - (lx - it.r.x) - lw - 24.0)
+				scol := tone == .Error ? rgba_hex(0xEF4444) : (tone == .Warn ? th.status_waiting : th.text_muted)
+				sx := it.r.x + it.r.w - 10.0 - min(sw, measure_text(st, 12.0, .Regular))
+				draw_text_ellipsized(dl, st, sx, it.r, sw, 12.0, scol, .Regular)
+			}
 		case .Pick_Model:
 			b := model_catalog_slice()
 			if it.arg >= 0 && it.arg < len(b) {
@@ -492,6 +471,17 @@ events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Event
 		}
 		draw_text_ellipsized(dl, lbl, lx, it.r, it.r.w - (lx - it.r.x) - 8.0, 13.0, col, .Regular)
 	}
+	return
+}
+
+// A kind's connection for the Add source menu: the first source of that kind, and how many there are.
+events_kind_status :: proc(snap: ^Events_Client_Snapshot, k: Event_Source_Kind) -> (words: string, tone: Events_Status_Tone, n: int) {
+	for &s in snap.sources {
+		if s.kind != k do continue
+		n += 1
+		if n == 1 do words, _, tone = events_source_status(snap.routes[:], &s, g_app.locale)
+	}
+	if n > 1 && tone == .Quiet do words = fmt.tprintf("%d connected", n)
 	return
 }
 
@@ -517,7 +507,7 @@ events_view_handle_click :: proc(
 	mx, my: f32,
 ) -> bool {
 	snap := &daemon.events
-	pane := Rect{ev_ui.list_vp_r.x - 16.0, ev_ui.add_src_r.y - 62.0, ev_ui.list_vp_r.w + 32.0, ev_ui.list_vp_r.y + ev_ui.list_vp_r.h + 16.0 - (ev_ui.add_src_r.y - 62.0)}
+	pane := Rect{ev_ui.list_vp_r.x - 16.0, ev_ui.add_src_r.y - EVENTS_ADD_Y, ev_ui.list_vp_r.w + 32.0, ev_ui.list_vp_r.y + ev_ui.list_vp_r.h + 16.0 - (ev_ui.add_src_r.y - EVENTS_ADD_Y)}
 
 	// An open menu takes the click: run the item, or just close.
 	if ev_ui.menu.open {
@@ -578,19 +568,7 @@ events_view_handle_click :: proc(
 			return true
 		}
 	}
-	for hi in 0 ..< ev_ui.rt_hit_count {
-		h := ev_ui.rt_hits[hi]
-		if h.idx < 0 || h.idx >= len(snap.routes) do continue
-		if rect_contains(h.more_r, mx, my) || rect_contains(h.row_r, mx, my) {
-			ev_ui.menu = {}
-			ev_ui.menu.target = h.idx
-			ev_ui.menu.items[0] = Events_Menu_Item{action = .Toggle_Route}
-			ev_ui.menu.items[1] = Events_Menu_Item{action = .Delete_Route}
-			ev_ui.menu.count = 2
-			menu_open_at(ev_ui, h.more_r, pane, true)
-			return true
-		}
-	}
+	if events_routes_click(daemon, mx, my) do return true
 	for ri in 0 ..< ev_ui.log_row_count {
 		h := ev_ui.log_rows[ri]
 		if h.idx < 0 || h.idx >= len(snap.log) do continue

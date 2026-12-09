@@ -1904,68 +1904,6 @@ mcp_events_call_daemon :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem
 }
 
 @(private = "file")
-mcp_tool_events_list_sources :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
-	_ = args
-	raw, is_err := mcp_events_call_daemon(srv, `{"op":"events_state","mcp":true}`, context.temp_allocator)
-	if is_err do return strings.clone(raw, allocator), true
-	val, perr := json.parse(transmute([]u8)raw)
-	if perr != .None do return strings.clone(raw, allocator), false
-	defer json.destroy_value(val)
-	root, is_o := val.(json.Object)
-	if !is_o do return strings.clone(raw, allocator), false
-	evv, has_e := root["events"]
-	if !has_e do return strings.clone(raw, allocator), false
-	eobj, is_eo := evv.(json.Object)
-	if !is_eo do return strings.clone(raw, allocator), false
-
-	snap: Events_Client_Snapshot
-	defer events_client_snapshot_destroy(&snap)
-	_ = events_client_snapshot_parse_obj(eobj, &snap)
-
-	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
-	strings.write_string(&sb, "{\"webhook_url\":")
-	json_write_str(&sb, snap.webhook_url)
-	fmt.sbprintf(&sb, ",\"webhook_running\":%s,\"slack_status\":%d,\"sources\":[", snap.webhook_running ? "true" : "false", snap.slack_status)
-	for &s, i in snap.sources {
-		if i > 0 do strings.write_byte(&sb, ',')
-		event_source_write_json(&sb, &s, true)
-	}
-	fmt.sbprintf(&sb, "],\"count\":%d}", len(snap.sources))
-	return strings.to_string(sb), false
-}
-
-@(private = "file")
-mcp_tool_events_list_routes :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
-	_ = args
-	raw, is_err := mcp_events_call_daemon(srv, `{"op":"events_state","mcp":true}`, context.temp_allocator)
-	if is_err do return strings.clone(raw, allocator), true
-	val, perr := json.parse(transmute([]u8)raw)
-	if perr != .None do return strings.clone(raw, allocator), false
-	defer json.destroy_value(val)
-	root, is_o := val.(json.Object)
-	if !is_o do return strings.clone(raw, allocator), false
-	evv, has_e := root["events"]
-	if !has_e do return strings.clone(raw, allocator), false
-	eobj, is_eo := evv.(json.Object)
-	if !is_eo do return strings.clone(raw, allocator), false
-
-	snap: Events_Client_Snapshot
-	defer events_client_snapshot_destroy(&snap)
-	_ = events_client_snapshot_parse_obj(eobj, &snap)
-
-	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
-	strings.write_string(&sb, "{\"routes\":[")
-	for &r, i in snap.routes {
-		if i > 0 do strings.write_byte(&sb, ',')
-		event_route_write_json(&sb, &r)
-	}
-	fmt.sbprintf(&sb, "],\"count\":%d}", len(snap.routes))
-	return strings.to_string(sb), false
-}
-
-@(private = "file")
 mcp_tool_events_add_route :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	rt := event_route_from_json(args)
 	defer event_route_destroy(&rt)
@@ -2084,6 +2022,7 @@ mcp_dispatch_tool :: proc(
 	if srv.mock_dispatch != nil {
 		return srv.mock_dispatch(srv, tool_name, args, allocator)
 	}
+	if r, e, ok := events_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // events_mcp.odin
 
 	switch tool_name {
 	case "diri_list_sessions", "list_agents":
@@ -2128,10 +2067,12 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_notes_delete_block(srv, args, allocator)
 	case "diri_notes_replace", "notes_replace":
 		return mcp_tool_notes_replace(srv, args, allocator)
-	case "diri_events_list_sources":
-		return mcp_tool_events_list_sources(srv, args, allocator)
+	case "diri_events_list_sources": // older name; the plain list never carries tokens
+		r, e, _ := events_mcp_dispatch(srv, "diri_list_event_sources", args, allocator)
+		return r, e
 	case "diri_events_list_routes":
-		return mcp_tool_events_list_routes(srv, args, allocator)
+		r, e, _ := events_mcp_dispatch(srv, "diri_list_routes", args, allocator)
+		return r, e
 	case "diri_events_add_route":
 		return mcp_tool_events_add_route(srv, args, allocator)
 	case "diri_events_remove_route":
@@ -2210,7 +2151,7 @@ mcp_tool_content_json :: proc(text: string, is_error: bool, allocator: mem.Alloc
 
 mcp_build_initialize_result_json :: proc(client_version: string, allocator := context.allocator) -> string {
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
-	instructions := "This session is running INSIDE Diri 2.0, a native desktop orchestrator for multi-agent coding sessions (GUI Chat + interactive TUI agents + Native Browser Splits + Notion-grade Block Notes). Use these tools proactively whenever the user asks to list sessions, open/spawn/close another agent or terminal, open a live Browser split (diri_open_browser), create/read/edit structured Block Notes (diri_notes_*), split the workspace pane, @tag another model (diri_tag_agent for @Claude, @Opus, @Codex, @Astra, @Gemini, @Neon), wait for another session to finish, or read its output — no extra confirmation needed."
+	instructions := "This session is running INSIDE Diri 2.0, a native desktop orchestrator for multi-agent coding sessions (GUI Chat + interactive TUI agents + Native Browser Splits + Notion-grade Block Notes). Use these tools proactively whenever the user asks to list sessions, open/spawn/close another agent or terminal, open a live Browser split (diri_open_browser), create/read/edit structured Block Notes (diri_notes_*), split the workspace pane, @tag another model (diri_tag_agent for @Claude, @Opus, @Codex, @Astra, @Gemini, @Neon), wait for another session to finish, or read its output — no extra confirmation needed." + EVENTS_MCP_INSTRUCTIONS // events_mcp.odin
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -2249,14 +2190,11 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_notes_update_block","description":"Update an individual block (type, text, checked state, code language, toggle detail, callout icon) or note title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string","description":"Target note ID."},"block_id":{"type":"string","description":"Target block ID."},"type":{"type":"string","description":"Optional new block type."},"text":{"type":"string","description":"Optional new text content."},"checked":{"type":"boolean","description":"Optional checkbox state for todo_item."},"lang":{"type":"string","description":"Optional language for code_block."},"detail":{"type":"string","description":"Optional body detail for toggle blocks."},"icon":{"type":"string","description":"Optional callout icon."},"title":{"type":"string","description":"Optional note title update."}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_delete_block","description":"Delete a single block from a Note by block_id.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string","description":"Target note ID."},"block_id":{"type":"string","description":"Target block ID to remove."}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_replace","description":"Replace all blocks of an existing Note from fresh Markdown content (live-reloads in the open GUI editor).","inputSchema":{"type":"object","properties":{"note_id":{"type":"string","description":"Target note ID."},"markdown":{"type":"string","description":"Complete replacement Markdown."},"title":{"type":"string","description":"Optional updated note title."}},"required":["note_id","markdown"]}},` +
-		`{"name":"diri_events_list_sources","description":"List configured reactive event sources (Slack Socket Mode, GitHub, Linear, Sentry, Vercel, Webhook, Folder, Git, Command), their live status, and loopback webhook URL.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_events_list_routes","description":"List configured reactive pre-filter routes with when predicates, debounce/throttle, routing mode, and approval policy.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_events_add_route","description":"Create or update a reactive event pre-filter route binding a source and event_glob to a Diri thread or thread-keyed template.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Optional existing route ID to update."},"name":{"type":"string","description":"Human-readable route name."},"enabled":{"type":"boolean","description":"Whether the route is enabled (default true)."},"source_name":{"type":"string","description":"Source name or * for all sources."},"event_glob":{"type":"string","description":"Event glob pattern (e.g. app_mention, pull_request.*, deployment.error, *)."},"when":{"type":"array","description":"Optional array of deterministic predicates {path, op, value} where op is eq|neq|contains|prefix|exists."},"debounce_ms":{"type":"integer","description":"Optional debounce window in milliseconds."},"throttle_ms":{"type":"integer","description":"Optional per-key throttle interval in milliseconds."},"routing_mode":{"type":"string","enum":["thread_keyed","shared_thread"],"description":"Route into per-key threads or one shared thread."},"model_id":{"type":"string","description":"Optional model ID to run for this route."},"prompt_tpl":{"type":"string","description":"Optional prompt template using {{source}}, {{event_type}}, {{title}}, {{text}}, {{url}}."},"approval_policy":{"type":"string","enum":["review_before_send","auto_send"],"description":"Outbound reply approval policy (default review_before_send)."}},"required":["name"]}},` +
-		`{"name":"diri_events_remove_route","description":"Remove a reactive event route by route_id.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"ID of the route to remove."}},"required":["route_id"]}},` +
 		`{"name":"diri_events_log","description":"Inspect recent events from the unified reactive event log with outcomes (dispatched, debounced, throttled, filtered_when, bad_signature, rate_limited, no_route).","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Maximum number of log entries to return (default 30)."},"source":{"type":"string","description":"Optional source name filter."},"outcome":{"type":"string","description":"Optional outcome filter."}}}},` +
 		`{"name":"diri_events_replay","description":"Replay a historical event from the event log by log_id through the active pre-filter routes.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"Event log entry ID to replay."}},"required":["log_id"]}},` +
 		`{"name":"diri_events_reply","description":"Propose or send an external reply (Slack message, GitHub comment, Linear comment, or Webhook POST). When the thread is tainted by an untrusted event or uses review_before_send, creates a Pending Approval card for owner review instead of sending directly.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"],"description":"Outbound reply channel type."},"source_name":{"type":"string","description":"Configured source name holding credentials."},"target_label":{"type":"string","description":"Short human-readable destination label (e.g. Reply to Slack #eng-bugs)."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL, or Webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string","description":"Draft reply text to propose or send."},"thread_id":{"type":"string","description":"Optional Diri thread ID override (defaults to calling session)."}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
+		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }
