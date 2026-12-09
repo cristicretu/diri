@@ -125,6 +125,7 @@ wl_scan_diri1 :: proc(p: ^Wl_Plan, home: string) {
 			}
 		}
 	}
+	if len(p.diri1_hosts) > 0 do remote_import_drop_known(&p.diri1_hosts, remote_saved_host_names()) // remote_import.odin: same machine, other name
 	// Notes: one markdown file per note.
 	if entries, err := os.read_all_directory_by_path(fmt.tprintf("%s/notes", p.diri1_dir), context.temp_allocator); err == nil {
 		for e in entries {

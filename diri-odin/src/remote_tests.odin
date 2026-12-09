@@ -1158,3 +1158,80 @@ test_remote_terminal_end_reported_not_printed :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(acc2[:]), "Exited with code"))
 	posix.close(sv2[0])
 }
+
+// The daemon dies mid-turn (killed, crashed): the Holder on the host keeps the agent running. The
+// next daemon picks the turn up from remote-turns.json, replays the stream from byte 0 and ends
+// with the whole reply, not "interrupted" (remote_chat_adopt.odin).
+@(test)
+test_remote_chat_turn_survives_daemon_restart :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_OK)
+	defer chat_fixture_end()
+	state_path := strings.concatenate({f.root, "/state.json"}, context.temp_allocator)
+	turns_path := remote_turns_path(state_path)
+	g_rturns_sig = 0
+	defer g_rturns_sig = 0
+
+	// First daemon: starts the turn, then dies a third of the way through the reply.
+	d1: Daemon
+	chat_daemon(&d1, &f)
+	d1.state_path = state_path
+	daemon_launch_thread_turn(&d1, 0, model_spec_by_id("claude-opus-5-5"), "hello there", "", nil, false)
+	if !testing.expect_value(t, len(d1.jobs), 1) do return
+	rsid := strings.clone(d1.jobs[0].remote_sid, context.temp_allocator)
+	cut := false
+	for _ in 0 ..< 3000 {
+		daemon_poll_jobs(&d1)
+		if strings.contains(d1.state.threads[0].messages[1].text, "w100 ") {cut = true; break}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, cut, "the reply was streaming")
+	testing.expect(t, os.exists(turns_path), "the running turn is on disk")
+	daemon_save_state(&d1) // what the dead daemon last wrote: a partial reply
+	remote_chat_shutdown()  // the process is gone: its ssh link goes, the Holder stays
+	for &j in d1.jobs {
+		if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
+		if j.stdin_fd > 0 do diri_fd_close(j.stdin_fd)
+		j.stdout_fd, j.stdin_fd = -1, -1
+		daemon_job_destroy(&j)
+	}
+	delete(d1.jobs)
+	store_state_destroy(&d1.state)
+	g_rturns_sig = 0
+
+	// Second daemon: same state file.
+	d2: Daemon
+	store_state_init(&d2.state)
+	defer store_state_destroy(&d2.state)
+	d2.state_path = state_path
+	store_state_load(state_path, &d2.state)
+	testing.expect_value(t, remote_turns_adopt(&d2), 1)
+	if !testing.expect_value(t, len(d2.jobs), 1) do return
+	testing.expect_value(t, d2.jobs[0].remote_sid, rsid) // the same Holder, not a new run
+	testing.expect(t, d2.state.threads[0].running)
+	testing.expect(t, chat_run(&d2, 30_000), "adopted turn finished")
+
+	th := &d2.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expectf(t, len(th.last_error) == 0, "no error (got %q)", th.last_error)
+	testing.expect_value(t, len(th.messages), 2)
+	text := th.messages[1].text
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 300 do fmt.sbprintf(&sb, "w%d ", i)
+	testing.expectf(t, strings.has_prefix(text, strings.to_string(sb)), "every delta once (got %q)", text[:min(len(text), 200)])
+	testing.expectf(t, strings.has_suffix(text, "hello there]"), "whole reply (%q)", text[max(0, len(text) - 60):])
+	testing.expect_value(t, th.claude_sid, "sess-remote-1")
+	testing.expect(t, !os.exists(turns_path), "nothing left to pick up")
+
+	// A record whose Holder is gone ends with the host's error instead of hanging.
+	rec := strings.concatenate({`{"version":1,"turns":[{"tid":"t-remote","host":"fixture","sid":"0000000dead1","ajid":"`, th.messages[1].jid,
+		`","model":"claude-opus-5-5","provider":"claude","msg":1,"started":1,"stdin":true}]}`}, context.temp_allocator)
+	_ = os.write_entire_file(turns_path, transmute([]u8)rec)
+	testing.expect_value(t, remote_turns_adopt(&d2), 1)
+	testing.expect(t, chat_run(&d2, 30_000), "a missing Holder ends the turn")
+	testing.expectf(t, strings.contains(th.last_error, "session"), "host's error (got %q)", th.last_error)
+	testing.expect(t, !th.running)
+}

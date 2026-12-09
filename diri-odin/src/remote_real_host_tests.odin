@@ -230,6 +230,36 @@ test_remote_real_host :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, ok, "mode %s on %s", f[0], name)
 	}
+	// 4b. The app quits and comes back: the whole link goes, a new one re-attaches. Same shell
+	// process, and the screen so far is replayed.
+	rh_send(&sh, "echo PID=$$.\n")
+	testing.expect(t, rh_read_until(sh.fd, &sh.acc, ".\r\n", 10_000, strings.index(string(sh.acc[:]), "RES=42")))
+	pid_before := ""
+	if i := strings.last_index(string(sh.acc[:]), "PID="); i >= 0 {
+		rest := string(sh.acc[i + 4:])
+		if j := strings.index_byte(rest, '.'); j > 0 do pid_before = strings.clone(rest[:j], context.temp_allocator)
+	}
+	{
+		a0 := time.tick_now()
+		remote_conn_stop(cn)
+		posix.close(sh.fd)
+		cn = remote_conn_start(host)
+		testing.expect(t, rh_wait(cn, .Online, 60_000))
+		sv: [2]posix.FD
+		posix.socketpair(.UNIX, .STREAM, .IP, &sv)
+		remote_fd_flags(sv[0], true)
+		remote_fd_flags(sv[1], true)
+		remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sh.sid), mux_fd = sv[1], cols = 100, rows = 30})
+		sh.fd = sv[0]
+		clear(&sh.acc)
+		testing.expectf(t, rh_read_until(sh.fd, &sh.acc, fmt.tprintf("PID=%s.", pid_before), 15_000), "replayed after re-attach (got %q)", string(sh.acc[:]))
+		testing.expect(t, strings.contains(string(sh.acc[:]), "RES=42"))
+		from := len(sh.acc)
+		rh_send(&sh, "echo PID2=$$.\n")
+		testing.expectf(t, rh_read_until(sh.fd, &sh.acc, fmt.tprintf("PID2=%s.", pid_before), 10_000, from), "same shell process %s", pid_before)
+		fmt.printfln("REAL reattach_after_app_restart_ms=%.0f pid=%s same_process=%v", rh_ms(a0), pid_before, strings.contains(string(sh.acc[from:]), fmt.tprintf("PID2=%s.", pid_before)))
+	}
+
 	echo: [dynamic]f64
 	defer delete(echo)
 	keys := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN"
