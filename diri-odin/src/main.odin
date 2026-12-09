@@ -2884,8 +2884,6 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false}
 			n += 1
 		}
-		out[n] = Ctx_Menu_Item{.Archive_Session, tr(app.locale, a.archived ? .Ctx_Unarchive_Session : .Ctx_Archive_Session), false}
-		n += 1
 		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
 		sbg_ctx_items(app, idx, out, &n)
 		if si, _ := find_split_for_agent(app, idx); si >= 0 {
@@ -2946,9 +2944,9 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		if app.ctx_menu.target_kind == .Agent {
 			toggle_pin_session(app, app.ctx_menu.target_idx)
 		}
-	case .Archive_Session:
+	case .Archive_Session: // folded into Settle (sidebar_g.odin)
 		if app.ctx_menu.target_kind == .Agent {
-			toggle_archive_session(app, app.ctx_menu.target_idx)
+			sbg_ctx_settle(app, app.ctx_menu.target_idx)
 		}
 	case .Move_Up:
 		if app.ctx_menu.target_kind == .Agent {
@@ -3588,22 +3586,6 @@ draw_sidebar_contents :: proc(
 		vp_top := sg.list_vp_r.y - 4.0
 		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
 		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
-
-		// 1b. Collapsible "Archived" header at bottom of sidebar list
-		if sg.archived_count > 0 && sg.archived_hdr_r.y + sg.archived_hdr_r.h >= vp_top && sg.archived_hdr_r.y <= vp_bot {
-			ar := sg.archived_hdr_r
-			a_hov := !blocked && !is_floating && rect_contains(ar, mx, my)
-			if a_hov do draw_rect(dl, ar, th.hover_fill, 8.0)
-			a_col := a_hov ? th.text_secondary : th.text_muted
-			draw_ui_icon(dl, .Archive, ar.x + 14.0, ar.y + ar.h * 0.5, 12.5, a_col)
-			cbuf: [12]u8
-			cstr := fmt.bprintf(cbuf[:], "%d", sg.archived_count)
-			draw_text_ellipsized(dl, tr(app.locale, .Archived_Section), ar.x + 28.0, ar, max(0, ar.w - 66.0), sm.cap_pt, a_col, .Regular)
-			ccol := th.text_muted; ccol[3] *= 0.72
-			draw_text_right(dl, cstr, ar, 24.0, sm.cap_pt - 1.0, ccol, .Mono)
-			draw_chevron_down(dl, ar.x + ar.w - 12.0, ar.y + ar.h * 0.5, th.text_muted, app.archived_expanded)
-			tip_hov(a_hov, ar, tr(app.locale, app.archived_expanded ? .Tip_Collapse : .Tip_Expand), "", 1)
-		}
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
 		for ri in 0 ..< sg.row_count {
@@ -5682,11 +5664,6 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				// 1b. Collapsible "Archived" section toggle
-				if !handled_sb && sg.archived_count > 0 && rect_contains(sg.archived_hdr_r, ev.x, ev.y) {
-					g_app.archived_expanded = !g_app.archived_expanded
-					handled_sb = true
-				}
 				// 2. Sidebar rows (hover 'x' close button OR select + Dia-style drag-to-reorder!)
 				if !handled_sb {
 					for ri in 0 ..< sg.row_count {
@@ -6477,9 +6454,6 @@ app_frame :: proc "c" (
 				cursor = .Pointer
 				break
 			}
-		}
-		if cursor == .Arrow && active_sg.archived_count > 0 && rect_contains(active_sg.archived_hdr_r, mx, my) {
-			cursor = .Pointer
 		}
 	} else if !blocked && is_home {
 		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
@@ -8429,16 +8403,16 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	testing.expect_value(t, agent_title(&app.agents[1], .EN), "s0")
 	testing.expect_value(t, app.active_agent, 1)
 
-	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Archive, Close session. The sidebar
+	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Close session. The sidebar
 	//    is time-sorted (sidebar_g.odin), so Move up/down are gone; Snooze/Settle need a thread id (none here).
+	//    Archive is folded into Settle.
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = 0}
 	items: [8]Ctx_Menu_Item
 	cnt := build_ctx_menu_items(app, &items)
-	testing.expect_value(t, cnt, 4)
+	testing.expect_value(t, cnt, 3)
 	testing.expect_value(t, items[0].action, Ctx_Action.Stop_Run)
 	testing.expect_value(t, items[1].action, Ctx_Action.Pin_Session)
-	testing.expect_value(t, items[2].action, Ctx_Action.Archive_Session)
-	testing.expect_value(t, items[3].action, Ctx_Action.Close_Session)
+	testing.expect_value(t, items[2].action, Ctx_Action.Close_Session)
 
 	// 4. Close session s1 (index 0): s0 shifts to index 0, active_agent shifts cleanly from 1 -> 0!
 	close_session_at(app, 0)
@@ -8824,16 +8798,15 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, sg1.rows[2].agent_idx, 1)
 	testing.expect_value(t, sg1.rows[3].agent_idx, 0)
 
-	// 2. Archive session 1 -> clears pin, hidden from project, appears in collapsed Archived (1) section!
+	// 2. An archived session 1 (older state) -> pin cleared, listed under the collapsed Settled shelf.
 	toggle_archive_session(app, 1)
 	testing.expect_value(t, app.agents[1].archived, true)
 	testing.expect_value(t, app.agents[1].pinned, false)
 	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg2.archived_count, 1)
 	testing.expect_value(t, sg2.row_count, 4) // Search, New_Chat, agent 0, agent 2
 
-	// Expanding Archived reveals archived session 1 cleanly!
-	app.archived_expanded = true
+	// Opening Settled reveals session 1.
+	app.sbg.shelf_open[1] = true
 	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
 	testing.expect_value(t, sg3.row_count, 5)
 	testing.expect_value(t, sg3.rows[4].agent_idx, 1)

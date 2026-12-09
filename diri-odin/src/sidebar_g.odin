@@ -14,7 +14,7 @@ import "core:time"
 //
 // Layout, top to bottom: Search, New (with the project filter button at its right end), (no-project rows), Pinned rows, one folder per
 // project with active threads (or the scoped project), then the Snoozed and Settled shelves (collapsed by
-// default) and Diri's Archived shelf. There is no Working shelf in this mode.
+// default). Archived rows are listed as settled (sbg_absorb_archived). There is no Working shelf in this mode.
 //
 // Diri deviations: notes, terminals and browsers live in their project folder next to threads; child
 // threads stay nested under their parent; "your latest message" is the start of the reply that followed
@@ -567,10 +567,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
 			}
 		}
-		if a.archived {
-			c.section[i] = .Archived
-			continue
-		}
+		if a.archived && sbg_absorb_archived(app, i, now) do changed = true
 		snoozed, settled := false, false
 		if v, ok := ui_view_get(&app.ui_view, id); ok {
 			f := Sbg_Facts{
@@ -593,6 +590,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				c.next_wake = v.snoozed_until
 			}
 		}
+		if a.archived do settled, snoozed = true, false // not absorbed yet (no saved view): still listed as settled
 		sec := Sbg_Section.Active
 		if snoozed {
 			sec = .Snoozed
@@ -783,17 +781,56 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	v.snooze_q = false
 	v.woke_at = 0
 	// T3 applySettle clears the pin too.
-	if a.pinned && !a.archived do toggle_pin_session(app, idx)
+	if a.pinned do toggle_pin_session(app, idx)
 	sbg_commit(app, id, v, animate)
 }
 
 sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
 	v, id, ok := sbg_view_for(app, idx)
 	if !ok do return
+	if app.agents[idx].archived do sbg_clear_archived(app, idx) // an archived row listed as settled comes back too
 	v.settled_at = 0
 	v.settled_working = false
 	v.unsettled_at = diri_now_unix()
 	sbg_commit(app, id, v, animate)
+}
+
+// Settled by its saved view (or still archived), without waiting for the next rebuild.
+sbg_settled_now :: proc(app: ^App_State, idx: int) -> bool {
+	if idx < 0 || idx >= app.agent_count do return false
+	if app.agents[idx].archived do return true
+	v, _, ok := sbg_view_for(app, idx)
+	return ok && v.settled_at > 0
+}
+
+// Archived is folded into Settled. An archived row becomes settled in its saved view, then the flag is
+// cleared; nothing stops and nothing is deleted. Without a saved view file the flag stays, and the row
+// is listed as settled anyway. Returns true when the view changed.
+@(private = "file")
+sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bool) {
+	v, id, ok := sbg_view_for(app, idx)
+	if !ok || len(app.ui_view.path) == 0 do return false
+	if v.settled_at == 0 {
+		v.settled_at = now
+		v.settled_working = app.agents[idx].is_thinking
+		v.unsettled_at = 0
+		v.snoozed_until = 0
+		v.snoozed_at = 0
+		v.snooze_q = false
+		v.woke_at = 0
+		changed = ui_view_put(&app.ui_view, id, v)
+	}
+	sbg_clear_archived(app, idx)
+	return
+}
+
+@(private = "file")
+sbg_clear_archived :: proc(app: ^App_State, idx: int) {
+	a := &app.agents[idx]
+	a.archived = false
+	if tid := agent_id(a); app.client.connected && a.kind == .Chat && len(tid) > 0 {
+		daemon_client_set_thread_flags(&app.client, tid, a.pinned, false)
+	}
 }
 
 sbg_is_snoozed :: proc(app: ^App_State, idx: int) -> bool {
@@ -816,7 +853,7 @@ sbg_on_viewed :: proc(app: ^App_State, idx: int) {
 sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[8]Ctx_Menu_Item, n: ^int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	if a.archived || len(agent_id(a)) == 0 do return
+	if len(agent_id(a)) == 0 do return
 	if n^ < len(out) {
 		if sbg_is_snoozed(app, idx) {
 			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false}
@@ -1005,6 +1042,8 @@ SBG_FOLDER_H :: f32(32)
 SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
 SBG_SCOPE_BTN :: f32(24)
+SBG_FOLDER_GAP_IN :: f32(2)  // project header to its first row: same as between rows, so a header reads with the rows below
+SBG_PROJECT_GAP   :: f32(16) // one project's last row (or Show more) to the next project's header
 
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
@@ -1066,6 +1105,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 
 	// Project folders: active threads by your latest message, first 6 shown.
 	sg.group_count = min(app.group_count, MAX_GROUPS)
+	prev_folder := false
 	for grp in 0 ..< sg.group_count {
 		g.folder_vis[grp] = false
 		g.folder_hidden[grp] = 0
@@ -1078,12 +1118,15 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.group_end_y[grp] = y
 		gl := int(c.grp_len[grp])
 		if gl == 0 && c.scope != grp + 1 && !home_draft_shows_folder(app, grp) do continue
+		// The first project keeps its spacing under New; later ones open with a clear gap, so a header
+		// reads with the rows below it. The gap is outside both projects' [lbl_y, end_y] spans.
+		y += prev_folder ? SBG_PROJECT_GAP - SBG_FOLDER_GAP_IN : 6
+		prev_folder = true
 		g.folder_vis[grp] = true
-		y += 6
 		sg.group_lbl_y[grp] = y
 		sg.group_hdr_r[grp] = Rect{inner_x, y, inner_w, SBG_FOLDER_H}
 		sg.group_plus_r[grp] = Rect{inner_x + inner_w - 50, y + (SBG_FOLDER_H - 24) * 0.5, 24, 24}
-		y += SBG_FOLDER_H + 2
+		y += SBG_FOLDER_H + SBG_FOLDER_GAP_IN
 		collapsed := app.groups[grp].collapsed
 		y = home_draft_emit_row(app, sg, grp, collapsed, inner_x, inner_w, y, row_h, row_step) // draft first
 		show_all := !collapsed && c.show_all[grp]
@@ -1144,18 +1187,10 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	limit := c.settled_limit > 0 ? c.settled_limit : SBG_SETTLED_INITIAL
 	sn_rows, _ := shelf_rows(c, .Snoozed, c.shelf_open[0], 0, sel)
 	st_rows, st_hidden := shelf_rows(c, .Settled, c.shelf_open[1], limit, sel)
-	arch_cnt := 0
-	for i in 0 ..< app.agent_count {
-		if app.agents[i].archived do arch_cnt += 1
-	}
 	shelves_h: f32 = 0
 	if c.sec_top[.Snoozed] > 0 do shelves_h += SBG_SHELF_H + 2 + f32(sn_rows) * row_step
 	shelves_h += SBG_SHELF_H + 2 + f32(st_rows) * row_step
 	if st_hidden > 0 do shelves_h += SBG_MORE_H + 2
-	if arch_cnt > 0 {
-		shelves_h += 30
-		if app.archived_expanded do shelves_h += f32(arch_cnt) * row_step
-	}
 	bottom := sg.list_vp_r.y + sg.list_vp_r.h - 6 - scroll
 	y = max(y + 14, bottom - shelves_h)
 
@@ -1193,19 +1228,6 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		}
 	}
 
-	// Diri's Archived shelf (archived sessions stay out of the list above).
-	sg.archived_count = arch_cnt
-	sg.archived_hdr_r = {}
-	if arch_cnt > 0 {
-		sg.archived_hdr_r = Rect{inner_x, y, inner_w, 26}
-		y += 30
-		if app.archived_expanded {
-			s0, sl := int(c.sec_start[.Archived]), int(c.sec_len[.Archived])
-			for k in s0 ..< s0 + sl {
-				emit(app, sg, &emitted_split, c.items[k], false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
-			}
-		}
-	}
 	c.kick = false
 	return y + 8
 }

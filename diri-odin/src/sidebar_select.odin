@@ -1,6 +1,8 @@
 package diri
 
 import "core:fmt"
+import "core:slice"
+import "core:strings"
 import "core:testing"
 
 // ── Sidebar multi-selection (Finder-style) ───────────────────────────────────
@@ -14,7 +16,7 @@ import "core:testing"
 //   ⇧-click      range from the anchor (else the open session) in visible order, across project folders;
 //                ⌘⇧ adds the range to the selection
 //   ⇧↑ / ⇧↓      moves the far end of that range; ⌘A selects every visible row; Esc clears
-//   ⌫ / ⌘⌫       archives the selection (already archived rows are closed instead); one ⌘Z undoes it
+//   ⌫ / ⌘⌫       settles the selection (already settled rows are closed instead); one ⌘Z undoes it
 //
 // The keys act only while the sidebar has focus: from a press on one of its rows until a press
 // elsewhere or typed text. A lone ⌫ never reaches past a terminal or a composer with text in it.
@@ -74,10 +76,6 @@ Sidebar_Select_State :: struct {
 
 Sbsel_Str :: enum u8 {
 	Open_In_Split,
-	Archive_1,
-	Archive_N,
-	Unarchive_1,
-	Unarchive_N,
 	Snooze_1,
 	Snooze_N,
 	Wake_1,
@@ -93,10 +91,6 @@ Sbsel_Str :: enum u8 {
 SBSEL_STRINGS := [Locale][Sbsel_Str]string{
 	.EN = {
 		.Open_In_Split = "Open in split",
-		.Archive_1     = "Archive 1 session",
-		.Archive_N     = "Archive %d sessions",
-		.Unarchive_1   = "Unarchive 1 session",
-		.Unarchive_N   = "Unarchive %d sessions",
 		.Snooze_1      = "Snooze 1 session…",
 		.Snooze_N      = "Snooze %d sessions…",
 		.Wake_1        = "Wake 1 session",
@@ -110,10 +104,6 @@ SBSEL_STRINGS := [Locale][Sbsel_Str]string{
 	},
 	.ES = {
 		.Open_In_Split = "Abrir en división",
-		.Archive_1     = "Archivar 1 sesión",
-		.Archive_N     = "Archivar %d sesiones",
-		.Unarchive_1   = "Desarchivar 1 sesión",
-		.Unarchive_N   = "Desarchivar %d sesiones",
 		.Snooze_1      = "Posponer 1 sesión…",
 		.Snooze_N      = "Posponer %d sesiones…",
 		.Wake_1        = "Despertar 1 sesión",
@@ -127,10 +117,6 @@ SBSEL_STRINGS := [Locale][Sbsel_Str]string{
 	},
 	.ZH = {
 		.Open_In_Split = "在分屏中打开",
-		.Archive_1     = "归档 1 个会话",
-		.Archive_N     = "归档 %d 个会话",
-		.Unarchive_1   = "取消归档 1 个会话",
-		.Unarchive_N   = "取消归档 %d 个会话",
 		.Snooze_1      = "延后 1 个会话…",
 		.Snooze_N      = "延后 %d 个会话…",
 		.Wake_1        = "唤醒 1 个会话",
@@ -417,6 +403,7 @@ sbsel_idx :: proc(app: ^App_State, d: ^Sbsel_Id) -> int {
 	return find_agent_idx_by_id(app, sbsel_id_str(d))
 }
 
+// ⌫ settles what is not settled yet (Archive is folded into Settle) and remembers it for one ⌘Z.
 sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	st := &app.sbsel
 	open: Sbsel_Id
@@ -424,8 +411,8 @@ sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	n := 0
 	for &d in ids {
 		idx := sbsel_idx(app, &d)
-		if idx < 0 || app.agents[idx].archived do continue
-		toggle_archive_session(app, idx)
+		if idx < 0 || sbg_settled_now(app, idx) do continue
+		sbg_settle(app, idx)
 		st.arch[n] = d
 		n += 1
 	}
@@ -433,17 +420,6 @@ sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 		st.arch_n = n
 		st.arch_c0 = app.undo_closed_count
 		st.arch_open = open
-	}
-	return n
-}
-
-sbsel_bulk_unarchive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
-	n := 0
-	for &d in ids {
-		idx := sbsel_idx(app, &d)
-		if idx < 0 || !app.agents[idx].archived do continue
-		toggle_archive_session(app, idx)
-		n += 1
 	}
 	return n
 }
@@ -469,11 +445,11 @@ sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 sbsel_bulk_settle :: proc(app: ^App_State, ids: []Sbsel_Id, animate: bool) {
 	all_settled := true
 	for &d in ids {
-		if idx := sbsel_idx(app, &d); idx >= 0 && !app.agents[idx].archived && !sbg_is_settled(app, idx) do all_settled = false
+		if idx := sbsel_idx(app, &d); idx >= 0 && !sbg_is_settled(app, idx) do all_settled = false
 	}
 	for &d in ids {
 		idx := sbsel_idx(app, &d)
-		if idx < 0 || app.agents[idx].archived do continue
+		if idx < 0 do continue
 		if all_settled {
 			sbg_unsettle(app, idx, animate)
 		} else if !sbg_is_settled(app, idx) {
@@ -494,10 +470,10 @@ sbsel_bulk_wake :: proc(app: ^App_State, ids: []Sbsel_Id, animate: bool) {
 	}
 }
 
-// ⌫ / ⌘⌫: archive what is live; when everything is archived already, close it (as its menu would).
+// ⌫ / ⌘⌫: settle what is live; when everything is settled already, close it (as its menu would).
 sbsel_bulk_delete :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	for &d in ids {
-		if idx := sbsel_idx(app, &d); idx >= 0 && !app.agents[idx].archived {
+		if idx := sbsel_idx(app, &d); idx >= 0 && !sbg_settled_now(app, idx) {
 			_ = sbsel_bulk_archive(app, ids)
 			return
 		}
@@ -642,7 +618,7 @@ sbsel_undo :: proc(app: ^App_State) -> bool {
 	st := &app.sbsel
 	if st.arch_n > 0 && app.undo_closed_count <= st.arch_c0 {
 		for k in 0 ..< st.arch_n {
-			if idx := sbsel_idx(app, &st.arch[k]); idx >= 0 && app.agents[idx].archived do toggle_archive_session(app, idx)
+			if idx := sbsel_idx(app, &st.arch[k]); idx >= 0 && sbg_settled_now(app, idx) do sbg_unsettle(app, idx)
 		}
 		st.arch_n = 0
 		if idx := sbsel_idx(app, &st.arch_open); idx >= 0 && app.active_agent < 0 do select_agent(app, idx)
@@ -865,7 +841,7 @@ sbsel_ctx_prepare :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int) {
 }
 
 Sbsel_Ctx_Facts :: struct {
-	live, archived, snoozable, snoozed, unsettled, settled: int,
+	live, snoozable, snoozed, unsettled, settled: int,
 }
 
 sbsel_ctx_facts :: proc(app: ^App_State, ids: []Sbsel_Id) -> (f: Sbsel_Ctx_Facts) {
@@ -873,10 +849,6 @@ sbsel_ctx_facts :: proc(app: ^App_State, ids: []Sbsel_Id) -> (f: Sbsel_Ctx_Facts
 		idx := sbsel_idx(app, &d)
 		if idx < 0 do continue
 		a := &app.agents[idx]
-		if a.archived {
-			f.archived += 1
-			continue
-		}
 		f.live += 1
 		if sbg_is_snoozed(app, idx) {
 			f.snoozed += 1
@@ -908,8 +880,6 @@ sbsel_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item, n: ^int) -> boo
 	}
 	buf: [64]u8
 	if f.live >= 2 && f.live <= MAX_SPLIT_PANES do add(st, out, n, .Open_In_Split, SBSEL_STRINGS[loc][.Open_In_Split])
-	if f.live > 0 do add(st, out, n, .Archive_Session, sbsel_count_label(buf[:], loc, .Archive_1, .Archive_N, f.live))
-	if f.archived > 0 do add(st, out, n, .Unarchive_Sessions, sbsel_count_label(buf[:], loc, .Unarchive_1, .Unarchive_N, f.archived))
 	if f.snoozable > 0 {
 		add(st, out, n, .Snooze_Session, sbsel_count_label(buf[:], loc, .Snooze_1, .Snooze_N, f.snoozable))
 	} else if f.snoozed > 0 {
@@ -933,9 +903,7 @@ sbsel_ctx_run :: proc(app: ^App_State, act: Ctx_Action) -> bool {
 	case .Open_In_Split:
 		_ = sbsel_open_in_split(app, ids)
 	case .Archive_Session:
-		_ = sbsel_bulk_archive(app, ids)
-	case .Unarchive_Sessions:
-		_ = sbsel_bulk_unarchive(app, ids)
+		sbsel_bulk_settle(app, ids, false)
 	case .Snooze_Session:
 		f := sbsel_ctx_facts(app, ids)
 		if f.snoozable == 0 {
@@ -1251,16 +1219,16 @@ test_sbsel_bulk_archive_and_delete :: proc(t: ^testing.T) {
 	sbsel_click(app, u, 2, MOD_SHIFT)
 	ids: [8]Sbsel_Id
 	n := sbsel_targets(app, u, ids[:])
-	sbsel_bulk_delete(app, ids[:n]) // live rows archive
-	testing.expect(t, app.agents[1].archived && app.agents[2].archived, "archived")
+	sbsel_bulk_delete(app, ids[:n]) // live rows settle: nothing closes, nothing stops
+	testing.expect(t, sbg_settled_now(app, 1) && sbg_settled_now(app, 2), "settled")
 	testing.expect_value(t, app.agent_count, 4)
-	testing.expect_value(t, app.active_agent, -1)
-	testing.expect(t, sbsel_undo(app), "undo archive")
-	testing.expect(t, !app.agents[1].archived && !app.agents[2].archived, "back")
+	testing.expect_value(t, app.active_agent, 1)
+	testing.expect(t, sbsel_undo(app), "undo settle")
+	testing.expect(t, !sbg_settled_now(app, 1) && !sbg_settled_now(app, 2), "back")
 	testing.expect_value(t, app.active_agent, 1)
 
-	// Delete on rows that are all archived closes them.
-	app.agents[2].archived = true
+	// Delete on rows that are all settled closes them; an archived row from older state counts as settled.
+	sbg_settle(app, 2)
 	app.agents[3].archived = true
 	var_ids: [2]Sbsel_Id
 	sbsel_id_set(&var_ids[0], "s2")
@@ -1314,7 +1282,6 @@ test_sbsel_open_in_split_grid :: proc(t: ^testing.T) {
 test_sbsel_bulk_menu_copy :: proc(t: ^testing.T) {
 	app := sbsel_test_app(5)
 	defer free(app)
-	app.agents[4].archived = true
 	st := &app.sbsel
 	for k in 0 ..< 5 do sbsel_id_set(&st.ctx[k], fmt.tprintf("s%d", k))
 	st.ctx_n = 5
@@ -1326,8 +1293,8 @@ test_sbsel_bulk_menu_copy :: proc(t: ^testing.T) {
 	defer delete(labels)
 	for i in 0 ..< n do append(&labels, items[i].label)
 	testing.expect_value(t, labels[0], "Open in split")
-	testing.expect_value(t, labels[1], "Archive 4 sessions")
-	testing.expect_value(t, labels[2], "Unarchive 1 session")
+	for l in labels do testing.expectf(t, !strings.contains(l, "rchive"), "no archive entry: %s", l)
+	testing.expect(t, slice.contains(labels[:], "Settle 5 sessions"), "settle entry")
 	testing.expect_value(t, items[n - 1].label, "Close 5 sessions")
 	testing.expect(t, items[n - 1].destructive, "close is destructive")
 
