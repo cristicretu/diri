@@ -666,6 +666,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_bg_only        = app.notify.bg_only,
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
+		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 	}
 }
 
@@ -733,6 +734,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
+		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		if !app.onboarding_completed && onboarding_is_fresh(st) do welcome_open(app, false)
 	}
 
@@ -825,6 +827,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			if pn > 0 do copy(g.path_buf[:pn], sg.path[:pn])
 			g.path_len = pn
 			sg_p := strings.trim_right(sg.path, "/")
+			g.collapsed = project_collapse_saved(sg_p) // project_collapse.odin
 			for og in 0 ..< old_g_cnt {
 				if (len(sg_p) > 0 && old_g_paths[og] == sg_p) || old_g_names[og] == sg.name {
 					g.y_off_sp = old_g_sp[og]
@@ -1136,11 +1139,14 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 toggle_project_collapsed :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
 	app.groups[gidx].collapsed = !app.groups[gidx].collapsed
+	project_collapse_note(app, gidx) // project_collapse.odin
 }
 
 expand_project_if_valid :: proc(app: ^App_State, gidx: int) {
 	if gidx >= 0 && gidx < app.group_count {
+		was := app.groups[gidx].collapsed
 		app.groups[gidx].collapsed = false
+		if was do project_collapse_note(app, gidx) // project_collapse.odin
 	}
 }
 
@@ -8293,6 +8299,7 @@ main :: proc() {
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
+	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)

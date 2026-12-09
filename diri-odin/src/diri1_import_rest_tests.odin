@@ -1,6 +1,7 @@
 package diri
 
 import "core:encoding/base64"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -264,12 +265,17 @@ test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(app.groups[0].path_buf[:app.groups[0].path_len]), "/w/c")
 	testing.expect_value(t, string(app.groups[1].path_buf[:app.groups[1].path_len]), "/w/a")
 	testing.expect(t, app.groups[2].collapsed) // /w/b
+	testing.expect(t, project_collapse_saved("/w/b")) // saved like a click, so it survives a relaunch
+	testing.expect_value(t, g_d1r_test_font_pt, f32(17))
 	// Changed in Odin afterwards, then the import runs again: nothing is undone.
 	app.theme_preset = .Nord
 	app.sidebar_width = 250
 	app.groups[2].collapsed = false
+	project_collapse_note(app, 2)
+	g_d1r_test_font_pt = 15
 	testing.expect_value(t, diri1_rest_apply(app, &m, &p, collapsed[:], order[:]), 0)
 	testing.expect(t, app.theme_preset == .Nord && app.sidebar_width == 250 && !app.groups[2].collapsed)
+	testing.expect(t, !project_collapse_saved("/w/b") && g_d1r_test_font_pt == 15)
 
 	// Titles: a restored row of conversation conv-1 gets 1.0's title and keeps it over the
 	// terminal's own; a row renamed in Odin after that keeps the new name.
@@ -290,6 +296,14 @@ test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
 	next.title_len = copy(next.title_buf[:], "Login race, take two")
 	testing.expect(t, !diri1_title_hold(&next))
 	testing.expect_value(t, string(next.title_buf[:next.title_len]), "Login race, take two")
+	// An Odin chat continuing that conversation: same rule.
+	chat := Store_Thread{id = "t-1", claude_sid = "conv-2", title = "investigate the login race please"}
+	g_d1r.titles[strings.clone("r:conv-2")] = strings.clone("Login race in chat")
+	ct, cok := diri1_chat_title(&chat)
+	testing.expect(t, cok && ct == "Login race in chat")
+	chat.title = "Renamed in Odin"
+	_, cok = diri1_chat_title(&chat)
+	testing.expect(t, !cok)
 	other := Agent_Thread{kind = .Terminal}
 	other.term_resume_len = copy(other.term_resume_buf[:], "never-in-1.0")
 	testing.expect(t, !diri1_title_hold(&other))
@@ -334,4 +348,33 @@ test_diri1_accounts_png :: proc(t: ^testing.T) {
 	bg[3] = 1
 	path := fmt.tprintf("%s/accounts-imported.png", D1_ACC_PNG_OUT)
 	testing.expectf(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), "render %s", path)
+}
+
+@(test)
+test_project_collapse_and_font_prefs_round_trip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	m := make(map[string]bool)
+	defer {for k in m do delete(k); delete(m)}
+	m[strings.clone("/w/a")] = true
+	m[strings.clone("/w/\"q\"")] = true
+	back := make(map[string]bool)
+	defer {for k in back do delete(k); delete(back)}
+	project_collapse_parse(transmute([]u8)project_collapse_json(&m), &back)
+	testing.expect(t, len(back) == 2 && back["/w/a"] && back["/w/\"q\""])
+	project_collapse_parse(transmute([]u8)string(`{"collapsed":[1,"",null]}`), &back)
+	testing.expect_value(t, len(back), 2)
+
+	p := store_prefs_default()
+	defer store_prefs_destroy(&p)
+	p.term_font_pt = 17
+	sb := strings.builder_make(context.temp_allocator)
+	json_write_prefs(&sb, &p)
+	testing.expect(t, strings.contains(strings.to_string(sb), `"term_font_pt":17.0`))
+	q := store_prefs_default()
+	defer store_prefs_destroy(&q)
+	v, _ := json.parse(sb.buf[:], allocator = context.temp_allocator)
+	store_prefs_from_json(v.(json.Object), &q)
+	testing.expect_value(t, q.term_font_pt, f32(17))
+	testing.expect_value(t, term_font_clamp(200), f32(32))
+	testing.expect_value(t, term_font_clamp(0), f32(0))
 }

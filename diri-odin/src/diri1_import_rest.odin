@@ -10,8 +10,11 @@ import "core:strings"
 // unticked there). Read-only on the 1.0 side; it works with 1.0 closed, from its files.
 //
 //   Accounts     the daemon's accounts_import_diri1 (diri1_accounts.odin), once per 1.0 profile
-//   Appearance   1.0's terminal theme as Odin's matching preset. 1.0's terminal font family and
-//                size, cursor and line height have no Odin setting and stay behind.
+//   Appearance   1.0's terminal theme as Odin's matching preset, and its terminal text size. Any
+//                1.0 font family lands on Odin's one terminal face (system monospace). Cursor
+//                shape and line height have no Odin setting and stay as they are. 1.0 had no
+//                sidebar side (always left), so Odin's Left/Right choice is left alone.
+//   Chats        Odin chats that continue a 1.0 conversation get its title too (set_thread_flags).
 //   Layout       sidebar width, collapsed projects, project order: once. The window frame is
 //                written before the window opens (diri1_rest_seed_window), also once. Pinned
 //                sessions come with the sessions themselves (diri1_migrate.odin).
@@ -49,6 +52,7 @@ D1_Rest :: struct {
 }
 
 g_d1r: D1_Rest
+g_d1r_test_font_pt: f32
 
 // ── Marker ───────────────────────────────────────────────────────────────────
 
@@ -307,6 +311,11 @@ d1r_bg_done :: proc "c" (_: rawptr) {
 		a.d1_title_checked = true
 		_ = d1r_title_row(a)
 	}
+	if g_app.client.connected {
+		for &dt in g_app.client.state.threads {
+			if t, ok := diri1_chat_title(&dt); ok do d1r_send_title(&g_app.client, dt.id, t)
+		}
+	}
 	d1r_marker_write()
 	diri_os_request_render()
 }
@@ -331,6 +340,14 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 			app.sidebar_width = p.sidebar_width
 			n += 1
 		}
+		if p.has_font_pt {
+			when ODIN_TEST {
+				g_d1r_test_font_pt = p.font_pt // other tests measure terminals in parallel
+			} else {
+				term_font_set(p.font_pt)
+			}
+			n += 1
+		}
 		if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
 	}
 	if !m.layout && p.found {
@@ -340,6 +357,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 				g := &app.groups[gi]
 				if strings.trim_right(string(g.path_buf[:g.path_len]), "/") == c && !g.collapsed {
 					g.collapsed = true
+					project_collapse_note(app, gi) // saved, like a click
 					n += 1
 				}
 			}
@@ -403,6 +421,37 @@ d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
 		}
 	}
 	return true
+}
+
+// An Odin chat that continues a 1.0 conversation: the title to give it, by the same rule as rows.
+// Records it as given.
+diri1_chat_title :: proc(dt: ^Store_Thread) -> (string, bool) {
+	sid := len(dt.claude_sid) > 0 ? dt.claude_sid : (len(dt.codex_sid) > 0 ? dt.codex_sid : dt.gemini_sid)
+	if len(sid) == 0 do return "", false
+	key := diri1_row_key(sid, "")
+	d1, found := g_d1r.titles[key]
+	if !found do return "", false
+	applied, has := g_d1r.marker.applied[key]
+	t, ok := diri1_title_decide(dt.title, d1, applied, has)
+	if !ok do return "", false
+	if !has {
+		g_d1r.marker.applied[strings.clone(key)] = strings.clone(t)
+	} else if applied != t {
+		delete(applied)
+		g_d1r.marker.applied[key] = strings.clone(t)
+	}
+	return t, t != dt.title
+}
+
+@(private = "file")
+d1r_send_title :: proc(c: ^Daemon_Client, tid, title: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"set_thread_flags\",\"thread_id\":")
+	json_write_str(&sb, tid)
+	strings.write_string(&sb, ",\"title\":")
+	json_write_str(&sb, title)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(c, strings.to_string(sb))
 }
 
 // ── Saving the record, off the main thread ───────────────────────────────────

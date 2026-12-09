@@ -1235,6 +1235,11 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				th.archived = json_obj_bool(obj, "archived", th.archived)
 				if th.archived do th.pinned = false
 			}
+			if nt := strings.trim_space(json_obj_str(obj, "title", "")); len(nt) > 0 && nt != th.title {
+				delete(th.title)
+				th.title = strings.clone(nt)
+				journal_daemon_title(d, th.id, th.title)
+			}
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
 		}

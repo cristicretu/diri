@@ -62,7 +62,7 @@ Term_Viewport_Metrics :: struct {
 term_compute_viewport_metrics :: proc(vp: Rect) -> Term_Viewport_Metrics {
 	pad_x: f32 = 14.0
 	pad_y: f32 = 10.0
-	font_pt: f32 = 14.0
+	font_pt: f32 = g_term_font_pt // term_font.odin
 	raw_w := measure_text("M", font_pt, .Mono)
 	if raw_w < 5.0 do raw_w = 8.4
 	cell_w := max(6.0, raw_w)

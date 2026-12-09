@@ -13,9 +13,10 @@ import "core:testing"
 // Only settings the welcome does not ask about come over: notifications, sounds and the sidebar
 // width. Language and theme are chosen in the welcome itself. The launch import
 // (diri1_import_rest.odin) also reads the terminal theme, window frame, collapsed projects and
-// project order from here. Settings with no Odin counterpart (terminal font family and size,
-// cursor, line height, window material, attention routes per event, open at login) stay behind;
-// see docs/cutover.md.
+// project order and terminal font size from here. The font family needs no mapping: Odin draws
+// terminal text in the system monospace face only, the nearest to any 1.0 family. Settings with
+// no Odin counterpart (cursor shape and blink, line height, window material, attention routes per
+// event, open at login) stay behind; see docs/cutover.md.
 
 Diri1_Prefs :: struct {
 	found:         bool,
@@ -34,6 +35,8 @@ Diri1_Prefs :: struct {
 	window:        [4]f32, // x, y (top-left of the main display, y down), w, h
 	collapsed_ids: [dynamic]string, // 1.0 project ids
 	order_ids:     [dynamic]string, // 1.0 project ids, top first
+	has_font_pt:   bool,
+	font_pt:       f32, // terminal text size; the family maps to Odin's one terminal face
 }
 
 // 1.0's terminal theme names (diri-term themes.rs) that have an Odin preset. Others stay behind.
@@ -115,6 +118,7 @@ diri1_prefs_read :: proc(home: string, diri1_dir: string) -> (p: Diri1_Prefs) {
 				}
 			}
 		}
+		if fs, fok := d1p_f32(obj, "terminalFontSize"); fok && term_font_clamp(fs) > 0 do p.has_font_pt, p.font_pt = true, term_font_clamp(fs)
 		d1p_ids(obj, "sidebarCollapsedProjects", &p.collapsed_ids)
 		d1p_ids(obj, "sidebarProjectOrder", &p.order_ids)
 		return
