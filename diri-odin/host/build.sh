@@ -25,7 +25,7 @@ add() { # platform file
     printf '%s\t%s\t%s\t%s\n' "$1" "$build_id" "$sha" "$2" >> "$manifest"
 }
 
-odin build host $def -out:"$out/diri-odin-host-darwin-arm64"
+odin build host $def -minimum-os-version:14.0 -out:"$out/diri-odin-host-darwin-arm64"
 add darwin-arm64 diri-odin-host-darwin-arm64
 
 if command -v zig >/dev/null 2>&1; then

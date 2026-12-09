@@ -7,8 +7,8 @@ mkdir -p build
 t0=$(python3 -c 'import time; print(time.time())')
 
 # AOT-compile shader.metal -> precompiled metallib only when shader.metal changes
-if [[ ! -f build/shader_src.h || src/shader.metal -nt build/shader_src.h ]]; then
-    xcrun -sdk macosx metal -O2 -c src/shader.metal -o build/shader.air
+if [[ ! -f build/shader_src.h || src/shader.metal -nt build/shader_src.h || build.sh -nt build/shader_src.h ]]; then
+    xcrun -sdk macosx metal -O2 -std=metal3.0 -mmacosx-version-min=14.0 -c src/shader.metal -o build/shader.air
     xcrun -sdk macosx metallib build/shader.air -o build/shader.metallib
     python3 -c '
 data = open("build/shader.metallib", "rb").read()
@@ -59,7 +59,7 @@ odin build src "${opt_flag}" "${release_define}" "-define:DIRI_BUILD_TAG=${build
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
-if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto -name '*.odin' -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
+if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
     host/build.sh
 fi
 
