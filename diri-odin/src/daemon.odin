@@ -90,6 +90,7 @@ Daemon :: struct {
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
+	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -2413,6 +2414,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if d.listen_fd >= 0 do diri_fd_close(d.listen_fd)
 		store_state_destroy(&d.state)
 		journal_daemon_close(&d)
+		d1_takeover_close(&d) // diri1_takeover.odin
 		sched_engine_destroy(&d.schedules)
 		remote_chat_shutdown()
 	}
@@ -2425,6 +2427,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
+		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir()) // diri1_takeover.odin
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
@@ -2489,6 +2492,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
 			poll_fds[nfds] = wfd
+			nfds += 1
+		}
+		d1_slot: i32 = -1
+		if kfd := d1_takeover_fd(&d); kfd >= 0 && nfds < 128 { // diri1_takeover.odin
+			d1_slot = nfds
+			poll_fds[nfds] = kfd
 			nfds += 1
 		}
 
@@ -2646,6 +2655,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
 		events_tick(&d)
+		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false

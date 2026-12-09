@@ -50,10 +50,11 @@ d1_write_db :: proc(dir: string, recs: []string) {
 	if sqlite3_open_v2(path, &db, c.int(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE), nil) != SQLITE_OK do return
 	defer sqlite3_close_v2(db)
 	sqlite3_exec(db, "CREATE TABLE schedules_v1 (id TEXT PRIMARY KEY, record TEXT NOT NULL)", nil, nil, nil)
-	for r, i in recs {
+	for r in recs {
 		st: Sqlite3_Stmt
 		sqlite3_prepare_v2(db, "INSERT INTO schedules_v1 VALUES (?, ?)", -1, &st, nil)
-		id := fmt.tprintf("r%d", i)
+		id := "?" // keyed by the record's id, as 1.0 keys it
+		if s, ok := d1_sched_from_json(r, context.temp_allocator); ok do id = s.id
 		sqlite3_bind_text(st, 1, raw_data(id), c.int(len(id)), SQLITE_TRANSIENT)
 		sqlite3_bind_text(st, 2, raw_data(r), c.int(len(r)), SQLITE_TRANSIENT)
 		sqlite3_step(st)
@@ -323,82 +324,6 @@ test_d1_import_is_idempotent_and_paused :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d2.schedules.list), 8)
 }
 
-@(test)
-test_d1_move_pauses_diri1_and_moves_back :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	dir := d1_scratch("move")
-	defer os.remove_all(dir)
-	data := fmt.tprintf("%s/odin", dir)
-	fake: Fake_D1
-	fake_start(&fake, d1_fixture())
-	defer fake_stop(&fake)
-	d := d1_daemon(dir, 1796760000)
-	defer d1_daemon_free(d)
-
-	p := d1_plan_make(dir, fake.path, data, context.temp_allocator)
-	testing.expectf(t, p.live, "1.0 not reached: %s (sock %s fd %d)", p.err, fake.path, fake.fd)
-	testing.expect_value(t, len(p.list), 9)
-	testing.expect_value(t, len(p.to_move), 6) // enabled and mappable
-	testing.expect_value(t, len(p.cant), 1)    // the folder watcher
-	testing.expect_value(t, len(p.moved_ids), 0)
-
-	ops := make([dynamic]string, context.temp_allocator)
-	moved, failed := d1_move_forward(&p, fake.path, data, &ops, context.temp_allocator)
-	testing.expect_value(t, moved, 6)
-	testing.expect_value(t, len(failed), 0)
-	testing.expect_value(t, fake.updates, 6)
-	testing.expect(t, fake.spec_ok)
-	for id in ([]string{"sched_a", "sched_b", "sched_c", "sched_d", "sched_f", "sched_i"}) {
-		testing.expectf(t, !fake_enabled(&fake, id), "%s paused in 1.0", id)
-	}
-	testing.expect(t, fake_enabled(&fake, "sched_h")) // can't move, so 1.0 keeps running it
-	d1_apply(d, ops[:])
-	for &s in d.schedules.list {
-		on_here := s.id != d1_odin_id("sched_e") && s.id != d1_odin_id("sched_g")
-		testing.expectf(t, s.paused == !on_here, "%s paused=%v", s.name, s.paused)
-		if on_here do testing.expect_value(t, s.note, "")
-	}
-	testing.expect(t, d.schedules.next_check > 0)
-	testing.expect_value(t, len(d1_move_load(data)), 6)
-
-	// Moving again changes nothing in 1.0.
-	p2 := d1_plan_make(dir, fake.path, data, context.temp_allocator)
-	testing.expect_value(t, len(p2.to_move), 0)
-	testing.expect_value(t, len(p2.moved_ids), 6)
-
-	// Move back: Odin's copies pause with the note, 1.0 runs them again.
-	back := make([dynamic]string, context.temp_allocator)
-	d1_move_back_ops(p2.moved_ids, &back, context.temp_allocator)
-	d1_apply(d, back[:])
-	for &s in d.schedules.list do testing.expectf(t, s.paused, "%s paused after Move back", s.name)
-	testing.expect_value(t, d.schedules.list[sched_find(&d.schedules, d1_odin_id("sched_a"))].note, D1_NOTE_RUNNING)
-	resumed, err := d1_move_back_finish(fake.path, data, p2.moved_ids)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, resumed, 6)
-	for id in ([]string{"sched_a", "sched_b", "sched_c", "sched_d", "sched_f", "sched_i"}) {
-		testing.expectf(t, fake_enabled(&fake, id), "%s running in 1.0 again", id)
-	}
-	testing.expect(t, !fake_enabled(&fake, "sched_e")) // it was off before; stays off
-	testing.expect_value(t, len(d1_move_load(data)), 0)
-	testing.expect(t, !os.exists(d1_move_path(data)))
-}
-
-@(test)
-test_d1_move_needs_diri1_running :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	dir := d1_scratch("off")
-	defer os.remove_all(dir)
-	d1_write_db(dir, d1_fixture())
-	p := d1_plan_make(dir, fmt.tprintf("%s/none.sock", dir), fmt.tprintf("%s/odin", dir), context.temp_allocator)
-	testing.expect(t, !p.live)
-	testing.expect_value(t, len(p.list), 9) // read from the database instead
-	ops := make([dynamic]string, context.temp_allocator)
-	moved, _ := d1_move_forward(&p, "", fmt.tprintf("%s/odin", dir), &ops, context.temp_allocator)
-	testing.expect_value(t, moved, 0)
-	testing.expect_value(t, len(ops), 8) // imports only, all paused
-	for l in ops do testing.expect(t, !strings.contains(l, `"paused":false`))
-}
-
 // Cron by brute force, independent of the importer: does minute-of-day `m` on weekday `wd` match?
 @(private = "file")
 cron_field_has :: proc(f: string, v: int) -> bool {
@@ -491,18 +416,17 @@ test_d1_owner_cadences_survive_edits :: proc(t: ^testing.T) {
 }
 
 // The Scheduled page's "Pause in Diri 1.0": only that one schedule is paused in 1.0 (through a
-// fake 1.0 socket), it's recorded for Move back, and Odin's copy is turned on.
+// fake 1.0 socket), and Odin's copy is turned on.
 @(test)
 test_d1_pause_one_from_the_list :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	dir := d1_scratch("pause1")
 	defer os.remove_all(dir)
-	data := fmt.tprintf("%s/odin", dir)
 	fake: Fake_D1
 	fake_start(&fake, d1_fixture())
 	defer fake_stop(&fake)
 
-	err := d1_pause_one(fake.path, d1_odin_id("sched_c"), data)
+	err := d1_pause_one(fake.path, d1_odin_id("sched_c"))
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, fake.updates, 1)
 	testing.expect(t, fake.spec_ok)
@@ -510,11 +434,8 @@ test_d1_pause_one_from_the_list :: proc(t: ^testing.T) {
 	for id in ([]string{"sched_a", "sched_b", "sched_d", "sched_f", "sched_i"}) {
 		testing.expectf(t, fake_enabled(&fake, id), "%s left running in 1.0", id)
 	}
-	moved := d1_move_load(data)
-	testing.expect_value(t, len(moved), 1)
-	if len(moved) == 1 do testing.expect_value(t, moved[0], "sched_c")
-	testing.expect(t, len(d1_pause_one(fake.path, "diri1-nope", data)) > 0, "an id 1.0 doesn't have")
-	testing.expect(t, len(d1_pause_one(fmt.tprintf("%s/none.sock", dir), d1_odin_id("sched_c"), data)) > 0, "1.0 not running")
+	testing.expect(t, len(d1_pause_one(fake.path, "diri1-nope")) > 0, "an id 1.0 doesn't have")
+	testing.expect(t, len(d1_pause_one(fmt.tprintf("%s/none.sock", dir), d1_odin_id("sched_c"))) > 0, "1.0 not running")
 
 	// The prompt: on success Odin's copy turns on; on failure it says why and stays open.
 	odin_id := d1_odin_id("sched_c")

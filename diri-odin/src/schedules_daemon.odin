@@ -18,6 +18,7 @@ import "core:time"
 //   {"k":"f","id","rid",...}         a run ended: done or failed, with its one-line result
 //   {"k":"v","id","rid"}             you opened that run (it leaves the review list)
 //   {"k":"w","t":[...]}              the Mac wake times this daemon asked for
+//   {"k":"x","id"}                   a Diri 1.0 import you deleted: never imported again
 // A new daemon (upgrade handoff) replays the same file; a run whose session is still working
 // keeps waiting for it. When the file passes SCHED_COMPACT_BYTES the boot rewrites it as one
 // snapshot (temp file + rename).
@@ -124,6 +125,7 @@ Sched_Engine :: struct {
 	now_override: i64,
 	launch_hook:  Sched_Launch_Fn,
 	no_fsync:     bool,
+	d1_gone:      [dynamic]string, // deleted Diri 1.0 imports ({"k":"x"}), diri1_takeover.odin
 }
 
 sched_now :: proc(e: ^Sched_Engine) -> i64 {
@@ -218,6 +220,8 @@ sched_engine_destroy :: proc(e: ^Sched_Engine) {
 	delete(e.path)
 	delete(e.wake_sock)
 	delete(e.wake_err)
+	for g in e.d1_gone do delete(g)
+	delete(e.d1_gone)
 	e^ = {}
 }
 
@@ -503,6 +507,8 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 		if i < 0 do return
 		rid := json_obj_str(o, "rid", "")
 		for &r in e.list[i].runs do if len(rid) == 0 || r.rid == rid do r.seen = true
+	case "x":
+		sched_d1_gone_add(e, id) // diri1_takeover.odin
 	case "w":
 		clear(&e.wake_ours)
 		if tv, ok := o["t"]; ok {
@@ -561,6 +567,7 @@ sched_compact :: proc(e: ^Sched_Engine) -> bool {
 			strings.write_string(&sb, "}\n")
 		}
 	}
+	sched_d1_gone_write(e, &sb) // diri1_takeover.odin
 	if len(e.wake_ours) > 0 {
 		strings.write_string(&sb, `{"k":"w","t":[`)
 		for t, i in e.wake_ours do fmt.sbprintf(&sb, i > 0 ? ",%d" : "%d", t)
@@ -1113,6 +1120,7 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 		json_write_str(&sb, id)
 		strings.write_byte(&sb, '}')
 		sched_append(e, strings.to_string(sb))
+		sched_d1_gone_record(e, id) // diri1_takeover.odin
 		sched_recompute(e)
 		e.dirty = true
 		e.wake_dirty = true
@@ -1219,7 +1227,7 @@ sched_op_import :: proc(d: ^Daemon, obj: json.Object) -> string {
 	if sv, ok := obj["schedule"].(json.Object); ok do o = sv
 	id := strings.trim_space(json_obj_str(o, "id", ""))
 	if !sched_id_ok(id) do return sched_reply(false, "Bad id")
-	if sched_find(e, id) >= 0 {
+	if sched_find(e, id) >= 0 || sched_d1_gone(e, id) {
 		return sched_reply(true, "", fmt.tprintf(`,"id":"%s","added":false`, id))
 	}
 	rule: Sched_Rule

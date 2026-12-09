@@ -27,11 +27,11 @@ import "core:c"
 // Imports are idempotent: an imported schedule's id is derived from 1.0's id, and the daemon
 // skips an id it already has (so edits made in Odin since are kept). They arrive paused, with
 // the note D1_NOTE_RUNNING when 1.0 still runs them, so the two apps never fire the same job.
-// "Move from Diri 1.0" (diri1_move_ui.odin) then pauses them in 1.0 and resumes them here; the
-// ids it moved are kept in <data dir>/diri1_move.json so "Move back" can undo exactly that.
+// The daemon takes them over by itself the moment 1.0 can no longer run them
+// (diri1_takeover.odin); turning one on while 1.0 runs asks first (sched_list.odin).
 
-D1_NOTE_RUNNING :: "Paused: still running in Diri 1.0"
-D1_MOVE_FILE    :: "diri1_move.json"
+D1_NOTE_RUNNING :: "Waiting for Diri 1.0 to close"
+D1_NOTE_RUNNING_V1 :: "Paused: still running in Diri 1.0" // the note before takeover, in older journals
 D1_SCHED_DB     :: "schedules-v1.sqlite"
 D1_RPC_MAX      :: 16 << 20
 
@@ -57,6 +57,13 @@ D1_Sched :: struct {
 	created_ms: f64,
 	runs:       []D1_Run, // oldest first
 	raw:        string,   // the whole record, for sending its spec back with schedule.update
+	next_due_ms: f64,     // 1.0's next occurrence (0 = none): everything before it, 1.0 handled
+	taken_ms:   f64,      // when Odin took it over (diri1_takeover.odin), 0 = never
+}
+
+// A paused Odin copy that waits for 1.0 to let go of it.
+d1_note_waiting :: proc(note: string) -> bool {
+	return note == D1_NOTE_RUNNING || note == D1_NOTE_RUNNING_V1
 }
 
 D1_Host :: struct {
@@ -100,6 +107,8 @@ d1_sched_from_json :: proc(raw: string, allocator := context.allocator) -> (s: D
 	s.enabled = json_obj_bool(o, "enabled", true)
 	s.wake_mac = json_obj_bool(o, "wakeMac", false)
 	s.created_ms = d1_num(o, "createdAt")
+	s.next_due_ms = d1_num(o, "nextDue")
+	s.taken_ms = d1_num(o, D1_TAKEN_KEY)
 	if arr, aok := o["runs"].(json.Array); aok {
 		runs := make([]D1_Run, len(arr))
 		n := 0
@@ -487,80 +496,12 @@ d1_rpc_set_enabled :: proc(sock: string, s: ^D1_Sched, enabled: bool) -> string 
 	return err
 }
 
-// ── Moving ──────────────────────────────────────────────────────────────────
+// ── Importing ───────────────────────────────────────────────────────────────
 
-d1_move_path :: proc(data_dir: string) -> string {
-	return fmt.tprintf("%s/%s", data_dir, D1_MOVE_FILE)
-}
-
-// The 1.0 ids a previous move paused in 1.0 (and resumed here). Empty when nothing was moved.
-d1_move_load :: proc(data_dir: string, allocator := context.temp_allocator) -> []string {
-	data, err := os.read_entire_file_from_path(d1_move_path(data_dir), context.temp_allocator)
-	if err != nil do return nil
-	v, jerr := json.parse(data, allocator = context.temp_allocator)
-	if jerr != nil do return nil
-	o, _ := v.(json.Object)
-	arr, _ := o["ids"].(json.Array)
-	out := make([dynamic]string, allocator)
-	for it in arr do if s, ok := it.(json.String); ok do append(&out, strings.clone(string(s), allocator))
-	return out[:]
-}
-
-d1_move_save :: proc(data_dir: string, ids: []string) -> bool {
-	if len(ids) == 0 {
-		_ = os.remove(d1_move_path(data_dir))
-		return true
-	}
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"ids":[`)
-	for id, i in ids {
-		if i > 0 do strings.write_byte(&sb, ',')
-		json_write_str(&sb, id)
-	}
-	strings.write_string(&sb, "]}\n")
-	diri_posix_mkdir_0700(strings.clone_to_cstring(data_dir, context.temp_allocator))
-	b := transmute([]u8)strings.to_string(sb)
-	return diri_atomic_write_file(strings.clone_to_cstring(d1_move_path(data_dir), context.temp_allocator), raw_data(b), i32(len(b))) == 0
-}
-
-D1_Cant :: struct {
-	title, why: string,
-}
-
-// What a move would do, from 1.0's live list (or its database when 1.0 isn't running).
+// 1.0's schedules and hosts, as read from its database.
 D1_Plan :: struct {
-	list:      [dynamic]D1_Sched,
-	hosts:     []D1_Host,
-	live:      bool,           // 1.0's socket answered, so it can be asked to pause
-	to_move:   [dynamic]int,   // indexes into list: running in 1.0, will run here instead
-	cant:      [dynamic]D1_Cant,
-	moved_ids: []string,       // from a previous move (Move back undoes these)
-	err:       string,
-}
-
-d1_plan_make :: proc(d1_dir, sock, data_dir: string, allocator := context.allocator) -> D1_Plan {
-	context.allocator = allocator
-	p: D1_Plan
-	p.hosts = d1_read_hosts(d1_dir)
-	list, err := d1_rpc_list(sock)
-	p.live = len(err) == 0
-	if !p.live {
-		delete(list)
-		list = d1_sched_read_db(fmt.tprintf("%s/%s", d1_dir, D1_SCHED_DB))
-		p.err = strings.clone(err)
-	}
-	p.list = list
-	for &s, i in p.list {
-		_, ok, why := d1_import_line(&s, p.hosts)
-		if !ok {
-			// Finished one-time runs and switched-off schedules have nothing left to lose.
-			if s.enabled do append(&p.cant, D1_Cant{s.title, strings.clone(why)})
-			continue
-		}
-		if s.enabled do append(&p.to_move, i)
-	}
-	p.moved_ids = d1_move_load(data_dir, allocator)
-	return p
+	list:  [dynamic]D1_Sched,
+	hosts: []D1_Host,
 }
 
 // Every importable schedule as `sched_import` lines (paused; the daemon skips ones it has).
@@ -578,59 +519,6 @@ d1_set_line :: proc(odin_id: string, paused: bool, note: string, allocator := co
 	json_write_str(&sb, note)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
-}
-
-// Move: pause each running 1.0 schedule through 1.0's socket, and only once 1.0 said yes,
-// resume Odin's copy. `ops` gets the lines for Odin's daemon in order (imports first). Records
-// what it paused so Move back can undo exactly that. Never quits 1.0 or touches its sessions.
-d1_move_forward :: proc(p: ^D1_Plan, sock, data_dir: string, ops: ^[dynamic]string, allocator := context.allocator) -> (moved: int, failed: [dynamic]string) {
-	failed = make([dynamic]string, allocator)
-	d1_plan_import_lines(p, ops, allocator)
-	if !p.live do return 0, failed
-	ids := make([dynamic]string, context.temp_allocator)
-	for id in p.moved_ids do append(&ids, id)
-	for i in p.to_move {
-		s := &p.list[i]
-		if e := d1_rpc_set_enabled(sock, s, false); len(e) > 0 {
-			append(&failed, strings.clone(s.title, allocator))
-			continue
-		}
-		append(ops, d1_set_line(d1_odin_id(s.id), false, "", allocator))
-		already := false
-		for id in ids do if id == s.id do already = true
-		if !already do append(&ids, s.id)
-		moved += 1
-	}
-	_ = d1_move_save(data_dir, ids[:])
-	return
-}
-
-// Move back, step 1 (before 1.0 starts them again): pause Odin's copies.
-d1_move_back_ops :: proc(ids: []string, ops: ^[dynamic]string, allocator := context.allocator) {
-	for id in ids do append(ops, d1_set_line(d1_odin_id(id), true, D1_NOTE_RUNNING, allocator))
-}
-
-// Move back, step 2: turn them on in 1.0 again. Ids 1.0 no longer has are dropped; ones it
-// refused stay recorded so a second Move back can retry them.
-d1_move_back_finish :: proc(sock, data_dir: string, ids: []string) -> (resumed: int, err: string) {
-	list, lerr := d1_rpc_list(sock, context.temp_allocator)
-	if len(lerr) > 0 do return 0, lerr
-	left := make([dynamic]string, context.temp_allocator)
-	for id in ids {
-		for &s in list {
-			if s.id != id do continue
-			if s.enabled {
-				resumed += 1
-			} else if e := d1_rpc_set_enabled(sock, &s, true); len(e) > 0 {
-				append(&left, id)
-				err = e
-			} else {
-				resumed += 1
-			}
-		}
-	}
-	_ = d1_move_save(data_dir, left[:])
-	return
 }
 
 _ :: mem

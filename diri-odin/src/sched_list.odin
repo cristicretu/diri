@@ -21,9 +21,10 @@ import "core:strings"
 //
 // Keyboard: ↑/↓ move between rows, Space flips the switch, Return opens or closes the row.
 //
-// A schedule imported from Diri 1.0 that 1.0 still runs is paused here ("Paused: still running in
-// Diri 1.0"). Turning it on first says so, and offers to pause it in 1.0 (one schedule, through
-// 1.0's socket: d1_pause_one) or to run it in both.
+// A schedule imported from Diri 1.0 that 1.0 still runs is paused here ("Waiting for Diri 1.0 to
+// close"); the daemon turns it on once 1.0 has closed (diri1_takeover.odin). Turning it on sooner
+// first says so, and offers to pause it in 1.0 (one schedule, through 1.0's socket:
+// d1_pause_one) or to run it in both.
 
 SCHED_LIST_ROW_H     :: f32(58)
 SCHED_LIST_RUNS      :: 5
@@ -116,7 +117,7 @@ Sched_Toggle :: enum u8 {
 }
 
 sched_toggle_plan :: proc(s: ^Sched_C, allocator := context.temp_allocator) -> (Sched_Toggle, string) {
-	if s.paused && s.note == D1_NOTE_RUNNING do return .Ask_D1, ""
+	if s.paused && d1_note_waiting(s.note) do return .Ask_D1, ""
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"op":"sched_set","id":`)
 	json_write_str(&sb, s.id)
@@ -143,9 +144,9 @@ sched_list_toggle :: proc(app: ^App_State, si: int) {
 
 // ── Diri 1.0: pause just this one ───────────────────────────────────────────
 
-// Pauses the Diri 1.0 schedule that Odin's `odin_id` was imported from, through 1.0's socket,
-// and records it with the moved ones so "Move back" in Settings can undo it. "" on success.
-d1_pause_one :: proc(sock, odin_id, data_dir: string) -> string {
+// Pauses the Diri 1.0 schedule that Odin's `odin_id` was imported from, through 1.0's socket.
+// "" on success.
+d1_pause_one :: proc(sock, odin_id: string) -> string {
 	list, err := d1_rpc_list(sock, context.temp_allocator)
 	if len(err) > 0 do return err
 	for &s in list {
@@ -153,12 +154,6 @@ d1_pause_one :: proc(sock, odin_id, data_dir: string) -> string {
 		if s.enabled {
 			if e := d1_rpc_set_enabled(sock, &s, false); len(e) > 0 do return e
 		}
-		ids := make([dynamic]string, context.temp_allocator)
-		for id in d1_move_load(data_dir) do append(&ids, id)
-		have := false
-		for id in ids do if id == s.id do have = true
-		if !have do append(&ids, s.id)
-		_ = d1_move_save(data_dir, ids[:])
 		return ""
 	}
 	return "Diri 1.0 doesn't have it anymore"
@@ -175,7 +170,7 @@ d1_pause_work :: proc "c" (_: rawptr) {
 	}
 	al := virtual.arena_allocator(&l.d1_arena)
 	free_all(al)
-	e := d1_pause_one(d1m_sock(), string(l.d1_id[:l.d1_id_len]), diri_data_dir(context.temp_allocator))
+	e := d1_pause_one(d1m_sock(), string(l.d1_id[:l.d1_id_len]))
 	l.d1_work_err = strings.clone(e, al)
 }
 

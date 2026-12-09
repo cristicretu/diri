@@ -843,7 +843,7 @@ sched_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 	sched_composer_set(app, "every weekday at 9:00, ")
 }
 
-// What a paused schedule's line says: its note when it has one ("Paused: still running in …").
+// What a paused schedule's line says: its note when it has one ("Waiting for Diri 1.0 to close").
 sched_paused_words :: proc(s: ^Sched_C) -> string {
 	return len(s.note) > 0 ? s.note : "Paused"
 }
