@@ -161,6 +161,8 @@ Agent_Thread :: struct {
 	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
 	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
 	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
+	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
+	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -2112,6 +2114,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			a.diri1_source_len = sn
 			append(&new_ids, s.source_id)
 		}
+		diri1_rest_on_row_imported(a, s.pinned, ttl != tui_agent_display_name(s.agent) && !strings.has_prefix(s.source_id, "herdr:")) // diri1_import_rest.odin
 		app.agent_count += 1
 		added += 1
 	}
@@ -8290,6 +8293,7 @@ main :: proc() {
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
+	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)

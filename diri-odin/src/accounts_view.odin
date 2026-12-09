@@ -23,6 +23,7 @@ Accounts_Page :: struct {
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
+	signin_r:  [ACC_ROWS_MAX]Rect, // "Sign in again" on an account from Diri 1.0 that has no login
 }
 
 g_accp: Accounts_Page
@@ -40,6 +41,7 @@ Acc_Str :: enum u8 {
 	Not_Signed_In,
 	Use,
 	Remove,
+	Sign_In_Again,
 }
 
 ACC_STRINGS := [Locale][Acc_Str]string{
@@ -56,6 +58,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Not_Signed_In = "Not signed in",
 		.Use           = "Use",
 		.Remove        = "Remove",
+		.Sign_In_Again = "Sign in again",
 	},
 	.ES = {
 		.Title         = "Cuentas",
@@ -70,6 +73,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Not_Signed_In = "Sin iniciar sesión",
 		.Use           = "Usar",
 		.Remove        = "Quitar",
+		.Sign_In_Again = "Volver a iniciar sesión",
 	},
 	.ZH = {
 		.Title         = "账户",
@@ -84,6 +88,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Not_Signed_In = "未登录",
 		.Use           = "使用",
 		.Remove        = "移除",
+		.Sign_In_Again = "重新登录",
 	},
 }
 
@@ -173,7 +178,16 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			}
 			g_accp.use_r[i] = {}
 			g_accp.remove_r[i] = {}
+			g_accp.signin_r[i] = {}
 			bx := rr.x + rr.w - 8
+			if !a.has_login && len(a.diri1_id) > 0 {
+				sl := atr(loc, .Sign_In_Again)
+				sw := measure_text(sl, 12.0, .Regular) + 20
+				sr := Rect{bx - sw, rr.y + 6, sw, 24}
+				draw_ff_button(dl, sr, sl, .Ghost, th, .Compact, is_top && rect_contains(sr, mx, my), false, false)
+				g_accp.signin_r[i] = sr
+				bx = sr.x - 4
+			}
 			if !active && a.has_login {
 				ul := atr(loc, .Use)
 				uw := measure_text(ul, 12.0, .Regular) + 20
@@ -252,6 +266,10 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		id := string(g_accp.ids[i][:g_accp.id_len[i]])
 		if g_accp.use_r[i].w > 0 && rect_contains(g_accp.use_r[i], x, y) {
 			accounts_client_use(&app.client, id)
+			return true
+		}
+		if g_accp.signin_r[i].w > 0 && rect_contains(g_accp.signin_r[i], x, y) {
+			accounts_client_signin(&app.client, id)
 			return true
 		}
 		if g_accp.remove_r[i].w > 0 && rect_contains(g_accp.remove_r[i], x, y) {

@@ -11,9 +11,11 @@ import "core:testing"
 // the state folder (…/Dirijor/prefs.json), which has the same keys.
 //
 // Only settings the welcome does not ask about come over: notifications, sounds and the sidebar
-// width. Language and theme are chosen in the welcome itself. Settings with no Odin counterpart
-// (terminal font, window material, attention routes per event, open at login) stay behind; see
-// docs/cutover.md.
+// width. Language and theme are chosen in the welcome itself. The launch import
+// (diri1_import_rest.odin) also reads the terminal theme, window frame, collapsed projects and
+// project order from here. Settings with no Odin counterpart (terminal font family and size,
+// cursor, line height, window material, attention routes per event, open at login) stay behind;
+// see docs/cutover.md.
 
 Diri1_Prefs :: struct {
 	found:         bool,
@@ -23,6 +25,48 @@ Diri1_Prefs :: struct {
 	sounds_on:     bool,
 	has_sidebar_w: bool,
 	sidebar_width: f32,
+	// Read for the launch import (diri1_import_rest.odin). Id lists live in the temp allocator.
+	has_theme:     bool,
+	theme:         Theme_Preset,
+	theme_dark:    bool,
+	has_window:    bool,
+	window_mode:   u8,     // 0 normal, 1 maximized, 2 full screen
+	window:        [4]f32, // x, y (top-left of the main display, y down), w, h
+	collapsed_ids: [dynamic]string, // 1.0 project ids
+	order_ids:     [dynamic]string, // 1.0 project ids, top first
+}
+
+// 1.0's terminal theme names (diri-term themes.rs) that have an Odin preset. Others stay behind.
+diri1_theme_map :: proc(name: string) -> (p: Theme_Preset, dark: bool, ok: bool) {
+	switch name {
+	case "dirijor-dark":     return .Neutral, true, true
+	case "dirijor-light":    return .Neutral, false, true
+	case "rose-pine":        return .Rose_Pine, true, true
+	case "catppuccin-mocha": return .Catppuccin, true, true
+	case "catppuccin-latte": return .Catppuccin, false, true
+	case "tokyo-night":      return .Tokyo_Night, true, true
+	case "nord":             return .Nord, true, true
+	case "gruvbox-dark":     return .Gruvbox, true, true
+	case "gruvbox-light":    return .Gruvbox, false, true
+	}
+	return
+}
+
+@(private = "file")
+d1p_f32 :: proc(o: json.Object, key: string) -> (f32, bool) {
+	#partial switch v in o[key] {
+	case json.Float:   return f32(v), true
+	case json.Integer: return f32(v), true
+	}
+	return 0, false
+}
+
+@(private = "file")
+d1p_ids :: proc(o: json.Object, key: string, out: ^[dynamic]string) {
+	arr, ok := o[key].(json.Array)
+	if !ok do return
+	out^ = make([dynamic]string, 0, len(arr), context.temp_allocator)
+	for v in arr do if str, is_s := v.(json.String); is_s && len(str) > 0 && len(str) < 128 do append(out, string(str))
 }
 
 DIRI1_PREFS_MAX_BYTES :: 4 << 20
@@ -55,6 +99,24 @@ diri1_prefs_read :: proc(home: string, diri1_dir: string) -> (p: Diri1_Prefs) {
 		case json.Integer:
 			if w > 0 && w < 10000 do p.has_sidebar_w, p.sidebar_width = true, clamp(f32(w), 192.0, 360.0)
 		}
+		tname := json_obj_str(obj, "terminalTheme", "")
+		if json_obj_bool(obj, "followSystemTheme", false) do tname = json_obj_str(obj, "terminalThemeDark", tname)
+		if tp, dark, tok := diri1_theme_map(tname); tok do p.has_theme, p.theme, p.theme_dark = true, tp, dark
+		if wp, wok := obj["windowPlacement"].(json.Object); wok {
+			x, xok := d1p_f32(wp, "x")
+			y, yok := d1p_f32(wp, "y")
+			w, wwok := d1p_f32(wp, "width")
+			h, hok := d1p_f32(wp, "height")
+			if xok && yok && wwok && hok && w >= 200 && h >= 200 && w <= 16384 && h <= 16384 && abs(x) < 100000 && abs(y) < 100000 {
+				p.has_window, p.window = true, {x, y, w, h}
+				switch json_obj_str(wp, "mode", "") {
+				case "maximized":  p.window_mode = 1
+				case "fullscreen", "fullScreen": p.window_mode = 2
+				}
+			}
+		}
+		d1p_ids(obj, "sidebarCollapsedProjects", &p.collapsed_ids)
+		d1p_ids(obj, "sidebarProjectOrder", &p.order_ids)
 		return
 	}
 	return

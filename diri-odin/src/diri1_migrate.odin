@@ -50,6 +50,7 @@ Diri1_Migrated_Session :: struct {
 	resume_id:         string,         // Native CLI resume token/UUID/path if known (Claude/Codex/Pi/OpenCode/Gemini)
 	archived:          bool,
 	updated_unix:      i64,
+	pinned:            bool, // pinned in 1.0's sidebar
 }
 
 Diri1_Migration_Scan :: struct {
@@ -720,6 +721,7 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 									resume_id         = strings.clone(resume_id),
 									archived          = archived,
 									updated_unix      = updated,
+									pinned            = json_obj_bool(sobj, "pinned", false),
 								})
 								sid_key := scan.sessions[sidx].source_id
 								seen_sessions[sid_key] = true
@@ -1263,6 +1265,7 @@ diri1_filter_new_sessions :: proc(
 			resume_id         = strings.clone(s.resume_id, allocator),
 			archived          = s.archived,
 			updated_unix      = s.updated_unix,
+			pinned            = s.pinned,
 		})
 	}
 	return out
