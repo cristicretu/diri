@@ -143,3 +143,11 @@ Licensed under the Apache License, Version 2.0.
 diri/native/diri-voice/EnglishG2P.swift is ADAPTED from misaki's English G2P
 (misaki/en.py). Its pronunciation lexicons are not bundled: Diri downloads
 them, pinned by commit and SHA-256, with the Kokoro model.
+
+distortion-waves (https://github.com/Jakubantalik/Libraries.dev)
+----------------------------------------------------------------
+MIT License. Copyright (c) 2026 Jakub Antalik. The full text is in
+docs/third-party/distortion-waves.txt.
+
+The wave at the end of Diri Odin's welcome is a port of version 0.1.0 to Odin
+and Metal: `diri-odin/src/wave.odin`, `wave.metal` and `wave_bridge.m`.
