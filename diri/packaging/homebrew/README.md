@@ -190,3 +190,66 @@ Users can then run `brew untap cristicretu/diri`.
 The install instructions already say `brew install --cask diri` in `README.md`,
 `diri/README.md`, `docs/GETTING_STARTED.md` and the website. The tap's own README
 still needs the same change in `cristicretu/homebrew-diri`.
+
+## When Odin takes over on Apple silicon
+
+Draft, not submitted. From 2.0.0 the app for Apple silicon is Odin, an arm64-only build with the
+same bundle id, and Intel Macs stay on the 1.0 line (`diri-odin/docs/cutover.md`).
+
+Today's cask downloads `diri-#{version}-universal.dmg`, and its livecheck regex takes any `vX.Y.Z`
+tag. A `v2.0.0` tag would make BrewTestBot try a file that does not exist, on every run, and hold
+back 1.0 versions too. So this has to be merged **before** that tag is pushed; with the two
+livechecks in place, the tag itself then triggers the bump.
+
+First step, before the tag (one line, safe at any time):
+
+```ruby
+  livecheck do
+    url :url
+    regex(/^v?([01](?:\.\d+)+)$/i)
+  end
+```
+
+Second step, once `v2.0.0` is published and 1.0 offers it:
+
+```ruby
+cask "diri" do
+  on_arm do
+    version "2.0.0"
+    sha256 "<sha256 of diri-2.0.0-arm64.dmg>"
+
+    url "https://github.com/cristicretu/diri/releases/download/v#{version}/diri-#{version}-arm64.dmg"
+
+    livecheck do
+      url :url
+      regex(/^v?([2-9]\d*(?:\.\d+)+)$/i)
+    end
+  end
+  on_intel do
+    version "0.12.0"
+    sha256 "<sha256 of diri-0.12.0-universal.dmg>"
+
+    url "https://github.com/cristicretu/diri/releases/download/v#{version}/diri-#{version}-universal.dmg"
+
+    livecheck do
+      url :url
+      regex(/^v?([01](?:\.\d+)+)$/i)
+    end
+  end
+
+  name "diri"
+  # desc, homepage, auto_updates, depends_on, app and uninstall stay as they are
+```
+
+and `"~/.diri-odin"` joins `zap trash:` only if Homebrew asks: it holds the user's notes and
+sessions, for the reasons under "The `zap` decision".
+
+Check before submitting:
+
+- Casks whose CPUs have different versions are usually not bumped automatically. Expect to open
+  version bumps by hand (`brew bump-cask-pr --version-arm … --version-intel …`), and read the
+  current rules first.
+- The published cask zaps `~/Library/Application Support/Dirijor`, which differs from the decision
+  above. After the cut-over that folder is also what going back to 1.0 needs.
+- Between an in-app update to Odin and the second step, `brew upgrade --greedy` or `brew reinstall`
+  puts 1.0 back over Odin. Sessions survive, and 1.0 then offers Odin again. Keep that gap short.

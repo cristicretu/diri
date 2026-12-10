@@ -6,7 +6,7 @@
 #   <out>/diri-<version>-arm64.zip   what 1.0's updater and Sparkle download
 #   <out>/diri-<version>-arm64.dmg   first install
 #   <out>/appcast-v2-entry.json      the row for 1.0's architecture-aware feed
-#   <out>/appcast-v2.json            that row on top of the published feed, when there is one
+#   <out>/appcast-v2.json            the published feed with that row, once 0.12 has created it
 #   <out>/diri-appcast.xml           the Sparkle feed for later Odin updates
 # It publishes nothing; it prints the commands that do.
 #
@@ -19,6 +19,7 @@
 #        NOTARIZE=1           submit to Apple. Off by default: without it 1.0's updater refuses
 #                             the app (Gatekeeper), which is what a rehearsal expects.
 #        DIRI_FEED_V2_BASE    feed to add the row to (default: the published one)
+#        DIRI_APPCAST_PY      1.0's feed tool (default ../diri/scripts/appcast.py, from 0.12 on)
 #        SKIP_BUILD=1         reuse build/Diri Odin.app from an earlier run of this script
 #        SKIP_CHANNEL_CHECK=1 offline rehearsal: don't look at the published feeds
 set -euo pipefail
@@ -52,7 +53,7 @@ if [[ "${1:-}" == "--stage" ]]; then
     ditto "${one}/Contents/Resources/bin" "${app}/Contents/Resources/bin"
     mkdir -p "${app}/$(dirname "${WAKE_PLIST}")"
     cp "${one}/${WAKE_PLIST}" "${app}/${WAKE_PLIST}"
-    # Which 1.0 the carried files come from. The app finds them by this key (diri1_bundle.odin).
+    # Which 1.0 the carried files come from. For support and bug reports; nothing reads it.
     plutil -replace Diri1Version -string "$(pl "${one}" CFBundleShortVersionString)" "${app}/Contents/Info.plist"
     old="$(pl "${one}" CFBundleVersion)"; new="$(pl "${app}" CFBundleVersion)"
     (( new > ${old%%.*} )) || fail "build ${new} must be above 1.0's ${old}"
@@ -65,7 +66,7 @@ VERSION="${1:?usage: package_cutover.sh <version>}"
 (( ${VERSION%%.*} >= 2 )) || fail "version must be 2.0.0 or later: 1.0's updater only goes up"
 OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
 BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
-TAG="odin-v${VERSION}"
+TAG="v${VERSION}"
 BASE="diri-${VERSION}-arm64"
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
@@ -89,7 +90,7 @@ skip_notarize=1
 [[ "${NOTARIZE:-}" == "1" ]] && skip_notarize=""
 DIRI1_APP="${DIRI1}" DIRI_BETA_OUT="${OUT}" SKIP_BUILD=1 SKIP_NOTARIZE="${skip_notarize}" \
     DIRI_PKG_VERSION="${VERSION}" DIRI_PKG_LABEL="" DIRI_PKG_APP="diri" DIRI_PKG_BASE="${BASE}" \
-    DIRI_PKG_VOLUME="diri" DIRI_PKG_FEED="diri-appcast.xml" DIRI_PKG_NO_STEPS=1 \
+    DIRI_PKG_VOLUME="diri" DIRI_PKG_FEED="diri-appcast.xml" DIRI_PKG_TAG="${TAG}" DIRI_PKG_NO_STEPS=1 \
     DIRI_PKG_STAGE="${SELF}" scripts/package_beta.sh 0 "${BN}"
 
 APP="${OUT}/diri.app"
@@ -134,35 +135,34 @@ if [[ -z "${base}" && -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
     if curl -fsSL --proto '=https' "https://github.com/cristicretu/diri/releases/download/updates/appcast-v2.json" \
         -o "${OUT}/published-v2.json" 2>/dev/null; then base="${OUT}/published-v2.json"; fi
 fi
-python3 -I - "${OUT}" "${VERSION}" "${ZIP}" \
-    "https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip" "${base}" <<'PY'
+URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip"
+python3 -I - "${OUT}/appcast-v2-entry.json" "${VERSION}" "${ZIP}" "${URL}" <<'PY'
 import datetime, hashlib, json, os, sys
-out, version, archive, url, base = sys.argv[1:]
-digest = hashlib.sha256()
+out, version, archive, url = sys.argv[1:]
 with open(archive, "rb") as f:
-    for block in iter(lambda: f.read(1 << 20), b""):
-        digest.update(block)
+    digest = hashlib.sha256(f.read()).hexdigest()
 row = {
     "version": version,
     "url": url,
     "size": os.path.getsize(archive),
-    "sha256": digest.hexdigest(),
+    "sha256": digest,
     "minimum_system_version": "15.0",
     "architectures": ["arm64"],
     "published": datetime.date.today().isoformat(),
 }
-def save(name, value):
-    with open(os.path.join(out, name), "w", encoding="utf-8") as f:
-        json.dump(value, f, indent=2)
-        f.write("\n")
-save("appcast-v2-entry.json", row)
-if base:
-    with open(base, encoding="utf-8") as f:
-        feed = json.load(f)
-    # Intel Macs read this feed too, so the 1.0 rows stay.
-    feed["releases"] = [row] + [r for r in feed["releases"] if r.get("version") != version]
-    save("appcast-v2.json", feed)
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(row, f, indent=2)
+    f.write("\n")
 PY
+# 1.0's own tool writes the feed, so both release lines agree on it (diri/UPDATING.md, "Two
+# feeds"). Intel Macs read this feed too: it always starts from the published one.
+if [[ -n "${base}" ]]; then
+    APPCAST_PY="${DIRI_APPCAST_PY:-../diri/scripts/appcast.py}"
+    [[ -f "${APPCAST_PY}" ]] || fail "no ${APPCAST_PY}: it comes with 1.0's 0.12; or set DIRI_APPCAST_PY"
+    cp "${base}" "${OUT}/appcast-v2.json"
+    python3 -I "${APPCAST_PY}" add-v2 "${OUT}/appcast-v2.json" --version "${VERSION}" \
+        --zip "${ZIP}" --url "${URL}" --architectures arm64
+fi
 rm -f "${OUT}/published-v2.json" "${OUT}/appcast.xml"
 if [[ -f "${OUT}/appcast-v2.json" ]]; then check_channels --v2-feed "${OUT}/appcast-v2.json"; fi
 

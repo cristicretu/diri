@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 
 // `diri-odin --render-welcome OUT`: headless PNGs of the first run, through the real app_frame.
 // HOME is pointed at OUT/home, a made-up home with something from every import source, before
@@ -14,6 +15,9 @@ import "core:strings"
 //   after-done.png     the app right after Done (imports in, the choices applied)
 //   settings-*.png     Settings after Done
 //   replay-*.png       Help › Welcome to Diri on top of that
+//
+// DIRI_RENDER_HOME=<folder> uses that home as it is instead of the made-up one, to see what a
+// first launch makes of it (scripts/rehearse_cutover.sh). Never the person's own home.
 
 WL_RENDER_W :: f32(1280)
 WL_RENDER_H :: f32(800)
@@ -70,9 +74,19 @@ wl_render_main :: proc(out: string) -> int {
 		fmt.eprintln("render-welcome: give an absolute OUT outside /tmp (history discovery skips /tmp)")
 		return 2
 	}
-	wl_mkdir_all(home)
-	os.set_env("HOME", home)
-	wl_make_fixture(home)
+	if given := strings.trim_right(os.get_env("DIRI_RENDER_HOME", context.temp_allocator), "/"); len(given) > 0 {
+		pw := posix.getpwuid(posix.getuid())
+		if given[0] != '/' || pw == nil || given == strings.trim_right(string(pw.pw_dir), "/") {
+			fmt.eprintln("render-welcome: DIRI_RENDER_HOME must be a scratch folder")
+			return 2
+		}
+		home = strings.clone(given)
+		os.set_env("HOME", home)
+	} else {
+		wl_mkdir_all(home)
+		os.set_env("HOME", home)
+		wl_make_fixture(home)
+	}
 
 	if !diri_os_headless_init(2.0, 1.0) {
 		fmt.eprintln("render-welcome: Metal unavailable")
@@ -125,6 +139,7 @@ wl_render_main :: proc(out: string) -> int {
 	// Settings shows the choices: General (sidebar, language, new sessions), then Appearance.
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
 	g_app.settings_tab = 0
+	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
 	wl_r_shot("settings-general")
 	g_app.settings_tab = 1

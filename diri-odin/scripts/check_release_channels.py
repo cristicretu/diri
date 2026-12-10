@@ -9,12 +9,14 @@ Both release lines publish to cristicretu/diri, and 1.0 finds its updates throug
     releases/download/updates/appcast-v2.json     macOS 1.0 from 0.12, rows list `architectures`
 
 So "latest" stays on the 1.0 line (v0.*, v1.*), appcast.json never names an Odin build, and an
-Odin release uses a tag and file names that neither 1.0 nor Homebrew's version check picks up.
+Odin release is tagged vX.Y.Z with diri-*.zip (all that 1.0's update mirror serves) but never
+uses a file name of the 1.0 line. Homebrew reads tags too, so its cask has to ignore v2 before the
+tag exists; that one is a warning, because Homebrew merges it, not us.
 See docs/cutover.md, "Release channels". Reads only; publishes nothing.
 
 usage: check_release_channels.py [--tag TAG] [--asset NAME ...] [--v2-feed FILE]
        check_release_channels.py --self-test
-env:   DIRI_CHANNELS_DIR  read latest.json, appcast.json and appcast-v2.json from this folder
+env:   DIRI_CHANNELS_DIR  read latest.json, appcast.json, appcast-v2.json, cask.rb from this folder
                           instead of GitHub (rehearsals and the self-test)
 """
 
@@ -28,8 +30,7 @@ import urllib.error
 import urllib.request
 
 REPO = "cristicretu/diri"
-# Homebrew's livecheck for the diri cask: any tag like this is taken for a new 1.0 version.
-CASK_TAG = re.compile(r"^v?(\d+(?:\.\d+)+)$", re.I)
+CASK_URL = "https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/d/diri.rb"
 # What a 1.0 client looks for in the latest release.
 NEEDED_IN_LATEST = ("appcast.json", "linux-release.json")
 INTEL = "x86_64"
@@ -49,6 +50,23 @@ def fetch(name, url):
         if error.code == 404:
             return None
         raise
+
+
+def cask_text():
+    folder = os.environ.get("DIRI_CHANNELS_DIR")
+    if folder:
+        path = os.path.join(folder, "cask.rb")
+        return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    request = urllib.request.Request(CASK_URL, headers={"User-Agent": "diri-release-check"})
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        return reply.read().decode()
+
+
+def cask_takes_odin(text):
+    """Whether the cask would take a v2 tag for a new version of the universal 1.0 download."""
+    if "on_arm" in text:  # the split cask: only the Intel side may not see v2
+        text = text[text.index("on_intel"):] if "on_intel" in text else ""
+    return any(re.search(pattern, "v2.0.0") for pattern in re.findall(r"regex\(/(.+?)/i?\)", text))
 
 
 def major(version):
@@ -84,16 +102,14 @@ def check_v2_feed(feed, problems, name="appcast-v2.json"):
         if (major(version) or 0) >= 2:
             if row.get("architectures") != ["arm64"]:
                 problems.append(f'{name} row {version} must list architectures ["arm64"]')
-            if f"/{REPO}/releases/download/odin-v" not in row.get("url", ""):
-                problems.append(f"{name} row {version} must point at an odin-v tag")
+            if f"/{REPO}/releases/download/v{version}/diri-" not in row.get("url", ""):
+                problems.append(f"{name} row {version} must point at v{version}/diri-*.zip")
 
 
 def check_plan(tag, assets, problems):
     if tag:
-        if CASK_TAG.match(tag):
-            problems.append(f"tag {tag} looks like a new version to Homebrew; use odin-v…")
-        if not tag.startswith("odin-v"):
-            problems.append(f"tag {tag} must start with odin-v")
+        if not re.fullmatch(r"v([2-9]|[1-9]\d+)\.\d+\.\d+", tag):
+            problems.append(f"tag {tag} must be v2.0.0 or later: the app's mirror serves only vX.Y.Z")
     for asset in assets:
         if asset in NEEDED_IN_LATEST or "universal" in asset:
             problems.append(f"file name {asset} belongs to the 1.0 line")
@@ -126,21 +142,21 @@ def self_test():
     digest = "0" * 64
     old = {"version": "0.12.0", "url": "x", "size": 1, "sha256": digest}
     odin = {"version": "2.0.0", "size": 1, "sha256": digest, "architectures": ["arm64"],
-            "url": f"https://github.com/{REPO}/releases/download/odin-v2.0.0/diri-2.0.0-arm64.zip"}
+            "url": f"https://github.com/{REPO}/releases/download/v2.0.0/diri-2.0.0-arm64.zip"}
     assets = [{"name": name} for name in NEEDED_IN_LATEST]
     good = {"latest.json": {"tag_name": "v0.12.0", "assets": assets},
             "appcast.json": {"releases": [old]},
             "appcast-v2.json": {"releases": [odin, old]}}
     cases = [
-        ("the plan", {}, "odin-v2.0.0", ["diri-2.0.0-arm64.zip"], 0),
-        ("no second feed yet", {"appcast-v2.json": None}, "odin-v2.0.0", [], 0),
-        ("Odin marked latest", {"latest.json": {"tag_name": "odin-v2.0.0", "assets": assets}}, None, [], 1),
+        ("the plan", {}, "v2.0.0", ["diri-2.0.0-arm64.zip"], 0),
+        ("no second feed yet", {"appcast-v2.json": None}, "v2.0.0", [], 0),
+        ("Odin marked latest", {"latest.json": {"tag_name": "v2.0.0", "assets": assets}}, None, [], 1),
         ("latest without the Linux feed", {"latest.json": {"tag_name": "v0.12.0", "assets": assets[:1]}}, None, [], 1),
         ("Odin in the old feed", {"appcast.json": {"releases": [odin, old]}}, None, [], 2),
         ("second feed without Intel", {"appcast-v2.json": {"releases": [odin]}}, None, [], 1),
         ("Odin offered to every Mac", {"appcast-v2.json": {"releases": [{**odin, "architectures": None}, old]}}, None, [], 1),
-        ("a tag Homebrew would bump to", {}, "v2.0.0", [], 2),
-        ("a 1.0 file name", {}, "odin-v2.0.0", ["diri-2.0.0-universal.dmg"], 1),
+        ("a tag the mirror refuses", {}, "odin-v2.0.0", [], 1),
+        ("a 1.0 file name", {}, "v2.0.0", ["diri-2.0.0-universal.dmg"], 1),
     ]
     failed = 0
     for title, change, tag, files, expected in cases:
@@ -153,6 +169,12 @@ def self_test():
         ok = len(problems) == expected
         failed += not ok
         print(("ok    " if ok else "FAIL  ") + title + ("" if ok else f": {problems}"))
+    today = r'url "#{version}/diri-#{version}-universal.dmg" livecheck do regex(/^v?(\d+(?:\.\d+)+)$/i) end'
+    split = r"on_arm do regex(/^v([2-9]\d*(?:\.\d+)+)$/i) end on_intel do regex(/^v([01](?:\.\d+)+)$/i) end"
+    for title, text, expected in (("today's cask takes v2 tags", today, True), ("the split cask does not", split, False)):
+        ok = cask_takes_odin(text) == expected
+        failed += not ok
+        print(("ok    " if ok else "FAIL  ") + title)
     return 1 if failed else 0
 
 
@@ -172,6 +194,12 @@ def main():
         return 2
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
+    try:
+        if cask_takes_odin(cask_text()):
+            print("warning: Homebrew's diri cask takes any vX.Y.Z tag for a new 1.0 version. Get the change in "
+                  "packaging/homebrew/README.md merged before pushing a v2 tag", file=sys.stderr)
+    except OSError as error:
+        print(f"warning: could not read Homebrew's cask: {error}", file=sys.stderr)
     if not problems:
         print("==> Release channels are safe: latest is on the 1.0 line and no Intel Mac is offered Odin")
     return 1 if problems else 0

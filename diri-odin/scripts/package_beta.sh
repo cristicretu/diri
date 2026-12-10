@@ -13,6 +13,7 @@
 #        DIRI_APPCAST_BASE feed to extend (default: the published one)
 # scripts/package_cutover.sh drives the same steps for the release that replaces Diri 1.0, with
 # env:   DIRI_PKG_VERSION DIRI_PKG_LABEL DIRI_PKG_APP DIRI_PKG_BASE DIRI_PKG_VOLUME DIRI_PKG_FEED
+#        DIRI_PKG_TAG      the release tag (default odin-v<version>)
 #        DIRI_PKG_STAGE    command run with the unsigned app's path, to add files before signing
 #        DIRI_PKG_NO_STEPS set: don't print the publishing steps
 set -euo pipefail
@@ -31,7 +32,7 @@ APP_NAME="${DIRI_PKG_APP:-Diri Odin}"
 BASE="${DIRI_PKG_BASE:-Diri-Odin-${VERSION}}"
 VOLUME="${DIRI_PKG_VOLUME:-Diri Odin}"
 FEED="${DIRI_PKG_FEED:-odin-appcast.xml}"
-TAG="odin-v${VERSION}"
+TAG="${DIRI_PKG_TAG:-odin-v${VERSION}}"
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
     DIRI_UPDATES=1 DIRI_BUILD_NUMBER="${BN}" ./build.sh --release

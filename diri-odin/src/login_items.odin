@@ -52,7 +52,7 @@ g_login := Login_State{items = {.App = {status = .Unknown}, .Wake = {status = .U
 
 g_login_bridge := Login_Bridge{
 	status = proc(kind: Login_Kind) -> Login_Status {
-		if g_welcome_headless do return .Unavailable // renders never ask macOS
+		if g_welcome_headless do return .Off // renders never ask macOS
 		return Login_Status(clamp(diri_os_login_item_status(login_plist(kind)), -1, 2))
 	},
 	set = proc(kind: Login_Kind, on: bool) -> (Login_Status, bool) {

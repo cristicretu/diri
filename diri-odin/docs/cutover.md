@@ -4,9 +4,10 @@ Goal: a Diri 1.0 user on an Apple silicon Mac gets an ordinary update, and the a
 Odin, with the same name, icon, permissions, login item, wake helper and settings, and with every
 1.0 agent still running.
 
-Status: the icon, Info.plist parity, settings import and the build switch are done (default build
-is unchanged: `com.diri.odin`, "Diri Odin"). The bundle id flip and the release steps below wait
-for the owner's approval.
+Status: built and rehearsed with scratch copies, nothing published. `scripts/package_cutover.sh 2.0.0`
+makes the release files, `scripts/rehearse_cutover.sh` installs them over a copy of 1.0 with 1.0's
+own updater. The default build is unchanged: `com.diri.odin`, "Diri Odin". Publishing waits for the
+owner's approval and for 1.0's 0.12.
 
 ## Decisions
 
@@ -28,10 +29,12 @@ for the owner's approval.
   refuse any other id.
 - Certainty: high that grants carry over without a prompt; it is the same check Sparkle and
   1.0's own updates rely on every release. Not yet seen on a live TCC database (we may not touch
-  TCC on this Mac). The rehearsal below confirms it before release.
-- The bundle can stay `Diri Odin.app` in build/. 1.0's updater takes the only `.app` in the zip
-  and puts it at the path 1.0 already runs from, whatever the zipped bundle is called. For
-  people who download the DMG, name it `diri.app` so it replaces 1.0 in Finder.
+  TCC on this Mac). The list by hand below confirms it before release.
+- The bundle is `diri.app` in both the zip and the DMG, so dragging the DMG's copy to
+  Applications replaces 1.0 in Finder too.
+- CFBundleVersion is `YYYYMMDD01`. It must stay above 1.0's (`20261119.210318` for 0.11.6): Launch
+  Services opens the copy with the highest one, and an old 1.0 may still be on the disk.
+  `package_cutover.sh` refuses a lower number.
 
 ### Delivery: 1.0's own updater, behind an architecture gate
 
@@ -44,26 +47,71 @@ for the owner's approval.
   ignore unknown fields, so no field we add can stop them.
 - `minimum_system_version` does not help: 1.0 already requires macOS 15, so every 1.0 user is
   above Odin's floor (14). The only property to gate on is the CPU.
-- Decision: Odin never appears in today's `appcast.json`. A 1.0 point release (0.12) moves 1.0
-  to a second feed, `appcast-v2.json`, whose entries carry `architectures`, and skips entries
-  that do not list this Mac's CPU. Old clients keep reading `appcast.json`, where the only new
-  entry is 0.12 itself (universal), so everyone first lands on 0.12.
+- Decision: Odin never appears in today's `appcast.json`. A 1.0 point release (0.12) reads a
+  second feed first, whose rows carry `architectures`, and skips rows that do not list this Mac's
+  CPU (`diri/UPDATING.md`, "Two feeds"). Old clients keep reading `appcast.json`, where the only
+  new entry is 0.12 itself (universal), so everyone first lands on 0.12.
+- Only 0.12 and later can install Odin, whatever feed they read. Sparkle's framework contains
+  symbolic links; 0.11.x refuses any archive with a link, 0.12 accepts relative ones that stay
+  inside the bundle.
 - Intel users stay on the 1.0 line. They keep getting 1.0 fixes on both feeds and are never
-  offered Odin. The 1.0 app tells them once that new features are on Apple silicon only.
-- Linux and Windows 1.0 users are unaffected: they use their own feeds and builds.
+  offered Odin. Settings, General, Updates tells them which newer release needs Apple silicon.
+- Linux and Windows 1.0 users are unaffected as long as `latest` stays on 1.0 (next section).
+
+### Release channels
+
+Both lines publish to `cristicretu/diri`.
+
+| Read by | URL | Must hold |
+|---|---|---|
+| macOS 1.0 before 0.12; 0.12 only if the second feed is a 404 | `releases/latest/download/appcast.json` | universal 1.0 builds only |
+| macOS 1.0 from 0.12 | `releases/download/updates/appcast-v2.json` | 1.0 rows, plus Odin rows with `architectures: ["arm64"]` |
+| Linux 1.0 | `releases/latest/download/linux-release.json` | 1.0 |
+| Windows 1.0 | `releases/latest/download/appcast-windows-*.json` | 1.0 |
+| Website, README, the download mirror's first feed | `releases/latest` | 1.0 |
+| Odin itself (Sparkle) | `releases/download/odin-latest/diri-appcast.xml` | Odin 2.x |
+| Odin betas (Sparkle) | `releases/download/odin-latest/odin-appcast.xml` | `com.diri.odin` builds |
+| Homebrew's version check | any tag like `v1.2.3` | see below |
+
+The rules:
+
+1. `latest` is always a 1.0 release. Every Odin release is created with `--latest=false`. If one
+   became `latest`, every 1.0 feed above would be a 404 at once, on all three systems.
+2. An Odin release is tagged `v2.x.y` and its zip is `diri-2.x.y-arm64.zip`. 1.0's update mirror
+   serves only `v<version>/diri-*.zip`. No Odin file is called `universal`.
+3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 on Intel
+   reads nothing else.
+4. Homebrew's `diri` cask takes any `vX.Y.Z` tag for a new 1.0 version, so it is split by CPU
+   before the first `v2` tag exists (`diri/packaging/homebrew/README.md`, "When Odin takes over on
+   Apple silicon").
+
+`scripts/check_release_channels.py` checks 1 to 4 against GitHub, read only, and
+`package_cutover.sh` runs it before building and on the finished feed. Rule 4 is a warning there,
+because Homebrew merges that change, not us. Run it once more after publishing.
+
+Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or Linux and
+Windows stop finding their feeds. The website's macOS button needs its own arm64 link to the Odin
+DMG on the day of the cut-over, and the mirror has to be deployed with `/appcast-v2.json`.
 
 ### First launch as diri
 
 - **State.** Keep `~/.diri-odin`. Odin imports 1.0 read-only (projects, sessions, hosts, notes,
-  settings) and never moves or edits 1.0's folders, so rolling back to 1.0 finds them as they
-  were. No rename: one folder per app is simpler than a migration that both apps must agree on.
-- **Running 1.0 agents are never killed.** 1.0's Engine, holder manager and holders run as
-  launchd jobs (1.0 #693, #742), outside the app's coalition, so quitting 1.0 for the update
-  leaves them running. Odin leaves 1.0's Engine running headless until its last session ends.
-  - The cut-over bundle must carry 1.0's last `Contents/Resources/bin/` (dirijord-rs,
-    diri-holder, dirijor, dirijor-mcp, diri-ssh-askpass, manifests, remote-helpers) unchanged.
-    Running agents start `dirijor-mcp` from that path, and the Engine respawns holders from it.
-    Removing it breaks live 1.0 sessions. About 75 MB, dropped one release after the cut-over.
+  settings) and never moves 1.0's folders, so rolling back to 1.0 finds them as they were, with
+  one exception: schedules (see Rollback). No rename: one folder per app is simpler than a migration that both apps must agree on.
+- **Running 1.0 agents are never killed.** 1.0's holder manager and its agents are launchd jobs
+  (1.0 #693, #742), outside the app's coalition. The Engine is a direct child of the app, not a
+  launchd job. Quitting 1.0 for the update sends it `daemon.shutdown_if_idle`: with a live session
+  it refuses and keeps running without the app, otherwise it leaves with its manager. An Engine
+  left behind exits by itself after 10 minutes with no live session, no enabled schedule and no
+  client.
+  - The cut-over bundle carries 1.0's last `Contents/Resources/bin/` and the wake helper's plist
+    unchanged, byte for byte and with their own signatures (78 MB on disk). An Engine that is
+    still up starts diri-holder, the manifests, remote-helpers and diri-ssh-askpass from there.
+    `dirijor` and `dirijor-mcp` are different: the Engine copies them to
+    `~/Library/Application Support/Dirijor/bin` and gives agents that path, so running agents do
+    not depend on the bundle for them.
+  - Programs already running from the old bundle keep running: the swap renames it and it stays on
+    the disk at `diri.app.diri-previous`.
   - Odin's import marks a 1.0 session that is still running as "running in Diri 1.0" and offers
     Resume only after it ends, so one conversation never runs twice. This still has to be built:
     today's importer does not check liveness.
@@ -73,68 +121,151 @@ for the owner's approval.
   exited, and Odin's daemon starts through a relay launchd job (daemon_launchd.odin), as 1.0
   #742 does. Never rewrite the bundle in place while sessions run.
 - **Login item.** 1.0's "Open at login" (SMAppService main app) is keyed by bundle id, so it now
-  opens Odin. Odin has no setting to turn it off yet; add one before the flip.
-- **Wake helper.** Odin's schedules already use 1.0's helper socket
+  opens Odin. Settings, General has the same switch. It shows what macOS says, never a saved
+  wish, and links to System Settings when the person turned it off there.
+- **Wake helper.** Odin's schedules use 1.0's helper socket
   (`/var/run/com.dirijor.diri.wake.sock`, schedules_daemon.odin). Its approval in Login Items
   belongs to `com.dirijor.diri` and to the plist at
   `Contents/Library/LaunchDaemons/com.dirijor.diri.wake.plist`, which runs
-  `Contents/Resources/bin/diri-wake-helper`. The cut-over bundle ships both unchanged, so the
-  approved helper keeps working with no new prompt. Odin still needs its own "Register" path for
-  new installs.
+  `Contents/Resources/bin/diri-wake-helper`. Both ship unchanged, so the approved helper should
+  keep working with no new prompt. Someone who never approved it is offered "Set up" on a schedule
+  with "Wake the Mac for each run", and nowhere else.
+- **Links and scripts.** ssh, telnet and x-man-page links and shell-script documents open in an
+  Odin terminal, as in 1.0. The program gets an argument list, never a command line, and runs once:
+  the daemon does not save it, so the terminal comes back as a plain shell after a restart. The
+  beta (`com.diri.odin`) declares none of these, so it takes no links from 1.0 or Terminal.
+- **Computer use.** Accessibility and Screen Recording are held by the program macOS holds
+  responsible for the driver. That is Odin's daemon, the bundle's main executable with identity
+  `com.dirijor.diri`, so 1.0's grants should apply. Not seen on a live permission database yet.
+
+### Two Odins on one Mac
+
+A beta tester has `Diri Odin.app` (`com.diri.odin`) and gets the cut-over build at `diri.app`. Both
+use `~/.diri-odin`, its one daemon and the same saved layout (src/odin_copies.odin):
+
+- The newest bundle's daemon serves both. The other copy's daemon hands over in place, so agents
+  and terminals keep running and the beta can be deleted.
+- One window at a time. The cut-over build asks a running beta to quit; a beta opened while the
+  cut-over build runs brings that one forward and leaves. So a beta left in Login Items opens
+  the new app.
+- The browsers' connection files that point at a deleted beta are rewritten.
+- Permissions granted to `com.diri.odin` do not carry over. 1.0's do.
+- 1.0 next to a beta is untouched.
+
+### What else names 1.0's files
+
+| Reference | During the carry | After `bin/` is dropped |
+|---|---|---|
+| `dirijor` linked into PATH from the bundle | works; with no Engine it fails and starts none | the link dangles |
+| `dirijor-mcp` in MCP settings and agent hooks | 1.0 writes the copy in its data folder, not the bundle | that copy stays while the data folder does |
+| `dirijor-mcp` given by hand as a bundle path | works | breaks |
+| Homebrew's `uninstall launchctl: com.dirijor.diri.wake` | right | right, the helper stays |
+
+`dirijor` and `dirijor-mcp` only talk to 1.0's Engine, which only the 1.0 app starts, so nothing
+here can bring 1.0 back. Proposal for the release that drops `bin/`: keep
+`Contents/Resources/bin/diri-wake-helper` (its plist names it), and put a small `dirijor` there
+that says 1.0 was replaced and exits with an error, so an old link explains itself.
+
+### 1.0's data folder
+
+`~/Library/Application Support/Dirijor` stays. It is what makes going back possible, and it holds
+notes and saved logins. On the owner's Mac it is 473 MB: logs 169, voices 137, computer use 52,
+bin 23, notes 6, telemetry 3. Nothing deletes it. Odin may offer to move it to the Trash, with its
+size, when all of these are true: `bin/` is dropped, no 1.0 Engine answers, 30 days passed since
+the update, and nothing in Odin still reads from it (sessions not yet resumed, 1.0's notes). The
+offer is not built.
 
 ### Rollback
 
-- Download the last 1.0 DMG from GitHub releases and drag it over `diri.app`. It is the same
-  bundle id and team, so permissions stay. 1.0's state was never written by Odin, so 1.0 opens
-  as it was at the update.
-- 1.0's updater deletes `diri.app.diri-previous` after a good swap. 0.12 should keep it for one
-  launch instead, so a "Go back to Diri 1.0" item in Odin can swap it back by rename.
-- Odin's own Sparkle feed must never offer a 1.0 build: versions only go up.
+- **Within a week of the update:** quit diri, then in Applications rename `diri.app` to something
+  else and `diri.app.diri-previous` to `diri.app`. Renames only, never a copy over the running
+  path. Odin owns that folder and deletes it 7 days after the update, not after the 20 seconds
+  1.0 uses. 1.0 0.12 does use 20 seconds, so don't give Odin the `.diri-previous` name.
+- **Later:** drag `diri.app` from the last 1.0 DMG over it. Same bundle id and team, so permissions
+  stay.
+- **To keep 1.0:** it downloads Odin again at its next check and installs it at the next quit. Turn
+  "Update automatically" off right after going back, or withdraw the row from `appcast-v2.json` (that stops the offer for everyone).
+- **What 1.0 finds:** its data as it was, except schedules. Once 1.0's Engine is closed, Odin runs
+  1.0's schedules and turns each one off inside `schedules-v1.sqlite`, so it never runs twice
+  (src/diri1_takeover.odin). After going back they are off: turn them on again in 1.0. Nothing
+  else is written. The rehearsal compares every file.
+- Sessions started in Odin stay in `~/.diri-odin`, and 1.0 doesn't show them. Their conversations
+  are in the agents' own history.
+- Odin's own Sparkle feed never offers a 1.0 build: versions only go up.
+- There is no "Go back to Diri 1.0" menu item.
 
 ## Order of releases
 
-1. **1.0 0.12 (universal), on `appcast.json`.** Reads `appcast-v2.json` from then on, honours
-   `architectures`, keeps the previous bundle after an update, and lets its Engine exit when it
-   has no sessions left once the app is gone.
+1. **1.0 0.12 (universal), on `appcast.json`.** Creates the `updates` prerelease with
+   `appcast-v2.json`, honours `architectures`, accepts links inside a bundle, keeps the previous
+   bundle, and lets its Engine exit when nothing needs it. Wait until most people run it.
 2. **Odin betas, `com.diri.odin`, on Odin's own Sparkle feed** (odin/updater). Side by side with
    1.0; nothing of 1.0's changes.
-3. **Odin before the flip:** "running in Diri 1.0" import, Open at login setting, wake helper
-   registration, ssh and shell-script handling (until then those URL types stay undeclared, so
-   Launch Services keeps sending them to Terminal rather than to an app that ignores them).
-4. **Cut-over: Odin 2.0.0 as `com.dirijor.diri`, on `appcast-v2.json` only**, with
-   `architectures: ["arm64"]`, `minimum_system_version: "15.0"`, 1.0's `bin/` and wake helper
-   inside. Its Sparkle feed (`DIRI_UPDATE_FEED_URL`) is Odin's, so later updates come from there.
-5. One release later, drop 1.0's `bin/` once telemetry shows no 1.0 Engines left.
+3. **Homebrew's cask split by CPU**, merged before any `v2` tag is pushed. Deploy the update mirror
+   with `/appcast-v2.json`.
+4. **Cut-over: Odin 2.0.0 as `com.dirijor.diri`, on `appcast-v2.json` only.**
+   `NOTARIZE=1 scripts/package_cutover.sh 2.0.0`, then
+   `scripts/rehearse_cutover.sh dist/cutover-2.0.0`, then the list below by hand, then the publish
+   commands the first script prints. The feed row is last: that is the moment people get it, and
+   taking the row out again withdraws it.
+5. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
 
 ## Test plan
 
-- Unit: `test_diri1_prefs_read_and_apply` (settings import is read-only and idempotent), the
-  existing `test_diri1_*` import tests.
-- Signature: `DIRI_BUNDLE_ID=com.dirijor.diri ./build.sh --release`, then
-  `codesign --verify -R="$(codesign -d -r- ~/Applications/diri.app | sed -n 's/^designated => //p')"`
-  on the result. Done for this change.
-- Feed: 1.0 updater tests for `architectures` (missing = allowed for old entries, `["arm64"]`
-  refused on x86_64), and that an `appcast.json` with an arm64-only entry is never published
-  (CI check on the release script).
-- End-to-end rehearsal, on a second macOS user account (not the owner's), with scratch copies:
-  1. Install 1.0 0.11.6 in that account, grant Accessibility, Screen Recording, Microphone and
-     notifications, turn on Open at login, approve the wake helper, start three agents (one
-     Claude, one Codex, one remote).
-  2. Point 1.0 at a local feed (the updater's test mirror) that offers 0.12, then the cut-over
-     build. Update twice.
-  3. Check: no permission prompt; System Settings still lists "diri" under each grant; the three
-     agents still run and answer; Odin shows them as running in Diri 1.0; a schedule with
-     wake_mac reports wake_ok; logging out and in opens Odin.
-  4. Roll back with the 1.0 DMG; check the same list on 1.0.
-  5. Repeat step 2 on an Intel Mac (or with the architecture forced to x86_64 in the 1.0 test
-     build): it must stay on 0.12.
+### One command
+
+`scripts/rehearse_cutover.sh [<package folder>]` needs a checkout of 1.0 with the 0.12 updater
+(`DIRI_UPDATER_SRC`). It works on copies in scratch folders with a scratch home, opens no window
+and registers nothing. It checks:
+
+- 1.0's real updater code, on a local feed: Apple silicon is offered Odin, Intel is not, and a build
+  that is not notarized is refused for exactly that reason.
+- The swap by 1.0's own helper script while a 1.0 program runs from the old bundle: same path and
+  id, same signing requirement, entitlements, usage strings, links and documents, higher build
+  number, `bin/` and the wake helper byte for byte, the old bundle kept.
+- Odin's first launch, headless, on a made-up 1.0 home: sessions and projects come over, 1.0's
+  files are byte-identical. Then the daemon: exactly one file changes, the schedules.
+- A link's program runs once with its arguments as given and not again after a restart. The daemon
+  moves from a beta to the new copy with its terminals.
+- Going back by rename gives the same 1.0 app, byte for byte.
+
+For a build that isn't notarized the script skips 1.0's Gatekeeper step for the swap, and says so.
+Run it on the notarized files before publishing; then nothing is skipped up to the swap.
+
+Also: `scripts/check_release_channels.py --self-test`, and the unit tests in open_handler.odin,
+login_items.odin, odin_copies.odin and diri1_takeover_tests.odin.
+
+### By hand, on a second account
+
+macOS decides these, and no script here may touch them. Use a second macOS user account and the
+notarized build:
+
+1. Install 1.0 0.12 there. Grant Accessibility, Screen Recording, Microphone, Speech Recognition and
+   notifications, turn on Open at login, approve the wake helper, make diri the app for ssh links,
+   add a schedule that wakes the Mac, start three agents (one Claude, one Codex, one remote).
+2. Let 1.0 update to Odin from a private feed row, through its own Updates screen. This is also the
+   first real Gatekeeper check of the download.
+3. No permission prompt appears, and System Settings shows one "diri" under each permission and in
+   Login Items, still on.
+4. The three agents still run and answer. Computer use clicks and takes a screenshot. Dictation
+   works. A notification arrives.
+5. `open ssh://localhost` in Terminal and a double click on a `.command` file open Odin.
+6. Settings, General, Open at login is on. Turn it off and on; System Settings follows. Log out and
+   in: Odin opens.
+7. The schedule with the sleeping Mac wakes it and runs once.
+8. Quit and reopen while agents run; restart the Mac.
+9. Go back to 1.0 by renaming. Steps 3 and 4 hold, schedules are off.
+10. On an Intel Mac: 0.12 offers nothing and says the newer release needs Apple silicon.
+11. With a beta installed too: the beta quits, its agents keep running, then delete it.
 
 ## Owner decisions
 
 1. Approve the flip: Odin 2.0.0 ships as `com.dirijor.diri`, named "diri".
 2. Approve the two-feed gate (0.12 first, Odin only on `appcast-v2.json`) and Intel staying on 1.0.
-3. Approve carrying 1.0's `bin/` (about 75 MB) for one release so live agents survive.
+3. Approve carrying 1.0's `bin/` (78 MB on disk) for one release so live agents survive.
 4. Keep `~/.diri-odin` as Odin's state folder (no rename).
+5. Keep 1.0's bundle for 7 days after the update (about 200 MB), rather than 20 seconds.
+6. Submit the Homebrew change (its rules want it reviewed and answered by a person).
 
 ## Permissions: 1.0 and Odin
 
@@ -146,9 +277,9 @@ for the owner's approval.
 | Accessibility, Screen Recording (computer use; asked from its setup only) | yes | yes |
 | Apple Events, camera, contacts, calendars, Full Disk Access | no | no |
 | Files and Folders | asked by macOS when an agent opens them | same |
-| Open at login (SMAppService main app) | yes | no setting yet |
-| Wake helper (SMAppService daemon) | registers it | uses 1.0's; cannot register it |
-| URL schemes ssh, telnet, x-man-page; shell-script documents | yes | not yet (no handler) |
+| Open at login (SMAppService main app) | yes | yes |
+| Wake helper (SMAppService daemon) | registers it | yes, the same helper; only in the cut-over build |
+| URL schemes ssh, telnet, x-man-page; shell-script documents | yes | yes, only in the cut-over build |
 | `diri://` | none | none |
 | Localizations en, zh-Hans, es; developer-tools category | yes | yes (added) |
 | Icon: Assets.car (`diri`), icon.icns fallback; dev builds `diri-dev` | yes | yes (added) |
