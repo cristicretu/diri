@@ -135,6 +135,7 @@ Ui_Thread_View :: struct {
 	settled_at:      i64,
 	settled_working: bool, // settled mid-run: only the NEXT run un-settles it
 	unsettled_at:    i64,
+	ord:             i64,  // place among its neighbours once dragged (sidebar_order.odin)
 }
 
 Ui_View_Store :: struct {
@@ -190,6 +191,7 @@ ui_view_parse :: proc(s: ^Ui_View_Store, data: []u8) {
 			settled_at      = json_obj_i64(eo, "settled_at", 0),
 			settled_working = json_obj_bool(eo, "settled_working", false),
 			unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
+			ord             = json_obj_i64(eo, "ord", 0),
 		})
 	}
 }
@@ -223,6 +225,7 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		if v.settled_at != 0 do fmt.sbprintf(sb, `,"settled_at":%d`, v.settled_at)
 		if v.settled_working do strings.write_string(sb, `,"settled_working":true`)
 		if v.unsettled_at != 0 do fmt.sbprintf(sb, `,"unsettled_at":%d`, v.unsettled_at)
+		if v.ord != 0 do fmt.sbprintf(sb, `,"ord":%d`, v.ord)
 		strings.write_byte(sb, '}')
 	}
 	for id, v in app.ui_view.entries { // a row still to come (diri1_rows.odin) keeps what was saved about it
@@ -230,7 +233,7 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		if !first do strings.write_byte(sb, ',')
 		first = false
 		json_write_str(sb, id)
-		fmt.sbprintf(sb, `:{{"last_viewed_at":%d,"snoozed_until":%d,"snoozed_at":%d,"woke_at":%d,"viewed_at":%d,"settled_at":%d,"unsettled_at":%d}}`, v.last_viewed_at, v.snoozed_until, v.snoozed_at, v.woke_at, v.viewed_at, v.settled_at, v.unsettled_at)
+		fmt.sbprintf(sb, `:{{"last_viewed_at":%d,"snoozed_until":%d,"snoozed_at":%d,"woke_at":%d,"viewed_at":%d,"settled_at":%d,"unsettled_at":%d,"ord":%d}}`, v.last_viewed_at, v.snoozed_until, v.snoozed_at, v.woke_at, v.viewed_at, v.settled_at, v.unsettled_at, v.ord)
 	}
 	strings.write_string(sb, "}}\n")
 }

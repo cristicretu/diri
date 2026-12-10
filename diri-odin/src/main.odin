@@ -49,6 +49,7 @@ Settings_Select_Kind :: enum {
 	New_Session, // ⌘N opens a chat or a terminal
 	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
 	Open_At_Login, // login_items.odin
+	Confirm_Close, // sidebar_close.odin
 }
 
 Message :: struct {
@@ -250,6 +251,7 @@ Ctx_Action :: enum {
 	Msg_Action_5,
 	Unarchive_Sessions, // sidebar_select.odin: bulk menu only
 	Open_In_Split,      // sidebar_select.odin: bulk menu only
+	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
 }
 
 Ctx_Menu_Item :: struct {
@@ -499,6 +501,7 @@ App_State :: struct {
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
+	sbc:                    Sidebar_Close_State, // sidebar_close.odin: where a close lands, ask first
 	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
 	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
 	pump_active_delta:      bool, // client_pump.odin: text streamed into the focused thread since the last frame
@@ -673,6 +676,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_bg_only        = app.notify.bg_only,
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
+		confirm_close         = app.sbc.confirm,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 	}
 }
@@ -741,6 +745,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
+		app.sbc.confirm = st.prefs.confirm_close
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
@@ -2710,6 +2715,8 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 
 close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	if gidx < 0 || gidx >= app.group_count do return 0
+	next := sbc_next_without_group(app, gidx)
+	defer sbc_land(app, &next)
 	if app.client.connected {
 		daemon_client_close_group_threads(&app.client, gidx)
 	}
@@ -2743,6 +2750,8 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 
 remove_project_group :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
+	next := sbc_next_without_group(app, gidx)
+	defer sbc_land(app, &next)
 	if app.client.connected {
 		daemon_client_delete_group(&app.client, gidx)
 	}
@@ -2836,6 +2845,10 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 			out[n] = Ctx_Menu_Item{.Close_All_Sessions, tr(app.locale, .Ctx_Close_All_Sessions), true}
 			n += 1
 		}
+		if sbo_group_is_ordered(app, gidx) {
+			out[n] = Ctx_Menu_Item{.Sort_By_Latest, SBO_RESET_LABEL[app.locale], false}
+			n += 1
+		}
 		if app.group_count > 1 {
 			out[n] = Ctx_Menu_Item{.Remove_Project, tr(app.locale, .Ctx_Remove_Project), true}
 			n += 1
@@ -2889,6 +2902,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
 		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
 	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
+	case .Sort_By_Latest:
+		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -2901,11 +2916,15 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		}
 	case .Close_Session:
 		if app.ctx_menu.target_kind == .Agent {
-			close_session_at(app, app.ctx_menu.target_idx)
+			sbc_close_one(app, app.ctx_menu.target_idx)
 		}
 	case .Close_All_Sessions:
 		if app.ctx_menu.target_kind == .Group {
-			_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
+			if app.sbc.confirm {
+				sbc_ask_group(app, app.ctx_menu.target_idx)
+			} else {
+				_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
+			}
 		}
 	case .Remove_Project:
 		if app.ctx_menu.target_kind == .Group {
@@ -3110,6 +3129,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, login_switch_is_on() ? 0 : 1
+	case .Confirm_Close:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.sbc.confirm ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3150,6 +3173,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Open_At_Login:
 		login_row_toggle() // macOS's state, not prefs
 		return
+	case .Confirm_Close:
+		app.sbc.confirm = idx == 0
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3356,101 +3381,9 @@ sidebar_drag_update_position :: proc(
 	raw_y := py - app.sb_drag.grab_dy
 
 	if app.sb_drag.kind == .Agent {
-		if sbg_drag_follow(app, sg, raw_y) do return // sidebar_g.odin: time-sorted, drag only detaches into splits
-		// Elastic bounds span ALL projects in the sidebar so you can drag sessions across projects!
-		min_y := (sg.group_count > 0) ? (sg.group_lbl_y[0] + 24.0) : raw_y
-		max_y := (sg.group_count > 0) ? max(min_y, sg.group_end_y[sg.group_count - 1]) : raw_y
-		app.sb_drag.cur_y = rubber_band_axis(raw_y, min_y, max_y, 0.22)
-		drag_mid := app.sb_drag.cur_y + app.sb_drag.block_h * 0.5
-
-		// 1. Cross-project transfer: detect if dragged session crossed into another project!
-		if sg.group_count > 1 && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count && !app.agents[app.sb_drag.src_idx].archived {
-			want_grp := app.sb_drag.src_group
-			for grp in 0 ..< sg.group_count {
-				top_b := (grp == 0) ? f32(-1e9) : (sg.group_lbl_y[grp] - 6.0)
-				bot_b := (grp == sg.group_count - 1) ? f32(1e9) : (sg.group_lbl_y[grp + 1] - 6.0)
-				if drag_mid >= top_b && drag_mid < bot_b {
-					want_grp = grp
-					break
-				}
-			}
-			if want_grp != app.sb_drag.src_group {
-				old_grp := app.sb_drag.src_group
-				old_g_y: [MAX_GROUPS]f32
-				for g in 0 ..< sg.group_count do old_g_y[g] = sg.group_lbl_y[g]
-
-				// Move into target project at top (when dragging down) or bottom (when dragging up)
-				anchor_in_target := -1
-				for i in 0 ..< app.agent_count {
-					if i == app.sb_drag.src_idx || app.agents[i].archived do continue
-					if app.agents[i].group == want_grp {
-						anchor_in_target = i
-						if want_grp > old_grp do break // First session in target
-					}
-				}
-				app.agents[app.sb_drag.src_idx].group = want_grp
-				if app.agents[app.sb_drag.src_idx].kind == .Terminal {
-					if want_grp >= 0 && want_grp < app.group_count && app.groups[want_grp].path_len > 0 {
-						gp := string(app.groups[want_grp].path_buf[:app.groups[want_grp].path_len])
-						gn := min(len(gp), len(app.agents[app.sb_drag.src_idx].term_group_path_buf))
-						copy(app.agents[app.sb_drag.src_idx].term_group_path_buf[:gn], gp[:gn])
-						app.agents[app.sb_drag.src_idx].term_group_path_len = gn
-					} else {
-						app.agents[app.sb_drag.src_idx].term_group_path_len = 0
-					}
-				}
-				app.sb_drag.src_group = want_grp
-				expand_project_if_valid(app, want_grp)
-				if anchor_in_target >= 0 {
-					app.sb_drag.src_idx = reorder_session_local(app, app.sb_drag.src_idx, anchor_in_target, want_grp < old_grp)
-				}
-				sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
-				for g in 0 ..< sg.group_count {
-					app.groups[g].y_off_sp.value += old_g_y[g] - sg.group_lbl_y[g]
-					app.groups[g].y_off_sp.target = 0
-				}
-			}
-		}
-
-		// 2. Live swap across sibling midpoints within current project!
-		for _ in 0 ..< 8 {
-			swapped := false
-			cur_r, has_cur := sidebar_find_agent_rect(sg, app.sb_drag.src_idx)
-			if !has_cur do break
-
-			prev := find_sibling_session(app, app.sb_drag.src_idx, -1)
-			if prev >= 0 {
-				if prev_r, ok := sidebar_find_agent_rect(sg, prev); ok && drag_mid < prev_r.y + prev_r.h * 0.5 {
-					delta_y := cur_r.y - prev_r.y
-					new_src := reorder_session_local(app, app.sb_drag.src_idx, prev, false)
-					disp := find_sibling_session(app, new_src, 1)
-					if disp >= 0 {
-						app.agents[disp].y_off_sp.value -= delta_y
-						app.agents[disp].y_off_sp.target = 0
-					}
-					app.sb_drag.src_idx = new_src
-					sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
-					swapped = true
-				}
-			}
-			if !swapped {
-				next := find_sibling_session(app, app.sb_drag.src_idx, 1)
-				if next >= 0 {
-					if next_r, ok := sidebar_find_agent_rect(sg, next); ok && drag_mid > next_r.y + next_r.h * 0.5 {
-						delta_y := next_r.y - cur_r.y
-						new_src := reorder_session_local(app, app.sb_drag.src_idx, next, true)
-						disp := find_sibling_session(app, new_src, -1)
-						if disp >= 0 {
-							app.agents[disp].y_off_sp.value += delta_y
-							app.agents[disp].y_off_sp.target = 0
-						}
-						app.sb_drag.src_idx = new_src
-						sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
-						swapped = true
-					}
-				}
-			}
-			if !swapped do break
+		sbg_drag_follow(app, sg, raw_y)
+		if sbo_drag(app, sg) { // sidebar_order.odin: the others made room
+			sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 		}
 	} else if app.sb_drag.kind == .Group && sg.group_count > 0 {
 		min_y := sg.group_lbl_y[0]
@@ -3640,8 +3573,8 @@ Settings_Geom :: struct {
 	pane_r:      Rect,
 	close_r:     Rect,
 	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
-	row_sel_r:   [7]Rect,
-	row_kinds:   [7]Settings_Select_Kind,
+	row_sel_r:   [8]Rect,
+	row_kinds:   [8]Settings_Select_Kind,
 	row_count:   int,
 }
 
@@ -3673,9 +3606,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[2] = .New_Session
 		sg.row_kinds[3] = .Followup_Mode
 		sg.row_kinds[4] = .New_Chat_Perm
-		sg.row_kinds[5] = .Share_Usage
-		sg.row_kinds[6] = .Open_At_Login
-		sg.row_count = 7
+		sg.row_kinds[5] = .Confirm_Close
+		sg.row_kinds[6] = .Share_Usage
+		sg.row_kinds[7] = .Open_At_Login
+		sg.row_count = 8
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3866,6 +3800,7 @@ app_frame :: proc "c" (
 
 	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
+	sbc_track(&g_app) // sidebar_close.odin
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
@@ -4094,6 +4029,7 @@ app_frame :: proc "c" (
 	ctx_y := clamp(g_app.ctx_menu.pos_y, 8.0, max(8.0, height - ctx_h - 8.0))
 	ctx_popup_r := Rect{ctx_x, ctx_y, ctx_w, ctx_h}
 
+	sbc_confirm_layout(&g_app, width, height) // sidebar_close.odin
 	behavior_set_overlay_bounds(&g_app.beh, ID_MODE_MENU, mode_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
@@ -4492,6 +4428,7 @@ app_frame :: proc "c" (
 							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
 						}
 					} else {
+						sbo_drop(&g_app) // sidebar_order.odin
 						// Commit final order & project group once to detached daemon cleanly!
 						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
 							if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
@@ -4767,7 +4704,13 @@ app_frame :: proc "c" (
 				}
 			}
 
+		case .Middle_Click:
+			g_app.mouse_x = ev.x
+			g_app.mouse_y = ev.y
+			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.kind == .None do sbc_middle_click(&g_app, &sg, ev.x, ev.y)
+
 		case .Key_Down:
+			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
@@ -5007,9 +4950,8 @@ app_frame :: proc "c" (
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .W {
 				if g_app.beh.overlay_count > 0 {
 					behavior_dismiss_top(&g_app.beh)
-				} else if split_close_focused_draft(&g_app) {
-				} else if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
-					close_session_at(&g_app, g_app.active_agent)
+				} else {
+					sbc_close_key(&g_app, &sg) // sidebar_close.odin
 				}
 				continue
 			}
@@ -5338,6 +5280,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_CLOSE_CONFIRM:
+					sbc_confirm_click(&g_app, ev.x, ev.y)
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
@@ -7434,6 +7378,9 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, item.label, ir.x + 10, ir, max(0, ir.w - 20), 12.5, tcol, .Regular)
 			}
 			dl.clip = old
+
+		case ID_CLOSE_CONFIRM:
+			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, sbc_confirm_on_top(&g_app))
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)

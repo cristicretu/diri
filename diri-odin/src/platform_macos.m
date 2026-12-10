@@ -2544,6 +2544,22 @@ static void perform_titlebar_double_click(NSWindow *win) {
     [self renderNow:t0];
 }
 
+// Middle button: one event on release, only when it was pressed in the same place (as browsers do).
+static NSPoint g_middle_down;
+- (void)otherMouseDown:(NSEvent *)e {
+    if (e.buttonNumber == 2) g_middle_down = [self localPt:e];
+}
+
+- (void)otherMouseUp:(NSEvent *)e {
+    if (e.buttonNumber != 2) return;
+    double t0 = now_ms();
+    NSPoint p = [self localPt:e];
+    if (fabs(p.x - g_middle_down.x) > 6 || fabs(p.y - g_middle_down.y) > 6) return;
+    DiriEvent ev = { .kind = DIRI_EV_MIDDLE_CLICK, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow:t0];
+}
+
 - (void)mouseUp:(NSEvent *)e {
     double t0 = now_ms();
     NSPoint p = [self localPt:e];

@@ -426,6 +426,7 @@ sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 
 sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	st := &app.sbsel
+	next := sbc_next(app, ids) // sidebar_close.odin
 	st.batch += 1
 	n := 0
 	for &d in ids {
@@ -438,6 +439,7 @@ sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 			app.undo_closed[c - 1].batch = st.batch
 		}
 	}
+	sbc_land(app, &next)
 	return n
 }
 
@@ -615,6 +617,7 @@ sbsel_drag_can_split :: proc(app: ^App_State) -> bool {
 // ── Undo / redo (one step per bulk action) ──────────────────────────────────
 
 sbsel_undo :: proc(app: ^App_State) -> bool {
+	if home_draft_undo(app) do return true // home_drafts.odin
 	st := &app.sbsel
 	if st.arch_n > 0 && app.undo_closed_count <= st.arch_c0 {
 		for k in 0 ..< st.arch_n {
@@ -652,7 +655,6 @@ sbsel_redo :: proc(app: ^App_State) -> bool {
 
 // ── Pointer ─────────────────────────────────────────────────────────────────
 
-@(private = "file")
 sbsel_unit_at_row :: proc(sg: ^Sidebar_Geom, units: []Sbsel_Unit, ri: int) -> int {
 	if ri < 0 || ri >= sg.row_count do return -1
 	row := sg.rows[ri]
@@ -916,7 +918,9 @@ sbsel_ctx_run :: proc(app: ^App_State, act: Ctx_Action) -> bool {
 	case .Settle_Session:
 		sbsel_bulk_settle(app, ids, false)
 	case .Close_Session:
-		_ = sbsel_bulk_close(app, ids)
+		st.ctx_bulk = false
+		sbc_close(app, ids)
+		return true // the selection stays while the question is up (sidebar_close.odin)
 	case:
 		return false
 	}

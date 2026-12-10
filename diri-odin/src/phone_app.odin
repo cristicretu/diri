@@ -52,7 +52,11 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 	case "unsettle":
 		if idx >= 0 && sbg_settled_now(app, idx) do sbg_unsettle(app, idx, true)
 	case "close":
-		if idx >= 0 do close_session_at(app, idx) // ⌘Z brings it back
+		if idx >= 0 {
+			one: [1]Sbsel_Id
+			sbsel_id_set(&one[0], agent_id(&app.agents[idx]))
+			_ = sbsel_bulk_close(app, one[:]) // ⌘Z brings it back
+		}
 	case "new_term":
 		row, ok := o["row"].(json.Object)
 		if !ok do return

@@ -40,6 +40,8 @@ Home_Drafts :: struct {
 	d:    [MAX_HOME_DRAFTS]Home_Draft,
 	cur1: int, // draft bound to the plain ⌘T view, + 1 (0 = none)
 	rev:  u32, // bumped on any change (layout.json signature)
+	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
+	gone_c0: int,        // closed sessions on the undo stack then
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -288,15 +290,42 @@ home_draft_select :: proc(app: ^App_State, i: int) {
 	start_new_chat_home(app, app.home_drafts.d[i].group)
 }
 
-// Sidebar ✕: drop the draft; if it was on screen, go back to the previous session.
+// Sidebar ✕, ⌘W, middle-click: drop the draft; if it was on screen, go back to the previous session.
 home_draft_discard :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	shown := home_draft_selected(app, i)
+	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
+		app.home_drafts.gone = app.home_drafts.d[i]
+		app.home_drafts.gone_c0 = app.undo_closed_count
+	}
 	home_draft_remove(app, i)
 	if !shown do return
 	field_clear(&app.composer_field)
 	composer_quotes_clear()
-	if p := app.prev_active_agent; p >= 0 && p < app.agent_count do select_agent(app, p)
+	next := sbc_next(app, nil) // sidebar_close.odin
+	sbc_land(app, &next)
+}
+
+// ⌘Z / ⇧⌘T: the draft discarded last comes back, unless a session was closed after it or its project
+// has a new draft with text.
+home_draft_undo :: proc(app: ^App_State) -> bool {
+	h := &app.home_drafts
+	if !h.gone.used || app.undo_closed_count > h.gone_c0 do return false
+	back := h.gone
+	h.gone.used = false
+	if !hd_resolve(app, &back) do return false
+	home_draft_stash(app)
+	if hd_on_home(app) do field_clear(&app.composer_field)
+	h.cur1 = 0
+	i := home_draft_find(app, back.group)
+	if i >= 0 && h.d[i].text_len > 0 do return false
+	if i < 0 do i = hd_alloc(app, back.group)
+	if i < 0 do return false
+	back.pending = false
+	h.d[i] = back
+	h.rev += 1
+	start_new_chat_home(app, back.group)
+	return true
 }
 
 // ── Sidebar rows (sidebar_g.odin layout, main.odin draw / click) ────────────
@@ -374,7 +403,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 home_draft_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int, x, y: f32) {
 	i := sg.rows[ri].agent_idx
 	if rect_contains(sg.row_close_r[ri], x, y) {
-		home_draft_discard(app, i)
+		sbc_close_draft(app, i)
 	} else {
 		home_draft_select(app, i)
 	}
