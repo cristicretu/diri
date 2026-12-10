@@ -12,7 +12,6 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
-@(private = "file")
 dr_dir :: proc(name: string) -> string {
 	base := os.get_env("TMPDIR", context.temp_allocator)
 	if len(base) == 0 do base = "/tmp"
@@ -148,7 +147,6 @@ dr_pid_start :: proc(pid: i32) -> (i32, i64) {
 
 g_dup_test_mu: sync.Mutex
 
-@(private = "file")
 dr_app :: proc() -> ^App_State {
 	app := new(App_State)
 	app.locale = .EN
@@ -157,7 +155,6 @@ dr_app :: proc() -> ^App_State {
 	return app
 }
 
-@(private = "file")
 dr_row :: proc(app: ^App_State, id, resume, dt: string, ts: i64) -> int {
 	i := app.agent_count
 	app.agent_count += 1
@@ -227,8 +224,17 @@ test_dup_guard_redirects_to_twin :: proc(t: ^testing.T) {
 	g_dup = {}
 }
 
-// Another app runs the conversation: nothing starts, the pane is read-only and says where; once
-// that process ends, Continue here is offered (and the guard lets it start).
+// Another app runs the conversation: nothing starts, the pane holds what there is and says where it
+// runs; once that process ends the conversation may start here.
+@(private = "file")
+dr_tick_until_ended :: proc(app: ^App_State, v: ^Dup_View) {
+	for _ in 0 ..< 400 {
+		dup_resume_tick(app)
+		if v.ended do return
+		time.sleep(5 * time.Millisecond)
+	}
+}
+
 @(test)
 test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dup_test_mu)
@@ -238,7 +244,9 @@ test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 	os.make_directory(home)
 	g_dup_claude_home = home // no transcript here
 	g_dup_sync_load = true
+	g_dup_no_start = true
 	defer {
+		g_dup_no_start = false
 		g_dup_claude_home = ""
 		g_dup_sync_load = false
 	}
@@ -261,9 +269,9 @@ test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 	dr_kill(other)
 	other = 0 // the deferred kill must not hit a reused pid
 	app.elapsed_sec = 100
-	dup_resume_tick(app)
+	dr_tick_until_ended(app, v)
 	testing.expect(t, v != nil && v.ended, "the other app's process ended")
-	testing.expect(t, !dup_resume_blocks_spawn(app, i, id), "Continue here may start it now")
+	testing.expect(t, !dup_resume_blocks_spawn(app, i, id), "it may start here now")
 	testing.expect(t, v != nil && v.why == .Not_Found, "the pane says why it has no transcript")
 	for &x in g_dup.views do if x.used do dup_view_free_for_test(&x)
 	g_dup = {}
@@ -401,7 +409,7 @@ test_dup_record_not_running_opens_normally :: proc(t: ^testing.T) {
 }
 
 // Another app really runs it: read-only pane with the whole transcript, new lines show up as the
-// file grows, and Continue here turns on once that process ends.
+// file grows, and it goes on here once that process ends.
 @(test)
 test_dup_live_elsewhere_shows_transcript :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dup_test_mu)
@@ -412,7 +420,9 @@ test_dup_live_elsewhere_shows_transcript :: proc(t: ^testing.T) {
 	os.make_directory(fmt.tprintf("%s/projects", home))
 	g_dup_claude_home = home
 	g_dup_sync_load = true
+	g_dup_no_start = true
 	defer {
+		g_dup_no_start = false
 		g_dup_claude_home = ""
 		g_dup_sync_load = false
 	}
@@ -444,15 +454,26 @@ test_dup_live_elsewhere_shows_transcript :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(sb))
 	g_dup.last_count = app.agent_count
 	app.elapsed_sec = 50
-	dup_resume_tick(app)
+	for _ in 0 ..< 200 { // the file's watch fires on its own thread
+		dup_resume_tick(app)
+		if len(v.lines) == 8 do break
+		app.elapsed_sec += 1
+		time.sleep(5 * time.Millisecond)
+	}
 	testing.expect_value(t, len(v.lines), 8)
+	dup_resume_tick(app)
+	pane := app_term_for_agent(app, i)
+	testing.expect(t, pane != nil && pane == v.ts, "the pane is a terminal")
+	txt := dterm_plain_text(pane, context.temp_allocator)
+	testing.expect(t, strings.contains(txt, "> ") && strings.contains(txt, "When it ends there, it continues here"))
+	term_write_str(pane, "typed") // no process: typing goes nowhere
 	testing.expect(t, !v.ended, "still running")
 
 	dr_kill(other)
 	other = 0 // the deferred kill must not hit a reused pid
 	app.elapsed_sec = 52
-	dup_resume_tick(app)
-	testing.expect(t, v.ended, "Continue here turns on")
+	dr_tick_until_ended(app, v)
+	testing.expect(t, v.ended, "it goes on here")
 	for &x in g_dup.views do if x.used do dup_view_free_for_test(&x)
 	g_dup = {}
 }
@@ -467,7 +488,9 @@ test_dup_view_missing_says_why :: proc(t: ^testing.T) {
 	os.make_directory(home)
 	g_dup_claude_home = home
 	g_dup_sync_load = true
+	g_dup_no_start = true
 	defer {
+		g_dup_no_start = false
 		g_dup_claude_home = ""
 		g_dup_sync_load = false
 	}
@@ -483,9 +506,9 @@ test_dup_view_missing_says_why :: proc(t: ^testing.T) {
 
 // ── Two daemon upgrades in a row with a live resumed tab ──────────────────────
 
-@(private = "file")
 dr_free_dterm_inherited :: proc(x: ^Dterm) {
 	// exec keeps the PTY master open and the process running; only the old build's memory goes.
+	d1h_free(x) // its sockets are close-on-exec
 	if x.ts != nil {
 		x.ts.master_fd = -1
 		x.ts.pid = -1
@@ -502,12 +525,12 @@ dr_free_dterm_inherited :: proc(x: ^Dterm) {
 	delete(x.tin)
 	delete(x.fg_sig)
 	delete(x.cwd)
+	delete(x.d1_sid)
 	free(x)
 }
 
 // What --daemon-upgrade does to the terminal service, in process: park, write the handoff, drop
 // app connections, "exec" (the old build's memory goes, its fds stay), adopt in the new build.
-@(private = "file")
 dr_handoff :: proc(sock, state: string) -> bool {
 	context.allocator = runtime.heap_allocator() // the service's memory
 	dterm_handoff_park()
@@ -555,7 +578,6 @@ dr_count_procs :: proc(id: string) -> int {
 	return c
 }
 
-@(private = "file")
 dr_pump :: proc(ts: ^Term_Session, want: string, ms: int) -> bool {
 	start := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(start)) < f64(ms) {
@@ -652,12 +674,11 @@ test_dup_view_png :: proc(t: ^testing.T) {
 		{true, "Check the PDF engine rollout again."},
 		{false, "Still at 25%. One spike at 14:10 (0.9% for four minutes), back to baseline since. It lines up with a deploy, not the flag:\n\n```\n14:08 deploy api@4c1e2\n14:10 errors 0.9%\n14:14 errors 0.2%\n```"},
 	}
-	Shot :: struct {name: string, lines: int, ended: bool, why: Dup_Why, app_label: string}
+	Shot :: struct {name: string, lines: int, why: Dup_Why, app_label: string}
 	shots := [?]Shot{
-		{"running-in-diri-1", len(turns), false, .None, "Diri 1.0"},
-		{"ended-continue-here", len(turns), true, .None, "Diri 1.0"},
-		{"history-not-found", 0, false, .Not_Found, "Diri 1.0"},
-		{"running-elsewhere-unknown-app", 2, false, .None, ""},
+		{"running-in-terminal", len(turns), .None, "Terminal"},
+		{"history-not-found", 0, .Not_Found, "Terminal"},
+		{"running-elsewhere-unknown-app", 2, .None, ""},
 	}
 	for sh in shots {
 		g_dup = {}
@@ -666,17 +687,26 @@ test_dup_view_png :: proc(t: ^testing.T) {
 		v.id_len = copy(v.id_buf[:], "d1-1")
 		v.agent = .Claude
 		v.app_len = copy(v.app_buf[:], sh.app_label)
-		v.ended = sh.ended
 		v.why = sh.why
 		v.size = 1
+		v.ts = term_session_create(96, 30, true)
+		v.stale = true
+		g_dup.last_count = app.agent_count
+		app.dark_mode = true
+		app.agents[i].dup_ext_pid = i32(posix.getpid())
 		for k in 0 ..< sh.lines do append(&v.lines, Dup_Line{turns[k].user, strings.clone(turns[k].text)})
+		dup_resume_tick(app)
 		qcap: i32
 		quads := diri_os_headless_quad_buf(&qcap)
 		dl := Draw_List{quads = quads, cap = qcap, count = 0}
 		th := theme_build(.Neutral, true, false)
 		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
-		_, handled := dup_resume_pane(&dl, app, i, Rect{0, 0, W, H}, &th)
-		testing.expect(t, handled)
+		grid := dup_resume_pane(&dl, app, i, Rect{0, 0, W, H}, &th)
+		_ = draw_terminal_pane(&dl, app_term_for_agent(app, i), grid, true, &th, 1)
+		dup_resume_tick(app)
+		dl.count = 0
+		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+		_ = draw_terminal_pane(&dl, app_term_for_agent(app, i), grid, true, &th, 1)
 		bg := th.surfaces[0]
 		bg[3] = 1
 		path := fmt.tprintf("%s/%s.png", DUP_PNG_OUT, sh.name)

@@ -164,6 +164,8 @@ Agent_Thread :: struct {
 	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
 	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
+	d1_sid_buf:           [64]u8, // d1_holder.odin: the Diri 1.0 session this row is, while it runs there
+	d1_sid_len:           int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -1461,6 +1463,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
+	if a.kind == .Terminal && a.dup_ext_pid > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
 	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return nil
 	return app.terms[a.term_slot]
 }
@@ -2113,6 +2116,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			sn := min(len(s.source_id), len(a.diri1_source_buf))
 			copy(a.diri1_source_buf[:sn], s.source_id[:sn])
 			a.diri1_source_len = sn
+			if d1h_sid_ok(s.source_id) do a.d1_sid_len = copy(a.d1_sid_buf[:], s.source_id) // d1_holder.odin (herdr:… ids have a colon)
 			append(&new_ids, s.source_id)
 		}
 		diri1_rest_on_row_imported(a, s.pinned, ttl != tui_agent_display_name(s.agent) && !strings.has_prefix(s.source_id, "herdr:")) // diri1_import_rest.odin
@@ -2131,7 +2135,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 	term_parse_frame_begin() // terminal_pty_read.odin
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
-		if a.kind != .Terminal do continue
+		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
@@ -3920,6 +3924,7 @@ app_frame :: proc "c" (
 	term_ambient_anim := poll_all_terminals(&g_app)
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
+	d1_row_tick(&g_app) // d1_row.odin: sessions that run in Diri 1.0
 	alerts_tick(&g_app)
 	voice_fast_anim := false
 
@@ -4770,7 +4775,6 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
-			if !is_home && dup_resume_scroll(&g_app, ev.x, ev.y, ev.dy) do continue // dup_resume.odin: read-only transcript
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
@@ -5377,7 +5381,7 @@ app_frame :: proc "c" (
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
 			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
-			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Continue here / Close the other copy
+			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -6569,8 +6573,8 @@ app_frame :: proc "c" (
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
 				if pa.kind == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
-					p_grid, p_ro := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
-					if !p_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
+					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
 					continue
 				}
 
@@ -6768,8 +6772,8 @@ app_frame :: proc "c" (
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
-				t_grid, t_ro := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
-				if !t_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
+				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
 			} else {
 			if is_home {
 				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)

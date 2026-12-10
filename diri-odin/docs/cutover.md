@@ -57,16 +57,22 @@ for the owner's approval.
 - **State.** Keep `~/.diri-odin`. Odin imports 1.0 read-only (projects, sessions, hosts, notes,
   settings) and never moves or edits 1.0's folders, so rolling back to 1.0 finds them as they
   were. No rename: one folder per app is simpler than a migration that both apps must agree on.
-- **Running 1.0 agents are never killed.** 1.0's Engine, holder manager and holders run as
-  launchd jobs (1.0 #693, #742), outside the app's coalition, so quitting 1.0 for the update
-  leaves them running. Odin leaves 1.0's Engine running headless until its last session ends.
+- **Running 1.0 agents are never killed.** 1.0's holder manager and agents run as launchd jobs
+  (1.0 #693, #742), outside the app's coalition, so quitting 1.0 for the update leaves them
+  running. Its Engine is a child of the app and may or may not outlive it: nothing here depends
+  on that. If it did, and 1.0's app stays gone for 10 s, Odin's daemon asks it to exit
+  (`daemon.shutdown`, which leaves the holders alone) and takes the schedules once it has
+  (src/d1_engine_stop.odin). It is left running while 1.0's app is open, and while a schedule that
+  Odin can't run (a folder trigger, every minute) is on there.
   - The cut-over bundle must carry 1.0's last `Contents/Resources/bin/` (dirijord-rs,
     diri-holder, dirijor, dirijor-mcp, diri-ssh-askpass, manifests, remote-helpers) unchanged.
-    Running agents start `dirijor-mcp` from that path, and the Engine respawns holders from it.
-    Removing it breaks live 1.0 sessions. About 75 MB, dropped one release after the cut-over.
-  - Odin's import marks a 1.0 session that is still running as "running in Diri 1.0" and offers
-    Resume only after it ends, so one conversation never runs twice. This still has to be built:
-    today's importer does not check liveness.
+    Running agents start `dirijor-mcp` and the `dirijor hook` command from that path. Without an
+    Engine both fail at once and harmlessly; neither can start one. Removing it breaks live 1.0 sessions. About 75 MB, dropped one release after the cut-over.
+  - A 1.0 session that still runs is the same live terminal in Odin: the daemon connects to its
+    holder (src/d1_holder.odin), so the agent keeps its process and its screen. When it ends, the
+    row resumes in a terminal of Odin's. One conversation never runs twice. Not covered: sessions
+    on a remote host, which aren't imported. `scripts/d1_live_e2e.py` checks all of this against
+    1.0's real binaries.
 - **Background jobs.** No renames. Odin's jobs are `dev.diri-odin.*` and do not collide with 1.0's.
   The BTM trap (1.0 #648: macOS kills an app's background processes when the bundle path is
   missing or half-copied as it exits) does not bite: 1.0's updater swaps by rename after 1.0 has
@@ -98,7 +104,7 @@ for the owner's approval.
    has no sessions left once the app is gone.
 2. **Odin betas, `com.diri.odin`, on Odin's own Sparkle feed** (odin/updater). Side by side with
    1.0; nothing of 1.0's changes.
-3. **Odin before the flip:** "running in Diri 1.0" import, Open at login setting, wake helper
+3. **Odin before the flip:** Open at login setting, wake helper
    registration, ssh and shell-script handling (until then those URL types stay undeclared, so
    Launch Services keeps sending them to Terminal rather than to an app that ignores them).
 4. **Cut-over: Odin 2.0.0 as `com.dirijor.diri`, on `appcast-v2.json` only**, with
@@ -123,8 +129,8 @@ for the owner's approval.
   2. Point 1.0 at a local feed (the updater's test mirror) that offers 0.12, then the cut-over
      build. Update twice.
   3. Check: no permission prompt; System Settings still lists "diri" under each grant; the three
-     agents still run and answer; Odin shows them as running in Diri 1.0; a schedule with
-     wake_mac reports wake_ok; logging out and in opens Odin.
+     agents still run and answer; the two local ones are open in Odin as the
+     same terminals, with the same process ids; a schedule with wake_mac reports wake_ok; logging out and in opens Odin.
   4. Roll back with the 1.0 DMG; check the same list on 1.0.
   5. Repeat step 2 on an Intel Mac (or with the architecture forced to x86_64 in the 1.0 test
      build): it must stay on 0.12.

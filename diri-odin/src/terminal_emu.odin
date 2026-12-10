@@ -235,6 +235,8 @@ Term_Session :: struct {
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
 	pen_sid:             u16, // cached id of the pen (term_pen_style)
 	blank_sid:           u16, // cached id of erased cells (term_blank_style)
+	reply_sink:          ^[dynamic]u8, // answers to queries go here instead of the PTY (d1_holder.odin)
+	d1_focus:            i8, // last told the daemon: 1 = this pane has the keyboard, -1 = it doesn't (d1_row.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -591,6 +593,10 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 }
 
 term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
+	if ts != nil && ts.reply_sink != nil {
+		append(ts.reply_sink, ..data)
+		return
+	}
 	if ts == nil || ts.master_fd < 0 || len(data) == 0 do return
 	if ts.dterm {
 		if !ts.dterm_feeding do dterm_client_input(ts, data) // replies to queries come from the daemon's copy

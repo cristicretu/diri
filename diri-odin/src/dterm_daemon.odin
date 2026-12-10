@@ -73,6 +73,9 @@ Dterm :: struct {
 	fg_due_ms:  i64,
 	fg_sig:     string,
 	cwd:        string, // last known working directory of the shell / program
+	d1:         ^D1_Link, // runs in Diri 1.0's holder, not in a PTY of ours (d1_holder.odin)
+	d1_sid:     string,   // that session's id there
+	d1_off:     u64,      // its output up to here is on the screen
 }
 
 Dterm_Service :: struct {
@@ -140,6 +143,8 @@ dt_find :: proc(id: string) -> ^Dterm {
 
 @(private = "file")
 dt_destroy :: proc(t: ^Dterm) {
+	d1h_free(t) // its holder keeps it running
+	delete(t.d1_sid)
 	if t.conn >= 0 do diri_fd_close(t.conn)
 	if t.ts != nil {
 		if t.ts.master_fd >= 0 {
@@ -217,6 +222,10 @@ dt_write_index :: proc() {
 		json_write_str(&sb, t.resume)
 		strings.write_string(&sb, `,"meta":`)
 		json_write_str(&sb, t.meta)
+		if len(t.d1_sid) > 0 {
+			strings.write_string(&sb, `,"d1":`)
+			json_write_str(&sb, t.d1_sid)
+		}
 		fmt.sbprintf(&sb, `,"created":%d,"closed":%v,"ended":%v}`, t.created, t.closed, t.exited && !t.running)
 	}
 	strings.write_string(&sb, "]}")
@@ -230,6 +239,7 @@ dt_save_snapshot :: proc(t: ^Dterm) {
 	if len(g_dterm.dir) == 0 || t.ts == nil do return
 	buf := make([dynamic]u8, 0, 64 * 1024, context.temp_allocator)
 	dterm_snapshot_encode(t.ts, &buf)
+	d1h_snap_append(t, &buf)
 	_ = diri_atomic_write_file(strings.clone_to_cstring(dt_snap_path(t.id), context.temp_allocator), raw_data(buf[:]), i32(len(buf)))
 	t.unsaved = false
 	t.saved_ms = dterm_now_ms()
@@ -240,7 +250,6 @@ dt_save_due :: proc(t: ^Dterm) -> i64 {
 	return min(t.out_ms + DTERM_SAVE_QUIET_MS, t.unsaved_ms + DTERM_SAVE_EVERY_MS)
 }
 
-@(private = "file")
 dt_note_output :: proc(t: ^Dterm) {
 	now := dterm_now_ms()
 	if !t.unsaved do t.unsaved_ms = now
@@ -283,13 +292,15 @@ dt_load_index :: proc() {
 		t.resume = strings.clone(json_obj_str(o, "resume", ""))
 		t.meta = strings.clone(json_obj_str(o, "meta", ""))
 		t.created = i64(json_obj_int(o, "created", 0))
+		t.d1_sid = strings.clone(json_obj_str(o, "d1", ""))
 		t.conn = -1
 		t.ts = term_session_create(96, 30)
 		t.ts.headless = true
 		t.ts.launch_agent = t.agent
 		t.ts.agent_kind = t.agent
 		if snap, serr := os.read_entire_file_from_path(dt_snap_path(id), context.temp_allocator); serr == nil {
-			_ = dterm_snapshot_apply(t.ts, snap)
+			scr, d1_off := d1h_snap_split(snap)
+			if dterm_snapshot_apply(t.ts, scr) && len(t.d1_sid) > 0 do t.d1_off = d1_off
 		}
 		t.restore_note = strings.clone(rebooted ? "Restored after your Mac restarted. The output above is from before." : "Restored after Diri restarted. The output above is from before.")
 		append(&g_dterm.terms, t)
@@ -312,7 +323,6 @@ dt_remove_stray_snapshots :: proc() {
 
 // Puts a restored screen in a state a fresh shell can continue: primary screen, plain modes,
 // cursor on a new line, then the dim note.
-@(private = "file")
 dt_mark_restored :: proc(t: ^Dterm) {
 	ts := t.ts
 	ts.use_alt = false
@@ -374,8 +384,8 @@ dterm_restore_plan :: proc(agent: Tui_Agent_Kind, resume: string, claude_transcr
 	return true
 }
 
-@(private = "file")
 dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
+	if t.d1 != nil || d1h_start(t, t.d1_sid) do return true // it runs in Diri 1.0: never a second process
 	ts := t.ts
 	ts.headless = true
 	ts.exited = false
@@ -410,14 +420,12 @@ dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
 
 // ── App connection ────────────────────────────────────────────────────────────
 
-@(private = "file")
 dt_send :: proc(t: ^Dterm, kind: Dterm_Frame, payload: []u8) {
 	if t.conn < 0 do return
 	dterm_frame_write(&t.tx, kind, payload)
 }
 
 // Drops every queued frame the app hasn't started reading (the one being written must finish).
-@(private = "file")
 dt_tx_cut :: proc(t: ^Dterm) {
 	keep := t.tx_head
 	copy(t.tx[:keep], t.tx[t.tx_pos:t.tx_pos + keep])
@@ -425,7 +433,6 @@ dt_tx_cut :: proc(t: ^Dterm) {
 	t.tx_pos = 0
 }
 
-@(private = "file")
 dt_send_snapshot :: proc(t: ^Dterm) {
 	if t.conn < 0 do return
 	dt_tx_cut(t)
@@ -489,6 +496,10 @@ dt_drop_conn :: proc(t: ^Dterm) {
 
 @(private = "file")
 dt_flush_input :: proc(t: ^Dterm) {
+	if t.d1 != nil {
+		d1h_flush_input(t)
+		return
+	}
 	if len(t.tin) == 0 || t.ts == nil || t.ts.master_fd < 0 do return
 	n := 0
 	for n < len(t.tin) {
@@ -506,6 +517,10 @@ dt_flush_input :: proc(t: ^Dterm) {
 
 @(private = "file")
 dt_resize :: proc(t: ^Dterm, cols, rows: int) {
+	if t.d1 != nil {
+		d1h_resize(t, cols, rows)
+		return
+	}
 	if cols < 10 || rows < 4 || cols > 1000 || rows > 1000 do return
 	ts := t.ts
 	if cols != ts.primary.cols || rows != ts.primary.rows {
@@ -521,6 +536,7 @@ dt_resize :: proc(t: ^Dterm, cols, rows: int) {
 
 @(private = "file")
 dt_end :: proc(t: ^Dterm) {
+	d1h_kill(t)
 	if t.ts != nil && t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)
 	for i in 0 ..< len(g_dterm.terms) {
 		if g_dterm.terms[i] == t {
@@ -557,7 +573,8 @@ dt_handle_frames :: proc(t: ^Dterm) {
 		if !ok do break
 		switch kind {
 		case .Input:
-			if t.running && t.ts.master_fd >= 0 {
+			if t.running && (t.ts.master_fd >= 0 || t.d1 != nil) {
+				if t.d1 != nil && !t.d1.owns do d1h_focus(t, true)
 				append(&t.tin, ..payload)
 				dt_flush_input(t)
 				if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
@@ -604,6 +621,10 @@ dt_apply_meta :: proc(t: ^Dterm, js: string) {
 	if !is_obj do return
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	if _, has := o["dark"]; has do t.ts.dark_mode_hint = json_obj_bool(o, "dark", true)
+	if _, has := o["focus"]; has {
+		if t.d1 != nil do d1h_focus(t, json_obj_bool(o, "focus", false))
+		return
+	}
 	if m := json_obj_str(o, "meta", ""); len(m) > 0 {
 		delete(t.meta)
 		t.meta = strings.clone(m)
@@ -636,7 +657,9 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 		t.conn = -1
 		t.ts = term_session_create(cols, rows, json_obj_bool(o, "dark", true))
 		t.ts.headless = true
-		if !dt_spawn(t, t.launch_cwd) {
+		t.ts.launch_agent, t.ts.agent_kind = t.agent, t.agent
+		t.d1_sid = strings.clone(json_obj_str(o, "d1", ""))
+		if !d1h_start(t, t.d1_sid) && !dt_spawn(t, t.launch_cwd) {
 			term_session_destroy(t.ts)
 			t.ts = nil
 			dt_destroy(t)
@@ -648,6 +671,15 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 		g_dterm.index_dirty = true
 	} else if !t.running && !t.exited {
 		if _, has := o["dark"]; has do t.ts.dark_mode_hint = json_obj_bool(o, "dark", true)
+		if len(t.d1_sid) == 0 {
+			delete(t.d1_sid)
+			t.d1_sid = strings.clone(json_obj_str(o, "d1", ""))
+		}
+		if d1h_start(t, t.d1_sid) {
+			delete(t.restore_note)
+			t.restore_note = ""
+			g_dterm.index_dirty = true
+		} else {
 		if len(t.restore_note) > 0 do dt_mark_restored(t)
 		if cols != t.ts.primary.cols || rows != t.ts.primary.rows {
 			t.ts.headless_resize = true
@@ -657,13 +689,14 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 		cwd := len(t.cwd) > 0 && os.exists(t.cwd) ? t.cwd : t.launch_cwd
 		if !dt_spawn(t, cwd) do return false
 		g_dterm.index_dirty = true
+		}
 	}
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	dt_send_snapshot(t)
-	if t.running && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
+	if t.running && t.d1 == nil && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
 	delete(t.fg_sig)
 	t.fg_sig = ""
 	t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS // a program just started may not have exec'd yet
@@ -692,14 +725,15 @@ dt_request :: proc(o: json.Object) -> string {
 			json_write_str(&sb, t.resume)
 			strings.write_string(&sb, `,"meta":`)
 			json_write_str(&sb, t.meta)
-			fmt.sbprintf(&sb, `,"running":%v,"exited":%v,"pid":%d}`, t.running, t.exited, t.ts != nil ? t.ts.pid : -1)
+			fmt.sbprintf(&sb, `,"running":%v,"exited":%v,"pid":%d}`, t.running, t.exited, dterm_child_pid(t))
 		}
 		fmt.sbprintf(&sb, `],"boot":%d,"prev_boot":%d}`, g_dterm.boot_time, g_dterm.prev_boot)
 	case "term_text": // tests and diagnostics: the terminal's text, scrollback first
 		t := dt_find(json_obj_str(o, "id", ""))
 		strings.write_string(&sb, `{"ev":"term_text","text":`)
 		json_write_str(&sb, t != nil ? dterm_plain_text(t.ts, context.temp_allocator) : "")
-		fmt.sbprintf(&sb, `,"pid":%d,"cols":%d,"rows":%d}`, t != nil && t.ts != nil ? t.ts.pid : -1, t != nil ? t.ts.primary.cols : 0, t != nil ? t.ts.primary.rows : 0)
+		if t != nil && t.ts.use_alt do dterm_screen_json(&sb, t.ts) // what a full-screen program shows
+		fmt.sbprintf(&sb, `,"pid":%d,"cols":%d,"rows":%d}`, dterm_child_pid(t), t != nil ? t.ts.primary.cols : 0, t != nil ? t.ts.primary.rows : 0)
 	case:
 		strings.write_string(&sb, `{"ev":"error"}`)
 	}
@@ -724,16 +758,36 @@ dterm_plain_text :: proc(ts: ^Term_Session, allocator := context.allocator) -> s
 	return strings.to_string(sb)
 }
 
+@(private = "file")
+dterm_screen_json :: proc(sb: ^strings.Builder, ts: ^Term_Session) {
+	txt := strings.builder_make(context.temp_allocator)
+	for r in 0 ..< ts.alt.rows {
+		for c in ts.alt.cells[r * ts.alt.cols:(r + 1) * ts.alt.cols] do if !c.wide_cont do strings.write_rune(&txt, c.ch == 0 ? ' ' : c.ch)
+		strings.write_byte(&txt, '\n')
+	}
+	strings.write_string(sb, `,"screen":`)
+	json_write_str(sb, strings.to_string(txt))
+}
+
 // ── Foreground program ───────────────────────────────────────────────────────
 
 @(private = "file")
 dt_fg_check :: proc(t: ^Dterm) {
 	t.fg_due_ms = 0
+	if t.d1 != nil {
+		d1h_fg_check(t) // its holder says which program has the terminal, then dt_fg_report
+		return
+	}
 	if !t.running || t.ts.master_fd < 0 do return
+	dt_fg_report(t, tn_tcgetpgrp(t.ts.master_fd))
+}
+
+// Tells the app which program runs in the foreground (process group `pgid`), and where.
+dt_fg_report :: proc(t: ^Dterm, pgid: i32) {
 	cwd_buf: [1024]u8
 	args_buf := make([]u8, TERM_ARGS_MAX, context.temp_allocator)
 	argv: [32]string
-	target, exe, argc, cwd, ok := term_fg_raw(t.ts.master_fd, cwd_buf[:], args_buf, argv[:])
+	target, exe, argc, cwd, ok := term_fg_raw_pgid(pgid, cwd_buf[:], args_buf, argv[:])
 	if !ok do return
 	if len(cwd) == 0 do cwd = term_pid_cwd(target, cwd_buf[:])
 	sb := strings.builder_make(context.temp_allocator)
@@ -854,6 +908,22 @@ dt_send_open_frame :: proc(t: ^Dterm, frame_at: ^int) {
 	dt_flush(t)
 }
 
+// A login shell where the agent ran. False when none could start.
+dt_agent_to_shell :: proc(t: ^Dterm) -> bool {
+	if len(g_dterm_test_argv) > 0 do return false
+	t.ts.headless = true
+	if !term_fallback_to_shell(t.ts) do return false
+	t.agent = .Shell
+	t.running = true
+	t.exited = false
+	delete(t.resume)
+	t.resume = ""
+	g_dterm.index_dirty = true
+	dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`))
+	dt_send_snapshot(t) // modes were reset here; the app takes the new state whole
+	return true
+}
+
 @(private = "file")
 dt_child_ended :: proc(t: ^Dterm) {
 	ts := t.ts
@@ -869,20 +939,7 @@ dt_child_ended :: proc(t: ^Dterm) {
 	ts.exited = true
 	ts.exit_code = code
 	// An agent that quits drops back to a login shell in the same tab (never a dead pane).
-	if t.agent != .Shell && t.agent != .Generic && len(g_dterm_test_argv) == 0 {
-		ts.headless = true
-		if term_fallback_to_shell(ts) {
-			t.agent = .Shell
-			t.running = true
-			t.exited = false
-			delete(t.resume)
-			t.resume = ""
-			g_dterm.index_dirty = true
-			dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`))
-			dt_send_snapshot(t) // modes were reset here; the app takes the new state whole
-			return
-		}
-	}
+	if t.agent != .Shell && t.agent != .Generic && dt_agent_to_shell(t) do return
 	t.running = false
 	t.exited = true
 	t.exit_code = code
@@ -927,6 +984,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 				if len(t.tin) > 0 do ev += {.OUT}
 				append(&pfds, posix.pollfd{fd = posix.FD(t.ts.master_fd), events = ev})
 			}
+			if t.d1 != nil do d1h_poll_add(t, &pfds)
 			if t.conn >= 0 {
 				ev: posix.Poll_Event = {.IN}
 				if len(t.tx) > t.tx_pos || t.lagging do ev += {.OUT}
@@ -935,7 +993,11 @@ dt_loop :: proc(_: ^thread.Thread) {
 		}
 		now := dterm_now_ms()
 		timeout: i32 = -1
+		if due := d1h_poll_closing(&pfds); due > 0 do timeout = i32(max(0, due - now))
 		for t in g_dterm.terms {
+			if t.d1 != nil {
+				if due := d1h_due(t); due > 0 do timeout = timeout < 0 ? i32(max(0, due - now)) : min(timeout, i32(max(0, due - now)))
+			}
 			if t.fg_due_ms > 0 do timeout = timeout < 0 ? i32(max(0, t.fg_due_ms - now)) : min(timeout, i32(max(0, t.fg_due_ms - now)))
 			if t.unsaved {
 				due := dt_save_due(t) - now
@@ -1041,7 +1103,14 @@ dt_loop :: proc(_: ^thread.Thread) {
 			dt_flush_input(t)
 			ti += 1
 		}
-		for t in g_dterm.terms do dt_read_pty(t, buf)
+		for t in g_dterm.terms {
+			if t.d1 != nil {
+				d1h_service(t, buf)
+			} else {
+				dt_read_pty(t, buf)
+			}
+		}
+		d1h_service_rest()
 		now = dterm_now_ms()
 		for t in g_dterm.terms {
 			if t.fg_due_ms > 0 && now >= t.fg_due_ms do dt_fg_check(t)
@@ -1070,7 +1139,6 @@ dt_find_index :: proc(t: ^Dterm) -> int {
 	return -1
 }
 
-@(private = "file")
 dt_wake :: proc() {
 	b := u8(1)
 	if g_dterm.wake_w >= 0 do posix.write(posix.FD(g_dterm.wake_w), &b, 1)
@@ -1128,6 +1196,7 @@ dterm_service_start :: proc(sock_path, state_path: string) -> bool {
 		t.ts.launch_agent = t.agent
 		t.ts.agent_kind = t.agent
 		t.ts.launch_cwd_len = copy(t.ts.launch_cwd_buf[:], t.launch_cwd)
+		if t.running && a.master_fd < 0 do t.running = d1h_start(t, t.d1_sid) // runs in 1.0's holder: connect again
 		delete(a.id)
 	}
 	clear(&g_dterm_adopt)
@@ -1208,7 +1277,7 @@ dterm_running_count :: proc() -> int {
 	sync.mutex_lock(&g_dterm.mu)
 	defer sync.mutex_unlock(&g_dterm.mu)
 	n := 0
-	for t in g_dterm.terms do if t.running do n += 1
+	for t in g_dterm.terms do if t.running && t.d1 == nil do n += 1 // a Diri 1.0 session outlives this daemon
 	return n
 }
 

@@ -516,7 +516,11 @@ term_pid_argv :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc:
 
 // Foreground program of a PTY, raw: pid, executable, argv (in args_buf) and shell cwd.
 term_fg_raw :: proc(master_fd: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
-	pgid := tn_tcgetpgrp(master_fd)
+	return term_fg_raw_pgid(tn_tcgetpgrp(master_fd), cwd_buf, args_buf, argv)
+}
+
+// The same for a PTY someone else holds, given its foreground process group.
+term_fg_raw_pgid :: proc(pgid: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
 	if pgid <= 0 do return
 	path_buf: [1024]u8
 	leader_exe := pid_exe(pgid, path_buf[:])

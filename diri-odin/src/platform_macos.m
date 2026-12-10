@@ -5462,3 +5462,59 @@ bool diri_os_system_is_dark(void) {
     }
     return g_sys_dark == 1;
 }
+
+// ── Another app's process and the file it writes (dup_resume.odin) ──────────
+// Two dispatch sources on one queue: no timer, nothing runs while both are quiet.
+
+@interface DiriEndWatch : NSObject
+@property(nonatomic, strong) dispatch_source_t proc, file;
+@end
+@implementation DiriEndWatch
+@end
+
+static dispatch_queue_t end_watch_queue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("diri.end-watch", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+int64_t diri_os_end_watch_start(int32_t pid, const char *path, int32_t *fired) {
+    DiriEndWatch *w = [DiriEndWatch new];
+    if (pid > 0) {
+        w.proc = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT, end_watch_queue());
+        if (w.proc) {
+            dispatch_source_set_event_handler(w.proc, ^{
+                __atomic_fetch_or(fired, 1, __ATOMIC_SEQ_CST);
+                diri_os_request_render();
+            });
+            dispatch_resume(w.proc);
+        }
+    }
+    int fd = path ? open(path, O_EVTONLY | O_CLOEXEC) : -1;
+    if (fd >= 0) {
+        w.file = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME, end_watch_queue());
+        if (w.file) {
+            dispatch_source_set_event_handler(w.file, ^{
+                // Already asked and not looked at yet: no wake per line written.
+                if (__atomic_fetch_or(fired, 2, __ATOMIC_SEQ_CST) & 2) return;
+                diri_os_request_render();
+            });
+            dispatch_source_set_cancel_handler(w.file, ^{ close(fd); });
+            dispatch_resume(w.file);
+        } else {
+            close(fd);
+        }
+    }
+    if (!w.proc && !w.file) return 0;
+    return (int64_t)CFBridgingRetain(w);
+}
+
+void diri_os_end_watch_stop(int64_t watch) {
+    if (!watch) return;
+    DiriEndWatch *w = CFBridgingRelease((void *)watch);
+    if (w.proc) dispatch_source_cancel(w.proc);
+    if (w.file) dispatch_source_cancel(w.file);
+    dispatch_sync(end_watch_queue(), ^{}); // a handler already running is done with `fired`
+}

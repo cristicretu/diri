@@ -2439,7 +2439,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
-		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir()) // diri1_takeover.odin
+		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)

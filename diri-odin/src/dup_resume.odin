@@ -6,9 +6,10 @@ package diri
 // the same id append to the same transcript and fork or corrupt it. Before a terminal row starts
 // `claude --resume <id>` (ensure_terminal_spawned) this file checks who already runs <id>:
 //   - another Diri Odin row with a daemon terminal for it: that row is shown instead;
-//   - a process outside Diri Odin (Diri 1.0, a Terminal tab): nothing starts. The pane shows the
-//     transcript read-only, a line saying where it is open, and Continue here, which works once that
-//     process has ended.
+//   - a session running in Diri 1.0: the row is that live terminal (d1_holder.odin);
+//   - a process in another app (a Terminal tab): nothing starts. The pane is a terminal holding
+//     the conversation so far and one line saying where it runs; new turns appear as they are
+//     written, and the conversation starts here by itself when that process ends.
 // Live = a Claude session file (~/.claude/sessions/<pid>.json, checked against the process start
 // time) or a process whose argv carries the id after --resume / --session-id / resume. Processes
 // under this app or its daemon (same executable name) count as Diri Odin's own.
@@ -18,14 +19,16 @@ package diri
 // the shown row's pane says how many copies run and offers to close the others.
 //
 // Cost: the scan runs only when a resume would start (a click), ~1 ms per 100 processes. A
-// read-only pane on screen checks its process with kill(pid, 0) once a second. Nothing per frame
-// otherwise beyond an int compare.
+// read-only pane waits for its process's exit and its transcript's writes (dispatch sources), so
+// it does nothing while the other process is quiet. Nothing per frame otherwise beyond an int
+// compare.
 
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/darwin"
 import "core:sys/posix"
 
@@ -61,7 +64,7 @@ Dup_View :: struct {
 	app_buf:    [48]u8,
 	app_len:    int,
 	next_check: f32,
-	ended:      bool, // nothing outside runs the conversation any more: Continue here works
+	ended:      bool, // nothing outside runs the conversation any more
 	loading:    bool,
 	lines:      [dynamic]Dup_Line,
 	gen:        u32, // a load job lands only on the view it was started for
@@ -75,11 +78,13 @@ Dup_View :: struct {
 	size:       i64,    // file size at the last read
 	why:        Dup_Why,
 	dropped:    bool,   // older turns than DUP_MAX_MSGS were left out
-	back:       f32,    // scrolled up from the newest turn, in points (0 = follows new turns)
-	heights:    [dynamic]f32, // per turn at h_w; -1 = not measured
-	h_w:        f32,
-	body_r:     Rect,   // last drawn transcript area (wheel events)
-	drawn:      u64,    // g_dup.frame it was last drawn in
+	ts:         ^Term_Session, // the pane: no process, only the conversation so far
+	stale:      bool,   // `ts` must be filled again
+	fill_cols:  int,    // the width it was filled for
+	watch:      i64,    // exit of the process + writes to the transcript (platform_macos.m)
+	watch_pid:  i32,
+	watch_file: bool,
+	fired:      i32,    // atomic, set by the watch: 1 = the process ended, 2 = the transcript grew
 }
 
 Dup_State :: struct {
@@ -87,8 +92,6 @@ Dup_State :: struct {
 	last_count:   int,
 	redirect_buf: [64]u8, // a row to show instead of the one that was about to start a copy
 	redirect_len: int,
-	cont_r:       Rect, // last frame's Continue here (read-only pane)
-	cont_agent:   int,
 	close_r:      Rect, // last frame's Close the other copy (copies band)
 	close_agent:  int,
 	list_busy:    bool,
@@ -97,7 +100,6 @@ Dup_State :: struct {
 	running_len:  [MAX_AGENTS]u8,
 	running_n:    int,
 	gen_seq:      u32,
-	frame:        u64,
 }
 
 g_dup: Dup_State
@@ -105,6 +107,16 @@ g_dup_claude_home: string // tests: where ~/.claude lives
 g_dup_self_exe: string    // tests: executable name that counts as Diri Odin's own
 g_dup_codex_home: string  // tests: where ~/.codex lives
 g_dup_sync_load: bool     // tests: transcript loads run inline
+g_dup_no_start: bool      // tests: an ended conversation isn't started here
+
+foreign import dup_platform "platform_macos.a"
+@(default_calling_convention = "c")
+foreign dup_platform {
+	// Sets bits of *fired (1 = `pid` exited, 2 = `path` was written, replaced or removed) and asks
+	// for a frame. 0 = nothing to watch.
+	diri_os_end_watch_start :: proc(pid: i32, path: cstring, fired: ^i32) -> i64 ---
+	diri_os_end_watch_stop  :: proc(watch: i64) ---
+}
 
 // ── Detection ─────────────────────────────────────────────────────────────────
 
@@ -477,8 +489,7 @@ dup_resume_blocks_spawn :: proc(app: ^App_State, idx: int, resume_id: string) ->
 	if len(resume_id) == 0 || !dup_agent_resumes(a.term_agent) || !dup_id_ok(resume_id) do return false
 	if a.dup_ext_pid > 0 {
 		if dup_pid_alive(a.dup_ext_pid) do return true
-		if v := dup_view_find(agent_id(a)); v != nil && !v.ended do return true // Continue here decides
-		a.dup_ext_pid = 0
+		a.dup_ext_pid = 0 // it ended: look again
 	}
 	fresh := a.dterm_id_len == 0 // no daemon terminal yet: this would start a new process
 	if fresh {
@@ -490,7 +501,15 @@ dup_resume_blocks_spawn :: proc(app: ^App_State, idx: int, resume_id: string) ->
 			return true
 		}
 	}
+	if d1h_row_attaches(a) do return false // the same live terminal, not a second process
 	live := dup_scan_live(resume_id)
+	// The other process may be a Diri 1.0 session this row doesn't know yet.
+	if live.other_pid > 0 {
+		if sid := d1h_sid_for_pid(d1h_dir(), live.other_pid); len(sid) > 0 && len(g_dterm_sock) > 0 {
+			a.d1_sid_len = copy(a.d1_sid_buf[:], sid)
+			return false
+		}
+	}
 	// A row with a daemon terminal reattaches; its own process counts as Diri Odin's. It only
 	// starts one when none runs, so it is held back when only another app runs the conversation.
 	if live.other_pid > 0 && (fresh || live.odin_pid == 0) {
@@ -525,8 +544,9 @@ dup_lines_free :: proc(lines: ^[dynamic]Dup_Line) {
 
 @(private = "file")
 dup_view_free :: proc(v: ^Dup_View) {
+	if v.watch != 0 do diri_os_end_watch_stop(v.watch)
+	if v.ts != nil do term_session_destroy(v.ts)
 	dup_lines_free(&v.lines)
-	delete(v.heights)
 	delete(v.path)
 	v^ = {} // gen 0: a job still running for this view is dropped when it lands
 }
@@ -555,7 +575,29 @@ dup_view_open :: proc(a: ^Agent_Thread, resume_id, app_label: string) {
 	v.agent = a.term_agent
 	v.resume_len = copy(v.resume_buf[:], resume_id)
 	v.cwd_len = copy(v.cwd_buf[:], string(a.term_cwd_buf[:a.term_cwd_len]))
+	if v.ts == nil do v.ts = term_session_create(96, 30, g_app.dark_mode)
+	v.stale = true
+	dup_watch(v, a.dup_ext_pid)
 	if len(v.path) == 0 && !v.loading do dup_view_load(v)
+}
+
+// Watches the process and, once found, the transcript file.
+@(private = "file")
+dup_watch :: proc(v: ^Dup_View, pid: i32) {
+	has_file := len(v.path) > 0
+	if v.watch != 0 && v.watch_pid == pid && v.watch_file == has_file do return
+	if v.watch != 0 do diri_os_end_watch_stop(v.watch)
+	v.watch = diri_os_end_watch_start(pid, has_file ? strings.clone_to_cstring(v.path, context.temp_allocator) : nil, &v.fired)
+	v.watch_pid, v.watch_file = pid, has_file
+	if !dup_pid_alive(pid) do sync.atomic_or(&v.fired, 1) // gone before the watch
+	if has_file do sync.atomic_or(&v.fired, 2) // written between the read and the watch
+}
+
+// The terminal the pane of row `a` shows while another app runs the conversation.
+dup_view_term :: proc(a: ^Agent_Thread) -> ^Term_Session {
+	if a.dup_ext_pid <= 0 do return nil
+	v := dup_view_find(agent_id(a))
+	return v != nil ? v.ts : nil
 }
 
 // ~/.claude/projects/<dir> for a cwd: every character but a letter or digit becomes '-'.
@@ -752,20 +794,12 @@ dup_load_apply :: proc(job: ^Dup_Load_Job) -> (changed: bool) {
 		if len(v.path) == 0 && len(job.path) > 0 do v.path = strings.clone(job.path)
 		if job.restart {
 			dup_lines_free(&v.lines)
-			clear(&v.heights)
 			v.dropped = false
 		}
 		if !job.same && job.why == .None {
 			added := false
 			for l in job.lines {
-				before := len(v.lines)
-				last := before > 0 ? len(v.lines[before - 1].text) : 0
-				if dup_lines_push(&v.lines, l.user, l.text) {
-					v.dropped = true
-					if len(v.heights) > 0 do ordered_remove(&v.heights, 0)
-				}
-				// A reply that grew is measured again.
-				if len(v.lines) == before && before > 0 && len(v.lines[before - 1].text) != last && before - 1 < len(v.heights) do v.heights[before - 1] = -1
+				v.dropped |= dup_lines_push(&v.lines, l.user, l.text)
 				added = true
 			}
 			v.dropped |= job.dropped
@@ -775,6 +809,7 @@ dup_load_apply :: proc(job: ^Dup_Load_Job) -> (changed: bool) {
 		v.why = job.why
 		if v.why == .None && len(v.lines) == 0 do v.why = .No_Messages
 		changed |= v.why != prev_why || len(v.lines) == 0
+		if changed do v.stale = true
 	}
 	dup_lines_free(&job.lines)
 	delete(job.id)
@@ -787,7 +822,7 @@ dup_load_apply :: proc(job: ^Dup_Load_Job) -> (changed: bool) {
 // ── Per frame ─────────────────────────────────────────────────────────────────
 
 dup_resume_tick :: proc(app: ^App_State) {
-	g_dup.cont_r, g_dup.close_r = {}, {}
+	g_dup.close_r = {}
 	if app.agent_count != g_dup.last_count {
 		g_dup.last_count = app.agent_count
 		dup_resume_reconcile(app)
@@ -797,72 +832,117 @@ dup_resume_tick :: proc(app: ^App_State) {
 		g_dup.redirect_len = 0
 		if j := find_agent_idx_by_id(app, id); j >= 0 do select_agent(app, j)
 	}
-	g_dup.frame += 1
-	// Read-only panes on screen, once a second: new lines in the transcript (read off the main
-	// thread), and has the other process ended?
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if a.dup_ext_pid <= 0 || !is_agent_visible(app, i) do continue
 		v := dup_view_find(agent_id(a))
 		if v == nil do continue
-		if app.elapsed_sec < v.next_check {
-			diri_os_request_render_after(f64(v.next_check - app.elapsed_sec) * 1000 + 1)
+		if sync.atomic_load(&v.fired) & 2 != 0 && !v.loading {
+			if app.elapsed_sec < v.next_check { // written in bursts: at most twice a second
+				diri_os_request_render_after(f64(v.next_check - app.elapsed_sec) * 1000 + 1)
+			} else {
+				v.next_check = app.elapsed_sec + 0.5
+				sync.atomic_and(&v.fired, ~i32(2))
+				dup_view_load(v)
+				dup_watch(v, a.dup_ext_pid)
+			}
+		}
+		if sync.atomic_load(&v.fired) & 1 == 0 || dup_pid_alive(a.dup_ext_pid) {
+			if !v.watch_file && len(v.path) > 0 do dup_watch(v, a.dup_ext_pid)
+			if v.stale || (v.ts != nil && v.fill_cols != v.ts.primary.cols) do dup_fill_term(app, v)
 			continue
 		}
-		v.next_check = app.elapsed_sec + 1
-		diri_os_request_render_after(1001)
-		dup_view_load(v)
-		if v.ended || dup_pid_alive(a.dup_ext_pid) do continue
 		live := dup_scan_live(string(a.term_resume_buf[:a.term_resume_len]))
-		if live.other_pid > 0 {
+		if live.other_pid > 0 { // opened again elsewhere meanwhile
 			a.dup_ext_pid = live.other_pid
-		} else {
-			v.ended = true
+			sync.atomic_and(&v.fired, ~i32(1))
+			dup_watch(v, live.other_pid)
+			v.app_len = copy(v.app_buf[:], string(live.app_buf[:live.app_len]))
+			v.stale = true
+			continue
 		}
+		v.ended = true
+		if g_dup_no_start do continue
+		// It ended: the conversation goes on here.
+		a.dup_ext_pid = 0
+		dup_view_free(v)
+		_ = ensure_terminal_spawned(app, i)
+		diri_os_request_render()
 	}
 }
 
-// "Continue here": the other process has ended; start the conversation in this pane.
-dup_continue_here :: proc(app: ^App_State, idx: int) {
-	if idx < 0 || idx >= app.agent_count do return
-	a := &app.agents[idx]
-	v := dup_view_find(agent_id(a))
-	if v == nil || !v.ended do return
-	a.dup_ext_pid = 0
-	dup_view_free(v)
-	_ = ensure_terminal_spawned(app, idx) // checks again: blocked again if it opened elsewhere meanwhile
-	diri_os_request_render()
+// Writes the conversation into the pane's terminal: prompts after "> ", replies as they are, and
+// last one dim line about where it runs.
+@(private = "file")
+dup_fill_term :: proc(app: ^App_State, v: ^Dup_View) {
+	old := v.ts
+	if old == nil do return
+	ts := term_session_create(old.primary.cols, old.primary.rows, app.dark_mode)
+	back := old.scroll_offset
+	ts.cursor_visible = false
+	sb := strings.builder_make(context.temp_allocator)
+	loc := app.locale
+	// Lines break between words at the pane's width; control characters never get through.
+	put :: proc(sb: ^strings.Builder, txt: string, cols: int, at := 0) {
+		col := at
+		text := txt
+		for word in strings.split_after_iterator(&text, " ") {
+			w := 0
+			for r in word {
+				if r == '\n' do break
+				w += term_rune_width(r)
+			}
+			if word[len(word) - 1] == ' ' do w -= 1
+			if col > 0 && col + w > cols {
+				strings.write_string(sb, "\r\n")
+				col = 0
+			}
+			for r in word {
+				switch {
+				case r == '\n':
+					strings.write_string(sb, "\r\n")
+					col = 0
+				case r == '\t':
+					strings.write_string(sb, "    ")
+					col += 4
+				case r < 0x20 || (r >= 0x7f && r < 0xa0):
+				case r == ' ' && col >= cols: // the break takes the space's place
+				case:
+					strings.write_rune(sb, r)
+					col += term_rune_width(r)
+					if col > cols do col -= cols // a word longer than a line
+				}
+			}
+		}
+	}
+	cols := ts.primary.cols
+	if v.dropped do fmt.sbprintf(&sb, "\x1b[2m%s\x1b[0m\r\n\r\n", fmt.tprintf(dstr(loc, .Older), len(v.lines)))
+	for l in v.lines {
+		strings.write_string(&sb, l.user ? "\x1b[1m> " : "")
+		put(&sb, l.text, cols, l.user ? 2 : 0)
+		strings.write_string(&sb, "\x1b[0m\r\n\r\n")
+	}
+	if len(v.lines) == 0 && !v.loading && (v.why != .None || v.size > 0) {
+		strings.write_string(&sb, "\x1b[2m")
+		put(&sb, dup_why_text(loc, v), cols)
+		strings.write_string(&sb, "\x1b[0m\r\n\r\n")
+	}
+	where_ := string(v.app_buf[:v.app_len])
+	strings.write_string(&sb, "\x1b[2m")
+	put(&sb, len(where_) > 0 ? fmt.tprintf(dstr(loc, .Running_In), where_) : dstr(loc, .Running_Elsewhere), cols)
+	strings.write_string(&sb, "\x1b[0m\x1b[?25l")
+	term_feed(ts, transmute([]u8)strings.to_string(sb), app.elapsed_sec)
+	ts.scroll_offset = back > 0 ? clamp(back, 0, len(ts.sb_lines)) : back
+	v.ts = ts
+	term_session_destroy(old)
+	v.stale = false
+	v.fill_cols = cols
 }
 
 dup_resume_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	if app.beh.overlay_count > 0 do return false
-	if g_dup.cont_r.w > 0 && rect_contains(g_dup.cont_r, x, y) {
-		dup_continue_here(app, g_dup.cont_agent)
-		return true
-	}
 	if g_dup.close_r.w > 0 && rect_contains(g_dup.close_r, x, y) {
 		dup_close_extras(app, g_dup.close_agent)
-		return true
-	}
-	return false
-}
-
-// Wheel over a read-only transcript. dy > 0 shows older turns.
-dup_resume_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
-	if app.beh.overlay_count > 0 do return false
-	for &v in g_dup.views {
-		if !v.used || v.drawn + 1 < g_dup.frame || !rect_contains(v.body_r, x, y) do continue
-		v.back = max(0, v.back + dy)
-		sm := size_metrics(app.size_tier)
-		// Not past the oldest turn: measure up to where the scroll would reach.
-		total := DUP_PAD_BOTTOM + DUP_PAD_TOP
-		for i := len(v.lines) - 1; i >= 0; i -= 1 {
-			total += dup_line_h(&v, i, v.h_w, sm)
-			if total >= v.back + v.body_r.h do break
-		}
-		if v.dropped do total += DUP_OLDER_H
-		v.back = clamp(v.back, 0, max(0, total - v.body_r.h))
-		diri_os_request_render()
 		return true
 	}
 	return false
@@ -871,12 +951,8 @@ dup_resume_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 // ── Drawing ───────────────────────────────────────────────────────────────────
 
 Dup_Str :: enum u8 {
-	Running_In,        // "Running in %s"
+	Running_In,        // "Running in %s. …" (the app)
 	Running_Elsewhere,
-	Ended_In,          // "Ended in %s"
-	Ended_Elsewhere,
-	Continue_Here,
-	Loading,
 	Not_Found,         // "… No file for it in %s."
 	Unreadable,
 	Unsupported,       // "… %s transcripts can't be read here."
@@ -889,12 +965,8 @@ Dup_Str :: enum u8 {
 
 DUP_STRINGS := [Locale][Dup_Str]string{
 	.EN = {
-		.Running_In = "Running in %s",
-		.Running_Elsewhere = "Running in another app",
-		.Ended_In = "Ended in %s",
-		.Ended_Elsewhere = "Ended in the other app",
-		.Continue_Here = "Continue here",
-		.Loading = "Loading…",
+		.Running_In = "Running in %s. When it ends there, it continues here.",
+		.Running_Elsewhere = "Running in another app. When it ends there, it continues here.",
 		.Not_Found = "Couldn't find this conversation's history. No file for it in %s.",
 		.Unreadable = "Couldn't find this conversation's history. Its file can't be read.",
 		.Unsupported = "Couldn't find this conversation's history. %s transcripts can't be read here.",
@@ -905,12 +977,8 @@ DUP_STRINGS := [Locale][Dup_Str]string{
 		.Close_Others = "Close the other %d copies",
 	},
 	.ES = {
-		.Running_In = "En marcha en %s",
-		.Running_Elsewhere = "En marcha en otra app",
-		.Ended_In = "Terminada en %s",
-		.Ended_Elsewhere = "Terminada en la otra app",
-		.Continue_Here = "Continuar aquí",
-		.Loading = "Cargando…",
+		.Running_In = "En marcha en %s. Cuando termine allí, continuará aquí.",
+		.Running_Elsewhere = "En marcha en otra app. Cuando termine allí, continuará aquí.",
 		.Not_Found = "No se encontró el historial de esta conversación. No hay ningún archivo en %s.",
 		.Unreadable = "No se encontró el historial de esta conversación. Su archivo no se puede leer.",
 		.Unsupported = "No se encontró el historial de esta conversación. Aquí no se pueden leer transcripciones de %s.",
@@ -921,12 +989,8 @@ DUP_STRINGS := [Locale][Dup_Str]string{
 		.Close_Others = "Cerrar las otras %d copias",
 	},
 	.ZH = {
-		.Running_In = "正在 %s 中运行",
-		.Running_Elsewhere = "正在其他应用中运行",
-		.Ended_In = "已在 %s 中结束",
-		.Ended_Elsewhere = "已在其他应用中结束",
-		.Continue_Here = "在此继续",
-		.Loading = "正在载入…",
+		.Running_In = "正在 %s 中运行。在那里结束后会在此继续。",
+		.Running_Elsewhere = "正在其他应用中运行。在那里结束后会在此继续。",
 		.Not_Found = "找不到此对话的记录。%s 中没有它的文件。",
 		.Unreadable = "找不到此对话的记录。它的文件无法读取。",
 		.Unsupported = "找不到此对话的记录。此处无法读取 %s 的记录。",
@@ -944,19 +1008,11 @@ dstr :: proc(loc: Locale, id: Dup_Str) -> string {
 
 DUP_BAND_H :: f32(40)
 
-// The pane of terminal row `ai`. handled = the read-only view was drawn (no terminal). Otherwise
-// `grid` is where the terminal goes (below the copies band when there is one).
-dup_resume_pane :: proc(dl: ^Draw_List, app: ^App_State, ai: int, vp: Rect, th: ^Theme) -> (grid: Rect, handled: bool) {
+// Where the terminal of row `ai` goes: below the copies band when there is one.
+dup_resume_pane :: proc(dl: ^Draw_List, app: ^App_State, ai: int, vp: Rect, th: ^Theme) -> (grid: Rect) {
 	grid = vp
 	if ai < 0 || ai >= app.agent_count do return
-	a := &app.agents[ai]
-	if a.dup_ext_pid > 0 {
-		if v := dup_view_find(agent_id(a)); v != nil {
-			dup_draw_view(dl, app, ai, v, vp, th)
-			return vp, true
-		}
-	}
-	if a.dup_copies > 1 && vp.h > DUP_BAND_H * 3 {
+	if app.agents[ai].dup_copies > 1 && vp.h > DUP_BAND_H * 3 {
 		dup_draw_copies_band(dl, app, ai, Rect{vp.x, vp.y, vp.w, DUP_BAND_H}, th)
 		grid = Rect{vp.x, vp.y + DUP_BAND_H, vp.w, vp.h - DUP_BAND_H}
 	}
@@ -990,33 +1046,6 @@ dup_draw_copies_band :: proc(dl: ^Draw_List, app: ^App_State, ai: int, band: Rec
 	g_dup.close_agent = ai
 }
 
-DUP_PAD_TOP :: f32(20)
-DUP_PAD_BOTTOM :: f32(20)
-DUP_OLDER_H :: f32(36)
-DUP_USER_LH :: f32(20)
-
-// Height of turn `i` at column width `col_w`, cached until the width changes.
-@(private = "file")
-dup_line_h :: proc(v: ^Dup_View, i: int, col_w: f32, sm: Size_Metrics) -> f32 {
-	if v.h_w != col_w {
-		clear(&v.heights)
-		v.h_w = col_w
-	}
-	for len(v.heights) < len(v.lines) do append(&v.heights, -1)
-	if v.heights[i] >= 0 do return v.heights[i]
-	l := v.lines[i]
-	h: f32
-	if l.user {
-		_, th_h := user_text_measure(l.text, max(60.0, user_bubble_max_w(col_w) - 28.0), sm.body_pt, DUP_USER_LH)
-		h = th_h + 18.0 + USER_TURN_GAP
-	} else {
-		th: Theme
-		h = words_layout_or_draw_metal(nil, l.text, false, 0, 0, col_w, sm, &th, false, "", "", -1, -1, true) + 8.0 + USER_TURN_GAP
-	}
-	v.heights[i] = h
-	return h
-}
-
 @(private = "file")
 dup_why_text :: proc(loc: Locale, v: ^Dup_View) -> string {
 	switch v.why {
@@ -1030,78 +1059,4 @@ dup_why_text :: proc(loc: Locale, v: ^Dup_View) -> string {
 		return fmt.tprintf(dstr(loc, .Unsupported), tui_agent_display_name(v.agent))
 	}
 	return ""
-}
-
-@(private = "file")
-dup_draw_view :: proc(dl: ^Draw_List, app: ^App_State, ai: int, v: ^Dup_View, vp: Rect, th: ^Theme) {
-	loc := app.locale
-	where_ := string(v.app_buf[:v.app_len])
-	line: string
-	if v.ended {
-		line = len(where_) > 0 ? fmt.tprintf(dstr(loc, .Ended_In), where_) : dstr(loc, .Ended_Elsewhere)
-	} else {
-		line = len(where_) > 0 ? fmt.tprintf(dstr(loc, .Running_In), where_) : dstr(loc, .Running_Elsewhere)
-	}
-	pt: f32 = 12.5
-	bh: f32 = 28
-	cont := dstr(loc, .Continue_Here)
-	bw := measure_text(cont, pt, .Regular) + 28
-	band := Rect{vp.x, vp.y + vp.h - TERM_END_BAND_H, vp.w, TERM_END_BAND_H}
-	draw_rect(dl, Rect{band.x, band.y, band.w, 1}, th.border)
-	br := Rect{band.x + band.w - 12 - bw, band.y + (band.h - bh) * 0.5, bw, bh}
-	draw_text_ellipsized(dl, line, band.x + 16, band, max(0, br.x - band.x - 28), pt, th.text_secondary, .Regular)
-	dup_button(dl, br, cont, v.ended, th)
-	if v.ended {
-		g_dup.cont_r = br
-		g_dup.cont_agent = ai
-	}
-
-	// Transcript, newest at the bottom, read-only, drawn like the chat: prompts in bubbles on the
-	// right, replies as Markdown on the column.
-	body := Rect{vp.x, vp.y, vp.w, max(0, band.y - vp.y)}
-	v.body_r = body
-	v.drawn = g_dup.frame
-	col_x, col_w := chat_lane_column(body.x, body.w, CHAT_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN)
-	if col_w < 80 do return
-	old := clip_push(dl, body)
-	defer dl.clip = old
-	if len(v.lines) == 0 {
-		msg := v.loading || (v.why == .None && v.size == 0) ? dstr(loc, .Loading) : dup_why_text(loc, v)
-		if measure_text(msg, pt, .Regular) <= col_w {
-			draw_text_center(dl, msg, Rect{body.x, body.y + body.h * 0.5 - 10, body.w, 20}, pt, th.text_muted, .Regular)
-		} else {
-			_ = draw_text_wrapped(dl, msg, col_x, body.y + body.h * 0.5 - 18, col_w, pt, 18, th.text_muted, .Regular)
-		}
-		return
-	}
-	sm := size_metrics(app.size_tier)
-	if v.h_w != col_w do v.back = 0 // reflowed: back to the newest turn
-	y := body.y + body.h - DUP_PAD_BOTTOM + v.back
-	max_bw := user_bubble_max_w(col_w)
-	i := len(v.lines) - 1
-	for ; i >= 0; i -= 1 {
-		h := dup_line_h(v, i, col_w, sm)
-		top := y - h
-		if top > body.y + body.h {
-			y = top
-			continue
-		}
-		if y < body.y do break
-		l := v.lines[i]
-		if l.user {
-			used_w, th_h := user_text_measure(l.text, max(60.0, max_bw - 28.0), sm.body_pt, DUP_USER_LH)
-			bub_w := min(max_bw, max(used_w + 28.0, 56.0))
-			r := Rect{col_x + col_w - bub_w, top, bub_w, th_h + 18.0}
-			draw_surface(dl, r, 2, USER_BUBBLE_R, th, 0)
-			u_clip := clip_push(dl, r)
-			_, _ = user_text_layout(dl, l.text, r.x + 14, r.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, DUP_USER_LH, th.text, th)
-			dl.clip = u_clip
-		} else {
-			_ = words_layout_or_draw_metal(dl, l.text, false, col_x, top, col_w, sm, th, false, "", "", -1, -1, true)
-		}
-		y = top
-	}
-	if i < 0 && v.dropped && y - DUP_OLDER_H >= body.y - DUP_OLDER_H {
-		draw_text(dl, fmt.tprintf(dstr(loc, .Older), len(v.lines)), col_x, y - DUP_OLDER_H + 14, 12, th.text_muted, .Regular)
-	}
 }

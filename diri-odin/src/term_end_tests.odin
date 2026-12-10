@@ -149,6 +149,7 @@ term_end_test_zdotdir :: proc "contextless" () {
 @(test)
 test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
 	// ZDOTDIR is set before any test thread starts (term_end_test_zdotdir).
+	g_term_parse_deadline = {} // a test that ran app frames on this thread leaves its last one
 	ts := term_session_create(80, 24)
 	if !testing.expect(t, term_session_spawn(ts, .Shell, "/tmp")) do return
 	app := one_term_app(ts)
