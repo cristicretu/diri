@@ -1895,11 +1895,11 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 		buf: [TERM_PARSE_SLICE]u8
 		probed := false
 		for {
-			if term_parse_budget_spent() {
+			if got_data && term_parse_budget_spent() { // the first slice is always read
 				if diri_os_fd_pending(ts.master_fd) > 0 do diri_os_request_render() // parse the rest next frame
 				break
 			}
-			n := term_pty_read(ts.master_fd, buf[:])
+			n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
 			if n > 0 {
 				term_feed(ts, buf[:n], now_sec)
 				got_data = true
