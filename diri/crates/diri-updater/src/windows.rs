@@ -128,6 +128,8 @@ pub fn running_config(current: &str) -> Result<UpdaterConfig> {
         // name macOS archives, so both channels read the Windows feed.
         nightly_feed_url: feed_url.clone(),
         feed_url,
+        feed_v2_url: None,
+        architecture: crate::bundle::Architecture::of_this_machine(),
         releases_host: crate::RELEASES_HOST.to_owned(),
         mirror: None,
         current_version,

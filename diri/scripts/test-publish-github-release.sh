@@ -107,6 +107,8 @@ grep -q 'release create' "${state_dir}/calls.log" \
     || fail "new release was not created"
 grep -q -- '--target 0123456789abcdef0123456789abcdef01234567' "${state_dir}/calls.log" \
     || fail "new release was not pinned to the reviewed source commit"
+grep -q -- '--latest ' "${state_dir}/calls.log" \
+    || fail "new release did not claim releases/latest"
 if grep -q -- '--clobber' "${state_dir}/calls.log"; then
     fail "publisher exposed a clobber path"
 fi

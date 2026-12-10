@@ -147,6 +147,7 @@
   "settings.updates.linux_unsupported": "Usa el paquete instalado o descarga una versión de Linux más reciente desde GitHub",
   "settings.updates.loading_releases": "Cargando versiones desde GitHub…",
   "settings.updates.lookup_stopped": "La consulta de versión se detuvo inesperadamente",
+  "settings.updates.needs_apple_silicon": "diri {version} necesita un Mac con chip de Apple",
   "settings.updates.not_checked": "Aún sin comprobar",
   "settings.updates.off": "Actualizaciones desactivadas en esta compilación",
   "settings.updates.off_reason": "Actualizaciones desactivadas — {reason}",

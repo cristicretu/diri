@@ -124,8 +124,9 @@ if [ "${NIGHTLY_STAGE:-}" != build ]; then
     fi
     log "Nightly source: $COMMIT $(git -C "$MAIN_REPO" log -1 --format=%s "$COMMIT")"
 
+    # Tags from v2 on belong to the successor app, which shares this repository.
     # Right after a release nothing on main is newer than the stable build.
-    LATEST_TAG="$(git -C "$MAIN_REPO" tag -l "v*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -1 || true)"
+    LATEST_TAG="$(git -C "$MAIN_REPO" tag -l "v*" | grep -E "^v[01]\.[0-9]+\.[0-9]+$" | sort -V | tail -1 || true)"
     if [ -n "$LATEST_TAG" ] && [ "${NIGHTLY_FORCE:-0}" != 1 ] \
         && git -C "$MAIN_REPO" merge-base --is-ancestor "$COMMIT" "$LATEST_TAG"; then
         log "Stable $LATEST_TAG already contains $COMMIT; nothing to do (NIGHTLY_FORCE=1 rebuilds)"
@@ -191,7 +192,7 @@ fi
 
 # X.Y.Z: the release after the newest stable tag, or main's own version if a
 # bump already moved it further.
-LATEST_TAG="$(git -C "$ROOT" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+LATEST_TAG="$(git -C "$ROOT" tag -l 'v*' | grep -E '^v[01]\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
 CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$MANIFEST" | head -1)"
 BASE="$(python3 - "${LATEST_TAG#v}" "$CARGO_VERSION" <<'PY'
 import sys

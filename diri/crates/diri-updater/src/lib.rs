@@ -57,6 +57,15 @@ pub const RELEASES_HOST: &str = "github.com";
 /// URL that always resolves to the newest one.
 pub const DEFAULT_FEED_URL: &str =
     "https://github.com/cristicretu/diri/releases/latest/download/appcast.json";
+/// The feed this app reads first: rows may list `architectures`, so it can
+/// carry builds that not every Mac runs. [`DEFAULT_FEED_URL`] cannot, because
+/// apps from before 0.12 ignore the field.
+///
+/// An asset on the rolling `updates` prerelease rather than on `latest`: two
+/// release lines share this repository, and whichever one published last owns
+/// `latest`. The feed must not move with it.
+pub const FEED_V2_URL: &str =
+    "https://github.com/cristicretu/diri/releases/download/updates/appcast-v2.json";
 /// The nightly channel's feed: an asset on the rolling `nightly` prerelease,
 /// which GitHub's `latest` alias never resolves to, so stable installs (and
 /// builds that predate channels) cannot see it.
@@ -151,6 +160,12 @@ fn parse_release_notes(body: &str) -> Result<ReleaseNotes> {
 pub struct UpdaterConfig {
     /// The stable channel's feed.
     pub feed_url: String,
+    /// The architecture-aware feed, read before `feed_url`, which answers only
+    /// when this one does not exist. `None` where there is none to read:
+    /// Windows, and any staging feed.
+    pub feed_v2_url: Option<String>,
+    /// This machine's CPU. Releases that do not list it are never offered.
+    pub architecture: bundle::Architecture,
     /// The nightly channel's feed. Never mirrored.
     pub nightly_feed_url: String,
     /// Host every archive URL in the feed must name; [`RELEASES_HOST`] outside
@@ -210,6 +225,8 @@ impl UpdaterConfig {
             Err(_) => Some(Mirror::default()),
         };
         Ok(Self {
+            feed_v2_url: feed_override.is_none().then(|| FEED_V2_URL.to_owned()),
+            architecture: bundle::Architecture::of_this_machine(),
             // An explicit override is a staging feed and wins on both channels.
             nightly_feed_url: feed_override
                 .clone()
@@ -272,6 +289,8 @@ pub struct Updater {
     prefer_mirror: AtomicBool,
     /// Following [`UpdateChannel::Nightly`]; switchable while running.
     nightly: AtomicBool,
+    /// See [`Updater::needs_apple_silicon`].
+    needs_apple_silicon: Mutex<Option<String>>,
 }
 
 impl Updater {
@@ -287,6 +306,7 @@ impl Updater {
             last_source: Mutex::new(None),
             prefer_mirror: AtomicBool::new(false),
             nightly: AtomicBool::new(false),
+            needs_apple_silicon: Mutex::new(None),
         }
     }
 
@@ -340,17 +360,94 @@ impl Updater {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
     }
 
-    /// Reads the feed from GitHub, or from the mirror when GitHub's route
-    /// fails or has not answered within the hedge delay.
+    /// Reads the current channel's feed and drops what this Mac cannot run.
     fn fetch_feed(&self) -> Result<Feed> {
         let channel = self.channel();
         let (feed_url, feed_mirror) = self.feed_route();
+        let v2 = self.config.feed_v2_url.as_deref();
+        let feed = match (channel, v2) {
+            (UpdateChannel::Stable, Some(v2)) => {
+                let (feed, report) = self.fetch_route(v2, feed_mirror.map(Mirror::feed_v2_url));
+                // "Not there" from either route: not published yet, or a
+                // mirror that does not serve it yet. The old feed answers
+                // instead; it only ever lists universal builds.
+                let missing =
+                    [report.github_error, report.mirror_error].contains(&Some("not_found"));
+                if feed.is_err() && missing {
+                    self.fetch_route(feed_url, feed_mirror.map(Mirror::feed_url))
+                        .0
+                } else {
+                    feed
+                }
+            }
+            _ => {
+                self.fetch_route(feed_url, feed_mirror.map(Mirror::feed_url))
+                    .0
+            }
+        };
+        let mut feed = feed?.for_channel(channel);
+        if channel == UpdateChannel::Nightly
+            && let Some(v2) = v2
+        {
+            // Nightlies only lead up to releases of their own major version,
+            // so a newer major would otherwise never reach this channel. Best
+            // effort: the nightly feed alone is still a good answer.
+            let later = self.http.fetch_text_once(v2).ok();
+            if let Some(later) = later.and_then(|body| Feed::parse(&body).ok()) {
+                let major = self.config.current_version.major;
+                feed.releases.extend(
+                    later
+                        .for_channel(UpdateChannel::Stable)
+                        .releases
+                        .into_iter()
+                        .filter(|release| {
+                            release
+                                .parsed_version()
+                                .is_some_and(|version| version.major > major)
+                        }),
+                );
+            }
+        }
+        let architecture = self.config.architecture;
+        let out_of_reach = (architecture == bundle::Architecture::X86_64)
+            .then(|| {
+                feed.newest_needing_apple_silicon(Eligibility {
+                    current: self.config.current_version,
+                    system: bundle::system_version(),
+                    skipped: None,
+                })
+                .map(|release| release.version.clone())
+            })
+            .flatten();
+        *self
+            .needs_apple_silicon
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = out_of_reach;
+        Ok(feed.for_architecture(architecture))
+    }
+
+    /// The newest release, when the last feed read had one that only runs on
+    /// Apple silicon and this is an Intel Mac.
+    pub fn needs_apple_silicon(&self) -> Option<String> {
+        self.needs_apple_silicon
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Reads one feed from GitHub, or from the mirror when GitHub's route
+    /// fails or has not answered within the hedge delay.
+    fn fetch_route(
+        &self,
+        feed_url: &str,
+        mirror_url: Option<String>,
+    ) -> (Result<Feed>, SourceReport) {
         let github = {
             let http = self.http.clone();
             let url = feed_url.to_owned();
             // With a mirror to fall back to, the mirror is the retry: a
             // second try at a blocked GitHub would only delay it.
-            let retry = feed_mirror.is_none();
+            let retry = mirror_url.is_none();
             move || {
                 if retry {
                     http.fetch_text(&url)
@@ -359,19 +456,18 @@ impl Updater {
                 }
             }
         };
-        let mirror = feed_mirror.map(|mirror| {
+        let mirror = mirror_url.map(|url| {
             let http = self.http.clone();
-            let url = mirror.feed_url();
             move || http.fetch_text(&url)
         });
         let (body, report) = mirror::race(github, mirror, self.hedge_after);
         self.note_source(report);
-        let body = body?;
-        self.prefer_mirror
-            .store(report.source == Source::Mirror, Ordering::Relaxed);
-        Feed::parse(&body)
-            .map(|feed| feed.for_channel(channel))
-            .map_err(|error| UpdateError::Feed(error.to_string()))
+        let feed = body.and_then(|body| {
+            self.prefer_mirror
+                .store(report.source == Source::Mirror, Ordering::Relaxed);
+            Feed::parse(&body).map_err(|error| UpdateError::Feed(error.to_string()))
+        });
+        (feed, report)
     }
 
     /// Fetches the feed and returns the release worth offering, if any.
@@ -522,6 +618,12 @@ impl Updater {
         )
     }
 
+    /// Deletes the bundle the last update replaced. The app calls this once it
+    /// has proved it runs; until then the old one is there to go back to.
+    pub fn discard_previous(&self) {
+        let _ = std::fs::remove_dir_all(install::previous_bundle(&self.config.bundle));
+    }
+
     /// Removes staging directories left behind by earlier updates. Cheap, and
     /// called at launch so a failed install does not leak a bundle-sized
     /// directory into the cache forever.
@@ -601,6 +703,8 @@ mod tests {
     fn config() -> UpdaterConfig {
         UpdaterConfig {
             feed_url: DEFAULT_FEED_URL.to_owned(),
+            feed_v2_url: Some(FEED_V2_URL.to_owned()),
+            architecture: bundle::Architecture::Arm64,
             nightly_feed_url: NIGHTLY_FEED_URL.to_owned(),
             releases_host: RELEASES_HOST.to_owned(),
             mirror: Some(Mirror::default()),
@@ -771,6 +875,9 @@ mod tests {
     fn the_default_feed_lives_on_the_pinned_host() {
         assert!(DEFAULT_FEED_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
         assert!(NIGHTLY_FEED_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
+        assert!(FEED_V2_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
+        // Two release lines publish here; `latest` follows whichever was last.
+        assert!(!FEED_V2_URL.contains("/latest/"));
     }
 
     #[test]

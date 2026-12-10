@@ -5,12 +5,13 @@ feed and release archives for people whose network cannot reach GitHub
 reliably (DNS poisoning, blocked or crawling `github.com` /
 `release-assets.githubusercontent.com`, TLS interception).
 
-It proxies exactly two things from the public GitHub release, unmodified, and
+It proxies exactly three things from the public GitHub release, unmodified, and
 caches them at the edge:
 
 | Mirror path | GitHub source | Edge TTL |
 | --- | --- | --- |
 | `/appcast.json` | `releases/latest/download/appcast.json` | 2 min |
+| `/appcast-v2.json` | `releases/download/updates/appcast-v2.json` | 2 min |
 | `/releases/download/<tag>/diri-*.zip` | `releases/download/<tag>/<file>` | 30 days |
 
 Every other path is a 404 without an upstream request, so it is not an open

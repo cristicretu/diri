@@ -7,6 +7,11 @@
 //! anything fails, so an interrupted install leaves a working app rather than
 //! a hole where one used to be.
 //!
+//! After a good swap the old bundle stays beside the new one, at
+//! [`previous_bundle`], until the new app has run. The new app may be another
+//! program than this one, so the path and the rule are a contract; see "The
+//! previous bundle" in `UPDATING.md`.
+//!
 //! The swap must be renames only: when diri exits, macOS reads the bundle at
 //! its path to decide whether the processes diri started may keep running. A
 //! path that is missing or half unpacked at that moment gets the Engine, every
@@ -146,6 +151,7 @@ fn validate_zip_limits(archive: &Path) -> Result<()> {
 
     file.seek(SeekFrom::Start(directory_offset))?;
     let mut expanded = 0_u64;
+    let mut names = Vec::new();
     for _ in 0..entries {
         let mut header = [0_u8; CENTRAL_HEADER_BYTES];
         file.read_exact(&mut header)?;
@@ -168,17 +174,15 @@ fn validate_zip_limits(archive: &Path) -> Result<()> {
                 "archive expands beyond {MAX_EXPANDED_BYTES} bytes"
             )));
         }
-        if zip_entry_is_symlink(&header) {
-            return Err(UpdateError::Integrity(
-                "archive contains a symbolic link".to_owned(),
-            ));
-        }
         let name_len = usize::from(le_u16(&header, 28));
         let extra_len = u64::from(le_u16(&header, 30));
         let entry_comment_len = u64::from(le_u16(&header, 32));
         let mut name = vec![0_u8; name_len];
         file.read_exact(&mut name)?;
-        validate_zip_entry_name(&name)?;
+        names.push((
+            validate_zip_entry_name(&name)?.to_lowercase(),
+            zip_entry_is_symlink(&header),
+        ));
         file.seek(SeekFrom::Current(
             i64::try_from(extra_len + entry_comment_len).unwrap_or(i64::MAX),
         ))?;
@@ -193,11 +197,38 @@ fn validate_zip_limits(archive: &Path) -> Result<()> {
             "archive directory contains unaccounted data".to_owned(),
         ));
     }
+    validate_zip_symlinks(&names)
+}
+
+/// Frameworks inside a bundle are built out of symbolic links, so links are
+/// allowed, but no entry may be written through one: unpacking would then
+/// follow it wherever it points. Names arrive lowercased, because the volume
+/// is usually case-insensitive. Where the links lead is checked once they are
+/// on disk, in [`validate_expanded_limits`].
+#[cfg(unix)]
+fn validate_zip_symlinks(names: &[(String, bool)]) -> Result<()> {
+    let links: std::collections::HashSet<&Path> = names
+        .iter()
+        .filter(|(_, is_link)| *is_link)
+        .map(|(name, _)| Path::new(name.as_str()))
+        .collect();
+    for (name, is_link) in names {
+        let path = Path::new(name.as_str());
+        let passes_through = path
+            .ancestors()
+            .skip(usize::from(*is_link))
+            .any(|ancestor| links.contains(ancestor));
+        if passes_through || (*is_link && !name.is_ascii()) {
+            return Err(UpdateError::Integrity(format!(
+                "archive writes through a symbolic link: {name:?}"
+            )));
+        }
+    }
     Ok(())
 }
 
 #[cfg(unix)]
-fn validate_zip_entry_name(name: &[u8]) -> Result<()> {
+fn validate_zip_entry_name(name: &[u8]) -> Result<&str> {
     let name = std::str::from_utf8(name)
         .map_err(|_| UpdateError::Integrity("archive path is not UTF-8".to_owned()))?;
     if name.is_empty() || name.contains(['\\', '\0']) {
@@ -213,7 +244,7 @@ fn validate_zip_entry_name(name: &[u8]) -> Result<()> {
             "archive path escapes staging: {name:?}"
         )));
     }
-    Ok(())
+    Ok(name)
 }
 
 #[cfg(unix)]
@@ -234,9 +265,7 @@ fn validate_expanded_limits(root: &Path) -> Result<()> {
             if file_type.is_dir() {
                 pending.push(entry.path());
             } else if file_type.is_symlink() {
-                return Err(UpdateError::Integrity(
-                    "archive expanded a symbolic link".to_owned(),
-                ));
+                validate_symlink(root, &entry.path())?;
             } else if file_type.is_file() {
                 bytes = bytes.saturating_add(entry.metadata()?.len());
                 if bytes > MAX_EXPANDED_BYTES {
@@ -248,6 +277,32 @@ fn validate_expanded_limits(root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A link must be relative and lead to something inside its own bundle.
+#[cfg(unix)]
+fn validate_symlink(root: &Path, link: &Path) -> Result<()> {
+    let bundle = link
+        .strip_prefix(root)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .map(|first| root.join(first))
+        .filter(|bundle| bundle != link);
+    let contained = match bundle {
+        Some(bundle) if fs::read_link(link)?.is_relative() => {
+            fs::canonicalize(link).is_ok_and(|target| {
+                fs::canonicalize(bundle).is_ok_and(|root| target.starts_with(root))
+            })
+        }
+        _ => false,
+    };
+    if contained {
+        return Ok(());
+    }
+    Err(UpdateError::Integrity(format!(
+        "archive has a symbolic link out of its bundle: {}",
+        link.display()
+    )))
 }
 
 #[cfg(unix)]
@@ -323,6 +378,14 @@ pub fn launch_installer(
     Ok(())
 }
 
+/// Where the swap leaves the bundle it replaced: `diri.app.diri-previous`
+/// beside `diri.app`. At most one exists; the next swap replaces it.
+pub fn previous_bundle(target: &Path) -> PathBuf {
+    let mut path = target.as_os_str().to_owned();
+    path.push(".diri-previous");
+    PathBuf::from(path)
+}
+
 /// The helper, as text. Pure so the ordering guarantees can be asserted in
 /// tests and read without running an install.
 pub fn installer_script(pid: u32, staged_app: &Path, target: &Path, relaunch: bool) -> String {
@@ -380,7 +443,9 @@ if [ "$staged_ok" -eq 1 ]; then
         echo "could not move $target aside; nothing was changed" >&2
         rm -rf "$next"
     elif mv "$next" "$target"; then
-        rm -rf "$backup"
+        # The old bundle stays at $backup until the new app has run. The
+        # staged copy goes now: the new app may not know this cache.
+        rm -rf "$staged"
 {after_success}
     else
         echo "install failed; restoring the previous bundle" >&2
@@ -431,11 +496,95 @@ mod tests {
     }
 
     #[test]
-    fn archive_symlinks_are_rejected_before_extraction() {
+    fn no_archive_entry_may_be_written_through_a_symlink() {
         let mut header = [0_u8; 46];
         let external_attributes = (0o120777_u32) << 16;
         header[38..42].copy_from_slice(&external_attributes.to_le_bytes());
         assert!(zip_entry_is_symlink(&header));
+
+        let check = |names: &[(&str, bool)]| {
+            validate_zip_symlinks(
+                &names
+                    .iter()
+                    .map(|(name, link)| ((*name).to_owned(), *link))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        check(&[
+            ("a.app/", false),
+            ("a.app/s.framework/versions/b/s", false),
+            ("a.app/s.framework/versions/current", true),
+            ("a.app/s.framework/s", true),
+        ])
+        .expect("a framework's own links");
+        for through in [
+            &[("a.app/x", true), ("a.app/x/evil", false)][..],
+            &[("a.app/x/evil", false), ("a.app/x", true)],
+            &[("a.app/x", true), ("a.app/x", false)],
+            &[("a.app/x", true), ("a.app/x/y", true)],
+        ] {
+            assert!(check(through).is_err(), "{through:?}");
+        }
+    }
+
+    /// Zips `source` the way releases are zipped.
+    #[cfg(target_os = "macos")]
+    fn zipped(source: &Path, archive: &Path) {
+        let status = Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--keepParent"])
+            .arg(source)
+            .arg(archive)
+            .status()
+            .expect("ditto runs");
+        assert!(status.success());
+    }
+
+    /// An app with a framework in it (Sparkle, for one) is full of relative
+    /// links; they have to come out of the archive as they went in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundled_framework_survives_unpacking() {
+        use std::os::unix::fs::symlink;
+        let directory = tempfile::tempdir().expect("temp dir");
+        let app = fake_bundle(directory.path(), "diri.app", "new");
+        let framework = app.join("Contents/Frameworks/Sparkle.framework");
+        fs::create_dir_all(framework.join("Versions/B")).expect("layout");
+        fs::write(framework.join("Versions/B/Sparkle"), "code").expect("binary");
+        symlink("B", framework.join("Versions/Current")).expect("link");
+        symlink("Versions/Current/Sparkle", framework.join("Sparkle")).expect("link");
+        let archive = directory.path().join("diri.zip");
+        zipped(&app, &archive);
+
+        let unpacked = unpack(&archive, &directory.path().join("staged")).expect("unpack");
+        let framework = unpacked.join("Contents/Frameworks/Sparkle.framework");
+        assert_eq!(
+            fs::read_link(framework.join("Versions/Current")).expect("still a link"),
+            Path::new("B")
+        );
+        assert_eq!(
+            fs::read_to_string(framework.join("Sparkle")).expect("resolves"),
+            "code"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn links_out_of_the_bundle_are_refused() {
+        use std::os::unix::fs::symlink;
+        for target in ["/etc/hosts", "../../../outside", "missing"] {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let app = fake_bundle(directory.path(), "diri.app", "new");
+            fs::write(directory.path().join("outside"), "").expect("file");
+            symlink(target, app.join("Contents/link")).expect("link");
+            let archive = directory.path().join("diri.zip");
+            zipped(&app, &archive);
+            let staged = directory.path().join("staged");
+            assert!(
+                matches!(unpack(&archive, &staged), Err(UpdateError::Integrity(_))),
+                "{target}"
+            );
+            assert!(!staged.exists(), "nothing refused is left unpacked");
+        }
     }
 
     fn script() -> String {
@@ -472,11 +621,10 @@ mod tests {
             1,
             "nothing is unpacked into the app's path"
         );
-        // The old bundle is only discarded once the new one is in place.
-        let discard = script
-            .find("rm -rf \"$backup\"\n        exec")
-            .expect("cleanup");
-        assert!(swap < discard);
+        // The last one is discarded to make room; this one is kept.
+        let discard = script.find("rm -rf \"$backup\"").expect("make room");
+        assert!(discard < aside);
+        assert_eq!(script.matches("rm -rf \"$backup\"").count(), 1);
     }
 
     #[test]
@@ -528,7 +676,7 @@ mod tests {
             false,
         );
         assert!(!script.contains("/usr/bin/open"));
-        assert!(script.contains("rm -rf \"$backup\"\n        exit 0"));
+        assert!(script.contains("rm -rf \"$staged\"\n        exit 0"));
     }
 
     /// Runs the real helper against throwaway bundles.
@@ -582,10 +730,12 @@ mod tests {
             fs::read_to_string(target.join("Contents/MacOS/diri")).expect("read"),
             "new"
         );
-        assert!(
-            !directory.path().join("diri.app.diri-previous").exists(),
-            "the backup is discarded once the swap succeeds"
+        assert_eq!(
+            fs::read_to_string(previous_bundle(&target).join("Contents/MacOS/diri")).expect("read"),
+            "old",
+            "the replaced bundle waits for the new app to prove it runs"
         );
+        assert!(!staged.exists(), "the staged copy is not left behind");
         assert!(String::from_utf8_lossy(&output.stdout).contains("relaunched"));
     }
 
@@ -692,8 +842,10 @@ mod tests {
             fs::read_to_string(target.join("Contents/MacOS/diri")).expect("read"),
             "new"
         );
-        assert!(!next.exists(), "nothing is left beside the app");
-        assert!(!directory.path().join("diri.app.diri-previous").exists());
+        assert!(
+            !next.exists(),
+            "no half-finished copy is left beside the app"
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -49,6 +49,16 @@ test("the feed is the latest GitHub release's appcast, unmodified", async () => 
   assert.match(response.headers.get("cache-control") ?? "", /max-age=120\b/);
 });
 
+test("the second feed comes from its own release, whatever the latest one is", async () => {
+  const { deps, fetched } = fakeDeps(() => new Response("{}", { status: 200 }));
+  const response = await handle(get("/appcast-v2.json"), deps);
+  assert.equal(response.status, 200);
+  assert.deepEqual(fetched, [
+    "https://github.com/cristicretu/diri/releases/download/updates/appcast-v2.json",
+  ]);
+  assert.match(response.headers.get("cache-control") ?? "", /max-age=120\b/);
+});
+
 test("an archive is the same tag and file on GitHub, byte for byte", async () => {
   const bytes = new Uint8Array([0x50, 0x4b, 3, 4, 0xff, 0x00, 0x7f]);
   const { deps, fetched } = fakeDeps(

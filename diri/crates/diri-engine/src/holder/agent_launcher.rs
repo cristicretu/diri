@@ -42,8 +42,12 @@ fn bundle_main_executable(engine: &Path) -> Option<PathBuf> {
     {
         return None;
     }
+    // An update can put another program in this bundle while this Engine runs
+    // on. Only diri answers `diri_pty::detached::HELPER_FLAG`; any other main
+    // executable would open a second app instead of starting the Agent.
     let plist = std::fs::read_to_string(contents.join("Info.plist")).ok()?;
-    let main = contents.join("MacOS").join(bundle_executable_name(&plist)?);
+    let name = bundle_executable_name(&plist).filter(|name| *name == "diri")?;
+    let main = contents.join("MacOS").join(name);
     is_executable(&main).then_some(main)
 }
 
@@ -85,6 +89,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(bundle_main_executable(&engine), Some(main));
+        // The bundle now belongs to a successor with another executable.
+        std::fs::write(contents.join("MacOS/diri-odin"), "").unwrap();
+        std::fs::set_permissions(
+            contents.join("MacOS/diri-odin"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            "<key>CFBundleExecutable</key><string>diri-odin</string>",
+        )
+        .unwrap();
+        assert_eq!(bundle_main_executable(&engine), None);
         // Outside a bundle (a dev or test build) there is none.
         assert_eq!(
             bundle_main_executable(&root.path().join("x/dirijord-rs")),

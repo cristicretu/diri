@@ -86,7 +86,9 @@ elif "${gh_bin}" release view "${tag}" --repo "${gh_repo}" >/dev/null 2>&1; then
     verify_published_artifacts
     echo "    ${tag} already exists with identical artifacts; leaving it immutable"
 else
-    create_args=(release create "${tag}" "${artifacts[@]}")
+    # Explicit: apps from before 0.12, Windows and the downloads all read
+    # `releases/latest`, and a successor with a higher version must not hold it.
+    create_args=(release create "${tag}" "${artifacts[@]}" --latest)
     if [[ -n "${source_commit}" ]]; then
         create_args+=(--target "${source_commit}")
     fi

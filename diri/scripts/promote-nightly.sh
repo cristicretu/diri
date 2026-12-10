@@ -119,7 +119,7 @@ if ! git -C "$MAIN_REPO" merge-base --is-ancestor "$COMMIT" origin/main; then
     exit 1
 fi
 NIGHTLY_BASE="${NIGHTLY%%-nightly.*}"
-LATEST_TAG="$(git -C "$MAIN_REPO" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+LATEST_TAG="$(git -C "$MAIN_REPO" tag -l 'v*' | grep -E '^v[01]\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
 if ! python3 - "$VERSION" "$NIGHTLY_BASE" "${LATEST_TAG#v}" <<'PY'
 import sys
 version, base, latest = (tuple(int(p) for p in (v or "0.0.0").split(".")) for v in sys.argv[1:])

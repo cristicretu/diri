@@ -25,6 +25,12 @@ struct TlsServer {
 
 impl TlsServer {
     fn start(root: &Path) -> Self {
+        Self::start_as(root, "-WWW")
+    }
+
+    /// `-WWW` serves files as they are; `-HTTP` serves files that each hold a
+    /// whole HTTP response, which is how a test answers 404.
+    fn start_as(root: &Path, mode: &str) -> Self {
         let keys = tempfile::tempdir().expect("key dir");
         let cert = keys.path().join("cert.pem");
         let key = keys.path().join("key.pem");
@@ -48,7 +54,7 @@ impl TlsServer {
 
         let port = free_port();
         let child = Command::new("/usr/bin/openssl")
-            .args(["s_server", "-WWW", "-quiet", "-accept", &port.to_string()])
+            .args(["s_server", mode, "-quiet", "-accept", &port.to_string()])
             .arg("-cert")
             .arg(&cert)
             .arg("-key")
@@ -175,6 +181,8 @@ fn fixture(github: &str, feed: &str, archive: &[u8]) -> Fixture {
         feed_url: format!(
             "https://{github}/cristicretu/diri/releases/latest/download/appcast.json"
         ),
+        feed_v2_url: None,
+        architecture: bundle::Architecture::Arm64,
         nightly_feed_url: format!(
             "https://{github}/cristicretu/diri/releases/download/nightly/appcast.json"
         ),
@@ -361,6 +369,8 @@ fn a_mirror_feed_cannot_point_downloads_at_another_host() {
     let updater = Updater::with_http(
         UpdaterConfig {
             feed_url: format!("https://{REFUSING_HOST}/appcast.json"),
+            feed_v2_url: None,
+            architecture: bundle::Architecture::Arm64,
             nightly_feed_url: format!("https://{REFUSING_HOST}/nightly/appcast.json"),
             releases_host: REFUSING_HOST.to_owned(),
             mirror: Some(Mirror::new(&mirror.host).expect("host")),
@@ -426,4 +436,331 @@ fn bundle_of(certs: &[&Path], directory: &tempfile::TempDir) -> PathBuf {
     }
     std::fs::write(&path, bundle).expect("bundle");
     path
+}
+
+// ---------------------------------------------------------------------------
+// The architecture-aware feed, against a GitHub that answers in whole HTTP
+// responses, 404s included.
+
+const REPO: &str = "cristicretu/diri/releases";
+const V1: &str = "latest/download/appcast.json";
+const V2: &str = "download/updates/appcast-v2.json";
+const NIGHTLY: &str = "download/nightly/appcast.json";
+
+struct GitHub {
+    root: tempfile::TempDir,
+    server: TlsServer,
+}
+
+impl GitHub {
+    fn new() -> Self {
+        let root = tempfile::tempdir().expect("root");
+        let server = TlsServer::start_as(root.path(), "-HTTP");
+        let github = Self { root, server };
+        for feed in [V1, V2, NIGHTLY] {
+            github.serve(feed, 404, b"");
+        }
+        github
+    }
+
+    fn serve(&self, path: &str, status: u16, body: &[u8]) {
+        let file = self.root.path().join(REPO).join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+        let mut response = format!(
+            "HTTP/1.0 {status} X\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        std::fs::write(file, response).expect("response");
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("https://{}/{REPO}/{path}", self.server.host)
+    }
+
+    /// Serves a feed of `(version, architectures)` rows.
+    fn feed(&self, path: &str, rows: &[(&str, Option<&[&str]>)]) {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(version, architectures)| {
+                let mut row = serde_json::json!({
+                    "version": version,
+                    "url": self.url(&format!("download/v{version}/diri-{version}.zip")),
+                    "size": 1,
+                    "sha256": "0".repeat(64),
+                });
+                if let Some(architectures) = architectures {
+                    row["architectures"] = serde_json::json!(architectures);
+                }
+                row
+            })
+            .collect();
+        let feed = serde_json::json!({ "feed_version": 1, "releases": rows });
+        self.serve(path, 200, feed.to_string().as_bytes());
+    }
+
+    fn updater(&self, architecture: bundle::Architecture, current: &str, home: &Path) -> Updater {
+        let config = UpdaterConfig {
+            feed_url: self.url(V1),
+            feed_v2_url: Some(self.url(V2)),
+            architecture,
+            nightly_feed_url: self.url(NIGHTLY),
+            releases_host: self.server.host.clone(),
+            mirror: None,
+            current_version: Version::parse(current).expect("version"),
+            bundle: home.join("updater-fixture.app"),
+            cache_dir: home.join("updates"),
+            installed_signature: SignatureInfo::default(),
+        };
+        Updater::with_http(
+            config,
+            test_http(&self.server.cacert),
+            Duration::from_millis(500),
+        )
+    }
+
+    /// What a Mac running `current` is offered, and what it is told it lacks.
+    fn offer(
+        &self,
+        architecture: bundle::Architecture,
+        current: &str,
+        channel: UpdateChannel,
+    ) -> (Option<String>, Option<String>) {
+        let updater = self.updater(architecture, current, Path::new("/nonexistent"));
+        updater.set_channel(channel);
+        let offered = updater.check(None).expect("the check answers");
+        (
+            offered.map(|release| release.version),
+            updater.needs_apple_silicon(),
+        )
+    }
+}
+
+const ARM_ONLY: Option<&[&str]> = Some(&["arm64"]);
+const UNIVERSAL: Option<&[&str]> = Some(&["arm64", "x86_64"]);
+
+fn some(version: &str) -> Option<String> {
+    Some(version.to_owned())
+}
+
+#[test]
+fn the_second_feed_offers_each_cpu_what_it_can_run() {
+    use UpdateChannel::Stable;
+    use bundle::Architecture::{Arm64, X86_64};
+    let github = GitHub::new();
+    github.feed(V1, &[("0.12.0", None)]);
+    github.feed(V2, &[("2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
+    assert_eq!(github.offer(Arm64, "0.12.0", Stable), (some("2.0.0"), None));
+    assert_eq!(
+        github.offer(X86_64, "0.12.0", Stable),
+        (some("0.12.1"), some("2.0.0"))
+    );
+    assert_eq!(
+        github.offer(X86_64, "0.12.1", Stable),
+        (None, some("2.0.0"))
+    );
+    let intel = github.updater(X86_64, "0.12.0", Path::new("/nonexistent"));
+    let listed: Vec<_> = intel.available_releases().expect("the version picker");
+    assert_eq!(listed.len(), 1);
+    assert!(intel.release("2.0.0").expect("lookup").is_none());
+}
+
+#[test]
+fn a_missing_second_feed_falls_back_to_the_first_without_an_error() {
+    use UpdateChannel::Stable;
+    use bundle::Architecture::{Arm64, X86_64};
+    let github = GitHub::new();
+    github.feed(V1, &[("0.12.1", None)]);
+    for cpu in [Arm64, X86_64] {
+        assert_eq!(github.offer(cpu, "0.12.0", Stable), (some("0.12.1"), None));
+        assert_eq!(github.offer(cpu, "0.12.1", Stable), (None, None));
+    }
+    // Should an arm64-only row ever reach the first feed, the fallback still
+    // does not hand it to an Intel Mac.
+    github.feed(V1, &[("2.0.0", ARM_ONLY), ("0.12.1", None)]);
+    assert_eq!(github.offer(X86_64, "0.12.0", Stable).0, some("0.12.1"));
+}
+
+#[test]
+fn only_a_missing_second_feed_falls_back() {
+    let github = GitHub::new();
+    github.feed(V1, &[("0.12.1", None)]);
+    let check = || {
+        github
+            .updater(
+                bundle::Architecture::Arm64,
+                "0.12.0",
+                Path::new("/nonexistent"),
+            )
+            .check(None)
+    };
+    github.serve(V2, 503, b"");
+    assert!(matches!(check(), Err(UpdateError::Network { .. })));
+    github.serve(V2, 200, b"{");
+    assert!(matches!(check(), Err(UpdateError::Feed(_))));
+}
+
+#[test]
+fn a_mirror_without_the_second_feed_still_serves_the_first() {
+    // GitHub is blocked and the mirror predates appcast-v2.json.
+    let mirror = GitHub::new();
+    let answer = |path: &str, status: u16, body: &str| {
+        let response = format!(
+            "HTTP/1.0 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        std::fs::write(mirror.root.path().join(path), response).expect("response");
+    };
+    answer("appcast-v2.json", 404, "");
+    answer("appcast.json", 200, &feed_json(&github_url(REFUSING_HOST)));
+    let mut config = mirror
+        .updater(
+            bundle::Architecture::Arm64,
+            "0.12.0",
+            Path::new("/nonexistent"),
+        )
+        .config
+        .clone();
+    config.feed_url = format!("https://{REFUSING_HOST}/appcast.json");
+    config.feed_v2_url = Some(format!("https://{REFUSING_HOST}/appcast-v2.json"));
+    config.mirror = Mirror::new(&mirror.server.host);
+    let updater = Updater::with_http(
+        config,
+        test_http(&mirror.server.cacert),
+        Duration::from_millis(500),
+    );
+    let release = updater.check(None).expect("check").expect("offer");
+    assert_eq!(release.version, "9.9.9");
+}
+
+#[test]
+fn a_nightly_moves_to_a_newer_major_only_on_a_cpu_that_runs_it() {
+    use UpdateChannel::Nightly;
+    use bundle::Architecture::{Arm64, X86_64};
+    const OLD: &str = "0.12.1-nightly.202612100417";
+    const NEW: &str = "0.12.1-nightly.202612110417";
+    let github = GitHub::new();
+    github.feed(NIGHTLY, &[(NEW, None)]);
+    // No second feed yet: nightlies go on as they always have.
+    assert_eq!(github.offer(Arm64, OLD, Nightly), (some(NEW), None));
+
+    github.feed(V2, &[("2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
+    assert_eq!(github.offer(Arm64, OLD, Nightly), (some("2.0.0"), None));
+    assert_eq!(
+        github.offer(X86_64, OLD, Nightly),
+        (some(NEW), some("2.0.0"))
+    );
+    assert_eq!(
+        github.offer(X86_64, NEW, Nightly).0,
+        None,
+        "a stable release of the same major stays off the nightly channel"
+    );
+    // The last nightly feed ends in a stable build, so nobody is left behind.
+    github.feed(NIGHTLY, &[("0.12.1", UNIVERSAL), (NEW, None)]);
+    assert_eq!(github.offer(X86_64, NEW, Nightly).0, some("0.12.1"));
+}
+
+/// A `.app` whose executable is called `executable`, ad-hoc signed. Never run
+/// or open one: macOS would assess it and may put an alert on the screen.
+fn fake_app(path: &Path, version: &str, executable: &str) {
+    let contents = path.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).expect("layout");
+    std::fs::write(
+        contents.join("Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.dirijor.diri.updater-test</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleExecutable</key><string>{executable}</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>"#
+        ),
+    )
+    .expect("plist");
+    std::fs::copy("/usr/bin/true", contents.join("MacOS").join(executable)).expect("binary");
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(path)
+        .output()
+        .expect("codesign runs");
+    assert!(signed.status.success(), "{signed:?}");
+}
+
+/// 0.12 updating into its successor: another program, with another executable
+/// name, that only Apple silicon runs. Everything but the Developer ID check
+/// and the relaunch is the shipped path.
+#[test]
+fn a_release_becomes_its_arm64_only_successor_end_to_end() {
+    let github = GitHub::new();
+    let home = tempfile::tempdir().expect("home");
+    let installed = home.path().join("updater-fixture.app");
+    fake_app(&installed, "0.12.0", "diri");
+
+    let built = tempfile::tempdir().expect("build");
+    let successor = built.path().join("updater-successor.app");
+    fake_app(&successor, "2.0.0", "diri-odin");
+    let zip = built.path().join("diri-2.0.0-arm64.zip");
+    let status = Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(&successor)
+        .arg(&zip)
+        .status()
+        .expect("ditto");
+    assert!(status.success());
+    let bytes = std::fs::read(&zip).expect("zip");
+    let asset = "download/v2.0.0/diri-2.0.0-arm64.zip";
+    github.serve(asset, 200, &bytes);
+    github.feed(V1, &[("0.12.0", None)]);
+    let feed = serde_json::json!({ "feed_version": 1, "releases": [{
+        "version": "2.0.0",
+        "url": github.url(asset),
+        "size": bytes.len(),
+        "sha256": sha256(&bytes),
+        "minimum_system_version": "15.0",
+        "architectures": ["arm64"],
+    }]});
+    github.serve(V2, 200, feed.to_string().as_bytes());
+
+    let intel = github.updater(bundle::Architecture::X86_64, "0.12.0", home.path());
+    assert!(intel.check(None).expect("check").is_none());
+
+    let updater = github.updater(bundle::Architecture::Arm64, "0.12.0", home.path());
+    let release = updater.check(None).expect("check").expect("2.0.0");
+    let archive = updater.download(&release, |_| {}).expect("download");
+    let staged = install::unpack(&archive, &home.path().join("staged")).expect("unpack");
+    verify_staged_version(&staged, &release).expect("the promised version");
+    assert!(
+        matches!(
+            updater.stage(&release, &archive),
+            Err(UpdateError::NotUpdatable(_) | UpdateError::Signature(_))
+        ),
+        "an ad-hoc build is still refused"
+    );
+
+    let mut gone = Command::new("/usr/bin/true").spawn().expect("spawn");
+    gone.wait().expect("reap");
+    let script = install::installer_script(gone.id(), &staged, &installed, true)
+        .replace("/usr/bin/open", "echo relaunched");
+    let output = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .output()
+        .expect("sh");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("relaunched"));
+
+    let executables = |app: &Path| -> Vec<_> {
+        std::fs::read_dir(app.join("Contents/MacOS"))
+            .expect("MacOS")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect()
+    };
+    let previous = install::previous_bundle(&installed);
+    assert_eq!(executables(&installed), ["diri-odin"]);
+    assert_eq!(executables(&previous), ["diri"], "the way back");
+    assert!(codesign::signature_of(&previous).is_ok(), "still whole");
+
+    updater.discard_previous();
+    assert!(!previous.exists() && installed.exists());
 }

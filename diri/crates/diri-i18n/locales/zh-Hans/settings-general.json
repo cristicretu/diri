@@ -147,6 +147,7 @@
   "settings.updates.linux_unsupported": "请使用已安装的软件包，或从 GitHub 下载更新的 Linux 版本",
   "settings.updates.loading_releases": "正在从 GitHub 载入版本…",
   "settings.updates.lookup_stopped": "版本查询意外中断",
+  "settings.updates.needs_apple_silicon": "diri {version} 需要配备 Apple 芯片的 Mac",
   "settings.updates.not_checked": "尚未检查",
   "settings.updates.off": "此版本已关闭更新",
   "settings.updates.off_reason": "已关闭更新 — {reason}",

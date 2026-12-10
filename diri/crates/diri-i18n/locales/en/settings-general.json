@@ -147,6 +147,7 @@
   "settings.updates.linux_unsupported": "Use the installed package or download a newer Linux release from GitHub",
   "settings.updates.loading_releases": "Loading releases from GitHub…",
   "settings.updates.lookup_stopped": "The version lookup stopped unexpectedly",
+  "settings.updates.needs_apple_silicon": "diri {version} needs a Mac with Apple silicon",
   "settings.updates.not_checked": "Not checked yet",
   "settings.updates.off": "Updates off for this build",
   "settings.updates.off_reason": "Updates off — {reason}",

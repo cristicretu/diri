@@ -10669,8 +10669,8 @@ fn folder_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// Second line under the update summary: why updates are off, or when the last
-/// check ran.
+/// Second line under the update summary: why updates are off, what this Mac
+/// cannot run, or when the last check ran.
 fn update_detail(state: &crate::updates::UpdateState, unsupported: bool) -> String {
     if unsupported {
         // Verbatim reason ("not running from an app bundle", "not signed with
@@ -10682,6 +10682,14 @@ fn update_detail(state: &crate::updates::UpdateState, unsupported: bool) -> Stri
             }
             _ => t("settings.updates.off").to_owned(),
         };
+    }
+    if let Some(version) = &state.needs_apple_silicon
+        && matches!(state.phase, UpdatePhase::Idle | UpdatePhase::UpToDate)
+    {
+        return tf(
+            "settings.updates.needs_apple_silicon",
+            &[("version", version)],
+        );
     }
     let Some(checked) = state.last_checked_unix else {
         return t("settings.updates.not_checked").to_owned();

@@ -54,6 +54,12 @@ trait UpdateBackend: Send + Sync {
     fn take_source(&self) -> Option<SourceReport> {
         None
     }
+    /// The newest release, when this Mac's CPU is what keeps it out of reach.
+    fn needs_apple_silicon(&self) -> Option<String> {
+        None
+    }
+    /// Deletes the bundle the last update replaced.
+    fn discard_previous(&self) {}
     /// Points later checks at another channel's feed.
     fn set_channel(&self, _channel: UpdateChannel) {}
 }
@@ -91,6 +97,16 @@ impl UpdateBackend for Updater {
 
     fn take_source(&self) -> Option<SourceReport> {
         Updater::take_source(self)
+    }
+
+    fn needs_apple_silicon(&self) -> Option<String> {
+        Updater::needs_apple_silicon(self)
+    }
+
+    fn discard_previous(&self) {
+        // Windows installs side by side and leaves nothing to discard.
+        #[cfg(target_os = "macos")]
+        Updater::discard_previous(self);
     }
 
     fn set_channel(&self, channel: UpdateChannel) {
@@ -137,6 +153,8 @@ pub struct UpdateState {
     /// Releases the version picker can install, newest first. Empty until the
     /// picker asks; never drives the automatic offer.
     pub releases: Vec<Release>,
+    /// A newer release that only Apple silicon runs, on an Intel Mac.
+    pub needs_apple_silicon: Option<String>,
 }
 
 impl UpdateState {
@@ -514,6 +532,7 @@ async fn service(
         CHECK_INTERVAL,
     );
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut proven = false;
 
     loop {
         tokio::select! {
@@ -522,6 +541,12 @@ async fn service(
                 service.handle(command).await;
             }
             _ = ticker.tick() => {
+                // Up this long means this build runs, so the one it replaced
+                // is no longer needed to go back to.
+                if !std::mem::replace(&mut proven, true) {
+                    let updater = Arc::clone(&service.updater);
+                    let _ = tokio::task::spawn_blocking(move || updater.discard_previous()).await;
+                }
                 if service.automatic {
                     service.check(false).await;
                 }
@@ -862,6 +887,7 @@ impl Service {
         let previous = self.state.borrow().clone();
         self.state.send_replace(UpdateState {
             last_checked_unix: now,
+            needs_apple_silicon: self.updater.needs_apple_silicon(),
             ..previous
         });
     }
@@ -949,7 +975,68 @@ mod tests {
             last_checked_unix: None,
             user_initiated,
             releases: Vec::new(),
+            needs_apple_silicon: None,
         }
+    }
+
+    #[test]
+    fn the_replaced_bundle_is_kept_until_this_build_has_stayed_up() {
+        struct Previous(AtomicUsize);
+        impl UpdateBackend for Previous {
+            fn clean_cache(&self) {}
+            fn check(&self, _: Option<&str>) -> UpdateResult<Option<Release>> {
+                Ok(None)
+            }
+            fn available_releases(&self) -> UpdateResult<Vec<Release>> {
+                Ok(Vec::new())
+            }
+            fn release(&self, _: &str) -> UpdateResult<Option<Release>> {
+                Ok(None)
+            }
+            fn download_and_stage(
+                &self,
+                _: &Release,
+                _: &mut dyn FnMut(f32),
+            ) -> UpdateResult<StagedUpdate> {
+                unreachable!("nothing is offered")
+            }
+            fn install(&self, _: &StagedUpdate, _: bool) -> UpdateResult<()> {
+                unreachable!("nothing is staged")
+            }
+            fn needs_apple_silicon(&self) -> Option<String> {
+                Some("2.0.0".to_owned())
+            }
+            fn discard_previous(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let backend = Arc::new(Previous(AtomicUsize::new(0)));
+            let (state_tx, state) = watch::channel(UpdateState::default());
+            let (_commands, command_rx) = mpsc::unbounded_channel();
+            tokio::spawn(service(
+                Some(backend.clone()),
+                true,
+                None,
+                state_tx,
+                command_rx,
+                Arc::new(Mutex::new(None)),
+            ));
+            tokio::time::sleep(FIRST_CHECK_DELAY - Duration::from_secs(1)).await;
+            assert_eq!(backend.0.load(Ordering::SeqCst), 0, "not proven yet");
+            tokio::time::sleep(CHECK_INTERVAL * 2).await;
+            assert_eq!(backend.0.load(Ordering::SeqCst), 1, "discarded once");
+            // The same quiet check tells an Intel Mac what it lacks.
+            let state = state.borrow().clone();
+            assert_eq!(state.phase, UpdatePhase::UpToDate);
+            assert!(!state.is_noteworthy(), "nothing in the sidebar");
+            assert_eq!(state.needs_apple_silicon.as_deref(), Some("2.0.0"));
+        });
     }
 
     #[test]
