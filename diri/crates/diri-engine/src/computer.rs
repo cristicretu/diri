@@ -1022,7 +1022,7 @@ impl ComputerUse {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn set_foreground_ask_timeout(&self, timeout: Duration) {
         self.foreground().ask_timeout = timeout;
     }
