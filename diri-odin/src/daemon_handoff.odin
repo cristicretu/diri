@@ -638,13 +638,11 @@ store_state_clear_running :: proc(s: ^Store_State) {
 
 // ── Command line: --daemon-status / --daemon-stop / --daemon-upgrade ────────
 
-@(private = "file")
 Cli_Conn :: struct {
 	fd:  i32,
 	buf: [dynamic]u8,
 }
 
-@(private = "file")
 cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
 	when ODIN_TEST {
 		if dlife_refuse_owner_path(sock) do return {fd = -1}, false // daemon_life.odin
@@ -654,7 +652,6 @@ cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
 	return Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}, true
 }
 
-@(private = "file")
 cli_close :: proc(c: ^Cli_Conn) {
 	if c.fd >= 0 do diri_fd_close(c.fd)
 	c.fd = -1
@@ -662,7 +659,6 @@ cli_close :: proc(c: ^Cli_Conn) {
 
 // Reads lines until one has an "ev" in `want` (returned parsed) or the timeout passes.
 // `closed` reports that the daemon hung up.
-@(private = "file")
 cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Object, ok: bool, closed: bool) {
 	tmp: [65536]u8
 	// Real time: a big state event arrives in many small reads, and counting poll wakeups
@@ -706,7 +702,6 @@ cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Ob
 	}
 }
 
-@(private = "file")
 cli_send :: proc(c: ^Cli_Conn, line: string) -> bool {
 	return daemon_send_line(c.fd, line)
 }

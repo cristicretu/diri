@@ -636,6 +636,11 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 		t.conn = -1
 		t.ts = term_session_create(cols, rows, json_obj_bool(o, "dark", true))
 		t.ts.headless = true
+		if argv, is_a := o["argv"].(json.Array); is_a && len(argv) > 0 && len(argv) <= 16 { // open_handler.odin: not saved, so a restore is a plain shell
+			list := make([dynamic]string, 0, len(argv), context.temp_allocator)
+			for v in argv do if s, is_s := v.(json.String); is_s do append(&list, s)
+			if len(list) == len(argv) do term_set_open_argv(t.ts, list[:])
+		}
 		if !dt_spawn(t, t.launch_cwd) {
 			term_session_destroy(t.ts)
 			t.ts = nil

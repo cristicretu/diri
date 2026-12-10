@@ -4608,6 +4608,14 @@ static void show_and_focus_main_window(void) {
     return YES;
 }
 
+// ssh and man page links, shell scripts (open_handler.odin). Only the com.dirijor.diri build
+// declares them in its Info.plist.
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    (void)app;
+    diri_os_queue_open_urls(urls);
+    if (g_main_window && !g_main_window.isVisible) show_and_focus_main_window();
+}
+
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     (void)notification;
     // Pre-warm one Metal frame asynchronously on app reactivation so immediate scrolling never stalls!
