@@ -56,6 +56,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         }
 
         gear.showsMenuAsPrimaryAction = true
+        gear.opens { [weak self] in self?.settingsMenu() ?? UIMenu() }
         gear.preferredMenuElementOrder = .fixed
         gear.reach = 6
         gear.accessibilityIdentifier = "settings"
@@ -124,7 +125,6 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             computer.text = "Can’t reach \(model.gateways.first?.name ?? "your Mac")"
             computer.textColor = Odin.Ink.failed
         }
-        gear.menu = settingsMenu()
     }
 
     /// The session above or below, in the order drawn here.
@@ -165,7 +165,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private func configure(_ cell: SidebarCell, _ item: SidebarOutline.Item) {
         cell.fixedHeight = height(item.key)
         let row = cell.row
-        row.reset()
+        row.reset(keepsFilter: item == .new)
         switch item {
         case .search:
             row.lead(OdinIcon.search.image(15), Odin.Ink.muted)
@@ -174,7 +174,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case .new:
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
-            row.filter(menu: scopeMenu(), active: state.scope != nil)
+            row.filter(active: state.scope != nil) { [weak self] in self?.scopeMenu() ?? UIMenu() }
         case let .folder(folder):
             row.top = cell.fixedHeight - Odin.pt(34)
             row.tile(folder.name)
@@ -460,7 +460,7 @@ final class SidebarRowView: UIView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func reset() {
+    func reset(keepsFilter: Bool = false) {
         depth = 0
         top = 0
         shelf = false
@@ -468,8 +468,10 @@ final class SidebarRowView: UIView {
         selected = false
         faded = false
         for view in [icon, tileView, label, dot, loader, arrow] as [UIView] { view.isHidden = true; view.alpha = 1 }
-        filterButton?.removeFromSuperview()
-        filterButton = nil
+        if !keepsFilter {
+            filterButton?.removeFromSuperview()
+            filterButton = nil
+        }
         title.isAccessibilityElement = false
         title.text = nil
         title.font = Odin.font(Odin.row)
@@ -518,14 +520,16 @@ final class SidebarRowView: UIView {
         }
     }
 
-    func filter(menu: UIMenu, active: Bool) {
-        let button = OdinButton(.filter, 14, label: "Filter by project")
+    func filter(active: Bool, menu: @escaping () -> UIMenu) {
+        let button = filterButton ?? OdinButton(.filter, 14, label: "Filter by project")
+        if filterButton == nil {
+            button.opens(menu)
+            addSubview(button)
+            filterButton = button
+        }
         button.showsMenuAsPrimaryAction = true
         button.preferredMenuElementOrder = .fixed
         button.accessibilityIdentifier = "project-filter"
-        button.menu = menu
-        addSubview(button)
-        filterButton = button
         button.tintColor = active ? Odin.Ink.text : Odin.Ink.muted
         // The filter is its own control inside the row.
         isAccessibilityElement = false

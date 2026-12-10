@@ -9,9 +9,25 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Set TEST_RUNNER_DIRI_SHOTS_URL.")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-endpoint", link] + arguments
+        // Every folder open, whatever an earlier run left behind.
+        app.launchArguments = ["-endpoint", link, "-sidebar.closedProjects", "()"] + arguments
         app.launch()
         return app
+    }
+
+    /// Does something on the made-up Mac while the app watches.
+    private func change(_ session: String, _ what: String, _ body: String) throws {
+        let link = try XCTUnwrap(ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"].flatMap(URLComponents.init(string:)))
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://\(link.host ?? ""):\(link.port ?? 80)/api/session/\(session)/\(what)")))
+        request.httpMethod = "POST"
+        request.setValue(link.queryItems?.first?.value, forHTTPHeaderField: "X-Diri-Token")
+        request.httpBody = Data(body.utf8)
+        let done = expectation(description: "changed")
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
     }
 
     private func keep(_ app: XCUIApplication) {
@@ -49,7 +65,14 @@ final class ChatFlowTests: XCTestCase {
         let filter = app.descendants(matching: .any)["project-filter"].firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 10))
         filter.tap()
-        app.buttons["tidepool"].firstMatch.tap()
+        let all = app.buttons["All projects"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        // A change on the Mac must not close the open menu.
+        try change("s_rss", "settle", #"{"settled":true}"#)
+        sleep(2)
+        XCTAssertTrue(all.exists, "the menu stays open")
+        keep(app)
+        app.buttons.matching(NSPredicate(format: "label == 'tidepool' AND NOT identifier BEGINSWITH 'project-'")).firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["session-row-s_tax"].firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["session-row-s_search"].firstMatch.exists)
     }

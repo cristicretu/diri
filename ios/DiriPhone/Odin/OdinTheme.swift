@@ -245,6 +245,14 @@ class OdinButton: UIButton {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    /// A menu worked out when it opens. Giving a button a new menu closes the
+    /// one on screen, and the list behind it changes all the time.
+    func opens(_ build: @escaping () -> UIMenu) {
+        menu = UIMenu(children: [UIDeferredMenuElement.uncached { done in
+            MainActor.assumeIsolated { done(build().children) }
+        }])
+    }
+
     override var isHighlighted: Bool { didSet { paint() } }
     override var isEnabled: Bool { didSet { alpha = isEnabled ? 1 : 0.4 } }
 

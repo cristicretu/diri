@@ -64,6 +64,9 @@ final class NewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
+        project.opens { [weak self] in self?.projectMenu() ?? UIMenu() }
         view.backgroundColor = Odin.Ink.surface1
         heading.text = "What can I help with?"
         heading.textAlignment = .center
@@ -141,23 +144,24 @@ final class NewController: UIViewController {
         }
         composer.modelButton.isHidden = chosen == nil
         composer.modelButton.accessibilityIdentifier = "new-model"
-        composer.modelButton.menu = modelMenu()
         // Only Odin takes a permission with a new chat.
         composer.permissionButton.isHidden = !features.contains("models")
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
-        composer.permissionButton.menu = UIMenu(children: Permission.allCases.map { choice in
+        composer.canAttach = features.contains("upload")
+        project.set(folder.map { ($0 as NSString).lastPathComponent } ?? "Choose a folder", image: OdinIcon.folder.image(13))
+        composer.setNeedsLayout()
+        view.setNeedsLayout()
+    }
+
+    private func permissionMenu() -> UIMenu {
+        UIMenu(children: Permission.allCases.map { choice in
             UIAction(title: choice.title, subtitle: choice.detail, state: choice == permission ? .on : .off) { [weak self] _ in
                 self?.permission = choice
                 UserDefaults.standard.set(choice.rawValue, forKey: Keys.permission)
                 self?.showChoices()
             }
         })
-        composer.canAttach = features.contains("upload")
-        project.set(folder.map { ($0 as NSString).lastPathComponent } ?? "Choose a folder", image: OdinIcon.folder.image(13))
-        project.menu = projectMenu()
-        composer.setNeedsLayout()
-        view.setNeedsLayout()
     }
 
     private func modelMenu() -> UIMenu {

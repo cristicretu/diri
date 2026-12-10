@@ -123,10 +123,10 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
         send.accessibilityTraits = ready ? .button : [.button, .notEnabled]
         // Steering is the rarer wish, so it waits behind a long press.
-        queue.menu = canSteer ? UIMenu(children: [
+        if !canSteer { queue.menu = nil } else if queue.menu == nil { queue.menu = UIMenu(children: [
             UIAction(title: "Queue", subtitle: "Send when this turn ends") { [weak self] _ in self?.submit(steer: false) },
             UIAction(title: "Steer", subtitle: "Send now, into this turn") { [weak self] _ in self?.submit(steer: true) },
-        ]) : nil
+        ]) }
         setNeedsLayout()
     }
 

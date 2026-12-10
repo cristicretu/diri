@@ -47,6 +47,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(sidebar.view)
         sidebar.didMove(toParent: self)
         sidebar.onOpen = { [weak self] in self?.open($0) }
+        header.more.opens { [weak self] in
+            guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
+            return menu(session)
+        }
 
         sheet.backgroundColor = Odin.Ink.surface1
         sheet.layer.cornerCurve = .continuous
@@ -216,7 +220,6 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         header.title.text = session?.displayTitle
         header.hasSession = session != nil
         header.hasChanges = session.map { !$0.isNote } ?? false
-        header.more.menu = session.map(menu)
         header.setNeedsLayout()
         if let id, let session, session.attention == .doneUnseen, view.window != nil, wide || progress < 0.5 {
             Task { await model.markSeen(id) }
