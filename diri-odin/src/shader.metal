@@ -105,7 +105,8 @@ vertex VSOut diri_vs(
     // Kind 3 (RGBA Image): ZERO pad so UV [0..1] maps cleanly to image bounds with rounded SDF clip!
     float2 pos;
     if ((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) {
-        float2 base = round(float2(q.x, q.y) * u.scale) / u.scale;
+        // A hair past the half pixel, so letters of one word never round to different sides of it.
+        float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
     } else {
         float pad = (q.kind > 1.5) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;

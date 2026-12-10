@@ -333,6 +333,14 @@ static void atlas_reset(void) {
     }
 }
 
+// Glyphs and icons are drawn for one pixel scale. Another screen or zoom starts over: an atlas kept
+// from a Retina screen drops every other pixel on a 1x monitor.
+static void set_backing_scale(float sc) {
+    if (fabsf(sc - g_backing_scale) < 0.0001f) return;
+    g_backing_scale = sc;
+    if (g_atlas_tex) atlas_reset();
+}
+
 static void ensure_img_atlas(void) {
     if (g_img_tex || !g_device) return;
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -2632,7 +2640,6 @@ static void perform_titlebar_double_click(NSWindow *win) {
     if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
     if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
         g_ui_zoom = g_target_ui_zoom;
-        if (g_atlas_tex) atlas_reset();
         if (self.window) position_traffic_lights(self.window);
     }
     double t_start = now_ms();
@@ -2647,7 +2654,7 @@ static void perform_titlebar_double_click(NSWindow *win) {
 
     float base_sc = (float)(self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0);
     float sc = base_sc * g_ui_zoom;
-    g_backing_scale = sc;
+    set_backing_scale(sc);
     NSSize sz = self.bounds.size;
     if (sz.width < 1 || sz.height < 1) return;
     CGSize want_drawable = CGSizeMake(round(sz.width * base_sc), round(sz.height * base_sc));
@@ -2813,7 +2820,7 @@ bool diri_os_headless_init(float backing_scale, float ui_zoom) {
     if (!g_device) setup_metal();
     g_headless_images_inline = true;
     g_ui_zoom = g_target_ui_zoom = (ui_zoom > 0.0f ? ui_zoom : 1.0f);
-    g_backing_scale = (backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom;
+    set_backing_scale((backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom);
     return g_device != nil && g_pipeline != nil;
 }
 
@@ -4851,6 +4858,10 @@ static void setup_menu(NSString *app_name) {
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
     diri_os_request_render(); // carets hide while another window is key
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    (void)n;
+    diri_os_request_render(); // another pixel scale: the next frame redraws the text for it
 }
 - (void)windowDidChangeScreen:(NSNotification *)n {
     NSWindow *w = (NSWindow *)n.object;
