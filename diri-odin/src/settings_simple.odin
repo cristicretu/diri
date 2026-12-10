@@ -7,10 +7,17 @@ import "core:testing"
 // Rows carry no description line; the few that need one explain themselves in a tooltip.
 
 SETTINGS_ROW_PITCH :: f32(60.0)
+// General has the most rows; a tighter pitch keeps them all inside the dialog.
+SETTINGS_GENERAL_PITCH :: f32(54.0)
+SETTINGS_GENERAL_GAP :: (SETTINGS_GENERAL_PITCH - 34.0) * 0.5 // from a row's control to the line under it
+
+settings_row_pitch :: proc(tab: int) -> f32 {
+	return tab == 0 ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
+}
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
 	#partial switch k {
-	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage:
+	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login:
 		return true
 	}
 	return false
@@ -68,6 +75,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Share_Usage:  return tr(loc, .Share_Usage), tr(loc, .Tip_Share_Usage)
 	case .New_Session:  return tr(loc, .New_Session_Label), ""
 	case .New_Chat_Perm: return "New chats start in", "Chats you set yourself keep their mode"
+	case .Open_At_Login: return login_row_title(loc), ""
 	}
 	return "", ""
 }

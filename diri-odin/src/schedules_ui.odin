@@ -364,6 +364,7 @@ sched_page_active :: proc(app: ^App_State) -> bool {
 
 // Draws the open page over the session in `sheet` (called after the sheet's own content).
 sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, toggle_r: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) -> (anim: bool) {
+	g_login.wake_btn_r = {} // login_items.odin
 	u := &g_sched_ui
 	sched_button_note_active(app) // sched_button.odin: an opened run reads it
 	if !sched_page_active(app) do return
@@ -478,8 +479,7 @@ sched_draw_detail :: proc(dl: ^Draw_List, app: ^App_State, s: ^Sched_C, x, y_in,
 	draw_text_centered_y(dl, "Wake the Mac for each run", x + 24, wr, 12.5, th.text_secondary, .Regular)
 	if s.wake_mac && !(u.wake_helper && u.wake_ok) {
 		lw := measure_text("Wake the Mac for each run", 12.5, .Regular) + 40
-		msg := u.wake_helper ? "Couldn't set a wake time. Runs wait until the Mac wakes." : "Diri can't wake this Mac yet. Runs wait until it wakes."
-		draw_text_ellipsized(dl, msg, x + lw, wr, max(0, w - lw), 12, th.status_waiting, .Regular)
+		login_wake_draw(app, dl, u, x + lw, y, max(0, w - lw), th, mx, my, live && in_body) // login_items.odin
 	}
 	y += 40
 
@@ -584,6 +584,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 		si := sched_ui_find(sched_ui_page_id())
 		if si < 0 do return true
 		s := &u.list[si]
+		if login_wake_click(ev.x, ev.y) do return true // login_items.odin
 		for b in Sched_Btn {
 			if u.btn_r[b].w <= 0 || !rect_contains(u.btn_r[b], ev.x, ev.y) do continue
 			if b != .Delete do u.confirm_del = false

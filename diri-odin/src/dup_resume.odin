@@ -169,13 +169,11 @@ dup_pid_alive :: proc(pid: i32) -> bool {
 
 // "Diri 1.0" for Diri 1.0's bundle, else the bundle name ("Terminal"); "" when not in an app.
 dup_app_label_for_path :: proc(path: string) -> string {
+	if path_is_diri1(path) do return "Diri 1.0" // odin_copies.odin
 	i := strings.index(path, ".app/")
 	if i < 0 do return ""
 	s := strings.last_index_byte(path[:i], '/')
-	name := path[s + 1:i]
-	low := strings.to_lower(name, context.temp_allocator)
-	if low == "diri" || low == "dirijor" do return "Diri 1.0"
-	return name
+	return path[s + 1:i]
 }
 
 // Owner of `pid`: Diri Odin's own (an ancestor runs our executable) or elsewhere, with the

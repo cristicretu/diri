@@ -17,16 +17,17 @@ open("build/shader_src.h", "w").write(f"static const unsigned char DIRI_SHADER_M
 '
 fi
 
-if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
+if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/integration_bridge.m -o build/integration_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
     rm -f src/platform_macos.a build/platform_macos.a
-    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o
+    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/integration_bridge.o build/daemon_posix.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 
@@ -108,6 +109,12 @@ if [[ "${build_app}" -eq 1 ]]; then
         echo "DIRI_BUILD_NUMBER must be an integer, got '${build_number}'" >&2
         exit 1
     fi
+    # The version people see, and the one 1.0's updater matches against its feed row.
+    app_version="${DIRI_VERSION:-2.0.0}"
+    if [[ ! "${app_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "DIRI_VERSION must be X.Y.Z, got '${app_version}'" >&2
+        exit 1
+    fi
     # Automatic updates only for packaged releases (DIRI_UPDATES=1, scripts/package_beta.sh): a local
     # install (scripts/install.sh) has no feed, so Sparkle never replaces a build made from a branch.
     # The feed is Odin's own (tags odin-v*), never Diri 1.0's. DIRI_UPDATE_FEED_URL overrides it.
@@ -136,7 +143,64 @@ if [[ "${build_app}" -eq 1 ]]; then
     # notifications and System Settings keep saying "diri". The bundle is still build/Diri Odin.app;
     # 1.0's updater installs it at the path 1.0 already has, whatever the zipped bundle is called.
     app_name="Diri Odin"
-    [[ "${bundle_id}" == "com.dirijor.diri" ]] && app_name="diri"
+    # It also takes over the links and scripts 1.0 opens (open_handler.odin). Only that build
+    # declares them: two apps on one Mac must not both offer to handle ssh links.
+    open_types=""
+    if [[ "${bundle_id}" == "com.dirijor.diri" ]]; then
+        app_name="diri"
+        open_types='    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Terminal shell script</string>
+            <key>CFBundleTypeRole</key>
+            <string>Shell</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.apple.terminal.shell-script</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Shell script</string>
+            <key>CFBundleTypeRole</key>
+            <string>Shell</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.shell-script</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLName</key>
+            <string>Remote login</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>ssh</string>
+                <string>telnet</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLName</key>
+            <string>Manual page</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>x-man-page</string>
+            </array>
+        </dict>
+    </array>
+'
+    fi
     cat > "${app_dir}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -169,7 +233,7 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>${app_version}</string>
     <key>CFBundleVersion</key>
     <string>${build_number}</string>
     <key>DiriBuildLabel</key>
@@ -182,7 +246,7 @@ if [[ "${build_app}" -eq 1 ]]; then
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-${update_keys}    <key>NSMicrophoneUsageDescription</key>
+${open_types}${update_keys}    <key>NSMicrophoneUsageDescription</key>
     <string>${app_name} uses the microphone so you can dictate prompts and speak with your agents.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>${app_name} uses Apple Speech Recognition to transcribe your voice prompts locally.</string>

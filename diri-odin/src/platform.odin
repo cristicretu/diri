@@ -265,6 +265,16 @@ when ODIN_OS == .Darwin {
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build_label           :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 
+		// Links and files to open, login items, other copies of Diri (integration_bridge.m)
+		diri_os_take_open                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_show_notice               :: proc(title, body: cstring) ---
+		diri_os_login_item_status         :: proc(plist: cstring) -> i32 ---
+		diri_os_login_item_set            :: proc(plist: cstring, on: bool, err: [^]u8, err_cap: i32) -> i32 ---
+		diri_os_login_items_open_settings :: proc() ---
+		diri_bundle_string                :: proc(app_path, key: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_main_bundle               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_other_copy                :: proc(bundle_id, exe_name: cstring, action: i32) -> bool ---
+
 		// Native macOS WKWebView Browser preview bridge
 		diri_os_browser_create          :: proc(initial_url: cstring) -> i32 ---
 		diri_os_browser_destroy         :: proc(slot: i32) ---

@@ -414,4 +414,17 @@ int32_t diri_http_post_json(const char *url, const char *auth_header, const char
 /* macOS system appearance (cached; an appearance change requests a frame). */
 bool diri_os_system_is_dark(void);
 
+/* integration_bridge.m */
+#ifdef __OBJC__
+void    diri_os_queue_open_urls(NSArray<NSURL *> *urls);
+#endif
+int32_t diri_os_take_open(char *out, int32_t cap);
+void    diri_os_show_notice(const char *title, const char *body);
+int32_t diri_os_login_item_status(const char *plist);
+int32_t diri_os_login_item_set(const char *plist, bool on, char *err, int32_t err_cap);
+void    diri_os_login_items_open_settings(void);
+int32_t diri_bundle_string(const char *app_path, const char *key, char *out, int32_t cap);
+int32_t diri_os_main_bundle(char *out_path, int32_t cap);
+bool    diri_os_other_copy(const char *bundle_id, const char *exe_name, int32_t action);
+
 #endif

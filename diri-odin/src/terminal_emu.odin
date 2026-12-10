@@ -237,6 +237,7 @@ Term_Session :: struct {
 	blank_sid:           u16, // cached id of erased cells (term_blank_style)
 	reply_sink:          ^[dynamic]u8, // answers to queries go here instead of the PTY (d1_holder.odin)
 	d1_focus:            i8, // last told the daemon: 1 = this pane has the keyboard, -1 = it doesn't (d1_row.odin)
+	open_argv:           []string, // what the first start runs instead of a login shell (open_handler.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -460,6 +461,7 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 	delete(ts.dterm_fg)
 	delete(ts.dterm_hello)
 	delete(ts.spawn_session_id)
+	term_clear_open_argv(ts)
 	free(ts)
 }
 
@@ -476,6 +478,11 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	argv := make([dynamic]cstring, 0, 16, context.temp_allocator)
 	switch agent {
 	case .Shell, .Generic:
+		if len(ts.open_argv) > 0 { // open_handler.odin: once, then it's an ordinary terminal
+			for a in ts.open_argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
+			term_clear_open_argv(ts)
+			break
+		}
 		sh, ok := os.lookup_env("SHELL", context.temp_allocator)
 		if !ok || len(sh) == 0 do sh = "/bin/zsh"
 		append(&argv, strings.clone_to_cstring(sh, context.temp_allocator))

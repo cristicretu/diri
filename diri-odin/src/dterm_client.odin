@@ -77,10 +77,21 @@ dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agen
 	}
 	delete(ts.dterm_hello)
 	ts.dterm_hello = strings.clone(strings.to_string(sb))
-	if !dc_send_hello(ts, fd) {
+	sent := false
+	if len(ts.open_argv) > 0 { // open_handler.odin: only this first attach says what to run
+		plain := ts.dterm_hello
+		open_argv_write_json(&sb, ts.open_argv)
+		ts.dterm_hello = strings.to_string(sb)
+		sent = dc_send_hello(ts, fd)
+		ts.dterm_hello = plain
+	} else {
+		sent = dc_send_hello(ts, fd)
+	}
+	if !sent {
 		diri_fd_close(fd)
 		return false
 	}
+	term_clear_open_argv(ts)
 	term_end_mark_spawn(ts)
 	ts.dterm = true
 	ts.master_fd = fd
@@ -373,6 +384,7 @@ dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: strin
 	json_write_str(&sb, string(a.title_buf[:a.title_len]))
 	fmt.sbprintf(&sb, `,"ts":%d}`, a.sort_ts)
 	ts := term_session_create(96, 30, app.dark_mode)
+	open_argv_attach(ts) // open_handler.odin
 	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, strings.to_string(sb), string(a.d1_sid_buf[:a.d1_sid_len])) {
 		term_session_destroy(ts)
 		return nil
