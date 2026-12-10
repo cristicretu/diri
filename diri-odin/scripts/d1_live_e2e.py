@@ -482,6 +482,94 @@ def migrated(rig):
     print("  resumed as `%s`" % runs[0].split(" ", 1)[1].strip()[:80])
 
 
+def phone(rig):
+    """The iPhone app on sessions that run in 1.0's holders, some not opened in Odin yet, with
+    Odin's app quit: the same screen, typing, sizes and closing, and never a second process."""
+    import base64
+    import phone_e2e as P
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    token = os.urandom(32).hex()
+    os.makedirs(AS, exist_ok=True)
+    fd = os.open(AS + "/phone-access.token", os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(fd, token.encode())
+    os.close(fd)
+    rig.env["DIRI_PHONE_LOOPBACK"] = str(port)
+    rig.start_engine()
+    one, one_pid = rig.spawn()
+    two, two_pid = rig.spawn()
+    three, three_pid = rig.spawn()
+    rig.rpc("session.send_text", {"sessionID": one, "text": "typed in 1.0", "submit": False})
+    wait(lambda: "typed in 1.0" in rig.d1_text(one), 10, "1.0 types")
+    shown = rig.d1_text(one)
+    started = open(R + "/fake/argv").read()
+    entry = lambda sid, n, **kw: dict({"sid": sid, "agent": "Codex", "cwd": R + "/proj", "project": R + "/proj", "title": n, "resume": "conv-" + n,
+                                       "ts": 1790000000, "launch": {"sid": sid, "bin": "codex", "args": ["--model", "m1"]}}, **kw)
+    open(HOME + "/.diri-odin/diri1_rows.json", "w").write(json.dumps({"version": 1, "tabs": [], "rows": [
+        entry(one, "one-0001"), entry(two, "two-0001", parent=one), entry(three, "three-01")]}))
+    rig.start_odin()
+    p = P.Phone(port, token)
+
+    def up():
+        try:
+            return p.raw("GET", "/api/health")[0] == 200
+        except OSError:
+            return False
+    wait(up, 10, "the gateway")
+    a, b, c = P.d1_id(one), P.d1_id(two), P.d1_id(three)
+    assert {a, b, c} == {r["id"] for r in p.rows()} and p.row(b)["parent"] == a
+    screen = lambda t: p("GET", "/api/session/%s/screen" % t)["text"]
+    grid = lambda t: p("GET", "/api/session/%s/grid" % t)
+    key = lambda t, s: p("POST", "/api/session/%s/input" % t, {"data": base64.b64encode(s.encode()).decode(), "id": os.urandom(4).hex()})
+    st = p.stream("/api/session/%s/stream" % a)
+    wait(lambda: st.of("snapshot"), 10, "a stream")
+    wait(lambda: norm(screen(a)) == norm(shown), 8, "the same screen\n%s" % screen(a))
+    key(a, "+phone")
+    wait(lambda: "typed in 1.0+phone" in rig.d1_text(one), 10, "typing on the phone shows in 1.0")
+    wait(lambda: "typed in 1.0+phone" in screen(a), 10, "and on the phone")
+    p("POST", "/api/session/%s/resize" % a, {"cols": 50, "rows": 20})
+    wait(lambda: "size 50x20" in screen(a) and grid(a)["cols"] == 50, 10, "the phone's size")
+    p("POST", "/api/session/%s/refit" % a, {})
+    wait(lambda: "size 100x30" in screen(a) and grid(a)["cols"] == 100, 10, "the size from before")
+    key(a, "\x13")
+    wait(lambda: any("count" in json.dumps(e) for e in st.of("diff")), 10, "its output streams")
+    key(a, "\x13")
+    # The Mac opens the row the phone opened: the same terminal.
+    pane = Pane(rig, a, one, "conv-one-0001")
+    wait(lambda: pane.pump(0.05) or pane.snapshots, 10, "the Mac's pane")
+    assert rig.term(a)["pid"] == rig.holder(one, {"op": "stat"})["stat"]["childPID"]
+    pane.close()
+    st.close()
+    # Nothing was started, also after 1.0's Engine left and Odin's daemon was replaced.
+    wait(lambda: not rig.engine_up(), 60, "no app: the Engine stops")
+    key(a, "!")
+    wait(lambda: "+phone!" in screen(a), 10, "typing with no Engine")
+    rig.upgrade("b")
+    wait(up, 10, "the gateway after the upgrade")
+    key(a, "?")
+    wait(lambda: "+phone!?" in screen(a), 10, "typing after the upgrade")
+    assert open(R + "/fake/argv").read() == started, "nothing was started"
+    # Closing ends that session and only that one, opened here or not.
+    p("POST", "/api/session/%s/kill" % a, {})
+    wait(lambda: not alive(one_pid), 10, "closed on the phone: the session ends")
+    assert alive(two_pid) and alive(three_pid)
+    p("POST", "/api/session/%s/kill" % b, {})
+    wait(lambda: not alive(two_pid), 10, "closed without opening it: the session ends")
+    wait(lambda: [r["id"] for r in p.rows()] == [c], 10, "both rows are gone")
+    assert alive(three_pid) and open(R + "/fake/argv").read() == started
+    # Ended from outside while the phone shows it: it goes on here, resumed with 1.0's settings.
+    st = p.stream("/api/session/%s/stream" % c)
+    wait(lambda: "Fake agent pid %d" % three_pid in screen(c), 10, "the third one's screen")
+    rig.holder(three, {"op": "kill-tree"})
+    wait(lambda: "resume conv-three-01" in open(R + "/fake/argv").read(), 15, "resumed")
+    wait(lambda: "Fake agent pid" in screen(c) and "pid %d" % three_pid not in screen(c), 10, "and on the phone")
+    assert not alive(three_pid) and not st.closed and not st.of("exit")
+    runs = [l for l in open(R + "/fake/argv") if "resume conv-three-01" in l]
+    assert len(runs) == 1 and "--model m1" in runs[0], runs
+
+
 def gone(rig):
     """1.0's updater quit: the Engine refuses to leave while a session runs. Then it is dead before
     Odin starts (killed with the app): the sessions attach and the schedule moves all the same."""
@@ -524,7 +612,7 @@ def main():
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     if only:
         args.remove(only)
-    for f in (migrated, ends, gone, live):
+    for f in (migrated, ends, gone, phone, live):
         if only and f.__name__ != only:
             continue
         rig = Rig(args[0], args[1], args[2] if len(args) > 2 else None)

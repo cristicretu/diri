@@ -633,6 +633,14 @@ def t_host(env):
         assert p("GET", "/api/session/%s/grid" % sid)["cols"] == 50
         p("GET", "/api/session/%s/diff" % sid, want=404)
         st.close()
+        # One from Diri 1.0 starts there when it is opened, as on the Mac.
+        far1 = "r:" + d1_rows(env, {"sid": "onhost", "agent": "Shell", "host": "box", "cwd": far + "/work", "project": "", "launch": {"sid": "onhost"}})["onhost"]
+        until(lambda: p.row(far1), what="1.0's session on the host")
+        p("POST", "/api/session/%s/resize" % far1, {"cols": 60, "rows": 20})
+        p("POST", "/api/session/%s/input" % far1, {"data": b64("echo moved-$((6*7)); pwd\r"), "id": "r2"})
+        t = until(lambda: (lambda t: t if "\nmoved-42" in t else None)(p("GET", "/api/session/%s/screen" % far1)["text"]), 20, what="1.0's session on the host answering")
+        p("POST", "/api/session/%s/kill" % far1, {})
+        until(lambda: p.row(far1) is None, what="closed for good")
         time.sleep(7)  # let go of; the session keeps running there
         assert "\nfar-42" in p("GET", "/api/session/%s/screen" % sid)["text"]
     finally:
@@ -640,6 +648,31 @@ def t_host(env):
         time.sleep(1)
         shutil.rmtree(far, ignore_errors=True)
     until(lambda: p.row(sid) is None or p.row(sid).get("archivedAt"), what="closed")
+
+
+def t_nohelper(env):
+    """The app's helper files are missing: hosts say so at once instead of timing out."""
+    bare = os.path.join(env.root, "bare")
+    os.makedirs(bare)
+    shutil.copy(env.bins[0], bare)
+    json.dump({"hosts": [{"name": "box", "target": "box"}]}, open(os.path.join(env.home, ".diri-odin", "hosts.json"), "w"))
+    json.dump({"sessions": [{"sid": "0123456789abcdef", "host": "box", "agent": "Shell", "title": "far"}]}, open(os.path.join(env.home, ".diri-odin", "remote-sessions.json"), "w"))
+    env.up(os.path.join(bare, os.path.basename(env.bins[0])))
+    p = env.phone
+    t0 = time.time()
+    e = p("POST", "/api/spawn", {"kind": "shell", "cwd": "/tmp", "host": "box"}, want=502)
+    assert "missing the files" in e["error"], e
+    sid = "r:0123456789abcdef"
+    for what in ("grid", "screen", "history"):
+        assert "missing the files" in p("GET", "/api/session/%s/%s" % (sid, what), want=502)["error"]
+    p("POST", "/api/session/%s/send" % sid, {"text": "x"}, want=502)
+    st = p.stream("/api/session/%s/stream" % sid)
+    until(lambda: st.of("snapshot"), what="the sentence")
+    assert "Reinstall" in json.dumps(st.of("snapshot")[0])
+    assert p.row(sid)["host"] == "box"
+    took = time.time() - t0
+    assert took < 2, took
+    return "answered in %.0f ms" % (took * 1000)
 
 
 def t_mac(env):
@@ -669,7 +702,144 @@ def t_mac(env):
     m.close()
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_host, t_idle]
+FAKE_CODEX = r"""#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:2] and sys.argv[1] in ("--version", "app-server", "login", "mcp", "exec", "features"): sys.exit(0)
+open(os.environ["HOME"] + "/codex.log", "a").write("%d %s\n" % (os.getpid(), " ".join(sys.argv[1:])))
+print("fake codex", " ".join(sys.argv[1:]), flush=True)
+for l in sys.stdin: print("got", l.strip(), flush=True)
+"""
+
+
+def d1_id(sid):
+    h = 0xcbf29ce484222325
+    for b in sid.encode(): h = (h ^ b) * 0x100000001b3 & (1 << 64) - 1
+    return "d1%016x" % h
+
+
+def d1_rows(env, *rows):
+    out = []
+    for i, r in enumerate(rows):
+        e = {"agent": "Codex", "cwd": env.repo, "project": env.repo, "title": r["sid"], "ts": 1790000000 + i}
+        e.update(r)
+        e.setdefault("launch", {"sid": r["sid"], "bin": "codex", "args": ["--model", "m1"]})
+        out.append(e)
+    path = os.path.join(env.home, ".diri-odin", "diri1_rows.json")
+    open(path + ".new", "w").write(json.dumps({"version": 1, "tabs": [], "rows": out}))
+    os.rename(path + ".new", path)
+    return {r["sid"]: d1_id(r["sid"]) for r in rows}
+
+
+def t_d1(env):
+    """Sessions from Diri 1.0 that nobody opened in Odin yet, with the app quit."""
+    q = os.path.join(env.home, ".local", "bin", "codex")
+    open(q, "w").write(FAKE_CODEX); os.chmod(q, 0o755)
+    for rc in (".bashrc", ".bash_profile"):  # a login shell's own PATH would put a real codex first
+        open(os.path.join(env.home, rc), "a").write("export PATH=%s\n" % env.env["PATH"])
+    log = os.path.join(env.home, "codex.log")
+    starts = lambda conv: [l for l in (open(log).read() if os.path.exists(log) else "").splitlines() if l.endswith("resume " + conv) or " resume %s " % conv in l]
+    env.up()
+    p = env.phone
+    assert p.rows() == []
+    ev = p.stream("/api/events")
+    until(lambda: ev.of("ready"), what="events")
+    ids = d1_rows(env,
+        {"sid": "boss", "resume": "conv-boss-1", "title": "Plan the\nrelease"},
+        {"sid": "child", "resume": "conv-child-1", "parent": "boss", "pinned": True},
+        {"sid": "old", "resume": "conv-old-0001", "archived": 1780000000},
+        {"sid": "pane", "agent": "Shell", "parent": "boss", "launch": {"sid": "pane"}},
+        {"sid": "closed", "resume": "conv-closed-1", "closed": True},
+        {"sid": "taken", "resume": "conv-taken-1", "taken": True, "row": "t-1"},
+        {"sid": "twin", "resume": "conv-child-1"},
+        {"sid": "ext", "resume": "conv-ext-00001"},
+        {"sid": "quiet", "resume": "conv-quiet-1"},
+        {"sid": "far", "host": "box", "title": "On a host", "parent": "boss"})
+    until(lambda: len(ev.of("session.created")) >= 7, what="the rows arriving by event")
+    rows = {r["id"]: r for r in p.rows()}
+    boss, child, old, pane = (rows[ids[k]] for k in ("boss", "child", "old", "pane"))
+    assert boss["title"] == "Plan the release" and boss["kind"] == {"codex": {}} and boss["projectID"] == env.repo and boss["gitBranch"] == "main", boss
+    assert child["parent"] == child["parentID"] == ids["boss"] and child["pinned"] and "parent" not in boss, child
+    assert old["settled"] and old["archivedAt"] == 1780000000000 and not boss["settled"], old
+    assert "parent" not in pane and pane["parentID"] == ids["boss"], pane  # the shipped app hides a shell with a parent
+    assert rows["r:" + ids["far"]]["host"] == "box" and rows["r:" + ids["far"]]["parent"] == ids["boss"]
+    assert ids["closed"] not in rows and ids["taken"] not in rows
+    # Looking starts nothing.
+    for what in ("grid", "screen", "history", "transcript", "changes"):
+        p("GET", "/api/session/%s/%s" % (ids["boss"], what))
+    p("POST", "/api/session/%s/seen" % ids["boss"], {})
+    p("POST", "/api/session/%s/settle" % ids["old"], {"settled": False})
+    until(lambda: not p.row(ids["old"])["settled"], what="unsettled")
+    p("POST", "/api/session/%s/settle" % ids["old"], {"settled": True})
+    until(lambda: p.row(ids["old"])["settled"], what="settled")
+    time.sleep(0.5)
+    assert not os.path.exists(log), open(log).read()
+    # Opened by four requests at once: one process, with 1.0's settings, under the same id.
+    sts = [p.stream("/api/session/%s/stream" % ids["boss"]) for _ in range(3)]
+    p("POST", "/api/session/%s/resize" % ids["boss"], {"cols": 50, "rows": 20})
+    until(lambda: "fake codex" in p("GET", "/api/session/%s/screen" % ids["boss"])["text"], what="the resumed agent")
+    until(lambda: all(s.of("snapshot") for s in sts), what="streams")
+    time.sleep(0.5)
+    runs = starts("conv-boss-1")
+    assert len(runs) == 1 and "--model m1" in runs[0], open(log).read()
+    p("POST", "/api/session/%s/send" % ids["boss"], {"text": "hello", "submit": True})
+    until(lambda: "got hello" in p("GET", "/api/session/%s/screen" % ids["boss"])["text"], what="typing")
+    for s in sts: s.close()
+    # Its child keeps its place, and the same conversation can't be opened twice.
+    p("POST", "/api/session/%s/send" % ids["child"], {"text": "hi", "submit": True})
+    until(lambda: starts("conv-child-1"), what="the child")
+    assert until(lambda: (p.row(ids["child"]) or {}).get("parent"), what="the child's row") == ids["boss"]
+    assert p.row(ids["twin"]) is None
+    e = p("POST", "/api/session/%s/send" % ids["twin"], {"text": "hi"}, want=409)
+    assert "already open" in e["error"], e
+    # Running in another app: nothing starts, and the phone is told why.
+    other = subprocess.Popen([sys.executable, q, "resume", "conv-ext-00001"], env=env.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        until(lambda: starts("conv-ext-00001"), what="the other app's agent")
+        e = p("POST", "/api/session/%s/input" % ids["ext"], {"data": b64("x"), "id": "e1"}, want=409)
+        assert "on your Mac" in e["error"], e
+        st = p.stream("/api/session/%s/stream" % ids["ext"])
+        snap = until(lambda: st.of("snapshot"), what="the sentence")[0]
+        assert "This conversation is running in" in json.dumps(snap), snap
+        st.close()
+    finally:
+        other.kill(); other.wait()
+    p("POST", "/api/session/%s/resize" % ids["ext"], {"cols": 60, "rows": 20})
+    until(lambda: len(starts("conv-ext-00001")) == 2, what="opening it once it ended there")
+    # Closed on the phone, opened or not: gone for the app too, and after a restart.
+    for k in ("boss", "quiet"):
+        p("POST", "/api/session/%s/kill" % ids[k], {})
+        until(lambda: p.row(ids[k]) is None, what="closed " + k)
+    saved = {r["sid"]: r for r in json.load(open(os.path.join(env.home, ".diri-odin", "diri1_rows.json")))["rows"]}
+    assert saved["boss"]["closed"] and saved["quiet"]["closed"] and not saved["old"].get("closed") and saved["old"]["launch"]["args"] == ["--model", "m1"], saved
+    assert not starts("conv-quiet-1")
+    p("POST", "/api/session/%s/input" % ids["boss"], {"data": b64("x"), "id": "e2"}, want=404)
+    env.proc.terminate(); env.proc.wait(10); env.start(env.bins[0])
+    until(env.alive_http, 10, "the gateway again")
+    rows = {r["id"]: r for r in p.rows()}
+    assert ids["boss"] not in rows and ids["quiet"] not in rows and rows[ids["child"]]["parent"] == ids["boss"], rows.keys()
+    # A terminal saved across that restart, whose conversation another app picked up meanwhile.
+    n = len(starts("conv-child-1"))
+    other = subprocess.Popen([sys.executable, q, "resume", "conv-child-1"], env=env.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        until(lambda: len(starts("conv-child-1")) == n + 1, what="the other app's agent")
+        p("POST", "/api/session/%s/input" % ids["child"], {"data": b64("x"), "id": "c1"}, want=409)
+        time.sleep(0.5)
+        assert len(starts("conv-child-1")) == n + 1
+    finally:
+        other.kill(); other.wait()
+    p("POST", "/api/session/%s/input" % ids["child"], {"data": b64("x"), "id": "c2"})
+    until(lambda: len(starts("conv-child-1")) == n + 2, what="resuming it after that")
+    # A thousand of them.
+    d1_rows(env, *[{"sid": "s%04d" % i, "resume": "conv-many-%04d" % i, "archived": 1780000000 if i > 100 else 0} for i in range(1500)])
+    until(lambda: len(p.rows()) >= 1500, what="many rows")
+    t0 = time.time()
+    for _ in range(5): p.rows()
+    ms = (time.time() - t0) * 200
+    assert ms < 400, ms
+    return "1500 rows listed in %.0f ms" % ms
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
 
 
 def serve(env):

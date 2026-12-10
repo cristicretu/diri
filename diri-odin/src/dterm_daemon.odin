@@ -1470,6 +1470,17 @@ phone_dterm_resize :: proc(t: ^Dterm, cols, rows: int) {
 	dt_flush(t)
 }
 
+// A session from Diri 1.0 that has no terminal yet: the attach the app sends, with nobody attached.
+phone_dterm_attach :: proc(hello: string) -> bool {
+	v, err := json.parse(transmute([]u8)hello, allocator = context.temp_allocator)
+	o, ok := v.(json.Object)
+	if err != .None || !ok do return false
+	if t := dt_find(json_obj_str(o, "id", "")); t != nil do return !t.closed
+	if !dt_attach(-1, o) do return false
+	phone_term_changed(dt_find(json_obj_str(o, "id", "")))
+	return true
+}
+
 // What attaching does for a terminal restored from disk: the note, then the shell or agent again.
 phone_dterm_start :: proc(t: ^Dterm) -> bool {
 	if t.running || t.exited do return false

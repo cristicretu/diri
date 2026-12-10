@@ -99,25 +99,30 @@ d1_remote_argv :: proc(d1: string, agent: Tui_Agent_Kind, cwd: string) -> []stri
 	return out[:]
 }
 
+// The record's "d1": the entry's launch settings and its conversation.
+d1_remote_json :: proc(r: ^D1_Row) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	d1_launch_write(&sb, &r.launch)
+	js := strings.to_string(sb)
+	rs := strings.builder_make(context.temp_allocator)
+	strings.write_string(&rs, js[:len(js) - 1])
+	strings.write_string(&rs, `,"resume":`)
+	json_write_str(&rs, r.resume)
+	strings.write_byte(&rs, '}')
+	return strings.to_string(rs)
+}
+
 // Row for an entry on another machine (d1_row_make).
 d1_remote_row :: proc(app: ^App_State, r: ^D1_Row) -> int {
 	sid := d1_term_id(r.h)
 	ri := remote_record_index(sid)
 	if ri < 0 {
 		if d1_remote_host(r.host) < 0 do return -1
-		sb := strings.builder_make(context.temp_allocator)
-		d1_launch_write(&sb, &r.launch)
-		js := strings.to_string(sb)
-		rs := strings.builder_make(context.temp_allocator)
-		strings.write_string(&rs, js[:len(js) - 1])
-		strings.write_string(&rs, `,"resume":`)
-		json_write_str(&rs, r.resume)
-		strings.write_byte(&rs, '}')
 		hi := remote_host_index(r.host)
 		append(&g_remote.records, Remote_Record{
 			sid = strings.clone(sid), host = strings.clone(hi >= 0 ? g_remote.hosts[hi].name : r.host), agent = r.agent,
 			cwd = strings.clone(r.cwd), project = strings.clone(d1_remote_project(app, r.pname)), title = strings.clone(d1_one_line(r.title)),
-			parent = strings.clone(d1_row_of(app, r.parent)), ts = r.ts, d1 = strings.clone(strings.to_string(rs)),
+			parent = strings.clone(d1_row_of(app, r.parent)), ts = r.ts, d1 = strings.clone(d1_remote_json(r)),
 		})
 		remote_save_sessions()
 		ri = len(g_remote.records) - 1

@@ -34,6 +34,7 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 	idx := -1
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 do idx = dterm_agent_index(app, dt)
 	else if id := json_obj_str(o, "id", ""); len(id) > 0 do idx = find_agent_idx_by_id(app, id)
+	if idx < 0 do phone_d1_app_act(app, json_obj_str(o, "dt", json_obj_str(o, "id", "")), json_obj_str(o, "action", "")) // phone_d1.odin
 	switch json_obj_str(o, "action", "") {
 	case "seen":
 		if idx < 0 do return

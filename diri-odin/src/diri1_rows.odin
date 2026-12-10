@@ -415,13 +415,17 @@ d1_row_refresh :: proc(app: ^App_State, r: ^D1_Row) {
 d1_settle_archived :: proc(app: ^App_State, a: ^Agent_Thread, r: ^D1_Row) {
 	if r.archived == 0 do return
 	v, _ := ui_view_get(&app.ui_view, agent_id(a))
+	defer app.d1_rows.dirty = true
+	if v.unsettled_at >= r.archived { // taken out of Settled on the phone before the row was here
+		r.archived = 0
+		return
+	}
 	v.settled_at = r.archived
 	v.settled_working = false
 	v.unsettled_at, v.snoozed_until, v.snoozed_at, v.woke_at = 0, 0, 0, 0
 	_ = ui_view_put(&app.ui_view, agent_id(a), v)
 	ui_view_save(app)
 	r.archived = 0
-	app.d1_rows.dirty = true
 }
 
 // ── To the sidebar ───────────────────────────────────────────────────────────

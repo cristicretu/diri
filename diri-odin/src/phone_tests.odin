@@ -328,3 +328,71 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	act(app, "close", "t-1")
 	testing.expect(t, app.agent_count == 1 && agent_id(&app.agents[0]) == "t-2")
 }
+
+// A session from Diri 1.0 the app hasn't opened: the phone acts on it by its terminal's id, also when
+// the sidebar is full and it has no row, and what was done while the app was quit holds.
+@(test)
+test_phone_acts_on_sessions_from_diri1 :: proc(t: ^testing.T) {
+	new_app :: proc(file: string) -> ^App_State {
+		app := new(App_State)
+		app.active_agent, app.prev_active_agent = -1, -1
+		app.prefs_synced_once, app.notes_hydrated = true, true
+		app.d1_rows.loaded = true
+		_ = d1_rows_parse(&app.d1_rows, transmute([]u8)file)
+		return app
+	}
+	done :: proc(app: ^App_State) {
+		d1_rows_destroy(&app.d1_rows)
+		for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(app.ui_view.entries)
+		free(app)
+	}
+	act :: proc(app: ^App_State, action, dt: string) {
+		append(&app.client.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"%s","dt":"%s"}}`, action, dt))
+		phone_app_tick(app)
+	}
+	file := `{"version":1,"tabs":[],"rows":[{"sid":"s-a","agent":"Codex","cwd":"/w","project":"/w","title":"A","ts":5,"launch":{}},{"sid":"s-b","agent":"Codex","cwd":"/w","project":"/w","title":"B","ts":4,"archived":100,"launch":{}}]}`
+	ida, idb := strings.clone(d1_term_id(d1_sid_hash("s-a"))), strings.clone(d1_term_id(d1_sid_hash("s-b")))
+	defer {
+		delete(ida)
+		delete(idb)
+	}
+
+	app := new_app(file)
+	testing.expect_value(t, d1_rows_show(app), 2)
+	act(app, "settle", ida)
+	testing.expect(t, sbg_settled_now(app, find_agent_idx_by_id(app, ida)))
+	act(app, "close", ida)
+	testing.expect_value(t, find_agent_idx_by_id(app, ida), -1)
+	d1_rows_sync(app)
+	testing.expect(t, d1_row_find(&app.d1_rows, d1_sid_hash("s-a")).closed)
+	done(app)
+
+	app = new_app(file) // no room for rows
+	act(app, "settle", ida)
+	v, _ := ui_view_get(&app.ui_view, ida)
+	testing.expect(t, v.settled_at > 0)
+	act(app, "close", ida)
+	testing.expect(t, d1_row_find(&app.d1_rows, d1_sid_hash("s-a")).closed)
+	// Taken out of Settled on the phone before the app ever made the row.
+	_ = ui_view_put(&app.ui_view, idb, Ui_Thread_View{last_viewed_at = 1, unsettled_at = 200})
+	testing.expect_value(t, d1_rows_show(app), 1)
+	testing.expect(t, !sbg_settled_now(app, find_agent_idx_by_id(app, idb)))
+	// A pane the last layout showed, closed on the phone since: not brought back.
+	app.onboarding.active = true // panes are resolved, none is put on screen: nothing starts
+	layout_restore_from_bytes(app, transmute([]u8)fmt.tprintf(`{{"version":1,"splits":[{{"panes":[{{"k":"term","agent":"Codex","dt":"%s"}},{{"k":"term","agent":"Codex","row":"%s"}},{{"k":"term","agent":"Codex","dt":"dt0123456789abcdef"}}]}}]}}`, ida, ida))
+	testing.expect_value(t, find_agent_idx_by_id(app, ida), -1)
+	testing.expect(t, find_agent_idx_by_id(app, "dt0123456789abcdef") >= 0)
+	done(app)
+}
+
+@(test)
+test_phone_says_why_on_the_screen :: proc(t: ^testing.T) {
+	g: Phone_Grid
+	defer phone_grid_destroy(&g)
+	phone_grid_say(&g, PHONE_NO_HELPER)
+	text := phone_grid_text(&g)
+	joined, _ := strings.replace_all(text, "\n ", " ", context.temp_allocator)
+	testing.expect(t, strings.contains(joined, "Reinstall Diri on your Mac."))
+	for line in strings.split_lines(text, context.temp_allocator) do testing.expect(t, len(line) < g.cols)
+}

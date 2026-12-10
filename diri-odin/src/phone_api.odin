@@ -411,6 +411,12 @@ stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id: stri
 	if surface == .Term && res.stream do phone_refit_later(src.id)
 }
 
+// Opening it needs something the phone can't do: say what. 409 = on the Mac, 502 = about the host.
+@(private = "file")
+refused :: proc(res: ^Phone_Response, q: ^Phone_Term_Req) {
+	phone_error(res, q.far ? 502 : 409, q.why)
+}
+
 @(private = "file")
 screen :: proc(id: string, surface: Phone_Surface, grid: bool, res: ^Phone_Response) {
 	g: Phone_Grid
@@ -424,6 +430,10 @@ screen :: proc(id: string, surface: Phone_Surface, grid: bool, res: ^Phone_Respo
 	case .Term:
 		q := Phone_Term_Req{id = id, grid = &g}
 		ok = phone_term_do(&q) && q.found
+		if ok && len(q.why) > 0 {
+			refused(res, &q)
+			return
+		}
 	case .Note, .None:
 	}
 	if !ok {
@@ -474,6 +484,10 @@ history :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Ph
 	case .Term:
 		q := Phone_Term_Req{id = id, history = &h}
 		ok = phone_term_do(&q) && q.found
+		if ok && len(q.why) > 0 {
+			refused(res, &q)
+			return
+		}
 	}
 	if !ok {
 		phone_error(res, 404, "no such session")
@@ -566,6 +580,7 @@ type_into :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, byte
 	case .Term:
 		q := Phone_Term_Req{id = id, bytes = bytes, key = ledger, start = true}
 		if !phone_term_do(&q) do phone_unavailable(res)
+		else if q.found && len(q.why) > 0 do refused(res, &q)
 		else if !q.found do phone_error(res, 404, "no such session")
 		else if !q.ok do phone_error(res, 409, "this terminal has ended")
 		else do phone_ok(res)
@@ -681,6 +696,10 @@ phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, le
 		phone_unavailable(res)
 		return
 	}
+	if q.found && len(q.why) > 0 {
+		refused(res, &q)
+		return
+	}
 	t, _ := strings.replace_all(text_lf(text), "\n", "\r", context.temp_allocator)
 	t, _ = strings.replace_all(t, "\x1b", "", context.temp_allocator)
 	if q.paste do t = strings.concatenate({"\x1b[200~", t, "\x1b[201~"}, context.temp_allocator)
@@ -714,6 +733,10 @@ resize_ :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Ph
 		q := Phone_Term_Req{id = id, cols = int(cols), rows = int(rows)}
 		if !phone_term_do(&q) {
 			phone_unavailable(res)
+			return
+		}
+		if q.found && len(q.why) > 0 {
+			refused(res, &q)
 			return
 		}
 	case:
@@ -845,6 +868,7 @@ kill :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface) {
 		t := Phone_Term_Req{id = id, end_it = true}
 		_ = phone_term_do(&t)
 		if remote do phone_remote_forget(id[len(REMOTE_ID_PREFIX):])
+		phone_d1_close(id)
 	}
 	phone_list_changed()
 	phone_ok(res)
@@ -898,8 +922,12 @@ transcript :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 		delete(lines)
 	}
 	found := false
-	for t in phone_term_rows() do if t.id == id && len(t.resume) > 0 {
-		if path, why := dup_transcript_find(t.launch, t.resume, t.cwd); why == .None do _, _, found = dup_read_transcript(path, t.launch, 0, &lines)
+	e, unopened := phone_d1_entry(id)
+	for t in phone_term_rows() do if t.id == id {
+		e.agent, e.resume, e.cwd, unopened = t.launch, t.resume, t.cwd, true
+	}
+	if unopened && len(e.resume) > 0 {
+		if path, why := dup_transcript_find(e.agent, e.resume, e.cwd); why == .None do _, _, found = dup_read_transcript(path, e.agent, 0, &lines)
 	}
 	if !found {
 		phone_ok(res, `{"available":false,"turns":[]}`)
@@ -942,6 +970,8 @@ phone_session_dir :: proc(id: string, surface: Phone_Surface) -> (cwd, host: str
 			return rec.cwd, rec.host
 		}
 		for t in phone_term_rows() do if t.id == id do return t.cwd, ""
+		e, _ := phone_d1_entry(id)
+		return e.cwd, ""
 	}
 	return
 }
