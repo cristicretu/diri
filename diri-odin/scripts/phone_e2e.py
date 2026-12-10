@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import daemon_handoff_e2e as H
@@ -391,6 +392,55 @@ def t_note(env):
     assert "from the phone" in stale["markdown"] and stale["version"] == w["version"], stale
     p("PUT", "/api/session/note-1/note", {"markdown": "x"}, want=400)
     p("GET", "/api/session/note-1/stream", want=404)
+
+
+def t_newnote(env):
+    env.up()
+    p = env.phone
+    assert "notes" in p("GET", "/api/health")["features"]
+    once = "9f1c2a44-0000-4000-8000-000000000001"
+    say = {"kind": "note", "cwd": env.repo, "id": once, "markdown": "# Packing list\n\n- [ ] charger\n- [x] passport"}
+    n = p("POST", "/api/spawn", say)
+    assert n["id"] == "note-" + once and n["title"] == "Packing list" and n["surface"] == "note" and n["projectID"] == env.repo, n
+    again = p("POST", "/api/spawn", {**say, "markdown": "# Something else"})
+    assert again["id"] == n["id"] and again["title"] == "Packing list", "asking again must not make or change a note"
+    assert len([r for r in p.rows() if r.get("noteId")]) == 1
+    d = p("GET", "/api/session/%s/note" % n["id"])
+    assert d["markdown"] == "# Packing list\n\n- [ ] charger\n- [x] passport", d
+    p("PUT", "/api/session/%s/note" % n["id"], {"markdown": "# Packing\n\n- [x] charger", "version": d["version"]})
+    until(lambda: p.row(n["id"])["title"] == "Packing", what="the new title")
+    # A folder that is gone costs the project, not the note; no id and no words are fine too.
+    lost = p("POST", "/api/spawn", {"kind": "note", "cwd": "/nowhere/at/all", "markdown": "keep me"})
+    assert lost["projectID"] == "none" and p("GET", "/api/session/%s/note" % lost["id"])["markdown"].strip() == "keep me", lost
+    blank = p("POST", "/api/spawn", {"kind": "note", "cwd": env.repo, "title": ""})
+    b = p("GET", "/api/session/%s/note" % blank["id"])
+    assert p.row(blank["id"]) is None, "a note without a word is listed"
+    p("PUT", "/api/session/%s/note" % blank["id"], {"markdown": "now it says something", "version": b["version"]})
+    until(lambda: p.row(blank["id"]), what="the row once it has words")
+    for bad in ("../x", "a", "x" * 41, "a/b"):
+        p("POST", "/api/spawn", {"kind": "note", "id": bad}, want=400)
+    p("GET", "/api/session/note-..%2f..%2fstate/note", want=404)
+
+
+def t_icons(env):
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0a7"/></svg>'
+    open(os.path.join(env.repo, "favicon.svg"), "w").write(svg)
+    subprocess.run(["git", "-C", env.repo, "add", "favicon.svg"], check=True)
+    env.up()
+    p = env.phone
+    plain = os.path.join(env.home, "plain"); os.makedirs(plain)
+    for d in (env.repo, plain): p("POST", "/api/spawn", {"kind": "note", "cwd": d, "markdown": "x"})
+    tile = lambda root: next(q for q in p("GET", "/api/sessions")["projects"] if q["root"] == root)
+    ask = lambda root: p.raw("GET", "/api/project/icon?id=" + urllib.parse.quote(root, safe=""))
+    assert tile(env.repo)["icon"] == "0" and tile(plain)["icon"] == "0"
+    st, png, h = ask(env.repo)
+    assert st == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", (st, png[:80])
+    assert ask(plain)[0] == 404 and ask("/etc")[0] == 404 and ask("")[0] == 404
+    assert tile(env.repo)["icon"] != "0" and "icon" not in tile(plain)
+    json.dump({"version": 1, "projects": {env.repo: {"icon": "rocket", "color": "blue"}, plain: {"icon": "\"},{", "color": "teal"}}},
+              open(os.path.join(env.home, ".diri-odin", "project-style.json"), "w"))
+    assert tile(env.repo)["style"] == {"icon": "rocket", "color": "blue"} and "icon" not in tile(env.repo)
+    assert tile(plain)["style"] == {"icon": "", "color": "teal"}
 
 
 def t_handoff(env):
@@ -839,7 +889,7 @@ def t_d1(env):
     return "1500 rows listed in %.0f ms" % ms
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
 
 
 def serve(env):

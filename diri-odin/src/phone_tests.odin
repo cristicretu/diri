@@ -329,6 +329,47 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	testing.expect(t, app.agent_count == 1 && agent_id(&app.agents[0]) == "t-2")
 }
 
+// A note written on the phone gets its row in the running app, and its new title, without being opened.
+@(test)
+test_phone_notes_in_the_app :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/diri-ph-notes-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
+	os.remove_all(dir)
+	defer os.remove_all(dir)
+	was := g_notes_closed
+	g_notes_closed = {dir = dir, loaded = true}
+	defer g_notes_closed = was
+	app := new(App_State)
+	defer {
+		delete(app.client.phone_rows)
+		free(app)
+	}
+	app.group_count = 1
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], "/w/harbor")
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	note_doc_init(&doc, "note-p1", "Buy", "/w/harbor")
+	note_doc_from_markdown(&doc, "milk")
+	testing.expect(t, note_doc_save(&doc, dir))
+	act :: proc(app: ^App_State, action, id: string) {
+		append(&app.client.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"%s","id":"%s"}}`, action, id))
+		phone_app_tick(app)
+	}
+	act(app, "note", "note-p1") // a save alone never brings back a row
+	testing.expect_value(t, app.agent_count, 0)
+	act(app, "new_note", "note-p1")
+	act(app, "new_note", "note-p1")
+	act(app, "new_note", "note-gone")
+	testing.expect_value(t, app.agent_count, 1)
+	a := &app.agents[0]
+	testing.expect(t, a.kind == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
+	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy")
+	delete(doc.title)
+	doc.title = strings.clone("Buy milk")
+	testing.expect(t, note_doc_save(&doc, dir))
+	act(app, "note", "note-p1")
+	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy milk")
+}
+
 // A session from Diri 1.0 the app hasn't opened: the phone acts on it by its terminal's id, also when
 // the sidebar is full and it has no row, and what was done while the app was quit holds.
 @(test)
