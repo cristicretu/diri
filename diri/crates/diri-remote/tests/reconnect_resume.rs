@@ -476,7 +476,19 @@ fn remote_clear_keeps_the_prompt_line_and_drops_history() {
         .is_some()
     {}
 
-    assert!(fixture.session.clear_scrollback().expect("remote clear"));
+    // The seed grid is on screen one frame before the control lease arrives.
+    // A clear is never queued for the lease, so until then it is refused.
+    wait_until("clear accepted", Duration::from_secs(10), || match fixture
+        .session
+        .clear_scrollback()
+    {
+        Ok(applies) => {
+            assert!(applies, "the shell is not on the alternate screen");
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotConnected => false,
+        Err(error) => panic!("remote clear: {error}"),
+    });
     wait_until("cleared grid", Duration::from_secs(10), || {
         fixture.session.screen_lines() == vec!["ready>".to_owned()]
     });
