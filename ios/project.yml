@@ -13,7 +13,9 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGN_STYLE: Automatic
     "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": NO
-    MARKETING_VERSION: "0.1.0"
+    # Keep the version TestFlight has already approved: a new one waits for
+    # review again, and a lower one is not offered as an update.
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
