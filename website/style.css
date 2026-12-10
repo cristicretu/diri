@@ -75,10 +75,11 @@ img { max-width: 100%; }
 .scene { position: absolute; z-index: -1; left: 50%; width: 100vw; translate: -50% 0; pointer-events: none; }
 .outdoors .scene { top: -72px; height: calc(100% + 72px + 30px); }
 .closing .scene { bottom: 0; height: 520px; }
+.scene.strip { position: relative; display: block; height: 230px; margin-bottom: 72px; }
 
 /* Opening. */
-.intro { position: relative; z-index: 3; padding: 96px 0 64px; }
-.intro h1 { margin-left: -.05em; font-size: min(20vw, max(100px, 12.4vw), 176px); line-height: .95; letter-spacing: -.05em; font-weight: 600; text-wrap: balance; }
+.intro { position: relative; z-index: 3; padding: 96px 0 76px; }
+.intro h1 { margin-left: -.05em; font-size: min(14vw, 146px); line-height: .95; letter-spacing: -.05em; font-weight: 600; text-wrap: balance; }
 .intro > p { max-width: 34em; margin-top: 32px; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.5; color: var(--body); text-wrap: pretty; }
 .intro-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 32px; }
 
