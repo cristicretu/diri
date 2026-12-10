@@ -132,8 +132,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 view.set(item.text, note: "Waiting for \(session.map(model.computerName) ?? "your Mac")", dim: true, action: "Remove") { [weak self] in
                     self?.takeBack(item.id)
                 }
+            case let .refused(sentence):
+                view.set(item.text, note: sentence, dim: true, action: "Send again", remove: { [weak self] in self?.takeBack(item.id) }) { [weak self] in
+                    guard let self else { return }
+                    Task { await self.store.deliver(item.id) }
+                }
             case .uncertain:
-                view.set(item.text, note: "May not have arrived", dim: true, action: "Send again") { [weak self] in
+                view.set(item.text, note: "May not have arrived", dim: true, action: "Send again", remove: { [weak self] in self?.takeBack(item.id) }) { [weak self] in
                     guard let self else { return }
                     Task { await self.store.deliver(item.id) }
                 }
@@ -257,8 +262,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         Task {
             do {
                 try await work(model, sessionID)
-            } catch DiriClient.Failure.http(409, _) {
-                // Already answered on the Mac; the list that follows shows it.
+            } catch let failure as DiriClient.Failure where failure.isAlreadyAnswered {
+                // The list that follows shows the answer given on the Mac.
             } catch {
                 say(error)
                 card?.view.isUserInteractionEnabled = true

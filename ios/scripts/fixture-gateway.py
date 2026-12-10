@@ -125,7 +125,7 @@ def step(label, kind="other", **extra):
     return {"label": label, "kind": kind, **extra}
 
 
-def build_state():
+def build_state(settled=0):
     t = now()
     projects = [
         {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront"},
@@ -181,6 +181,11 @@ def build_state():
                 model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
                 preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
         session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal"),
+        session("s_logs", "p_tide", "tail -f server.log", kind="shell", age=200, surface="terminal"),
+        # Unopened 1.0 sessions the Mac will not open: one that still runs elsewhere, one on a host it has no files for.
+        session("d1_busy", "p_tide", "Trim the changelog", age=320, surface="chat",
+                model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, refuses=(409, BUSY)),
+        session("r:d1_shell", "p_tide", "Nightly backup", kind="shell", age=330, surface="terminal", refuses=(502, NO_FILES)),
         session("s_note", "p_site", "Reading view", kind={"agent": {"id": "note"}}, age=2900, surface="note", noteId="n_1"),
         session("s_tax", "p_store", "Round tax per line, not per order", age=300, gitBranch="tax-rounding", surface="chat",
                 model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
@@ -188,6 +193,8 @@ def build_state():
         session("s_old", "p_tide", "Rename the config file", age=1500, surface="chat", settled=True,
                 model={"id": "claude-sonnet-5-5", "label": "Sonnet 5.5"}, preview="Renamed, with a note in the changelog."),
     ]
+    sessions += [session(f"d1_{i:04}", projects[i % 3]["id"], f"Old session {i + 1}", age=3000 + 60 * i, surface="chat",
+                         settled=True) for i in range(settled)]
     messages = {
         "s_receipts": [
             {"id": "m_1", "role": "user", "text": "Some customers get the same receipt twice. Find out why and fix it.",
@@ -241,24 +248,30 @@ def build_state():
     return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set()}
 
 
+BUSY = "This conversation is running in another app on your Mac. Close it there first."
+NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
+
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
 
 class Fixture:
+    settled = 0
+
     def __init__(self, today):
         self.today = today
         self.lock = threading.RLock()
         self.listeners = []
         self.down_until = 0
-        self.state = build_state()
+        self.state = build_state(Fixture.settled)
 
     def session(self, sid):
         return next((s for s in self.state["sessions"] if s["id"] == sid), None)
 
     def public(self, session):
         s = copy.deepcopy(session)
+        s.pop("refuses", None)
         if self.today:
             for key in NEW_KEYS:
                 s.pop(key, None)
@@ -274,7 +287,16 @@ class Fixture:
         if message:
             self.publish("message", message, sid)
         self.publish("session", self.public(self.session(sid)), sid)
-        self.publish("updated", {"sessionID": sid})
+        self.row(sid)
+
+    def row(self, sid):
+        """Odin sends the whole row with an event; 1.0 only says which one."""
+        s = self.session(sid)
+        if self.today:
+            return self.row(sid)
+        if s is None:
+            return self.publish("session.removed", {"seq": 1, "params": {"sessionID": sid}})
+        return self.publish("session.updated", {"seq": 1, "params": {"session": self.public(s)}})
 
     def agent_turn(self, sid, text):
         """A short made-up turn, so sending something looks alive."""
@@ -346,6 +368,14 @@ def terminal_lines(session):
                   line(("  ? for shortcuts", 8, 0))]
 
 
+def history_size(session):
+    return 600 if session["id"] == "s_logs" else 0
+
+
+def log_line(i):
+    return {"runs": [{"t": f"12:{i // 60 % 60:02}:{i % 60:02} ", "fg": 8}, {"t": f"GET /search?page={i} 200"}]}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     fixture: Fixture
@@ -402,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == "fixture":
             if parts[1] == "reset":
                 with f.lock:
-                    f.state = build_state()
+                    f.state = build_state(Fixture.settled)
                 f.publish("updated", {})
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
@@ -485,13 +515,17 @@ class Handler(BaseHTTPRequestHandler):
         if prompt:
             f.state["messages"][sid].append({"id": "m_1", "role": "user", "text": prompt, "startedAt": t, "state": "done"})
             f.agent_turn(sid, "I read through the project first. I'll start with the smallest change that could work and show you the diff.")
-        f.publish("updated", {"sessionID": sid})
+        f.row(sid)
         return f.public(s)
 
     def session_route(self, method, s, rest, query, body):
         f = self.fixture
         sid, new = s["id"], not f.today
         log = f.state["messages"][sid]
+        if s.get("refuses") and (rest[-1] in ("send", "input", "key", "resize", "refit") or
+                                 rest == ["stream"] and s["refuses"][0] == 502):
+            code, sentence = s["refuses"]
+            return {"error": sentence}, code
         match (method, rest):
             case ("GET", ["screen"]):
                 lines = terminal_lines(s)
@@ -499,7 +533,10 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["grid"]):
                 return self.snapshot(s)
             case ("GET", ["history"]):
-                return {"lines": [], "start": 0, "historySize": 0}
+                size = history_size(s)
+                end = min(int(query.get("before", size)), size)
+                start = max(0, end - int(query.get("limit", 200)))
+                return {"lines": [log_line(i) for i in range(start, end)], "start": start, "historySize": size}
             case ("GET", ["stream"]):
                 first = self.snapshot(s)
                 return lambda: self.sse([("snapshot", first)], sid="terminal:" + sid)
@@ -521,11 +558,11 @@ class Handler(BaseHTTPRequestHandler):
                 return {"patch": patch if s.get("changes") else "", "repoRoot": s["cwd"], "truncated": False}
             case ("POST", ["seen"]):
                 s["lastSeenAt"] = now()
-                f.publish("updated", {"sessionID": sid})
+                f.row(sid)
                 return {"ok": True}
             case ("POST", ["kill"]):
                 f.state["sessions"].remove(s)
-                f.publish("updated", {"sessionID": sid})
+                f.row(sid)
                 return {"ok": True}
             case ("POST", ["send"]):
                 if body.get("id") and body["id"] in f.state["sent"]:
@@ -572,7 +609,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("POST", ["settle"]):
                 s["settled"] = bool(body.get("settled", True))
-                f.publish("updated", {"sessionID": sid})
+                f.row(sid)
                 return {"ok": True}
             case ("GET", ["changes"]):
                 files = [{"path": p, "status": "added" if "-0,0" in t else "modified", "binary": False,
@@ -584,11 +621,12 @@ class Handler(BaseHTTPRequestHandler):
         return {"error": "no such endpoint"}, 404
 
     def snapshot(self, s):
-        lines = terminal_lines(s)
+        size = history_size(s)
+        lines = [log_line(i) for i in range(size, size + 40)] if size else terminal_lines(s)
         rows = 40
         padded = lines + [{"runs": []}] * (rows - len(lines))
-        return {"cols": 100, "rows": rows, "seq": 1, "historySize": 0, "cursor": {"x": 2, "y": max(0, len(lines) - 3),
-                "visible": True, "shape": "bar"}, "modes": {"altScreen": True}, "lines": padded[:rows]}
+        return {"cols": 100, "rows": rows, "seq": 1, "historySize": size, "cursor": {"x": 2, "y": max(0, len(lines) - 3),
+                "visible": True, "shape": "bar"}, "modes": {"altScreen": not size}, "lines": padded[:rows]}
 
     def do_GET(self):
         self.handle_any("GET")
@@ -603,8 +641,10 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=7391)
+    parser.add_argument("--settled", type=int, default=0, help="add this many settled 1.0 sessions")
     parser.add_argument("--today", action="store_true", help="only the routes a Diri 1.0 Mac has")
     options = parser.parse_args()
+    Fixture.settled = options.settled
     Handler.fixture = Fixture(options.today)
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer(("127.0.0.1", options.port), Handler).serve_forever()

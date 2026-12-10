@@ -22,8 +22,13 @@ final class TerminalSession {
     let sessionID: String
     private(set) var link: Link = .connecting
     private(set) var exited = false
-    /// A keystroke batch did not reach the gateway. Cleared by the chrome.
-    var inputFailed = false
+    /// Why keystrokes did not go through. Cleared by the chrome.
+    enum InputProblem: Equatable {
+        case lost
+        /// The Mac said no, in its own words.
+        case refused(String)
+    }
+    var inputProblem: InputProblem?
     /// Mirrors of buffer facts the chrome reads.
     private(set) var bracketedPaste = false
     private(set) var appCursor = false
@@ -83,6 +88,8 @@ final class TerminalSession {
                 return
             case .unauthorized:
                 link = .reconnecting("Pairing was not accepted")
+            case let .refused(sentence):
+                link = .reconnecting(sentence)
             case .ended:
                 if !exited { link = .reconnecting("Reconnecting…") }
             }
@@ -247,7 +254,7 @@ final class TerminalSession {
             // older one is reported instead, and the screen shows whether it
             // landed.
             var attempt = 0
-            var failed = false
+            var problem: InputProblem?
             while true {
                 do {
                     let once = try await client.input(batch, to: id, batchID: batchID)
@@ -255,7 +262,7 @@ final class TerminalSession {
                     break
                 } catch {
                     guard resendable, attempt < Self.inputRetryDelays.count, Self.isTransient(error) else {
-                        failed = true
+                        problem = (error as? DiriClient.Failure)?.sentence.map(InputProblem.refused) ?? .lost
                         break
                     }
                     try? await Task.sleep(for: Self.inputRetryDelays[attempt])
@@ -263,7 +270,11 @@ final class TerminalSession {
                 }
             }
             guard let self else { return }
-            if failed { self.inputFailed = true }
+            if let problem {
+                self.inputProblem = problem
+                // Whatever was typed behind it would be refused the same way.
+                if case .refused = problem { self.outbox = [] }
+            }
             self.sending = false
             self.flush()
         }

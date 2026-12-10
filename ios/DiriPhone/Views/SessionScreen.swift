@@ -98,11 +98,13 @@ struct SessionScreen: View {
         .alert("Couldn't send", isPresented: .init(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
-        .alert("Keys may not have arrived", isPresented: .init(
-            get: { terminal.inputFailed }, set: { if !$0 { terminal.inputFailed = false } }
+        .alert(terminal.inputProblem == .lost ? "Keys may not have arrived" : "Couldn’t type", isPresented: .init(
+            get: { terminal.inputProblem != nil }, set: { if !$0 { terminal.inputProblem = nil } }
         )) {
-            Button("OK", role: .cancel) { terminal.inputFailed = false }
-        } message: { Text("Check the screen before typing again.") }
+            Button("OK", role: .cancel) { terminal.inputProblem = nil }
+        } message: {
+            if case let .refused(sentence) = terminal.inputProblem { Text(sentence) } else { Text("Check the screen before typing again.") }
+        }
     }
 
     private var bottomChrome: CGFloat {
@@ -169,7 +171,8 @@ struct SessionScreen: View {
                 try await model.send(text, to: sessionID)
                 if draft == text { draft = "" }
             } catch {
-                self.error = "\(error.localizedDescription) Your draft is saved. Check the session before resending; delivery may have succeeded."
+                self.error = (error as? DiriClient.Failure)?.sentence
+                    ?? "\(error.localizedDescription) Your draft is saved. Check the session before resending; delivery may have succeeded."
             }
             busy = false
         }
@@ -180,11 +183,11 @@ struct SessionScreen: View {
         switch terminal.link {
         case let .reconnecting(detail):
             Text(detail)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Tokens.Ink.attention)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .glass(in: Capsule())
+                .font(Font(Odin.font(12)))
+                .foregroundStyle(Color(Odin.Ink.secondary))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
                 .accessibilityIdentifier("terminal-reconnecting")
         default:
             EmptyView()

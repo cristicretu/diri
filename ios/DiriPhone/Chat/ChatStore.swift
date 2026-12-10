@@ -21,7 +21,7 @@ final class ChatStore {
     }
 
     struct Outgoing: Identifiable, Equatable {
-        enum State: Equatable { case sending, waiting, uncertain }
+        enum State: Equatable { case sending, waiting, uncertain, refused(String) }
         let id: String
         let text: String
         var attachments: [String] = []
@@ -131,7 +131,12 @@ final class ChatStore {
     /// Drops outbox rows the Mac now shows as messages of its own.
     private func confirmSent() {
         let recent = entries.suffix(6).filter(\.message.isUser).map(\.message.text)
-        outbox.removeAll { $0.state != .waiting && recent.contains($0.text) }
+        outbox.removeAll {
+            switch $0.state {
+            case .sending, .uncertain: recent.contains($0.text)
+            case .waiting, .refused: false
+            }
+        }
     }
 
     // MARK: - Sending
@@ -170,6 +175,12 @@ final class ChatStore {
                 return
             } catch {
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+                // The Mac answered, and the answer was no. Trying again every
+                // few seconds would only hide the reason.
+                if let sentence = (error as? DiriClient.Failure)?.sentence {
+                    outbox[index].state = .refused(sentence)
+                    return
+                }
                 guard features.contains("sendOnce") else { outbox[index].state = .uncertain; return }
                 outbox[index].state = .waiting
                 try? await Task.sleep(for: .seconds(3))

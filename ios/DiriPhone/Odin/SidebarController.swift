@@ -127,6 +127,16 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         gear.menu = settingsMenu()
     }
 
+    /// The session above or below, in the order drawn here.
+    func neighbour(of id: String?, step: Int) -> String? {
+        let ids = order.compactMap { key -> String? in
+            if case let .session(row) = items[key] { row.id } else { nil }
+        }
+        guard !ids.isEmpty else { return nil }
+        guard let index = ids.firstIndex(where: { $0 == id }) else { return ids.first }
+        return ids[(index + step + ids.count) % ids.count]
+    }
+
     private func height(_ key: String) -> CGFloat {
         let gap = Odin.pt(2)
         switch items[key] {

@@ -12,7 +12,7 @@ class TurnView: UIView, Sized {
 /// What the person wrote: a bubble on the right, at most 80% of the column.
 final class UserTurn: TurnView {
     private let bubble = BorderedView(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
-    private let action = OdinButton()
+    private let action = OdinButton(), other = OdinButton()
     private var pictures: [UIImageView] = []
     private var value = ""
     var load: (String) async -> UIImage? = { _ in nil }
@@ -24,15 +24,20 @@ final class UserTurn: TurnView {
         addSubview(bubble)
         bubble.addSubview(text)
         addSubview(note)
-        addSubview(action)
-        action.titleLabel?.font = Odin.font(12)
-        action.setTitleColor(Odin.Ink.text, for: .normal)
-        action.reach = 10
+        note.numberOfLines = 0
+        note.textAlignment = .right
+        for button in [action, other] {
+            button.titleLabel?.font = Odin.font(12)
+            button.setTitleColor(Odin.Ink.text, for: .normal)
+            button.reach = 7
+            addSubview(button)
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ string: String, pictures paths: [String] = [], note words: String? = nil, dim: Bool = false, action title: String? = nil, _ run: (() -> Void)? = nil) {
+    func set(_ string: String, pictures paths: [String] = [], note words: String? = nil, dim: Bool = false, action title: String? = nil,
+             remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
         if string != value {
             value = string
             text.attributedText = Prose.inline(AttributedString(string), size: Odin.body, height: 22)
@@ -44,6 +49,9 @@ final class UserTurn: TurnView {
         action.isHidden = title == nil
         action.setTitle(title, for: .normal)
         action.onTap = run
+        other.isHidden = remove == nil
+        other.setTitle("Remove", for: .normal)
+        other.onTap = remove
         if pictures.count != paths.count {
             pictures.forEach { $0.removeFromSuperview() }
             pictures = paths.map { path in
@@ -61,7 +69,25 @@ final class UserTurn: TurnView {
         setNeedsLayout()
     }
 
-    private var below: CGFloat { note.isHidden && action.isHidden ? 0 : Odin.pt(22) }
+    /// The words under a message and its buttons share a line when they fit;
+    /// a longer sentence gets lines of its own.
+    private func footer(_ width: CGFloat) -> (note: CGSize, actions: CGFloat, stacked: Bool, height: CGFloat) {
+        var actions: CGFloat = 0
+        for button in [action, other] where !button.isHidden {
+            button.sizeToFit()
+            actions += button.bounds.width + (actions > 0 ? Odin.pt(14) : 0)
+        }
+        guard !note.isHidden else { return (.zero, actions, false, actions > 0 ? Odin.pt(22) : 0) }
+        let one = note.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+        let room = width * 0.8
+        if ceil(one.width) + (actions > 0 ? actions + Odin.pt(10) : 0) <= room {
+            return (CGSize(width: ceil(one.width), height: Odin.pt(17)), actions, false, Odin.pt(22))
+        }
+        let fitted = note.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude))
+        let size = CGSize(width: min(room, ceil(fitted.width)), height: ceil(fitted.height))
+        return (size, actions, actions > 0, Odin.pt(5) + size.height + (actions > 0 ? Odin.pt(22) : 0))
+    }
+
     private var above: CGFloat { pictures.isEmpty ? 0 : Odin.pt(64) + (bubble.isHidden ? 0 : Odin.pt(8)) }
 
     private func fit(_ width: CGFloat) -> CGSize {
@@ -71,7 +97,7 @@ final class UserTurn: TurnView {
         return CGSize(width: ceil(size.width) + side * 2, height: ceil(size.height) + Odin.pt(18))
     }
 
-    override func height(_ width: CGFloat) -> CGFloat { above + fit(width).height + below }
+    override func height(_ width: CGFloat) -> CGFloat { above + fit(width).height + footer(width).height }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -83,12 +109,18 @@ final class UserTurn: TurnView {
         let size = fit(bounds.width)
         bubble.frame = CGRect(x: bounds.width - size.width, y: above, width: size.width, height: size.height)
         text.frame = bubble.bounds.insetBy(dx: Odin.pt(14), dy: Odin.pt(9))
-        let y = bubble.frame.maxY + Odin.pt(5), line = Odin.pt(17)
-        action.sizeToFit()
-        action.frame = CGRect(x: bounds.width - action.bounds.width - Odin.pt(4), y: y, width: action.bounds.width, height: line)
-        note.sizeToFit()
-        let end = action.isHidden ? bounds.width - Odin.pt(4) : action.frame.minX - Odin.pt(10)
-        note.frame = CGRect(x: max(0, end - note.bounds.width), y: y, width: min(note.bounds.width, end), height: line)
+        let footer = footer(bounds.width), line = Odin.pt(17)
+        var y = bubble.frame.maxY + Odin.pt(5)
+        if !note.isHidden {
+            let end = bounds.width - Odin.pt(4) - (footer.stacked || footer.actions == 0 ? 0 : footer.actions + Odin.pt(10))
+            note.frame = CGRect(x: end - footer.note.width, y: y, width: footer.note.width, height: footer.note.height)
+            if footer.stacked { y = note.frame.maxY + Odin.pt(5) }
+        }
+        var x = bounds.width - Odin.pt(4)
+        for button in [action, other] where !button.isHidden {
+            button.frame = CGRect(x: x - button.bounds.width, y: y, width: button.bounds.width, height: line)
+            x = button.frame.minX - Odin.pt(14)
+        }
     }
 }
 

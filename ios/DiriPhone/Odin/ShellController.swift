@@ -337,7 +337,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func step(_ by: Int) {
-        if let id = model.neighbour(of: model.selectedSessionID, step: by) { model.selectedSessionID = id }
+        if let id = sidebar.neighbour(of: model.selectedSessionID, step: by) { model.selectedSessionID = id }
     }
 }
 

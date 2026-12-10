@@ -14,6 +14,12 @@ final class ChatFlowTests: XCTestCase {
         return app
     }
 
+    private func keep(_ app: XCUIApplication) {
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     func testAllowFromTheSidebar() throws {
         let app = try launch()
         let row = app.descendants(matching: .any)["session-row-s_migrate"].firstMatch
@@ -81,5 +87,45 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
         XCTAssertTrue(option.waitForNonExistence(timeout: 10))
+    }
+
+    func testARefusedMessageShowsTheMacsSentence() throws {
+        let app = try launch(["-session", "d1_busy"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        if app.buttons["Continue"].waitForExistence(timeout: 1.5) { app.buttons["Continue"].tap() }
+        field.typeText("Carry on")
+        app.buttons["composer-send"].tap()
+        let sentence = app.staticTexts["This conversation is running in another app on your Mac. Close it there first."]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        keep(app)
+        sleep(4)
+        XCTAssertTrue(sentence.exists, "it is not tried again by itself")
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertTrue(sentence.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Carry on")
+    }
+
+    func testARefusedTerminalShowsTheMacsSentence() throws {
+        let app = try launch(["-session", "r:d1_shell"])
+        let sentence = app.staticTexts["terminal-reconnecting"]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertEqual(sentence.label, "Diri on your Mac is missing its files for build-box. Install Diri again to fix it.")
+        keep(app)
+    }
+
+    func testSwipingAShellScrollsItsHistory() throws {
+        let app = try launch(["-session", "s_logs"])
+        let terminal = app.descendants(matching: .any)["terminal-text"].firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+        func top() -> Int { Int((terminal.value as? String ?? "").split(separator: " ").dropFirst().first ?? "") ?? -1 }
+        let filled = expectation(for: NSPredicate { _, _ in MainActor.assumeIsolated { top() > 500 } }, evaluatedWith: nil)
+        wait(for: [filled], timeout: 10)
+        let before = top()
+        terminal.swipeDown(velocity: .fast)
+        sleep(2)
+        XCTAssertLessThan(top(), before - 10)
+        keep(app)
     }
 }

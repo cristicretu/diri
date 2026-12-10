@@ -52,9 +52,30 @@ actor DiriClient {
             case .unauthorized: "That token was not accepted."
             case let .daemonUnreachable(detail): "The daemon is not reachable: \(detail)"
             case let .http(code, message): message.isEmpty ? "HTTP \(code)" : message
-            case .conflict: "It changed on your Mac."
+            case .conflict: sentence ?? "It changed on your Mac."
             case .malformed: "The response could not be read."
             }
+        }
+
+        /// The Mac's own words for why it said no, shown as they are.
+        var sentence: String? {
+            switch self {
+            case let .conflict(data): Self.sentence(in: data)
+            case let .http(_, message): message.isEmpty ? nil : message
+            default: nil
+            }
+        }
+
+        /// Someone answered on the Mac first: the list shows it, so there is
+        /// nothing to say.
+        var isAlreadyAnswered: Bool {
+            if case .conflict = self { return sentence == "already answered" }
+            return false
+        }
+
+        static func sentence(in body: Data) -> String? {
+            let text = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
+            return text?.isEmpty == false ? text : nil
         }
     }
 
@@ -136,8 +157,7 @@ actor DiriClient {
         case 409:
             throw Failure.conflict(data)
         default:
-            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw Failure.http(http.statusCode, message ?? "")
+            throw Failure.http(http.statusCode, Failure.sentence(in: data) ?? "")
         }
     }
 
@@ -160,28 +180,39 @@ actor DiriClient {
         /// The Mac sidebar's order. Absent from a gateway with no Mac app
         /// behind it, which then orders the way the Mac would by default.
         var sidebar: SidebarLayout?
+
+        /// This list with one event's row changed, added or removed; nil when
+        /// the event does not carry everything the list would.
+        func applying(_ event: ServerEvent) -> SessionsResponse? {
+            struct Change: Decodable {
+                struct Params: Decodable { var session: SessionRecord?; var sessionID: String? }
+                var params: Params
+            }
+            guard ["session.created", "session.updated", "session.removed"].contains(event.name),
+                  let change = try? JSONDecoder().decode(Change.self, from: Data(event.data.utf8)).params
+            else { return nil }
+            var copy = self
+            if event.name == "session.removed" {
+                guard let id = change.sessionID else { return nil }
+                copy.sessions.removeAll { $0.id == id }
+                return copy
+            }
+            // `surface` is on every row Odin sends and on none from Diri 1.0.
+            guard let session = change.session, session.surface != nil,
+                  projects?.contains(where: { $0.id == session.projectID }) != false else { return nil }
+            if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+                copy.sessions[index] = session
+            } else {
+                copy.sessions.append(session)
+            }
+            return copy
+        }
     }
 
     /// `diri_web::SidebarLayout` — the order the Mac draws, not its raw
     /// preferences, so the phone cannot drift from it.
     struct SidebarLayout: Decodable, Equatable, Sendable {
         var projectOrder: [String]
-        var sessionOrder: [String]
-        var pinnedSessions: [String]
-        var pinnedProjects: [String]
-        /// False while the Mac sorts by activity: a drag would mean nothing.
-        var reorderable: Bool
-    }
-
-    /// Replaces the Mac sidebar's manual order, as a drag there would.
-    /// Moves one sidebar row, as one drag on the Mac does. With neither
-    /// `before` nor `after` it goes to the end. `row` is `"session"` or
-    /// `"project"`.
-    func moveSidebarRow(_ row: String, id: String, before: String? = nil, after: String? = nil) async throws {
-        var body: [String: Any] = [row: id]
-        if let before { body["before"] = before }
-        if let after { body["after"] = after }
-        _ = try await send(try request("/api/sidebar/move", method: "POST", body: body))
     }
 
     // MARK: - Notes
@@ -439,7 +470,9 @@ actor DiriClient {
         AsyncStream { continuation in
             let task = Task {
                 do {
-                    let request = try request("/api/events")
+                    var request = try request("/api/events")
+                    // The Mac says "still here" every 15 seconds.
+                    request.timeoutInterval = 40
                     let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                         continuation.finish()
