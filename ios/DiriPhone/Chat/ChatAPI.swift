@@ -1,0 +1,160 @@
+import Foundation
+
+/// One turn of a chat.
+struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
+    struct Step: Codable, Hashable, Sendable {
+        var label: String
+        var kind: String?
+        var detail: String?
+        var running: Bool?
+        var failed: Bool?
+    }
+
+    struct Asked: Codable, Hashable, Sendable {
+        var question: String
+        var answer: String
+        var denied: Bool?
+    }
+
+    var id: String
+    var role: String
+    var text: String
+    var model: String?
+    var steps: [Step]?
+    var asked: [Asked]?
+    var startedAt: Double?
+    var workedSeconds: Double?
+    var state: String?
+
+    var isUser: Bool { role == "user" }
+    var isStreaming: Bool { state == "streaming" }
+}
+
+struct FileChange: Codable, Hashable, Identifiable, Sendable {
+    var path: String
+    var oldPath: String?
+    var status: String
+    var added: Int
+    var removed: Int
+    var binary: Bool?
+    var id: String { path }
+}
+
+enum ApprovalDecision: String, Sendable { case allow, always, deny }
+
+/// The routes a newer Mac adds. Every caller checks its feature list first.
+extension DiriClient {
+    struct MessagePage: Decodable, Sendable {
+        var messages: [ChatMessage]
+        var hasMore: Bool?
+        var seq: UInt64?
+    }
+
+    func messages(sessionID: String, before: String? = nil) async throws -> MessagePage {
+        var path = "/api/session/\(escape(sessionID))/messages?limit=40"
+        if let before { path += "&before=\(escape(before))" }
+        return try decode(MessagePage.self, from: try await send(try request(path)))
+    }
+
+    enum ChatEvent: Sendable {
+        case message(ChatMessage)
+        case removed(String)
+        case session(SessionRecord)
+        case reset
+    }
+
+    /// Ends when the connection drops; the caller refetches and resubscribes.
+    func messageStream(sessionID: String, after: UInt64) -> AsyncStream<ChatEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                defer { continuation.finish() }
+                do {
+                    var request = try request("/api/session/\(escape(sessionID))/messages/stream?after=\(after)")
+                    request.timeoutInterval = 40
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+                    var parser = SSEParser()
+                    let decoder = JSONDecoder()
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { return }
+                        for event in parser.feed(line) {
+                            let data = Data(event.data.utf8)
+                            switch event.name {
+                            case "message":
+                                if let value = try? decoder.decode(ChatMessage.self, from: data) { continuation.yield(.message(value)) }
+                            case "session":
+                                if let value = try? decoder.decode(SessionRecord.self, from: data) { continuation.yield(.session(value)) }
+                            case "removed":
+                                struct Removed: Decodable { var id: String }
+                                if let value = try? decoder.decode(Removed.self, from: data) { continuation.yield(.removed(value.id)) }
+                            case "reset":
+                                continuation.yield(.reset)
+                            default: break
+                            }
+                        }
+                    }
+                } catch {
+                    // Dropped; the caller reconnects.
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// True when this Mac promises one delivery per id, so a lost reply can be
+    /// retried safely.
+    func sendMessage(_ text: String, to sessionID: String, id: String) async throws {
+        let path = "/api/session/\(escape(sessionID))/send"
+        _ = try await send(try request(path, method: "POST", body: ["text": text, "submit": true, "id": id]))
+    }
+
+    func decide(_ decision: ApprovalDecision, approval: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/approval", method: "POST",
+                                       body: ["id": approval, "decision": decision.rawValue]))
+    }
+
+    func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
+        let list: [[String: Any]] = answers.map { answer in
+            var item: [String: Any] = ["question": answer.question, "labels": answer.labels]
+            if let text = answer.text { item["text"] = text }
+            return item
+        }
+        _ = try await send(try request("/api/session/\(escape(sessionID))/answer", method: "POST",
+                                       body: ["id": ask, "answers": list]))
+    }
+
+    func stop(sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/stop", method: "POST"))
+    }
+
+    func settle(sessionID: String, _ settled: Bool) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/settle", method: "POST", body: ["settled": settled]))
+    }
+
+    func changedFiles(sessionID: String) async throws -> [FileChange] {
+        struct Payload: Decodable { var files: [FileChange] }
+        return try decode(Payload.self, from: try await send(try request("/api/session/\(escape(sessionID))/changes?scope=all"))).files
+    }
+
+    func patch(sessionID: String, path: String) async throws -> String {
+        struct Payload: Decodable { var patch: String }
+        let url = "/api/session/\(escape(sessionID))/changes/file?scope=all&path=\(escape(path))"
+        return try decode(Payload.self, from: try await send(try request(url))).patch
+    }
+
+    struct Model: Decodable, Hashable, Identifiable, Sendable {
+        var id: String
+        var label: String
+        var provider: String
+        var available: Bool?
+    }
+
+    struct ModelList: Decodable, Sendable {
+        var models: [Model]
+        var `default`: String?
+    }
+
+    func models() async throws -> ModelList {
+        try decode(ModelList.self, from: try await send(try request("/api/models")))
+    }
+}

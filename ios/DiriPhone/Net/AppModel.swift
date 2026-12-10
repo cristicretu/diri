@@ -365,6 +365,29 @@ final class AppModel {
         sessionOwner[sessionID].flatMap { clients[$0] } ?? liveClient
     }
 
+    private var features: [String: Set<String>] = [:]
+
+    /// What the Mac that owns `sessionID` (or the live one) can do. Asked once
+    /// per launch; an unreachable Mac is asked again next time.
+    func features(for sessionID: String? = nil) async -> Set<String> {
+        guard let gateway = sessionID.flatMap({ sessionOwner[$0] }) ?? liveGatewayID,
+              let client = clients[gateway] else { return [] }
+        if let known = features[gateway] { return known }
+        guard let health = try? await client.health() else { return [] }
+        let found = Set(health.features ?? [])
+        features[gateway] = found
+        return found
+    }
+
+    func project(of session: SessionRecord) -> String {
+        projects[session.projectID]?.displayName ?? (session.cwd as NSString).lastPathComponent
+    }
+
+    /// Refetches the list of the Mac that owns `sessionID`.
+    func refreshOwner(of sessionID: String) async {
+        if let owner = sessionOwner[sessionID] { await refresh(gateway: owner) }
+    }
+
     func hosts() async throws -> [DiriClient.Host] {
         guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
         return try await client.hosts()
@@ -541,6 +564,37 @@ final class AppModel {
 
     func diff(for id: String) async throws -> DiriClient.Diff {
         try await requireClient(id).diff(sessionID: id)
+    }
+
+    func decide(_ decision: ApprovalDecision, approval: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).decide(decision, approval: approval, sessionID: sessionID)
+    }
+
+    func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).answer(ask: ask, answers: answers, sessionID: sessionID)
+    }
+
+    /// Picks a numbered option in a terminal agent's own menu.
+    func pickTerminalOption(_ index: Int, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
+    }
+
+    func stop(_ id: String) async throws {
+        try await requireClient(id).stop(sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func settle(_ id: String, _ settled: Bool) async throws {
+        try await requireClient(id).settle(sessionID: id, settled)
+        await refreshOwner(of: id)
+    }
+
+    func models() async throws -> DiriClient.ModelList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.models()
     }
 
     func send(_ text: String, to id: String) async throws {

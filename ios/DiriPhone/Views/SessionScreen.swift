@@ -7,6 +7,8 @@ struct SessionScreen: View {
     var showsSidebarButton: Bool
     var onShowSidebar: () -> Void = {}
     var onCommand: (TerminalView.Command) -> Void = { _ in }
+    /// Set when this terminal was opened from its chat.
+    var onShowChat: (() -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -29,7 +31,10 @@ struct SessionScreen: View {
             // A note has no process and no terminal: it opens as a document.
             NoteScreen(sessionID: sessionID, showsSidebarButton: showsSidebarButton, onShowSidebar: onShowSidebar)
         } else if let client = model.client(for: sessionID) {
+            // Terminals keep their own dark colours in either appearance.
             content(TerminalRegistry.shared.session(for: sessionID, client: client), client: client)
+                .environment(\.colorScheme, .dark)
+                .toolbarColorScheme(.dark, for: .navigationBar)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Tokens.Ink.background)
         }
@@ -103,7 +108,7 @@ struct SessionScreen: View {
                 await runBenchmark()
             }
         }
-        .sheet(isPresented: $showingChanges) { SessionChangesView(sessionID: sessionID) }
+        .sheet(isPresented: $showingChanges) { ChangesView(sessionID: sessionID) }
         .alert("Couldn't send", isPresented: .init(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
@@ -160,6 +165,7 @@ struct SessionScreen: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if let onShowChat { Button("Chat", systemImage: "text.bubble", action: onShowChat) }
                 Button { showingChanges = true } label: { Label("Review changes", systemImage: "doc.text.magnifyingglass") }
                 Divider()
                 Button { fitText() } label: { Label("Fit text to width", systemImage: "arrow.left.and.right.text.vertical") }

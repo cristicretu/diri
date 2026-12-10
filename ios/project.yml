@@ -50,7 +50,6 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIUserInterfaceStyle: Dark
         # diri-web speaks plain HTTP over a WireGuard tunnel. The transport is
         # already encrypted and authenticated by Tailscale; TLS on top would
         # need a certificate authority for names that only exist on the tailnet.

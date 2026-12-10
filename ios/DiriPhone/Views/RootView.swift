@@ -1,17 +1,13 @@
 import SwiftUI
 
-/// The app's frame. On a narrow screen the open session fills it and the
-/// session list is a drawer pulled from the left edge; on iPad and in a wide
-/// landscape window the list is a sidebar beside it.
+/// The app's frame: the home list, and the open chat pushed over it or, on
+/// iPad and in a wide window, beside it.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var spawning = false
     @State private var noting = false
     @State private var pairing = false
     @State private var switcher = false
-    @State private var drawerOpen = false
-    @State private var drawerDrag: CGFloat = 0
     @State private var splitVisibility = NavigationSplitViewVisibility.all
 
     var body: some View {
@@ -20,14 +16,14 @@ struct RootView: View {
                 if geometry.size.width >= 700 {
                     split
                 } else {
-                    compact(width: geometry.size.width)
+                    stack
                 }
             }
         }
         .background(Tokens.Ink.background.ignoresSafeArea())
         .tint(Tokens.Ink.primary)
         .sheet(isPresented: $spawning) {
-            NewSessionSheet { record in select(record.id) }
+            NewTaskSheet { record in select(record.id) }
         }
         .sheet(isPresented: $noting) {
             NewNoteSheet { record in select(record.id) }
@@ -51,7 +47,6 @@ struct RootView: View {
 
     private func select(_ id: String) {
         model.selectedSessionID = id
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { drawerOpen = false }
     }
 
     private func command(_ command: TerminalView.Command) {
@@ -76,133 +71,44 @@ struct RootView: View {
         .accessibilityHidden(true)
     }
 
+    private var home: some View {
+        HomeView(
+            selection: model.selectedSessionID,
+            onSelect: select,
+            onNewTask: { spawning = true },
+            onNewNote: { noting = true },
+            onPair: { pairing = true }
+        )
+    }
+
     // MARK: - Wide
 
     private var split: some View {
         NavigationSplitView(columnVisibility: $splitVisibility) {
-            list
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
+            home.navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 400)
         } detail: {
             NavigationStack {
                 if let id = model.selectedSessionID {
-                    SessionScreen(sessionID: id, showsSidebarButton: false, onCommand: command)
-                        .id(id)
+                    ChatScreen(sessionID: id, onCommand: command).id(id)
                 } else {
-                    Text("Choose a session")
-                        .font(.body)
-                        .foregroundStyle(Tokens.Ink.tertiary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Tokens.Ink.background)
+                    Tokens.Ink.background.ignoresSafeArea()
                 }
             }
         }
         .navigationSplitViewStyle(.balanced)
     }
 
-    private var list: some View {
-        SessionListView(
-            selection: model.selectedSessionID,
-            onSelect: select,
-            onNew: { spawning = true },
-            onNewNote: { noting = true },
-            onPair: { pairing = true }
-        )
-        .background(Tokens.Ink.background)
-    }
-
     // MARK: - Narrow
 
-    private func compact(width: CGFloat) -> some View {
-        let drawerWidth = min(340, width * 0.86)
-        let revealed = drawerOpen ? max(0, drawerWidth + min(0, drawerDrag)) : min(drawerWidth, max(0, drawerDrag))
-        let fraction = drawerWidth > 0 ? revealed / drawerWidth : 0
-
-        return ZStack(alignment: .leading) {
-            NavigationStack {
-                if let id = model.selectedSessionID {
-                    SessionScreen(
-                        sessionID: id,
-                        showsSidebarButton: true,
-                        onShowSidebar: { openDrawer() },
-                        onCommand: command
-                    )
-                    .id(id)
-                } else {
-                    list
-                }
-            }
-            .overlay {
-                Color.black.opacity(0.45 * fraction)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(drawerOpen)
-                    .onTapGesture { closeDrawer() }
-            }
-
-            // The drawer stays alive while closed, parked off screen, so it
-            // opens where it was left rather than back at the top. Closed, it
-            // takes no touches, is hidden from VoiceOver and stops animating.
-            if model.selectedSessionID != nil {
-                let shown = revealed > 0 || drawerOpen
-                NavigationStack { list }
-                    .frame(width: drawerWidth)
-                    .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-                    .glass(in: RoundedRectangle(cornerRadius: 34, style: .continuous), tint: Tokens.Ink.background.opacity(0.55))
-                    .padding(.vertical, 6)
-                    .padding(.leading, 6)
-                    .offset(x: revealed - drawerWidth - 6)
-                    .opacity(shown ? 1 : 0)
-                    .allowsHitTesting(shown)
-                    .accessibilityHidden(!shown)
-                    .environment(\.marksAnimate, shown)
-                    .gesture(closeGesture(drawerWidth: drawerWidth))
-                    .accessibilityIdentifier("session-drawer")
-            }
-
-            // The left edge pulls the drawer out.
-            if model.selectedSessionID != nil, !drawerOpen {
-                Color.clear
-                    .frame(width: 18)
-                    .contentShape(Rectangle())
-                    .gesture(openGesture(drawerWidth: drawerWidth))
-                    .ignoresSafeArea()
+    private var stack: some View {
+        NavigationStack(path: .init(
+            get: { model.selectedSessionID.map { [$0] } ?? [] },
+            set: { model.selectedSessionID = $0.last }
+        )) {
+            home.navigationDestination(for: String.self) { id in
+                ChatScreen(sessionID: id, onCommand: command).id(id)
             }
         }
-    }
-
-    private func openDrawer() {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { drawerOpen = true }
-    }
-
-    private func closeDrawer() {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { drawerOpen = false }
-    }
-
-    private func openGesture(drawerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .onChanged { value in drawerDrag = max(0, value.translation.width) }
-            .onEnded { value in
-                let open = value.translation.width + value.velocity.width * 0.2 > drawerWidth * 0.4
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
-                    drawerOpen = open
-                    drawerDrag = 0
-                }
-            }
-    }
-
-    private func closeGesture(drawerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .onChanged { value in
-                if abs(value.translation.width) > abs(value.translation.height) {
-                    drawerDrag = min(0, value.translation.width)
-                }
-            }
-            .onEnded { value in
-                let close = value.translation.width + value.velocity.width * 0.2 < -drawerWidth * 0.35
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
-                    if close { drawerOpen = false }
-                    drawerDrag = 0
-                }
-            }
     }
 }
 

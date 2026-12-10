@@ -1,0 +1,590 @@
+#!/usr/bin/env python3
+"""A made-up Mac for the iPhone app: synthetic projects, chats and a diff.
+
+    scripts/fixture-gateway.py [--port 7391] [--today]
+
+Serves the gateway's HTTP API from memory, on this machine only, with nothing
+real behind it. `--today` serves only the routes a Diri 1.0 Mac has, so the
+app's fallbacks can be looked at too. Point a simulator at it with
+
+    xcrun simctl launch <device> dev.dirijor.ios \\
+        -endpoint 'http://127.0.0.1:7391/?token=fixture'
+
+`POST /fixture/reset` puts everything back; `POST /fixture/down {"seconds": n}`
+makes every request hang up for a while, like a train tunnel.
+"""
+
+import argparse
+import copy
+import json
+import queue
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+TOKEN = "fixture"
+MINUTE = 60_000
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+REPLY = """The duplicate receipts came from the retry, not the webhook. When the mail provider took longer than 10 seconds we gave up and sent again, but the first message had already gone out.
+
+I changed three things:
+
+- **One key per receipt.** `sendReceipt` now passes the order id as the idempotency key, so a second attempt is the same message to the provider.
+- **Retry only on refusal.** A timeout is no longer treated as a failure. It is checked 30 seconds later instead.
+- **A test that times out.** It holds the first response for 12 seconds and expects exactly one receipt.
+
+```ts
+await mail.send(receipt, {
+  idempotencyKey: `receipt-${order.id}`,
+  timeout: 10_000,
+})
+```
+
+### What I left alone
+
+The 212 customers who already got two copies. Their orders are fine, and a correction email would be a third message. If you want one anyway, `scripts/receipts.ts --list-duplicates` prints the addresses.
+
+All 48 tests in `packages/billing` pass."""
+
+PATCH = {
+    "src/receipts/send.ts": """@@ -14,22 +14,27 @@ export async function sendReceipt(order: Order) {
+   const receipt = renderReceipt(order)
+-  for (let attempt = 0; attempt < 3; attempt++) {
+-    try {
+-      return await mail.send(receipt, { timeout: 10_000 })
+-    } catch (error) {
+-      log.warn("receipt failed, retrying", { attempt })
+-    }
+-  }
+-  throw new ReceiptError(order.id)
++  try {
++    return await mail.send(receipt, {
++      idempotencyKey: `receipt-${order.id}`,
++      timeout: 10_000,
++    })
++  } catch (error) {
++    if (error instanceof TimeoutError) {
++      // It may have gone out. Ask before sending again.
++      return checkLater(order.id, { delay: 30_000 })
++    }
++    throw new ReceiptError(order.id, { cause: error })
++  }
+ }
+""",
+    "src/receipts/check.ts": """@@ -0,0 +1,12 @@
++import { mail } from "../mail"
++import { schedule } from "../jobs"
++
++/** Looks up a receipt by its key and sends it only if the provider never got it. */
++export async function checkLater(orderId: string, { delay }: { delay: number }) {
++  return schedule(delay, async () => {
++    const sent = await mail.find(`receipt-${orderId}`)
++    if (!sent) await sendReceipt(await orders.get(orderId))
++  })
++}
+""",
+    "src/receipts/send.test.ts": """@@ -41,6 +41,18 @@ describe("sendReceipt", () => {
+     expect(outbox).toHaveLength(1)
+   })
++
++  it("sends one receipt when the provider is slow", async () => {
++    provider.holdFirstResponse(12_000)
++    await sendReceipt(order)
++    await clock.advance(60_000)
++    expect(outbox).toHaveLength(1)
++  })
+ })
+""",
+    "README.md": """@@ -88,3 +88,5 @@ Receipts
+-Receipts are retried three times.
++Receipts carry the order id as their key. A timeout is checked
++after 30 seconds and sent again only if it never arrived.
+""",
+}
+
+
+def step(label, kind="other", **extra):
+    return {"label": label, "kind": kind, **extra}
+
+
+def build_state():
+    t = now()
+    projects = [
+        {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront"},
+        {"id": "p_tide", "name": "tidepool", "root": "/Users/sam/code/tidepool"},
+        {"id": "p_site", "name": "field-notes", "root": "/Users/sam/code/field-notes"},
+    ]
+
+    def session(sid, project, title, kind="claudeCode", status=None, age=0, seen=True, **extra):
+        root = next(p["root"] for p in projects if p["id"] == project)
+        updated = t - age * MINUTE
+        return {
+            "id": sid, "kind": kind if isinstance(kind, dict) else {kind: {}}, "cwd": root, "projectID": project,
+            "title": title, "status": status or {"idle": {}}, "createdAt": t - 400 * MINUTE + len(sid) * 1000,
+            "updatedAt": updated, "lastSeenAt": t if seen else updated - 1000, "pinned": False, **extra,
+        }
+
+    waiting_permission = {"needsInput": {"_0": "permission"}}
+    waiting_question = {"needsInput": {"_0": "question"}}
+    sessions = [
+        session("s_migrate", "p_store", "Add address book to checkout", status=waiting_permission, age=2, seen=False,
+                gitBranch="address-book",
+                needsInput={"kind": "permission", "summary": "Claude needs your permission to use Bash",
+                            "promptExcerpt": "pnpm db:migrate --env staging", "options": ["Yes", "Yes, always", "No"],
+                            "riskHint": "neutral", "occurredAt": t - 2 * MINUTE},
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                approval={"id": "ap_1", "title": "Run a command", "detail": "pnpm db:migrate --env staging",
+                          "reason": "Adds the addresses table so I can test the form against real rows.",
+                          "ruleLabel": "pnpm db:migrate", "createdAt": t - 2 * MINUTE}, approvalCount=1,
+                changes={"files": 6, "added": 214, "removed": 9}),
+        session("s_palette", "p_site", "Dark mode for the reading view", kind="codex", status=waiting_question, age=9,
+                seen=False, gitBranch="dark-reading",
+                needsInput={"kind": "question", "summary": "Which photos should dim in dark mode?",
+                            "promptExcerpt": "Which photos should dim in dark mode?",
+                            "options": ["All of them", "Only bright ones", "None"], "occurredAt": t - 9 * MINUTE},
+                surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
+                ask={"id": "ask_1", "questions": [{"header": "Photos", "question": "Which photos should dim in dark mode?",
+                     "multiSelect": False, "options": [
+                         {"label": "All of them", "description": "Same 85% brightness everywhere"},
+                         {"label": "Only bright ones", "description": "Measure each photo when it is uploaded"},
+                         {"label": "None", "description": "Leave photos as they are"}]}]}),
+        session("s_receipts", "p_store", "Customers get two receipts", age=4, seen=False, gitBranch="one-receipt",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                preview="The duplicate receipts came from the retry, not the webhook.",
+                changes={"files": 4, "added": 37, "removed": 10}),
+        session("s_search", "p_tide", "Make search work offline", status={"working": {}}, age=0,
+                gitBranch="offline-search", surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                activity="Running cargo test -p index", turnStartedAt=t - 6 * MINUTE,
+                changes={"files": 11, "added": 482, "removed": 77}),
+        session("s_tide_ci", "p_tide", "Linux build fails on arm64", kind="codex", status={"working": {}}, age=1,
+                gitBranch="arm64-ci", surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
+                activity="Reading .github/workflows/release.yml", turnStartedAt=t - 1 * MINUTE),
+        session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
+                model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
+                preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
+        session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal"),
+        session("s_tax", "p_store", "Round tax per line, not per order", age=300, gitBranch="tax-rounding", surface="chat",
+                model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                preview="Totals now match the invoices to the cent."),
+        session("s_old", "p_tide", "Rename the config file", age=1500, surface="chat", settled=True,
+                model={"id": "claude-sonnet-5-5", "label": "Sonnet 5.5"}, preview="Renamed, with a note in the changelog."),
+    ]
+    messages = {
+        "s_receipts": [
+            {"id": "m_1", "role": "user", "text": "Some customers get the same receipt twice. Find out why and fix it.",
+             "startedAt": t - 22 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": REPLY, "startedAt": t - 22 * MINUTE,
+             "workedSeconds": 754, "state": "done", "steps": [
+                 step("Searched for sendReceipt", "search"), step("Read src/receipts/send.ts", "read"),
+                 step("Read src/mail/provider.ts", "read"), step("Ran pnpm test billing", "command"),
+                 step("Edited src/receipts/send.ts", "edit"), step("Created src/receipts/check.ts", "edit"),
+                 step("Edited src/receipts/send.test.ts", "edit"), step("Ran pnpm test billing", "command"),
+                 step("Edited README.md", "edit")]},
+        ],
+        "s_migrate": [
+            {"id": "m_1", "role": "user", "text": "Let people save more than one address and pick one at checkout.",
+             "startedAt": t - 14 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "startedAt": t - 14 * MINUTE, "workedSeconds": 720,
+             "state": "streaming", "text": "The form and the picker are in place, and the saved address is filled in at checkout. "
+             "Next I need the new table on staging so I can try it with real rows.", "steps": [
+                 step("Read src/checkout/address.tsx", "read"), step("Created src/checkout/picker.tsx", "edit"),
+                 step("Edited prisma/schema.prisma", "edit"), step("Ran pnpm test checkout", "command")]},
+        ],
+        "s_palette": [
+            {"id": "m_1", "role": "user", "text": "Add a dark mode to the reading view. Follow the system setting.",
+             "startedAt": t - 16 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "GPT-5.6", "startedAt": t - 16 * MINUTE, "workedSeconds": 410,
+             "state": "streaming", "text": "Text, links and code blocks follow the system now. Photos are the open question: "
+             "bright ones glare against the dark page.", "steps": [
+                 step("Read src/styles/reading.css", "read"), step("Edited src/styles/reading.css", "edit")]},
+        ],
+        "s_search": [
+            {"id": "m_1", "role": "user", "text": "Search should work with no connection. Keep the index under 20 MB.",
+             "startedAt": t - 48 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "startedAt": t - 48 * MINUTE, "workedSeconds": 1310,
+             "state": "done", "text": "Offline search works. The index for the sample library is 14.2 MB, and a query takes about 8 ms "
+             "on this Mac.\n\nOne gap: edits made offline are searchable only after the next launch.",
+             "steps": [step("Read crates/index/src/lib.rs", "read"), step("Edited crates/index/src/store.rs", "edit"),
+                       step("Ran cargo test -p index", "command")]},
+            {"id": "m_3", "role": "user", "text": "Fix the gap too.", "startedAt": t - 6 * MINUTE, "state": "done"},
+            {"id": "m_4", "role": "agent", "model": "Opus 5.5", "startedAt": t - 6 * MINUTE, "workedSeconds": 360,
+             "state": "streaming", "text": "I'm writing each edit to the index as it is saved. The old path rebuilt it on launch, "
+             "so I'm keeping that only as a repair step.", "steps": [
+                 step("Edited crates/index/src/live.rs", "edit"),
+                 step("Running cargo test -p index", "command", running=True)]},
+        ],
+    }
+    for s in sessions:
+        messages.setdefault(s["id"], [
+            {"id": "m_1", "role": "user", "text": s["title"] + ".", "startedAt": s["updatedAt"] - 5 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": (s.get("model") or {}).get("label"), "text": s.get("preview") or "Done.",
+             "startedAt": s["updatedAt"] - 5 * MINUTE, "workedSeconds": 290, "state": "done", "steps": []}])
+    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set()}
+
+
+FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "diffFiles", "settle"]
+NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
+            "approval", "approvalCount", "ask"}
+
+
+class Fixture:
+    def __init__(self, today):
+        self.today = today
+        self.lock = threading.RLock()
+        self.listeners = []
+        self.down_until = 0
+        self.state = build_state()
+
+    def session(self, sid):
+        return next((s for s in self.state["sessions"] if s["id"] == sid), None)
+
+    def public(self, session):
+        s = copy.deepcopy(session)
+        if self.today:
+            for key in NEW_KEYS:
+                s.pop(key, None)
+        return s
+
+    def publish(self, event, data, sid=None):
+        for q, wanted in list(self.listeners):
+            if wanted == sid:
+                q.put((event, data))
+
+    def changed(self, sid, message=None):
+        self.state["seq"] += 1
+        if message:
+            self.publish("message", message, sid)
+        self.publish("session", self.public(self.session(sid)), sid)
+        self.publish("updated", {"sessionID": sid})
+
+    def agent_turn(self, sid, text):
+        """A short made-up turn, so sending something looks alive."""
+        with self.lock:
+            s = self.session(sid)
+            s.update(status={"working": {}}, activity="Reading the code", turnStartedAt=now(), updatedAt=now())
+            for key in ("approval", "ask", "needsInput", "approvalCount"):
+                s.pop(key, None)
+            log = self.state["messages"][sid]
+            last = log[-1]
+            if not (last["role"] == "agent" and last["state"] == "streaming"):
+                last = {"id": f"m_{len(log) + 1}", "role": "agent", "model": (s.get("model") or {}).get("label"),
+                        "text": "", "steps": [], "startedAt": now(), "state": "streaming"}
+                log.append(last)
+            last["steps"].append(step("Reading the code", "read", running=True))
+            self.changed(sid, last)
+
+        def run():
+            time.sleep(2)
+            base = last["text"] + ("\n\n" if last["text"] else "")
+            words = text.split(" ")
+            for i in range(0, len(words), 4):
+                with self.lock:
+                    for one in last["steps"]:
+                        one.pop("running", None)
+                    last["text"] = base + " ".join(words[: i + 4])
+                    self.changed(sid, last)
+                time.sleep(0.25)
+            with self.lock:
+                last["state"] = "done"
+                last["workedSeconds"] = (now() - last["startedAt"]) // 1000
+                s.update(status={"idle": {}}, updatedAt=now(), preview=words and text)
+                s.pop("activity", None)
+                s.pop("turnStartedAt", None)
+                self.changed(sid, last)
+                self.publish("turn_finished", {"sessionID": sid, "turn": 1, "spoken": None})
+
+        threading.Thread(target=run, daemon=True).start()
+
+
+def terminal_lines(session):
+    def line(*runs):
+        return {"runs": [dict(t=t, **({"fg": fg} if fg is not None else {}), **({"a": a} if a else {})) for t, fg, a in runs]}
+
+    if "shell" in session["kind"]:
+        return [line(("~/code/storefront ", 4, 0), ("main", 2, 0)), line(("$ ", 8, 0), ("pnpm dev", None, 0)), line(),
+                line(("  VITE ", 2, 1), ("v8.1.0  ready in 412 ms", None, 0)), line(),
+                line(("  ➜  ", 2, 0), ("Local:   ", None, 1), ("http://localhost:5173/", 6, 0)),
+                line(("  ➜  ", 2, 0), ("Network: ", None, 1), ("use --host to expose", 8, 0)), line()]
+    out = [line(("> ", 8, 0), (session["title"], None, 1)), line()]
+    if "needsInput" in session["status"] and session.get("needsInput"):
+        need = session["needsInput"]
+        out += [line(("● ", 2, 0), ("The form and the picker are in place.", None, 0)), line(),
+                line(("╭" + "─" * 76 + "╮", 3, 0)),
+                line(("│ ", 3, 0), (need["promptExcerpt"].ljust(75), None, 1), ("│", 3, 0)),
+                line(("│ ", 3, 0), ("Do you want to proceed?".ljust(75), None, 0), ("│", 3, 0))]
+        for i, o in enumerate(need["options"]):
+            out.append(line(("│ ", 3, 0), ((("❯ " if i == 0 else "  ") + f"{i + 1}. {o}").ljust(75), 4 if i == 0 else None, 0), ("│", 3, 0)))
+        out.append(line(("╰" + "─" * 76 + "╯", 3, 0)))
+        return out
+    text = REPLY if session["id"] == "s_receipts" else session.get("preview") or "Working through the list."
+    import textwrap
+    first = True
+    for paragraph in text.split("\n"):
+        for wrapped in textwrap.wrap(paragraph, 96) or [""]:
+            out.append(line(("● " if first else "  ", 2, 0), (wrapped, None, 0)))
+            first = False
+    return out + [line(), line(("─" * 98, 8, 0)), line(("❯ ", None, 0)), line(("─" * 98, 8, 0)),
+                  line(("  ? for shortcuts", 8, 0))]
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    fixture: Fixture
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value, status=200):
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def sse(self, events, sid=None):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        q = queue.Queue()
+        entry = (q, sid)
+        self.fixture.listeners.append(entry)
+        try:
+            for name, data in events:
+                self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+            while True:
+                if time.time() < self.fixture.down_until:
+                    return
+                try:
+                    name, data = q.get(timeout=1)
+                    self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+                except queue.Empty:
+                    self.wfile.write(b": still here\n\n")
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            self.fixture.listeners.remove(entry)
+
+    def handle_any(self, method):
+        f = self.fixture
+        url = urlsplit(self.path)
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        parts = [unquote(p) for p in url.path.strip("/").split("/")]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = {}
+        if parts[0] == "fixture":
+            if parts[1] == "reset":
+                with f.lock:
+                    f.state = build_state()
+                f.publish("updated", {})
+            elif parts[1] == "down":
+                f.down_until = time.time() + float(body.get("seconds", 10))
+            return self.reply({"ok": True})
+        if time.time() < f.down_until:
+            self.close_connection = True
+            self.connection.close()
+            return None
+        if self.headers.get("X-Diri-Token") != TOKEN:
+            return self.reply({"error": "not paired"}, 401)
+        with f.lock:
+            handled = self.route(method, parts, query, body)
+        if callable(handled):
+            return handled()
+        value, status = handled if isinstance(handled, tuple) else (handled, 200)
+        return self.reply(value, status)
+
+    def route(self, method, parts, query, body):
+        f = self.fixture
+        new = not f.today
+        missing = ({"error": "no such endpoint"}, 404)
+        match (method, parts):
+            case ("GET", ["api", "health"]):
+                return {"ok": True, "host": "Studio", "daemon": "connected",
+                        **({"app": "odin", "features": FEATURES} if new else {})}
+            case ("GET", ["api", "sessions"]):
+                return {"host": "Studio", "projects": f.state["projects"],
+                        "sessions": [f.public(s) for s in f.state["sessions"] if new or not s.get("settled")],
+                        "sidebar": {"projectOrder": [p["id"] for p in f.state["projects"]],
+                                    "sessionOrder": [s["id"] for s in f.state["sessions"]],
+                                    "pinnedSessions": [], "pinnedProjects": [], "reorderable": True}}
+            case ("GET", ["api", "events"]):
+                return lambda: self.sse([("ready", {})])
+            case ("GET", ["api", "agents"]):
+                return {"agents": [{"kind": k, "binary": k, "path": f"/usr/local/bin/{k}"}
+                                   for k in ("claude-code", "codex", "gemini", "shell")]}
+            case ("GET", ["api", "hosts"]):
+                return {"hosts": [{"id": "h_box", "name": "build-box", "defaultCwd": "~"}]}
+            case ("GET", ["api", "directories"]):
+                return {"path": query.get("path", "~"), "parent": "/Users/sam", "truncated": False,
+                        "entries": [{"name": p["name"], "path": p["root"]} for p in f.state["projects"]]}
+            case ("GET", ["api", "voice"]):
+                return {"readAloud": False}
+            case ("POST", ["api", "voice"]):
+                return {"readAloud": bool(body.get("readAloud"))}
+            case ("POST", ["api", "sidebar", "move"]):
+                return {"ok": True}
+            case ("GET", ["api", "models"]) if new:
+                return {"default": "claude-opus-5-5", "models": [
+                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True},
+                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True},
+                    {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True},
+                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True}]}
+            case ("POST", ["api", "spawn"]):
+                return self.spawn(body)
+            case (_, ["api", "session", sid, *rest]):
+                s = f.session(sid)
+                if s is None:
+                    return {"error": "no such session"}, 404
+                return self.session_route(method, s, rest, query, body)
+        return missing
+
+    def spawn(self, body):
+        f = self.fixture
+        prompt = body.get("prompt") or ""
+        sid = f"s_new{len(f.state['sessions'])}"
+        project = next((p for p in f.state["projects"] if p["root"] == body.get("cwd")), f.state["projects"][0])
+        kind = {"claude-code": "claudeCode"}.get(body.get("kind"), body.get("kind") or "claudeCode")
+        t = now()
+        s = {"id": sid, "kind": {kind: {}}, "cwd": project["root"], "projectID": project["id"],
+             "title": (body.get("title") or prompt.split("\n")[0])[:60] or "New session", "status": {"idle": {}},
+             "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "surface": "chat",
+             "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Opus 5.5"}}
+        f.state["sessions"].insert(0, s)
+        f.state["messages"][sid] = []
+        if prompt:
+            f.state["messages"][sid].append({"id": "m_1", "role": "user", "text": prompt, "startedAt": t, "state": "done"})
+            f.agent_turn(sid, "I read through the project first. I'll start with the smallest change that could work and show you the diff.")
+        f.publish("updated", {"sessionID": sid})
+        return f.public(s)
+
+    def session_route(self, method, s, rest, query, body):
+        f = self.fixture
+        sid, new = s["id"], not f.today
+        log = f.state["messages"][sid]
+        match (method, rest):
+            case ("GET", ["screen"]):
+                lines = terminal_lines(s)
+                return {"text": "\n".join("".join(r["t"] for r in l["runs"]) for l in lines), "cols": 100, "rows": 40}
+            case ("GET", ["grid"]):
+                return self.snapshot(s)
+            case ("GET", ["history"]):
+                return {"lines": [], "start": 0, "historySize": 0}
+            case ("GET", ["stream"]):
+                first = self.snapshot(s)
+                return lambda: self.sse([("snapshot", first)], sid="terminal:" + sid)
+            case ("GET", ["transcript"]):
+                turns = [{"role": m["role"], "text": m["text"], "turn": i // 2 + 1} for i, m in enumerate(log)]
+                return {"available": s["kind"] != {"shell": {}}, "turns": turns[-int(query.get("limit", 20)):]}
+            case ("GET", ["spoken"]):
+                return {"turn": None, "text": None}
+            case ("GET", ["diff"]):
+                patch = "".join(f"diff --git a/{p} b/{p}\n" + ("new file mode 100644\n--- /dev/null\n" if "-0,0" in t else f"--- a/{p}\n")
+                                + f"+++ b/{p}\n{t}" for p, t in PATCH.items())
+                return {"patch": patch if s.get("changes") else "", "repoRoot": s["cwd"], "truncated": False}
+            case ("POST", ["seen"]):
+                s["lastSeenAt"] = now()
+                f.publish("updated", {"sessionID": sid})
+                return {"ok": True}
+            case ("POST", ["kill"]):
+                f.state["sessions"].remove(s)
+                f.publish("updated", {"sessionID": sid})
+                return {"ok": True}
+            case ("POST", ["send"]):
+                if body.get("id") and body["id"] in f.state["sent"]:
+                    return {"ok": True, "once": True}
+                f.state["sent"].add(body.get("id"))
+                message = {"id": f"m_{len(log) + 1}", "role": "user", "text": body.get("text", ""), "startedAt": now(), "state": "done"}
+                log.append(message)
+                f.changed(sid, message)
+                f.agent_turn(sid, "Done. I made the change where you asked and ran the tests again; everything passes.")
+                return {"ok": True, **({"once": True, "messageId": message["id"]} if new else {})}
+            case ("POST", ["input" | "key" | "resize" | "refit" | "scroll"]):
+                if rest == ["input"] and "needsInput" in s["status"]:
+                    f.agent_turn(sid, "Thanks. Carrying on from there.")
+                return {"ok": True, "once": True}
+        if not new:
+            return {"error": "no such endpoint"}, 404
+        match (method, rest):
+            case ("GET", ["messages"]):
+                return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"]}
+            case ("GET", ["messages", "stream"]):
+                return lambda: self.sse([], sid=sid)
+            case ("POST", ["approval"]):
+                if (s.get("approval") or {}).get("id") != body.get("id"):
+                    return {"error": "already answered"}, 409
+                allowed = body.get("decision") != "deny"
+                log[-1].setdefault("asked", []).append(
+                    {"question": s["approval"]["detail"], "answer": "Allowed" if allowed else "Denied", "denied": not allowed})
+                f.agent_turn(sid, "The table is on staging and the picker works with real rows: 3 saved addresses, the last used one first."
+                             if allowed else "All right, I won't touch staging. I'll test against a local copy instead.")
+                return {"ok": True}
+            case ("POST", ["answer"]):
+                if (s.get("ask") or {}).get("id") != body.get("id"):
+                    return {"error": "already answered"}, 409
+                for a in body.get("answers", []):
+                    log[-1].setdefault("asked", []).append(
+                        {"question": a["question"], "answer": ", ".join(a.get("labels") or []) or a.get("text", ""), "denied": False})
+                f.agent_turn(sid, "Good, that keeps it simple. I'll add the brightness check to the upload step.")
+                return {"ok": True}
+            case ("POST", ["stop"]):
+                s.update(status={"idle": {}}, updatedAt=now())
+                s.pop("activity", None)
+                log[-1]["state"] = "done"
+                f.changed(sid, log[-1])
+                return {"ok": True}
+            case ("POST", ["settle"]):
+                s["settled"] = bool(body.get("settled", True))
+                f.publish("updated", {"sessionID": sid})
+                return {"ok": True}
+            case ("GET", ["changes"]):
+                files = [{"path": p, "status": "added" if "-0,0" in t else "modified", "binary": False,
+                          "added": sum(l.startswith("+") for l in t.split("\n")),
+                          "removed": sum(l.startswith("-") for l in t.split("\n"))} for p, t in PATCH.items()]
+                return {"base": "HEAD", "files": files if s.get("changes") else []}
+            case ("GET", ["changes", "file"]):
+                return {"patch": PATCH.get(query.get("path"), ""), "truncated": False}
+        return {"error": "no such endpoint"}, 404
+
+    def snapshot(self, s):
+        lines = terminal_lines(s)
+        rows = 40
+        padded = lines + [{"runs": []}] * (rows - len(lines))
+        return {"cols": 100, "rows": rows, "seq": 1, "historySize": 0, "cursor": {"x": 2, "y": max(0, len(lines) - 3),
+                "visible": True, "shape": "bar"}, "modes": {"altScreen": True}, "lines": padded[:rows]}
+
+    def do_GET(self):
+        self.handle_any("GET")
+
+    def do_POST(self):
+        self.handle_any("POST")
+
+    def do_PUT(self):
+        self.handle_any("PUT")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", type=int, default=7391)
+    parser.add_argument("--today", action="store_true", help="only the routes a Diri 1.0 Mac has")
+    options = parser.parse_args()
+    Handler.fixture = Fixture(options.today)
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer(("127.0.0.1", options.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

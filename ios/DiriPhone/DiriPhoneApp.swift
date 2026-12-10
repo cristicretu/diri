@@ -15,8 +15,7 @@ struct DiriPhoneApp: App {
                 }
             }
             .environment(model)
-            .preferredColorScheme(.dark)
-            .tint(Tokens.Ink.clay)
+            .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
         }
     }

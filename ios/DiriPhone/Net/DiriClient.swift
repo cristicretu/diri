@@ -226,6 +226,8 @@ actor DiriClient {
         var ok: Bool
         var host: String
         var daemon: String
+        /// What this Mac can do beyond the first API. Absent on Diri 1.0.
+        var features: [String]?
     }
 
     func health() async throws -> Health {
