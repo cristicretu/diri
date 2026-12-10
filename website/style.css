@@ -72,8 +72,9 @@ img { max-width: 100%; }
 
 /* Opening. */
 .intro { position: relative; z-index: 3; padding: 96px 0 64px; }
-.intro h1 { max-width: 16ch; font-size: clamp(38px, 5.6vw, 72px); line-height: 1.04; letter-spacing: -.035em; font-weight: 600; text-wrap: balance; }
-.intro > p { max-width: 34em; margin-top: 24px; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.5; color: var(--body); text-wrap: pretty; }
+.intro h1 { font-size: clamp(44px, 7.6vw, 100px); line-height: 1; letter-spacing: -.04em; font-weight: 600; text-wrap: balance; }
+.intro h1 span { display: inline-block; }
+.intro > p { max-width: 34em; margin-top: 28px; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.5; color: var(--body); text-wrap: pretty; }
 .intro-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 32px; }
 
 .download-options { position: relative; }
