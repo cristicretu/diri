@@ -138,7 +138,10 @@ dlife_begin :: proc(d: ^Daemon) {
 	dlog("start: pid %d, build %s, via %s, started by %s, parent pid %d, socket %s", pid, build, dlife_via(), by, posix.getppid(), d.sock_path)
 	body := fmt.tprintf("pid=%d build=%s started=%d by=%s\n", pid, build, time.to_unix_seconds(time.now()), by)
 	_ = diri_atomic_write_file(cmarker, raw_data(body), i32(len(body)))
-	when !ODIN_TEST do diri_daemon_life_arm(cmarker, pid)
+	when !ODIN_TEST {
+		diri_daemon_life_arm(cmarker, pid)
+		diri_crash_arm_signals() // crash_capture.m first, then the exit line
+	}
 }
 
 dlife_end :: proc(d: ^Daemon) {

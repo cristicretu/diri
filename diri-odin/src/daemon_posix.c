@@ -907,7 +907,7 @@ void diri_daemon_life_arm(const char *marker_path, int32_t pid) {
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = dlife_on_signal;
         sigemptyset(&sa.sa_mask);
-        sa.sa_flags = SA_RESETHAND;
+        sa.sa_flags = SA_RESETHAND | SA_ONSTACK; // a stack overflow leaves no room on the thread's own
         sigaction(sigs[i], &sa, NULL);
     }
 }

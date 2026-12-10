@@ -3203,6 +3203,7 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
 	case .Share_Usage:
 		analytics_set_sharing(idx == 0)
+		crash_sharing_changed(idx == 0) // crash_reports.odin
 		return // analytics.json, not daemon prefs
 	case .New_Session:
 		app.start_in_terminal = idx == 1
@@ -3879,6 +3880,7 @@ app_frame :: proc "c" (
 	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
 	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
+	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
 
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
@@ -8121,6 +8123,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	computer_use_refresh_local(&g_app.computer_use)
+	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
 	if g_daemon_needs_spawn && !g_app.client.connected && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
 		g_bg_daemon_in_flight = true
@@ -8156,6 +8159,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
+		}
+		if os.args[i] == "--crash-test" && i + 1 < len(os.args) {
+			os.exit(crash_test_main(os.args[i + 1])) // crash_reports.odin
 		}
 		if os.args[i] == "--cua-report" {
 			os.exit(cua_report_main(os.args[i + 1:])) // cua_report.odin
@@ -8236,6 +8242,7 @@ main :: proc() {
 		os.exit(code)
 	}
 
+	crash_app_launch() // crash_reports.odin; also starts analytics.odin
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
@@ -8257,7 +8264,6 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
-		analytics_start(updater_current_version(&g_app.updater), updater_current_build(&g_app.updater)) // analytics.odin
 		lbuf: [64]u8
 		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)

@@ -17,20 +17,22 @@ open("build/shader_src.h", "w").write(f"static const unsigned char DIRI_SHADER_M
 '
 fi
 
-if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
-    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
+    clang -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
     rm -f src/platform_macos.a build/platform_macos.a
-    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o
+    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o build/crash_capture.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 
 opt_flag="-o:minimal"
+debug_flag=""
 build_app=0
 release_build=0
 release_define="-define:DIRI_RELEASE=false" # analytics.odin: only release builds send usage counts
@@ -41,6 +43,7 @@ for arg in "$@"; do
             build_app=1
             release_build=1
             release_define="-define:DIRI_RELEASE=true"
+            debug_flag="-debug" # line tables for crash reports; scripts/dsym.sh takes them out again
             ;;
         --app)
             opt_flag="-o:speed"
@@ -53,10 +56,13 @@ done
 # "g" prefix: an all-digit or NNNeN sha (7852280e1) would otherwise parse as a number in -define.
 build_tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-odin build src "${opt_flag}" "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
+odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
     -minimum-os-version:14.0 \
     -out:build/diri-odin \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
+
+# Crash symbols, kept by UUID and stripped from what ships.
+if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh build/diri-odin; fi
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
 if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
