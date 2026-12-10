@@ -384,9 +384,13 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.term_resume_len = copy(a.term_resume_buf[:], resume)
 	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
-	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-	a.id_len = len(id_str)
-	return strings.clone(id_str, context.temp_allocator)
+	if dt := string(a.dterm_id_buf[:a.dterm_id_len]); term_row_is_dterm_id(dt) { // term_family_app.odin
+		a.id_len = copy(a.id_buf[:], dt)
+	} else {
+		_ = term_row_new_id(a)
+	}
+	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
+	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
 @(private = "file")

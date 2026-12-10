@@ -235,6 +235,8 @@ Term_Session :: struct {
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
 	pen_sid:             u16, // cached id of the pen (term_pen_style)
 	blank_sid:           u16, // cached id of erased cells (term_blank_style)
+	inj:                 Term_Inject_State, // what the agent was started with (term_inject.odin)
+	row_working:         bool, // last turn state seen by the sidebar row (term_family_app.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -493,45 +495,11 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 		}
 	}
 
-	// Auto-inject Diri MCP + optional Computer Use MCP into TUI agents (Claude, Codex, Agy, Pi, OpenCode)!
-	if agent != .Shell && agent != .Generic {
-		inj := mcp_inject_env_and_args(
-			mcp_target_from_tui_kind(agent),
-			Mcp_Inject_Spec{},
-			true,
-			context.temp_allocator,
-		)
-		for ea in inj.extra_args {
-			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, context.temp_allocator))
-		}
-		if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
-			#partial switch agent {
-			case .Claude:
-				if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
-					if written, ok := mcp_write_config_file_atomic(
-						mcp_default_inject_dir(context.temp_allocator),
-						"cua-mcp.json",
-						cua_json,
-						context.temp_allocator,
-					); ok {
-						append(&argv, cstring("--mcp-config"))
-						append(&argv, strings.clone_to_cstring(written, context.temp_allocator))
-					}
-				}
-			case .Codex:
-				if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
-					for ca in cua_args {
-						if len(ca) > 0 do append(&argv, strings.clone_to_cstring(ca, context.temp_allocator))
-					}
-				}
-			}
-		}
-	}
-	append(&argv, nil)
-
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, mfd: i32 = -1, -1
-	if diri_pty_spawn(raw_data(argv), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
+	ts.inj.resume_len = 0
+	full := term_inject_argv(ts, agent, argv[:]) // term_inject.odin: Diri tools, computer use, this terminal's id
+	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
 	ts.pid = pid
@@ -557,7 +525,9 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, mfd: i32 = -1, -1
-	if diri_pty_spawn(&argv_buf[0], ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
+	ts.inj.resume_len = copy(ts.inj.resume[:], resume_id)
+	full := term_inject_argv(ts, agent, argv_buf[:argc]) // term_inject.odin
+	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
 	ts.pid = pid
@@ -597,6 +567,7 @@ term_write_bytes :: proc(ts: ^Term_Session, data: []u8) {
 		return
 	}
 	diri_os_fd_write(ts.master_fd, raw_data(data), i32(len(data))) // platform_macos.m: nonblocking under a streaming reader
+	ts.inj.typed = true
 	term_fg_note_input(ts)
 }
 
@@ -1947,7 +1918,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
 	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote && !ts.dterm && !ts.headless {
-		if term_fallback_to_shell(ts) {
+		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts) { // term_inject.odin
 			got_data = true
 		}
 	}

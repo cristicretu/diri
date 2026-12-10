@@ -91,6 +91,7 @@ Daemon :: struct {
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -1339,12 +1340,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			daemon_send_line(client_fd, strings.to_string(rb))
 			return
 		}
+		if fam_open_terminal_op(d, client_fd, obj) do return // term_family.odin
 		mid := json_obj_str(obj, "model_id", "")
 		gidx := json_obj_int(obj, "group_idx", 0)
 		if len(parent_id) > 0 {
 			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				gidx = d.state.threads[pi].group_idx
 				if len(cwd) == 0 do cwd = d.state.threads[pi].cwd
+			} else {
+				fam_inherit(d, parent_id, &gidx, &cwd) // a terminal
 			}
 		}
 		spec: Model_Spec
@@ -1412,18 +1416,24 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		strings.write_byte(&rb, '}')
 		daemon_send_line(client_fd, strings.to_string(rb))
 
+	case "set_parent":
+		fam_set_parent_op(d, client_fd, obj) // term_family.odin
+
 	case "tag_agent":
+		if fam_tag_agent_op(d, client_fd, obj) do return // tagged from a terminal (term_family.odin)
 		daemon_tag_agent_op(d, client_fd, obj) // group_chat.odin
 
 	case "report_to_parent":
 		parent_id := json_obj_str(obj, "parent_session_id", "")
-		child_id := json_obj_str(obj, "session_id", "")
+		child_id := json_obj_str(obj, "child_session_id", json_obj_str(obj, "session_id", ""))
 		summary := strings.trim_space(json_obj_str(obj, "summary", ""))
-		if len(summary) > 0 {
+		if len(summary) > 0 && !fam_report_op(d, parent_id, child_id, summary, obj) {
 			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				sender_mid := DEFAULT_MODEL_ID
 				if ci := store_find_thread(&d.state, child_id); ci >= 0 {
 					sender_mid = d.state.threads[ci].model_id
+				} else {
+					sender_mid = fam_sender_model(child_id) // a terminal
 				}
 				append(&d.state.threads[pi].messages, Store_Message{
 					from_user = false,
@@ -2003,6 +2013,8 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 							th.parent_synced_msg_count = new_parent_len
 						}
 					}
+				} else {
+					_ = fam_post(d, parent_id_copy, child_id_copy, reply_txt, .Finished) // a terminal (term_family.odin)
 				}
 			}
 		}
@@ -2534,6 +2546,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				daemon_send_line(cfd, eev)
 				daemon_sched_send_state(&d, cfd)
 				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
+				fam_daemon_send(cfd) // term_family.odin
 			}
 		}
 
@@ -2596,6 +2609,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
+		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		remote_chat_gc(d.jobs[:])
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)

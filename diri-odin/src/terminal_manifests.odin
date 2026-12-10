@@ -507,6 +507,13 @@ term_evaluate_manifest :: proc(
 		if term_starts_with_braille(osc_title) {
 			return make_obs(.Working, "working-spinner", 900, content_seq)
 		}
+		// [900/890/880] a turn in progress without a title spinner (term_live_turn.odin)
+		if term_starts_with_half_circle(osc_title) {
+			return make_obs(.Working, "working-spinner", 900, content_seq)
+		}
+		if rule := term_claude_live_rule(lines); len(rule) > 0 {
+			return make_obs(.Working, rule, rule == "working-live-turn" ? 890 : 880, content_seq)
+		}
 		// [500] idle-prompt-box -> idle (prompt_box_body: ^\s*❯)
 		pbox := term_region_prompt_box_body(lines)
 		for ln in pbox {
@@ -540,6 +547,11 @@ term_evaluate_manifest :: proc(
 		// [925] action-required-title -> blockedPermission (osc_title)
 		if strings.contains(title_lower, "action required") {
 			return make_obs(.Blocked_Permission, "action-required-title", 925, content_seq)
+		}
+		// [920/910] working-footer, completed-turn-prompt (term_live_turn.odin)
+		switch term_codex_live(lines) {
+		case 1: return make_obs(.Working, "working-footer", 920, content_seq)
+		case 0: return make_obs(.Idle, "completed-turn-prompt", 910, content_seq)
 		}
 		// [900] working-spinner -> working (osc_title: ^[⠀-⣿])
 		if term_starts_with_braille(osc_title) {

@@ -96,6 +96,7 @@ Mcp_State_Snapshot :: struct {
 	state:       Store_State,
 	parent_ids:  [dynamic]string, // Parallel to state.threads (additive `parent_id` if daemon emits it)
 	kinds:       [dynamic]string, // Parallel to state.threads (default "chat")
+	terms:       [dynamic]Fam_Mcp_Term, // the threads that are terminals (term_family.odin)
 }
 
 mcp_state_snapshot_destroy :: proc(snap: ^Mcp_State_Snapshot) {
@@ -104,6 +105,7 @@ mcp_state_snapshot_destroy :: proc(snap: ^Mcp_State_Snapshot) {
 	delete(snap.parent_ids)
 	for k in snap.kinds do delete(k)
 	delete(snap.kinds)
+	fam_mcp_terms_destroy(snap)
 	snap^ = {}
 }
 
@@ -247,7 +249,6 @@ mcp_build_codex_override_args :: proc(
 }
 
 // Sanitizes a session ID for safe inclusion in a filename (no path separators or '..').
-@(private = "file")
 mcp_safe_filename_suffix :: proc(s: string, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -525,13 +526,13 @@ mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, time
 		line, got := mcp_uds_read_line(fd, &rx, timeout_ms, context.temp_allocator)
 		if !got do break
 		if mcp_parse_state_frame(line, out) {
+			fam_mcp_merge_terms(sock_path, out) // term_family.odin
 			return true, ""
 		}
 	}
 	return false, "Timed out waiting for Diri daemon state snapshot"
 }
 
-@(private = "file")
 mcp_daemon_send_op_and_capture :: proc(
 	sock_path: string,
 	op_json: string,
@@ -560,7 +561,8 @@ mcp_daemon_send_op_and_capture :: proc(
 	}
 
 	// Listen briefly for either an explicit `ev:"mcp_result"` or updated `ev:"state"` broadcast
-	for _ in 0 ..< 8 {
+	has_result := fam_mcp_has_result(op_json) // term_family.odin
+	for _ in 0 ..< 64 {
 		line, got := mcp_uds_read_line(fd, &rx, wait_ms, context.temp_allocator)
 		if !got do break
 		val, perr := json.parse(transmute([]u8)line)
@@ -576,7 +578,7 @@ mcp_daemon_send_op_and_capture :: proc(
 		if ev_name == "state" {
 			if mcp_parse_state_frame(line, &latest_state) {
 				got_state = true
-				break
+				if !has_result do break
 			}
 		}
 	}
@@ -588,6 +590,7 @@ mcp_daemon_send_op_and_capture :: proc(
 
 @(private = "file")
 mcp_write_session_summary :: proc(sb: ^strings.Builder, snap: ^Mcp_State_Snapshot, idx: int) {
+	if fam_mcp_write_summary(sb, snap, idx) do return // a terminal (term_family.odin)
 	th := &snap.state.threads[idx]
 	pid := idx < len(snap.parent_ids) ? snap.parent_ids[idx] : ""
 	kind := idx < len(snap.kinds) && len(snap.kinds[idx]) > 0 ? snap.kinds[idx] : "chat"
@@ -776,6 +779,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	defer mcp_state_snapshot_destroy(&snap)
 	has_snap, _ := mcp_daemon_fetch_state(srv.sock_path, &snap)
 	gidx := has_snap ? mcp_resolve_group_idx(&snap, args, cwd) : json_obj_int(args, "group_idx", 0)
+	if has_snap do fam_mcp_inherit(&snap, args, parent_sid, &gidx, &cwd)
 	if len(cwd) == 0 && has_snap && gidx >= 0 && gidx < len(snap.state.groups) {
 		cwd = snap.state.groups[gidx].path
 	}
@@ -806,17 +810,16 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	remote_chat_target_write(&op_sb, Remote_Chat_Target{host = host})
 	strings.write_byte(&op_sb, '}')
 
-	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 450, context.temp_allocator)
+	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 3_500, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(err_msg, allocator), true
 
-	if len(mcp_res) > 0 {
-		return strings.clone(mcp_res, allocator), false
-	}
-
 	// Discover newly created session ID if daemon broadcast updated state (or fallback to `send` for chat prompts)
 	created_id := ""
-	if got_after && len(after_snap.state.threads) > len(snap.state.threads) {
+	if len(mcp_res) > 0 {
+		open_err: string
+		if created_id, open_err = fam_mcp_result(mcp_res); len(open_err) > 0 do return strings.clone(open_err, allocator), true
+	} else if got_after && len(after_snap.state.threads) > len(snap.state.threads) {
 		created_id = after_snap.state.threads[0].id
 	} else if kind == "chat" && len(prompt) > 0 {
 		// Graceful compatibility with current daemon `op:"send"` before `open_session` is wired!
@@ -2023,6 +2026,7 @@ mcp_dispatch_tool :: proc(
 		return srv.mock_dispatch(srv, tool_name, args, allocator)
 	}
 	if r, e, ok := events_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // events_mcp.odin
+	if r, e, ok := fam_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // terminals (term_family.odin)
 
 	switch tool_name {
 	case "diri_list_sessions", "list_agents":
@@ -2042,8 +2046,10 @@ mcp_dispatch_tool :: proc(
 	case "diri_tag_agent":
 		return mcp_tool_tag_agent(srv, args, allocator)
 	case "diri_read_session", "read_output", "get_status":
+		defer fam_mcp_seen(srv, args) // term_family.odin
 		return mcp_tool_read_session(srv, args, allocator)
 	case "diri_wait_for_session", "wait_for_agent":
+		defer fam_mcp_seen(srv, args)
 		return mcp_tool_wait_for_session(srv, args, allocator)
 	case "diri_whoami", "whoami":
 		return mcp_tool_whoami(srv, allocator)
@@ -2195,6 +2201,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_events_reply","description":"Propose or send an external reply (Slack message, GitHub comment, Linear comment, or Webhook POST). When the thread is tainted by an untrusted event or uses review_before_send, creates a Pending Approval card for owner review instead of sending directly.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"],"description":"Outbound reply channel type."},"source_name":{"type":"string","description":"Configured source name holding credentials."},"target_label":{"type":"string","description":"Short human-readable destination label (e.g. Reply to Slack #eng-bugs)."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL, or Webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string","description":"Draft reply text to propose or send."},"thread_id":{"type":"string","description":"Optional Diri thread ID override (defaults to calling session)."}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
+		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }
