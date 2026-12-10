@@ -242,14 +242,17 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case .search: onOpen(.search)
         case .new: onOpen(.new(project: state.scope))
         case let .folder(folder):
+            Haptics.play(.pick)
             toggle(&state.closed, folder.id)
             UserDefaults.standard.set(Array(state.closed), forKey: Self.closedKey)
             reload()
         case let .session(row): onOpen(.session(row.id))
         case let .more(project, _):
+            Haptics.play(.pick)
             toggle(&state.expanded, project)
             reload()
         case .settled:
+            Haptics.play(.pick)
             state.settledOpen.toggle()
             state.settledShown = 10
             reload()
@@ -257,6 +260,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 list.scrollToItem(at: path, at: .bottom, animated: true)
             }
         case .moreSettled:
+            Haptics.play(.pick)
             state.settledShown += 25
             reload()
         case .gap: break
@@ -310,7 +314,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     func rowMenu(_ session: SessionRecord) -> UIMenu {
         var actions: [UIAction] = []
         if session.surface == "chat", session.attention == .working || session.attention == .needsInput {
-            actions.append(UIAction(title: "Stop") { [weak self] _ in self?.run { try await $0.stop(session.id) } })
+            actions.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
         }
         if session.surface != nil {
             let settled = session.settled == true
@@ -321,7 +325,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     }
 
     private func settle(_ session: SessionRecord, _ settled: Bool) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.play(.light)
         run { try await $0.settle(session.id, settled) }
     }
 
@@ -329,6 +333,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         let busy = session.attention == .working || session.attention == .needsInput
         let close = { [weak self] in
             guard let self else { return }
+            Haptics.play(.stop)
             run { model in
                 try await model.kill(session.id)
                 if model.selectedSessionID == session.id { model.selectedSessionID = nil }
@@ -392,6 +397,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 extension UIViewController {
     /// One plain sentence when something the person asked for did not happen.
     func say(_ error: Error) {
+        Haptics.play(.refused)
         let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         present(alert, animated: true)

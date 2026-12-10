@@ -244,6 +244,7 @@ final class AgentTurn: TurnView {
     private var clockRuns: Bool { clock?.isValid ?? false }
 
     private func toggle() {
+        Haptics.play(.pick)
         touched = true
         open.toggle()
         describe()

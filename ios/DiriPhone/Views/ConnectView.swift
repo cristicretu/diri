@@ -203,6 +203,7 @@ struct ConnectView: View {
       defer { connecting = false }
       do {
         try await model.connect(link: link)
+        Haptics.play(.yes)
         onConnected()
       } catch { if !Task.isCancelled { self.error = PairingHelp.message(for: error) } }
     }

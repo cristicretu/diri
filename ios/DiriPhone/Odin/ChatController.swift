@@ -22,6 +22,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var keyboard: CGFloat = 0
     private var atEnd = true
     private var laidOut = false
+    /// What was last known of the agent and of messages the Mac refused, to
+    /// tell a change from what was there already.
+    private var lastAttention: AttentionLevel?
+    private var refused: Set<String> = []
+    private var stopping = false
+    private var quietUntil = Date.distantPast
 
     init(sessionID: String, model: AppModel) {
         self.sessionID = sessionID
@@ -50,7 +56,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         jump.layer.shadowRadius = 8
         jump.layer.shadowOffset = CGSize(width: 0, height: 2)
         jump.alpha = 0
-        jump.onTap = { [weak self] in self?.toEnd(animated: true) }
+        jump.onTap = { [weak self] in Haptics.play(.light); self?.toEnd(animated: true) }
         for part in [scroll, status, fade, jump, dock] as [UIView] { view.addSubview(part) }
         dock.backgroundColor = Odin.Ink.surface1
         dock.addSubview(composer)
@@ -59,7 +65,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.onEdit = { [weak self] in self?.store.draft = $0 }
         composer.onResize = { [weak self] in self?.animateDock() }
         composer.onSend = { [weak self] in self?.send(steer: $0) }
-        composer.onStop = { [weak self] in self?.attempt { try await $0.stop($1) } }
+        composer.onStop = { [weak self] in
+            Haptics.play(.stop)
+            self?.stopping = true
+            self?.attempt { try await $0.stop($1) }
+        }
         composer.onVoice = { [weak self] in self?.startVoice() }
         composer.presenter = self
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
@@ -83,6 +93,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     @objc private func cameBack() {
         guard reading == nil else { return }
+        // Catching up on what happened meanwhile is not news to the hand.
+        quietUntil = .now + 1.5
         reading = Task { [store] in await store.run() }
     }
 
@@ -152,6 +164,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let before = scroll.contentSize.height - scroll.contentOffset.y
         turns = next
 
+        feel(session, outbox)
         showCard(session)
         let working = session?.attention == .working
         composer.setModel(session)
@@ -167,6 +180,22 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             view.layoutIfNeeded()
             scroll.contentOffset.y = scroll.contentSize.height - before
         }
+    }
+
+    private var watching: Bool {
+        view.window != nil && UIApplication.shared.applicationState == .active && Date.now > quietUntil
+    }
+
+    private func feel(_ session: SessionRecord?, _ outbox: [ChatStore.Outgoing]) {
+        let now = session?.attention
+        if lastAttention == .working, let now, now != .working {
+            if now != .needsInput, !stopping, watching { Haptics.play(.done) }
+            stopping = false
+        }
+        lastAttention = now
+        let said = Set(outbox.compactMap { if case .refused = $0.state { $0.id } else { nil } })
+        if !said.isSubset(of: refused), watching { Haptics.play(.refused) }
+        refused = said
     }
 
     private func showCard(_ session: SessionRecord?) {
@@ -205,6 +234,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             view.onResize = { [weak self] in self?.animateDock() }
             dock.insertSubview(view, belowSubview: composer)
             card = (wanted.key, view)
+            if laidOut, watching { Haptics.play(.asks) }
         } else {
             card = nil
         }
@@ -224,11 +254,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func send(steer: Bool) {
         let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let approval = session?.approval, !words.isEmpty {
+            Haptics.play(.stop)
             clearDraft()
             attempt { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
             return
         }
         if let ask = session?.ask, !words.isEmpty {
+            Haptics.play(.yes)
             clearDraft()
             let answers = (card?.view as? QuestionCard)?.answers(own: words) ?? ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
             attempt { try await $0.answer(ask: ask.id, answers: answers, sessionID: $1) }
@@ -238,7 +270,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let pictures = composer.takeAttachments()
         store.send(attachments: pictures, steer: steer)
         composer.text = ""
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.play(.send)
         sync()
         view.layoutIfNeeded()
         toEnd(animated: true)
@@ -250,11 +282,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func takeBack(_ id: String) {
+        Haptics.play(.light)
         store.discard(id)
         composer.text = store.draft
     }
 
     private func unqueue(_ message: ChatMessage) {
+        Haptics.play(.light)
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
     }
 
@@ -274,6 +308,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func startVoice() {
         guard voice == nil, let client = model.client(for: sessionID) else { return }
+        Haptics.play(.light)
         view.endEditing(true)
         let host = UIHostingController(rootView: VoicePanel(sessionID: sessionID, client: client) { [weak self] in self?.endVoice() }.environment(model))
         host.view.backgroundColor = .clear

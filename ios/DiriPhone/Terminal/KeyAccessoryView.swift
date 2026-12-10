@@ -94,7 +94,7 @@ final class KeyAccessoryView: UIView {
         button.accessibilityIdentifier = key.id
         button.addAction(UIAction { [weak self] _ in
             guard let terminal = self?.terminal else { return }
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
+            Haptics.play(.key)
             key.action(terminal)
         }, for: .primaryActionTriggered)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true

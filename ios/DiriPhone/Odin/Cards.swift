@@ -16,9 +16,9 @@ class CardView: UIView, Sized {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     /// One answer is enough: the card waits for the Mac after the first tap.
-    fileprivate func answered() {
+    fileprivate func answered(_ moment: Haptics.Moment = .yes) {
         isUserInteractionEnabled = false
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Haptics.play(moment)
         Odin.animate(0.15) { self.alpha = 0.5 }
     }
 
@@ -81,7 +81,7 @@ final class ApprovalCard: CardView {
         allow.accessibilityIdentifier = "allow"
         let choices: [(OdinButton?, ApprovalDecision)] = [(deny, .deny), (always, .always), (allow, .allow)]
         for (button, decision) in choices {
-            button?.onTap = { [weak self] in self?.answered(); onDecide(decision) }
+            button?.onTap = { [weak self] in self?.answered(decision == .deny ? .stop : .yes); onDecide(decision) }
         }
         for view in [title, count, command, reason, deny, always, allow].compactMap({ $0 as UIView? }) { box.addSubview(view) }
     }
@@ -157,8 +157,8 @@ final class QuestionCard: CardView {
         close.isHidden = onClose == nil
         close.reach = 8
         close.tintColor = Odin.Ink.muted
-        close.onTap = { [weak self] in self?.answered(); onClose?() }
-        back.onTap = { [weak self] in self?.go(-1) }
+        close.onTap = { [weak self] in self?.answered(.light); onClose?() }
+        back.onTap = { [weak self] in Haptics.play(.pick); self?.go(-1) }
         onward.onTap = { [weak self] in self?.go(1) }
         onward.accessibilityIdentifier = "question-next"
         for view in [header, question, close, back, onward] as [UIView] { box.addSubview(view) }
@@ -192,7 +192,8 @@ final class QuestionCard: CardView {
     }
 
     private func pick(_ label: String) {
-        UISelectionFeedbackGenerator().selectionChanged()
+        // The last single choice is the answer itself, felt as one.
+        if many || step + 1 < ask.questions.count { Haptics.play(.pick) }
         if many { picked[step, default: []].formSymmetricDifference([label]) } else { picked[step] = [label] }
         for (row, option) in zip(options, current.options) { row.chosen = picked[step]?.contains(option.label) == true }
         refresh()

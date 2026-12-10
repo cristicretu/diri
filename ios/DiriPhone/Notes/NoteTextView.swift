@@ -226,7 +226,7 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         guard let index = todoBoxIndex(at: gesture.location(in: self)),
               let change = MarkdownEdit.toggleTodo(text, at: index)
         else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.play(.light)
         let selection = selectedRange
         apply(change)
         selectedRange = selection
@@ -374,7 +374,7 @@ final class MarkdownAccessoryView: UIView {
         button.accessibilityIdentifier = key.id
         button.addAction(UIAction { [weak self] _ in
             guard let editor = self?.editor else { return }
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
+            Haptics.play(.key)
             key.action(editor)
         }, for: .primaryActionTriggered)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true

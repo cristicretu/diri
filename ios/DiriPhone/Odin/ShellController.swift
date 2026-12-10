@@ -19,6 +19,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private let pan = UIPanGestureRecognizer()
     private var panStart: CGFloat = 0
     private var opened = false
+    /// The side last felt, so a change of side taps once: while dragging, at
+    /// the point where letting go would go the other way; else on the tap.
+    private var feltOpen = true
     /// 0 is the sheet alone, 1 the sidebar fully shown.
     private var progress: CGFloat = 1
     private var sidebarHidden = false
@@ -73,6 +76,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
         if model.selectedSessionID == nil, let initial = model.initialSessionID { model.selectedSessionID = initial }
         progress = model.selectedSessionID == nil ? 1 : 0
+        feltOpen = progress > 0.5
         follower.follow { [weak self] in self?.sync() }
     }
 
@@ -128,6 +132,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private func toggleSidebar() {
         if wide {
             sidebarHidden.toggle()
+            Haptics.play(sidebarHidden ? .close : .open)
             Odin.animate { self.place() }
         } else {
             setOpen(progress < 0.5)
@@ -136,6 +141,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func setOpen(_ open: Bool, velocity: CGFloat = 0) {
         if open { view.endEditing(true) }
+        feel(open)
         let target: CGFloat = open ? 1 : 0
         let distance = abs(target - progress) * sidebarWidth
         let speed = distance > 1 ? min(abs(velocity) / distance, 30) : 0
@@ -150,6 +156,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
+    private func feel(_ open: Bool) {
+        guard open != feltOpen else { return }
+        feltOpen = open
+        Haptics.play(open ? .open : .close)
+    }
+
     @objc private func coverTapped() { setOpen(false) }
 
     @objc private func panned(_ gesture: UIPanGestureRecognizer) {
@@ -159,10 +171,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             if let layer = sheet.layer.presentation() { progress = min(max(layer.frame.minX / sidebarWidth, 0), 1) }
             sheet.layer.removeAllAnimations()
             panStart = progress
+            Haptics.prepare()
             view.endEditing(true)
         case .changed:
             let moved = panStart + gesture.translation(in: view).x / sidebarWidth
             progress = moved > 1 ? 1 + (moved - 1) * 0.15 : max(0, moved)
+            feel(progress > 0.5)
             place()
         case .ended, .cancelled:
             let velocity = gesture.velocity(in: view).x
@@ -196,7 +210,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func open(_ destination: SidebarController.Destination) {
         switch destination {
-        case let .session(id): model.selectedSessionID = id
+        case let .session(id):
+            if wide, id != model.selectedSessionID { Haptics.play(.pick) }
+            model.selectedSessionID = id
         case let .new(project):
             newProject = project
             newCount += 1

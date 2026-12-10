@@ -166,11 +166,13 @@ struct SessionScreen: View {
         let text = draft
         guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         busy = true
+        Haptics.play(.send)
         Task {
             do {
                 try await model.send(text, to: sessionID)
                 if draft == text { draft = "" }
             } catch {
+                Haptics.play(.refused)
                 self.error = (error as? DiriClient.Failure)?.sentence
                     ?? "\(error.localizedDescription) Your draft is saved. Check the session before resending; delivery may have succeeded."
             }

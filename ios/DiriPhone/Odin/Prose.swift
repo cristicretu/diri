@@ -286,6 +286,7 @@ final class CodeView: UIView, Sized {
 
     private func copySource() {
         UIPasteboard.general.string = source
+        Haptics.play(.light)
         copyButton.setTitle("Copied", for: .normal)
         setNeedsLayout()
         Task { [weak self] in

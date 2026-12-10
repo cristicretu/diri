@@ -254,6 +254,7 @@ final class NewController: UIViewController {
     }
 
     private func begin(_ work: @escaping @MainActor () async throws -> SessionRecord, done: @escaping () -> Void) {
+        Haptics.play(.send)
         composer.busy = true
         Task {
             defer { composer.busy = false }

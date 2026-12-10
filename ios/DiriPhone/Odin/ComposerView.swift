@@ -223,6 +223,7 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
+        if !results.isEmpty { Haptics.play(.light) }
         for result in results where result.itemProvider.canLoadObject(ofClass: UIImage.self) {
             result.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
                 guard let image = object as? UIImage else { return }
@@ -235,7 +236,7 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         let picture = Picture(image: image)
         pictures.append(picture)
         let thumb = ThumbView(image)
-        thumb.onRemove = { [weak self] in self?.remove(picture.id) }
+        thumb.onRemove = { [weak self] in Haptics.play(.light); self?.remove(picture.id) }
         thumbs[picture.id] = thumb
         box.addSubview(thumb)
         refresh()
