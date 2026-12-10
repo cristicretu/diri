@@ -1,5 +1,5 @@
-// The outdoors on the home page, drawn with the dots Diri opens with. Little agents build a house
-// down the page while someone walks the dog. Without WebGL the page is simply plain.
+// The outdoors on the home page, drawn with the dots Diri opens with. Little agents start on a house
+// at the top of the page while someone walks the dog, and at the bottom it is finished. Without WebGL the page is simply plain.
 
 // Pictures, one character per dot, facing right. The letters other than # take a colour of their own.
 const WALK = [
@@ -8,18 +8,15 @@ const WALK = [
   ['...##..', '...###.', '...##..', '..###..', '..####.', '..####.', '..#.##.', '..###..', '..###..', '..###..', '..###..', '..#.#..', '..##.#.', '..##...'],
   ['...##..', '...###.', '...##..', '..###..', '..####.', '.#####.', '.####..', '..###..', '..###..', '..###..', '..###..', '..#.#..', '.##.##.', '....#..'],
 ];
-const CHECK = ['..##....', '..###...', '..###...', '.###....', '.####..p', '.#####.p', '.##..##p', '.###....', '.###....', '.###....', '.#.#....', '.#.#....', '.#.#....', '.##.##..'];
 const TROT = [
   ['........#..', '#.......###', '.#.....####', '.########..', '..#######..', '..##...##..', '.#......#..', '#........#.'],
   ['........#..', '.#......###', '.#.....####', '.########..', '..#######..', '..##...##..', '...#..#....', '...#..#....'],
 ];
-const SIT = ['......#...', '......###.', '......####', '.....###..', '....####..', '#..#####..', '#.######..', '.######.#.'];
 const AGENT = [
   ['.#######.', '.###.#.#.', '.#######.', '#########', '.#######.', '..#...#..'],
   ['.#######.', '.###.#.#.', '.#######.', '#########', '.#######.', '...#.#...'],
 ];
 const BLOCK = ['bbbbb', 'bbbbb', 'bbbbb'];
-const ASKING = ['aa', 'aa', 'aa', '..', 'aa'];
 const HOUSE = [
   '.....................',
   '..........r....bbb...',
@@ -43,14 +40,12 @@ const BRICKS = HOUSE.join('').replace(/\./g, '').length;
 // What happens where. x is a share of the width; built is how much of the house stands, from and to.
 const SCENES = {
   dusk: { agents: 2, built: [.12, .3] },
-  ask: { agents: 3, built: [.2, .55], pile: .07, house: .34, west: .52, east: .57, start: .54, bare: true, seed: 2.2, asks: true },
-  build: { cell: 8, agents: 3, pace: .1, built: [.3, 1], pile: .12, house: .56, west: .78, start: .9, bare: true, seed: 5.1 },
   night: { agents: 3, built: [1, 1], pile: .3, house: .17, west: .42, start: .6, seed: 4 },
 };
 
 // Works out one colour and one size per dot, into a texture with a pixel for each dot.
 const LAND = `precision highp float;
-uniform vec2 size; uniform float cell, horizon, time, night, light, rise, bare, seed; uniform vec2 text; uniform float end;
+uniform vec2 size; uniform float cell, horizon, time, night, light, rise, seed; uniform vec2 text; uniform float end;
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
@@ -89,7 +84,6 @@ void main() {
   v *= smoothstep(0., 90., p.y) * (1. - smoothstep(size.y - end, size.y, p.y));
   // The words keep a clear sky: text is their right and bottom edge.
   v *= max(smoothstep(text.x - 60., text.x + 260., p.x), smoothstep(text.y, text.y + 60., p.y));
-  if (bare > .5) v *= step(my, p.y) * (1. - smoothstep(horizon - 6., size.y - 6., p.y));
   gl_FragColor = vec4(c, sqrt(clamp(v, 0., 1.)));
 }`;
 // Draws the dots themselves, with the cast on top and a clear edge around each of them.
@@ -137,10 +131,9 @@ function start(canvas, name, scene) {
   dots.use(); gl.uniform1i(dots.at('land'), 0); gl.uniform1i(dots.at('actors'), 1);
 
   const hero = name === 'dusk', night = name === 'night', seed = scene.seed ?? 1.3, stage = document.querySelector('.stage');
-  const labels = canvas.nextElementSibling?.matches('.labels') ? [...canvas.nextElementSibling.children] : [];
   let w = 0, h = 0, cell = 5, cols = 1, rows = 1, horizon = 0, rise = 0, cells = new Uint8Array(4);
   let visible = true, frame = 0, last = 0, stepped = 0, beat = 0;
-  let pile = 0, house = 0, west = 0, built = scene.built[0], waiting = true, crew = null, walker = null, asking = null;
+  let pile = 0, house = 0, west = 0, built = scene.built[0], crew = null, walker = null;
 
   // The middle hill, the same curve as mid() above, as a row of dots.
   const hill = col => {
@@ -153,7 +146,7 @@ function start(canvas, name, scene) {
   const size = () => {
     const box = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
     if (!box.width) return;
-    w = box.width; h = box.height; cell = w < 700 ? 4 : scene.cell ?? 5;
+    w = box.width; h = box.height; cell = w < 700 ? 4 : 5;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     cols = Math.ceil(w / cell); rows = Math.ceil(h / cell); cells = new Uint8Array(cols * rows * 4);
     gl.activeTexture(gl.TEXTURE1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cells);
@@ -163,27 +156,23 @@ function start(canvas, name, scene) {
 
     const words = [...canvas.parentElement.querySelectorAll('.intro > p, .intro-actions > *')].map(el => el.getBoundingClientRect());
     const right = Math.max(...words.map(r => r.right), box.left - 999) - box.left, bottom = Math.max(...words.map(r => r.bottom), box.top - 999) - box.top;
-    horizon = hero ? stage.getBoundingClientRect().top - box.top : h * (night ? .62 : .72);
-    rise = scene.bare ? 0 : w < 700 ? 40 : hero ? 130 : 60;
+    horizon = hero ? stage.getBoundingClientRect().top - box.top : h * .62;
+    rise = w < 700 ? 40 : hero ? 130 : 60;
     // Beside the words the house goes up just past them; below them it has the whole width.
     const beside = hero && horizon - bottom < 150;
     pile = Math.round((hero ? stage.getBoundingClientRect().left - box.left + 20 : w * scene.pile) / cell);
-    house = Math.round((hero ? (beside ? right - 90 : w * .34) : w * (w < 700 ? Math.min(scene.house, .42) : scene.house)) / cell);
+    house = Math.round((hero ? (beside ? right - 90 : w * .34) : w * scene.house) / cell);
     pile = night ? Math.max(pile, house + 30) : Math.max(pile, 14);
-    west = hero ? (beside ? Math.max(house + 46, w * .6 / cell) : house + 46) : Math.max(w * scene.west / cell, night ? pile + 14 * (w < 700 ? 1 : 2) + 26 : house + 39);
-    const start = scene.asks && w >= 700 && w < 1000 ? scene.start - .08 : scene.start;
-    if (start !== scene.start) west = w * (start - .02) / cell;
-    walker ??= { x: hero ? Math.max(w * .73 / cell, west) : w * start / cell, dir: 1, pace: 0 };
+    west = hero ? (beside ? Math.max(house + 46, w * .6 / cell) : house + 46) : Math.max(w * scene.west / cell, pile + 14 * (w < 700 ? 1 : 2) + 26);
+    walker ??= { x: hero ? Math.max(w * .73 / cell, west) : w * scene.start / cell, dir: 1, pace: 0 };
     walker.x = Math.max(walker.x, west);
     crew ??= Array.from({ length: Math.min(scene.agents, w < 700 ? 2 : 3) }, (_, i) => {
       const x = built >= 1 ? pile + i * 14 : Math.round(pile + (house - pile) * (.2 + i * (w < 700 ? .45 : .6 / scene.agents)));
-      return { x, dir: 1, carry: built < 1, kind: i, asked: false };
+      return { x, dir: 1, carry: built < 1, kind: i };
     });
-    if (scene.asks && !asking) asking = { who: crew[1] };
-    if (scene.east && w < 700) walker.x = Math.max(walker.x, cols - 26);
 
     land.use();
-    land.set({ size: [w, h], cell, horizon, rise, seed, bare: scene.bare ? 1 : 0, end: night ? 60 : hero ? 300 : 1, text: [right, bottom] });
+    land.set({ size: [w, h], cell, horizon, rise, seed, end: night ? 60 : hero ? 300 : 1, text: [right, bottom] });
     dots.use(); dots.set({ size: [w, h], grid: [cols, rows], dpr, cell });
     cast(); draw(last);
   };
@@ -192,34 +181,24 @@ function start(canvas, name, scene) {
   const step = () => {
     beat++;
     for (const one of crew) {
-      if (built >= 1 && !night) {
-        // Done: they put the bricks down and line up beside the house.
-        const spot = house - 12 - crew.indexOf(one) * 13;
-        one.carry = false; one.idle = one.x === spot; one.dir = one.x > spot ? -1 : 1;
-        if (!one.idle) one.x += one.dir;
-        continue;
-      }
-      if (built >= 1 || asking?.who === one || beat < (one.rest ?? 0)) continue;
+      if (built >= 1 || beat < (one.rest ?? 0)) continue;
       one.x += one.dir;
-      if (one.dir > 0 && one.x >= house - 6) { one.dir = -1; one.carry = false; one.rest = beat + 4; built = Math.min(scene.built[1], built + (scene.pace ?? .035)); }
+      if (one.dir > 0 && one.x >= house - 6) { one.dir = -1; one.carry = false; one.rest = beat + 4; built = Math.min(scene.built[1], built + .035); }
       if (one.dir < 0 && one.x <= pile + 5) { one.dir = 1; one.carry = true; one.rest = beat + 4; }
-      // Whoever has the question stands still until the phone on the page is answered (home.js).
-      if (scene.asks && waiting && !asking && one.carry && one.x > pile + 12 && one.x < house - 16) asking = { who: one };
     }
-    if (asking?.answered && beat - asking.answered > 14) asking = null;
-    if (!asking && beat % 2) {
+    if (beat % 2) {
       walker.pace = (walker.pace + 1) % 4; walker.x += walker.dir;
-      if (walker.x > (scene.east ? Math.max(west + 8, w * (w < 1000 ? .48 : scene.east) / cell) : cols + 24)) walker.dir = -1;
+      if (walker.x > cols + 24) walker.dir = -1;
       if (walker.x < west) walker.dir = 1;
     }
   };
 
   const cast = () => {
     cells.fill(0);
-    const light = pale.matches, ink = light ? [18, 18, 20] : [255, 255, 255], answered = asking?.answered;
+    const light = pale.matches, ink = light ? [18, 18, 20] : [255, 255, 255];
     const colours = {
-      b: light ? [214, 108, 112] : [222, 148, 140], r: light ? [140, 112, 180] : [146, 122, 176], a: light ? [217, 119, 6] : [251, 191, 36],
-      w: built >= 1 ? (light ? [240, 150, 60] : [255, 214, 140]) : light ? [190, 180, 210] : [70, 62, 84], p: answered ? [52, 199, 89] : light ? [217, 119, 6] : [251, 191, 36],
+      b: light ? [214, 108, 112] : [222, 148, 140], r: light ? [140, 112, 180] : [146, 122, 176],
+      w: built >= 1 ? (light ? [240, 150, 60] : [255, 214, 140]) : light ? [190, 180, 210] : [70, 62, 84],
     };
     const put = (art, left, bottom, colour, flip, keep = () => true) => {
       const high = art.length, wide = art[0].length, on = [];
@@ -240,22 +219,13 @@ function start(canvas, name, scene) {
 
     const bodies = [light ? [214, 106, 70] : [232, 130, 96], ink, light ? [58, 110, 220] : [122, 168, 255]];
     for (const one of crew) {
-      const y = floor(one.x) - 1, waits = asking?.who === one, moves = !waits && !one.idle && !night;
-      put(AGENT[moves ? one.x & 1 : 0], one.x - 4, y, bodies[one.kind], one.dir < 0);
+      const y = floor(one.x) - 1;
+      put(AGENT[one.x & 1], one.x - 4, y, bodies[one.kind], one.dir < 0);
       if (one.carry) put(BLOCK, one.x - 2, y - 7, ink);
-      if (waits && !answered) put(ASKING, one.x - 1, y - 11, ink);
-      const label = labels[one.kind];
-      if (label) { label.style.opacity = 1; label.style.transform = `translate(calc(${(one.x + .5) * cell}px - 50%), ${(y - 9) * cell - 28 - one.kind * 20}px)`; }
     }
     const behind = walker.x - walker.dir * 15;
-    if (asking) {
-      // They turn to face the house while they answer.
-      put(SIT, walker.x + 9, hill(Math.round(walker.x + 13)), ink, true);
-      put(CHECK, walker.x - 4, hill(Math.round(walker.x)), ink, true);
-    } else {
-      put(TROT[walker.pace & 1], behind - 5, hill(Math.round(behind)), ink, walker.dir < 0);
-      put(WALK[walker.pace], walker.x - 3, hill(Math.round(walker.x)), ink, walker.dir < 0);
-    }
+    put(TROT[walker.pace & 1], behind - 5, hill(Math.round(behind)), ink, walker.dir < 0);
+    put(WALK[walker.pace], walker.x - 3, hill(Math.round(walker.x)), ink, walker.dir < 0);
     gl.activeTexture(gl.TEXTURE1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, cells);
   };
   const draw = now => {
@@ -267,7 +237,6 @@ function start(canvas, name, scene) {
     dots.use(); dots.set({ light });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
-  document.addEventListener('diri:phone', event => { waiting = event.detail; if (!waiting && asking) asking.answered = beat || 1; });
   const tick = now => {
     frame = visible && !still.matches && !document.hidden ? requestAnimationFrame(tick) : 0;
     if (now - last < 48 || !crew) return;

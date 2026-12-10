@@ -213,13 +213,37 @@
       </nav>
 
       <section class="answer" id="features" aria-labelledby="feature-phone">
-        <canvas class="scene" data-scene="ask" aria-hidden="true"></canvas>
-        <div class="answer-copy"><h2 id="feature-phone">Answer from your iPhone</h2><p data-says aria-live="polite">One of these agents needs a yes before it goes on. Press Allow once.</p><p class="small">The app talks straight to your Mac over Tailscale.</p></div>
+        <div class="answer-copy">
+          <h2 id="feature-phone">Answer from your iPhone</h2>
+          <p>Press a button on the phone, and watch the sessions on your Mac.</p>
+          <ul class="rows" data-rows aria-label="Sessions on your Mac">
+            <li class="row" data-row="approve" aria-current="true"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Add address book to checkout</span><span class="state" data-state="needs"></span></li>
+            <li class="row" data-row="ask"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span><span>Dark mode for the reading view</span><span class="state" data-state="needs"></span></li>
+            <li class="row" data-row="chat"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Customers get two receipts</span><span class="state" data-state="4m"></span></li>
+            <li class="row"><span class="agent-logo gemini" style="--icon:url('/assets/brand/gemini.svg')" aria-hidden="true"></span><span>RSS feed drops images</span><span class="state" data-state="1h"></span></li>
+          </ul>
+          <p class="sr-only" data-says aria-live="polite"></p>
+        </div>
         <div class="phone" data-phone="approve">
           <div data-screen="approve"><picture><source srcset="/assets/app/phone-approve-light-284.webp 284w, /assets/app/phone-approve-light-568.webp 568w, /assets/app/phone-approve-light-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-approve-dark-568.webp" srcset="/assets/app/phone-approve-dark-284.webp 284w, /assets/app/phone-approve-dark-568.webp 568w, /assets/app/phone-approve-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" width="568" height="1235" loading="lazy" decoding="async" alt="An approval on an iPhone: Claude asks to run a database command on staging, with Deny and Allow once."></picture><button type="button" aria-label="Always allow" style="inset: 71.8% 8% 23.6% 8%"></button><button type="button" aria-label="Deny" style="inset: 76.7% 37% 17.9% 46%"></button><button type="button" class="next" aria-label="Allow once" style="inset: 76.9% 8.8% 18.1% 63.9%"></button></div>
           <div data-screen="ask" hidden><picture><source srcset="/assets/app/phone-ask-light-284.webp 284w, /assets/app/phone-ask-light-568.webp 568w, /assets/app/phone-ask-light-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-ask-dark-568.webp" srcset="/assets/app/phone-ask-dark-284.webp 284w, /assets/app/phone-ask-dark-568.webp 568w, /assets/app/phone-ask-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" width="568" height="1235" loading="lazy" decoding="async" alt="A question on an iPhone: which photos should dim in dark mode, with three answers."></picture><button type="button" aria-label="All of them" style="inset: 64% 8% 30.4% 8%"></button><button type="button" aria-label="Only bright ones" style="inset: 70.2% 8% 24.2% 8%"></button><button type="button" aria-label="None" style="inset: 76.5% 8% 17.9% 8%"></button></div>
           <div data-screen="chat" hidden><picture><source srcset="/assets/app/phone-chat-light-234.webp 234w, /assets/app/phone-chat-light-468.webp 468w, /assets/app/phone-chat-light-702.webp 702w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-chat-dark-468.webp" srcset="/assets/app/phone-chat-dark-234.webp 234w, /assets/app/phone-chat-dark-468.webp 468w, /assets/app/phone-chat-dark-702.webp 702w" sizes="(max-width: 640px) 74vw, 344px" width="468" height="1017" loading="lazy" decoding="async" alt="The same chat in the Diri app on an iPhone."></picture></div>
         </div>
+      </section>
+
+      <section class="opinion" aria-labelledby="feature-tag">
+        <div class="chat" data-chat>
+          <div class="thread"><div>
+            <p class="bubble">The cart and the invoice are a cent apart. Why?</p>
+            <div class="reply"><p class="who"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Worked for 3m 32s</p><p>The cart rounds tax once and the invoice rounds it on every line. I moved the rounding into <code>taxForLine</code>, so now they agree.</p></div>
+            <p class="bubble"><b class="pill codex"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Codex</b> review the change</p>
+            <div class="reply"><p class="who"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Worked for 1m 36s</p><p>The rounding is right, but the discount comes off afterwards. A 15% code can still bring the cent back.</p></div>
+            <p class="bubble"><b class="pill claude"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</b> fix that</p>
+            <div class="reply"><p class="who"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Worked for 1m 14s</p><p>Fixed. The discount now comes off each line before its tax is rounded, and both totals are $64.18.</p></div>
+          </div></div>
+          <div class="composer"><p data-draft><span class="hint">Message…</span></p><button type="button" data-send aria-label="Send" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg></button></div>
+        </div>
+        <div class="side-copy"><h2 id="feature-tag">Get a second opinion</h2><p>Tag another agent and it reads the chat, then answers in it.</p></div>
       </section>
 
       <section class="both" aria-labelledby="feature-terminals">
@@ -231,35 +255,33 @@
         <p class="under">Run Claude Code in a terminal the way you always have, or use Diri’s own chat. They sit side by side.</p>
       </section>
 
-      <section class="opinion" aria-labelledby="feature-tag">
-        <h2 id="feature-tag">Get a second opinion</h2>
-        <div class="turns" data-turns>
-          <p class="me"><b>@Codex</b> review the change</p>
-          <p><span class="agent-logo" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span><span>The rounding is right. But a 15% code can still put the cart a cent off.</span></p>
-          <p class="me"><b>@Claude</b> fix that</p>
-          <p class="claude"><span class="agent-logo" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Fixed. The cart and the invoice both come to $64.18.</span></p>
-        </div>
-        <p class="under">Tag another agent and it reads the chat, then answers in it.</p>
-      </section>
-
       <section class="split-up" aria-labelledby="feature-split">
-        <div><h2 id="feature-split">Split up a big job</h2><p>Ask for it, and the agent starts a session for each part, then checks the results.</p></div>
-        <canvas class="scene" data-scene="build" aria-hidden="true"></canvas>
-        <div class="labels" aria-hidden="true"><span>Search</span><span>Sync</span><span>Settings</span></div>
+        <div class="side-copy"><h2 id="feature-split">Split up a big job</h2><p>Give an agent something big and it starts a session for each part, then checks them against each other.</p></div>
+        <div class="tree" data-tree>
+          <div class="branch"><button type="button" class="row" data-open="all" aria-pressed="true"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Move the app to the new API</span><span class="state" data-state="done"></span></button>
+            <div class="twigs"><div><button type="button" class="row" data-open="search" aria-pressed="false"><span>Search on v3</span><span class="state" data-state="done"></span></button></div><div><button type="button" class="row" data-open="sync" aria-pressed="false"><span>Sync on v3</span><span class="state" data-state="done"></span></button></div><div><button type="button" class="row" data-open="settings" aria-pressed="false"><span>Settings on v3</span><span class="state" data-state="done"></span></button></div></div>
+          </div>
+          <div class="panes">
+            <div class="pane" data-pane="all"><p class="who"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</p><ol class="steps"><li><span class="icon" style="--icon:url('/assets/icons/search.svg')" aria-hidden="true"></span><span>Search api/v2</span></li><li><span class="icon" style="--icon:url('/assets/icons/file.svg')" aria-hidden="true"></span><span>Read src/api/client.ts</span></li><li data-starts="search"><i></i><span>Started Search on v3</span></li><li data-starts="sync"><i></i><span>Started Sync on v3</span></li><li data-starts="settings"><i></i><span>Started Settings on v3</span></li></ol><p class="result">All three are done, and they work together. 84 tests pass.</p></div>
+            <div class="pane" data-pane="search" hidden><p class="who"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</p><ol class="steps"><li><span class="icon" style="--icon:url('/assets/icons/file.svg')" aria-hidden="true"></span><span>Read src/search/query.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Edited src/search/query.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Edited src/search/results.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/terminal.svg')" aria-hidden="true"></span><span>Run pnpm test search</span></li></ol><p class="result">Search is on v3. 38 tests pass.</p></div>
+            <div class="pane" data-pane="sync" hidden><p class="who"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Codex</p><ol class="steps"><li><span class="icon" style="--icon:url('/assets/icons/file.svg')" aria-hidden="true"></span><span>Read src/sync/queue.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Edited src/sync/queue.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/terminal.svg')" aria-hidden="true"></span><span>Run pnpm test sync</span></li></ol><p class="result">Sync is on v3 and waits when the API says slow down. 25 tests pass.</p></div>
+            <div class="pane" data-pane="settings" hidden><p class="who"><span class="agent-logo gemini" style="--icon:url('/assets/brand/gemini.svg')" aria-hidden="true"></span>Gemini</p><ol class="steps"><li><span class="icon" style="--icon:url('/assets/icons/file.svg')" aria-hidden="true"></span><span>Read src/settings/store.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Edited src/settings/store.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Edited src/settings/form.tsx</span></li><li><span class="icon" style="--icon:url('/assets/icons/edit.svg')" aria-hidden="true"></span><span>Wrote src/settings/store.test.ts</span></li><li><span class="icon" style="--icon:url('/assets/icons/terminal.svg')" aria-hidden="true"></span><span>Run pnpm test settings</span></li></ol><p class="result">Settings is on v3, with a test it didn’t have before. 21 tests pass.</p></div>
+          </div>
+        </div>
       </section>
 
       <section class="notes" aria-labelledby="feature-notes">
-        <div class="note">
+        <div class="sheet note" data-note>
           <h3>Launch checklist</h3>
           <p>Everything that has to be true before the shop moves to the new checkout.</p>
           <ul>
-            <li><button type="button" aria-pressed="true">One receipt per order</button></li>
-            <li><button type="button" aria-pressed="true">Cart and invoice agree to the cent</button></li>
-            <li><button type="button" aria-pressed="false" data-claude>Address book works with saved cards</button><span class="by"><span class="agent-logo" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</span></li>
-            <li><button type="button" aria-pressed="false">Guest checkout keeps the cart after signing in</button></li>
+            <li><button type="button" role="checkbox" aria-checked="true" aria-label="Done"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M6.4 11.4l3.1 3.1 6.2-6.8"/></svg></button><div><span class="text">One receipt per order</span></div></li>
+            <li><button type="button" role="checkbox" aria-checked="true" aria-label="Done"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M6.4 11.4l3.1 3.1 6.2-6.8"/></svg></button><div><span class="text">Cart and invoice agree to the cent</span></div></li>
+            <li data-claude><button type="button" role="checkbox" aria-checked="false" aria-label="Done"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M6.4 11.4l3.1 3.1 6.2-6.8"/></svg></button><div><span class="text">Address book works with saved cards</span><span class="by"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</span></div></li>
+            <li><button type="button" role="checkbox" aria-checked="false" aria-label="Done"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M6.4 11.4l3.1 3.1 6.2-6.8"/></svg></button><div><span class="text">Guest checkout keeps the cart after signing in</span></div></li>
           </ul>
         </div>
-        <div class="notes-copy"><h2 id="feature-notes">Notes your agents can read</h2><p>Write the list once. Agents tick things off as they finish them.</p></div>
+        <div class="side-copy"><h2 id="feature-notes">Notes your agents can read</h2><p>Write the list once, and agents tick things off as they finish them. This one works, so add something to it.</p></div>
       </section>
 
       <section class="more" aria-labelledby="more-title">

@@ -9,6 +9,7 @@
   --link: #75b8fc; --running: #4ade80; --waiting: #fbbf24; --removed: #f87171;
   --shadow: 0 30px 80px -30px rgb(0 0 0 / .7);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --selected: rgb(255 255 255 / .11); --bubble: #1d1d1f; --claude: #d97757; --gemini: #60a5fa;
   --ease: cubic-bezier(.16, 1, .3, 1);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   font-synthesis: none;
@@ -22,6 +23,7 @@
     --ink: #111; --body: #48484d; --muted: #63636a;
     --button: #171717; --button-ink: #fff; --button-hover: #2c2c2e;
     --link: #1f70db; --running: #15803d; --waiting: #b45309; --removed: #c22f2f;
+    --selected: rgb(0 0 0 / .085); --bubble: #f7f7f9;
     --shadow: 0 30px 70px -34px rgb(0 0 0 / .3);
   }
 }
@@ -73,7 +75,7 @@ img { max-width: 100%; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 10px 24px; max-width: 760px; font-size: 14px; color: var(--muted); }
 .footer-links a { transition: color 140ms ease; }
 
-/* Outdoors: the dots Diri opens with, drawn by scene.js behind the app and under the last heading. */
+/* Outdoors: the dots Diri opens with, drawn by scene.js at the two ends of the page and nowhere else. */
 .outdoors, .closing { position: relative; }
 .scene { position: absolute; z-index: -1; left: 50%; width: 100vw; translate: -50% 0; pointer-events: none; }
 .outdoors .scene { top: -72px; height: calc(100% + 72px + 30px); }
@@ -114,13 +116,33 @@ img { max-width: 100%; }
 .home :is(.more, .faq, .closing) { padding-top: 144px; }
 .home h2 { font-size: clamp(34px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.035em; font-weight: 600; text-wrap: balance; }
 .home :is(.more, .faq, .closing) h2 { font-size: clamp(28px, 3.2vw, 42px); line-height: 1.1; letter-spacing: -.028em; }
-.home :is(.answer-copy, .split-up, .notes-copy) p, .under { max-width: 30em; margin-top: 20px; color: var(--body); font-size: 19px; line-height: 1.5; text-wrap: pretty; }
-.home .answer-copy .small { font-size: 15px; color: var(--muted); margin-top: 12px; }
+.home :is(.answer-copy > p, .side-copy p, .under) { max-width: 30em; margin-top: 20px; color: var(--body); font-size: 19px; line-height: 1.5; text-wrap: pretty; }
 
-/* The phone stands in the scene and its buttons work (home.js). */
-.answer { position: relative; display: grid; grid-template-columns: 1fr 360px; gap: 64px; margin-top: 120px; padding-right: 72px; min-height: 780px; }
-.answer .scene { bottom: 0; height: 420px; }
-.answer-copy { padding-top: 88px; max-width: 520px; }
+/* From here down the page is made of the app’s own parts at a third over their size, in its colours:
+   a session row with one state, a sent message, a tagged agent, the composer, a list of steps, a to-do. */
+.row .codex, .who .codex, .pill .codex { color: var(--ink); } .claude { color: var(--claude); } .gemini { color: var(--gemini); }
+.row { display: flex; align-items: center; gap: 13px; width: 100%; height: 46px; padding: 0 18px; border-radius: 23px; color: var(--body); font-size: 17px; text-align: left; transition: background-color 160ms ease-out, color 160ms ease-out; }
+.row > span:nth-last-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row:is([aria-current], [aria-pressed="true"]) { background: var(--selected); color: var(--ink); }
+.state { display: grid; place-items: center end; flex: none; min-width: 18px; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.state > * { grid-area: 1 / 1; animation: state-in 220ms var(--ease); }
+@keyframes state-in { from { opacity: 0; scale: .7; } }
+.needs { color: var(--waiting); }
+.dot { width: 9px; height: 9px; margin-right: 4px; border-radius: 50%; background: var(--running); }
+.loader { display: grid; grid-template-columns: repeat(3, 3px); gap: 2px; margin-right: 2px; color: var(--body); }
+.loader i { width: 3px; height: 3px; border-radius: 1px; background: currentColor; opacity: .18; animation: loader 1.2s ease-in-out infinite; animation-delay: calc(var(--i) * .114s - 1.2s); }
+@keyframes loader { 50% { opacity: 1; } }
+.bubble { width: fit-content; max-width: 86%; margin-left: auto; padding: 10px 19px; border-radius: 23px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
+.pill { display: inline-block; height: 27px; line-height: 27px; margin: -3px 0 -3px -3px; padding: 0 6px 0 5px; border-radius: 7px; font-weight: inherit; color: var(--ink); vertical-align: baseline; background: color-mix(in srgb, var(--who) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--who) 15%, transparent); --who: var(--ink); }
+.pill.claude { --who: var(--claude); background: color-mix(in srgb, var(--who) 12%, transparent); }
+.pill .agent-logo { margin-right: 3px; vertical-align: -2px; }
+.who { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 16px; }
+.home code { padding: 1px 6px; border-radius: 6px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); font: .9em var(--mono); }
+
+/* The phone’s buttons work, and the rows are the same sessions on the Mac (home.js). */
+.answer { display: grid; grid-template-columns: minmax(0, 520px) 344px; justify-content: space-between; align-items: center; margin-top: 160px; padding-right: 72px; }
+.rows { display: grid; gap: 3px; margin: 48px 0 0 -18px; padding: 0; list-style: none; }
+.side-copy { align-self: center; }
 .answer .phone { position: relative; align-self: start; }
 .answer [data-screen] { position: relative; }
 .answer [data-screen] button { position: absolute; border-radius: 14px; }
@@ -142,38 +164,69 @@ img { max-width: 100%; }
 .talk p + p { margin-top: 14px; }
 .talk .who { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
 .talk .who + p { margin-top: 4px; }
-.talk .me { width: fit-content; max-width: 88%; margin-left: auto; padding: 9px 15px; border-radius: 18px; background: var(--fill-strong); }
+.talk .me { width: fit-content; max-width: 88%; margin-left: auto; padding: 9px 17px; border-radius: 21px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
 .under { margin-top: 40px; }
 
-/* The conversation is the picture. */
-.opinion { padding-top: 176px; }
-.turns { display: grid; gap: 28px; margin: 64px 0 56px; font-size: clamp(24px, 3.4vw, 46px); line-height: 1.18; letter-spacing: -.025em; font-weight: 500; }
-.turns p { display: flex; gap: .5em; max-width: 19em; transition: opacity 500ms var(--ease), translate 500ms var(--ease); }
-.turns .agent-logo { width: .95em; height: .95em; margin-top: .12em; }
-.turns .claude .agent-logo, .by .agent-logo { color: #d97757; }
-.turns .me { justify-self: end; display: block; padding: .42em .75em; border-radius: .8em; background: var(--fill-strong); }
-.turns .me b { font-weight: 500; color: var(--link); }
-.turns.waiting p:not(.shown) { opacity: 0; translate: 0 14px; }
+/* A chat you send the next message in. New messages push the thread up under a fixed top edge. */
+.opinion, .notes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 96px; padding-top: 176px; }
+.chat { font-size: 18px; line-height: 1.5; }
+.thread { display: flex; flex-direction: column; justify-content: flex-end; }
+.thread > div { display: grid; gap: 28px; padding: 24px 0 32px; }
+.live .thread { height: 424px; overflow: hidden; mask: linear-gradient(transparent, #000 72px); -webkit-mask: linear-gradient(transparent, #000 72px); }
+.reply p + p { margin-top: 8px; text-wrap: pretty; }
+.reply .word { animation: word 320ms ease-out backwards; animation-delay: calc(var(--i) * 34ms); }
+@keyframes word { from { opacity: 0; } }
+.composer { display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 10px 10px 10px 24px; border-radius: 32px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.composer p { flex: 1; }
+.composer .hint { color: var(--muted); }
+.composer.typing p::after { content: ''; display: inline-block; width: 1.5px; height: 1.15em; margin: 0 0 -.2em 1px; background: var(--ink); }
+.composer .pill { animation: pill 260ms var(--ease); }
+@keyframes pill { from { scale: .9; background: transparent; } }
+.composer button { padding: 0; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--button); color: var(--button-ink); transition: background-color 160ms ease-out, color 160ms ease-out, scale 140ms var(--ease); }
+.composer button:disabled { background: var(--fill-strong); color: var(--muted); cursor: default; }
+.composer button:not(:disabled):active { scale: .94; }
+.composer svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* Three sessions, three agents, one house. */
-.split-up { position: relative; padding-top: 176px; min-height: 760px; }
-.split-up .scene { bottom: 0; height: 460px; }
-.labels { position: absolute; left: 50%; bottom: 0; width: 100vw; height: 460px; translate: -50% 0; overflow: clip; pointer-events: none; }
-.labels span { position: absolute; top: 0; left: 0; font-size: 17px; font-weight: 500; white-space: nowrap; opacity: 0; will-change: transform; }
+/* One session and the three it starts. Every row opens. */
+.split-up { padding-top: 176px; }
+.split-up .side-copy { max-width: 720px; }
+.tree { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: 56px; }
+.branch { margin-left: -18px; padding-right: 32px; }
+.twigs { margin-left: 26px; }
+.twigs > div { position: relative; padding: 3px 0 0 14px; }
+.twigs > div::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; border-left: 1px solid var(--line-strong); transition: clip-path 380ms var(--ease); clip-path: inset(0); }
+.twigs > div:last-child::before { bottom: 50%; }
+.twigs > div::after { content: ''; position: absolute; left: 0; top: calc(50% + 1px); width: 10px; height: 1px; background: var(--line-strong); transform-origin: 0 0; transition: scale 240ms var(--ease) 180ms; }
+.twigs .row { transition: background-color 160ms ease-out, color 160ms ease-out, opacity 300ms ease-out 160ms, translate 400ms var(--ease) 160ms; }
+.twigs > .off::before { clip-path: inset(0 0 100%); }
+.twigs > .off::after { scale: 0 1; }
+.twigs > .off .row { opacity: 0; translate: -8px 0; pointer-events: none; }
+.panes { display: grid; border-left: 1px solid var(--line); padding-left: 56px; }
+.pane { grid-area: 1 / 1; min-height: 308px; padding-top: 11px; animation: word 200ms ease-out; }
+.steps { margin: 18px 0 0; padding: 0; list-style: none; color: var(--body); font-size: 17px; }
+.steps li { position: relative; display: flex; align-items: center; gap: 13px; height: 34px; transition: opacity 260ms ease-out, translate 360ms var(--ease); }
+.steps li + li::before { content: ''; position: absolute; left: 7.5px; top: -8px; height: 16px; width: 1px; background: var(--line-strong); }
+.steps .icon { width: 16px; height: 16px; color: var(--muted); background: currentColor; }
+.steps i { width: 6px; height: 6px; margin: 0 5px; border-radius: 50%; background: var(--muted); }
+.steps .off, .result.off { opacity: 0; translate: 0 6px; }
+.result { margin-top: 20px; font-size: 18px; transition: opacity 260ms ease-out, translate 360ms var(--ease); text-wrap: pretty; }
 
-.notes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 88px; align-items: center; padding-top: 176px; }
-.note { padding: 56px 60px 60px; border-radius: 18px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
-.note h3 { font-size: 34px; line-height: 1.15; letter-spacing: -.025em; font-weight: 650; }
-.note > p { margin-top: 14px; color: var(--body); font-size: 18px; }
-.note ul { display: grid; gap: 4px; margin: 28px 0 0; padding: 0; list-style: none; font-size: 19px; }
-.note li { display: flex; align-items: center; gap: 12px; }
-.note li button { position: relative; min-height: 40px; padding: 6px 0 6px 36px; text-align: left; transition: color 200ms ease; }
-.note li button::before { content: ''; position: absolute; left: 0; top: 9px; width: 22px; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--muted); transition: background 160ms ease, box-shadow 160ms ease; }
-.note li button::after { content: ''; position: absolute; left: 8px; top: 12px; width: 6px; height: 11px; border: solid var(--bg); border-width: 0 2px 2px 0; rotate: 42deg; opacity: 0; scale: .6; transition: opacity 140ms ease, scale 200ms var(--ease); }
-.note li button[aria-pressed="true"] { color: var(--muted); text-decoration: line-through; }
-.note li button[aria-pressed="true"]::before { background: var(--ink); box-shadow: none; }
-.note li button[aria-pressed="true"]::after { opacity: 1; scale: 1; }
-.by { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); opacity: 0; transition: opacity 300ms ease; }
+.notes { align-items: center; }
+.note { padding: 56px 60px 60px; }
+.note h3 { font-size: 32px; line-height: 1.15; letter-spacing: -.022em; font-weight: 600; }
+.note > p { margin-top: 12px; font-size: 18px; text-wrap: pretty; }
+.note ul { display: grid; margin: 24px 0 0; padding: 0; list-style: none; font-size: 18px; }
+.note li { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; }
+.note li button { position: relative; flex: none; width: 22px; height: 22px; margin-top: 3px; padding: 0; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--line-strong); transition: background-color 140ms ease-out, scale 140ms var(--ease); }
+.note li button::after { content: ''; position: absolute; inset: -9px; }
+.note li button:active { scale: .9; }
+.note li button[aria-checked="true"] { background: var(--button); box-shadow: none; }
+.note li svg { display: block; width: 22px; height: 22px; fill: none; stroke: var(--button-ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; transition: stroke-dashoffset 240ms var(--ease); }
+.note li button[aria-checked="true"] svg { stroke-dashoffset: 0; }
+.note .text { min-width: 2ch; outline: none; background: linear-gradient(currentColor, currentColor) 0 56% / 0 1.2px no-repeat; box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background-size 320ms var(--ease), color 200ms ease-out; }
+.note .text:empty::before { content: 'To-do'; color: var(--muted); }
+.note button[aria-checked="true"] + div .text { color: var(--muted); background-size: 100% 1.2px; }
+.by { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; vertical-align: bottom; font-size: 15px; line-height: 27px; color: var(--muted); opacity: 0; transition: opacity 300ms ease; }
 .by.shown { opacity: 1; }
 
 .more dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 48px; margin-top: 48px; }
@@ -196,6 +249,8 @@ img { max-width: 100%; }
 
 @media (hover: hover) and (pointer: fine) {
   :is(.site-nav a, .github-link, .footer-links a, .download-options summary, .brew-copy):hover { color: var(--ink); }
+  .row:is(button):not([aria-pressed="true"]):hover { background: var(--fill); }
+  .note li button[aria-checked="false"]:hover { background: var(--fill-strong); }
   .button:hover { background: var(--fill); }
   .button.primary:hover { background: var(--button-hover); }
   .nav-download:hover { background: var(--line-strong); }
@@ -206,13 +261,16 @@ img { max-width: 100%; }
 @media (max-width: 1060px) { .intro { padding-bottom: 210px; } }
 @media (max-width: 900px) {
   .faq { grid-template-columns: 1fr; gap: 32px; }
-  .answer { grid-template-columns: 1fr 300px; gap: 32px; padding-right: 0; min-height: 680px; }
+  .answer { grid-template-columns: minmax(0, 1fr) 300px; gap: 40px; padding-right: 0; }
   .terminal { width: 100%; }
   .terminal pre { font-size: 14px; }
   .talk { position: relative; width: 60%; margin: -48px -12px 0 auto; }
   .sheets { padding-bottom: 0; }
-  .notes { grid-template-columns: 1fr; gap: 48px; }
-  .notes-copy { order: -1; }
+  .opinion, .notes { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  :is(.opinion, .notes) .side-copy { order: -1; }
+  .tree { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .panes { padding-left: 32px; }
+  .branch { padding-right: 20px; }
   .more dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
   .home :is(.more, .faq, .closing) { padding-top: 104px; }
 }
@@ -239,23 +297,28 @@ img { max-width: 100%; }
   .agents-row a { min-height: 44px; }
   .more dl { grid-template-columns: 1fr; gap: 24px; }
   .home :is(.more, .faq, .closing) { padding-top: 88px; }
-  .answer { display: block; margin-top: 96px; min-height: 0; padding-bottom: 290px; }
-  .answer .scene { height: 300px; }
-  .answer-copy { padding: 0 0 40px; }
+  /* The rows go under the phone, so they are in view when you press it. */
+  .answer { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin-top: 96px; }
+  .answer-copy { display: contents; }
+  .rows { order: 1; }
+  .answer .phone { margin: 36px auto 0 !important; }
   .answer .phone { width: min(300px, 78vw); margin: 0 auto; }
-  .both, .opinion, .split-up, .notes { padding-top: 112px; }
+  .opinion, .both, .split-up, .notes { padding-top: 112px; }
+  .rows { margin: 32px -14px 0; }
+  .row { padding: 0 14px; }
+  .chat { font-size: 17px; }
+  .live .thread { height: 440px; }
+  .tree { grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 36px; }
+  .branch { margin: 0 -14px; padding: 0; }
+  .twigs { margin-left: 22px; }
+  .panes { border: 0; border-top: 1px solid var(--line); padding: 16px 0 0; }
   .sheets { margin-top: 36px; }
   .terminal { padding: 22px 20px; }
   .terminal { padding-bottom: 52px; }
   .terminal pre { font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .talk { width: 88%; padding: 22px; margin: -28px 0 0 auto; font-size: 16px; }
-  .turns { gap: 20px; margin: 40px 0 36px; }
-  .split-up { min-height: 520px; }
-  .split-up .scene, .labels { height: 300px; }
-  .labels span { font-size: 14px; }
-  .note { padding: 32px 24px 28px; }
+  .note { padding: 28px 22px; }
   .note h3 { font-size: 27px; }
-  .note ul { font-size: 17px; }
   .closing { padding-bottom: 360px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

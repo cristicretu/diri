@@ -18,7 +18,7 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 ## App pictures
 
-The home page shows the whole Mac window once, at the top. Every other feature gets a form of its own instead of another screenshot: `scene.js` draws the dotted scenes, `home.js` runs the phone, terminal, conversation and note.
+The home page shows the whole Mac window once, at the top. Every other feature gets a form of its own instead of another screenshot: `home.js` runs the phone and the Mac’s rows beside it, the terminal, the chat, the session tree and the note. Those are the app’s own parts drawn in HTML: take their colours, shapes and states from the app (`diri-odin/src/status_indicator.odin`, `mention_tokens.odin`, `notes_view.odin`), never invent new ones. The dotted scenes from `scene.js` belong to the top and the bottom of the page only.
 
 Everything in `assets/app/` is the real Mac and iPhone app showing made-up projects, once per theme. Each picture comes in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Render the Mac app at 4x, scale down, and encode with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text. Never use real session titles, prompts or project names. On a narrow screen `style.css` shows one pane of each Mac window, because a whole window would be unreadable there.
 
