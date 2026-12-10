@@ -7,7 +7,8 @@ same machine. Diri 1.0 and competitor numbers come from two places:
   Apple M5 Pro cloud Mac (macOS 26, 60 Hz display). ADEMark's "Diri" row is Diri 1.0 (Rust + GPUI,
   `/Applications/diri.app`, profile `bench/adapters/profiles/diri.json`). It times keystroke to
   pixel from screen recordings, counts every process the app starts (agents included), and uses a
-  replay server instead of the model. Token, build and reliability tracks are left out here.
+  replay server instead of the model. Tokens and reliability are under "Tokens" and "When an agent
+  or the app stops" (2026-12-11).
 - **Diri 1.0's own benches** (`diri/PERF.md`, `diri/crates/*/examples`, `benches`). The terminal
   core bench was re-run on this machine; other 1.0 numbers are quoted from PERF.md.
 
@@ -42,54 +43,199 @@ until they are measured on screen.
 | `cat` 100 MB, the app's real path (s) | 0.67-0.82 (catbench, Holder path, 160x50, interleaved) | **0.65-0.75** through the daemon terminal, pane drawn at 120 Hz (was 1.6-3.6). Bare PTY floor here: 0.65-0.70 | - | **Odin wins on logs, ties on plain ascii** |
 | Live frame pacing (owner's perf log, 540 windows of 10 s) | - | interval p50 8.34 ms in the median window, 50 ms in the worst 10 % of windows; CPU work p95 1.67 ms | - | being fixed on odin/perf-scroll |
 
-ADEMark rows not covered: chat locks (C3: Diri 1.0 had 13, best 0), leak rate, agent-killed and
-network-cut recovery. They need real agent work and are left for the harness phase.
+This table is from 2026-12-08. "ADEMark scorecard" below is newer and covers every ADEMark test.
 
 ## ADEMark scorecard
 
-ADEMark 2nd edition (ademark.dev, re-read 2026-12-08): tests A1-A12 speed and weight, B1-B4
-tokens, C1-C6 orchestration, no overall score. Its harness needs a dedicated macOS user, sudo
-(`purge`), a front window, Screen Recording and OCR, so it cannot run here. Odin's column is the
-closest headless equivalent from this file; each differs from ADEMark as noted. "Likely" means
-Odin's headless number is far enough ahead that the on-screen costs ADEMark adds (8-25 ms of
-refresh and present, window creation) would not change the result, but it is not measured on
-screen.
+Measured again 2026-12-11 against ADEMark's 2nd edition (run `control-2026-12-03T22-39-59Z`, an M5 Pro
+cloud Mac; repo `zqkra/ademark` at `eb03592`). "Before" is the code of 2026-12-08 for speed and
+weight, and the commit before `d81e7984c` for tokens and faults.
 
-| Test | Best competitor | Diri 1.0 | Odin (headless equivalent) | Result |
+- **proven**: measured the way ADEMark measures it. No row is, because ADEMark needs its own macOS
+  user, a front window, screen recording and a real Claude plan (see "The official run").
+- **likely**: our closest measurement wins by more than what it leaves out.
+- **unknown**: not measured, or measured so differently that it says nothing about the result.
+- **likely loss**: what we know points the other way.
+
+| Test | Best competitor | Diri 1.0 | Odin before | Odin after | How Odin was measured | Verdict |
+|---|---|---|---|---|---|---|
+| A1 cold start (s) | super.engineering 1.50 | 3.01 | 0.053 | 0.042 | exec to first frame, no window, no `purge` | likely |
+| A2 relaunch (s) | super.engineering 0.567 | 0.626 | 0.053 | 0.042, daemon ready in 8 ms | as A1 | likely |
+| A3 new thread (ms) | Emdash 166 | 505 | 0.015 | 0.016 | app frame time, no screen | likely |
+| A4 first word (ms) | Orca 244 | 249 | 95 | 98 | real Claude CLI, local replay API, no screen | likely |
+| A5 app at rest (MB) | Zeron 118 | not reported | 381 live | 25.7 without a window; 434 live on the owner's app, in use | headless bench; `footprint` read-only | **unknown** |
+| A6 idle CPU, front (%) | super.engineering 0.163 | 0.778 | 0 frames | 0 frames wanting more | headless | likely |
+| A6 idle CPU, covered (%) | Zeron 0.041 | 0.235 | 0 frames | 0 frames wanting more | headless | likely |
+| A7 five agents, p95 (MB) | super.engineering 824 | not reported | not measured | 266 without the window | `weight.py`: daemon, agents and MCP processes; a newer, lighter CLI | **unknown** |
+| A8 typing while streaming, p95 (ms) | Paseo 45.4 | 57.4 | 0.47 | 0.29 | key frame time, no screen | likely |
+| A9 left after quitting (MB) | 0 (several) | 55.7 | daemon stayed | 0 after 60 s | `weight.py`, private daemon | likely tie at 0 |
+| A10 per extra thread (MB) | Diri 1.0 2.6 | 2.6 | 0.07 | 0.07 | headless, 5 and 20 threads | likely |
+| A11 open long thread (ms) | super.engineering 59 | 141 | 42 | 27 cold, 14 warm | all frames to settled, no screen | likely |
+| A11 scroll gaps | 2 (bb, Cloudroom) | 3 | 0 | 0 of 100 frames over 8 ms | headless | likely |
+| A12 leak slope | 0 or less (several) | 9.7 | not measured | not measured | needs hours in a window | **unknown** |
+| B1 hello, total tokens | Paseo 19.5K | 36.7K | 26.1K | 12.5K | `tokens.py`, see Tokens | likely |
+| B2 built-in tools | Cloudroom 7,098 | 18,624 | 8,934 | 7,108 | same | likely, close |
+| B2 system / MCP tools | 1,908 / 0 (Paseo, MonoCode) | 2,251 / 0 | 1,801 / 0 | 1,801 / 0 | same | likely tie: it is the CLI's own text |
+| B3 real prompt, total tokens | Paseo 67K | 164K | not measured | 39.2K | same | likely |
+| B4 repo rules | pass (most) | pass | pass | pass | CLAUDE.md is in the first request | likely tie |
+| C1 time to green (min) | Cloudroom 2.8 | not measured | not measured | not measured | needs real agents doing real work | **unknown** |
+| C2 follow-ups dropped | 0 (most), all 3 applied | 0 of 3 applied | not measured | 0 dropped, all 3 applied | `faults.py`: real CLI, fake API | likely tie |
+| C3 chat lock | 0 (best) | 13 | not measured | not measured | needs the window | **unknown** |
+| C4 agent killed | partial (nobody resumes alone) | partial | fail | pass: goes on alone after 2 s | `faults.py`, `kill -9` as ADEMark does | likely |
+| C5 network cut | pass (super.engineering, MonoCode, Cloudroom) | needed "continue" | pass | pass | `faults.py`, refused connections for 30 s; ADEMark drops packets | **unknown**, at best a tie |
+| C6 app restart | not calibrated by ADEMark | - | pass | pass | `faults.py`, the client reconnects; the app is not relaunched | **unknown** |
+
+B1 and B3 cost in dollars is not in the table: it depends on how many tokens the provider serves from
+its cache, which a fake API can't show. Best are Cloudroom at $0.0056 (B1) and $0.075 (B3). Odin's
+second new session reads its whole prompt from the cache in our model, so it should be close; unknown.
+
+### What blocks the rest
+
+- **A5 and A7**: the window. While frames run, the GPU driver holds about 200 MB for Odin, and it lets
+  go when the app is at rest. The owner's live app was in use on both readings, so neither counts.
+  Our estimate at rest is 80-110 MB on ADEMark's small state and 210-230 MB on the owner's. A7 is
+  measured while five answers stream, so the driver's memory is there: with ADEMark's older CLI
+  (130-200 MB per agent) plus the window, **A7 is probably a loss** to super.engineering's 824 MB.
+- **B1-B3**: the provider's own token counts. Our counts are ADEMark's fallback (characters / 4) on
+  Claude 2.1.345; ADEMark ran 2.1.303. The fair reading is the arm named "SDK" below, which sends what
+  Paseo, bb and MonoCode send: Odin is under it in all three. Cloudroom drops about 1,170 tokens of
+  tools from that shape and Odin drops 1,826, so B2 should hold on the same CLI, but by a little.
+- **C1**: real tokens on a real account, and ADEMark's hidden tests, which only its author has.
+- **C5**: if the API accepts a connection and then says nothing, Claude waits out its own timeout (the
+  turn finished after 381 s). ADEMark watches for 60 s.
+- **A12, C3 and every on-screen timing**: the official run.
+
+## Tokens
+
+`scripts/bench/tokens.py` starts a private daemon and a fake API on this Mac, sends one message the way
+the app does, and splits every request as ADEMark's `b2-request-anatomy.ts` does. No model is called.
+Claude 2.1.345, tokens = characters / 4, per new session:
+
+| | Bare interactive CLI | SDK apps | Odin before | Odin after |
 |---|---|---|---|---|
-| A1 cold start (s) | Bare CLI 0.77; super.engineering 1.50 | 3.01 | 0.053 exec to first frame, no window | likely win |
-| A2 relaunch (s) | Bare CLI 0.33; super.engineering 0.57 | 0.63 | 0.053, same path | likely win |
-| A3 new thread (ms) | Emdash 166 | 505 | 0.015 to a focused composer | likely win |
-| A4 first word, total (ms) | Orca 244 | 249 | 95 with the real Claude CLI against a local replay API | likely win |
-| A5 app memory at rest (MB) | Zeron 118 | not reported | 17-69 headless; live 381 with 199 MB of window graphics | **lose live** |
-| A6 idle CPU, front (%) | super.engineering 0.16 | 0.78 | 0 timed wakes, 0 frames wanting more (headless) | likely win, unmeasured live |
-| A6 idle CPU, covered (%) | Bare CLI 0.039 | 0.24 | same as above | likely win, unmeasured live |
-| A7 memory under load, p95 (MB) | super.engineering 824 | not reported | not measured (needs 5 real agents) | unknown |
-| A8 typing p95 while streaming (ms) | Paseo 45 | 57 | 0.47 key frame p95, app side only | likely win |
-| A9 memory left with no sessions (MB) | several at 0 | 56 | idle threads keep no agent process; not measured as ADEMark does | unknown |
-| A10 memory per thread (MB) | Diri 1.0 2.6 (best) | 2.6 | 0.07 app side; a terminal thread adds its daemon copy (2.9 MB of full history) | win for chat threads |
-| A11 open long thread (ms) | super.engineering 59 | 141 | 42 cold, 27 warm | likely win |
-| A11 scroll frames over 33 ms | 2 (bb, Cloudroom) | 3 | 0 of 100 over 8.3 ms | likely win |
-| B1 tokens to say hello | Paseo 19.5K | 36.7K | not measured | unknown |
-| B2 tool-definition tokens | Cloudroom 7.1K | 18.6K | not measured | unknown |
-| B3 tokens for a real prompt | Paseo 67K | 164K | not measured | unknown |
-| C1 time to green (min) | Cloudroom 2.8 | not reported | not measured | unknown |
-| Terminal `cat` 100 MB (s), not in ADEMark | - | 0.67-0.82 | 0.65-0.75 | win / tie |
+| B1 hello, total | 13,828 | 13,768 | 26,143 | 12,503 |
+| of it, title call | 0 | 0 | 11,609 | 0 |
+| B2 built-in tools | 8,663 | 8,934 | 8,934 | 7,108 |
+| B2 system / MCP / injected / params | 1,865 / 0 / 473 / 104 | 1,802 / 0 / 473 / 104 | 1,802 / 0 / 473 / 105 | same |
+| B3 real prompt, total | 44,633 (1,882 side calls) | 42,571 | not measured | 39,209 (433 title) |
 
-What blocks the rest:
+Codex, hello: 9,429 bare, 21,363 before (11,609 of it the title call), 9,848 after. Codex adds its own
+MCP resource tools (467 tokens) whenever any MCP server is set up, which is more than the difference left.
 
-- **A5 live memory**: 199 MB is window graphics charged to the app (see "Where Odin still
-  loses"); measuring or fixing it needs a visible window.
-- **A6 live idle CPU** and **A9**: the installed app is an older build, and this pass installs
-  nothing; they need the new build installed and 60 s of a covered, untouched window.
-- **B1-B3**: Odin sends each message through `claude -p` with its MCP config; the tokens are what
-  Claude Code sends plus Odin's injected tools and prompt. Measuring them needs the replay API to
-  log request sizes for a hello, the tool list and ADEMark's real prompt. Not done in this pass.
-- **A7, C1**: need real agents doing real work.
-- **Ghostty, iTerm, Warp, Terminal.app**: Ghostty and Terminal.app are installed, iTerm and Warp
-  are not. None of them can draw without a window on screen, so no comparison was run.
+What Odin adds to a hello beside the CLI is about 570 tokens: the names of its tools and two short
+instructions. The schemas (4,292 tokens, 5,976 before) are loaded only when the agent looks a tool up, through
+Claude's ToolSearch and Codex's tool_search. Gemini, OpenCode, Pi and Cursor have no tool search and get
+all of them.
 
-## Fixed in this pass
+Cached and uncached (Odin after; the fake API applies the request's own cache marks):
+
+| Request | Read from cache | Written to cache | Uncached |
+|---|---|---|---|
+| First session, hello | 0 | 12,503 | 0 |
+| Second new session, hello | 12,503 | 0 | 0 |
+| Same chat, turns 2 and 3 | all of the turn before | 27 each | 0 |
+| Real prompt, 3 requests, first time | 25,419 | 13,357 | 0 |
+| Real prompt, next new session | 37,958 | 818 | 0 |
+
+The prompt prefix has the same bytes in every turn and every session of a project.
+
+What changed:
+
+- **The title call** ran `claude -p` with every tool, MCP server, hook and CLAUDE.md of a coding session, just
+  to name the chat: 11.6K tokens. It now sends 432, and nothing when the first message is already as
+  short as a title ("hi"). The chat is then named after the first message that says something.
+- **Tools that can't work in a chat** are off: ScheduleWakeup, CronCreate, CronDelete and CronList
+  answered "scheduled", but the agent process ends with the turn, so nothing ever ran. Diri's own
+  schedules stay. ReportFindings has no place to show. Claude in a terminal keeps all of them.
+- **Diri's tool descriptions** are shorter. Names, parameters and required fields are the same.
+
+`scripts/bench/tools_check.py` checks that agents still find and call everything: 42 of 42 tools found
+through ToolSearch, 13 of 13 calls answered. `src/token_cost_tests.odin` keeps the sizes from growing back.
+
+## When an agent or the app stops
+
+`scripts/bench/faults.py`, real Claude CLI against the fake API:
+
+| Case | Before | After |
+|---|---|---|
+| `kill -9` the agent mid-turn | the turn ended with an error | finishes alone, 21 s |
+| API refuses connections for 30 s | finishes, 57 s | finishes, 58 s |
+| API accepts and stays silent for 30 s | finishes, 381 s (Claude's own timeout) | not run again |
+| Client disconnects and returns mid-turn | finishes | finishes, 20 s |
+| Follow-ups sent while the agent works | not measured | all delivered in order, 23 s |
+
+An agent killed by a signal goes on by itself at most twice per message. Stop, an ordinary exit, an
+error of the agent's own and a usage limit still end the turn (`src/auto_resume.odin`).
+
+`scripts/bench/weight.py`, five agents streaming, no window: 266 MB at p95. Each agent is 46 MB of Claude,
+3 MB of Diri's MCP server and 2.5 MB of computer use; the daemon is 4.9 MB (3.5 at rest). 20 s after the app closes the
+daemon quits too, unless an agent, a terminal, a schedule, an event route or the iPhone app needs it, so 0 MB is left
+(`src/daemon_rest.odin`).
+
+## The official run
+
+Only this proves a row. It needs a person: an administrator password, two sign-ins, clicks in System Settings
+and a Mac nobody touches. Run it on a spare Mac if there is one. ADEMark's numbers come from an M5 Pro, so also measure
+`bare-cli` and the two or three apps to beat on the same Mac and compare with those, not with the site.
+
+Read `GUIDE.md` in `zqkra/ademark` next to this. The steps it does not cover for Odin are 4 to 7.
+
+1. From an administrator account: `sudo sysadminctl -addUser ademark -fullName "ADEMark" -password - -admin`, and
+   `brew install oven-sh/bun/bun mitmproxy node displayplacer`. Quit everything and **log out** (switching
+   users is not enough). Log in as `ademark`. Never run the harness in your own account: it moves app data
+   away and replaces `~/.claude`.
+2. In Terminal:
+   ```sh
+   git clone https://github.com/zqkra/ademark ~/ADEMark && cd ~/ADEMark
+   /opt/homebrew/bin/bun bench/cli.ts account setup --apply
+   ```
+   Then open Ghostty from the Dock, and use only that. Install Claude Code, sign in with `/login`, run
+   `sudo zsh bench/ops/install-machine.zsh`, run `mitmdump --mode local` once and allow its network extension,
+   and trust its certificate (GUIDE 3.3 to 3.5).
+3. `bash bench/native/build.sh`. Give Ghostty and `bench/native/bin/ademark-native` both **Accessibility** and
+   **Screen & System Audio Recording**. `bench/native/bin/ademark-native permissions` must print two `true`.
+   Then, before opening Odin: `bun bench/cli.ts snapshot save --dir snapshots/clean --apply`.
+4. Install the signed Odin build to measure in `/Applications`. Open it once. Set Claude Opus 5.5, high effort,
+   full access, telemetry off, automatic updates off, and add `~/arena/diri-odin` as the project. Start no chat. Quit it.
+5. Add Odin as a new app (GUIDE 5). Don't reuse `diri`: its profile drives 1.0's terminal tabs and data folders.
+   - `bench/adapters/diri-odin.ts`, copied from `super-engineering.ts`: family `NATIVE`, agents `claude` and `codex`, data
+     folder and vendor folder `~/.diri-odin`, and the bundle id of the build you installed (`com.dirijor.diri` for the build that
+     replaces 1.0). Add it to `registry.ts`, `bench/test/adapters.test.ts` and `ADES.md`.
+   - `bench/adapters/profiles/diri-odin.json`, copied from `super-engineering.json`: window 1600 × 1000, seed
+     `.diri-odin/state.json`, new chat `cmd+t`, send `enter`, long and short thread `cmd+1` and `cmd+2`,
+     `openProject` empty because the seed holds the project. Find the composer and thread rectangles with
+     `ademark-native probe-region` (`bench/adapters/CALIBRATE.md`).
+   - For C1, `orchestrationTrigger`: `Use Diri's tools to split this work between agents.` Try it once first:
+     the run only counts if at least two agents work.
+   - For C6, give the adapter a `returnToThread` that presses `cmd+1`.
+6. Save the seed (GUIDE 4.3, step 4), then check it without measuring:
+   ```sh
+   bun bench/cli.ts profile check diri-odin && bun bench/cli.ts adapter check diri-odin
+   bun bench/cli.ts run --ade diri-odin --tracks A,B,C --agent claude --dry-run
+   ```
+7. Prepare the Mac, rehearse, and commit the profile before the gate:
+   ```sh
+   bun bench/cli.ts machine on --apply && bun bench/cli.ts doctor --agent claude
+   bun bench/cli.ts run --ade diri-odin --tracks A --agent claude --smoke
+   bun bench/cli.ts calibrate gate --ade diri-odin
+   ```
+   Fix every blocking `FAIL`. Quit everything but Ghostty and Finder, turn on Do Not Disturb, plug in power.
+8. Measure. A spends nothing; B and C spend the Claude plan, C1 by far the most:
+   ```sh
+   bun bench/cli.ts run --ade diri-odin --tracks A --agent claude
+   bun bench/cli.ts run --ade diri-odin --tracks B --agent claude
+   bun bench/cli.ts run --ade diri-odin --tracks C --tests C2,C3,C4,C5,C6,A12 --agent claude
+   bun bench/cli.ts run --ade diri-odin --tracks C --tests C1 --agent claude
+   ```
+   Repeat for `bare-cli`, `super-engineering`, `paseo` and `cloudroom`, each set up as in GUIDE 4.3. C1 will have no
+   score without the hidden tests.
+9. `bun bench/cli.ts summarize --run results/<run id>`. Put the medians in the table above and change "likely" to
+   "proven" or "lost".
+10. `bun bench/cli.ts machine off --apply`, then undo the setup with GUIDE 10 (it removes the certificate, the sudo
+    rule and the user). Raw results hold your account email and screen recordings: share only `rows.jsonl`,
+    `summary.json` and `manifest.json`.
+
+## Fixed in pass 1
 
 1. **First word: 3,100 ms to 95 ms.** The Diri MCP server answered unknown methods
    (`resources/list`, `prompts/list`) with broken JSON: Odin's `fmt` reads `{` as an argument spec,
@@ -446,7 +592,8 @@ re-measured.
   atlas warm-up). Window creation is not in these numbers; the windowed startup probe
   (`DIRI_BENCH_STARTUP`) needs a visible window and was not run.
 - **One `claude -p` process per message.** Fine for first word now (95 ms), but every turn pays the
-  CLI start (about 100 ms) and each new thread also starts a second `claude -p` for the title.
+  CLI start (about 100 ms), and a new thread whose first message is longer than a title starts a
+  second, small `claude -p` for the title (432 tokens).
 
 ## Reproduce
 
@@ -456,6 +603,14 @@ All commands run from `diri-odin/`, headless, on synthetic state. Nothing touche
 ```sh
 # Everything, Odin side (builds a -o:speed binary into <work dir>):
 scripts/bench/run_all.sh /tmp/odin-bench /tmp/vt
+
+# Tokens, faults and weight, with the installed Claude CLI and a fake API (dummy key, own HOME and daemon).
+# <arena> is a small git checkout with an AGENTS.md, such as ADEMark's arena/:
+python3 scripts/bench/tokens.py --work /tmp/tok --arena <arena> --arms bare,sdk,odin --test b1
+python3 scripts/bench/tokens.py --work /tmp/tok --arena <arena> --arms bare,sdk,odin --test b3
+python3 scripts/bench/tools_check.py --work /tmp/tools --arena <arena>
+python3 scripts/bench/faults.py --work /tmp/faults --arena <arena> --cases kill,cut,follow,restart
+python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
 
 # Single cases:
 python3 scripts/bench/make_states.py /tmp/states /tmp/arena
