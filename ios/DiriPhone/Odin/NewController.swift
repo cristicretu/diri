@@ -75,7 +75,8 @@ final class NewController: UIViewController {
         project.layer.borderWidth = 1
         terminal.accessibilityIdentifier = "new-terminal"
         note.accessibilityIdentifier = "new-note"
-        terminal.onTap = { [weak self] in self?.start(kind: AgentKind.shell.id) }
+        terminal.showsMenuAsPrimaryAction = true
+        terminal.opens { [weak self] in self?.terminalMenu() ?? UIMenu() }
         note.onTap = { [weak self] in self?.startNote() }
         composer.placeholder = "Ask anything..."
         composer.text = UserDefaults.standard.string(forKey: Keys.draft) ?? ""
@@ -178,6 +179,22 @@ final class NewController: UIViewController {
                 }
             })
         })
+    }
+
+    /// A plain terminal, or an agent in its own terminal app. Words already
+    /// typed go to the agent as its first message.
+    private func terminalMenu() -> UIMenu {
+        let agents = model.agents.filter { $0.kind.id != AgentKind.shell.id }.map { agent in
+            UIAction(title: agent.kind.terminalName, image: OdinLogo(kind: agent.kind.id)?.image(15)) { [weak self] _ in
+                guard let self else { return }
+                let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                start(kind: agent.kind.id, prompt: words.isEmpty ? nil : words)
+            }
+        }
+        return UIMenu(children: [
+            UIAction(title: "Terminal", image: OdinIcon.terminal.image(15)) { [weak self] _ in self?.start(kind: AgentKind.shell.id) },
+            UIMenu(options: .displayInline, children: agents),
+        ])
     }
 
     private func projectMenu() -> UIMenu {
@@ -288,5 +305,21 @@ final class NewController: UIViewController {
 extension NewController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         touch.view.map { !$0.isDescendant(of: composer) } ?? true
+    }
+}
+
+private extension AgentKind {
+    /// The name Odin's own menu uses.
+    var terminalName: String {
+        switch id {
+        case "claude-code": "Claude Code"
+        case "codex": "Codex"
+        case "gemini": "Gemini"
+        case "pi": "Pi"
+        case "opencode": "OpenCode"
+        case "cursor": "Cursor"
+        case "amp": "Amp"
+        default: displayName
+        }
     }
 }

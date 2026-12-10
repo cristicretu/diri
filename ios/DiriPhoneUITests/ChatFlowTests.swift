@@ -151,4 +151,18 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertLessThan(top(), before - 10)
         keep(app)
     }
+
+    func testStartingAnAgentInItsTerminal() throws {
+        let app = try launch()
+        app.descendants(matching: .any)["new-session"].firstMatch.tap()
+        let terminal = app.buttons["new-terminal"].firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+        terminal.tap()
+        let claude = app.buttons["Claude Code"].firstMatch
+        XCTAssertTrue(claude.waitForExistence(timeout: 10))
+        keep(app)
+        claude.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["terminal-text"].firstMatch.waitForExistence(timeout: 10), "it opens as a terminal, not a chat")
+        keep(app)
+    }
 }

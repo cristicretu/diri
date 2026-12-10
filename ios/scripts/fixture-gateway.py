@@ -508,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
         t = now()
         s = {"id": sid, "kind": {kind: {}}, "cwd": project["root"], "projectID": project["id"],
              "title": (body.get("title") or prompt.split("\n")[0])[:60] or "New session", "status": {"idle": {}},
-             "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "surface": "chat",
+             "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "surface": body.get("surface") or "chat",
              "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Opus 5.5"}}
         f.state["sessions"].insert(0, s)
         f.state["messages"][sid] = []
