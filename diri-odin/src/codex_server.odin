@@ -109,6 +109,9 @@ Codex_Run :: struct {
 	perm_seq:      int,
 	ask_id:        string, // async question item (request_user_input_async)
 	ask_json:      string, // its questions array
+	turn_open:     bool, // a turn runs on the main thread
+	steer_ids:     [dynamic]int, // turn/steer requests waiting for an answer (live_turns.odin)
+	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
 }
 
 @(private = "file")
@@ -140,6 +143,7 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	delete(r.items)
 	for &p in r.perms do cx_pending_destroy(&p)
 	delete(r.perms)
+	delete(r.steer_ids)
 	free(r)
 	j.codex = nil
 }
@@ -279,14 +283,7 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	if len(spec.id) > 0 && spec.id != "codex" do r.model = strings.clone(spec.id)
 	if spec.effort != .Default do r.effort = strings.clone(effort_wire(spec.effort))
 	r.mode = perm_mode_effective(.Codex, mode)
-	if len(attachments) > 0 {
-		sb := strings.builder_make(context.temp_allocator)
-		for p in attachments do if attachment_is_image(p) {
-			if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
-			strings.write_string(&sb, p)
-		}
-		r.images = strings.clone(strings.to_string(sb))
-	}
+	r.images = codex_server_images(attachments)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do r.load_sid = strings.clone(d.state.threads[tidx].codex_sid)
 	// Output deltas are for terminals; the thread shows commands as steps.
 	r.init_id = cx_request(job, "initialize", fmt.tprintf(
@@ -327,16 +324,40 @@ cx_start_thread :: proc(job: ^Daemon_Job) {
 	r.thread_req_id = cx_request(job, "thread/start", cx_thread_params(r, false))
 }
 
+// Image attachments, one path per line.
+codex_server_images :: proc(attachments: []string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for p in attachments do if attachment_is_image(p) {
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, p)
+	}
+	return strings.clone(strings.to_string(sb))
+}
+
 @(private = "file")
 cx_start_turn :: proc(job: ^Daemon_Job) {
 	r := job.codex
+	job.live.ready = true
+	for &m in job.live.msgs do m.taken = true
+	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images)
+}
+
+// turn/start, or turn/steer into the turn that is running.
+@(private = "file")
+cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
+	r := job.codex
+	steer := method == "turn/steer"
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"threadId":`)
 	json_write_str(&sb, r.thread_id)
+	if steer {
+		strings.write_string(&sb, `,"expectedTurnId":`)
+		json_write_str(&sb, r.turn_id)
+	}
 	strings.write_string(&sb, `,"input":[{"type":"text","text":`)
-	json_write_str(&sb, r.use_fresh ? r.fresh_prompt : r.prompt)
+	json_write_str(&sb, text)
 	strings.write_byte(&sb, '}')
-	rest := r.images
+	rest := images
 	for p in strings.split_lines_iterator(&rest) {
 		if len(p) == 0 do continue
 		strings.write_string(&sb, `,{"type":"localImage","path":`)
@@ -344,13 +365,91 @@ cx_start_turn :: proc(job: ^Daemon_Job) {
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_byte(&sb, ']')
-	if len(r.effort) > 0 {
+	if !steer && len(r.effort) > 0 {
 		strings.write_string(&sb, `,"effort":`)
 		json_write_str(&sb, r.effort)
 	}
+	if !steer && len(r.model) > 0 {
+		strings.write_string(&sb, `,"model":`)
+		json_write_str(&sb, r.model)
+	}
 	strings.write_byte(&sb, '}')
-	r.phase = .Turn
-	r.turn_req_id = cx_request(job, "turn/start", strings.to_string(sb))
+	id := cx_request(job, method, strings.to_string(sb))
+	if job.stdin_fd <= 0 do return false
+	if steer {
+		append(&r.steer_ids, id)
+	} else {
+		r.phase = .Turn
+		r.turn_open = true
+		r.turn_req_id = id
+	}
+	return true
+}
+
+// ── Messages into the running process (live_turns.odin) ──────────────────────
+
+codex_server_takes_input :: proc(job: ^Daemon_Job) -> bool {
+	return job.codex != nil && job.codex.phase == .Turn && (!job.codex.turn_open || len(job.codex.turn_id) > 0)
+}
+
+codex_server_live_send :: proc(job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bool {
+	r := job.codex
+	if r.turn_open && len(r.turn_id) > 0 {
+		m.key = strings.clone("steer")
+		return cx_send_input(job, "turn/steer", m.text, m.images)
+	}
+	if busy do return false // between turns: the message before this one is starting it
+	return cx_live_start(job, m)
+}
+
+@(private = "file")
+cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
+	cx_set(&m.key, "start")
+	cx_set(&job.codex.model, m.model == "codex" ? "" : m.model)
+	cx_set(&job.codex.effort, effort_wire(m.effort))
+	return cx_send_input(job, "turn/start", m.text, m.images)
+}
+
+// Messages the ended turn never read start the next one.
+@(private = "file")
+cx_resend_unread :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	r.resend_at_ms = 0
+	for &m in job.live.msgs {
+		if m.taken do continue
+		if !cx_live_start(job, &m) do return
+		return
+	}
+}
+
+// What belongs to one reply (live_point_at).
+codex_server_new_turn :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	if r == nil do return
+	cx_set(&r.error, "")
+	r.completed, r.denied = false, false
+	cx_end_thought(r)
+}
+
+codex_server_close :: proc(job: ^Daemon_Job) {
+	if job.codex != nil do cx_close(job)
+}
+
+// A subagent is its own thread in the same server: its turns say whether it runs.
+@(private = "file")
+cx_on_child :: proc(job: ^Daemon_Job, tid, method: string, params: json.Object) {
+	set := &job.live.children
+	switch method {
+	case "turn/started": live_set_add(set, tid)
+	case "turn/completed", "thread/closed", "thread/archived": live_set_remove(set, tid)
+	case "thread/status/changed":
+		st, _ := cx_obj(params, "status")
+		if json_obj_str(st, "type", "") == "active" do live_set_add(set, tid)
+		else do live_set_remove(set, tid)
+	case:
+		return
+	}
+	job.live.idle_ms = 0
 }
 
 @(private = "file")
@@ -427,12 +526,21 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		cx_start_turn(job)
 	case id == r.turn_req_id && r.phase == .Turn:
 		if is_err {
+			live_take_all(d, job) // the error is this message's
 			cx_note_error(d, job, cx_error_text(eo), false)
 			r.completed = true
+			r.turn_open = false
 			cx_close(job)
 			return
 		}
 		if t, ok := cx_obj(res, "turn"); ok do if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.turn_id, tid)
+	case:
+		for s, i in r.steer_ids {
+			if s != id do continue
+			ordered_remove(&r.steer_ids, i)
+			if is_err && r.phase == .Turn do r.resend_at_ms = cx_now_ms() // the turn had just ended
+			break
+		}
 	}
 }
 
@@ -466,7 +574,10 @@ codex_server_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		return
 	}
 	// Notifications of other threads (subagents) and of the resumed history are not this turn's.
-	if tid := json_obj_str(params, "threadId", ""); len(tid) > 0 && len(r.thread_id) > 0 && tid != r.thread_id do return
+	if tid := json_obj_str(params, "threadId", ""); len(tid) > 0 && len(r.thread_id) > 0 && tid != r.thread_id {
+		cx_on_child(job, tid, method, params)
+		return
+	}
 	if r.phase == .Turn || r.phase == .Closing do cx_on_notification(d, job, method, params)
 }
 
@@ -712,7 +823,10 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	kind := json_obj_str(item, "type", "")
 	if len(id) == 0 do return
 	switch kind {
-	case "userMessage", "hookPrompt", "plan", "subAgentActivity", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+	case "userMessage":
+		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent
+		return
+	case "hookPrompt", "plan", "subAgentActivity", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
 		return
 	case "reasoning":
 		if completed && r.thought_item == id do cx_end_thought(r)
@@ -773,6 +887,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 	r := job.codex
 	switch method {
 	case "turn/started":
+		r.turn_open = true
+		_ = live_taken(d, job, "start")
 		if t, ok := cx_obj(params, "turn"); ok do if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.turn_id, tid)
 	case "item/agentMessage/delta":
 		it := cx_item_find(r, json_obj_str(params, "itemId", ""))
@@ -839,6 +955,7 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		t, _ := cx_obj(params, "turn")
 		if tid := json_obj_str(t, "id", ""); len(tid) > 0 && len(r.turn_id) > 0 && tid != r.turn_id do return
 		r.completed = true
+		r.turn_open = false
 		if ms := json_obj_i64(t, "durationMs", 0); ms > 0 do job.duration_ms = ms
 		if json_obj_str(t, "status", "") == "failed" {
 			eo, _ := cx_obj(t, "error")
@@ -846,7 +963,18 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			if len(msg) == 0 do msg = "Codex could not finish this turn."
 			cx_note_error(d, job, msg, cx_error_is_limit(eo))
 		}
-		cx_close(job)
+		switch {
+		case job.stopped_by_user || len(r.error) > 0 || job.limit.hit:
+			cx_close(job)
+		case live_unread(job) > 0:
+			// A steer that came too late for this turn. Its refusal sends it again at once.
+			if r.resend_at_ms == 0 do r.resend_at_ms = cx_now_ms() + (len(r.steer_ids) > 0 ? 2000 : 500)
+		case len(job.live.children) > 0:
+			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do cx_raise_async_question(&d.state.threads[tidx], job)
+			live_settle(d, job, true) // live_turns.odin: its subagents run on
+		case:
+			cx_close(job)
+		}
 	case "serverRequest/resolved":
 		// Codex settled a request on its own (the turn ended or moved on): drop its card.
 		raw, ok := cx_raw_id(params["requestId"] or_else nil)
@@ -1107,7 +1235,7 @@ codex_server_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // Stop: interrupt the turn. False when there is no turn to interrupt (kill instead).
 codex_server_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
 	r := job.codex
-	if r == nil || r.phase != .Turn || len(r.turn_id) == 0 || job.stdin_fd <= 0 do return false
+	if r == nil || r.phase != .Turn || len(r.turn_id) == 0 || !r.turn_open || job.stdin_fd <= 0 do return false
 	codex_server_job_withdraw(d, job)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"threadId":`)
@@ -1126,6 +1254,10 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.codex
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := cx_now_ms()
+	if r.resend_at_ms > 0 && now >= r.resend_at_ms && r.phase == .Turn && !r.turn_open {
+		if live_unread(job) > 0 do cx_resend_unread(job)
+		else do r.resend_at_ms = 0
+	}
 	late := (r.phase == .Closing && now - r.close_at_ms > CODEX_SERVER_CLOSE_GRACE_MS) ||
 		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > CODEX_SERVER_CANCEL_GRACE_MS)
 	if late {
@@ -1204,6 +1336,7 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	fmt.sbprintf(sb, `,"codex_server":{{"phase":%d,"next_id":%d,"init_id":%d,"thread_req_id":%d,"turn_req_id":%d,"mode":%d`, int(r.phase), r.next_id, r.init_id, r.thread_req_id, r.turn_req_id, int(r.mode))
 	fmt.sbprintf(sb, `,"use_fresh":%v,"completed":%v,"killed":%v,"denied":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.use_fresh, r.completed, r.killed, r.denied, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
+	fmt.sbprintf(sb, `,"turn_open":%v`, r.turn_open)
 	kv := [?][2]string{
 		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
 		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
@@ -1258,6 +1391,8 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.completed = json_obj_bool(a, "completed", false)
 	r.killed = json_obj_bool(a, "killed", false)
 	r.denied = json_obj_bool(a, "denied", false)
+	r.turn_open = json_obj_bool(a, "turn_open", r.phase == .Turn && !r.completed)
+	if r.phase == .Turn && !r.turn_open do r.resend_at_ms = cx_now_ms() + 2000 // in case a steer's refusal was on its way
 	r.cancel_at_ms = json_obj_i64(a, "cancel_at", 0)
 	r.close_at_ms = json_obj_i64(a, "close_at", 0)
 	r.perm_seq = json_obj_int(a, "perm_seq", 0)

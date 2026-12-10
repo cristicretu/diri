@@ -276,18 +276,40 @@ subagent_result_slot :: proc(steps: []string, rec: string) -> (idx: int, ok: boo
 	return
 }
 
-daemon_apply_subagent_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, rec: string) {
+// The message a subagent's record belongs to: the one that started it. -1 = not a subagent's record,
+// or its start is not in this chat.
+subagent_home :: proc(th: ^Store_Thread, rec: string) -> int {
+	kind := subagent_record_kind(rec)
+	if kind != 'C' && kind != 'R' do return -1
+	f: [2]string
+	if subagent_fields(rec, f[:]) < 1 do return -1
+	#reverse for &m, i in th.messages {
+		for s in m.steps {
+			k := subagent_record_kind(s)
+			if k != 'S' && k != 'C' do continue
+			sf: [3]string
+			n := subagent_fields(s, sf[:])
+			if (k == 'S' && n > 0 && sf[0] == f[0]) || (k == 'C' && n == 3 && sf[1] == f[0]) do return i // started by a subagent
+		}
+	}
+	return -1
+}
+
+daemon_apply_subagent_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, rec: string) {
+	at := subagent_home(th, rec)
+	if at < 0 do return
+	msg := &th.messages[at]
 	ri, ok := subagent_result_slot(msg.steps[:], rec)
 	if !ok do return
 	if ri >= 0 {
 		if msg.steps[ri] == rec do return
 		delete(msg.steps[ri])
 		msg.steps[ri] = strings.clone(rec)
-		daemon_broadcast_replace_step(d, th.id, job.msg_idx, ri, rec)
+		daemon_broadcast_replace_step(d, th.id, at, ri, rec)
 		return
 	}
 	append(&msg.steps, strings.clone(rec))
-	daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+	daemon_broadcast_step(d, th.id, at, rec)
 }
 
 // Plain text for views that print steps (TUI, MCP). "" = skip the entry.

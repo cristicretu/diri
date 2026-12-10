@@ -241,22 +241,22 @@ test_tip_place_never_covers_control :: proc(t: ^testing.T) {
 // ── Per-area offers (rects from this frame's draw) ──────────────────────────
 
 // Composer controls. Call right after draw_ff_input_message with its returned rects.
-tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, running, blocked: bool) {
+tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Composer_Send, blocked: bool) {
 	if blocked do return
 	loc := app.locale
 	tip(attach_r, tr(loc, .Tip_Attach))
 	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
-	if running {
+	if comp.stop {
 		tip(send_r, tr(loc, .Tip_Stop))
 	} else {
 		tip(send_r, tr(loc, .Tip_Send), "↵")
 	}
 	fh := &app.composer_followup_hit
-	tip(fh.followup_r, tr(loc, app.followup_mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
+	tip(fh.followup_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
 	tip(fh.promote_top_r, tr(loc, .Tip_Steer_Next), "⌘⇧↵")
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
-		tip(row.steer_r, tr(loc, running ? .Tip_Steer : .Tip_Send), "", i)
+		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)
 		tip(row.edit_r, tr(loc, .Tip_Edit), "", i)
 		tip(row.remove_r, tr(loc, .Tip_Remove), "", i)
 	}

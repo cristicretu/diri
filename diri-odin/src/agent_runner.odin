@@ -194,6 +194,24 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 	}
 }
 
+// The prompt plus a list of attached file paths, so every agent can open them. Store_Message.text
+// keeps the clean prompt. Temp-allocated when anything is added.
+prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> string {
+	if len(attachments) == 0 do return user_prompt
+	ab: strings.Builder
+	strings.builder_init(&ab, context.temp_allocator)
+	if len(user_prompt) > 0 {
+		strings.write_string(&ab, user_prompt)
+		strings.write_string(&ab, "\n\n")
+	}
+	strings.write_string(&ab, "[Attached files]\n")
+	for p in attachments {
+		if len(p) == 0 do continue
+		fmt.sbprintf(&ab, "- %s\n", p)
+	}
+	return strings.trim_right(strings.to_string(ab), "\n")
+	}
+
 // Builds the effective prompt sent to the chosen CLI.
 // - Same provider with an active native session ID -> returns raw user_prompt (native --resume!).
 // - Switching providers mid-thread (e.g. Claude -> Gemini or Claude -> Codex) ->
@@ -208,23 +226,7 @@ build_effective_prompt :: proc(
 	existing_sid := thread_provider_sid(t, target_provider)
 	target_name := provider_name(target_provider)
 
-	// Append structured attachment file paths block so every agent can inspect attached images/files
-	// while Store_Message.text keeps the clean user prompt!
-	prompt_with_att := user_prompt
-	if len(attachments) > 0 {
-		ab: strings.Builder
-		strings.builder_init(&ab, context.temp_allocator)
-		if len(user_prompt) > 0 {
-			strings.write_string(&ab, user_prompt)
-			strings.write_string(&ab, "\n\n")
-		}
-		strings.write_string(&ab, "[Attached files]\n")
-		for p in attachments {
-			if len(p) == 0 do continue
-			fmt.sbprintf(&ab, "- %s\n", p)
-		}
-		prompt_with_att = strings.trim_right(strings.to_string(ab), "\n")
-	}
+	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
 	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
 	prior_count := len(t.messages)
@@ -332,6 +334,7 @@ build_provider_argv :: proc(
 			append(&argv, cstring("stream-json"))
 			append(&argv, cstring("--permission-prompt-tool"))
 			append(&argv, cstring("stdio"))
+			append(&argv, cstring("--replay-user-messages")) // says when a message was read (live_turns.odin)
 		} else {
 			append(&argv, cstring("--"))
 			append(&argv, strings.clone_to_cstring(prompt, allocator))

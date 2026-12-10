@@ -56,6 +56,7 @@ Daemon_Job :: struct {
 	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
 	cua_turn:            Cua_Turn, // local trace of where the turn's time went (cua_trace.odin)
 	codex:               ^Codex_Run, // `codex app-server` turn state (codex_server.odin); nil otherwise
+	live:                Live, // messages sent into the running process, background work (live_turns.odin)
 }
 
 Daemon_Title_Job :: struct {
@@ -233,6 +234,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	delete(j.err_buf)
 	delete(j.remote_host)
 	delete(j.remote_sid)
+	live_destroy(&j.live)
 	acp_run_free(j)
 	codex_server_run_free(j)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
@@ -258,6 +260,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
+	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -381,7 +384,8 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"done\",\"thread_id\":")
 	json_write_str(&sb, t.id)
-	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"error\":", msg_idx, wsecs)
+	live_sync_thread(d, t) // live_turns.odin
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"background\":%v,\"error\":", msg_idx, wsecs, t.background)
 	json_write_str(&sb, t.last_error)
 	strings.write_string(&sb, ",\"claude_sid\":")
 	json_write_str(&sb, t.claude_sid)
@@ -505,39 +509,36 @@ daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
 	return true
 }
 
+// Sends one queued message. False = it stays in the tray: the agent is in a turn, or ending that turn
+// would end its subagents (send_choose, live_turns.odin).
 daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
+
+	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
+	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
+	cwd_tmp := strings.clone(len(th.queued[qidx].cwd) > 0 ? th.queued[qidx].cwd : th.cwd, context.temp_allocator)
+	if live_choose(d, th, spec, cwd_tmp, is_steer) == .Queue do return false
 
 	q := th.queued[qidx]
 	ordered_remove(&th.queued, qidx)
 	defer queued_message_destroy(&q)
 
 	prompt_tmp := strings.clone(q.prompt, context.temp_allocator)
-	mid_tmp := strings.clone(len(q.model_id) > 0 ? q.model_id : th.model_id, context.temp_allocator)
-	cwd_tmp := strings.clone(len(q.cwd) > 0 ? q.cwd : th.cwd, context.temp_allocator)
 	atts_tmp := make([]string, len(q.attachments), context.temp_allocator)
 	for a, i in q.attachments {
 		atts_tmp[i] = strings.clone(a, context.temp_allocator)
 	}
-	spec := model_spec_by_id(len(mid_tmp) > 0 ? mid_tmp : DEFAULT_MODEL_ID)
-	spec.effort = effort_clamp(spec, q.effort)
-	by := fam_turn_by(d, th, q.by, is_steer) // term_family.odin
-	if is_steer {
-		_ = daemon_supersede_active_job(d, th.id)
-	}
 	delete(d.journal.pending_jid)
 	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
-	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false, turn_by = by)
+	_ = daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator))
 	return true
 }
 
 daemon_maybe_drain_next_queued :: proc(d: ^Daemon, thread_id: string) -> bool {
 	tidx := store_find_thread(&d.state, thread_id)
-	if tidx < 0 do return false
-	th := &d.state.threads[tidx]
-	if th.running || daemon_find_job(d, th.id) >= 0 || len(th.queued) == 0 do return false
+	if tidx < 0 || len(d.state.threads[tidx].queued) == 0 do return false
 	return daemon_pop_and_launch_queued(d, tidx, 0, false)
 }
 
@@ -632,6 +633,60 @@ build_mention_context_prompt :: proc(
 	return strings.to_string(out_sb), total
 }
 
+// A turn's two messages, the person's and the reply to fill, and what it changes on the thread.
+// On disk before state.json and before the agent sees it. `open` = the reply starts now; otherwise
+// the agent is still on an earlier one (live_turns.odin). Returns the reply's index.
+daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool) -> int {
+	delete(th.model_id)
+	th.model_id = strings.clone(spec.id)
+	if len(req_cwd) > 0 && th.cwd != req_cwd {
+		delete(th.cwd)
+		th.cwd = strings.clone(req_cwd)
+	}
+	delete(th.last_error)
+	th.last_error = ""
+	limit_on_launch(th) // usage_limit.odin
+	now := diri_now_unix()
+	th.updated_at = now
+	if len(th.title) == 0 {
+		th.title = clean_provisional_title(prompt, context.allocator)
+	}
+
+	// Remember user's chosen default model for root threads
+	if len(th.parent_id) == 0 && d.state.prefs.default_model != spec.id {
+		delete(d.state.prefs.default_model)
+		d.state.prefs.default_model = strings.clone(spec.id)
+	}
+
+	user_msg := Store_Message{
+		from_user = true,
+		model_id  = strings.clone(spec.id),
+		text      = strings.clone(prompt),
+		mention   = mention,
+	}
+	for att in attachments {
+		if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
+	}
+	append(&th.messages, user_msg)
+	append(&th.messages, Store_Message{
+		from_user  = false,
+		model_id   = strings.clone(spec.id),
+		text       = strings.clone(""),
+		started_at = now,
+	})
+	msg_idx := len(th.messages) - 1
+	journal_daemon_turn_begin(d, th, msg_idx - 1, msg_idx, open)
+	return msg_idx
+}
+
+// Explicit cwd -> the thread's saved one -> its project -> none.
+daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> string {
+	if len(req_cwd) > 0 do return req_cwd
+	if len(th.cwd) > 0 do return th.cwd
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do return d.state.groups[th.group_idx].path
+	return ""
+}
+
 daemon_launch_thread_turn :: proc(
 	d: ^Daemon,
 	tidx: int,
@@ -659,57 +714,11 @@ daemon_launch_thread_turn :: proc(
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
 
-	// Update thread metadata
-	delete(th.model_id)
-	th.model_id = strings.clone(spec.id)
-	if len(req_cwd) > 0 && th.cwd != req_cwd {
-		delete(th.cwd)
-		th.cwd = strings.clone(req_cwd)
-	}
-	delete(th.last_error)
-	th.last_error = ""
 	th.running = true
-	limit_on_launch(th) // usage_limit.odin
 	now := diri_now_unix()
-	th.updated_at = now
-	if len(th.title) == 0 {
-		th.title = clean_provisional_title(prompt, context.allocator)
-	}
-
-	// Remember user's chosen default model for root threads
-	if len(th.parent_id) == 0 && d.state.prefs.default_model != spec.id {
-		delete(d.state.prefs.default_model)
-		d.state.prefs.default_model = strings.clone(spec.id)
-	}
-
-	// Append user message (with optional attachments & mention metadata) + streaming assistant placeholder
-	user_msg := Store_Message{
-		from_user = true,
-		model_id  = strings.clone(spec.id),
-		text      = strings.clone(prompt),
-		mention   = user_mention,
-	}
-	for att in attachments {
-		if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
-	}
-	append(&th.messages, user_msg)
-	append(&th.messages, Store_Message{
-		from_user  = false,
-		model_id   = strings.clone(spec.id),
-		text       = strings.clone(""),
-		started_at = now,
-	})
-	msg_idx := len(th.messages) - 1
-	journal_daemon_turn_begin(d, th, msg_idx - 1, msg_idx) // on disk before state.json and the spawn
-
-	// Resolve working directory: explicit cwd -> thread saved cwd -> group path -> empty
-	cwd := req_cwd
-	if len(cwd) == 0 && len(th.cwd) > 0 {
-		cwd = th.cwd
-	}
-	if len(cwd) == 0 && th.group_idx >= 0 && th.group_idx < len(d.state.groups) {
-		cwd = d.state.groups[th.group_idx].path
-	}
+	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true)
+	turn_key := strings.clone(th.messages[msg_idx - 1].jid, context.temp_allocator)
+	cwd := daemon_thread_cwd(d, th, req_cwd)
 
 	// Persist immediately and notify all connected GUI/TUI clients
 	daemon_save_state(d)
@@ -806,6 +815,7 @@ daemon_launch_thread_turn :: proc(
 		started_at = now,
 		stdin_fd   = in_fd,
 	})
+	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, spec) // live_turns.odin
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], spec.effort) // cua_trace.odin
 	if spec.provider == .Acp || spec.provider == .Gemini {
@@ -814,7 +824,7 @@ daemon_launch_thread_turn :: proc(
 	} else if spec.provider == .Codex {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
-		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt)
+		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt, turn_key)
 	}
 }
 
@@ -857,7 +867,9 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		remote_sid  = rsid,
 		stdin_fd    = stdin_prompt ? i32(remote_chat_dup(fd)) : -1,
 	})
-	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt)
+	turn_key := strings.clone(msg_idx > 0 ? th.messages[msg_idx - 1].jid : "", context.temp_allocator)
+	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, spec) // live_turns.odin
+	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
 }
 
 daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
@@ -918,22 +930,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
-		// T3 Code Queueing & Steering when thread is actively running!
 		th := &d.state.threads[tidx]
-		is_busy := th.running || daemon_find_job(d, th.id) >= 0
-		if is_busy {
-			eff_mode := req_mode
-			if eff_mode != "queue" && eff_mode != "steer" {
-				eff_mode = (d.state.prefs.followup_mode == 1) ? "steer" : "queue"
-			}
-			if eff_mode == "queue" {
-				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts, by)
-				return
-			}
-			// Steer immediately supersedes the running turn!
-			by = fam_turn_by(d, th, by, true)
-			_ = daemon_supersede_active_job(d, th.id)
-		}
 		// Opened empty (from a phone): still called after its model, so the first message names it.
 		if len(th.messages) == 0 && len(prompt) > 0 && th.title == model_spec_by_id(th.model_id).short {
 			is_new_thread = true
@@ -942,7 +939,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		}
 	}
 
-	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread, turn_by = by)
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by)
 }
 
 daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
@@ -1791,11 +1788,16 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 			return
 		}
 	}
-	if job.provider == .Claude && ask_daemon_claude_line(d, job, line) do return
+	if job.provider == .Claude && (live_claude_line(d, job, line) || ask_daemon_claude_line(d, job, line)) do return
 	if limit_daemon_on_line(d, job, line) do return // usage_limit.odin: a limit is not reply text or an error
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
+	defer if ev.is_done && job.provider == .Claude do live_claude_turn_over(d, job) // live_turns.odin
+	if job.provider == .Codex && strings.contains(line, "collab") do job.live.saw_sub = true
 	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
+	if !ev.subagent_only && (len(ev.text_delta) > 0 || ev.tool_use_count > 0 || len(ev.step_label) > 0 || len(ev.final_result_text) > 0 || len(ev.fallback_full_text) > 0 || len(ev.error_text) > 0) {
+		live_on_output(d, job)
+	}
 
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
@@ -1821,8 +1823,12 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		if len(msg.text) > 0 && !ev.subagent_only {
 			daemon_demote_text_into_steps(d, th, job, msg)
 		}
+		at := job.msg_idx
 		for ti in 0 ..< ev.tool_use_count {
-			daemon_record_or_upgrade_tool_step(d, th, job, msg, ev.tool_uses[ti])
+			// A subagent's steps go to the reply that started it, which may be an earlier one.
+			if home := subagent_home(th, ev.tool_uses[ti].label); home >= 0 do job.msg_idx = home
+			daemon_record_or_upgrade_tool_step(d, th, job, &th.messages[job.msg_idx], ev.tool_uses[ti])
+			job.msg_idx = at
 		}
 	} else if len(ev.step_label) > 0 {
 		if len(msg.text) > 0 {
@@ -1835,7 +1841,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		}
 	}
 
-	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, msg, ev.subagent_result) // subagents.odin
+	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, ev.subagent_result) // subagents.odin
 
 	if len(ev.text_delta) > 0 {
 		job.got_text_delta = true
@@ -1933,7 +1939,87 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	}
 }
 
+// Multi-agent workflow: a finished child's reply goes into its parent's chat. Returns the child's thread
+// again, since the parent's list may have moved it.
+daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread {
+	tidx := store_find_thread(&d.state, job.thread_id)
+	th := &d.state.threads[tidx]
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return th
+	msg := &th.messages[job.msg_idx]
+	// Multi-agent iMessage workflow: if this is an indented child session with a parent,
+	// automatically deliver the child's final reply back into the parent chat!
+	// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
+	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? th.last_error : "") {
+		tidx = store_find_thread(&d.state, job.thread_id)
+		th = &d.state.threads[tidx]
+		msg = &th.messages[job.msg_idx]
+	} else if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
+		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
+		child_id_copy := strings.clone(th.id, context.temp_allocator)
+		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
+		reply_txt := strings.clone(msg.text, context.temp_allocator)
+		prompt_preview := ""
+		reply_sender := "You"
+		if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
+			raw_p := strings.trim_space(th.messages[job.msg_idx - 1].text)
+			// Strip leading `@Handle ` so preview reads cleanly ("can u say hi")
+			if strings.has_prefix(raw_p, "@") {
+				if sp := strings.index_byte(raw_p, ' '); sp > 0 && sp + 1 < len(raw_p) {
+					raw_p = strings.trim_space(raw_p[sp + 1:])
+				}
+			}
+			prompt_preview = raw_p
+			if len(prompt_preview) > 72 do prompt_preview = prompt_preview[:72]
+		}
+		if pidx := store_find_thread(&d.state, parent_id_copy); pidx >= 0 {
+			pth := &d.state.threads[pidx]
+			// Use the actual sender of the tagged prompt (You vs @Model)
+			if len(pth.messages) > 0 {
+				pm := &pth.messages[len(pth.messages) - 1]
+				if pm.mention.is_cross_agent && len(pm.mention.reply_to_sender) > 0 {
+					reply_sender = pm.mention.reply_to_sender
+				}
+			}
+			append(&pth.messages, Store_Message{
+				from_user   = false,
+				model_id    = strings.clone(child_mid_copy),
+				text        = strings.clone(reply_txt),
+				worked_secs = msg.worked_secs,
+				mention     = Message_Mention_Info{
+					sender_model_id  = strings.clone(child_mid_copy),
+					reply_to_sender  = strings.clone(reply_sender),
+					reply_to_preview = strings.clone(prompt_preview),
+					child_thread_id  = strings.clone(child_id_copy),
+					parent_thread_id = strings.clone(parent_id_copy),
+					is_cross_agent   = true,
+				},
+			})
+			pth.updated_at = diri_now_unix()
+			new_parent_len := len(pth.messages)
+			// Refresh th pointer after possible threads/messages mutation
+			tidx = store_find_thread(&d.state, job.thread_id)
+			if tidx >= 0 {
+				th = &d.state.threads[tidx]
+				if th.parent_synced_msg_count == new_parent_len - 1 {
+					th.parent_synced_msg_count = new_parent_len
+				}
+			}
+		}
+	}
+	return &d.state.threads[store_find_thread(&d.state, job.thread_id)]
+}
+
+daemon_set_worked :: proc(job: ^Daemon_Job, msg: ^Store_Message) {
+	if job.duration_ms > 0 {
+		msg.worked_secs = max(1, int((job.duration_ms + 500) / 1000))
+	} else if job.started_at > 0 {
+		elapsed := int(diri_now_unix() - job.started_at)
+		if elapsed > 0 || len(msg.steps) > 0 do msg.worked_secs = max(1, elapsed)
+	}
+}
+
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	if job.live.idle do return live_finish(d, job) // its turn ended earlier (live_turns.odin)
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
 	codex_server_job_before_finish(d, job) // codex_server.odin
@@ -1950,14 +2036,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 
 		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
 			msg := &th.messages[job.msg_idx]
-			if job.duration_ms > 0 {
-				msg.worked_secs = max(1, int((job.duration_ms + 500) / 1000))
-			} else if job.started_at > 0 {
-				elapsed := int(diri_now_unix() - job.started_at)
-				if elapsed > 0 || len(msg.steps) > 0 {
-					msg.worked_secs = max(1, elapsed)
-				}
-			}
+			daemon_set_worked(job, msg)
 			if job.stopped_by_user {
 				if len(msg.text) == 0 {
 					delete(msg.text)
@@ -1973,66 +2052,8 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 				}
 			}
 
-			// Multi-agent iMessage workflow: if this is an indented child session with a parent,
-			// automatically deliver the child's final reply back into the parent chat!
-			// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
-			if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? th.last_error : "") {
-				tidx = store_find_thread(&d.state, job.thread_id)
-				th = &d.state.threads[tidx]
-				msg = &th.messages[job.msg_idx]
-			} else if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
-				parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
-				child_id_copy := strings.clone(th.id, context.temp_allocator)
-				child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
-				reply_txt := strings.clone(msg.text, context.temp_allocator)
-				prompt_preview := ""
-				reply_sender := "You"
-				if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
-					raw_p := strings.trim_space(th.messages[job.msg_idx - 1].text)
-					// Strip leading `@Handle ` so preview reads cleanly ("can u say hi")
-					if strings.has_prefix(raw_p, "@") {
-						if sp := strings.index_byte(raw_p, ' '); sp > 0 && sp + 1 < len(raw_p) {
-							raw_p = strings.trim_space(raw_p[sp + 1:])
-						}
-					}
-					prompt_preview = raw_p
-					if len(prompt_preview) > 72 do prompt_preview = prompt_preview[:72]
-				}
-				if pidx := store_find_thread(&d.state, parent_id_copy); pidx >= 0 {
-					pth := &d.state.threads[pidx]
-					// Use the actual sender of the tagged prompt (You vs @Model)
-					if len(pth.messages) > 0 {
-						pm := &pth.messages[len(pth.messages) - 1]
-						if pm.mention.is_cross_agent && len(pm.mention.reply_to_sender) > 0 {
-							reply_sender = pm.mention.reply_to_sender
-						}
-					}
-					append(&pth.messages, Store_Message{
-						from_user   = false,
-						model_id    = strings.clone(child_mid_copy),
-						text        = strings.clone(reply_txt),
-						worked_secs = msg.worked_secs,
-						mention     = Message_Mention_Info{
-							sender_model_id  = strings.clone(child_mid_copy),
-							reply_to_sender  = strings.clone(reply_sender),
-							reply_to_preview = strings.clone(prompt_preview),
-							child_thread_id  = strings.clone(child_id_copy),
-							parent_thread_id = strings.clone(parent_id_copy),
-							is_cross_agent   = true,
-						},
-					})
-					pth.updated_at = diri_now_unix()
-					new_parent_len := len(pth.messages)
-					// Refresh th pointer after possible threads/messages mutation
-					tidx = store_find_thread(&d.state, job.thread_id)
-					if tidx >= 0 {
-						th = &d.state.threads[tidx]
-						if th.parent_synced_msg_count == new_parent_len - 1 {
-							th.parent_synced_msg_count = new_parent_len
-						}
-					}
-				}
-			}
+			th = daemon_deliver_to_parent(d, job)
+			live_note_unread(d, th, job) // live_turns.odin
 		}
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
@@ -2373,6 +2394,14 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		daemon_drain_job_pipes(d, &d.jobs[ji])
 		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
 		if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji]) // codex_server.odin
+		live_tick(d, &d.jobs[ji]) // live_turns.odin
+		if d.jobs[ji].live.drain {
+			// The main turn ended while its subagents run on: the next queued message goes now.
+			d.jobs[ji].live.drain = false
+			n := len(d.jobs)
+			_ = daemon_maybe_drain_next_queued(d, strings.clone(d.jobs[ji].thread_id, context.temp_allocator))
+			if len(d.jobs) != n || d.jobs[ji].pid == 0 do continue
+		}
 		if !d.jobs[ji].exited && len(d.jobs[ji].remote_host) > 0 {
 			j := &d.jobs[ji]
 			if remote_chat_eof_tick(j) {

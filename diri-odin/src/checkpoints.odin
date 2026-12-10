@@ -54,8 +54,12 @@ checkpoint_pre_ref :: proc(thread_id: string, turn: int, allocator := context.te
 
 // Turn number of the run being launched: the count of user prompts in the thread.
 checkpoint_thread_turn_count :: proc(th: ^Store_Thread) -> int {
+	return checkpoint_turn_number(th.messages[:])
+}
+
+checkpoint_turn_number :: proc(msgs: []Store_Message) -> int {
 	n := 0
-	for &m in th.messages {
+	for &m in msgs {
 		if m.from_user do n += 1
 	}
 	return n

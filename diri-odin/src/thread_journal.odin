@@ -398,7 +398,8 @@ journal_daemon_take_send :: proc(d: ^Daemon, obj: json.Object) {
 
 // daemon_launch_thread_turn, after the user message and reply placeholder are appended and
 // before state.json is written or the agent spawns.
-journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_idx: int) {
+// `open` = the reply starts now (journal_daemon_turn_open says when otherwise).
+journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_idx: int, open := true) {
 	j := &d.journal
 	jid := j.pending_jid
 	j.pending_jid = ""
@@ -413,15 +414,11 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		delete(jid)
 		return
 	}
-	ajid := fmt.aprintf("%s.a", jid)
 	if asst_idx >= 0 && asst_idx < len(th.messages) {
 		delete(th.messages[asst_idx].jid)
-		th.messages[asst_idx].jid = strings.clone(ajid)
+		th.messages[asst_idx].jid = fmt.aprintf("%s.a", jid)
 	}
-	if !j.ready {
-		delete(ajid)
-		return
-	}
+	if !j.ready do return
 	um := &th.messages[user_idx]
 	gpath := ""
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
@@ -434,6 +431,14 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 	// Title so far (provisional) for history, until the generated one arrives.
 	if len(th.title) > 0 do _ = journal_append(j.threads_fd, journal_title_line(th.id, th.title), .None, &j.stats)
 
+	if open do journal_daemon_turn_open(d, th, asst_idx)
+}
+
+// The reply at `idx` is the one being written from here on; an unfinished one before it ends.
+journal_daemon_turn_open :: proc(d: ^Daemon, th: ^Store_Thread, idx: int) {
+	j := &d.journal
+	if !j.ready || idx < 0 || idx >= len(th.messages) || len(th.messages[idx].jid) == 0 do return
+	ajid := strings.clone(th.messages[idx].jid)
 	if old, ok := j.turns[th.id]; ok {
 		// Steered: the reply it replaces ends here.
 		o := old
@@ -562,6 +567,7 @@ journal_daemon_tick :: proc(d: ^Daemon) {
 	for &job in d.jobs {
 		tt, ok := &j.turns[job.thread_id]
 		if !ok {
+			if job.live.idle do continue // its turn ended; only background work runs (live_turns.odin)
 			// Adopted from a handoff: pick up the turn from the message's id in the snapshot.
 			ti := store_find_thread(&d.state, job.thread_id)
 			if ti < 0 || job.msg_idx < 0 || job.msg_idx >= len(d.state.threads[ti].messages) do continue

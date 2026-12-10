@@ -31,6 +31,7 @@ Remote_Turn_Rec :: struct {
 	msg_idx:                        int,
 	started_at:                     i64,
 	stdin:                          bool,
+	live:                           json.Object, // messages sent into the running process (live_turns.odin)
 }
 
 g_rturns_sig: u64 // signature of the set last written ({} = nothing running, nothing on disk)
@@ -66,7 +67,9 @@ remote_turns_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> st
 		json_write_str(&sb, j.model_id)
 		strings.write_string(&sb, `,"provider":`)
 		json_write_str(&sb, provider_name(j.provider))
-		fmt.sbprintf(&sb, `,"msg":%d,"started":%d,"stdin":%v}}`, j.msg_idx, j.started_at, j.stdin_fd > 0)
+		fmt.sbprintf(&sb, `,"msg":%d,"started":%d,"stdin":%v,"live":{{"msgs":`, j.msg_idx, j.started_at, j.stdin_fd > 0)
+		live_write_msgs(&sb, &j)
+		strings.write_string(&sb, "}}")
 	}
 	strings.write_string(&sb, "]}\n")
 	return strings.to_string(sb)
@@ -93,6 +96,7 @@ remote_turns_parse :: proc(data: []u8, allocator := context.temp_allocator) -> [
 			started_at = json_obj_i64(o, "started", 0),
 			stdin = json_obj_bool(o, "stdin", false),
 		}
+		r.live, _ = o["live"].(json.Object)
 		pname := json_obj_str(o, "provider", "")
 		known := false
 		for p in Agent_Provider do if provider_name(p) == pname {r.provider = p; known = true}
@@ -108,6 +112,7 @@ rturns_sig :: proc(d: ^Daemon) -> u64 {
 	for &j in d.jobs {
 		if len(j.remote_host) == 0 || j.exited do continue
 		sig += (hash.fnv64a(transmute([]u8)j.thread_id) ~ hash.fnv64a(transmute([]u8)j.remote_sid)) | 1
+		for &m in j.live.msgs do sig += u64(m.idx + 1) * (m.taken ? 2_000_003 : 1_000_003)
 	}
 	return sig
 }
@@ -160,28 +165,22 @@ remote_turns_adopt :: proc(d: ^Daemon) -> int {
 		if mi < 0 || th.messages[mi].from_user do continue
 		fd, ok := remote_chat_reattach(r.host, r.sid)
 		if !ok do continue
-		m := &th.messages[mi]
-		delete(m.text)
-		m.text = strings.clone("")
-		for s in m.steps do delete(s)
-		clear(&m.steps)
-		m.worked_secs = 0
+		job := Daemon_Job{provider = r.provider, model_id = strings.clone(r.model_id), remote_host = strings.clone(r.host)}
+		live_remote_adopt(&job, th, r.live)
+		if len(job.live.msgs) > 0 do mi = job.live.msgs[0].idx // the replay starts with the first one
+		live_empty_message(&th.messages[mi])
 		th.running = true
 		delete(th.last_error)
 		th.last_error = ""
-		append(&d.jobs, Daemon_Job{
-			thread_id   = strings.clone(th.id),
-			msg_idx     = mi,
-			provider    = r.provider,
-			model_id    = strings.clone(r.model_id),
-			pid         = -1,
-			stdout_fd   = i32(fd),
-			stderr_fd   = -1,
-			started_at  = r.started_at,
-			remote_host = strings.clone(r.host),
-			remote_sid  = strings.clone(r.sid),
-			stdin_fd    = r.stdin ? i32(remote_chat_dup(fd)) : -1,
-		})
+		job.thread_id = strings.clone(th.id)
+		job.msg_idx = mi
+		job.pid = -1
+		job.stdout_fd = i32(fd)
+		job.stderr_fd = -1
+		job.started_at = r.started_at
+		job.remote_sid = strings.clone(r.sid)
+		job.stdin_fd = r.stdin ? i32(remote_chat_dup(fd)) : -1
+		append(&d.jobs, job)
 		n += 1
 	}
 	g_rturns_sig = rturns_sig(d)

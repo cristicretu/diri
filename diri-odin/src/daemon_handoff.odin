@@ -160,6 +160,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, raw)
 		acp_handoff_write(sb, &j) // acp_driver.odin
 		codex_server_handoff_write(sb, &j) // codex_server.odin
+		live_handoff_write(sb, &j) // live_turns.odin
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"title_jobs":[`)
@@ -443,6 +444,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.provider = prov
 				acp_handoff_read(o, &j) // acp_driver.odin
 				codex_server_handoff_read(o, &j) // codex_server.odin
+				live_handoff_read(o, &j) // live_turns.odin
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))
 				j.duration_ms = i64(json_obj_int(o, "duration_ms", 0))
@@ -529,7 +531,10 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 		}
 		diri_unlink_file(strings.clone_to_cstring(path, context.temp_allocator))
 	}
-	for &th in d.state.threads do th.running = daemon_find_job(d, th.id) >= 0
+	for &th in d.state.threads {
+		ji := daemon_find_job(d, th.id)
+		th.running = ji >= 0 && live_main_busy(&d.jobs[ji]) // live_turns.odin: not while only its background work runs
+	}
 	if len(g_daemon_resume_handoff) > 0 {
 		dlog("resumed %d agents and %d connections (build %s)", adopted, len(d.clients), d.build_id)
 		daemon_save_state(d)

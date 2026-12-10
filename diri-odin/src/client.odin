@@ -268,6 +268,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		if ti := store_find_thread(&c.state, tid); ti >= 0 {
 			th := &c.state.threads[ti]
 			th.running = false
+			th.background = json_obj_bool(obj, "background", false)
 			if midx >= 0 && midx < len(th.messages) && wsecs > 0 {
 				th.messages[midx].worked_secs = wsecs
 			}

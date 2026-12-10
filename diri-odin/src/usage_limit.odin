@@ -671,14 +671,14 @@ limit_daemon_resume :: proc(d: ^Daemon, tidx: int, now: i64) {
 	th := &d.state.threads[tidx]
 	th.limit.resume_at = 0
 	th.limit.switching = false
-	if th.running || daemon_find_job(d, th.id) >= 0 || th.archived || th.closed_bg || len(th.host) > 0 {
+	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	if live_choose(d, th, spec, "", false) == .Queue || th.archived || th.closed_bg || len(th.host) > 0 {
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
 		return
 	}
 	th.limit.resumed_at = now
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
-	daemon_launch_thread_turn(d, tidx, spec, LIMIT_RESUME_PROMPT, "", nil, false, turn_by = strings.clone(th.turn_by, context.temp_allocator))
+	_ = daemon_submit(d, tidx, spec, LIMIT_RESUME_PROMPT, "", nil, by = strings.clone(th.turn_by, context.temp_allocator))
 }
 
 // A new turn (sent, queued or resumed) ends the pause.

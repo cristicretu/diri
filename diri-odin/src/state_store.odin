@@ -235,6 +235,11 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
+	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
+	background:              bool, // ... it is not, but subagents or commands it started are
+	live_ok:                 bool, // a message goes into the running process
+	steer_ok:                bool, // a steer would not have to wait
+	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 }
 
@@ -518,6 +523,9 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.gemini_sid)
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
+		if include_running && thread_working(&t) {
+			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d", t.background, t.live_ok, t.steer_ok, t.live_from)
+		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
 		strings.write_string(sb, ",\"archived\":")
@@ -809,6 +817,10 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
 						running       = json_obj_bool(tobj, "running", false),
+						background    = json_obj_bool(tobj, "background", false),
+						live_ok       = json_obj_bool(tobj, "live_ok", false),
+						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
+						live_from     = json_obj_int(tobj, "live_from", -1),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
 						last_error              = strings.clone(json_obj_str(tobj, "last_error", "")),

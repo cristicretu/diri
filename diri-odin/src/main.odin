@@ -136,6 +136,7 @@ Agent_Thread :: struct {
 	has_key:         bool,
 	filled_dot:      bool,
 	is_thinking:     bool,
+	answering:       bool, // thread_answering (live_turns.odin)
 	needs_attention: bool,
 	has_reply:       bool,
 	seen_msg_count:  int,  // Last message count viewed by user (clears sidebar ✓ once output is seen!)
@@ -751,7 +752,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			if len(aid) == 0 do continue
 			if ti := store_find_thread(st, aid); ti >= 0 {
 				dt := &st.threads[ti]
-				app.agents[ai].is_thinking = dt.running
+				app.agents[ai].is_thinking = thread_working(dt)
+				app.agents[ai].answering = thread_answering(dt)
 				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
 				if app.agents[ai].kind == .Chat {
 					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
@@ -894,8 +896,9 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				browser_slot   = -1,
 				note_slot      = -1,
 				group          = dt.group_idx,
-				filled_dot      = dt.running || len(dt.messages) > 0,
-				is_thinking     = dt.running,
+				filled_dot      = thread_working(dt) || len(dt.messages) > 0,
+				is_thinking     = thread_working(dt),
+				answering       = thread_answering(dt),
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
 				has_reply       = false,
 				seen_msg_count = len(dt.messages),
@@ -2206,14 +2209,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
 		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
-		is_queueing := false
-		if live_now != nil && live_now.running {
-			eff := followup_override
-			if eff != "queue" && eff != "steer" {
-				eff = (app.followup_mode == .Steer) ? "steer" : "queue"
-			}
-			is_queueing = (eff == "queue")
-		}
 		gidx := app.new_chat_group
 		if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			gidx = app.agents[app.active_agent].group
@@ -2258,7 +2253,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			app.agents[app.active_agent].has_reply = false
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
-		_ = is_queueing
 		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
 		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
@@ -3737,7 +3731,7 @@ measure_chat_content_height :: proc(
 					cy += sh + 10.0
 					if is_last do last_had_steps = true
 				}
-				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, rw, live.running && mi == len(live.messages) - 1, th)
+				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
 				if len(m.text) > 0 {
 					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
@@ -4023,7 +4017,7 @@ app_frame :: proc "c" (
 	model_cat := model_catalog_slice()
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
-	active_running := active_live != nil && active_live.running
+	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
 	mode_w := max(108.0, measure_text(model_trigger_label(cur_model), 12.5, .Regular) + 52.0)
 	mode_btn_r := Rect{attach_btn_r.x + attach_btn_r.w + 4, comp_by, mode_w, btn_h}
 	send_btn_r := Rect{comp_r.x + comp_r.w - 12 - btn_h, comp_by, btn_h, btn_h}
@@ -4164,7 +4158,7 @@ app_frame :: proc "c" (
 						sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
 						cy += sh + 10.0
 					}
-					cy += subagents_height(&m, active_live.id, mi, col_x, cy, col_w, active_live.running && mi == len(active_live.messages) - 1, &th_tmp)
+					cy += subagents_height(&m, active_live.id, mi, col_x, cy, col_w, thread_subagents_live(active_live, mi), &th_tmp)
 					if len(m.text) > 0 {
 						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
 						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
@@ -5796,7 +5790,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
-				if active_running || (g_app.composer_field.len == 0 && len(g_app.composer_attachments) == 0 && group_any_typing(&g_app, active_live)) { // Stop also stops tagged agents (group_chat.odin)
+				if comp.stop { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
 				} else {
 					txt := field_str(&g_app.composer_field)
@@ -6119,7 +6113,7 @@ app_frame :: proc "c" (
 	}
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
-	active_running = active_live != nil && active_live.running
+	comp = thread_composer(&g_app, active_live, cur_model)
 
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -6603,23 +6597,23 @@ app_frame :: proc "c" (
 				if is_foc {
 					p_qcnt := p_live != nil ? len(p_live.queued) : 0
 					if p_live != nil && p_qcnt > 0 {
-						draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], active_running, &th, mx, my, blocked, &g_app.composer_followup_hit)
+						draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 					} else {
 						g_app.composer_followup_hit.tray_r = {}
 						g_app.composer_followup_hit.row_count = 0
 					}
-					p_ph := active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
+					p_ph := comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
 					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
-						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, active_running,
+						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 						behavior_is_open(&g_app.beh, ID_MODE_MENU),
 						g_app.send_btn_scale.value,
 						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 						g_app.composer_attachments[:], &g_app.composer_att_hit,
 						&g_app.voice, &g_app.composer_voice_hit,
-						g_app.followup_mode, p_qcnt, &g_app.composer_followup_hit,
+						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer,
 					)
-					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, active_running, blocked)
+					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 				} else {
 					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
 					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
@@ -6903,7 +6897,7 @@ app_frame :: proc "c" (
 								if is_live_run do idle_label_tick_seconds() // idle_ticks.odin: only its "· 4s" changes (a loader, if shown, runs in Core Animation)
 								cy += sh + 10.0
 							}
-							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, is_live_run, &th, mx, my, blocked); sa_h > 0 {
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, thread_subagents_live(active_live, mi), &th, mx, my, blocked); sa_h > 0 {
 								cy += sa_h
 								if sa_anim do ambient_anim = true
 							}
@@ -7067,7 +7061,7 @@ app_frame :: proc "c" (
 			q_tray_h_draw: f32 = 0.0
 			if !is_home && active_live != nil && qcnt > 0 {
 				q_tray_h_draw = composer_queue_tray_height(qcnt)
-				draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], active_running, &th, mx, my, blocked, &g_app.composer_followup_hit)
+				draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 			} else {
 				g_app.composer_followup_hit.tray_r = {}
 				g_app.composer_followup_hit.row_count = 0
@@ -7084,19 +7078,19 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (active_running ? (g_app.followup_mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
-				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, active_running || (g_app.composer_field.len == 0 && len(g_app.composer_attachments) == 0 && group_any_typing(&g_app, active_live)),
+				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
 				g_app.send_btn_scale.value,
 				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
 				&g_app.voice, &g_app.composer_voice_hit,
-				g_app.followup_mode, qcnt, &g_app.composer_followup_hit,
+				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer,
 			)
-			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, active_running, blocked)
+			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {

@@ -110,7 +110,7 @@ group_has_pending :: proc(pth: ^Store_Thread, child_id: string) -> bool {
 // Any agent replying in this conversation (main or tagged): Stop is offered.
 group_any_typing :: proc(app: ^App_State, pth: ^Store_Thread) -> bool {
 	if pth == nil do return false
-	if pth.running do return true
+	if thread_working(pth) do return true
 	for i := len(pth.messages) - 1; i >= 0 && i >= len(pth.messages) - 24; i -= 1 {
 		if pth.messages[i].mention.pending do return true
 	}

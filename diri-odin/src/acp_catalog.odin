@@ -29,12 +29,13 @@ Acp_Agent_Manifest :: struct {
 	args:    []string, // argv after the executable that starts the ACP server on stdio
 	install: string,   // how to install it, shown when the executable is missing
 	logo:    i32,      // draw_agent_logo id, -1 = none
+	steer:   bool,     // reads a second session/prompt during a turn (live_turns.odin); only when tried
 	dirs:    []string, // extra install dirs under $HOME the agent's own installer uses
 }
 
 ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = 5, dirs = {".cursor/bin"}},
-	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = 4, dirs = {".opencode/bin"}},
+	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = 4, steer = true, dirs = {".opencode/bin"}},
 	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = 3},
 	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = -1},
 	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = -1, dirs = {".grok/bin"}},

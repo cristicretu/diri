@@ -290,10 +290,11 @@ ui_view_save :: proc(app: ^App_State) {
 // Returns true when the stored view state changed (caller saves once per sync).
 status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, viewed: bool, first_boot: bool) -> (changed: bool) {
 	id := dt.id
+	working := thread_working(dt)
 	has_reply_text := len(dt.messages) >= 2 && !dt.messages[len(dt.messages) - 1].from_user
-	a.status_connecting = !dt.running && len(dt.queued) > 0
-	a.status_failed_at = (!dt.running && len(dt.last_error) > 0) ? dt.updated_at : 0
-	a.status_completed_at = (!dt.running && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
+	a.status_connecting = !working && len(dt.queued) > 0
+	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
+	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
 
 	v, ok := ui_view_get(&app.ui_view, id)
 	if !ok {
@@ -302,7 +303,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		v.last_viewed_at = first_boot ? max(dt.updated_at, 1) : 1
 		changed |= ui_view_put(&app.ui_view, id, v)
 	}
-	if viewed && !v.forced_unread && !dt.running {
+	if viewed && !v.forced_unread && !working {
 		settled := max(a.status_completed_at, a.status_failed_at)
 		if settled > v.last_viewed_at {
 			v.last_viewed_at = settled
@@ -311,7 +312,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 	}
 	a.last_viewed_at = v.last_viewed_at
 	a.status_forced_unread = v.forced_unread
-	a.has_reply = !dt.running && ((v.forced_unread && a.status_completed_at > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
+	a.has_reply = !working && ((v.forced_unread && a.status_completed_at > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
 	return
 }
 

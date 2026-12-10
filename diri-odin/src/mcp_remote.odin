@@ -53,7 +53,7 @@ mcp_tool_list_hosts :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 		if has_snap {
 			for &t in snap.state.threads do if t.host == h && !t.archived {
 				sessions += 1
-				if t.running do running += 1
+				if thread_working(&t) do running += 1
 			}
 		}
 		strings.write_string(&sb, `{"name":`)
