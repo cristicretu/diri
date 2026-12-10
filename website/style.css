@@ -70,6 +70,12 @@ img { max-width: 100%; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 10px 24px; max-width: 760px; font-size: 14px; color: var(--muted); }
 .footer-links a { transition: color 140ms ease; }
 
+/* Outdoors: the dots Diri opens with, drawn by scene.js behind the app and under the last heading. */
+.outdoors, .closing { position: relative; }
+.scene { position: absolute; z-index: -1; left: 50%; width: 100vw; translate: -50% 0; pointer-events: none; }
+.outdoors .scene { top: -72px; height: calc(100% + 72px + 30px); }
+.closing .scene { bottom: 0; height: 520px; }
+
 /* Opening. */
 .intro { position: relative; z-index: 3; padding: 96px 0 64px; }
 .intro h1 { font-size: clamp(44px, 7.6vw, 100px); line-height: 1; letter-spacing: -.04em; font-weight: 600; text-wrap: balance; }
@@ -128,7 +134,7 @@ img { max-width: 100%; }
 .faq details[open] summary .icon { rotate: 180deg; }
 .faq details p { max-width: 62ch; padding: 0 0 24px; color: var(--body); text-wrap: pretty; }
 
-.closing { padding-bottom: 144px; }
+.closing { padding-bottom: 440px; }
 
 .not-found { min-height: 100svh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 32px; text-align: center; }
 .not-found .brand-mark { width: 34px; height: 40px; }
@@ -142,6 +148,8 @@ img { max-width: 100%; }
   :is(.download-menu > a, #download-assets a):hover { background: var(--fill-strong); }
 }
 
+/* Too narrow for the hills to sit beside the words, so they get room below them. */
+@media (max-width: 1060px) { .intro { padding-bottom: 210px; } }
 @media (max-width: 900px) {
   .feature-copy { grid-template-columns: 1fr; padding-bottom: 36px; }
   .row, .faq { grid-template-columns: 1fr; gap: 32px; }
@@ -156,7 +164,7 @@ img { max-width: 100%; }
   .header-actions { gap: 12px; }
   .github-link { display: none; }
   .site-nav a:last-child { display: none; }
-  .intro { padding: 56px 0 40px; }
+  .intro { padding: 56px 0 210px; }
   .intro-actions .button { flex: 1 1 100%; }
   .download-options { width: 100%; }
   .download-options summary { width: 100%; justify-content: center; }
@@ -176,7 +184,7 @@ img { max-width: 100%; }
   .phones .phone { scroll-snap-align: start; }
   .more dl { grid-template-columns: 1fr; gap: 24px; }
   .home :is(.feature, .rows, .more, .faq, .closing) { padding-top: 88px; }
-  .closing { padding-bottom: 96px; }
+  .closing { padding-bottom: 360px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (prefers-reduced-transparency: reduce) { .site-header::before { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; } }

@@ -161,6 +161,7 @@
   <script src="app.js" defer></script>
   <script type="module" src="downloads.js"></script>
   <script type="module" src="stats.js"></script>
+  <script type="module" src="scene.js"></script>
   <noscript><style>.star-count { opacity: 1; }</style></noscript>
 </head>
 <body class="home">
@@ -172,6 +173,8 @@
       <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
+      <div class="outdoors">
+      <canvas class="scene" data-scene="dusk" aria-hidden="true"></canvas>
       <section class="intro" aria-labelledby="page-title">
         <h1 id="page-title"><span>Start your coding agents,</span> <span>then go outside</span></h1>
         <p>Diri runs Claude Code, Codex, Gemini and others side by side on your Mac. When one needs you, you can answer from your iPhone.</p>
@@ -195,6 +198,7 @@
         <div class="mac hero"><picture><source srcset="/assets/app/mac-hero-light-1116.webp 1116w, /assets/app/mac-hero-light-2232.webp 2232w, /assets/app/mac-hero-light-2790.webp 2790w" sizes="(max-width: 640px) calc(251.8vw - 101px), (max-width: 1263px) calc(93vw - 60px), 1116px" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-hero-dark-2232.webp" srcset="/assets/app/mac-hero-dark-1116.webp 1116w, /assets/app/mac-hero-dark-2232.webp 2232w, /assets/app/mac-hero-dark-2790.webp 2790w" sizes="(max-width: 640px) calc(251.8vw - 101px), (max-width: 1263px) calc(93vw - 60px), 1116px" width="2232" height="1395" fetchpriority="high" decoding="async" alt="The Diri window. Sessions are grouped by project on the left, a chat with Claude explains why customers got two receipts, and the code it changed is open beside it."></picture></div>
         <div class="phone"><picture><source srcset="/assets/app/phone-chat-light-234.webp 234w, /assets/app/phone-chat-light-468.webp 468w, /assets/app/phone-chat-light-702.webp 702w" sizes="(max-width: 1263px) 20vw, 234px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-chat-dark-468.webp" srcset="/assets/app/phone-chat-dark-234.webp 234w, /assets/app/phone-chat-dark-468.webp 468w, /assets/app/phone-chat-dark-702.webp 702w" sizes="(max-width: 1263px) 20vw, 234px" width="468" height="1017" fetchpriority="high" decoding="async" alt="The same chat in the Diri app on an iPhone."></picture></div>
       </section>
+      </div>
 
       <nav class="agents-row" aria-label="Agents that work in Diri">
         <a href="/agents/claude-code/"><span class="agent-logo" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude Code</a>
@@ -243,6 +247,7 @@
           <a class="button primary" href="https://github.com/cristicretu/diri/releases/latest">Download for macOS</a>
           <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
         </div>
+        <canvas class="scene" data-scene="night" aria-hidden="true"></canvas>
       </section>
     </main>
     <footer class="site-footer">
