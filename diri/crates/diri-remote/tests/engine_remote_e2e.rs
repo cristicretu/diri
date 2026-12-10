@@ -2350,18 +2350,29 @@ fn a_remote_repaint_is_published_with_its_redraw() {
     // was), and only repaints well inside the hold are judged; enough must be.
     const CONCLUSIVE: Duration = Duration::from_millis(12);
     const REQUIRED: usize = 3;
-    let trials = remote_repaint_flashes(Duration::ZERO, 10, &[(true, 5), (false, 5)]);
-    for (trigger, trials) in ["keystroke", "background"].into_iter().zip(&trials) {
+    // The program's redraw is one write, but a PTY may hand it over in
+    // pieces (a Linux tty buffer, a writer descheduled mid-write), so it is
+    // also cut on purpose: before its last row, and halfway through it.
+    let cases: Vec<(bool, u64, usize)> = [0, 62, 30]
+        .into_iter()
+        .flat_map(|late| [(true, 5, late), (false, 5, late)])
+        .collect();
+    let trials = remote_repaint_flashes(Duration::ZERO, 10, &cases);
+    for ((typed, _, late), trials) in cases.iter().zip(&trials) {
+        let trigger = format!(
+            "{}, last {late} bytes of the redraw late",
+            if *typed { "keystroke" } else { "background" }
+        );
         let held: Vec<_> = trials.iter().filter(|(gap, _)| *gap < CONCLUSIVE).collect();
         assert!(
             held.len() >= REQUIRED,
             "{trigger}: too few repaints had a gap inside {CONCLUSIVE:?} to judge \
-             (gap, erased frame shown): {trials:?}"
+             (gap, full rows in an erased frame): {trials:?}"
         );
         assert!(
-            held.iter().all(|(_, flashed)| !flashed),
+            held.iter().all(|(_, flashed)| flashed.is_none()),
             "{trigger}: a repaint whose redraw followed its erase inside the interval \
-             showed an erased frame (gap, erased frame shown): {trials:?}"
+             showed an erased frame (gap, full rows in an erased frame): {trials:?}"
         );
     }
 }
@@ -2394,29 +2405,35 @@ fn measure_remote_destructive_repaint() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(30);
-    let cases: Vec<(bool, u64)> = [true, false]
+    let cases: Vec<(bool, u64, usize)> = [true, false]
         .into_iter()
-        .flat_map(|typed| [0, 2, 5, 10, 14, 20].map(|gap| (typed, gap)))
+        .flat_map(|typed| [0, 2, 5, 10, 14, 20].map(|gap| (typed, gap, 0)))
         .collect();
     eprintln!("one-way ssh delay {delay:?}, {trials} repaints per gap");
     let flashes = remote_repaint_flashes(delay, trials, &cases);
-    for ((typed, gap), outcomes) in cases.iter().zip(flashes) {
-        let flashed = outcomes.iter().filter(|(_, flashed)| *flashed).count();
+    for ((typed, gap, _), outcomes) in cases.iter().zip(flashes) {
+        let flashed = outcomes
+            .iter()
+            .filter(|(_, flashed)| flashed.is_some())
+            .count();
         let trigger = if *typed { "keystroke " } else { "background" };
         eprintln!("REPAINT {trigger} gap {gap:>2} ms: {flashed}/{trials} showed an erased frame");
     }
 }
 
-/// Runs `trials` repaints per `(typed, gap ms)` case in a remote session
-/// behind a fake `ssh` with `delay` each way and counts, per case, the
-/// repaints whose erase reached an Engine attach before its redraw. Each
+/// Runs `trials` repaints per `(typed, gap ms, late bytes)` case in a remote
+/// session behind a fake `ssh` with `delay` each way. With late bytes, that
+/// much of the redraw's end is written [`LATE_TAIL`] after the rest. Each
 /// trial reports the gap it actually had (an upper bound: from before the
-/// erase was written to after the redraw was) and whether it flashed.
+/// erase was written to after the whole redraw was) and, if a frame with
+/// fewer rows than the screen held reached an Engine attach before the whole
+/// redraw, the fewest full rows one showed: none is the erase on its own,
+/// all but one a redraw published before its end.
 fn remote_repaint_flashes(
     delay: Duration,
     trials: usize,
-    cases: &[(bool, u64)],
-) -> Vec<Vec<(Duration, bool)>> {
+    cases: &[(bool, u64, usize)],
+) -> Vec<Vec<(Duration, Option<usize>)>> {
     use diri_engine::control::ControlServer;
     use diri_engine::registry::Registry;
     use diri_proto::frames::{FrameCodec, FrameType};
@@ -2426,15 +2443,18 @@ fn remote_repaint_flashes(
     use std::sync::Mutex;
 
     const ROWS: usize = 20;
+    /// How long after the rest of a redraw its late bytes are written.
+    const LATE_TAIL: Duration = Duration::from_millis(3);
     let temporary = tempfile::tempdir_in("/tmp").expect("temp");
     let home = temporary.path().join("home");
     fs::create_dir(&home).unwrap();
     let script = temporary.path().join("repaint.pl");
     let tty_file = temporary.path().join("tty");
     let gaps_file = temporary.path().join("gaps");
-    // Each input line is "<letter> <gap ms>": erase the screen, wait the
-    // gap, redraw every row with the letter, then append the gap it actually
-    // took in microseconds. It spins, so timer slack cannot stretch the gap.
+    // Each input line is "<letter> <gap ms> <late bytes>": erase the screen,
+    // wait the gap, redraw every row with the letter (its late bytes after
+    // `LATE_TAIL`), then append the gap it actually took in microseconds. It
+    // spins, so timer slack cannot stretch the gap.
     fs::write(
         &script,
         format!(
@@ -2442,12 +2462,17 @@ fn remote_repaint_flashes(
 system("stty -echo -icanon min 1; tty > '{tty}'");
 print "ready\r\n";
 while (my $line = <STDIN>) {{
-    my ($letter, $gap) = split ' ', $line;
+    my ($letter, $gap, $late) = split ' ', $line;
     my $redraw = "\e[H" . join("\r\n", map {{ $letter x 60 }} 1 .. {ROWS});
     my $start = time;
     syswrite(STDOUT, "\e[H\e[2J");
     1 while time - $start < $gap / 1000;
-    syswrite(STDOUT, $redraw);
+    syswrite(STDOUT, substr($redraw, 0, length($redraw) - $late));
+    if ($late) {{
+        my $rest = time;
+        1 while time - $rest < {tail};
+        syswrite(STDOUT, substr($redraw, -$late));
+    }}
     my $took = int((time - $start) * 1e6);
     open(my $gaps, '>>', '{gaps}') or die;
     print $gaps "$took\n";
@@ -2455,7 +2480,8 @@ while (my $line = <STDIN>) {{
 }}
 "#,
             tty = tty_file.display(),
-            gaps = gaps_file.display()
+            gaps = gaps_file.display(),
+            tail = LATE_TAIL.as_secs_f64(),
         ),
     )
     .unwrap();
@@ -2619,21 +2645,23 @@ while (my $line = <STDIN>) {{
             .write_input(bytes)
             .unwrap();
     };
-    // Waits for the redraw with `letter`, returning whether any frame before
-    // it showed fewer than every row.
-    let repaint = |letter: char| -> bool {
-        let mut erased = false;
+    // Waits for the redraw with `letter`, returning the fewest full rows any
+    // frame before it showed, if one showed fewer than all.
+    let repaint = |letter: char| -> Option<usize> {
+        let mut fewest = None;
         loop {
             let (filled, shown) = frames
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap_or_else(|_| panic!("timed out waiting for the {letter} redraw"));
             if filled == ROWS && shown == letter {
-                return erased;
+                return fewest;
             }
-            erased |= filled < ROWS;
+            if filled < ROWS {
+                fewest = Some(fewest.map_or(filled, |rows: usize| rows.min(filled)));
+            }
         }
     };
-    session_input(b"a 0\n");
+    session_input(b"a 0 0\n");
     repaint('a');
     std::thread::sleep(Duration::from_millis(200));
     while frames.try_recv().is_ok() {}
@@ -2642,22 +2670,30 @@ while (my $line = <STDIN>) {{
     // The perl side logged the warm-up repaint; typed trials follow it.
     let mut typed_gaps = 1;
     let mut flashes = Vec::with_capacity(cases.len());
-    for &(typed, gap) in cases {
+    for &(typed, gap, late) in cases {
         let mut outcomes = Vec::with_capacity(trials);
         for trial in 0..trials {
             let letter = char::from(b'b' + (trial % 24) as u8);
             let took = if typed {
-                session_input(format!("{letter} {gap}\n").as_bytes());
+                session_input(format!("{letter} {gap} {late}\n").as_bytes());
                 None
             } else {
                 let rows = vec![letter.to_string().repeat(60); ROWS].join("\r\n");
                 let redraw = format!("\x1b[H{rows}");
+                let (redraw, tail) = redraw.as_bytes().split_at(redraw.len() - late);
+                let spin = |from: Instant, wait: Duration| {
+                    while from.elapsed() < wait {
+                        std::hint::spin_loop();
+                    }
+                };
                 let start = Instant::now();
                 terminal.write_all(b"\x1b[H\x1b[2J").unwrap();
-                while start.elapsed() < Duration::from_millis(gap) {
-                    std::hint::spin_loop();
+                spin(start, Duration::from_millis(gap));
+                terminal.write_all(redraw).unwrap();
+                if !tail.is_empty() {
+                    spin(Instant::now(), LATE_TAIL);
+                    terminal.write_all(tail).unwrap();
                 }
-                terminal.write_all(redraw.as_bytes()).unwrap();
                 Some(start.elapsed())
             };
             let flashed = repaint(letter);

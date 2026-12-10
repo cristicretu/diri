@@ -757,7 +757,13 @@ the last publication showed), and it did not end on a closed synchronized
 update, its diff is due 16 ms after the batch opened, and the keystroke fast
 path does not bypass that; as soon as the content is back the ordinary rules
 apply again. A keystroke may remove up to one row's worth of cells (backspace,
-kill line) without counting as a repaint, and additive output never does. This
+kill line) without counting as a repaint, and additive output never does.
+Neither that allowance nor the line-edit exception ends a hold an erase already
+opened: a PTY may deliver one redraw in several reads, and a screen that is
+still one row short, or short only on the cursor's row, is a redraw whose end
+has not arrived. A repaint that ends with fewer cells than it started with
+therefore waits out the 16 ms when its erase and redraw arrive in separate
+reads. This
 mirrors the local Engine pump's partial-repaint ceiling; the local pump's
 longer grace for an entirely blank screen is not copied, so remote output is
 never coalesced for more than 16 ms. The hold is Holder-only timing with no

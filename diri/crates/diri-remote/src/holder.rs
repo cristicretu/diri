@@ -506,7 +506,8 @@ struct Holder {
     batch_filled: usize,
     /// Set while the pending batch holds less than it opened with and is not
     /// a closed synchronized update: a repaint between its erase and its
-    /// redraw. The diff waits until this deadline or until content returns.
+    /// redraw. The diff waits until this deadline or until all the content
+    /// returns; what a line edit may remove no longer counts as complete.
     repaint_hold: Option<Instant>,
     /// Raw output waiting to be framed, and the offset it starts at.
     pending_output: Vec<u8>,
@@ -1064,7 +1065,9 @@ impl Holder {
         // erased. A keystroke may remove up to one row (backspace, kill
         // line) without being mistaken for a repaint, and a line edit on
         // the cursor's row (a progress line rewritten shorter) has no redraw
-        // coming.
+        // coming. Neither excuses a batch already held as a repaint: there,
+        // a screen one row short, or short only where the cursor is, is a
+        // redraw whose end has not been read yet.
         let complete = self.screen.synchronized_updates_completed() != synchronized
             && !self.screen.in_synchronized_update();
         let allowance = if self.interactive_grid_budget > 0 {
@@ -1072,9 +1075,12 @@ impl Holder {
         } else {
             0
         };
+        let filled = self.screen.filled_cells();
         self.repaint_hold = (!complete
-            && self.screen.filled_cells() + allowance < self.batch_filled
-            && !self.screen.lost_cells_only_on_cursor_row())
+            && filled < self.batch_filled
+            && (self.repaint_hold.is_some()
+                || (filled + allowance < self.batch_filled
+                    && !self.screen.lost_cells_only_on_cursor_row())))
         .then_some(since + REPAINT_HOLD);
         if self
             .connection
@@ -3243,6 +3249,26 @@ mod tests {
             "the redraw ends the hold at once"
         );
         holder.emit_grid_delta().unwrap();
+
+        // A redraw read in pieces is held to its end, though the first piece
+        // leaves the screen no shorter than a kill-line or a line edit would.
+        for budget in [INTERACTIVE_GRID_BUDGET, 0] {
+            for cut in [22, 10] {
+                holder.interactive_grid_budget = budget;
+                holder.consume_output(b"\x1b[H\x1b[2J").unwrap();
+                let opened = holder.dirty_since.unwrap();
+                let (redraw, tail) = full.split_at(full.len() - cut);
+                holder.consume_output(redraw).unwrap();
+                assert_eq!(
+                    holder.repaint_hold,
+                    Some(opened + REPAINT_HOLD),
+                    "budget {budget}, {cut} bytes missing"
+                );
+                holder.consume_output(tail).unwrap();
+                assert_eq!(holder.repaint_hold, None);
+                holder.emit_grid_delta().unwrap();
+            }
+        }
 
         // Backspace over a character, and a kill-line of one whole row.
         holder.interactive_grid_budget = INTERACTIVE_GRID_BUDGET;
