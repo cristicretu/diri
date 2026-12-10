@@ -22,7 +22,7 @@ import "core:testing"
 // ═════════════════════════════════════════════════════════════════════════════
 
 // Odin's own feed (releases tagged odin-v*), never Diri 1.0's. Same value as build.sh's SUFeedURL.
-DEFAULT_APPCAST_URL :: "https://github.com/cristicretu/diri/releases/download/odin-latest/odin-appcast.xml"
+DEFAULT_APPCAST_URL :: "" when UPDATE_NOTE_DEV else "https://github.com/cristicretu/diri/releases/download/odin-latest/odin-appcast.xml"
 DEFAULT_APP_VERSION :: "2.0.0"
 DEFAULT_APP_BUILD   :: "200"
 

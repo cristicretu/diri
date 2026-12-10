@@ -315,6 +315,7 @@ Cmd_Item_Kind :: enum {
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
+	Restart_Update,   // update_ready.odin
 }
 
 Cmd_Entry :: struct {
@@ -2938,6 +2939,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	}
 	n = remote_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
+	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
+		n += 1
+	}
 	if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
@@ -3004,6 +3009,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		}) {
 			trigger_overlay_entrance(app)
 		}
+	case .Restart_Update:
+		update_note_restart()
 	case .Open_Onboarding:
 		welcome_open(app, true)
 	case .Import_Diri1:
@@ -3175,7 +3182,7 @@ Sidebar_Geom :: struct {
 	settings_r:   Rect,
 	content_h:    f32,
 	sbg:          Sbg_Geom, // sidebar_g.odin
-	update_r:     Rect, // update_ready.odin: "Restart to update", only once one is staged
+	update_r:     Rect, // update_ready.odin: "Update ready", only once one is staged
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3195,9 +3202,9 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	fy := sg.footer_r.y + (footer_h - btn_sz) * 0.5
 	sg.settings_r = Rect{inner_x + inner_w - btn_sz, fy, btn_sz, btn_sz}
 	sg.usage_r = Rect{inner_x, fy, max(60.0, sg.settings_r.x - inner_x - 8.0), btn_sz}
-	update_ready_layout(&sg, app.locale, update_staged()) // update_ready.odin
+	update_note_layout(&sg, app.locale) // update_ready.odin
 
-	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0)}
+	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - update_note_list_inset())}
 
 	y := top_y - app.sidebar_scroll.offset
 	row_h := sm.row_h
@@ -3581,20 +3588,23 @@ draw_sidebar_contents :: proc(
 	today_lbl := tr(app.locale, .Usage_Today)
 	val_lbl := usage_summary_label(&app.usage_today)
 	ux := sg.usage_r.x + 8.0
+	usage_val_c := (u_hov || u_open) ? th.text : th.text_secondary
+	usage_drawn := update_note_usage_draw(dl, sg.usage_r, today_lbl, val_lbl, sm.cap_pt, th.text_muted, usage_val_c) // update_ready.odin
 	tw_today := measure_text(today_lbl, sm.cap_pt, .Regular)
-	draw_text_ellipsized(dl, today_lbl, ux, sg.usage_r, max(24.0, tw_today + 4.0), sm.cap_pt, th.text_muted, .Regular)
+	if !usage_drawn do draw_text_ellipsized(dl, today_lbl, ux, sg.usage_r, max(24.0, tw_today + 4.0), sm.cap_pt, th.text_muted, .Regular)
 	vx := ux + tw_today + 7.0
 	vmax := max(0.0, (sg.usage_r.x + sg.usage_r.w - 8.0) - vx)
-	if vmax > 16.0 {
-		draw_text_ellipsized(dl, val_lbl, vx, sg.usage_r, vmax, sm.cap_pt, (u_hov || u_open) ? th.text : th.text_secondary, .Mono)
+	if vmax > 16.0 && !usage_drawn {
+		draw_text_ellipsized(dl, val_lbl, vx, sg.usage_r, vmax, sm.cap_pt, usage_val_c, .Mono)
 	}
 
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
 	if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
-	update_ready_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
-	tip_hov(u_hov && !u_open, sg.usage_r, tr(app.locale, .Tip_Usage))
-	tip_hov(set_hov, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
+	update_note_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
+	tip_clear := !update_note_up() // a tooltip here would cover the note's buttons
+	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
+	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
 	return fast_anim, ambient_anim
 }
 
@@ -4476,6 +4486,7 @@ app_frame :: proc "c" (
 
 		case .Mouse_Up:
 			g_app.mouse_down = false
+			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
 			g_app.words_sel.dragging = false
 			if active_is_term {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
@@ -5507,6 +5518,8 @@ app_frame :: proc "c" (
 				continue
 			}
 
+			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
+
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
 				g_app.resizing_sidebar = true
@@ -5514,7 +5527,6 @@ app_frame :: proc "c" (
 			}
 
 			// 3. Sidebar clicks (works identically whether pinned OR peeking!)
-			if sb_interactive && update_ready_click(&sg, ev.x, ev.y) do continue // update_ready.odin
 			if sb_interactive && rect_contains(sg.settings_r, ev.x, ev.y) {
 				g_app.sidebar_peeking = false
 				g_app.peek_sp.target = 0
@@ -6018,6 +6030,7 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.peek_sp, dt, 0.16)
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
+	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
 	sm = size_metrics(g_app.size_tier)
 	lay = compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
@@ -6442,6 +6455,7 @@ app_frame :: proc "c" (
 
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, g_app.sidebar_side)
 				bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, g_app.sidebar_side)
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
 				if pa.kind == .Browser {
 					draw_browser_agent_icon(&dl, &g_app, pa, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
 					bc_x += 20.0
@@ -6637,6 +6651,9 @@ app_frame :: proc "c" (
 			}
 		}
 		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
+			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
+				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet.x + sheet.w - 14.0, hdr_cy, 0)
+			}
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
@@ -6648,6 +6665,7 @@ app_frame :: proc "c" (
 				} else {
 					g_app.events_view.taint_hit = {}
 				}
+				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
 				if a.kind == .Browser {
 					draw_browser_agent_icon(&dl, &g_app, a, bc_x + 7.0, hdr_cy, th.status_active, 13.0)
 					bc_x += 20.0
@@ -7104,6 +7122,7 @@ app_frame :: proc "c" (
 
 	perf_lap(.Sheet)
 	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, sb_toggle_r, &th, sm, mx, my, blocked) // schedules_ui.odin
+	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
@@ -8090,6 +8109,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 }
 
 main :: proc() {
+	when UPDATE_NOTE_DEV do un_dev_enter() // update_note_dev.odin: its own home, before anything reads a path
 	d1_raise_file_limit() // diri1_auto.odin
 	is_daemon := false
 	is_daemon_stop := false
@@ -8099,6 +8119,9 @@ main :: proc() {
 	custom_state := ""
 
 	for i := 1; i < len(os.args); i += 1 {
+		when UPDATE_NOTE_DEV {
+			if os.args[i] == "--render-update-note" do os.exit(un_render_main(os.args[i + 1:])) // update_note_render.odin
+		}
 		if os.args[i] == "--perf-replay" {
 			os.exit(perf_replay_main(os.args[1:]))
 		}
@@ -8197,6 +8220,7 @@ main :: proc() {
 	g_app.layout_store.path = layout_default_path()
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
+	update_note_init() // update_ready.odin: are we back from "Restart"?
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)

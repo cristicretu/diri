@@ -278,9 +278,32 @@ int32_t diri_os_updater_staged(char *out_buf, int32_t cap) {
 // "Restart to update": Sparkle quits the app, installs, and reopens it.
 void diri_os_updater_install_now(void) {
     if (!g_update_staged || !g_install_now) return;
-    void (^block)(void) = g_install_now;
-    g_install_now = nil;
+    void (^block)(void) = g_install_now; // kept: Sparkle 2.3+ takes it again if the app didn't quit
     dispatch_async(dispatch_get_main_queue(), ^{ block(); });
+}
+
+// The app menu's "Restart to Update", for the note's own flow (update_ready.odin) to pick up.
+static bool g_restart_asked = false;
+
+bool diri_os_updater_take_restart(void) {
+    bool asked = g_restart_asked;
+    g_restart_asked = false;
+    return asked;
+}
+
+void diri_os_updater_menu_restart(void) {
+    g_restart_asked = true;
+    diri_os_request_render();
+}
+
+void diri_os_announce(const char *text) {
+    if (!text || !NSApp || ![[NSWorkspace sharedWorkspace] isVoiceOverEnabled]) return;
+    NSString *s = [NSString stringWithUTF8String:text];
+    if (s.length == 0) return;
+    NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification, @{
+        NSAccessibilityAnnouncementKey : s,
+        NSAccessibilityPriorityKey : @(NSAccessibilityPriorityMedium),
+    });
 }
 
 int32_t diri_os_app_version(char *out_buf, int32_t cap) {

@@ -136,6 +136,7 @@ g_copies_sock: string
 // After the first frame, once. Only an installed app on the real socket: a bare binary, a test or
 // a scratch --sock never touches another copy.
 odin_copies_start :: proc(sock: string) {
+	when UPDATE_NOTE_DEV do return // update_note_dev.odin: it has nothing to do with the other copies
 	buf: [4096]u8
 	if diri_os_main_bundle(raw_data(buf[:]), i32(len(buf))) <= 0 do return
 	if sock != diri_default_sock_path(context.temp_allocator) || os.get_env("DIRI_OFFSCREEN", context.temp_allocator) == "1" do return
