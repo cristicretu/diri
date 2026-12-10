@@ -64,8 +64,9 @@ if [[ -z "${base}" ]]; then
     fi
 fi
 
-title="Diri Odin ${short}"
-[[ "${label}" == beta* ]] && title="Diri Odin ${short} ${label%% (*}"
+name="$(pl CFBundleName)"
+title="${name} ${short}"
+[[ "${label}" == beta* ]] && title="${name} ${short} ${label%% (*}"
 python3 -I - "${OUT}" "${base}" "${build}" "${short}" "${title}" "${min_os}" "${prefix}${zip_name}" "${sig}" "${len}" <<'PY'
 import sys, re, datetime
 from xml.sax.saxutils import escape, quoteattr
