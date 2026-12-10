@@ -300,6 +300,28 @@ int32_t diri_fd_poll(const int32_t *fds, int32_t count, int32_t timeout_ms, uint
     return r;
 }
 
+// fork() for a child that will exec. Until then the child still has this process's signal handlers:
+// a SIGTERM sent right after the start (a tab closed at once) ran our handler in the child, was
+// used up there, and the program lived on with nobody owning it. Signals wait until the child has
+// the default handlers, so one sent early ends it. Ignored signals aren't passed on either.
+static pid_t fork_for_exec(void) {
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int s = 1; s < NSIG; s++) signal(s, SIG_DFL);
+        sigset_t none;
+        sigemptyset(&none);
+        pthread_sigmask(SIG_SETMASK, &none, NULL);
+        return 0;
+    }
+    int e = errno;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = e;
+    return pid;
+}
+
 // Closes every descriptor above stderr in a freshly forked child. A descriptor another thread
 // created between its open and its FD_CLOEXEC (pipes, PTY masters, sockets) is otherwise inherited
 // by the child for its whole life, and a pipe or PTY then never reports EOF to its reader.
@@ -407,7 +429,7 @@ static int32_t proc_spawn_impl(
         return -1;
     }
 
-    pid_t pid = fork();
+    pid_t pid = fork_for_exec();
     if (pid < 0) {
         if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
         close(out_pipe[0]); close(out_pipe[1]);
@@ -417,7 +439,6 @@ static int32_t proc_spawn_impl(
     if (pid == 0) {
         // Child: own process group so stop kills full subtree cleanly.
         setsid();
-        signal(SIGPIPE, SIG_DFL);
 
         if (in_pipe[0] >= 0) {
             // Interactive stdin (Claude stream-json control protocol answers).
@@ -627,7 +648,7 @@ int32_t diri_pty_spawn(
         return -1;
     }
 
-    pid_t pid = fork();
+    pid_t pid = fork_for_exec();
     if (pid < 0) {
         close(master_fd);
         close(slave_fd);

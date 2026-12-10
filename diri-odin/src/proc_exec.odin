@@ -60,7 +60,7 @@ proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error
 	posix_spawnattr_setflags(&at, PROC_SPAWN_FLAGS)
 	for f, i in ([3]^os.File{desc.stdin, desc.stdout, desc.stderr}) {
 		if f != nil do posix_spawn_file_actions_adddup2(&fa, c.int(os.fd(f)), c.int(i))
-		else do posix_spawn_file_actions_addopen(&fa, c.int(i), "/dev/null", c.int(2), 0) // O_RDWR
+		else do posix_spawn_file_actions_addopen(&fa, c.int(i), "/dev/null", c.int(2), {}) // O_RDWR
 	}
 	if len(desc.working_dir) > 0 do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(desc.working_dir, context.temp_allocator))
 	pid: posix.pid_t

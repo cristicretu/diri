@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // Terminals as sessions (dterm_family.odin, term_family.odin, term_family_app.odin,
@@ -323,6 +324,9 @@ old_ids_check :: proc(t: ^testing.T, app: ^App_State, what: string) {
 
 @(test)
 test_old_row_numbers_move_to_the_new_ids :: proc(t: ^testing.T) {
+	// Restoring a split starts its terminals: not in another test's daemon.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := old_ids_launch(OLD_LAYOUT, OLD_UI)
 	defer old_ids_free(app)
 	old_ids_check(t, app, "first launch")

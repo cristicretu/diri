@@ -5,6 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -304,4 +305,29 @@ test_dterm_hidden_tabs_drop_history :: proc(t: ^testing.T) {
 	}
 	dterm_service_stop(true)
 	g_dterm_client_watch = true
+}
+
+// A terminal closed in the moment it starts leaves no process behind.
+@(test)
+test_pty_closed_at_once_ends_its_process :: proc(t: ^testing.T) {
+	argv := []cstring{"/bin/sh", "-c", "while :; do sleep 0.05; done", nil}
+	for _ in 0 ..< 40 {
+		pid, mfd: i32 = -1, -1
+		if !testing.expect_value(t, diri_pty_spawn(raw_data(argv), "", 80, 24, &pid, &mfd), 0) do return
+		diri_proc_kill_group(pid)
+		ended := false
+		code: i32
+		for _ in 0 ..< 400 {
+			if diri_proc_wait_nonblock(pid, &code) != 0 {
+				ended = true
+				break
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+		diri_fd_close(mfd)
+		if !testing.expect(t, ended, "still running") {
+			posix.kill(posix.pid_t(pid), .SIGKILL)
+			return
+		}
+	}
 }
