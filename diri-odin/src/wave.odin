@@ -480,7 +480,7 @@ wave_frame_begin :: proc(events: []Event, w, h, dt: f32) {
 			case .Mouse_Move:
 				g.mouse, g.mouse_seen = {ev.x, ev.y}, true
 				ev.kind = .None
-			case .Mouse_Down, .Mouse_Up, .Right_Mouse_Down, .Scroll:
+			case .Mouse_Down, .Mouse_Up, .Right_Mouse_Down, .Middle_Click, .Scroll:
 				ev.kind = .None
 			}
 		}

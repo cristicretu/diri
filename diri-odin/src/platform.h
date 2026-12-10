@@ -32,6 +32,7 @@ enum {
     DIRI_EV_DRAG_LEAVE = 11,
     DIRI_EV_DROP_FILES = 12,
     DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
+    DIRI_EV_MIDDLE_CLICK = 14, /* middle button pressed and released in place */
 };
 
 enum {

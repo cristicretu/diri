@@ -32,6 +32,7 @@ Event_Kind :: enum i32 {
 	Drag_Leave       = 11,
 	Drop_Files       = 12,
 	Notify_Open      = 13, // text = thread id of a clicked system notification
+	Middle_Click     = 14, // middle button pressed and released in place
 }
 
 Key_Code :: enum i32 {

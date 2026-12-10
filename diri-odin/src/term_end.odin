@@ -424,7 +424,11 @@ term_end_close_row :: proc(app: ^App_State, idx: int) {
 		app.terms[a.term_slot] = nil
 		a.term_slot = -1
 	}
+	one: [1]Sbsel_Id
+	sbsel_id_set(&one[0], agent_id(a))
+	next := sbc_next(app, one[:])
 	close_session_at(app, idx, false) // remote rows: remote_on_close ends it on the host and drops the record
+	sbc_land(app, &next) // sidebar_close.odin
 	sbg_mark_dirty(app, false)
 }
 

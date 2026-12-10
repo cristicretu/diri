@@ -126,6 +126,7 @@ Sidebar_G_State :: struct {
 	menu:          Sbg_Menu,
 	wake_req_at:   i64,
 	win_h:         f32,
+	order:         Sbo_State, // sidebar_order.odin: rows as dragged so far
 	logo:          [MAX_AGENTS]i8, // chat rows: the thread's provider logo id, -1 = unknown (rebuild only)
 }
 
@@ -468,6 +469,7 @@ sbg_mark_dirty :: proc(app: ^App_State, animate: bool) {
 // Called at the top of every sidebar layout. Rebuilds only when something changed. Automatic changes
 // wait while the pointer is over the list, so rows never jump out from under it (user actions don't).
 sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
+	sbo_check(app) // sidebar_order.odin
 	c := &app.sbg
 	now := diri_now_unix()
 	fs := sbg_fingerprint_struct(app)
@@ -648,13 +650,14 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			if c.parent[i] >= 0 || c.section[i] != sec do continue
 			k := Sbg_Key{idx = i32(i)}
 			#partial switch sec {
-			case .Ungrouped:
-				k.b = -c.sort_key[i]
-			case .Pinned, .Archived:
+			case .Ungrouped, .Pinned, .Active:
+				// New rows on top, then the ones placed by hand (sidebar_order.odin).
+				k.b = sec == .Pinned ? i64(i) : -c.sort_key[i]
+				ord := sbo_ord(app, agent_id(&app.agents[i]))
+				if ord > 0 do k.a, k.b = 1, ord
+				if sec == .Active do k.a += i64(app.agents[i].group) * 2
+			case .Archived:
 				k.b = i64(i)
-			case .Active:
-				k.a = i64(app.agents[i].group)
-				k.b = -c.sort_key[i]
 			case .Snoozed:
 				k.b = c.snoozed_until[i]
 			case .Settled:
@@ -734,6 +737,7 @@ sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, l
 	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
 		if int(c.parent[i]) == idx {
 			kids[kn] = Sbg_Key{b = -c.sort_key[i], idx = i32(i)}
+			if ord := sbo_ord(app, agent_id(&app.agents[i])); ord > 0 do kids[kn].a, kids[kn].b = 1, ord
 			kn += 1
 		}
 	}
@@ -1316,12 +1320,11 @@ sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
 	c.row_pass[idx] = c.pass
 }
 
-// Agent drags only detach into splits here: folders are time-sorted, so there is no manual order.
-sbg_drag_follow :: proc(app: ^App_State, sg: ^Sidebar_Geom, raw_y: f32) -> bool {
+// The lifted row stays inside the list; sidebar_order.odin moves the others out of its way.
+sbg_drag_follow :: proc(app: ^App_State, sg: ^Sidebar_Geom, raw_y: f32) {
 	lo := sg.list_vp_r.y
 	hi := max(lo, sg.list_vp_r.y + sg.list_vp_r.h - app.sb_drag.block_h)
 	app.sb_drag.cur_y = rubber_band_axis(raw_y, lo, hi, 0.22)
-	return true
 }
 
 sbg_row_in_folder :: proc(sg: ^Sidebar_Geom, ri: int) -> bool {
