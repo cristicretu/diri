@@ -8144,20 +8144,9 @@ main :: proc() {
 	if daemon_client_try_connect_fast(&g_app.client, 20) {
 		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
 		diri_os_watch_fd(g_app.client.fd)
-		if g_app.client.has_state {
-			g_app.daemon_sync_ver = g_app.client.roster_version
-			g_app.daemon_stream_ver = g_app.client.dirty_version
-			sync_app_from_daemon(&g_app)
-		}
+		boot_first_state(&g_app, state_path, true)
 	} else {
-		if store_state_load(state_path, &g_app.client.state) {
-			store_state_clear_running(&g_app.client.state) // no daemon answered: nothing is running
-			g_app.client.has_state = true
-			sync_app_from_daemon(&g_app)
-		} else if !os.exists(state_path) {
-			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
-			if !diri1_auto_waits(&g_app) do welcome_open(&g_app, false)
-		}
+		boot_first_state(&g_app, state_path, false)
 		g_daemon_needs_spawn = true
 	}
 
@@ -8166,6 +8155,26 @@ main :: proc() {
 	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
 	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames
 	diri_os_run("Diri", 1080, 720, app_frame)
+}
+
+// What Frame 0 draws. A daemon that is up but hasn't answered yet (it hands itself over right after an
+// update) must not leave the app in default settings: the saved state is current, the daemon writes
+// it on every change, so it stands in until the daemon's own copy replaces it.
+boot_first_state :: proc(app: ^App_State, state_path: string, daemon_up: bool) {
+	c := &app.client
+	if !c.has_state {
+		if store_state_load(state_path, &c.state) {
+			if !daemon_up do store_state_clear_running(&c.state) // no daemon answered: nothing is running
+			c.has_state = true
+		} else if !daemon_up && !os.exists(state_path) {
+			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
+			if !diri1_auto_waits(app) do welcome_open(app, false)
+		}
+	}
+	if !c.has_state do return
+	app.daemon_sync_ver = c.roster_version
+	app.daemon_stream_ver = c.dirty_version
+	sync_app_from_daemon(app)
 }
 
 // ── Automated Layout, Resize, Peek & New-Chat Proofs ─────────────────────────
