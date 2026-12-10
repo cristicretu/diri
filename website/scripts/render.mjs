@@ -159,15 +159,13 @@ export function frontmatter(text, file) {
 
 // ── Page chrome ─────────────────────────────────────────────────────────────
 export const header = (active = '') => `<header class="site-header">
-      <a class="wordmark" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-      <nav class="site-nav" aria-label="Main">${[['/#features', 'Features'], ['/guides/', 'Guides'], ['/docs/', 'Docs']].map(([href, label]) => `<a href="${href}"${label === active ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub" title="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases/latest">Download</a></div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main">${[['/guides/', 'Guides'], ['/docs/', 'Docs'], ['/whats-new/', 'What’s new']].map(([href, label]) => `<a href="${href}"${label === active ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases/latest">Download</a></div>
     </header>`;
 export const footer = `<footer class="site-footer">
-      <div class="footer-main">
-        <a class="footer-brand" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-        <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases/latest">Download</a><a href="/whats-new/">What's new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">AGPL-3.0</a></nav>
-      </div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">License</a></nav>
     </footer>`;
 
 
@@ -189,7 +187,9 @@ export function article({ url, title, docTitle, description, eyebrow, eyebrowHre
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191724">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>${esc(docTitle || `${title} · Diri`)}</title>
   <meta name="description" content="${esc(description)}">
   <meta name="robots" content="index, follow, max-image-preview:large">

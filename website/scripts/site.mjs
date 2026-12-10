@@ -10,7 +10,7 @@ import { buildDocs } from './docs.mjs';
 import { buildPages } from './pages.mjs';
 
 // Bump when scripts/og.mjs draws cards differently, so every card is redrawn.
-export const CARD_DESIGN = 1;
+export const CARD_DESIGN = 2;
 export const cardHash = card => createHash('sha256').update(JSON.stringify([CARD_DESIGN, card])).digest('hex').slice(0, 16);
 
 export async function buildSite() {

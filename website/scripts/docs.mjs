@@ -77,7 +77,7 @@ function toolMarkdown(catalog) {
 }
 
 function sidebar(current, pages) {
-  const groups = NAV.map(({ group, pages: list }) => `<div class="docs-group"><div class="docs-group-head"><span class="icon" data-icon="chevron-down" aria-hidden="true"></span>${esc(group)}</div><ul>${list.map(([slug, icon]) => {
+  const groups = NAV.map(({ group, pages: list }) => `<div class="docs-group"><div class="docs-group-head">${esc(group)}</div><ul>${list.map(([slug, icon]) => {
     const page = pages.get(slug);
     if (!page) return '';
     return `<li><a class="docs-row" href="${pageUrl(slug)}"${slug === current ? ' aria-current="page"' : ''}><span class="icon" data-icon="${icon}" aria-hidden="true"></span><span>${esc(page.meta.nav || page.meta.title)}</span></a></li>`;
@@ -102,7 +102,9 @@ function template({ slug, meta, html, toc, group, prev, next, pages }) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191724">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>${esc(title)}</title>
   <meta name="description" content="${esc(meta.description)}">
   <meta name="robots" content="index, follow, max-image-preview:large">
