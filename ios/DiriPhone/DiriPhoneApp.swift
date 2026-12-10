@@ -9,7 +9,7 @@ struct DiriPhoneApp: App {
         WindowGroup {
             Group {
                 if !model.hasGateways {
-                    ConnectView()
+                    ConnectView(model: model).ignoresSafeArea()
                 } else {
                     ShellView(model: model).ignoresSafeArea()
                 }

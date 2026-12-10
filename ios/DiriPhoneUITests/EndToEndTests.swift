@@ -39,6 +39,7 @@ final class EndToEndTests: XCTestCase {
 
         app = XCUIApplication()
         app.launchEnvironment["DIRI_E2E_CWD"] = cwd
+        app.launchArguments = ["-clipboard", link]
         app.launch()
 
         // Pair through the paste-link path, whether or not the simulator is
@@ -46,18 +47,9 @@ final class EndToEndTests: XCTestCase {
         if app.buttons["settings"].waitForExistence(timeout: 5) {
             app.buttons["settings"].tap()
             app.buttons["Connect a Mac…"].tap()
-        } else if app.buttons["Already set up? Scan a code"].waitForExistence(timeout: 5) {
-            app.buttons["Already set up? Scan a code"].tap()
         }
-        let paste = app.descendants(matching: .any).matching(identifier: "pairing-paste").firstMatch
-        XCTAssertTrue(paste.waitForExistence(timeout: 10))
-        paste.tap()
-        let field = app.textFields["pairing-link-field"].exists
-            ? app.textFields["pairing-link-field"] : app.textViews["pairing-link-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(link)
-        app.buttons["pairing-connect"].tap()
+        XCTAssertTrue(app.buttons["pairing-paste"].waitForExistence(timeout: 10))
+        app.buttons["pairing-paste"].tap()
 
         // A first message starts Claude on this Mac, in place.
         let newSession = app.descendants(matching: .any)["new-session"].firstMatch

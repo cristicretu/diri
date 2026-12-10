@@ -41,13 +41,13 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
 2. In Diri on the Mac, open **Settings → Phone access → Check this Mac**.
    Follow the install/sign-in/connect guidance, then check again. Diri only
    reads Tailscale's status; installation and VPN permissions stay in Tailscale.
-3. Follow the iPhone setup guide. It links directly to Tailscale in the App
-   Store: sign in with the same account, allow the VPN configuration, and return
-   to Diri. No exit node, Tailscale SSH, router changes or commands are needed.
+3. On the iPhone, Diri's first page links to Tailscale in the App Store: sign
+   in with the same account, allow the VPN configuration, and return to Diri.
+   No exit node, Tailscale SSH, router changes or commands are needed.
 4. On the Mac, **Enable phone access & show code**. On the phone, tap
-   **Scan pairing code**. Alternatively copy the
-   pairing link from the Mac and paste it on the phone. Connection is verified
-   before saving credentials in Keychain.
+   **Scan pairing code**. Or choose **Copy link** on the Mac and **Paste link**
+   on the phone. A Tailscale network with its own access policy has to let the
+   phone reach the Mac. Connection is verified before saving credentials in Keychain.
 5. Keep Diri open and the Mac plugged in with its lid open. Diri prevents idle
    sleep while access is enabled; closing the lid or explicitly sleeping still
    disconnects the phone. The display can turn off.
@@ -144,8 +144,8 @@ layout+draw time per frame and how many lines showed blank.
 
 ## Several computers
 
-Pair more than one gateway (your Mac, `forge`) with **connection menu → Add a
-computer…**. Gateways are kept in Keychain in priority order (older builds'
+Pair more than one gateway (your Mac, `forge`) with **the gear → Connect a
+Mac…**. Gateways are kept in Keychain in priority order (older builds'
 single pairing is migrated on first launch). On launch, on returning to the
 foreground, on every network change and every 15 s, all of them are probed
 (`/api/health`, 3 s timeout) at once. The highest-priority reachable one is

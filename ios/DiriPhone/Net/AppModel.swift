@@ -88,6 +88,10 @@ final class AppModel {
             isSeeded = true
             gateways = [Gateway(id: "endpoint", name: Gateway.provisionalName(for: seeded), endpoint: seeded)]
             persists = false
+        } else if CommandLine.arguments.contains("-unpaired") {
+            // The first screen, for tests: nothing is read or saved.
+            isSeeded = true
+            persists = false
         } else {
             gateways = GatewayStore.load(from: store)
         }
@@ -139,13 +143,13 @@ final class AppModel {
 
     func connect(link: String) async throws {
         guard let candidate = DiriClient.Endpoint(enrolmentURL: link) else {
-            throw DiriClient.Failure.http(400, "Use the pairing code or link in Diri → Settings → Phone access on your Mac.")
+            throw DiriClient.Failure.http(400, "Not a pairing link.")
         }
         // Verify authenticated Engine access before saving credentials.
         let payload = try await DiriClient(endpoint: candidate, configuration: DiriClient.pairingConfiguration()).sessions()
         try Task.checkCancellation()
         let name = payload.host.isEmpty ? Gateway.provisionalName(for: candidate) : payload.host
-        persists = true
+        persists = !CommandLine.arguments.contains("-unpaired")
         setGateways(GatewayStore.adding(Gateway(name: name, endpoint: candidate), to: gateways))
     }
 

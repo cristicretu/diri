@@ -33,6 +33,68 @@ final class ChatFlowTests: XCTestCase {
         if alert.waitForExistence(timeout: 3) { alert.buttons["Allow"].tap() }
     }
 
+    func testConnectingAMac() throws {
+        let link = try XCTUnwrap(ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"])
+        let app = XCUIApplication()
+        app.launchArguments = ["-unpaired"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Connect your Mac"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["pairing-close"].exists)
+        keep(app)
+        app.buttons["pairing-scan"].tap() // no camera here: it says what to do instead
+        XCTAssertTrue(app.staticTexts["pairing-error"].waitForExistence(timeout: 5))
+        keep(app)
+        paste("shopping list", into: app)
+        XCTAssertTrue(app.staticTexts["pairing-error"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["pairing-error"].label.contains("no pairing link"))
+        paste(link.replacingOccurrences(of: "token=", with: "token=old"), into: app)
+        let old = NSPredicate(format: "label CONTAINS 'no longer works'")
+        XCTAssertTrue(app.staticTexts.matching(old).firstMatch.waitForExistence(timeout: 10))
+        keep(app)
+        // A Mac that never answers can be given up on.
+        paste("http://10.255.255.1:7380/?token=x", into: app)
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
+        keep(app)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["pairing-scan"].waitForExistence(timeout: 5))
+        paste(link, into: app)
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 15), "connected: the sessions")
+        app.buttons["settings"].tap()
+        app.buttons["Connect a Mac…"].tap()
+        XCTAssertTrue(app.staticTexts["Connect another Mac"].waitForExistence(timeout: 5))
+        sleep(1)
+        keep(app)
+        app.buttons["pairing-close"].tap()
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 5))
+    }
+
+    func testOpeningAFolder() throws {
+        let app = try launch()
+        app.descendants(matching: .any)["new-session"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 10))
+        app.buttons["new-project"].tap()
+        app.buttons["Open folder…"].tap()
+        XCTAssertTrue(app.buttons["folder-tidepool"].waitForExistence(timeout: 5))
+        keep(app)
+        app.buttons["folder-tidepool"].tap()
+        XCTAssertTrue(app.buttons["Use tidepool"].waitForExistence(timeout: 5))
+        app.buttons["Use tidepool"].tap()
+        XCTAssertTrue(wait(for: app.buttons["new-project"], toSay: "tidepool"))
+    }
+
+    private func wait(for element: XCUIElement, toSay label: String) -> Bool {
+        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)], timeout: 5) == .completed
+    }
+
+    /// Opens the first page and pastes `words`: the simulator can't show the
+    /// question iOS asks before a paste.
+    private func paste(_ words: String, into app: XCUIApplication) {
+        app.launchArguments = ["-unpaired", "-clipboard", words]
+        app.launch()
+        XCTAssertTrue(app.buttons["pairing-paste"].waitForExistence(timeout: 10))
+        app.buttons["pairing-paste"].tap()
+    }
+
     func testBreadcrumbsOpen() throws {
         let app = try launch(["-session", "s_shell"])
         XCTAssertTrue(app.buttons["crumb-project"].waitForExistence(timeout: 10))

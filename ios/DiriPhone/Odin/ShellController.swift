@@ -319,8 +319,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func showConnect() {
-        let view = ConnectView(onConnected: { [weak self] in self?.dismiss(animated: true) }).environment(model)
-        present(UIHostingController(rootView: view), animated: true)
+        let connect = ConnectController(model: model)
+        connect.onConnected = { [weak self] in self?.dismiss(animated: true) }
+        present(connect, animated: true)
     }
 
     private func showSearch() {
