@@ -58,7 +58,8 @@ Split_Visual_State :: struct {
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
 	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
-	pane_seam_r:     [MAX_SPLIT_PANES]Rect, // Interactive 8pt resize seam per divider
+	pane_seam_r:     [MAX_SPLIT_PANES]Rect, // Where the divider can be grabbed (seams.odin)
+	resize_off:      [2]f32,                // pointer to divider when grabbed, so it doesn't jump
 	resizing_div:    int,                   // -1 when idle, else divider index [0 ..< pane_count - 1]
 	hover_split_idx: int,                   // Split pill currently hovered in sidebar (-1 = none)
 	hover_split_r:   Rect,
@@ -363,11 +364,11 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 			r, ra := rects[i], rects[nd.a]
 			if nd.dir == .Row {
 				x := ra.x + ra.w
-				vis.pane_seam_r[di] = Rect{x - 4.0, r.y + 8.0, 8.0, max(0, r.h - 16.0)}
+				vis.pane_seam_r[di] = seam_grab_x(x, r.y, r.h)
 				vis.seam_line[di] = Rect{x, r.y, 1.0, r.h}
 			} else {
 				y := ra.y + ra.h
-				vis.pane_seam_r[di] = Rect{r.x + 8.0, y - 4.0, max(0, r.w - 16.0), 8.0}
+				vis.pane_seam_r[di] = seam_grab_y(y, r.x, r.w)
 				vis.seam_line[di] = Rect{r.x, y, r.w, 1.0}
 			}
 			vis.seam_col[di] = nd.dir == .Column

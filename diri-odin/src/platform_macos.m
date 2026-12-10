@@ -2076,6 +2076,10 @@ static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     diri_wave_frame_done();
 }
 
+#define DIRI_MAX_SEAMS 16
+static float g_seams[DIRI_MAX_SEAMS][5];
+static int g_seam_count = 0;
+
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
 
 
@@ -2408,6 +2412,31 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
 - (NSPoint)localPt:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     return NSMakePoint(p.x / g_ui_zoom, p.y / g_ui_zoom);
+}
+
+// Resize dividers, as Odin last drew them (seams.odin). Over a web page, which is a view of its own
+// above this one, they still take the press, and the cursor rect keeps WebKit from setting its own.
+- (NSRect)seamRect:(int)i {
+    return NSMakeRect(g_seams[i][0] * g_ui_zoom, g_seams[i][1] * g_ui_zoom, g_seams[i][2] * g_ui_zoom, g_seams[i][3] * g_ui_zoom);
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    if (!hit || hit == self || g_seam_count == 0) return hit;
+    NSEventType t = NSApp.currentEvent.type;
+    if (t == NSEventTypeScrollWheel || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown) return hit; // the page's
+    NSPoint p = [self convertPoint:point fromView:self.superview];
+    for (int i = 0; i < g_seam_count; i++) {
+        if (NSPointInRect(p, [self seamRect:i])) return self;
+    }
+    return hit;
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    for (int i = 0; i < g_seam_count; i++) {
+        [self addCursorRect:[self seamRect:i] cursor:(g_seams[i][4] > 0 ? NSCursor.resizeUpDownCursor : NSCursor.resizeLeftRightCursor)];
+    }
 }
 
 - (void)mouseMoved:(NSEvent *)e {
@@ -3057,6 +3086,19 @@ static NSWindow *g_main_window = nil;
 
 NSView *diri_os_get_metal_view(void) {
     return g_active_view;
+}
+
+// Each frame; only a change costs anything.
+void diri_os_set_seams(const float *rects, int32_t count) {
+    static float zoom = 0;
+    count = MAX(0, MIN(count, DIRI_MAX_SEAMS));
+    size_t n = (size_t)count * sizeof(g_seams[0]);
+    if (count == g_seam_count && zoom == g_ui_zoom && memcmp(g_seams, rects, n) == 0) return;
+    g_seam_count = count;
+    zoom = g_ui_zoom;
+    memcpy(g_seams, rects, n);
+    DiriMetalView *v = g_active_view;
+    if (v.window) [v.window invalidateCursorRectsForView:v];
 }
 static dispatch_source_t g_fd_source = nil;
 static int32_t g_watched_fd = -1;

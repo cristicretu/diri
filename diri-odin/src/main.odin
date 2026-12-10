@@ -341,6 +341,7 @@ App_State :: struct {
 	sidebar_open:       bool,
 	sidebar_width:      f32,          // User-resizable [192..360]
 	resizing_sidebar:   bool,
+	resize_sb_off:      f32, // sidebar width less the pointer's, when grabbed
 	sidebar_peeking:    bool,         // Hover-to-peek floating sidebar when closed!
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
@@ -584,8 +585,7 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	sheet_w := max(0, main_w - left_pad - right_pad)
 	sheet_r := Rect{sheet_x, SHELL_INSET, sheet_w, max(0, height - SHELL_INSET * 2)}
 
-	seam_x := (side == .Left) ? (sheet_x - 4.0) : (sheet_x + sheet_w - 4.0)
-	seam_r := Rect{seam_x, SHELL_INSET + 12, 8.0, max(0, height - SHELL_INSET * 2 - 24)}
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET + 12, max(0, height - SHELL_INSET * 2 - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
 	// When Left: toggle sits at left edge of sheet (gliding clear of traffic lights on collapse).
@@ -4275,14 +4275,14 @@ app_frame :: proc "c" (
 			if g_app.resizing_sidebar {
 				max_sb := min(360.0, max(192.0, width * 0.42))
 				if g_app.sidebar_side == .Left {
-					g_app.sidebar_width = clamp(ev.x, 192.0, max_sb)
+					g_app.sidebar_width = clamp(ev.x + g_app.resize_sb_off, 192.0, max_sb)
 				} else {
-					g_app.sidebar_width = clamp(width - ev.x, 192.0, max_sb)
+					g_app.sidebar_width = clamp(width - ev.x + g_app.resize_sb_off, 192.0, max_sb)
 				}
 				continue
 			}
 			if active_si >= 0 && g_app.split_vis.resizing_div >= 0 {
-				split_resize_divider(&g_app.splits[active_si], sheet, g_app.split_vis.resizing_div, ev.x, ev.y)
+				split_resize_divider(&g_app.splits[active_si], sheet, g_app.split_vis.resizing_div, ev.x - g_app.split_vis.resize_off.x, ev.y - g_app.split_vis.resize_off.y)
 				split_compute_pane_layout(&g_app.splits[active_si], &g_app.split_vis, sheet, hdr_h, comp_h)
 				continue
 			}
@@ -5529,6 +5529,7 @@ app_frame :: proc "c" (
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
 				g_app.resizing_sidebar = true
+				g_app.resize_sb_off = lay.sidebar_full_w - (g_app.sidebar_side == .Left ? ev.x : width - ev.x)
 				continue
 			}
 
@@ -5696,6 +5697,7 @@ app_frame :: proc "c" (
 							split_reset_weights(sp)
 						} else {
 							g_app.split_vis.resizing_div = di
+							g_app.split_vis.resize_off = {ev.x - g_app.split_vis.seam_line[di].x, ev.y - g_app.split_vis.seam_line[di].y}
 						}
 						handled_split_hdr = true
 						break
@@ -6443,7 +6445,6 @@ app_frame :: proc "c" (
 		if active_si >= 0 {
 			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
 			sp := &g_app.splits[active_si]
-			split_draw_dividers(&dl, sp, &g_app.split_vis, hdr_h, split_seam_hov, &th)
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
 				if ai < 0 {
@@ -6495,14 +6496,15 @@ app_frame :: proc "c" (
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
+					page_r := seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
 					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-						diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
+						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
 					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-						browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
+						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 					}
 					continue
 				}
@@ -6642,6 +6644,7 @@ app_frame :: proc "c" (
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
 				}
 			}
+			split_draw_dividers(&dl, sp, &g_app.split_vis, hdr_h, split_seam_hov, &th) // over the panes' edges
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
 			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
 			if sp.pane_count > 1 {
@@ -7136,10 +7139,10 @@ app_frame :: proc "c" (
 
 	// Subtle vertical resize grip pill on hover/drag of sidebar seam
 	if g_app.resizing_sidebar || seam_hov {
-		gx := lay.resize_seam_r.x + 3.0
+		gx := g_app.sidebar_side == .Left ? sheet.x - 5.0 : sheet.x + sheet.w + 2.0 // beside the sheet: a web page covers all of it
 		gy := (height - 44.0) * 0.5
 		gcol := g_app.resizing_sidebar ? th.text_muted : th.border_strong
-		draw_rect(&dl, Rect{gx, gy, 2.0, 44.0}, gcol, 1.0)
+		draw_rect(&dl, Rect{gx, gy, 3.0, 44.0}, gcol, 1.5)
 	}
 
 	// ── 3. Floating Peek-on-Hover Sidebar Card (when closed & hovering edge!) ─
@@ -7638,6 +7641,7 @@ app_frame :: proc "c" (
 		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
 	}
 
+	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 

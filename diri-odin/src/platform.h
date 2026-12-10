@@ -404,6 +404,7 @@ void    diri_os_browser_go_back(int32_t slot);
 void    diri_os_browser_go_forward(int32_t slot);
 void    diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);
 void    diri_os_browser_hide_all(void);
+void    diri_os_set_seams(const float *rects, int32_t count);
 void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_slot_b, int32_t active_slot_c, int32_t active_slot_d);
 bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 

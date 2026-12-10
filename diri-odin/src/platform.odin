@@ -297,6 +297,7 @@ when ODIN_OS == .Darwin {
 		diri_os_browser_hide_all        :: proc() ---
 		diri_os_browser_hide_all_except :: proc(a, b, c, d: i32) ---
 		diri_os_browser_obscure         :: proc(slot: i32) -> i32 ---
+		diri_os_set_seams               :: proc(rects: [^]f32, count: i32) --- // x, y, w, h, 1 = drags up and down
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
