@@ -2065,6 +2065,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			}
 		}
 		if dup || dup_row_with_resume(app, s.resume_id) do continue // dup_resume.odin: already a row
+		if term_d1_row_taken(app, s.source_id) do continue // term_family_app.odin
 
 		gidx := -1
 		proj_path_for_agent := ""
@@ -2086,7 +2087,8 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			group      = gidx,
 			sort_ts    = s.updated_unix, // the sidebar's age slot (0 = unknown: no age)
 		}
-		_ = term_row_new_id(a) // term_family_app.odin
+		term_d1_row_id(a, s.source_id) // term_family_app.odin
+		term_old_id_moved(app, "d1-", agent_id(a))
 		ttl := len(s.title) > 0 ? s.title : tui_agent_display_name(s.agent)
 		tn := min(len(ttl), len(a.title_buf))
 		if tn > 0 do copy(a.title_buf[:tn], ttl[:tn])
@@ -7810,6 +7812,7 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	_ = apply_diri1_migration_scan(&g_app, &g_bg_diri1_scan, mark_persisted = false)
 	diri1_scan_destroy(&g_bg_diri1_scan)
 	g_app.diri1_migrated_once = true
+	term_old_d1_done(&g_app) // term_family_app.odin
 	diri_os_request_render()
 }
 
@@ -8136,6 +8139,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		trigger_bg_diri1_migration()
 	}
 	if !g_app.onboarding.active do welcome_launch_imports()
+	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
 }
 
 main :: proc() {

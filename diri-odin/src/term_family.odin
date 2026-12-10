@@ -244,10 +244,48 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 		ti = 0
 	}
 	child := strings.clone(d.state.threads[ti].id, context.temp_allocator)
-	daemon_launch_thread_turn(d, ti, spec, prompt, cwd, nil, fresh)
+	if th := &d.state.threads[ti]; th.running || daemon_find_job(d, th.id) >= 0 {
+		_ = daemon_enqueue_message(d, ti, spec, prompt, cwd, nil, parent) // never cuts off what it is doing
+	} else {
+		daemon_launch_thread_turn(d, ti, spec, prompt, cwd, nil, fresh, turn_by = parent)
+	}
 	if split := json_obj_str(obj, "split", "none"); split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, child, parent)
 	fam_result(client_fd, child)
 	return true
+}
+
+// ── Who started a turn ───────────────────────────────────────────────────────
+//
+// A chat's finished reply is typed into its parent terminal only when that terminal started the turn
+// (opening prompt, diri_send_message, diri_tag_agent, or one of those queued): each reply starts a
+// turn there. What the person types into the chat stays in the chat. Store_Thread.turn_by and
+// Queued_Message.by carry it, saved with the state.
+
+// Who a turn about to start belongs to. A steer goes on with the running turn, so one the parent
+// started stays the parent's even when the person steers it. The limit resume and the answer to a
+// question keep the turn's starter the same way.
+fam_turn_by :: proc(d: ^Daemon, th: ^Store_Thread, by: string, steer: bool) -> string {
+	by := by
+	busy := th.running || daemon_find_job(d, th.id) >= 0
+	if steer && busy && len(th.parent_id) > 0 && th.turn_by == th.parent_id do by = th.turn_by
+	return strings.clone(by, context.temp_allocator)
+}
+
+fam_turn_started :: proc(th: ^Store_Thread, by: string) {
+	if th.turn_by == by do return
+	old := th.turn_by
+	th.turn_by = strings.clone(by)
+	delete(old)
+}
+
+// daemon_finish_job, after a usage limit had its say: a paused turn's reply comes when it resumes.
+fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
+	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
+	if job.stopped_by_user || job.superseded_by_steer || th.limit.resume_at > 0 do return
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
+	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return
+	if store_find_thread(&d.state, th.parent_id) >= 0 do return // a chat: daemon_finish_job adds the message
+	_ = fam_post(d, th.parent_id, th.id, th.messages[job.msg_idx].text, .Finished)
 }
 
 // report_to_parent when the parent is a terminal. False otherwise.

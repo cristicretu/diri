@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -235,6 +236,183 @@ test_term_row_ids :: proc(t: ^testing.T) {
 	testing.expect(t, term_row_is_dterm_id(id))
 	testing.expect_value(t, agent_id(a), id)
 	for bad in ([]string{"", "term-3", "dt123", "dt00000000000000AA", "note-0123456789abcd"}) do testing.expect(t, !term_row_is_dterm_id(bad), bad)
+}
+
+// ── Sidebar state from before terminals had their own ids ────────────────────
+//
+// Both files as the build before this one wrote them (adef3bf68): a split of rows d and b came up
+// first (term-1, term-2), then a, c, e in the daemon's order (term-3..5), then three sessions from
+// 1.0 (d1-6..8). Rows a and b and session s2 were settled, e snoozed.
+
+@(private = "file")
+OLD_LAYOUT :: `{"version":1,"sidebar_open":false,"splits":[{"focused":0,"panes":[{"k":"term","agent":"Shell","cwd":"/repo","project":"/repo","title":"row d","dt":"dt000000000000000d","ts":5},{"k":"term","agent":"Shell","cwd":"/repo","project":"/repo","title":"row b","dt":"dt000000000000000b","ts":5}],"tree":{"d":"row","r":0.4000,"a":{"p":0},"b":{"p":1}}}],"active":{"split":0}}`
+
+@(private = "file")
+OLD_UI :: `{"version":1,"threads":{"term-5":{"last_viewed_at":0,"snoozed_until":4000000000,"snoozed_at":1796914520},"term-3":{"last_viewed_at":0,"settled_at":1796914520},"term-2":{"last_viewed_at":0,"settled_at":1796914520},"d1-7":{"last_viewed_at":0,"settled_at":1796914520}}}`
+
+// One launch: the saved layout, the daemon's terminals in its order, the 1.0 scan.
+@(private = "file")
+old_ids_launch :: proc(layout, ui: string) -> ^App_State {
+	app := fam_app_make()
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], "/repo")
+	app.notes_hydrated = true
+	app.split_vis.resizing_div = -1
+	ui_view_parse(&app.ui_view, transmute([]u8)ui)
+	layout_restore_from_bytes(app, transmute([]u8)layout)
+	for k in ([]string{"a", "b", "c", "d", "e"}) { // dterm_client_sync_rows
+		id := fmt.tprintf("dt000000000000000%s", k)
+		if dterm_agent_index(app, id) >= 0 do continue
+		row := make(json.Object, allocator = context.temp_allocator)
+		for p in ([][2]string{{"agent", "Shell"}, {"cwd", "/repo"}, {"project", "/repo"}, {"title", fmt.tprintf("row %s", k)}, {"dt", id}}) do row[p[0]] = json.String(p[1])
+		row["ts"] = json.Integer(5)
+		_ = layout_make_terminal(app, row)
+	}
+	term_old_ids_done(app, "term-", "hist-")
+	scan := Diri1_Migration_Scan{found_diri1_dir = true}
+	for k in ([]string{"s1", "s2", "s3"}) {
+		append(&scan.sessions, Diri1_Migrated_Session{
+			source_id = strings.clone(k), project_path = strings.clone("/repo"), project_name = strings.clone("atlas"), cwd = strings.clone("/repo"),
+			title = strings.clone(k), agent = .Claude, resume_id = strings.clone(fmt.tprintf("conv-%s", k)), updated_unix = 5,
+		})
+	}
+	_ = apply_diri1_migration_scan(app, &scan, mark_persisted = false)
+	diri1_scan_destroy(&scan)
+	term_old_ids_done(app, "d1-")
+	return app
+}
+
+@(private = "file")
+old_ids_free :: proc(app: ^App_State) {
+	for &x in app.terms do if x != nil { // the restored split showed it
+		term_session_destroy(x)
+		x = nil
+	}
+	fam_app_free(app)
+}
+
+@(private = "file")
+old_ids_check :: proc(t: ^testing.T, app: ^App_State, what: string) {
+	testing.expect_value(t, app.agent_count, 8)
+	testing.expect_value(t, len(app.ui_view.entries), 4)
+	for i in 0 ..< app.agent_count {
+		a := &app.agents[i]
+		title := string(a.title_buf[:a.title_len])
+		testing.expectf(t, term_row_is_dterm_id(agent_id(a)), "%s: %s has id %s", what, title, agent_id(a))
+		v, has := ui_view_get(&app.ui_view, agent_id(a))
+		switch title {
+		case "row a", "row b", "s2": testing.expectf(t, has && v.settled_at > 0 && v.snoozed_until == 0, "%s: %s is settled", what, title)
+		case "row e":                testing.expectf(t, has && v.settled_at == 0 && v.snoozed_until == 4000000000, "%s: %s is snoozed", what, title)
+		case:                        testing.expectf(t, !has, "%s: %s has no state", what, title)
+		}
+	}
+	for k in app.ui_view.entries do testing.expect(t, term_row_is_dterm_id(k), k)
+}
+
+@(test)
+test_old_row_numbers_move_to_the_new_ids :: proc(t: ^testing.T) {
+	app := old_ids_launch(OLD_LAYOUT, OLD_UI)
+	defer old_ids_free(app)
+	old_ids_check(t, app, "first launch")
+	testing.expect(t, app.splits[0].active && app.splits[0].pane_count == 2)
+
+	// The next launch reads what this one wrote. The split is gone, so rows come up in another order.
+	ui := strings.builder_make(context.temp_allocator)
+	ui_view_serialize(app, &ui)
+	again := old_ids_launch(`{"version":1,"splits":[],"active":{}}`, strings.to_string(ui))
+	defer old_ids_free(again)
+	old_ids_check(t, again, "second launch")
+	testing.expect(t, !again.ui_view.moved, "nothing left to move")
+}
+
+// Fewer rows than numbers: what is left is dropped, never given to a later row.
+@(test)
+test_old_row_numbers_left_over_are_dropped :: proc(t: ^testing.T) {
+	app := fam_app_make()
+	defer fam_app_free(app)
+	ui_view_parse(&app.ui_view, transmute([]u8)string(`{"threads":{"term-1":{"settled_at":9},"term-2":{"settled_at":9},"hist-3":{"settled_at":9},"t-1":{"settled_at":9}}}`))
+	o := make(json.Object, allocator = context.temp_allocator)
+	o["title"] = json.String("one")
+	one := layout_make_terminal(app, o)
+	term_old_ids_done(app, "term-", "hist-")
+	two := layout_make_terminal(app, o)
+	_, has1 := ui_view_get(&app.ui_view, one)
+	_, has2 := ui_view_get(&app.ui_view, two)
+	_, chat := ui_view_get(&app.ui_view, "t-1")
+	testing.expect(t, has1 && !has2 && chat)
+	testing.expect_value(t, len(app.ui_view.entries), 2)
+
+	// A terminal in a split that was never started keeps its id across launches.
+	sb := strings.builder_make(context.temp_allocator)
+	layout_write_agent(app, &sb, find_agent_idx_by_id(app, one))
+	v, _ := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+	next := fam_app_make()
+	defer fam_app_free(next)
+	testing.expect_value(t, layout_make_terminal(next, v.(json.Object)), one)
+	testing.expect_value(t, next.agents[0].dterm_id_len, 0)
+}
+
+@(test)
+test_d1_row_closed_by_an_agent_stays_closed :: proc(t: ^testing.T) {
+	a := new(Agent_Thread)
+	defer free(a)
+	term_d1_row_id(a, "src-1")
+	id := strings.clone(agent_id(a), context.temp_allocator)
+	testing.expect(t, term_row_is_dterm_id(id), id)
+	app := fam_app_make()
+	defer fam_app_free(app)
+	testing.expect(t, !term_d1_row_taken(app, "src-1"))
+	i := row(app, id, "", "Imported", .Terminal, 5)
+	app.agents[i].dterm_id_len = 0 // not opened since launch
+	testing.expect(t, term_d1_row_taken(app, "src-1") && !term_d1_row_taken(app, "src-2"))
+	line := fmt.tprintf(`{{"ev":"terms","terms":[],"closed":["%s"]}}`, id)
+	fam_app_apply(app, line)
+	testing.expect_value(t, app.agent_count, 0)
+	app.client.terms_line = line
+	testing.expect(t, term_d1_row_taken(app, "src-1"), "a later scan leaves it out")
+	app.client.terms_line = ""
+}
+
+// ── Who started a turn ───────────────────────────────────────────────────────
+
+@(test)
+test_fam_turn_origin_saved_and_queued :: proc(t: ^testing.T) {
+	d: Daemon
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), parent_id = strings.clone(P1), title = strings.clone("Kid"), model_id = strings.clone("claude-haiku-4-5"), running = true})
+	th := &d.state.threads[0]
+	fam_turn_started(th, P1)
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-kid"), msg_idx = -1, stdout_fd = -1, stderr_fd = -1})
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-kid","prompt":"mine","mode":"queue"}`)
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-kid","prompt":"theirs","mode":"queue","sender_session_id":"` + P1 + `"}`)
+
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &d.state, true)
+	st: Store_State
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	if !testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st)) do return
+	testing.expect_value(t, st.threads[0].turn_by, P1)
+	testing.expect_value(t, len(st.threads[0].queued), 2)
+	testing.expect_value(t, st.threads[0].queued[0].by, "")
+	testing.expect_value(t, st.threads[0].queued[1].by, P1)
+
+	// A steer goes on with the parent's turn; the next turn is whoever sent it.
+	testing.expect_value(t, fam_turn_by(&d, th, "", true), P1)
+	testing.expect_value(t, fam_turn_by(&d, th, "", false), "")
+	fam_turn_started(th, "")
+	testing.expect_value(t, fam_turn_by(&d, th, "", true), "")
+	testing.expect_value(t, fam_turn_by(&d, th, P1, true), P1)
+	fam_turn_started(th, P1)
+	daemon_job_destroy(&d.jobs[0])
+	clear(&d.jobs)
+	th.running = false
+	testing.expect_value(t, fam_turn_by(&d, th, "", true), "")
 }
 
 // PNGs (synthetic rows): odin test ... -define:FAM_PNG_OUT=<dir>

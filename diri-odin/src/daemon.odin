@@ -465,6 +465,7 @@ daemon_enqueue_message :: proc(
 	prompt: string,
 	req_cwd: string,
 	attachments: []string,
+	by: string = "",
 ) -> string {
 	if tidx < 0 || tidx >= len(d.state.threads) do return ""
 	th := &d.state.threads[tidx]
@@ -477,6 +478,7 @@ daemon_enqueue_message :: proc(
 		cwd       = strings.clone(req_cwd),
 		queued_at = diri_now_unix(),
 		effort    = spec.effort,
+		by        = strings.clone(by),
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -519,12 +521,13 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	}
 	spec := model_spec_by_id(len(mid_tmp) > 0 ? mid_tmp : DEFAULT_MODEL_ID)
 	spec.effort = effort_clamp(spec, q.effort)
+	by := fam_turn_by(d, th, q.by, is_steer) // term_family.odin
 	if is_steer {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
 	delete(d.journal.pending_jid)
 	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
-	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false)
+	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false, turn_by = by)
 	return true
 }
 
@@ -637,9 +640,11 @@ daemon_launch_thread_turn :: proc(
 	is_new_thread: bool,
 	user_mention: Message_Mention_Info = {},
 	cli_prompt_override: string = "",
+	turn_by: string = "", // the session that starts it (term_family.odin)
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
+	fam_turn_started(th, turn_by)
 	if daemon_find_job(d, th.id) >= 0 {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
@@ -886,6 +891,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
@@ -919,15 +925,16 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 				eff_mode = (d.state.prefs.followup_mode == 1) ? "steer" : "queue"
 			}
 			if eff_mode == "queue" {
-				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts)
+				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts, by)
 				return
 			}
 			// Steer immediately supersedes the running turn!
+			by = fam_turn_by(d, th, by, true)
 			_ = daemon_supersede_active_job(d, th.id)
 		}
 	}
 
-	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread)
+	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread, turn_by = by)
 }
 
 daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
@@ -1387,7 +1394,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
-			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true)
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, turn_by = json_obj_str(obj, "caller_session_id", ""))
 		} else {
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -2013,12 +2020,11 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 							th.parent_synced_msg_count = new_parent_len
 						}
 					}
-				} else {
-					_ = fam_post(d, parent_id_copy, child_id_copy, reply_txt, .Finished) // a terminal (term_family.odin)
 				}
 			}
 		}
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
+		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)

@@ -7,6 +7,7 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:strings"
 
 Fam_App :: struct {
@@ -28,6 +29,58 @@ term_row_is_dterm_id :: proc(id: string) -> bool {
 	if len(id) != 18 || !strings.has_prefix(id, "dt") do return false
 	for c in transmute([]u8)id[2:] do if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false
 	return true
+}
+
+// A 1.0 (or herdr) session's row is added again on every launch until it is opened, so its id comes
+// from the session: what the person did with the row finds it again.
+term_d1_row_id :: proc(a: ^Agent_Thread, source_id: string) {
+	if len(source_id) == 0 {
+		_ = term_row_new_id(a)
+		return
+	}
+	a.id_len = len(fmt.bprintf(a.id_buf[:], "dt%016x", hash.fnv64a(transmute([]u8)source_id)))
+}
+
+// Already a row, or a terminal the daemon ran for it and an agent closed.
+term_d1_row_taken :: proc(app: ^App_State, source_id: string) -> bool {
+	a: Agent_Thread
+	term_d1_row_id(&a, source_id)
+	return find_agent_idx_by_id(app, agent_id(&a)) >= 0 || strings.contains(app.client.terms_line, agent_id(&a))
+}
+
+// ── Ids before terminals had their own ───────────────────────────────────────
+//
+// Rows used to be numbered as they came up (term-3, d1-7) by app.next_term_seq, and the sidebar
+// state in ui-state.json (settled, snoozed, visits) is filed under those. The counter still runs the
+// same way, so at the first launch with the new ids each restored row's number is known: what was
+// filed under it moves to the row, and the numbers are dropped. Nothing writes them any more.
+
+term_old_id_moved :: proc(app: ^App_State, prefix, id: string) {
+	old := fmt.tprintf("%s%d", prefix, app.next_term_seq)
+	v, ok := ui_view_get(&app.ui_view, old)
+	if !ok do return
+	if _, has := ui_view_get(&app.ui_view, id); !has do ui_view_put(&app.ui_view, id, v)
+	k, _ := delete_key(&app.ui_view.entries, old)
+	delete(k, runtime.heap_allocator())
+	app.ui_view.moved = true
+	sbg_mark_dirty(app, false)
+}
+
+// The rows that could claim a number have done so.
+term_old_ids_done :: proc(app: ^App_State, prefixes: ..string) {
+	gone := make([dynamic]string, 0, 8, context.temp_allocator)
+	for k in app.ui_view.entries do for p in prefixes do if strings.has_prefix(k, p) do append(&gone, k)
+	for k in gone {
+		_, _ = delete_key(&app.ui_view.entries, k)
+		delete(k, runtime.heap_allocator())
+	}
+	if app.ui_view.moved || len(gone) > 0 do ui_view_save(app)
+	app.ui_view.moved = false
+}
+
+// Both launch imports (1.0, herdr) number their rows d1-N.
+term_old_d1_done :: proc(app: ^App_State) {
+	if !g_bg_diri1_in_flight && !g_wl_herdr_in_flight do term_old_ids_done(app, "d1-")
 }
 
 fam_app_know :: proc(id: string) {
@@ -56,6 +109,8 @@ fam_app_apply :: proc(app: ^App_State, line: string) {
 	for e in closed {
 		id, _ := e.(json.String)
 		if i := dterm_agent_index(app, id); i >= 0 do fam_app_remove(app, i)
+		// An imported row not opened since launch, whose terminal was closed earlier.
+		if i := find_agent_idx_by_id(app, id); i >= 0 && app.agents[i].kind == .Terminal do fam_app_remove(app, i)
 	}
 	terms, _ := root["terms"].(json.Array)
 	for e in terms {

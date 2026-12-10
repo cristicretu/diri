@@ -799,6 +799,8 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, prompt)
 	strings.write_string(&op_sb, ",\"parent_id\":")
 	json_write_str(&op_sb, parent_sid)
+	strings.write_string(&op_sb, ",\"caller_session_id\":")
+	json_write_str(&op_sb, srv.caller_session_id)
 	strings.write_string(&op_sb, ",\"split\":")
 	json_write_str(&op_sb, split_dir)
 	strings.write_string(&op_sb, ",\"worktree\":")

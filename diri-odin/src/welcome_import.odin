@@ -379,9 +379,11 @@ wl_import_run :: proc(app: ^App_State) {
 
 // At launch, after the first frame: herdr sessions again, if they were asked for.
 g_wl_herdr_bg: Wl_Plan
+g_wl_herdr_in_flight: bool
 
 welcome_launch_imports :: proc() {
 	if !os.exists(wl_herdr_on_path()) do return
+	g_wl_herdr_in_flight = true
 	diri_os_dispatch_async_bg(wl_herdr_bg_work, wl_herdr_bg_done, nil)
 }
 
@@ -401,6 +403,8 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	_ = apply_diri1_migration_scan(&g_app, &scan, mark_persisted = false)
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
+	g_wl_herdr_in_flight = false
+	term_old_d1_done(&g_app) // term_family_app.odin
 	diri_os_request_render()
 }
 

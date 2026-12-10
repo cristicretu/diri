@@ -68,8 +68,19 @@ if chat:
     out({"type": "system", "subtype": "init", "session_id": "sess-" + str(os.getpid())})
     m = re.search(r"REPORT-(\w+)", text)
     if m: run_mcp("report-" + m.group(1), "diri_report_to_parent", {"summary": "report " + m.group(1), "status": "done"})
+    m = re.search(r"LIMIT-(\w+)", text)
+    paused = os.path.join(D, "paused")
+    if m:
+        open(paused, "w").write(m.group(1))
+        out({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": int(time.time()) - 58}})
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "half of " + m.group(1)}}})
+        out({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached", "session_id": "sess-x"})
+        sys.exit(1)
+    m = re.search(r"HOLD-(\w+)", text)
+    while m and not os.path.exists(os.path.join(D, "go-" + m.group(1))): time.sleep(0.05)
     m = re.search(r"SAY-(\w+)", text)
     word = m.group(1) if m else "ok"
+    if not m and os.path.exists(paused): word = "resumed " + open(paused).read(); os.remove(paused)
     out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "chat says " + word}}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-x"})
     sys.exit(0)
@@ -426,7 +437,128 @@ def run_activity(env):
         assert [t for t in idx["terms"] if t["id"] == A][0]["active_at"] == t2
 
 
-SCENARIOS = {"family": run_family, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
+def run_origin(env):
+    """A chat's reply is typed into the terminal above it only when that terminal started the turn."""
+    models = [{"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "short": "Opus", "listed": True}, {"id": "claude-haiku-4-5", "label": "Claude Haiku 4.5", "short": "Haiku", "listed": True}]
+    os.makedirs(os.path.join(env.home, ".diri-odin"), exist_ok=True)
+    json.dump({"version": 2, "fetched_at": int(time.time()), "providers": {"claude": {"status": "ok", "models": models}}}, open(os.path.join(env.home, ".diri-odin", "model-cache.json"), "w"))
+    env.start(env.bins[0])
+    env.app()
+    a = open_term(env, A)
+    person = lambda cid, text, mode="auto": env.client.send({"op": "send", "thread_id": cid, "group_idx": 0, "model_id": env.client.thread(cid)["model_id"], "prompt": text, "cwd": "", "mode": mode})
+    go = lambda w: open(os.path.join(env.fake, "go-" + w), "w").close()
+    said = lambda cid, w: any("chat says " + w in m["text"] for m in env.client.thread(cid)["messages"])
+    typed = lambda w: sum("chat says " + w in m for m in env.got(A))
+    running = lambda cid: env.client.thread(cid)["running"]
+    queued = lambda cid, n: len(env.client.thread(cid).get("queued") or []) == n
+
+    def kept(cid, w):
+        env.wait(lambda: said(cid, w) and not running(cid), "the reply " + w)
+        time.sleep(2)
+        settle(env, A)
+        assert typed(w) == 0, "%s was typed into the terminal" % w
+
+    def delivered(w):
+        env.wait(lambda: typed(w) == 1, w + " in the terminal")
+
+    # Started by the terminal: the opening prompt, a message, a tag.
+    cid = env.mcp(a, "diri_open_session", {"prompt": "SAY-open"})["session_id"]
+    delivered("open")
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "SAY-sent"})
+    delivered("sent")
+    env.mcp(a, "diri_tag_agent", {"agent": "@Opus", "prompt": "SAY-tag"})
+    delivered("tag")
+    # The person's own conversation with it, and one opened for this terminal by someone else.
+    person(cid, "SAY-mine")
+    kept(cid, "mine")
+    other = env.outside("diri_open_session", {"prompt": "SAY-other", "parent_session_id": A})["session_id"]
+    env.wait(lambda: env.client.thread(other), "the other chat")
+    kept(other, "other")
+    # A report always arrives, whoever started the turn.
+    person(cid, "REPORT-any SAY-anyway")
+    env.wait(lambda: any("report any" in m for m in env.got(A)), "the report")
+    kept(cid, "anyway")
+    # The person's message queued behind the terminal's, and the other way round.
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "HOLD-q1 SAY-q1"})
+    env.wait(lambda: running(cid), "q1 running")
+    person(cid, "HOLD-q2 SAY-q2", "queue")
+    env.wait(lambda: queued(cid, 1), "q2 queued")
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "SAY-q3", "mode": "queue"})
+    env.wait(lambda: queued(cid, 2), "q3 queued")
+    go("q1")
+    delivered("q1")
+    # Who queued what outlives the daemon's upgrade and its restart.
+    env.wait(lambda: queued(cid, 1) and running(cid), "q2 running")
+    rc, out = env.cli(env.bins[1], "--daemon-upgrade")
+    assert rc == 0, out
+    env.app()
+    a = open_term(env, A, wait=False)
+    env.wait(lambda: env.client.thread(cid), "the state after the upgrade")
+    go("q2")
+    delivered("q3")
+    assert said(cid, "q2") and typed("q2") == 0, "the person's queued message was typed into the terminal"
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "HOLD-up SAY-up"})
+    env.wait(lambda: running(cid), "up running")
+    rc, out = env.cli(env.bins[0], "--daemon-upgrade")
+    assert rc == 0, out
+    env.app()
+    a = open_term(env, A, wait=False)
+    go("up")
+    delivered("up")
+    # Steering goes on with the running turn: the terminal's stays the terminal's.
+    env.wait(lambda: env.client.thread(cid) and not running(cid), "idle")
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "HOLD-s1 SAY-s1"})
+    env.wait(lambda: running(cid), "s1 running")
+    person(cid, "SAY-s2", "steer")
+    delivered("s2")
+    env.wait(lambda: not running(cid), "idle")
+    person(cid, "HOLD-s3 SAY-s3")
+    env.wait(lambda: running(cid), "s3 running")
+    person(cid, "SAY-s4", "steer")
+    kept(cid, "s4")
+    # A tag while the same chat works for the person waits its turn.
+    tid = [t for t in env.client.state["threads"] if t.get("parent_id") == A and any("SAY-tag" in m["text"] for m in t["messages"])][0]["id"]
+    person(tid, "HOLD-t1 SAY-t1")
+    env.wait(lambda: running(tid), "t1 running")
+    env.mcp(a, "diri_tag_agent", {"agent": "@Opus", "prompt": "SAY-t2"})
+    env.wait(lambda: queued(tid, 1), "t2 queued")
+    go("t1")
+    delivered("t2")
+    assert said(tid, "t1") and typed("t1") == 0
+    # A usage limit: half a reply isn't delivered, the resumed turn's is, to whoever started it.
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "LIMIT-l1"})
+    env.wait(lambda: any("chat says resumed l1" in m for m in env.got(A)), "the resumed reply", 40)
+    assert not any("half of l1" in m for m in env.got(A)), env.got(A)
+    env.wait(lambda: not running(cid), "idle")
+    person(cid, "LIMIT-l2")
+    env.wait(lambda: said(cid, "resumed l2"), "the person's resumed reply", 40)
+    kept(cid, "resumed l2")
+    for w in ("s1", "s3"):
+        assert typed(w) == 0
+    # The daemon stops for good while the chat waits in line: the line keeps its owners.
+    person(cid, "HOLD-r1 SAY-r1")
+    env.wait(lambda: running(cid), "r1 running")
+    env.mcp(a, "diri_send_message", {"session_id": cid, "prompt": "SAY-r2", "mode": "queue"})
+    env.wait(lambda: queued(cid, 1), "r2 queued")
+    time.sleep(0.5)
+    resume = env.term(A)["resume"]
+    a.close()
+    env.client.close()
+    env.cli(env.bins[0], "--daemon-stop", "--force")
+    th = [t for t in json.load(open(env.state))["threads"] if t["id"] == cid][0]
+    assert th["queued"][0]["by"] == A and not th.get("turn_by"), (th["queued"], th.get("turn_by"))
+    time.sleep(1)
+    env.start(env.bins[0])
+    env.app()
+    a = open_term(env, A, resume=resume)
+    env.wait(lambda: env.client.thread(cid), "the state after the restart")
+    if queued(cid, 1):
+        env.client.send({"op": "steer_queued", "thread_id": cid, "queue_id": ""})
+    delivered("r2")
+    assert typed("r1") == 0
+
+
+SCENARIOS = {"family": run_family, "origin": run_origin, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
 
 
 def main():
