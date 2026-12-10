@@ -162,6 +162,7 @@
   <script type="module" src="downloads.js"></script>
   <script type="module" src="stats.js"></script>
   <script type="module" src="scene.js"></script>
+  <script type="module" src="home.js"></script>
   <noscript><style>.star-count { opacity: 1; }</style></noscript>
 </head>
 <body class="home">
@@ -211,26 +212,54 @@
         <a class="all" href="/agents/">All agents</a>
       </nav>
 
-      <section class="feature" id="features" aria-labelledby="feature-phone">
-        <canvas class="scene strip" data-scene="ask" aria-hidden="true"></canvas>
-        <div class="feature-copy"><h2 id="feature-phone">Answer from your iPhone</h2><p>Agents stop and wait when they need permission. You can give it from wherever you are, or start something new. The app connects to your own Mac over Tailscale.</p></div>
-        <div class="phones">
-          <div class="phone"><picture><source srcset="/assets/app/phone-sessions-light-284.webp 284w, /assets/app/phone-sessions-light-568.webp 568w, /assets/app/phone-sessions-light-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-sessions-dark-568.webp" srcset="/assets/app/phone-sessions-dark-284.webp 284w, /assets/app/phone-sessions-dark-568.webp 568w, /assets/app/phone-sessions-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" width="568" height="1235" loading="lazy" decoding="async" alt="The session list on an iPhone, grouped by project. Two sessions need an answer."></picture></div>
-          <div class="phone"><picture><source srcset="/assets/app/phone-approve-light-284.webp 284w, /assets/app/phone-approve-light-568.webp 568w, /assets/app/phone-approve-light-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-approve-dark-568.webp" srcset="/assets/app/phone-approve-dark-284.webp 284w, /assets/app/phone-approve-dark-568.webp 568w, /assets/app/phone-approve-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" width="568" height="1235" loading="lazy" decoding="async" alt="An approval on an iPhone: Claude asks to run a database command on staging, with Deny and Allow once."></picture></div>
-          <div class="phone"><picture><source srcset="/assets/app/phone-ask-light-284.webp 284w, /assets/app/phone-ask-light-568.webp 568w, /assets/app/phone-ask-light-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-ask-dark-568.webp" srcset="/assets/app/phone-ask-dark-284.webp 284w, /assets/app/phone-ask-dark-568.webp 568w, /assets/app/phone-ask-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, (max-width: 1060px) 30vw, 284px" width="568" height="1235" loading="lazy" decoding="async" alt="A question on an iPhone: which photos should dim in dark mode, with three answers."></picture></div>
+      <section class="answer" id="features" aria-labelledby="feature-phone">
+        <canvas class="scene" data-scene="ask" aria-hidden="true"></canvas>
+        <div class="answer-copy"><h2 id="feature-phone">Answer from your iPhone</h2><p data-says aria-live="polite">One of these agents needs a yes before it goes on. Press Allow once.</p><p class="small">The app talks straight to your Mac over Tailscale.</p></div>
+        <div class="phone" data-phone="approve">
+          <div data-screen="approve"><picture><source srcset="/assets/app/phone-approve-light-284.webp 284w, /assets/app/phone-approve-light-568.webp 568w, /assets/app/phone-approve-light-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-approve-dark-568.webp" srcset="/assets/app/phone-approve-dark-284.webp 284w, /assets/app/phone-approve-dark-568.webp 568w, /assets/app/phone-approve-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" width="568" height="1235" loading="lazy" decoding="async" alt="An approval on an iPhone: Claude asks to run a database command on staging, with Deny and Allow once."></picture><button type="button" aria-label="Always allow" style="inset: 71.8% 8% 23.6% 8%"></button><button type="button" aria-label="Deny" style="inset: 76.7% 37% 17.9% 46%"></button><button type="button" class="next" aria-label="Allow once" style="inset: 76.9% 8.8% 18.1% 63.9%"></button></div>
+          <div data-screen="ask" hidden><picture><source srcset="/assets/app/phone-ask-light-284.webp 284w, /assets/app/phone-ask-light-568.webp 568w, /assets/app/phone-ask-light-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-ask-dark-568.webp" srcset="/assets/app/phone-ask-dark-284.webp 284w, /assets/app/phone-ask-dark-568.webp 568w, /assets/app/phone-ask-dark-852.webp 852w" sizes="(max-width: 640px) 74vw, 344px" width="568" height="1235" loading="lazy" decoding="async" alt="A question on an iPhone: which photos should dim in dark mode, with three answers."></picture><button type="button" aria-label="All of them" style="inset: 64% 8% 30.4% 8%"></button><button type="button" aria-label="Only bright ones" style="inset: 70.2% 8% 24.2% 8%"></button><button type="button" aria-label="None" style="inset: 76.5% 8% 17.9% 8%"></button></div>
+          <div data-screen="chat" hidden><picture><source srcset="/assets/app/phone-chat-light-234.webp 234w, /assets/app/phone-chat-light-468.webp 468w, /assets/app/phone-chat-light-702.webp 702w" sizes="(max-width: 640px) 74vw, 344px" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-chat-dark-468.webp" srcset="/assets/app/phone-chat-dark-234.webp 234w, /assets/app/phone-chat-dark-468.webp 468w, /assets/app/phone-chat-dark-702.webp 702w" sizes="(max-width: 640px) 74vw, 344px" width="468" height="1017" loading="lazy" decoding="async" alt="The same chat in the Diri app on an iPhone."></picture></div>
         </div>
       </section>
 
-      <section class="feature" aria-labelledby="feature-terminals">
-        <div class="feature-copy"><h2 id="feature-terminals">Chats and real terminals</h2><p>Use Diri’s own chat, or open Claude Code in a terminal the way you always have. Both fit in the same window.</p></div>
-        <div class="mac split"><picture><source srcset="/assets/app/mac-split-light-1200.webp 1200w, /assets/app/mac-split-light-2400.webp 2400w, /assets/app/mac-split-light-2700.webp 2700w" sizes="(max-width: 640px) calc(251.8vw - 101px), (max-width: 1263px) calc(100vw - 64px), 1200px" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-split-dark-2400.webp" srcset="/assets/app/mac-split-dark-1200.webp 1200w, /assets/app/mac-split-dark-2400.webp 2400w, /assets/app/mac-split-dark-2700.webp 2700w" sizes="(max-width: 640px) calc(251.8vw - 101px), (max-width: 1263px) calc(100vw - 64px), 1200px" width="2400" height="1500" loading="lazy" decoding="async" alt="Claude Code fixing a Linux build in a terminal, next to a chat where Claude and Codex work on a cart total."></picture></div>
+      <section class="both" aria-labelledby="feature-terminals">
+        <h2 id="feature-terminals">Chats and real terminals</h2>
+        <div class="sheets">
+          <div class="sheet terminal" role="img" aria-label="Claude Code in a terminal, finding and fixing a Linux build that fails"><pre data-types aria-hidden="true"><span><b>&gt;</b> The arm64 build fails on Linux. Find out why.</span><span> </span><span><i class="ok">●</i> Bash(cargo build --target aarch64-unknown-linux-gnu)</span><span>  <i>⎿ error: linking with `cc` failed: exit status: 1</i></span><span> </span><span><i class="ok">●</i> Read(.github/workflows/build.yml)</span><span>  <i>⎿ Read 84 lines</i></span><span> </span><span><i class="ok">●</i> The job installs the arm64 target but still links</span><span>  with the x86 linker. I’ll point Cargo at the cross linker.</span><span> </span><span><i class="ok">●</i> Update(.cargo/config.toml)</span><span class="added">  + [target.aarch64-unknown-linux-gnu]</span><span class="added">  + linker = "aarch64-linux-gnu-gcc"</span><span> </span><span><i class="ok">●</i> The arm64 build works now.</span></pre></div>
+          <div class="sheet talk"><p class="me">What’s left before we tag 0.4?</p><p class="who"><span class="agent-logo" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Codex</p><p>Two things. The arm64 build, which Claude is fixing in the terminal, and the changelog.</p><p>I can write the changelog while you wait.</p><p class="me">Go for it</p></div>
+        </div>
+        <p class="under">Run Claude Code in a terminal the way you always have, or use Diri’s own chat. They sit side by side.</p>
       </section>
 
-      <section class="rows" aria-label="Working with several agents">
-        <canvas class="scene strip" data-scene="build" aria-hidden="true"></canvas>
-        <section class="row" aria-labelledby="feature-tag"><div class="row-copy"><h3 id="feature-tag">Get a second opinion</h3><p>Type @Codex in a chat with Claude, and Codex reads the conversation and replies in it. Here it found a rounding bug that Claude had missed.</p></div><div class="mac tag"><picture><source srcset="/assets/app/mac-tag-light-786.webp 786w, /assets/app/mac-tag-light-1572.webp 1572w, /assets/app/mac-tag-light-2358.webp 2358w" sizes="(max-width: 640px) calc(137.4vw - 55px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-tag-dark-1572.webp" srcset="/assets/app/mac-tag-dark-786.webp 786w, /assets/app/mac-tag-dark-1572.webp 1572w, /assets/app/mac-tag-dark-2358.webp 2358w" sizes="(max-width: 640px) calc(137.4vw - 55px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" width="1572" height="1069" loading="lazy" decoding="async" alt="A chat where Codex reviews Claude’s change and Claude fixes what it found."></picture></div></section>
-        <section class="row" aria-labelledby="feature-split"><div class="row-copy"><h3 id="feature-split">Split up a big job</h3><p>Just ask. The agent starts a session for each part and checks the results when they finish. You can open any of them while they work.</p></div><div class="mac fan"><picture><source srcset="/assets/app/mac-fan-light-786.webp 786w, /assets/app/mac-fan-light-1572.webp 1572w, /assets/app/mac-fan-light-2358.webp 2358w" sizes="(max-width: 640px) calc(137.4vw - 55px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-fan-dark-1572.webp" srcset="/assets/app/mac-fan-dark-786.webp 786w, /assets/app/mac-fan-dark-1572.webp 1572w, /assets/app/mac-fan-dark-2358.webp 2358w" sizes="(max-width: 640px) calc(137.4vw - 55px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" width="1572" height="1069" loading="lazy" decoding="async" alt="Claude started three sessions for search, sync and settings. They sit under it in the sidebar."></picture></div></section>
-        <section class="row" aria-labelledby="feature-notes"><div class="row-copy"><h3 id="feature-notes">Notes next to the chat</h3><p>Keep the checklist where the work is happening. Agents can read a note too, and tick things off as they go.</p></div><div class="mac note"><picture><source srcset="/assets/app/mac-note-light-786.webp 786w, /assets/app/mac-note-light-1572.webp 1572w, /assets/app/mac-note-light-2358.webp 2358w" sizes="(max-width: 640px) calc(271.8vw - 109px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-note-dark-1572.webp" srcset="/assets/app/mac-note-dark-786.webp 786w, /assets/app/mac-note-dark-1572.webp 1572w, /assets/app/mac-note-dark-2358.webp 2358w" sizes="(max-width: 640px) calc(271.8vw - 109px), (max-width: 900px) calc(100vw - 64px), (max-width: 1263px) calc(69.2vw - 89px), 786px" width="1572" height="1069" loading="lazy" decoding="async" alt="A launch checklist open next to the chat it belongs to."></picture></div></section>
+      <section class="opinion" aria-labelledby="feature-tag">
+        <h2 id="feature-tag">Get a second opinion</h2>
+        <div class="turns" data-turns>
+          <p class="me"><b>@Codex</b> review the change</p>
+          <p><span class="agent-logo" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span><span>The rounding is right. But a 15% code can still put the cart a cent off.</span></p>
+          <p class="me"><b>@Claude</b> fix that</p>
+          <p class="claude"><span class="agent-logo" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Fixed. The cart and the invoice both come to $64.18.</span></p>
+        </div>
+        <p class="under">Tag another agent and it reads the chat, then answers in it.</p>
+      </section>
+
+      <section class="split-up" aria-labelledby="feature-split">
+        <div><h2 id="feature-split">Split up a big job</h2><p>Ask for it, and the agent starts a session for each part, then checks the results.</p></div>
+        <canvas class="scene" data-scene="build" aria-hidden="true"></canvas>
+        <div class="labels" aria-hidden="true"><span>Search</span><span>Sync</span><span>Settings</span></div>
+      </section>
+
+      <section class="notes" aria-labelledby="feature-notes">
+        <div class="note">
+          <h3>Launch checklist</h3>
+          <p>Everything that has to be true before the shop moves to the new checkout.</p>
+          <ul>
+            <li><button type="button" aria-pressed="true">One receipt per order</button></li>
+            <li><button type="button" aria-pressed="true">Cart and invoice agree to the cent</button></li>
+            <li><button type="button" aria-pressed="false" data-claude>Address book works with saved cards</button><span class="by"><span class="agent-logo" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span>Claude</span></li>
+            <li><button type="button" aria-pressed="false">Guest checkout keeps the cart after signing in</button></li>
+          </ul>
+        </div>
+        <div class="notes-copy"><h2 id="feature-notes">Notes your agents can read</h2><p>Write the list once. Agents tick things off as they finish them.</p></div>
       </section>
 
       <section class="more" aria-labelledby="more-title">
