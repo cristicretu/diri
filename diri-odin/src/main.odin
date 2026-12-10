@@ -1637,6 +1637,8 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 		if app.notes[slot].doc.updated_at > a.sort_ts {
 			a.sort_ts = app.notes[slot].doc.updated_at
 		}
+		a.parent_id_len = set_buf(a.parent_id_buf[:], app.notes[slot].doc.parent)
+		d1_notes_place(app)
 	}
 	tn := min(len(disp_title), len(a.title_buf))
 	copy(a.title_buf[:tn], disp_title[:tn])
@@ -1657,21 +1659,24 @@ hydrate_saved_notes_once :: proc(app: ^App_State) {
 		if app.agent_count >= MAX_AGENTS do break
 		if find_note_agent_by_id(app, s.id) >= 0 do continue
 		if !notes_hydrate_keep(&g_notes_closed, s) do continue // closed or blank (notes_closed.odin)
-		gidx := -1
-		if len(s.project_path) > 0 {
-			sp := strings.trim_right(s.project_path, "/")
-			for gi in 0 ..< app.group_count {
-				gp := strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/")
-				if len(gp) > 0 && gp == sp {
-					gidx = gi
-					break
-				}
-			}
-		}
-		if ni := create_note_session(app, gidx, s.id, note_title_is_default(s.title) ? NOTE_UNTITLED : s.title, false); ni >= 0 {
-			app.agents[ni].sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
+		if ni := create_note_session(app, note_group_for(app, s.project_path), s.id, note_title_is_default(s.title) ? NOTE_UNTITLED : s.title, false); ni >= 0 {
+			a := &app.agents[ni]
+			a.sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
+			a.parent_id_len = set_buf(a.parent_id_buf[:], s.parent)
+			if a.group < 0 do a.term_group_path_len = set_buf(a.term_group_path_buf[:], s.project_path) // its project may come later
 		}
 	}
+	d1_notes_place(app) // diri1_notes.odin
+}
+
+// The project a note belongs to, -1 when it isn't in the sidebar.
+note_group_for :: proc(app: ^App_State, path: string) -> int {
+	sp := strings.trim_right(path, "/")
+	if len(sp) == 0 do return -1
+	for gi in 0 ..< app.group_count {
+		if strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") == sp do return gi
+	}
+	return -1
 }
 
 create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "") -> int {

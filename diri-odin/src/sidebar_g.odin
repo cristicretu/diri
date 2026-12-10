@@ -675,11 +675,15 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.grp_len[g] = 0
 	}
 	s0 := int(c.sec_start[.Active])
+	g := -1
 	for k in s0 ..< s0 + int(c.sec_len[.Active]) {
-		g := app.agents[c.items[k].idx].group
-		if g < 0 || g >= MAX_GROUPS do continue
-		if c.grp_len[g] == 0 do c.grp_start[g] = i32(k)
-		c.grp_len[g] = i32(k) - c.grp_start[g] + 1
+		// A child is listed with its parent, so it counts for the parent's project, not for its own.
+		if c.items[k].depth == 0 {
+			g = app.agents[c.items[k].idx].group
+			if g < 0 || g >= MAX_GROUPS do g = -1
+			else if c.grp_len[g] == 0 do c.grp_start[g] = i32(k)
+		}
+		if g >= 0 do c.grp_len[g] += 1
 	}
 }
 

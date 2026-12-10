@@ -174,7 +174,6 @@ diri1_map_agent_kind :: proc(raw: string) -> (Tui_Agent_Kind, bool) {
 	return .Shell, false
 }
 
-@(private = "file")
 diri1_is_note_kind_value :: proc(v: json.Value) -> bool {
 	if s, is_s := v.(json.String); is_s {
 		return strings.to_lower(strings.trim_space(s), context.temp_allocator) == "note"
@@ -284,7 +283,6 @@ diri1_is_safe_path_component :: proc(s: string) -> bool {
 }
 
 // Normalizes Diri 1.0 DateMillis (milliseconds since 1970 as float or int) -> Unix seconds.
-@(private = "file")
 diri1_timestamp_to_unix_sec :: proc(obj: json.Object, keys: []string) -> i64 {
 	for key in keys {
 		v, ok := obj[key]
@@ -317,7 +315,6 @@ diri1_obj_first_str :: proc(obj: json.Object, keys: []string) -> string {
 }
 
 // Checks whether a Diri 1.0 SessionRecord JSON object represents an archived/deleted session.
-@(private = "file")
 diri1_session_is_archived :: proc(obj: json.Object) -> bool {
 	if json_obj_bool(obj, "archived", false) || json_obj_bool(obj, "deleted", false) {
 		return true

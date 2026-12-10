@@ -28,6 +28,7 @@ D1_Marker :: struct {
 	prefs:   bool,
 	layout:  bool,
 	window:  bool,
+	notes_rule: int, // which rule the notes came over by (diri1_notes.odin)
 	applied: map[string]string, // row key -> title Odin gave it (heap)
 	seen:    map[string]string, // hosts ("h:<id>") and notes ("n:<file>") brought over (diri1_auto.odin)
 	has_seen: bool,
@@ -72,6 +73,7 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 	m.prefs = json_obj_bool(o, "prefs", false)
 	m.layout = json_obj_bool(o, "layout", false)
 	m.window = json_obj_bool(o, "window", false)
+	m.notes_rule = json_obj_int(o, "notes", 0)
 	if t, tok := o["titles"].(json.Object); tok {
 		for k, tv in t do if s, sok := tv.(json.String); sok do m.applied[strings.clone(k)] = strings.clone(string(s))
 	}
@@ -85,7 +87,7 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 
 diri1_marker_json :: proc(m: ^D1_Marker, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"titles\":{{", m.prefs, m.layout, m.window)
+	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d,\"titles\":{{", m.prefs, m.layout, m.window, m.notes_rule)
 	first := true
 	for k, v in m.applied {
 		if !first do strings.write_byte(&sb, ',')
@@ -283,6 +285,11 @@ diri1_rest_tick :: proc(app: ^App_State) {
 		g_d1r.accounts_sent = true
 		accounts_client_import_diri1(&app.client)
 	}
+}
+
+// Ticked again in a replayed welcome after it had been off since launch.
+diri1_rest_turned_on :: proc() {
+	if g_d1r.started && !g_d1r.enabled do g_d1r.enabled, g_d1r.started = true, false
 }
 
 @(private = "file")

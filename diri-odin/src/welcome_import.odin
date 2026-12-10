@@ -261,19 +261,15 @@ wl_scan_herdr :: proc(p: ^Wl_Plan, home: string) {
 // importers: Diri 1.0 and herdr sessions go through apply_diri1_migration_scan (the herdr panes
 // as a synthetic scan), projects through add_or_select_project_folder. Both skip what is already
 // there, so replaying the welcome never duplicates anything. Hosts go through remote_add_host.
-// Notes are converted from markdown on a background thread into Odin's notes folder, once per
-// source file. Claude Code / Codex history is already indexed for search by search_index.odin;
+// Claude Code / Codex history is already indexed for search by search_index.odin;
 // this only starts a scan now instead of waiting for the next one. Nothing at the source changes.
 
 Wl_Import :: struct {
 	running:          bool,
 	waiting_for_scan: bool, // Done came before the scan finished, or before the first state sync
 	done_at:          f32,
-	notes_in_flight:  bool,
 	added:            int, // sessions, projects, hosts and notes added
 	shown:            f32, // seconds the line has been up after finishing
-	notes:            [dynamic]string, // markdown files to convert (owned)
-	notes_added:      int,
 }
 
 wl_import: Wl_Import
@@ -343,7 +339,17 @@ wl_import_run :: proc(app: ^App_State) {
 					if remote_host_index(h) < 0 && remote_add_host(h) >= 0 do wl_import.added += 1
 				}
 			}
-			for n in p.diri1_notes do append(&wl_import.notes, strings.clone(n))
+			// The notes come with the rest of 1.0 right after the welcome (diri1_notes.odin). A
+			// render or test has no such launch, so they are brought over here.
+			if wl.headless {
+				m := diri1_marker_parse(nil)
+				defer diri1_marker_destroy(&m)
+				notes: [dynamic]D1_Auto_Note
+				wl_import.added += d1_auto_notes(&m, p.diri1_dir, "", &notes)
+				d1_notes_apply(app, &notes)
+			} else {
+				diri1_rest_turned_on()
+			}
 			if home, hok := os.lookup_env("HOME", context.temp_allocator); hok && !wl.headless {
 				_ = diri1_prefs_apply(app, diri1_prefs_read(home, p.diri1_dir)) // diri1_prefs.odin: alerts, sounds, sidebar
 			}
@@ -369,13 +375,7 @@ wl_import_run :: proc(app: ^App_State) {
 
 	app.new_chat_group = prev_group
 	if app.client.connected do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
-	if len(wl_import.notes) > 0 && !wl.headless {
-		wl_import.notes_in_flight = true
-		diri_os_dispatch_async_bg(wl_notes_work, wl_notes_done, nil)
-	} else {
-		if len(wl_import.notes) > 0 do wl_import.notes_added = wl_import_notes(wl_import.notes[:], "")
-		wl_notes_finish()
-	}
+	wl_import.running = false
 }
 
 // At launch, after the first frame: herdr sessions again, if they were asked for.
@@ -434,118 +434,6 @@ wl_herdr_as_scan :: proc(p: ^Wl_Plan) -> Diri1_Migration_Scan {
 wl_herdr_source_id :: proc(h: ^Wl_Herdr_Pane) -> string {
 	key := fmt.tprintf("%s\x00%s\x00%s", h.workspace, h.cwd, h.label)
 	return fmt.aprintf("herdr:%16x", hash.fnv64a(transmute([]u8)key))
-}
-
-// Converts Diri 1.0 markdown notes into Odin notes. The id comes from the source file name, so a
-// second run finds the note already there and leaves it (and any edits made since) alone.
-wl_import_notes :: proc(paths: []string, dir: string) -> int {
-	added := 0
-	for path in paths {
-		if fp, ok := note_file_path(wl_note_id(path), dir); !ok || os.exists(fp) do continue
-		if wl_note_convert(path, dir) do added += 1
-	}
-	return added
-}
-
-// Odin's id for a Diri 1.0 note file.
-wl_note_id :: proc(path: string) -> string {
-	stem := strings.trim_suffix(path[strings.last_index_byte(path, '/') + 1:], ".md")
-	idb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&idb, "diri1-")
-	for i in 0 ..< len(stem) {
-		b := stem[i]
-		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
-		strings.write_byte(&idb, ok ? b : '-')
-	}
-	id := strings.to_string(idb)
-	if len(id) > 120 do id = id[:120]
-	return id
-}
-
-// Writes (or replaces) Odin's copy of the note.
-wl_note_convert :: proc(path: string, dir: string) -> bool {
-	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil || len(data) > 4 << 20 do return false
-	md := string(data)
-	title := strings.trim_suffix(path[strings.last_index_byte(path, '/') + 1:], ".md")
-	if strings.has_prefix(md, "# ") {
-		nl := strings.index_byte(md, '\n')
-		title = strings.trim_space(md[2:nl < 0 ? len(md) : nl])
-		md = nl < 0 ? "" : md[nl + 1:]
-	}
-	md = wl_note_pictures(path, md, dir)
-	doc: Note_Doc
-	note_doc_init(&doc, wl_note_id(path), title, "")
-	defer note_doc_destroy(&doc)
-	note_doc_from_markdown(&doc, md)
-	if !note_doc_save(&doc, dir) do return false
-	// Saving dates a note now; this one was last edited in 1.0.
-	fp, _ := note_file_path(doc.id, dir)
-	if fi, serr := os.stat(path, context.temp_allocator); serr == nil {
-		doc.updated_at = time.to_unix_seconds(fi.modification_time)
-		doc.created_at = min(doc.created_at, doc.updated_at)
-		sb := strings.builder_make(context.temp_allocator)
-		note_doc_to_json(&sb, &doc)
-		body := strings.to_string(sb)
-		return diri_atomic_write_file(strings.clone_to_cstring(fp, context.temp_allocator), raw_data(body), i32(len(body))) == 0
-	}
-	return true
-}
-
-// Pictures pasted into a 1.0 note are files next to it ("assets/<note>/<hash>.png"). Odin's notes
-// show no pictures: the files are copied beside Odin's note and the line names the copy.
-@(private = "file")
-wl_note_pictures :: proc(path, md, dir: string) -> string {
-	if !strings.contains(md, "](assets/") do return md
-	from := path[:strings.last_index_byte(path, '/')]
-	to := fmt.tprintf("%s/diri1-assets", note_resolve_dir(dir))
-	sb := strings.builder_make(0, len(md) + 256, context.temp_allocator)
-	rest := md
-	for {
-		k := strings.index(rest, "](assets/")
-		if k < 0 do break
-		strings.write_string(&sb, rest[:k + 2])
-		rest = rest[k + 2:]
-		end := strings.index_byte(rest, ')')
-		if end < 0 do break
-		rel := rest[len("assets/"):end]
-		src := fmt.tprintf("%s/assets/%s", from, rel)
-		slash := strings.index_byte(rel, '/')
-		if !strings.contains(rel, "..") && slash > 0 {
-			dst := fmt.tprintf("%s/%s", to, rel)
-			_ = os.make_directory_all(fmt.tprintf("%s/%s", to, rel[:slash]))
-			if pic, perr := os.read_entire_file_from_path(src, context.temp_allocator); perr == nil && len(pic) <= 32 << 20 && os.write_entire_file(dst, pic) == nil {
-				strings.write_string(&sb, dst)
-				rest = rest[end:]
-			}
-		}
-	}
-	strings.write_string(&sb, rest)
-	return strings.to_string(sb)
-}
-
-@(private = "file")
-wl_notes_work :: proc "c" (_: rawptr) {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	wl_import.notes_added = wl_import_notes(wl_import.notes[:], "")
-}
-
-@(private = "file")
-wl_notes_done :: proc "c" (_: rawptr) {
-	context = runtime.default_context()
-	wl_import.notes_in_flight = false
-	wl_notes_finish()
-	diri_os_request_render()
-}
-
-@(private = "file")
-wl_notes_finish :: proc() {
-	wl_import.added += wl_import.notes_added
-	for n in wl_import.notes do delete(n)
-	delete(wl_import.notes)
-	wl_import.notes = nil
-	wl_import.running = false
 }
 
 // The quiet line at the bottom of the window while imports run, and for a few seconds after.

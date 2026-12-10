@@ -376,8 +376,12 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
 
+@(thread_local)
+g_test_data_dir: string // one test's own ~/.diri-odin; only read in tests
+
 diri_data_dir :: proc(allocator := context.allocator) -> string {
 	when ODIN_TEST { // tests never touch the person's ~/.diri-odin (MCP configs, journal, state)
+		if len(g_test_data_dir) > 0 do return strings.clone(g_test_data_dir, allocator)
 		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 		return fmt.aprintf("%s/diri-odin-test-data", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
 	}
