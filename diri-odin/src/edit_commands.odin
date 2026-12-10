@@ -30,6 +30,7 @@ Edit_Surface :: enum u8 {
 	None,          // an overlay without a text field (settings, menus)
 	Composer,
 	Cmd_Palette,
+	Project_Filter, // the new-chat project menu (project_picker.odin)
 	Ask_Other,
 	Approval_Edit,
 	Browser_URL,
@@ -82,6 +83,7 @@ edit_cmd_from_key :: proc(key: Key_Code, mods: u32) -> Edit_Cmd {
 
 edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.cmd_menu_open && f.focused_id == ID_CMD_INPUT do return .Cmd_Palette
+	if f.overlay_count > 0 && f.focused_id == ID_PROJECT_FILTER do return .Project_Filter
 	if f.overlay_count > 0 do return .None
 	if f.focused_id == ID_ASK_OTHER_INPUT do return .Ask_Other
 	if f.approval_editing do return .Approval_Edit
@@ -360,6 +362,7 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	#partial switch surface {
 	case .Composer:      return &app.composer_field, i64(app.active_agent), true
 	case .Cmd_Palette:   return &app.cmd_field, 0, false
+	case .Project_Filter: return &g_pp.field, 0, false
 	case .Ask_Other:     return &app.ask_q.other_field, 0, false
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:

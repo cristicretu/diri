@@ -99,8 +99,8 @@ test_idle_app_draws_nothing_once_settled :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer {
 		diri_os_wake_owner_only(false)
 		context.allocator = runtime.default_allocator()
@@ -133,8 +133,8 @@ test_idle_working_thread_ticks_once_a_second :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer {
 		diri_os_wake_owner_only(false)
 		context.allocator = runtime.default_allocator()

@@ -88,8 +88,8 @@ wl_test_first_run_only_for_fresh_installs :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer welcome_release() // the scan was made with this test's allocator
 	home := wl_test_home("first-run")
 	defer { wl_remove_tree(home); delete(home) }
@@ -151,8 +151,8 @@ wl_test_choices_apply_live_and_persist :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer welcome_release() // the scan was made with this test's allocator
 	home := wl_test_home("choices")
 	defer { wl_remove_tree(home); delete(home) }
@@ -218,8 +218,8 @@ wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer welcome_release() // the scan was made with this test's allocator
 	home := wl_test_home("import")
 	defer { wl_remove_tree(home); delete(home) }
@@ -282,8 +282,8 @@ wl_test_replay_from_help_menu :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // these swap HOME and app-wide state: one at a time, never beside the terminal service
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	// app_frame runs in the default context, so the welcome it opened is freed there too.
 	defer {
 		context.allocator = runtime.default_allocator()

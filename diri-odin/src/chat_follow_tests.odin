@@ -156,8 +156,8 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator() // app state lives across frames
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	home := fmt.aprintf("%s/../build/test-homes/chat-follow-%d", #directory, os.get_pid())
 	wl_remove_tree(home)
 	_ = os.make_directory_all(home)

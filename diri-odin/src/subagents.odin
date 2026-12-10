@@ -682,7 +682,7 @@ subagents_draw :: proc(
 			mid := cy + SUB_ROW_H * 0.5
 			switch st {
 			case .Running:
-				draw_matrix_loader(dl, x + 7.0, mid, g_app.elapsed_sec, th.text_secondary, 1.8, 1.3)
+				draw_working_mark(dl, x + 7.0, mid, g_app.elapsed_sec, th.text_secondary)
 				animating = true
 			case .Done:
 				draw_ui_icon(dl, .Check, x + 7.0, mid, 11.5, th.text_muted)

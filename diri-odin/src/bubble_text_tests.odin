@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/json"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // A long pasted prompt shaped like the owner's: a paragraph, then markdown headings and lists.
@@ -29,6 +30,8 @@ bt_fixture :: proc() -> string {
 
 @(test)
 test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	if !diri_os_headless_init(2.0, 1.0) do return
 	text := bt_fixture()
