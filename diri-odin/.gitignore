@@ -1,3 +1,4 @@
 build/
 cua/build/
 src/platform_macos.a
+__pycache__/
