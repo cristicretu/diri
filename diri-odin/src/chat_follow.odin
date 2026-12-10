@@ -26,6 +26,7 @@ Chat_Follow :: struct {
 	send_base:     int, // messages in the thread when the person pressed send
 	send_at:       time.Tick,
 	spring_was_on: bool,
+	hold:          bool, // a row was opened or closed this frame: decide about following after layout
 }
 
 chat_follow_distance :: #force_inline proc(offset, content_h, vp_h: f32) -> f32 {
@@ -83,6 +84,15 @@ chat_follow_on_scrollbar_release :: proc(app: ^App_State, was_dragging: bool, vp
 	app.follow_chat_bottom = chat_follow_near_bottom(app.chat_scroll.offset, app.chat_scroll.content_h, vp_h)
 }
 
+// The person opened or closed a row in the chat. The row stays under the pointer and the chat grows
+// below it; following resumes only if the end is still in view once the new height is known.
+chat_follow_hold :: proc(app: ^App_State) {
+	app.chat_follow.hold = true
+	app.follow_chat_bottom = false
+	app.auto_scroll_chat = false
+	app.msg_scroller.scroll_target_active = false
+}
+
 // Switching to a chat: its own position, still following if it was, or the end for a new one.
 chat_follow_restore :: proc(app: ^App_State, a: ^Agent_Thread) {
 	chat_follow_cancel_send(app)
@@ -112,6 +122,10 @@ chat_follow_frame :: proc(app: ^App_State, a: ^Agent_Thread, tid: string, msg_co
 			app.msg_scroller.scroll_target_active = false
 			if msg_count > cf.send_base do cf.send_active = false // the new message is laid out in content_h
 		}
+	}
+	if cf.hold {
+		cf.hold = false
+		if !cf.send_active do app.follow_chat_bottom = chat_follow_near_bottom(sa.offset, sa.content_h, vp_h)
 	}
 	moved := false
 	if app.msg_scroller.scroll_target_active {

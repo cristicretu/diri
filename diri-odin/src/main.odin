@@ -4154,43 +4154,10 @@ app_frame :: proc "c" (
 		for ei in 0 ..< event_count {
 			if events[ei].kind == .Mouse_Down { has_click = true; break }
 		}
-		if !active_no_composer && has_click {
-		cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
-		if active_live != nil {
-			th_tmp := theme_current(&g_app)
-			for &m, mi in active_live.messages {
-				if m.from_user {
-					u_att_h, u_bub_h, _, _ := chat_user_block_h(&m, col_w, sm.body_pt) // msg_header.odin
-					cy += u_att_h + u_bub_h + USER_TURN_GAP
-				} else {
-					cy += chat_reply_pre_h(&m, reply_head_kind(active_live.messages[:], mi, active_live.model_id), len(m.steps) > 0)
-					if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
-						cy += 26.0
-					}
-					ps_n := len(subagents_parent_steps(&m, active_live.id, mi)) // subagents.odin
-					if ps_n > 0 {
-						is_last := (mi == len(active_live.messages) - 1)
-						is_open := msg_steps_is_open(&m, active_live.running && is_last)
-						sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
-						cy += sh + 10.0
-					}
-					cy += subagents_height(&m, active_live.id, mi, col_x, cy, col_w, thread_subagents_live(active_live, mi), &th_tmp)
-					if len(m.text) > 0 {
-						is_streaming_msg := active_live.running && (mi == len(active_live.messages) - 1)
-						cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, col_x, cy, col_w, sm, &th_tmp, false, "", "", 0, 0, true) + 8.0
-					}
-					cy += ask_answered_rows(nil, &m, col_x, cy, col_w, &th_tmp, .EN) // ask_ui.odin
-					cy += reply_meta_h(active_live.running && mi == len(active_live.messages) - 1)
-				}
-			}
-			if active_live.running {
-				cy += 34.0
-			}
-			cy += limit_banner_h(active_live) // usage_limit.odin
-			if len(active_live.last_error) > 0 {
-				cy += 42.0
-			}
-		} else {
+		// Hit rects of the built-in sample chat only. Never the height or the offset: those come from the
+		// drawn frame, and a second estimate here made the chat jump on every click.
+		if !active_no_composer && has_click && active_live == nil {
+			cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
 			for mi in 0 ..< a.msg_count {
 				m := &a.msgs[mi]
 				txt := msg_text(m, g_app.locale)
@@ -4232,18 +4199,6 @@ app_frame :: proc "c" (
 					}
 				}
 			}
-			if a.is_thinking {
-				cy += 32.0
-			}
-		}
-		g_app.chat_scroll.content_h = (cy + g_app.chat_scroll.offset) - chat_vp.y + 12.0
-		max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-		if g_app.auto_scroll_chat {
-			g_app.chat_scroll.offset = max_off
-			g_app.auto_scroll_chat = false
-		} else {
-			g_app.chat_scroll.offset = clamp(g_app.chat_scroll.offset, 0.0, max_off)
-		}
 		}
 	}
 
@@ -5942,7 +5897,7 @@ app_frame :: proc "c" (
 								cur_open := msg_steps_is_open(ms, active_live.running && is_last)
 								ms.steps_user_toggled = true
 								ms.steps_expanded = !cur_open
-								g_app.chat_scroll.content_h = 0
+								chat_follow_hold(&g_app)
 								handled_chat = true
 							}
 							break
@@ -5950,7 +5905,7 @@ app_frame :: proc "c" (
 					}
 				}
 				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
-					g_app.chat_scroll.content_h = 0
+					chat_follow_hold(&g_app)
 					handled_chat = true
 				}
 				// 2c. Clickable iMessage cross-agent reply quote bar -> jump to indented child session!
@@ -6209,7 +6164,7 @@ app_frame :: proc "c" (
 			a.has_saved_scroll = true
 		}
 		// Smooth top/bottom edge auto-scroll while dragging chat text selection!
-		if g_app.words_sel.dragging && !is_home && !active_no_composer {
+		if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
 			vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
 			if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
 			if vel != 0.0 {
@@ -6826,11 +6781,9 @@ app_frame :: proc "c" (
 								if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 									paired = active_live.messages[mi + 1].text
 								}
-								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, true, "You", m.text, paired)
+								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, m.text, paired)
 							} else {
 								if m_live && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
-								mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
-								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, false, mspec.label, m.text)
 							}
 							cy += ce.total_h
 							continue
@@ -6868,7 +6821,7 @@ app_frame :: proc "c" (
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 								paired = active_live.messages[mi + 1].text
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, true, "You", m.text, paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, m.text, paired)
 						} else {
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
@@ -6942,7 +6895,6 @@ app_frame :: proc "c" (
 							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
 							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
 							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, mspec.label, m.text)
 						}
 					}
 					if active_live.running && !last_had_steps && !grp_inline {
@@ -7012,7 +6964,7 @@ app_frame :: proc "c" (
 							draw_text_wrapped(&dl, txt, br.x + 14, br.y + 9, max(40, br.w - 28), sm.body_pt, 20.0, th.text, .Regular)
 							cy += bh + 16.0
 							paired := (mi + 1 < a.msg_count && !a.msgs[mi + 1].from_user) ? msg_text(&a.msgs[mi + 1], g_app.locale) : ""
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, true, "You", txt, paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, txt, paired)
 						} else {
 							if mi == 1 && a.has_demo_ui {
 								sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
@@ -7044,7 +6996,6 @@ app_frame :: proc "c" (
 								)
 								cy += aq_h + 16.0
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, max(24.0, cy - msg_y_start), false, cur_model.label, txt)
 						}
 					}
 					if a.is_thinking {

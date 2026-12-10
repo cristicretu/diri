@@ -11,35 +11,43 @@ import "core:testing"
 //   - https://beui.dev/components/agents/message-scroller
 //
 // Features:
-//   - Compact right-edge navigation ticks with per-tick spring hover pyramid
+//   - Compact right-edge ticks, one per prompt and at most MSG_RAIL_MARKS, with per-tick spring hover pyramid
 //     (exact distance falloff: 1.00 / 0.68 / 0.44 / 0.25, right-aligned origin)
 //   - Floating destination preview card gliding smoothly along Y (`layoutId` spring)
 //     with smart word-boundary truncation (56-char title + 88-char 2-line preview)
-//   - Click OR vertical drag-scrubbing to smoothly spring-scroll directly to any message
+//   - Click OR vertical drag-scrubbing to smoothly spring-scroll directly to any prompt
 //   - Reader-aware live-edge tracking + instant intent-based release on user scroll
 //   - Floating circular Jump-to-Latest (`↓`) pill that rises in when scrolled away
 
-MSG_RAIL_MAX :: 64
+// The rail lists what the person asked, one entry per prompt, and never draws more than
+// MSG_RAIL_MARKS ticks: in a longer chat neighbouring prompts share one (as T3 Code does), so
+// the rail stays short and every prompt is still a hover or drag away.
+MSG_RAIL_MARKS :: 20
+MSG_RAIL_STEP :: f32(14.0)
+MSG_RAIL_STEP_MIN :: f32(6.0)
 MSG_PREVIEW_TITLE_LIMIT :: 56
 MSG_PREVIEW_DESC_LIMIT :: 88
 MSG_FOLLOW_THRESHOLD :: f32(32.0) // about one and a half body lines: within this of the end, the chat follows new output (chat_follow.odin)
 
 Msg_Rail_Item :: struct {
-	msg_idx:    int,
-	y_doc:      f32,
-	h_doc:      f32,
-	from_user:  bool,
-	role_buf:   [32]u8,
-	role_len:   int,
-	label_buf:  [128]u8,
-	label_len:  int,
-	desc_buf:   [192]u8,
-	desc_len:   int,
+	msg_idx: int,
+	y_doc:   f32,
+	h_doc:   f32,
+	text:    string, // the prompt and its reply: borrowed from the thread, valid in the frame that recorded them
+	reply:   string,
+}
+
+// The hover card's two lines, built only for the prompt it shows.
+Msg_Rail_Preview :: struct {
+	label_buf: [128]u8,
+	label_len: int,
+	desc_buf:  [192]u8,
+	desc_len:  int,
 }
 
 Message_Scroller_State :: struct {
-	items:                [MSG_RAIL_MAX]Msg_Rail_Item,
-	item_count:           int,
+	items:                [dynamic]Msg_Rail_Item,
+	mark_count:           int, // ticks drawn: at most MSG_RAIL_MARKS
 	active_idx:           int,
 	hovered_idx:          int,
 	last_hovered_idx:     int,
@@ -54,7 +62,7 @@ Message_Scroller_State :: struct {
 
 	// Motion springs (60 FPS smooth when active, 0 Hz idle when settled!)
 	rail_vis_sp:          Spring,
-	tick_scale_sp:        [MSG_RAIL_MAX]Spring,
+	tick_scale_sp:        [MSG_RAIL_MARKS]Spring,
 	ticks_initialized:    bool,
 	card_vis_sp:          Spring,
 	card_y_sp:            Spring,
@@ -71,12 +79,15 @@ Message_Scroller_State :: struct {
 }
 
 msg_scroller_reset :: proc(ms: ^Message_Scroller_State) {
+	items := ms.items
+	clear(&items)
 	ms^ = Message_Scroller_State{
+		items            = items,
 		hovered_idx      = -1,
 		last_hovered_idx = -1,
 		at_live_edge     = true,
 	}
-	for i in 0 ..< MSG_RAIL_MAX {
+	for i in 0 ..< MSG_RAIL_MARKS {
 		ms.tick_scale_sp[i] = spring_init(0.25)
 	}
 	ms.ticks_initialized = true
@@ -84,7 +95,7 @@ msg_scroller_reset :: proc(ms: ^Message_Scroller_State) {
 
 msg_scroller_begin_frame :: proc(ms: ^Message_Scroller_State) {
 	if !ms.ticks_initialized {
-		for i in 0 ..< MSG_RAIL_MAX {
+		for i in 0 ..< MSG_RAIL_MARKS {
 			ms.tick_scale_sp[i] = spring_init(0.25)
 		}
 		ms.ticks_initialized = true
@@ -92,7 +103,7 @@ msg_scroller_begin_frame :: proc(ms: ^Message_Scroller_State) {
 		ms.last_hovered_idx = -1
 		ms.at_live_edge = true
 	}
-	ms.item_count = 0
+	clear(&ms.items)
 }
 
 // Collapses consecutive whitespace/newlines into single spaces for crisp preview lines.
@@ -158,77 +169,46 @@ msg_scroller_truncate :: proc(clean: string, limit: int, out_buf: []u8) -> int {
 	return cut
 }
 
-// Builds preview (label + optional description) for one message following beui.dev's exact logic:
-// - If text <= 56 chars: label = text; description = paired assistant reply (if user message).
-// - If text > 56 chars: label = word-truncated first 56 chars + "…";
-//   description = paired assistant reply (for user) OR remainder of text (for assistant).
-msg_scroller_record_item :: proc(
-	ms: ^Message_Scroller_State,
-	msg_idx: int,
-	y_doc, h_doc: f32,
-	from_user: bool,
-	role_label: string,
-	raw_text: string,
-	paired_reply: string = "",
-) {
-	if ms.item_count >= MSG_RAIL_MAX do return
+msg_scroller_record_item :: proc(ms: ^Message_Scroller_State, msg_idx: int, y_doc, h_doc: f32, text, reply: string) {
+	append(&ms.items, Msg_Rail_Item{msg_idx = msg_idx, y_doc = y_doc, h_doc = h_doc, text = text, reply = reply})
+}
 
-	item := &ms.items[ms.item_count]
-	item^ = Msg_Rail_Item{
-		msg_idx   = msg_idx,
-		y_doc     = y_doc,
-		h_doc     = h_doc,
-		from_user = from_user,
-	}
-
-	rn := min(len(role_label), len(item.role_buf))
-	if rn > 0 do copy(item.role_buf[:rn], role_label[:rn])
-	item.role_len = rn
-
-	clean_buf: [512]u8
-	cn := collapse_whitespace_into(raw_text, clean_buf[:])
-	clean := string(clean_buf[:cn])
-
-	reply_buf: [512]u8
-	rpn := collapse_whitespace_into(paired_reply, reply_buf[:])
-	reply_clean := string(reply_buf[:rpn])
-
-	if len(clean) == 0 {
-		fallback := from_user ? "Message" : (len(role_label) > 0 ? role_label : "Response")
-		fn := min(len(fallback), len(item.label_buf))
-		copy(item.label_buf[:fn], fallback[:fn])
-		item.label_len = fn
-		if len(reply_clean) > 0 {
-			item.desc_len = msg_scroller_truncate(reply_clean, MSG_PREVIEW_DESC_LIMIT, item.desc_buf[:])
-		}
-	} else if len(clean) <= MSG_PREVIEW_TITLE_LIMIT {
-		item.label_len = msg_scroller_truncate(clean, MSG_PREVIEW_TITLE_LIMIT, item.label_buf[:])
-		if len(reply_clean) > 0 {
-			item.desc_len = msg_scroller_truncate(reply_clean, MSG_PREVIEW_DESC_LIMIT, item.desc_buf[:])
-		}
-	} else {
-		item.label_len = msg_scroller_truncate(clean, MSG_PREVIEW_TITLE_LIMIT, item.label_buf[:])
-		if len(reply_clean) > 0 {
-			item.desc_len = msg_scroller_truncate(reply_clean, MSG_PREVIEW_DESC_LIMIT, item.desc_buf[:])
-		} else {
-			// Take remainder past title cut for 2-line description
-			cut := min(MSG_PREVIEW_TITLE_LIMIT, len(clean))
-			for cut > 0 && (clean[cut] & 0xC0) == 0x80 do cut -= 1
-			min_b := (MSG_PREVIEW_TITLE_LIMIT * 65) / 100
-			for k := cut - 1; k >= min_b; k -= 1 {
-				if clean[k] == ' ' {
-					cut = k + 1
-					break
-				}
-			}
-			rem := strings.trim_left_space(clean[min(cut, len(clean)):])
-			if len(rem) > 0 {
-				item.desc_len = msg_scroller_truncate(rem, MSG_PREVIEW_DESC_LIMIT, item.desc_buf[:])
+// The prompt (cut at a word) over the start of its reply; with no reply yet, over the rest of
+// a long prompt.
+msg_rail_preview :: proc(it: ^Msg_Rail_Item) -> (p: Msg_Rail_Preview) {
+	clean_buf, reply_buf: [512]u8
+	clean := string(clean_buf[:collapse_whitespace_into(it.text, clean_buf[:])])
+	reply := string(reply_buf[:collapse_whitespace_into(it.reply, reply_buf[:])])
+	if len(clean) == 0 do clean = "Message"
+	p.label_len = msg_scroller_truncate(clean, MSG_PREVIEW_TITLE_LIMIT, p.label_buf[:])
+	if len(reply) > 0 {
+		p.desc_len = msg_scroller_truncate(reply, MSG_PREVIEW_DESC_LIMIT, p.desc_buf[:])
+	} else if len(clean) > MSG_PREVIEW_TITLE_LIMIT {
+		cut := MSG_PREVIEW_TITLE_LIMIT
+		for cut > 0 && (clean[cut] & 0xC0) == 0x80 do cut -= 1
+		min_b := (MSG_PREVIEW_TITLE_LIMIT * 65) / 100
+		for k := cut - 1; k >= min_b; k -= 1 {
+			if clean[k] == ' ' {
+				cut = k + 1
+				break
 			}
 		}
+		rem := strings.trim_left_space(clean[cut:])
+		if len(rem) > 0 do p.desc_len = msg_scroller_truncate(rem, MSG_PREVIEW_DESC_LIMIT, p.desc_buf[:])
 	}
+	return
+}
 
-	ms.item_count += 1
+// Ticks for `n` prompts in a rail `avail_h` tall.
+msg_rail_mark_count :: proc(n: int, avail_h: f32) -> int {
+	if n <= 1 do return n
+	return min(n, MSG_RAIL_MARKS, max(2, int(avail_h / MSG_RAIL_STEP_MIN)))
+}
+
+// The tick nearest the prompt's own place on the rail, and back.
+msg_rail_mark_of_item :: proc(item, n, marks: int) -> int {
+	if item < 0 || marks >= n || n <= 1 do return item
+	return int(math.round(f32(item) / f32(n - 1) * f32(marks - 1)))
 }
 
 // Exact beui.dev hover pyramid scale falloff by index distance from displayed tick
@@ -243,26 +223,17 @@ msg_rail_tick_target_scale :: proc(idx, displayed_idx: int) -> f32 {
 	}
 }
 
-// Reader-aware active message calculation (top edge -> first, live edge -> last, else nearest viewport center!)
+// The prompt being read: the first one in view, else the one whose reply fills the view.
 msg_scroller_compute_active :: proc(ms: ^Message_Scroller_State, scroll_off, content_h, vp_h: f32) -> int {
-	if ms.item_count <= 0 do return -1
+	if len(ms.items) == 0 do return -1
 	if scroll_off <= MSG_FOLLOW_THRESHOLD do return 0
-	dist_end := content_h - scroll_off - vp_h
-	if dist_end <= MSG_FOLLOW_THRESHOLD do return ms.item_count - 1
-
-	vp_center := scroll_off + vp_h * 0.5
-	best := 0
-	best_dist := f32(1e30)
-	for i in 0 ..< ms.item_count {
-		it := &ms.items[i]
-		mid := it.y_doc + it.h_doc * 0.5
-		d := abs(mid - vp_center)
-		if d < best_dist {
-			best_dist = d
-			best = i
-		}
+	if content_h - scroll_off - vp_h <= MSG_FOLLOW_THRESHOLD do return len(ms.items) - 1
+	before := 0
+	for it, i in ms.items {
+		if it.y_doc >= scroll_off - 1.0 do return it.y_doc < scroll_off + vp_h ? i : before
+		before = i
 	}
-	return best
+	return before
 }
 
 // Programmatic jump to a specific rail item (smooth critically-damped spring scroll!)
@@ -272,19 +243,19 @@ msg_scroller_jump_to_item :: proc(
 	cur_scroll_off, content_h, vp_h: f32,
 	auto_scroll: ^bool,
 ) {
-	if item_idx < 0 || item_idx >= ms.item_count do return
+	if item_idx < 0 || item_idx >= len(ms.items) do return
 	max_off := max(0.0, content_h - vp_h)
-	is_last := (item_idx == ms.item_count - 1)
-	target := is_last ? max_off : clamp(ms.items[item_idx].y_doc - 16.0, 0.0, max_off)
+	target := clamp(ms.items[item_idx].y_doc - 16.0, 0.0, max_off)
+	at_end := target >= max_off - 0.5 // the prompt is on the last screen
 	ms.active_idx = item_idx
 	ms.scroll_target_active = true
 	ms.scroll_target_y = target
 	ms.scroll_anim_sp = spring_init(cur_scroll_off)
 	ms.scroll_anim_sp.target = target
-	ms.at_live_edge = is_last
-	ms.to_end = is_last
+	ms.at_live_edge = at_end
+	ms.to_end = at_end
 	if auto_scroll != nil {
-		auto_scroll^ = is_last
+		auto_scroll^ = at_end
 	}
 }
 
@@ -300,7 +271,7 @@ msg_scroller_jump_to_latest :: proc(
 	ms.scroll_anim_sp.target = max_off
 	ms.at_live_edge = true
 	ms.to_end = true
-	if ms.item_count > 0 do ms.active_idx = ms.item_count - 1
+	if len(ms.items) > 0 do ms.active_idx = len(ms.items) - 1
 	if auto_scroll != nil {
 		auto_scroll^ = true
 	}
@@ -335,20 +306,20 @@ msg_scroller_step_scroll :: proc(
 
 // Computes exact right-edge rail geometry inside `vp`
 msg_scroller_layout :: proc(ms: ^Message_Scroller_State, vp: Rect, content_h: f32) {
-	ms.overflowing = (content_h > vp.h + 1.0) && (ms.item_count > 1)
-	if ms.item_count <= 0 {
+	ms.overflowing = (content_h > vp.h + 1.0) && (len(ms.items) > 1)
+	avail_h := max(40.0, vp.h - 64.0)
+	ms.mark_count = msg_rail_mark_count(len(ms.items), avail_h)
+	if ms.mark_count <= 0 {
 		ms.rail_rect = {}
-		ms.tick_step = 14.0
+		ms.tick_step = MSG_RAIL_STEP
 		ms.tick_y0 = vp.y + vp.h * 0.5
 	} else {
-		avail_h := max(40.0, vp.h - 64.0)
-		step := min(f32(14.0), avail_h / f32(ms.item_count))
-		step = max(step, 6.0)
-		total_h := f32(ms.item_count) * step
+		step := clamp(avail_h / f32(ms.mark_count), MSG_RAIL_STEP_MIN, MSG_RAIL_STEP)
+		total_h := f32(ms.mark_count) * step
 		y0 := vp.y + (vp.h - total_h) * 0.5
 		ms.tick_step = step
 		ms.tick_y0 = y0
-		// Generous 30pt wide hit column pinned to right edge of chat viewport (beui.dev: right-1 w-7)
+		// A 30 pt wide column to aim at, against the right edge of the chat
 		ms.rail_rect = Rect{vp.x + vp.w - 32.0, y0 - 8.0, 30.0, total_h + 16.0}
 	}
 
@@ -362,11 +333,14 @@ msg_scroller_layout :: proc(ms: ^Message_Scroller_State, vp: Rect, content_h: f3
 	}
 }
 
-// Hit-tests pointer Y against rail ticks
-msg_scroller_tick_at_y :: proc(ms: ^Message_Scroller_State, my: f32) -> int {
-	if ms.item_count <= 0 || ms.tick_step <= 0.1 do return -1
-	idx := int(math.floor((my - ms.tick_y0) / ms.tick_step))
-	return clamp(idx, 0, ms.item_count - 1)
+// The prompt at pointer Y. Ticks that stand for several prompts split their height between them.
+msg_scroller_item_at_y :: proc(ms: ^Message_Scroller_State, my: f32) -> int {
+	n := len(ms.items)
+	if n == 0 || ms.tick_step <= 0.1 do return -1
+	pos := (my - ms.tick_y0) / ms.tick_step
+	if ms.mark_count >= n do return clamp(int(math.floor(pos)), 0, n - 1)
+	prog := (pos - 0.5) / f32(ms.mark_count - 1)
+	return clamp(int(math.round(prog * f32(n - 1))), 0, n - 1)
 }
 
 // Handles pointer down / move / up on Preview Rail & Jump-to-Latest button.
@@ -393,7 +367,7 @@ msg_scroller_handle_event :: proc(
 		}
 		// 2. Preview Rail tick click / start scrub!
 		if ms.overflowing && rect_contains(ms.rail_rect, ev.x, ev.y) {
-			idx := msg_scroller_tick_at_y(ms, ev.y)
+			idx := msg_scroller_item_at_y(ms, ev.y)
 			if idx >= 0 {
 				ms.hovered_idx = idx
 				ms.last_hovered_idx = idx
@@ -404,7 +378,7 @@ msg_scroller_handle_event :: proc(
 		}
 	} else if ev.kind == .Mouse_Move {
 		if ms.scrubbing && ms.overflowing {
-			idx := msg_scroller_tick_at_y(ms, ev.y)
+			idx := msg_scroller_item_at_y(ms, ev.y)
 			if idx >= 0 && idx != ms.hovered_idx {
 				ms.hovered_idx = idx
 				ms.last_hovered_idx = idx
@@ -444,7 +418,7 @@ draw_message_scroller_overlay :: proc(
 
 	// Detect hover over rail ticks & jump button
 	if !blocked && ms.overflowing && (ms.scrubbing || rect_contains(ms.rail_rect, mx, my)) {
-		idx := msg_scroller_tick_at_y(ms, my)
+		idx := msg_scroller_item_at_y(ms, my)
 		ms.hovered_idx = idx
 		if idx >= 0 {
 			ms.last_hovered_idx = idx
@@ -466,20 +440,22 @@ draw_message_scroller_overlay :: proc(
 
 	// 1. Codex-style Preview Rail (right-edge hover pyramid + gliding preview card!)
 	rail_alpha := clamp(ms.rail_vis_sp.value, 0.0, 1.0)
-	if rail_alpha > 0.01 && ms.item_count > 1 {
-		displayed_idx := (ms.hovered_idx >= 0) ? ms.hovered_idx : ms.active_idx
+	if rail_alpha > 0.01 && len(ms.items) > 1 {
+		n_items := len(ms.items)
+		active_mark := msg_rail_mark_of_item(ms.active_idx, n_items, ms.mark_count)
+		shown_mark := ms.hovered_idx >= 0 ? msg_rail_mark_of_item(ms.hovered_idx, n_items, ms.mark_count) : active_mark
 		max_tick_w: f32 = 18.0
 		tick_right_x := vp.x + vp.w - 10.0
 
-		for i in 0 ..< ms.item_count {
-			ms.tick_scale_sp[i].target = msg_rail_tick_target_scale(i, displayed_idx)
+		for i in 0 ..< ms.mark_count {
+			ms.tick_scale_sp[i].target = msg_rail_tick_target_scale(i, shown_mark)
 			anim |= spring_step(&ms.tick_scale_sp[i], dt, 0.14)
 
 			sc := clamp(ms.tick_scale_sp[i].value, 0.20, 1.05)
 			tw := max(3.5, max_tick_w * sc)
 			ty := ms.tick_y0 + (f32(i) + 0.5) * ms.tick_step
-			is_hi := (i == displayed_idx)
-			is_act := (i == ms.active_idx)
+			is_hi := (i == shown_mark)
+			is_act := (i == active_mark)
 
 			// Smooth color interpolation from muted resting tick to bright foreground on active/hovered peak!
 			t_bright := clamp((sc - 0.25) / 0.75, 0.0, 1.0)
@@ -505,13 +481,13 @@ draw_message_scroller_overlay :: proc(
 
 		card_alpha := clamp(ms.card_vis_sp.value, 0.0, 1.0) * rail_alpha
 		show_idx := (ms.hovered_idx >= 0) ? ms.hovered_idx : ms.last_hovered_idx
-		if card_alpha > 0.01 && show_idx >= 0 && show_idx < ms.item_count {
-			it := &ms.items[show_idx]
+		if card_alpha > 0.01 && show_idx >= 0 && show_idx < len(ms.items) {
+			pv := msg_rail_preview(&ms.items[show_idx])
 			card_w := min(f32(260.0), max(160.0, vp.w - 64.0))
-			has_desc := it.desc_len > 0
-			card_h: f32 = has_desc ? 78.0 : 48.0
+			has_desc := pv.desc_len > 0
+			card_h: f32 = has_desc ? 78.0 : 36.0
 
-			tick_cy := ms.tick_y0 + (f32(show_idx) + 0.5) * ms.tick_step
+			tick_cy := ms.tick_y0 + (f32(msg_rail_mark_of_item(show_idx, n_items, ms.mark_count)) + 0.5) * ms.tick_step
 			desired_y := clamp(tick_cy - card_h * 0.5, vp.y + 8.0, max(vp.y + 8.0, vp.y + vp.h - card_h - 8.0))
 			if !ms.card_y_initialized || ms.card_vis_sp.value < 0.05 {
 				ms.card_y_sp = spring_init(desired_y)
@@ -532,17 +508,17 @@ draw_message_scroller_overlay :: proc(
 			sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
 			draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
 			card_fill := surface_color(th, th.dark ? 3 : 2)
-			card_fill[3] = min(1.0, max(card_fill[3], th.dark ? f32(0.95) : f32(0.97))) * card_alpha
+			card_fill[3] = card_alpha // opaque: it sits over chat text
 			bdr_col := th.border_strong
 			bdr_col[3] *= card_alpha
 			draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
 
-			// Role tag + index counter on top-right ("3 / 12")
+			// Which prompt this is, top right ("3 / 12")
 			idx_buf: [24]u8
-			idx_str := fmt.bprintf(idx_buf[:], "%d / %d", show_idx + 1, ms.item_count)
+			idx_str := fmt.bprintf(idx_buf[:], "%d / %d", show_idx + 1, len(ms.items))
 			idx_w := measure_text(idx_str, 10.5, .Mono)
 
-			title_str := string(it.label_buf[:it.label_len])
+			title_str := string(pv.label_buf[:pv.label_len])
 			title_col := th.text
 			title_col[3] *= card_alpha
 			idx_col := th.text_muted
@@ -556,7 +532,7 @@ draw_message_scroller_overlay :: proc(
 			draw_text_right(dl, idx_str, Rect{inner_x, card_r.y + 10.0, inner_w, 16.0}, 0.0, 10.5, idx_col, .Mono)
 
 			if has_desc {
-				desc_str := string(it.desc_buf[:it.desc_len])
+				desc_str := string(pv.desc_buf[:pv.desc_len])
 				desc_col := th.text_muted
 				desc_col[3] *= card_alpha
 				lines: [2]Wrapped_Line
@@ -571,11 +547,6 @@ draw_message_scroller_overlay :: proc(
 					}
 					dy += 16.0
 				}
-			} else if it.role_len > 0 {
-				role_str := string(it.role_buf[:it.role_len])
-				role_col := th.text_muted
-				role_col[3] *= 0.85 * card_alpha
-				draw_text_ellipsized(dl, role_str, inner_x, Rect{inner_x, card_r.y + 27.0, inner_w, 14.0}, inner_w, 10.5, role_col, .Regular)
 			}
 		}
 	} else {
@@ -628,33 +599,64 @@ test_preview_rail_pyramid_and_active_message_tracking :: proc(t: ^testing.T) {
 	testing.expect_value(t, msg_rail_tick_target_scale(0, 3), f32(0.25))
 	testing.expect_value(t, msg_rail_tick_target_scale(6, 3), f32(0.25))
 
-	// 2. Preview truncation & user+assistant paired preview generation
+	// 2. Preview: the prompt over its reply
 	ms: Message_Scroller_State
+	defer delete(ms.items)
 	msg_scroller_reset(&ms)
 	msg_scroller_begin_frame(&ms)
-	msg_scroller_record_item(&ms, 0, 10, 60, true, "You", "Fix the scrollbar gutter bug", "I removed scrollbar-gutter: stable from Sidebar.tsx so it hides cleanly.")
-	msg_scroller_record_item(&ms, 1, 90, 240, false, "Claude Opus 5.5", "I removed scrollbar-gutter: stable from Sidebar.tsx so it hides cleanly when macOS scrollbars are set to overlay mode.")
-	msg_scroller_record_item(&ms, 2, 360, 50, true, "You", "@Haiku verify on Safari", "Looks clean on Safari!")
-	msg_scroller_record_item(&ms, 3, 430, 180, false, "Claude Haiku 5.5", "Looks clean on Safari!")
+	msg_scroller_record_item(&ms, 0, 10, 60, "Fix the scrollbar gutter bug", "I removed scrollbar-gutter: stable from Sidebar.tsx so it hides cleanly.")
+	msg_scroller_record_item(&ms, 2, 360, 50, "Verify it on Safari", "Looks clean on Safari!")
+	pv := msg_rail_preview(&ms.items[0])
+	testing.expect_value(t, string(pv.label_buf[:pv.label_len]), "Fix the scrollbar gutter bug")
+	testing.expect(t, strings.contains(string(pv.desc_buf[:pv.desc_len]), "scrollbar-gutter"), "the reply is the second line")
 
-	testing.expect_value(t, ms.item_count, 4)
-	testing.expect_value(t, string(ms.items[0].label_buf[:ms.items[0].label_len]), "Fix the scrollbar gutter bug")
-	testing.expect(t, strings.contains(string(ms.items[0].desc_buf[:ms.items[0].desc_len]), "scrollbar-gutter"), "user tick pairs assistant reply as description")
-
-	// 3. Reader-aware active tracking: top -> 0, middle -> nearest center, live edge -> last
-	testing.expect_value(t, msg_scroller_compute_active(&ms, 0, 700, 300), 0)
-	testing.expect_value(t, msg_scroller_compute_active(&ms, 140, 700, 300), 1)
-	testing.expect_value(t, msg_scroller_compute_active(&ms, 380, 700, 300), 3)
+	// 3. The prompt being read: top, a long reply filling the view, the next prompt in view, the end
+	testing.expect_value(t, msg_scroller_compute_active(&ms, 0, 1200, 200), 0)
+	testing.expect_value(t, msg_scroller_compute_active(&ms, 120, 1200, 200), 0)
+	testing.expect_value(t, msg_scroller_compute_active(&ms, 200, 1200, 200), 1)
+	testing.expect_value(t, msg_scroller_compute_active(&ms, 1000, 1200, 200), 1)
 
 	// 4. Jump to item + instant intent-based release on user scroll
 	auto_s := true
-	msg_scroller_jump_to_item(&ms, 1, 380, 700, 300, &auto_s)
+	msg_scroller_jump_to_item(&ms, 1, 900, 1200, 200, &auto_s)
 	testing.expect(t, ms.scroll_target_active, "jump activates smooth spring scroll")
-	testing.expect_value(t, ms.scroll_target_y, f32(74.0)) // y_doc(90) - 16
+	testing.expect_value(t, ms.scroll_target_y, f32(344.0)) // y_doc(360) - 16
 	testing.expect(t, !auto_s, "jumping up releases live-edge follow")
 
 	msg_scroller_on_user_scroll(&ms)
 	testing.expect(t, !ms.scroll_target_active, "user wheel immediately releases programmatic scroll")
+}
+
+// A long chat never grows the rail past MSG_RAIL_MARKS ticks, and every prompt stays reachable.
+@(test)
+test_preview_rail_is_limited :: proc(t: ^testing.T) {
+	ms: Message_Scroller_State
+	defer delete(ms.items)
+	vp := Rect{0, 0, 900, 700}
+	for n in ([?]int{2, 19, 20, 21, 90, 130}) {
+		msg_scroller_reset(&ms)
+		for i in 0 ..< n do msg_scroller_record_item(&ms, i * 2, f32(i) * 400, 50, "q", "a")
+		msg_scroller_layout(&ms, vp, f32(n) * 400)
+		testing.expect_value(t, ms.mark_count, min(n, MSG_RAIL_MARKS))
+		testing.expect(t, ms.rail_rect.h <= f32(MSG_RAIL_MARKS) * MSG_RAIL_STEP + 16.5, "the rail stays short")
+		seen := 0
+		last := -1
+		for y := ms.rail_rect.y; y <= ms.rail_rect.y + ms.rail_rect.h; y += 0.5 {
+			it := msg_scroller_item_at_y(&ms, y)
+			testing.expect(t, it >= last, "moving down never goes back")
+			if it != last do seen += 1
+			last = it
+		}
+		testing.expectf(t, seen == n, "%d prompts: %d reachable", n, seen)
+		for m in 0 ..< ms.mark_count {
+			it := msg_scroller_item_at_y(&ms, ms.tick_y0 + (f32(m) + 0.5) * ms.tick_step)
+			testing.expect_value(t, msg_rail_mark_of_item(it, n, ms.mark_count), m) // the tick under the pointer lights up
+		}
+	}
+	// A short window draws fewer ticks rather than cramming or overflowing.
+	msg_scroller_layout(&ms, Rect{0, 0, 900, 130}, 4000)
+	testing.expect_value(t, ms.mark_count, 11)
+	testing.expect(t, ms.rail_rect.h <= 130, "fits")
 }
 
 @(test)

@@ -116,10 +116,10 @@ cf_thread :: proc() -> ^Store_Thread {
 	return ti >= 0 ? &g_app.client.state.threads[ti] : nil
 }
 
-// Rail item for message mi (document y and height), recorded by the last frame.
+// Rail item for prompt mi (document y and height), recorded by the last frame.
 @(private = "file")
 cf_item :: proc(mi: int) -> (y, h: f32, ok: bool) {
-	for i in 0 ..< g_app.msg_scroller.item_count {
+	for i in 0 ..< len(g_app.msg_scroller.items) {
 		it := &g_app.msg_scroller.items[i]
 		if it.msg_idx == mi do return it.y_doc, it.h_doc, true
 	}
@@ -212,7 +212,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	testing.expect(t, uok, "the sent message is laid out")
 	testing.expectf(t, uy < off + vp_h && uy + uh > off, "the sent message is in view (y %.0f h %.0f, view %.0f..%.0f)", uy, uh, off, off + vp_h)
 	testing.expect(t, cf_at_bottom(), "the end of the chat shows after send")
-	py, _, _ := cf_item(base - 1)
+	py, _, _ := cf_item(base - 2) // the prompt before it: the rail lists prompts only
 	testing.expectf(t, py + 1 < off || uy >= off, "the view is not parked on the previous message")
 	cf_shot("03-after-send")
 
@@ -232,7 +232,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	testing.expect(t, !g_app.follow_chat_bottom, "reading above: not following")
 	read_mi := -1
 	read_screen: f32 = 0
-	for i in 0 ..< g_app.msg_scroller.item_count {
+	for i in 0 ..< len(g_app.msg_scroller.items) {
 		it := &g_app.msg_scroller.items[i]
 		s := it.y_doc - g_app.chat_scroll.offset
 		if s >= 0 && s < g_app.last_chat_vp_h * 0.6 {
@@ -288,10 +288,101 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_settle(3)
 	testing.expectf(t, abs(g_app.chat_scroll.offset - held) < 0.6, "reading position restored: %.1f -> %.1f", held, g_app.chat_scroll.offset)
 
+	// 6b. Clicking never moves the chat: part-way up, and at the end; working or not.
+	cf_expect_still(t, "working, reading above")
+	cf_wheel(-400, 12)
+	cf_settle(10)
+	cf_expect_still(t, "working, at the end")
+	cf_wheel(60, 3)
+	th.running = false
+	g_app.client.dirty_version += 1
+	cf_settle(30)
+	cf_expect_still(t, "reading above")
+	cf_wheel(-400, 12)
+	cf_settle(10)
+	cf_expect_still(t, "at the end")
+	testing.expect(t, cf_at_bottom() && g_app.follow_chat_bottom, "still following after clicks")
+
+	// 6c. Opening a steps row at the end keeps the row under the pointer; closing it follows again.
+	cf_wheel(-400, 12)
+	{
+		m := &th.messages[len(th.messages) - 1]
+		for k in 0 ..< 9 do append(&m.steps, fmt.aprintf("Read src/table_%d.odin", k))
+		cf_set_text(m, "Done.")
+		g_app.client.dirty_version += 1
+		cf_settle(10)
+		hit :: proc() -> Rect { return g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r }
+		if testing.expect(t, g_app.steps_hit_count > 0 && cf_at_bottom(), "a steps row at the end") {
+			r0 := hit()
+			cf_click(r0.x + 40, r0.y + r0.h * 0.5)
+			cf_settle(5)
+			r1 := hit()
+			testing.expect(t, msg_steps_is_open(&th.messages[len(th.messages) - 1], false), "opened")
+			testing.expectf(t, abs(r1.y - r0.y) < 0.6, "the row stays put when opened: %.1f -> %.1f", r0.y, r1.y)
+			cf_shot("08-steps-opened")
+			cf_click(r1.x + 40, r1.y + r1.h * 0.5)
+			cf_settle(5)
+			r2 := hit()
+			testing.expectf(t, abs(r2.y - r0.y) < 0.6, "and when closed: %.1f -> %.1f", r0.y, r2.y)
+			testing.expect(t, cf_at_bottom() && g_app.follow_chat_bottom, "closed: at the end and following")
+		}
+	}
+
+	// 6d. A long chat: the rail stays at its limit.
+	for k in 0 ..< 60 {
+		cf_append_msg(th, true, fmt.tprintf("Question %d: which rows does the parser drop?", k + 1))
+		cf_append_msg(th, false, cf_long("Reply", 1 + k % 4))
+	}
+	cf_settle(30)
+	testing.expect(t, len(g_app.msg_scroller.items) > 60, "every prompt is on the rail")
+	testing.expect_value(t, g_app.msg_scroller.mark_count, MSG_RAIL_MARKS)
+	cf_wheel(700, 12)
+	cf_settle(20)
+	cf_shot("09-rail-long-chat")
+	{
+		rr := g_app.msg_scroller.rail_rect
+		mv := [1]Event{Event{kind = .Mouse_Move, x = rr.x + 18, y = rr.y + rr.h * 0.4}}
+		cf_frame(mv[:])
+		cf_settle(40)
+		cf_shot("10-rail-hover")
+		mv[0].x = 600
+		cf_frame(mv[:])
+	}
+
 	// 7. The first message of an instant-send chat: base 0, already in the thread.
 	chat_follow_on_send(&g_app, th.id, 0)
 	cf_settle(2)
 	testing.expect(t, cf_at_bottom() && !g_app.chat_follow.send_active, "a send whose message is present settles at the end")
+}
+
+// Presses and releases at each point, then lets the frames settle; the chat must not move.
+@(private = "file")
+cf_click :: proc(x, y: f32, hold := 1) -> (drawn_min, drawn_max: f32) {
+	down := [1]Event{Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}}
+	mv := [1]Event{Event{kind = .Mouse_Move, x = x, y = y}}
+	cf_frame(mv[:])
+	drawn_min, drawn_max = g_app.words_wi.scroll_off, g_app.words_wi.scroll_off
+	up := [1]Event{Event{kind = .Mouse_Up, x = x, y = y}}
+	for i in 0 ..< hold + 3 {
+		cf_frame(i == 0 ? down[:] : (i == hold + 1 ? up[:] : nil))
+		drawn_min = min(drawn_min, g_app.words_wi.scroll_off) // the offset this frame was drawn at
+		drawn_max = max(drawn_max, g_app.words_wi.scroll_off)
+	}
+	return
+}
+
+@(private = "file")
+cf_expect_still :: proc(t: ^testing.T, label: string) {
+	// across the chat: margins, the text, the bubbles, and both edges (held, as a slow click is)
+	for x in ([?]f32{270, 420, 620, 690, 1000, 1200}) { // 762 is Jump to latest
+		for y in ([?]f32{70, 150, 260, 380, 500, g_app.words_wi.clip_vp.y + g_app.words_wi.clip_vp.h - 6}) {
+			off, h := g_app.chat_scroll.offset, g_app.chat_scroll.content_h
+			lo, hi := cf_click(x, y, 8)
+			testing.expectf(t, hi - lo < 0.01, "%s: a click at %.0f,%.0f drew the chat between %.1f and %.1f", label, x, y, lo, hi)
+			testing.expectf(t, abs(g_app.chat_scroll.offset - off) < 0.01, "%s: a click at %.0f,%.0f moved the chat %.1f -> %.1f", label, x, y, off, g_app.chat_scroll.offset)
+			testing.expectf(t, abs(g_app.chat_scroll.content_h - h) < 0.01, "%s: a click at %.0f,%.0f changed the height %.1f -> %.1f", label, x, y, h, g_app.chat_scroll.content_h)
+		}
+	}
 }
 
 @(test)

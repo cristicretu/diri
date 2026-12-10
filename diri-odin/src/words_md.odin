@@ -108,6 +108,12 @@ Words_Selection :: struct {
 	fx, fy:   f32, // Focus in (screen_x, content_y)
 }
 
+// True once the pointer has left the press point, so holding a click still near the edge of the
+// chat selects nothing and scrolls nothing.
+words_sel_pulled :: proc(s: ^Words_Selection) -> bool {
+	return s.dragging && (abs(s.fx - s.ax) > 4.0 || abs(s.fy - s.ay) > 4.0)
+}
+
 Words_Interact :: struct {
 	links:      [WORDS_MAX_LINKS]Words_Link_Hit,
 	link_count: int,
