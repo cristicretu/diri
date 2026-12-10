@@ -85,7 +85,13 @@ fn tags_are_invisible_and_fit_the_badge() {
     let name = tagged(&label, 0b1110_0100);
     assert_eq!(name.chars().count(), MAX_LABEL_CHARS);
     assert_eq!(visible(&name), label);
-    assert_ne!(tagged(&label, 1), tagged(&label, 2));
+    // Every attempt at a name is a new one, wherever the count starts.
+    for seed in [0, 1, 254, 255, u64::MAX] {
+        let attempts: std::collections::HashSet<String> = (0..NAME_ATTEMPTS)
+            .map(|attempt| tagged(&label, seed.wrapping_add(attempt)))
+            .collect();
+        assert_eq!(attempts.len() as u64, NAME_ATTEMPTS, "seed {seed}");
+    }
 }
 
 #[test]

@@ -782,10 +782,12 @@ impl ComputerUse {
     /// goes ahead under the last name tried.
     fn start_driver_session(&self, session_id: &str, label: &str) -> String {
         let hasher = std::collections::hash_map::RandomState::new();
+        let seed = std::hash::BuildHasher::hash_one(&hasher, session_id);
         let mut name = String::new();
         for attempt in 0..NAME_ATTEMPTS {
-            let seed = std::hash::BuildHasher::hash_one(&hasher, (session_id, attempt));
-            name = tagged(label, seed);
+            // Counted up from the random start, never drawn again: there are
+            // only 256 tags, and a second draw can repeat the taken one.
+            name = tagged(label, seed.wrapping_add(attempt));
             let reply = self.request(
                 "tools/call",
                 json!({"name": "start_session", "arguments": {
