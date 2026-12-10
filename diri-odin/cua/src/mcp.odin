@@ -43,12 +43,9 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 }
 
 // Sent in `initialize`: clients put it in the model's context next to the tool list.
-MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps working on this Mac. " +
-	"For web pages use cua_open with a URL: it opens a background tab (in the person's own browser when it is connected to Diri, else in Diri's headless browser) and returns the page as text with @eN refs, " +
-	"then cua_act batches clicks, typing and Enter. Never bring an app to the front: open files and apps with cua_open too, " +
-	"never with a shell `open` command, `osascript ... activate`, or keyboard shortcuts that switch apps. " +
-	"Only pass foreground:true to cua_open when the person asked to see the app. " +
-	"If a tool result has a `foreground` message, tell the person which app came to the front."
+MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses this Mac. Open web pages, apps and files with cua_open, then use cua_act. " +
+	"Never bring an app to the front: never with a shell `open` command, `osascript ... activate` or app-switching shortcuts. " +
+	"Pass foreground:true only when the person asked to see the app. If a result has a `foreground` message, tell them which app came to the front."
 
 // Descriptions are what the model reads before every call: short, and they
 // say which tool to reach for and how to keep the number of calls low.
