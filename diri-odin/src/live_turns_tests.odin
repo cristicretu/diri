@@ -1,0 +1,439 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sys/posix"
+import "core:testing"
+
+// Rules in live_turns.odin. Frames are the shapes recorded from Claude Code 2.1.341; whole
+// conversations run in scripts/claude_live_turns_e2e.py.
+
+@(private = "file")
+Live_Test :: struct {
+	d:  Daemon,
+	in_r: posix.FD, // what Diri writes to the agent
+}
+
+// A Claude chat whose first message has just been launched.
+@(private = "file")
+live_test_begin :: proc(l: ^Live_Test) -> (th: ^Store_Thread, job: ^Daemon_Job) {
+	fds: [2]posix.FD
+	posix.pipe(&fds)
+	l.in_r = fds[0]
+	posix.fcntl(l.in_r, .SETFL, posix.O_NONBLOCK)
+	l.d.listen_fd = -1
+	store_state_init(&l.d.state)
+	append(&l.d.state.threads, Store_Thread{id = strings.clone("t-live"), title = strings.clone("Live"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, running = true})
+	th = &l.d.state.threads[0]
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("one"), jid = strings.clone("m-one")})
+	append(&th.messages, Store_Message{text = strings.clone(""), model_id = strings.clone("claude-opus-5-5"), jid = strings.clone("m-one.a")})
+	append(&l.d.jobs, Daemon_Job{thread_id = strings.clone("t-live"), msg_idx = 1, provider = .Claude, model_id = strings.clone("claude-opus-5-5"), pid = 0, stdout_fd = -1, stderr_fd = -1, stdin_fd = i32(fds[1])})
+	job = &l.d.jobs[0]
+	live_begin(job, "m-one", model_spec_by_id("claude-opus-5-5"))
+	return
+}
+
+@(private = "file")
+live_test_end :: proc(l: ^Live_Test) {
+	if fd := l.d.jobs[0].stdin_fd; fd > 0 do posix.close(posix.FD(fd))
+	posix.close(l.in_r)
+	l.d.jobs[0].stdin_fd = -1
+	for &j in l.d.jobs do daemon_job_destroy(&j)
+	delete(l.d.jobs)
+	store_state_destroy(&l.d.state)
+}
+
+// What was written to the agent since the last call.
+@(private = "file")
+live_test_written :: proc(l: ^Live_Test) -> string {
+	buf := make([]u8, 64 << 10, context.temp_allocator)
+	n := posix.read(l.in_r, raw_data(buf), len(buf))
+	return string(buf[:max(n, 0)])
+}
+
+@(private = "file")
+feed :: proc(l: ^Live_Test, lines: ..string) {
+	for s in lines do daemon_process_job_line(&l.d, &l.d.jobs[0], s)
+}
+
+@(private = "file")
+replay :: proc(key: string) -> string {
+	return fmt.tprintf(`{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"x"}}]}},"parent_tool_use_id":null,"uuid":"%s","isReplay":true}}`, key)
+}
+
+@(private = "file")
+says :: proc(text: string) -> string {
+	return fmt.tprintf(`{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"%s"}}}},"parent_tool_use_id":null}}`, text)
+}
+
+@(private = "file")
+AGENT_STARTED :: [?]string{
+	`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"description":"Read the docs","subagent_type":"general-purpose","prompt":"p","run_in_background":true}}]},"parent_tool_use_id":null}`,
+	`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent"}]}`,
+	`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_a","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"parent_tool_use_id":null}`,
+}
+@(private = "file")
+AGENT_ENDED :: [?]string{
+	`{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_a","status":"completed","summary":"docs read","usage":{"duration_ms":9000}}`,
+	`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
+}
+@(private = "file")
+TURN_OVER :: `{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s-1"}`
+
+@(test)
+test_live_claude_idle_with_subagents :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("claude-opus-5-5")
+	th := &d.state.threads[0]
+	testing.expect_value(t, live_choose(d, th, spec, "", false), Send_Choice.Queue)
+
+	feed(&l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(&l, ..started[:])
+	feed(&l, says("Two are on it."), TURN_OVER)
+	testing.expect(t, !th.running && d.jobs[0].stdin_fd > 0, "the main turn is over, its process is not")
+	live_sync_thread(d, th)
+	testing.expect(t, th.background && th.live_ok && thread_working(th))
+	testing.expect(t, !thread_enter_waits(th, spec, false), "Enter sends")
+
+	// Plain sends, twice: both go to the same process at once.
+	testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil), Send_Choice.Live)
+	th = &d.state.threads[0]
+	k2 := strings.clone(th.messages[2].jid, context.temp_allocator)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, `"text":"two"`) && strings.contains(w, k2), w)
+	testing.expect(t, !strings.contains(w, "background_tasks") && !strings.contains(w, `"now"`), w)
+	testing.expect_value(t, live_choose(d, th, spec, "", false), Send_Choice.Queue) // now it is busy
+	testing.expect_value(t, daemon_submit(d, 0, spec, "three", "", nil), Send_Choice.Queue)
+	testing.expect_value(t, len(th.messages), 4)
+
+	// The subagent ends before "two" is read and Claude speaks first: above it, as its own message.
+	feed(&l, ..ended[:])
+	feed(&l, says("The docs are read."), TURN_OVER)
+	th = &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 5)
+	testing.expect_value(t, th.messages[2].text, "The docs are read.")
+	testing.expect_value(t, th.messages[3].text, "two")
+	testing.expect_value(t, d.jobs[0].live.msgs[2].idx, 4)
+	feed(&l, replay(k2), says("Answer two."), TURN_OVER)
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.messages[4].text, "Answer two.")
+	testing.expect_value(t, th.messages[1].text, "Two are on it.")
+	n := 0
+	for s in th.messages[1].steps do if subagent_record_kind(s) == 'R' do n += 1
+	testing.expect_value(t, n, 1) // its result sits where it was started
+	testing.expect(t, d.jobs[0].stdin_fd <= 0, "nothing left to wait for: it may exit")
+}
+
+@(test)
+test_live_claude_steer_spares_subagents :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("claude-opus-5-5")
+	started := AGENT_STARTED
+	feed(&l, replay("m-one"))
+	feed(&l, ..started[:])
+	feed(&l, says("Half a "))
+
+	// Text: cut in now. The reply keeps what it had.
+	testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil, true), Send_Choice.Live)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, `"priority":"now"`), w)
+	k2 := strings.clone(d.state.threads[0].messages[2].jid, context.temp_allocator)
+	feed(&l, says("sentence"), `{"type":"result","subtype":"success","is_error":false,"result":"","terminal_reason":"aborted_streaming"}`, replay(k2), says("Two."))
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.messages[1].text, "Half a sentence")
+	testing.expect_value(t, th.messages[3].text, "Two.")
+	testing.expect(t, th.running)
+
+	// A command: only that one moves to the background, once it can.
+	feed(&l, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"sleep 60"}}]},"parent_tool_use_id":null}`)
+	testing.expect_value(t, daemon_submit(d, 0, spec, "three", "", nil, true), Send_Choice.Live)
+	w = live_test_written(&l)
+	testing.expect(t, strings.contains(w, `{"subtype":"background_tasks","tool_use_id":"toolu_b"}`) && !strings.contains(w, `"now"`), w)
+	feed(&l, `{"type":"system","subtype":"task_started","task_id":"x","tool_use_id":"toolu_sub","owned_by_subagent":true,"is_backgrounded":false}`)
+	testing.expect_value(t, live_test_written(&l), "")
+	feed(&l, `{"type":"system","subtype":"task_started","task_id":"b","tool_use_id":"toolu_b","is_backgrounded":false}`)
+	testing.expect(t, strings.contains(live_test_written(&l), `"tool_use_id":"toolu_b"`))
+
+	// Another effort or model is told to the same process; another provider has to wait for the subagent.
+	other := model_spec_by_id("claude-sonnet-4-5")
+	testing.expect_value(t, live_choose(d, &d.state.threads[0], other, "", true), Send_Choice.Live)
+	testing.expect_value(t, live_choose(d, &d.state.threads[0], model_spec_by_id("gpt-6.2-sol"), "", true), Send_Choice.Queue)
+	// An older build's job has no way in. With a subagent running it waits, else it is replaced as before.
+	d.jobs[0].live.ready = false
+	testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", true), Send_Choice.Queue)
+	d.jobs[0].live.bg = 0
+	ended := AGENT_ENDED
+	feed(&l, ended[0])
+	testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", true), Send_Choice.Restart)
+}
+
+// Resumed after a Stop, Claude first reports on the subagents that were stopped.
+@(test)
+test_live_claude_resume_after_stop :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	feed(&l, `{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}`)
+	th := &l.d.state.threads[0]
+	testing.expect(t, th.running && l.d.jobs[0].stdin_fd > 0, "its message has not been read yet")
+	feed(&l, replay("m-one"), says("Hello."), TURN_OVER)
+	testing.expect_value(t, th.messages[1].text, "Hello.")
+	testing.expect(t, l.d.jobs[0].stdin_fd <= 0)
+}
+
+@(test)
+test_live_handoff_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, job := live_test_begin(&l)
+	defer live_test_end(&l)
+	started := AGENT_STARTED
+	feed(&l, replay("m-one"))
+	feed(&l, ..started[:])
+	feed(&l, TURN_OVER)
+	_ = daemon_submit(&l.d, 0, model_spec_by_id("claude-opus-5-5"), "two \"quoted\"", "", nil)
+	job = &l.d.jobs[0]
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"x":1`)
+	live_handoff_write(&sb, job)
+	strings.write_byte(&sb, '}')
+	v, err := json.parse(sb.buf[:], allocator = context.temp_allocator)
+	testing.expect(t, err == nil, strings.to_string(sb))
+	back: Daemon_Job
+	live_handoff_read(v.(json.Object), &back)
+	defer live_destroy(&back.live)
+	testing.expect_value(t, len(back.live.msgs), 2)
+	testing.expect(t, back.live.msgs[0].taken && !back.live.msgs[1].taken)
+	testing.expect_value(t, back.live.msgs[1].key, job.live.msgs[1].key)
+	testing.expect_value(t, back.live.msgs[1].idx, 3)
+	testing.expect(t, back.live.ready && back.live.fresh && !back.live.idle && back.live.bg == 1 && back.live.way == .Claude_Stdin)
+	// A job written by an older build: it ends with its turn, and is never mistaken for an idle one.
+	old: Daemon_Job
+	live_handoff_read((json.Object)(nil), &old)
+	testing.expect(t, live_main_busy(&old) && old.live.way == .None)
+}
+
+// The same chat with another agent, its first message sent and being answered.
+@(private = "file")
+live_test_begin_as :: proc(l: ^Live_Test, model: string) -> ^Daemon_Job {
+	_, job := live_test_begin(l)
+	spec := model_spec_by_id(model)
+	l.d.state.threads[0].model_id = strings.clone(model) // the old one goes with live_test_end's strings
+	job.provider = spec.provider
+	job.model_id = strings.clone(model)
+	job.live.way = steer_way(spec.provider, model, false)
+	job.live.ready = true
+	job.live.msgs[0].taken = true
+	return job
+}
+
+@(test)
+test_live_codex_subagents_and_late_steer :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	job := live_test_begin_as(&l, "gpt-6.2-sol")
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("gpt-6.2-sol")
+	job.codex = new(Codex_Run)
+	job.codex.phase, job.codex.thread_id, job.codex.next_id, job.codex.thought_step, job.codex.turn_open = .Turn, strings.clone("main"), 10, -1, true
+
+	started :: proc(thread, turn: string) -> string {
+		return fmt.tprintf(`{{"method":"turn/started","params":{{"threadId":"%s","turn":{{"id":"%s"}}}}}}`, thread, turn)
+	}
+	ended :: proc(thread, turn: string) -> string {
+		return fmt.tprintf(`{{"method":"turn/completed","params":{{"threadId":"%s","turn":{{"id":"%s","status":"completed"}}}}}}`, thread, turn)
+	}
+	text :: proc(s: string) -> string {
+		return fmt.tprintf(`{{"method":"item/agentMessage/delta","params":{{"threadId":"main","itemId":"i-%s","delta":"%s"}}}}`, s, s)
+	}
+	READ :: `{"method":"item/started","params":{"threadId":"main","item":{"type":"userMessage","id":"u"}}}`
+
+	feed(&l, started("main", "t1"), READ, started("kid", "k1"), text("One."), ended("main", "t1"))
+	testing.expect(t, !d.state.threads[0].running && d.jobs[0].stdin_fd > 0, "its subagent runs on")
+	_ = live_test_written(&l)
+
+	// Idle: a new turn in the same process.
+	testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil), Send_Choice.Live)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, `"turn/start"`) && strings.contains(w, `"text":"two"`), w)
+	testing.expect_value(t, daemon_submit(d, 0, spec, "later", "", nil), Send_Choice.Queue)
+	feed(&l, started("main", "t2"), READ, text("Two."))
+
+	// Busy: steered into the turn. This one comes too late, so it starts the next turn instead.
+	testing.expect_value(t, daemon_submit(d, 0, spec, "three", "", nil, true), Send_Choice.Live)
+	w = live_test_written(&l)
+	testing.expect(t, strings.contains(w, `"turn/steer"`) && strings.contains(w, `"expectedTurnId":"t2"`), w)
+	id := d.jobs[0].codex.steer_ids[0]
+	feed(&l, ended("main", "t2"), fmt.tprintf(`{{"id":%d,"error":{{"code":-32600,"message":"no active turn to steer"}}}}`, id))
+	testing.expect(t, d.jobs[0].stdin_fd > 0, "a message is still unread")
+	d.jobs[0].pid = 1 << 30 // no such process: the tick only looks at jobs that have one
+	codex_server_job_tick(d, &d.jobs[0])
+	d.jobs[0].pid = 0
+	w = live_test_written(&l)
+	testing.expect(t, strings.contains(w, `"turn/start"`) && strings.contains(w, `"text":"three"`), w)
+	feed(&l, started("main", "t3"), READ, text("Three."), ended("kid", "k1"), ended("main", "t3"))
+	th := &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 6)
+	testing.expect_value(t, th.messages[1].text, "One.")
+	testing.expect_value(t, th.messages[3].text, "Two.")
+	testing.expect_value(t, th.messages[5].text, "Three.")
+	testing.expect(t, d.jobs[0].stdin_fd <= 0, "nothing left: it exits")
+}
+
+@(test)
+test_live_acp_second_prompt :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	says_as :: proc(msg, s: string) -> string {
+		return fmt.tprintf(`{{"method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","messageId":"%s","content":{{"type":"text","text":"%s"}}}}}}}}`, msg, s)
+	}
+	tool :: proc(id, title, kind, status: string) -> string {
+		return fmt.tprintf(`{{"method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call","toolCallId":"%s","title":"%s","kind":"%s","status":"%s"}}}}}}`, id, title, kind, status)
+	}
+	begin :: proc(l: ^Live_Test, model: string) -> ^Daemon_Job {
+		job := live_test_begin_as(l, model)
+		job.acp = new(Acp_Run)
+		r := job.acp
+		r.phase, r.session_id, r.next_id, r.prompt_id, r.thought_step, r.provider = .Prompt, strings.clone("s"), 10, 9, -1, job.provider
+		return job
+	}
+
+	{ // Antigravity keeps the turn's request open while its subagent runs: silence means idle.
+		l: Live_Test
+		job := begin(&l, "gemini-3.1-pro-high")
+		defer live_test_end(&l)
+		d := &l.d
+		spec := model_spec_by_id("gemini-3.1-pro-high")
+		feed(&l, tool("a", "invoke_subagent", "other", "completed"), says_as("1", "On it."))
+		testing.expect(t, d.state.threads[0].running)
+		job = &d.jobs[0]
+		testing.expect(t, acp_may_have_subagents(job))
+		job.pid = 1 << 30
+		acp_job_tick(d, job)
+		testing.expect(t, d.state.threads[0].running, "a short pause is not the end")
+		job.acp.quiet_ms -= LIVE_QUIET_MS + 1
+		acp_job_tick(d, job)
+		job.pid = 0
+		testing.expect(t, !d.state.threads[0].running && job.stdin_fd > 0)
+		testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil), Send_Choice.Live)
+		w := live_test_written(&l)
+		testing.expect(t, strings.contains(w, `"session/prompt"`) && strings.contains(w, `"text":"two"`), w)
+		feed(&l, says_as("2", "Two."))
+		th := &d.state.threads[0]
+		testing.expect_value(t, th.messages[1].text, "On it.")
+		testing.expect_value(t, th.messages[3].text, "Two.")
+	}
+	{ // OpenCode reads the second prompt at its next step; the running step stays in the first reply.
+		l: Live_Test
+		_ = begin(&l, "acp:opencode")
+		defer live_test_end(&l)
+		d := &l.d
+		spec := model_spec_by_id("acp:opencode")
+		feed(&l, says_as("1", "One"))
+		testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil, true), Send_Choice.Live)
+		feed(&l, says_as("1", " more"))
+		testing.expect_value(t, d.state.threads[0].messages[1].text, "One more")
+		feed(&l, says_as("2", "Two."))
+		testing.expect_value(t, d.state.threads[0].messages[3].text, "Two.")
+	}
+	{ // An agent nobody has checked: it waits while a tool that may be a subagent runs.
+		l: Live_Test
+		_ = begin(&l, "acp:goose")
+		defer live_test_end(&l)
+		d := &l.d
+		spec := model_spec_by_id("acp:goose")
+		feed(&l, tool("a", "delegate", "other", "in_progress"))
+		testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", true), Send_Choice.Queue)
+	}
+}
+
+// The composer says what Enter does.
+@(test)
+test_live_composer_truth :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	opus := model_spec_by_id("claude-opus-5-5")
+	th := Store_Thread{model_id = "claude-opus-5-5", steer_ok = true, live_from = -1}
+	testing.expect_value(t, thread_composer(app, &th, opus), Composer_Send{})
+	th.background, th.live_ok = true, true // only subagents left
+	c := thread_composer(app, &th, opus)
+	testing.expect(t, !c.busy && c.stop, "an empty draft can stop them")
+	app.composer_field.len = 3
+	c = thread_composer(app, &th, opus)
+	testing.expect(t, !c.busy && !c.stop, "a draft is sent")
+	th.live_ok = false // no way into this process
+	testing.expect(t, thread_composer(app, &th, opus).busy)
+	th.background, th.running, th.live_ok = false, true, true
+	c = thread_composer(app, &th, opus)
+	testing.expect(t, c.busy && c.stop && c.mode == .Queue && !c.no_steer)
+	app.followup_mode = .Steer
+	testing.expect_value(t, thread_composer(app, &th, opus).mode, Followup_Mode.Steer)
+	th.live_ok, th.steer_ok = false, false // a steer would end a subagent, so it waits
+	c = thread_composer(app, &th, opus)
+	testing.expect(t, c.mode == .Queue && c.no_steer)
+}
+
+// PNGs: odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_live_composer_png
+LIVE_PNG_OUT :: #config(LIVE_PNG_OUT, "")
+
+@(test)
+test_live_composer_png :: proc(t: ^testing.T) {
+	when LIVE_PNG_OUT == "" do return
+	defer free_all(context.temp_allocator)
+	W, H :: f32(720), f32(780)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(LIVE_PNG_OUT)
+	app := &g_app
+	spec := model_spec_by_id("claude-opus-5-5")
+	Shot :: struct {label, draft: string, th: Store_Thread, queued: bool}
+	shots := [?]Shot{
+		{"Idle", "", {}, false},
+		{"Only subagents running", "", {background = true, live_ok = true}, false},
+		{"Only subagents running, with a draft", "and check the tests too", {background = true, live_ok = true}, false},
+		{"Main agent working, with a draft", "and check the tests too", {running = true, live_ok = true}, false},
+		{"Main agent working, one queued", "", {running = true, live_ok = true}, true},
+		{"Steering would end a subagent, one queued", "and check the tests too", {running = true}, true},
+	}
+	for dark in ([2]bool{true, false}) {
+		qcap: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		dl := Draw_List{quads = quads, cap = qcap}
+		th := theme_build(.Neutral, dark, false)
+		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+		y: f32 = 14
+		for &s in shots {
+			s.th.model_id, s.th.live_from = "claude-opus-5-5", -1
+			s.th.steer_ok = s.th.live_ok || !s.th.running
+			field_clear(&app.composer_field)
+			_ = field_append_text(&app.composer_field, s.draft, true)
+			app.client.has_state = true
+			draw_text(&dl, s.label, 20, y, 11.5, th.text_muted, .Regular)
+			y += 18 + (s.queued ? 44 : 0)
+			r := Rect{20, y, W - 40, 72}
+			c := thread_composer(app, &s.th, spec)
+			qs := [?]Queued_Message{{prompt = "then update the changelog"}}
+			if s.queued do draw_composer_queue_tray(&dl, r, qs[:], c, &th, -1, -1, true, &app.composer_followup_hit)
+			ph := c.busy ? (c.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(.EN, .Reply_Placeholder)
+			ime: [4]f32
+			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, ph, "Claude Opus 5.5", spec.logo_id, c.stop, false, false, 1, &th, .Default, -1, -1, true, &ime, nil, nil, &app.voice, &app.composer_voice_hit, c.mode, s.queued ? 1 : 0, &app.composer_followup_hit, c.no_steer)
+			y += 72 + 16
+		}
+		field_clear(&app.composer_field)
+		bg := th.surfaces[0]
+		bg[3] = 1
+		path := fmt.tprintf("%s/composer-%s.png", LIVE_PNG_OUT, dark ? "dark" : "light")
+		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+	}
+}

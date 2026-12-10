@@ -613,7 +613,7 @@ mcp_write_session_summary :: proc(sb: ^strings.Builder, snap: ^Mcp_State_Snapsho
 	strings.write_string(sb, ",\"parent_session_id\":")
 	json_write_str(sb, pid)
 	strings.write_string(sb, ",\"running\":")
-	strings.write_string(sb, th.running ? "true" : "false")
+	strings.write_string(sb, thread_working(th) ? "true" : "false")
 	strings.write_string(sb, ",\"pinned\":")
 	strings.write_string(sb, th.pinned ? "true" : "false")
 	strings.write_string(sb, ",\"archived\":")
@@ -680,7 +680,7 @@ mcp_tool_list_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	emitted := 0
 	for &th, ti in snap.state.threads {
 		if !include_archived && th.archived do continue
-		if running_only && !th.running do continue
+		if running_only && !thread_working(&th) do continue
 		if len(parent_filter) > 0 {
 			pid := ti < len(snap.parent_ids) ? snap.parent_ids[ti] : ""
 			if pid != parent_filter do continue
@@ -1217,7 +1217,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	strings.write_string(&sb, ",\"parent_session_id\":")
 	json_write_str(&sb, pid)
 	strings.write_string(&sb, ",\"running\":")
-	strings.write_string(&sb, th.running ? "true" : "false")
+	strings.write_string(&sb, thread_working(th) ? "true" : "false")
 	strings.write_string(&sb, ",\"last_error\":")
 	json_write_str(&sb, th.last_error)
 	strings.write_string(&sb, ",\"latest_response\":")
@@ -1272,7 +1272,7 @@ mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allo
 	strings.write_string(&sb, ",\"timed_out\":")
 	strings.write_string(&sb, timed_out ? "true" : "false")
 	strings.write_string(&sb, ",\"running\":")
-	strings.write_string(&sb, th.running ? "true" : "false")
+	strings.write_string(&sb, thread_working(th) ? "true" : "false")
 	strings.write_string(&sb, ",\"title\":")
 	json_write_str(&sb, th.title)
 	strings.write_string(&sb, ",\"model_id\":")
@@ -1329,7 +1329,7 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 						if ti < 0 {
 							return fmt.aprintf("Session %s no longer exists", sid, allocator = allocator), true
 						}
-						if !snap.state.threads[ti].running {
+						if !thread_working(&snap.state.threads[ti]) {
 							return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
 						}
 					}
@@ -1352,7 +1352,7 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 	if has_snap {
 		if ti := store_find_thread(&snap.state, sid); ti >= 0 {
 			th := &snap.state.threads[ti]
-			return mcp_format_wait_result(th, !th.running, th.running, allocator), false
+			return mcp_format_wait_result(th, !thread_working(th), thread_working(th), allocator), false
 		}
 	}
 	return fmt.aprintf("Timed out waiting for session %s after %.1fs", sid, timeout_s, allocator = allocator), true

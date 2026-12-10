@@ -30,6 +30,7 @@ Alert_Kind :: enum u8 {
 
 Alert_Obs :: struct {
 	running:   bool,
+	answering: bool, // thread_answering (live_turns.odin)
 	attention: bool,
 	silent:    bool, // archived / not an agent: track state, never alert
 }
@@ -40,6 +41,7 @@ Alert_Slot :: struct {
 	id_buf:    [ALERT_ID_CAP]u8,
 	id_len:    int,
 	running:   bool,
+	answering: bool,
 	attention: bool,
 	unread:    bool, // notified while unseen; viewing the session withdraws the notification
 }
@@ -344,6 +346,7 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 				ns.id_len = min(len(ids[i]), ALERT_ID_CAP)
 				copy(ns.id_buf[:ns.id_len], ids[i][:ns.id_len])
 				ns.running = obs[i].running
+				ns.answering = obs[i].answering
 				ns.attention = obs[i].attention
 			}
 		}
@@ -356,8 +359,11 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 		// Sessions without a stable id cannot be routed back to; never alert for them.
 		if len(ids[i]) > 0 && len(ids[i]) <= ALERT_ID_CAP {
 			fires[i] = alert_transition(s.running, s.attention, obs[i])
+			// Asked while subagents worked, and answered: that is worth saying before they are done.
+			if fires[i] == .None && s.answering && !obs[i].answering && !obs[i].silent && !obs[i].attention do fires[i] = .Finished
 		}
 		s.running = obs[i].running
+		s.answering = obs[i].answering
 		s.attention = obs[i].attention
 		if fires[i] != .None do any_fire = true
 	}
@@ -492,6 +498,7 @@ alerts_tick :: proc(app: ^App_State) {
 		is_agent := a.kind == .Chat || a.kind == .Terminal
 		obs[i] = Alert_Obs{
 			running   = a.is_thinking,
+			answering = a.answering,
 			attention = a.needs_attention,
 			silent    = !is_agent || a.archived,
 		}

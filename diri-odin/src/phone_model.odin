@@ -420,7 +420,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		if len(th.kind) > 0 && th.kind != "chat" do continue
 		view, known := l.files.views[th.id]
 		send_at, run := sbg_thread_send_times(&th)
-		busy := th.running || len(th.queued) > 0
+		busy := thread_working(&th) || len(th.queued) > 0
 		failed := !busy && len(th.last_error) > 0
 		asking := pending_ask_active(&th.pending_ask)
 		st: Thread_Status = len(th.tool_approvals) > 0 ? .Pending_Approval : asking ? .Awaiting_Input : busy ? .Working : .Idle
@@ -482,6 +482,7 @@ created_of :: proc(id: string, fallback: i64) -> i64 {
 // What the agent is doing, in the app's words.
 phone_activity :: proc(th: ^Store_Thread) -> string {
 	if len(th.messages) == 0 do return "Thinking"
+	if !th.running do return "Working" // only its background work is left
 	m := &th.messages[len(th.messages) - 1]
 	if m.from_user do return "Thinking"
 	buf := make([]u8, 256, context.temp_allocator)
@@ -781,7 +782,7 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 	case .Settle:
 		e["settled_at"] = json.Integer(now)
 		working := false
-		if ti := store_find_thread(&d.state, id); ti >= 0 do working = d.state.threads[ti].running
+		if ti := store_find_thread(&d.state, id); ti >= 0 do working = thread_working(&d.state.threads[ti])
 		e["settled_working"] = json.Boolean(working)
 		for k in ([?]string{"snoozed_until", "snoozed_at", "woke_at", "unsettled_at"}) do e[k] = json.Integer(0)
 	case .Unsettle:

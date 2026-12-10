@@ -238,12 +238,19 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 
 // ── Claude control protocol (wire encoding) ──────────────────────────────────
 
-ask_claude_user_message :: proc(prompt: string, allocator := context.temp_allocator) -> string {
+// `key` is echoed back when Claude reads the message (live_turns.odin); `priority` "" = its default.
+ask_claude_user_message :: proc(prompt: string, key := "", priority := "", allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":`)
 	json_write_str(&sb, prompt)
-	strings.write_string(&sb, `}]},"parent_tool_use_id":null,"session_id":""}`)
+	strings.write_string(&sb, `}]},"parent_tool_use_id":null`)
+	if len(key) > 0 {
+		strings.write_string(&sb, `,"uuid":`)
+		json_write_str(&sb, key)
+	}
+	if len(priority) > 0 do fmt.sbprintf(&sb, `,"priority":"%s"`, priority)
+	strings.write_string(&sb, `,"session_id":""}`)
 	return strings.to_string(sb)
 }
 
@@ -345,8 +352,8 @@ ask_job_close_stdin :: proc(job: ^Daemon_Job) {
 }
 
 // Claude stdin is the prompt (stream-json) and later the permission answers.
-ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string) -> bool {
-	return ask_job_write(job, ask_claude_user_message(prompt))
+ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "") -> bool {
+	return ask_job_write(job, ask_claude_user_message(prompt, key))
 }
 
 @(private = "file")
@@ -377,8 +384,9 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 	if !is_ctrl && !is_cancel && !is_result && !is_answer do return false
 
 	if is_result {
-		// The turn is over: closing stdin lets the CLI exit like plain print mode.
-		ask_job_close_stdin(job)
+		// The turn is over: closing stdin lets the CLI exit like plain print mode, unless it has
+		// background work or an unread message (live_turns.odin).
+		if !live_claude_keeps(job, line) do ask_job_close_stdin(job)
 		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "claude" {
 			ask_clear_thread(d, &d.state.threads[tidx], true)
 		}

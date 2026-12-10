@@ -72,7 +72,7 @@ tui_render :: proc(t: ^TUI_State) {
 	active_title := "New session"
 	if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) {
 		th := &t.client.state.threads[t.active_idx]
-		active_running = th.running
+		active_running = thread_working(th)
 		if len(th.title) > 0 do active_title = th.title
 	}
 
@@ -143,7 +143,7 @@ tui_render :: proc(t: ^TUI_State) {
 				th := &t.client.state.threads[ti]
 				sel := (ti == t.active_idx)
 				if sel do strings.write_string(&sb, "\x1b[7m")
-				prefix := th.running ? " ● " : (sel ? " ▸ " : "   ")
+				prefix := thread_working(th) ? " ● " : (sel ? " ▸ " : "   ")
 				title := tui_truncate(len(th.title) > 0 ? th.title : "Untitled", left_w - 4)
 				strings.write_string(&sb, prefix)
 				strings.write_string(&sb, title)
@@ -230,7 +230,7 @@ tui_handle_input_bytes :: proc(t: ^TUI_State, data: []u8) {
 		case 17: // Ctrl+Q -> detach cleanly (daemon keeps running!)
 			t.quit = true
 		case 3: // Ctrl+C -> stop running agent (or detach if idle)
-			if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) && t.client.state.threads[t.active_idx].running {
+			if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) && thread_working(&t.client.state.threads[t.active_idx]) {
 				daemon_client_stop_thread(&t.client, t.client.state.threads[t.active_idx].id)
 			} else {
 				t.quit = true

@@ -237,7 +237,7 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	id := agent_id(a)
 	msgs, running := a.msg_count, false
 	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
-		msgs, running = len(st.messages), st.running
+		msgs, running = len(st.messages), thread_working(st)
 	}
 	same := id == string(g_dv.pf_agent[:g_dv.pf_agent_len])
 	if same && msgs == g_dv.pf_msgs && running == g_dv.pf_running {
@@ -264,7 +264,7 @@ diff_view_track_source :: proc(app: ^App_State) {
 	si := find_agent_idx_by_id(app, diff_view_tid())
 	if si < 0 do return
 	running := false
-	if st := app_store_thread_for_agent(app, si); st != nil do running = st.running
+	if st := app_store_thread_for_agent(app, si); st != nil do running = thread_working(st)
 	if g_dv.src_running && !running do diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
 	g_dv.src_running = running
 }

@@ -352,7 +352,7 @@ msg_actions_user_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 		draw_rect(dl, rect_inset(bubble, -2.0), Color{0, 0, 0, 0}, 18.0, th.focus_ring, 1.5)
 	}
 	acts: [8]Msg_Action
-	n := msg_actions_for(m, mi, len(live.messages), live.running, false, a.git_ok, &acts)
+	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), false, a.git_ok, &acts)
 	row := Rect{bubble.x + bubble.w - 260, bubble.y + bubble.h + 2, 260, MSG_ACT_BTN}
 	alpha := row_alpha(mi, Rect{bubble.x, bubble.y, bubble.w, bubble.h + 16}, row, live.id, mx, my, blocked)
 	if alpha <= 0.01 do return
@@ -377,7 +377,7 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	streaming := live.running && mi == len(live.messages) - 1
 	if streaming do return
 	acts: [8]Msg_Action
-	n := msg_actions_for(m, mi, len(live.messages), live.running, streaming, a.git_ok, &acts)
+	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), streaming, a.git_ok, &acts)
 	row := Rect{col_x - 6, row_y, col_w * 0.6, MSG_ACT_BTN}
 	alpha := row_alpha(mi, block, row, live.id, mx, my, blocked)
 	if alpha <= 0.01 do return
@@ -522,7 +522,7 @@ msg_edit_submit :: proc(app: ^App_State, prompt: string) -> bool {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return false
 	st := app_active_store_thread(app)
-	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || a.edit_mi >= len(st.messages) || st.running {
+	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || a.edit_mi >= len(st.messages) || thread_working(st) {
 		msg_edit_cancel(app)
 		return false
 	}
@@ -572,15 +572,15 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:
-		if !st.running do msg_edit_begin(app, st.id, mi, m.text)
+		if !thread_working(st) do msg_edit_begin(app, st.id, mi, m.text)
 	case .Retry:
-		if st.running do return
+		if thread_working(st) do return
 		pi := branch_prompt_index(st.messages[:], mi)
 		if pi < 0 do return
 		p := &st.messages[pi]
 		_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, pi, p.text, "", model_current(app).id, p.attachments[:])
 	case .Fork:
-		if st.running do return
+		if thread_working(st) do return
 		// A prompt forks to just before itself (the prompt waits in the composer);
 		// a reply forks with everything up to and including it.
 		keep := m.from_user ? mi : mi + 1
@@ -597,7 +597,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 			a.pend_text_n = k
 		}
 	case .Revert:
-		if st.running || !a.git_ok do return
+		if thread_working(st) || !a.git_ok do return
 		if a.confirm_mi != mi {
 			a.confirm_mi = mi
 			a.confirm_t = 3.0
@@ -648,7 +648,7 @@ msg_actions_ctx_entries :: proc(app: ^App_State, mi: int, out: ^[8]Msg_Action) -
 	st := app_active_store_thread(app)
 	if st == nil || mi < 0 || mi >= len(st.messages) do return 0
 	streaming := st.running && mi == len(st.messages) - 1
-	n := msg_actions_for(&st.messages[mi], mi, len(st.messages), st.running, streaming, g_msg_act.git_ok, out)
+	n := msg_actions_for(&st.messages[mi], mi, len(st.messages), thread_working(st), streaming, g_msg_act.git_ok, out)
 	if n > 1 && out[0] == .Revert {
 		copy(out[0:n - 1], out[1:n])
 		out[n - 1] = .Revert

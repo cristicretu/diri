@@ -207,8 +207,9 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	if from_user && split == "none" {
 		for s in specs do if s.id == parent_model { main_too = true; break }
 	}
+	posted_prompt := false
 	if main_too {
-		daemon_launch_thread_turn(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, false)
+		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d, "auto"))
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned
@@ -226,7 +227,6 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		cli_prompt: string,
 	}
 	launches := make([dynamic]Launch, 0, len(specs), context.temp_allocator)
-	posted_prompt := main_too
 	for spec in specs {
 		if main_too && spec.id == parent_model do continue
 		// Reuse this parent's child for the model, else spawn an indented child.
@@ -259,7 +259,9 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		cli_prompt, _ := build_mention_context_prompt(&d.state.threads[pidx], child_id, d.state.threads[cidx].parent_synced_msg_count, prompt, context.temp_allocator)
 
 		// A second tag while the child is still replying replaces that reply: settle its block.
-		if bi := group_find_pending(&d.state.threads[pidx], child_id); bi >= 0 {
+		// One that has to wait leaves it: blocks are filled in order.
+		waits := live_choose(d, &d.state.threads[cidx], spec, req_cwd, true) == .Queue
+		if bi := group_find_pending(&d.state.threads[pidx], child_id); bi >= 0 && !waits {
 			txt, worked := group_child_text(&d.state.threads[cidx])
 			group_settle_block(&d.state.threads[pidx].messages[bi], len(txt) > 0 ? txt : "(Steered)", worked, "")
 		}
@@ -293,8 +295,9 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	for l in launches {
 		ci := store_find_thread(&d.state, l.child_id)
 		if ci < 0 do continue
-		d.state.threads[ci].parent_synced_msg_count = plen
-		daemon_launch_thread_turn(d, ci, l.spec, prompt, req_cwd, atts, l.is_new, {}, l.cli_prompt)
+		if .Queue != daemon_submit(d, ci, l.spec, prompt, req_cwd, atts, true, l.is_new, cli_prompt = l.cli_prompt) {
+			if ci = store_find_thread(&d.state, l.child_id); ci >= 0 do d.state.threads[ci].parent_synced_msg_count = plen
+		}
 		if split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, l.child_id, parent_id_owned)
 	}
 	if len(launches) == 0 {

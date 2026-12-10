@@ -244,11 +244,7 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 		ti = 0
 	}
 	child := strings.clone(d.state.threads[ti].id, context.temp_allocator)
-	if th := &d.state.threads[ti]; th.running || daemon_find_job(d, th.id) >= 0 {
-		_ = daemon_enqueue_message(d, ti, spec, prompt, cwd, nil, parent) // never cuts off what it is doing
-	} else {
-		daemon_launch_thread_turn(d, ti, spec, prompt, cwd, nil, fresh, turn_by = parent)
-	}
+	_ = daemon_submit(d, ti, spec, prompt, cwd, nil, is_new = fresh, by = parent) // never cuts off what it is doing
 	if split := json_obj_str(obj, "split", "none"); split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, child, parent)
 	fam_result(client_fd, child)
 	return true

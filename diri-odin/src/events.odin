@@ -1838,12 +1838,7 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 		return target_tid
 	}
 
-	is_busy := th.running || daemon_find_job(d, th.id) >= 0
-	if is_busy {
-		_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, nil)
-	} else {
-		daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, nil, is_new)
-	}
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, nil, is_new = is_new) // waits for a running turn
 	return target_tid
 }
 

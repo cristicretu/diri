@@ -738,7 +738,7 @@ sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: i
 	sched_journal_run(e, s, run)
 
 	// Someone is talking to it: the run waits its turn instead of cutting them off.
-	if th.running || daemon_find_job(d, th.id) >= 0 {
+	if live_choose(d, th, spec, s.cwd, false) == .Queue {
 		_ = daemon_enqueue_message(d, tidx, spec, s.prompt, s.cwd, nil)
 		e.dirty = true
 		return run
@@ -749,7 +749,7 @@ sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: i
 	} else {
 		// A run is not the person choosing a model: keep their default.
 		keep := strings.clone(d.state.prefs.default_model, context.temp_allocator)
-		daemon_launch_thread_turn(d, tidx, spec, s.prompt, s.cwd, nil, false)
+		_ = daemon_submit(d, tidx, spec, s.prompt, s.cwd, nil)
 		if d.state.prefs.default_model != keep {
 			delete(d.state.prefs.default_model)
 			d.state.prefs.default_model = strings.clone(keep)

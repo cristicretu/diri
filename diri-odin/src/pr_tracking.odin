@@ -841,7 +841,7 @@ prt_thread_root :: proc(app: ^App_State, st: ^Store_Thread) -> string {
 
 @(private = "file")
 prt_needs_resolve :: proc(st: ^Store_Thread) -> bool {
-	if st.running || len(st.id) == 0 do return false
+	if thread_working(st) || len(st.id) == 0 do return false
 	r := prt_find(st.id)
 	return r == nil || r.msg_count != len(st.messages)
 }

@@ -852,7 +852,7 @@ draw_composer_queue_tray :: proc(
 	dl: ^Draw_List,
 	comp_r: Rect,
 	queued: []Queued_Message,
-	is_running: bool,
+	comp: Composer_Send,
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
@@ -886,8 +886,8 @@ draw_composer_queue_tray :: proc(
 		// Right-side quiet controls: [Steer] [Edit (hover)] [×]
 		rem_r := Rect{row_r.x + row_r.w - 24.0, row_r.y + 4.0, 22.0, 22.0}
 		edit_r := Rect{rem_r.x - 24.0, row_r.y + 4.0, 22.0, 22.0}
-		steer_lbl := is_running ? "Steer" : "Send"
-		steer_w := measure_text(steer_lbl, 11.5, .Regular) + 14.0
+		steer_lbl := comp.busy ? "Steer" : "Send"
+		steer_w := comp.no_steer ? 0 : measure_text(steer_lbl, 11.5, .Regular) + 14.0 // not offered when it could only wait
 		steer_r := Rect{(rhov ? edit_r.x : rem_r.x) - 4.0 - steer_w, row_r.y + 4.0, steer_w, 22.0}
 
 		shov := !blocked && rect_contains(steer_r, mx, my)
@@ -916,14 +916,16 @@ draw_composer_queue_tray :: proc(
 		draw_text_ellipsized(dl, pv, txt_x, row_r, txt_max, 12.5, rhov ? th.text : th.text_secondary, .Regular)
 
 		// Quiet ghost Steer/Send action (highlights cleanly on hover, no heavy border clutter)
-		if shov {
-			draw_rect(dl, steer_r, th.primary_bg, 6.0)
-		} else if rhov {
-			draw_rect(dl, steer_r, th.active_fill, 6.0)
+		if !comp.no_steer {
+			if shov {
+				draw_rect(dl, steer_r, th.primary_bg, 6.0)
+			} else if rhov {
+				draw_rect(dl, steer_r, th.active_fill, 6.0)
+			}
+			s_fg := shov ? th.primary_fg : (rhov ? th.text : th.text_muted)
+			sw := measure_text(steer_lbl, 11.5, .Regular)
+			draw_text_centered_y(dl, steer_lbl, steer_r.x + (steer_r.w - sw) * 0.5, steer_r, 11.5, s_fg, .Regular)
 		}
-		s_fg := shov ? th.primary_fg : (rhov ? th.text : th.text_muted)
-		sw := measure_text(steer_lbl, 11.5, .Regular)
-		draw_text_centered_y(dl, steer_lbl, steer_r.x + (steer_r.w - sw) * 0.5, steer_r, 11.5, s_fg, .Regular)
 
 		// Edit icon (shown cleanly on row hover; clicking row text also edits)
 		if rhov {
@@ -1159,6 +1161,7 @@ draw_ff_input_message :: proc(
 	followup_mode: Followup_Mode = .Queue,
 	queued_count: int = 0,
 	out_followup_hit: ^Composer_Followup_Hit = nil,
+	no_steer: bool = false,
 ) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	level := th.dark ? 2 : 3
 	rad: f32 = 22.0
@@ -1242,7 +1245,7 @@ draw_ff_input_message :: proc(
 	if is_running && out_followup_hit != nil {
 		if field.len > 0 || field.marked_len > 0 || len(attachments) > 0 {
 			q_extra = measure_text(followup_mode == .Steer ? "Steer" : "Queue", 12.0, .Regular) + 28.0 + 6.0
-		} else if queued_count > 0 {
+		} else if queued_count > 0 && !no_steer {
 			q_extra = measure_text("Steer", 12.0, .Regular) + 20.0 + 6.0
 		}
 	}
@@ -1279,7 +1282,7 @@ draw_ff_input_message :: proc(
 			draw_text_centered_y(dl, f_lbl, f_r.x + 11.0, f_r, 12.0, f_fg, .Regular)
 			draw_ui_icon(dl, .Arrow_Up, f_r.x + f_r.w - 12.0, f_r.y + btn_h * 0.5, 11.0, f_fg)
 			left_edge_x = f_r.x
-		} else if queued_count > 0 {
+		} else if queued_count > 0 && !no_steer {
 			// Clean promote-next pill beside Stop when draft is empty + items are queued
 			p_lbl := "Steer"
 			p_w := measure_text(p_lbl, 12.0, .Regular) + 20.0

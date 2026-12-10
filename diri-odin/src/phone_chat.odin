@@ -178,8 +178,8 @@ phone_chat_copy :: proc(d: ^Daemon, q: ^Phone_Chat_Snap) {
 	q.title = strings.clone(th.title, al)
 	q.model = strings.clone(model_spec_by_id(th.model_id).label, al)
 	q.cwd = strings.clone(len(th.host) > 0 ? th.host : th.cwd, al)
-	q.busy = th.running || len(th.queued) > 0
-	if th.running do q.activity = strings.clone(phone_activity(th), al)
+	q.busy = thread_working(th) || len(th.queued) > 0
+	if thread_working(th) do q.activity = strings.clone(phone_activity(th), al)
 	if !q.busy do q.err = strings.clone(phone_clip(th.last_error, 1000), al)
 	n := len(th.messages)
 	if q.first < 0 { // a new drawing: as many turns as fit
@@ -851,7 +851,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			break
 		}
 	case .Close:
-		if th.running {
+		if thread_working(th) {
 			sb := op_open("stop", q.tid)
 			op_run(d, &sb)
 		}
