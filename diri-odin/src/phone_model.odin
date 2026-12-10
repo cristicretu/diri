@@ -30,6 +30,7 @@ Phone_Files :: struct {
 	remotes:  []Remote_Record,
 	hosts:    []Remote_Host_Entry,
 	notes:    []Phone_Note_Row,
+	d1:       D1_Rows, // sessions from Diri 1.0 (phone_d1.odin)
 }
 
 @(private = "file")
@@ -57,7 +58,7 @@ stat_stamp :: proc(path: string) -> (stamp: u64, mtime: i64) {
 files_stamp :: proc() -> u64 {
 	dir := phone_data_dir()
 	h := u64(1)
-	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed"}) {
+	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed", "diri1_rows.json"}) {
 		s, _ := stat_stamp(fmt.tprintf("%s/%s", dir, name))
 		h = h * 1099511628211 ~ s
 	}
@@ -89,6 +90,7 @@ phone_files :: proc() -> ^Phone_Files {
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", dir), context.temp_allocator); err == nil do f.remotes = remote_parse_sessions(data, al)[:]
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/hosts.json", dir), context.temp_allocator); err == nil do f.hosts = remote_parse_hosts(data, al)[:]
 	read_notes(f, al)
+	phone_d1_load(&f.d1, dir, al)
 	return f
 }
 
@@ -101,6 +103,7 @@ phone_files_reset :: proc() {
 	if g_files.loaded do mem.dynamic_arena_destroy(&g_files.arena)
 	g_files.loaded, g_files.stamp = false, 0
 	g_files.views, g_files.remotes, g_files.hosts, g_files.notes = nil, nil, nil, nil
+	g_files.d1 = {}
 }
 
 @(private = "file")
@@ -166,9 +169,10 @@ phone_remote_record :: proc(sid: string, allocator := context.temp_allocator) ->
 		o.sid, o.host = strings.clone(r.sid, allocator), strings.clone(r.host, allocator)
 		o.cwd, o.project = strings.clone(r.cwd, allocator), strings.clone(r.project, allocator)
 		o.title, o.parent = strings.clone(r.title, allocator), strings.clone(r.parent, allocator)
+		o.d1 = strings.clone(r.d1, allocator)
 		return o, true
 	}
-	return {}, false
+	return phone_d1_remote_record(f, sid, allocator)
 }
 
 // ── Names on the wire ────────────────────────────────────────────────────────
@@ -234,6 +238,7 @@ Phone_List :: struct {
 	files:    ^Phone_Files,
 	al:       mem.Allocator,
 	only:     string, // build just this chat
+	have:     map[string]bool, // ids and conversations listed so far
 }
 
 @(private = "file")
@@ -259,6 +264,18 @@ row_times :: proc(sb: ^strings.Builder, created, updated, seen: i64, pinned: boo
 	fmt.sbprintf(sb, `,"createdAt":%d,"updatedAt":%d,"pinned":%v,"settled":%v`, created * 1000, updated * 1000, pinned, settled_at > 0)
 	if seen > 0 do fmt.sbprintf(sb, `,"lastSeenAt":%d`, seen * 1000)
 	if settled_at > 0 do fmt.sbprintf(sb, `,"archivedAt":%d`, settled_at * 1000) // the shipped app shelves these
+}
+
+phone_row_str :: proc(sb: ^strings.Builder, key, val: string) {kv_str(sb, key, val)}
+phone_row_head :: proc(sb: ^strings.Builder, id, kind, cwd, project, title, surface: string) {row_head(sb, id, kind, cwd, project, title, surface)}
+phone_row_times :: proc(sb: ^strings.Builder, created, updated, seen: i64, pinned: bool, settled_at: i64) {row_times(sb, created, updated, seen, pinned, settled_at)}
+
+// The session this one was started from. The shipped app leaves a shell with a "parent" out of its
+// list (in 1.0 that was a pane inside the agent's tab), so a shell's goes under "parentID" only.
+phone_row_parent :: proc(sb: ^strings.Builder, parent: string, shell: bool) {
+	if len(parent) == 0 do return
+	if !shell do kv_str(sb, "parent", parent)
+	kv_str(sb, "parentID", parent)
 }
 
 @(private = "file")
@@ -417,7 +434,8 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gid = phone_group_id(&d.state.groups[th.group_idx])
 		row_head(&sb, th.id, phone_chat_kind(&th), len(th.host) > 0 && len(th.remote_cwd) > 0 ? th.remote_cwd : th.cwd, gid, th.title, "chat")
 		if len(th.host) > 0 do kv_str(&sb, "host", th.host)
-		if len(th.parent_id) > 0 && store_find_thread(&d.state, th.parent_id) >= 0 do kv_str(&sb, "parent", th.parent_id)
+		if store_find_thread(&d.state, th.parent_id) >= 0 || term_id_is_terminal(th.parent_id) || strings.has_prefix(th.parent_id, REMOTE_ID_PREFIX) do phone_row_parent(&sb, th.parent_id, false)
+		for c in ([?]string{th.claude_sid, th.codex_sid, th.gemini_sid}) do if len(c) > 0 && len(l.only) == 0 do l.have[strings.clone(c, l.al)] = true
 		spec := model_spec_by_id(th.model_id)
 		strings.write_string(&sb, `,"model":{"id":`)
 		phone_json_str(&sb, th.model_id)
@@ -507,6 +525,7 @@ phone_list_build :: proc(al: mem.Allocator, only := "") -> (l: Phone_List, ok: b
 	f := phone_files()
 	defer phone_files_done(f)
 	l.files = f
+	l.have = make(map[string]bool, 64, al)
 	if !phone_on_main(&l, list_main) do return l, false
 	for &r in l.rows { // chats: the git facts come from disk, so they are added on this thread
 		sb := strings.builder_make(al)
@@ -521,6 +540,7 @@ phone_list_build :: proc(al: mem.Allocator, only := "") -> (l: Phone_List, ok: b
 	if len(only) == 0 {
 		list_terms(&l)
 		list_remotes(&l)
+		phone_d1_list(&l, &l.have)
 		list_notes(&l)
 	}
 	for &r in l.rows do r.hash = hash.fnv64a(transmute([]u8)r.json)
@@ -541,6 +561,7 @@ project_or :: proc(p, cwd: string) -> string {
 @(private = "file")
 list_terms :: proc(l: ^Phone_List) {
 	now := diri_now_unix()
+	for id in phone_term_ended(l.al) do l.have[id] = true // closed for good: its 1.0 entry isn't offered again
 	for t in phone_term_rows() {
 		view := l.files.views[t.id]
 		busy := t.status == .Working && t.agent != .Shell
@@ -548,6 +569,9 @@ list_terms :: proc(l: ^Phone_List) {
 		_ = sbg_step(&view, {status = asking ? .Awaiting_Input : busy ? .Working : .Idle, working = busy}, now)
 		sb := strings.builder_make(l.al)
 		row_head(&sb, t.id, phone_kind_id(t.launch), t.cwd, project_or(t.project, t.cwd), t.title, "terminal")
+		phone_row_parent(&sb, t.parent, t.launch == .Shell)
+		l.have[strings.clone(t.id, l.al)] = true
+		if len(t.resume) > 0 do l.have[strings.clone(t.resume, l.al)] = true
 		if t.agent != t.launch && t.agent != .Shell {
 			strings.write_string(&sb, `,"foregroundAgent":`)
 			phone_write_kind(&sb, phone_kind_id(t.agent))
@@ -578,6 +602,8 @@ list_remotes :: proc(l: ^Phone_List) {
 		_ = sbg_step(&view, {status = .Idle}, now)
 		sb := strings.builder_make(l.al)
 		row_head(&sb, id, phone_kind_id(r.agent), r.cwd, project_or(r.project, r.cwd), len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent), "terminal")
+		phone_row_parent(&sb, r.parent, r.agent == .Shell)
+		l.have[id] = true
 		kv_str(&sb, "host", r.host)
 		strings.write_string(&sb, `,"status":{"idle":{}}`)
 		row_times(&sb, r.ts, r.ts, r.ts, false, view.settled_at)

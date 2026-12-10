@@ -78,8 +78,11 @@ Phone_Term_Row :: struct {
 	seen:       bool,
 	created, updated, sort_ts: i64,
 	turns:      int,
+	parent:     string, // heap
 }
 
+@(private = "file")
+g_ended: [dynamic]string // ids closed for good, under g_rows_mu
 @(private = "file")
 g_rows: [dynamic]Phone_Term_Row
 @(private = "file")
@@ -92,6 +95,7 @@ row_free :: proc(r: ^Phone_Term_Row) {
 	delete(r.title)
 	delete(r.project)
 	delete(r.resume)
+	delete(r.parent)
 }
 
 phone_term_rows :: proc(allocator := context.temp_allocator) -> []Phone_Term_Row {
@@ -104,7 +108,15 @@ phone_term_rows :: proc(allocator := context.temp_allocator) -> []Phone_Term_Row
 		out[i].title = strings.clone(r.title, allocator)
 		out[i].project = strings.clone(r.project, allocator)
 		out[i].resume = strings.clone(r.resume, allocator)
+		out[i].parent = strings.clone(r.parent, allocator)
 	}
+	return out
+}
+
+phone_term_ended :: proc(allocator := context.temp_allocator) -> []string {
+	sync.mutex_guard(&g_rows_mu)
+	out := make([]string, len(g_ended), allocator)
+	for s, i in g_ended do out[i] = strings.clone(s, allocator)
 	return out
 }
 
@@ -113,6 +125,9 @@ phone_dterm_settle :: proc() { // the gateway stopped
 	for &r in g_rows do row_free(&r)
 	delete(g_rows)
 	g_rows = nil
+	for s in g_ended do delete(s)
+	delete(g_ended)
+	g_ended = nil
 }
 
 // ── Terminal thread hooks (dterm_daemon.odin) ────────────────────────────────
@@ -174,13 +189,16 @@ phone_term_tick :: proc(now: i64) {
 	}
 	n := 0
 	for t in g_dterm.terms do if !t.closed do n += 1
-	if !changed && n == len(g_rows) do return
+	if !changed && n == len(g_rows) && fam_closed_count() == len(g_ended) do return
 	fresh := make([dynamic]Phone_Term_Row, 0, n)
 	for t in g_dterm.terms do if !t.closed do append(&fresh, term_row(t))
 	sync.mutex_lock(&g_rows_mu)
 	for &r in g_rows do row_free(&r)
 	delete(g_rows)
 	g_rows = fresh
+	for s in g_ended do delete(s)
+	clear(&g_ended)
+	fam_closed_copy(&g_ended)
 	sync.mutex_unlock(&g_rows_mu)
 	phone_list_changed()
 }
@@ -249,7 +267,7 @@ term_meta :: proc(t: ^Dterm) -> json.Object {
 @(private = "file")
 term_row_hash :: proc(t: ^Dterm) -> u64 {
 	m := term_meta(t)
-	return title_fnv(fmt.tprintf("%s|%s|%s|%v|%v|%v|%v|%v|%v|%v|%d|%v", term_title(t, m), dterm_live_cwd(t), t.meta,
+	return title_fnv(fmt.tprintf("%s|%s|%s|%s|%v|%v|%v|%v|%v|%v|%v|%d|%v", t.fam.parent, term_title(t, m), dterm_live_cwd(t), t.meta,
 		t.agent, t.ts.agent_kind, t.ts.status, t.ts.reducer.screen_belief, t.running, t.exited, t.ph.seen, t.ph.turns, t.closed))
 }
 
@@ -264,6 +282,7 @@ term_row :: proc(t: ^Dterm) -> Phone_Term_Row {
 		question = t.ts.reducer.screen_belief == .Blocked_Question,
 		ended = t.exited && !t.running, exit_code = int(t.exit_code), seen = t.ph.seen,
 		created = t.created, updated = max(t.ph.updated, t.created), sort_ts = max(ts, t.created), turns = t.ph.turns,
+		parent = strings.clone(t.fam.parent),
 	}
 }
 
@@ -343,6 +362,11 @@ Phone_Term_Req :: struct {
 	// out
 	found, ok, ended, has_app, paste: bool,
 	size_c, size_r: int,
+	why:     string, // temp: it couldn't be opened, in words for the person
+	far:     bool,   // `why` is about the host
+	asleep:  bool,   // `start` waits for a look at who else runs its conversation (phone_term_do)
+	checked: bool,
+	d1:      string, // found running in Diri 1.0, as this session there
 }
 
 @(private = "file")
@@ -352,6 +376,14 @@ do_term :: proc(_: ^Daemon, q: ^Phone_Term_Req) {
 	q.found = true
 	q.has_app = t.conn >= 0
 	if q.start && !t.running && !t.exited {
+		if !q.checked && len(t.resume) > 0 {
+			q.asleep = true
+			return
+		}
+		if len(q.d1) > 0 && len(t.d1_sid) == 0 {
+			delete(t.d1_sid)
+			t.d1_sid = strings.clone(q.d1)
+		}
 		_ = phone_dterm_start(t)
 		phone_term_changed(t)
 	}
@@ -431,6 +463,16 @@ phone_wheel_bytes :: proc(ts: ^Term_Session, lines, col, row: int) -> []u8 {
 // A request about one terminal, local or on a host.
 phone_term_do :: proc(q: ^Phone_Term_Req) -> bool {
 	if strings.has_prefix(q.id, REMOTE_ID_PREFIX) do return phone_remote_do(q)
+	if !phone_term_thread_do(q) do return false
+	if q.asleep { // saved before the daemon restarted
+		q.asleep, q.checked = false, true
+		for t in phone_term_rows() do if t.id == q.id do q.d1, q.why = phone_runs_elsewhere(t.launch, t.resume, "", false)
+		return len(q.why) > 0 ? true : phone_term_thread_do(q)
+	}
+	return q.found ? true : phone_d1_do(q) // phone_d1.odin: from Diri 1.0, not opened yet
+}
+
+phone_term_thread_do :: proc(q: ^Phone_Term_Req) -> bool {
 	return phone_on_term(q, do_term)
 }
 
@@ -573,7 +615,27 @@ Phone_Source :: struct {
 
 phone_term_capture :: proc(src: ^Phone_Source, g: ^Phone_Grid, first: bool) -> bool {
 	q := Phone_Term_Req{id = src.id, grid = g, start = first}
-	return phone_term_do(&q) && q.found
+	if !phone_term_do(&q) || !q.found do return false
+	if len(q.why) > 0 do phone_grid_say(g, q.why) // the screen is where the person is looking
+	return true
+}
+
+// A screen with nothing but a sentence on it, wrapped for a phone.
+phone_grid_say :: proc(g: ^Phone_Grid, text: string) {
+	g.cols, g.rows, g.history, g.cvis = 46, 24, 0, false
+	clear(&g.cells)
+	resize(&g.cells, g.cols * g.rows)
+	x, y := 1, 1
+	rest := text
+	for w in strings.split_iterator(&rest, " ") {
+		n := utf8.rune_count_in_string(w)
+		if x > 1 && x + n > g.cols - 1 do x, y = 1, y + 1
+		for r in w {
+			if x < g.cols && y < g.rows do g.cells[y * g.cols + x].ch = r
+			x += 1
+		}
+		x += 1
+	}
 }
 
 // Serves one stream until the phone leaves, the session ends or the service stops.
@@ -631,6 +693,7 @@ phone_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, sr
 // one viewer, so the Mac's pane pauses meanwhile and comes back after the phone leaves.
 
 PHONE_REMOTE_KEEP_MS :: 5_000
+PHONE_NO_HELPER :: "Diri on your Mac is missing the files it needs to reach other machines. Reinstall Diri on your Mac."
 
 Phone_Remote :: struct {
 	sid, host: string,
@@ -656,7 +719,7 @@ g_remotes_mu: sync.Mutex
 
 // Opens (or finds) the attach. The host comes from the app's list, never from the phone.
 @(private = "file")
-remote_open :: proc(sid: string) -> ^Phone_Remote {
+remote_open :: proc(sid: string, start: bool) -> ^Phone_Remote {
 	sync.mutex_guard(&g_remotes_mu)
 	for i := len(g_remotes) - 1; i >= 0; i -= 1 {
 		rt := g_remotes[i]
@@ -694,6 +757,7 @@ remote_open :: proc(sid: string) -> ^Phone_Remote {
 		remote_free(rt)
 		return nil
 	}
+	if start do d1_remote_start(rt.cn, &rec) // diri1_remote.odin: one from Diri 1.0 starts when it is opened
 	remote_conn_push(rt.cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 120, rows = 32})
 	remote_conn_kick(rt.cn)
 	append(&g_remotes, rt)
@@ -820,7 +884,13 @@ phone_remote_stop_all :: proc() {
 }
 
 phone_remote_do :: proc(q: ^Phone_Term_Req) -> bool {
-	rt := remote_open(q.id[len(REMOTE_ID_PREFIX):])
+	sid := q.id[len(REMOTE_ID_PREFIX):]
+	if len(remote_load_artifacts()) == 0 { // nothing can reach a host without them
+		_, q.found = phone_remote_record(sid)
+		q.why, q.far = PHONE_NO_HELPER, true
+		return true
+	}
+	rt := remote_open(sid, !q.end_it)
 	if rt == nil do return true // not found
 	defer remote_release(rt)
 	q.found, q.ok = true, true
@@ -829,6 +899,7 @@ phone_remote_do :: proc(q: ^Phone_Term_Req) -> bool {
 			sync.mutex_lock(&rt.mu)
 			ready := rt.fed || rt.exited
 			sync.mutex_unlock(&rt.mu)
+			if !ready && remote_conn_state(rt.cn) == .Offline do break // gave up for now
 			if ready || sync.atomic_load(&g_phone.stopping) do break
 			diri_sleep_ms(50)
 		}

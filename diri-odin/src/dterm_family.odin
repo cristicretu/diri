@@ -238,6 +238,12 @@ fam_was_closed :: proc(id: string) -> bool {
 	return false
 }
 
+fam_closed_count :: proc() -> int {return len(g_fam.closed)}
+
+fam_closed_copy :: proc(out: ^[dynamic]string) {
+	for c in g_fam.closed do append(out, strings.clone(c))
+}
+
 // ── Events from the terminal ─────────────────────────────────────────────────
 
 fam_on_output :: proc(t: ^Dterm) {

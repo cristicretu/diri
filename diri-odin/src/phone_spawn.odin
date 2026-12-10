@@ -369,7 +369,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	defer delete(q.id)
 	if len(q.err) > 0 {
-		phone_error(res, 500, q.err)
+		phone_error(res, len(q.host) > 0 ? 502 : 500, q.err)
 		return
 	}
 	phone_ledger_add(ledger)
@@ -614,6 +614,10 @@ type_prompt :: proc(id, prompt: string, kind: Tui_Agent_Kind) {
 
 @(private = "file")
 spawn_remote :: proc(q: ^Spawn) {
+	if len(remote_load_artifacts()) == 0 {
+		q.err = PHONE_NO_HELPER
+		return
+	}
 	sid := remote_new_sid()
 	defer delete(sid)
 	g_remote_headless = true
@@ -644,6 +648,10 @@ spawn_remote :: proc(q: ^Spawn) {
 		for e in cn.exits do if e.sid == sid do q.err = strings.clone(e.msg, context.temp_allocator)
 		sync.mutex_unlock(&cn.mu)
 		if up || len(q.err) > 0 do break
+		if remote_conn_state(cn) == .Offline { // three tries failed, or one that can't get better
+			q.err = fmt.tprintf("couldn't reach %s", q.host)
+			break
+		}
 	}
 	if !up {
 		if len(q.err) == 0 do q.err = fmt.tprintf("couldn't start it on %s", q.host)

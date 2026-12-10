@@ -1345,7 +1345,7 @@ d1h_resume_here :: proc(t: ^Dterm) {
 	t.restore_note = strings.clone("Reopened from Diri 1.0.")
 	g_dterm.index_dirty = true
 	dt_note_output(t)
-	if t.conn < 0 do return
+	if t.conn < 0 && !phone_watching(t.id) do return
 	dt_mark_restored(t)
 	if want_c > 0 do d1h_set_grid(t, want_c, want_r)
 	cwd := len(t.cwd) > 0 && os.exists(t.cwd) ? t.cwd : t.launch_cwd

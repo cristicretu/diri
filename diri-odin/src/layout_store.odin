@@ -443,6 +443,9 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string, scroll: f32
 		scroll = json_obj_f32(o, "scroll", 0)
 		if find_agent_idx_by_id(app, id) < 0 do id = ""
 	case "term":
+		if h, ours := d1_hash_of_term(json_obj_str(o, "dt", json_obj_str(o, "row", ""))); ours { // closed on the phone since
+			if r := d1_row_find(&app.d1_rows, h); r != nil && r.closed do return
+		}
 		id = make_terminal(app, o)
 	case "browser":
 		url := json_obj_str(o, "url", "")
