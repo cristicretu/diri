@@ -59,8 +59,8 @@ Message :: struct {
 }
 
 MAX_MESSAGES    :: 24
-MAX_AGENTS      :: 160
-MAX_GROUPS      :: 32
+MAX_AGENTS      :: 1024
+MAX_GROUPS      :: 256
 MAX_UNDO_CLOSED :: 16
 
 Closed_Local_Entry :: struct {
@@ -481,6 +481,7 @@ App_State :: struct {
 	usage_view:             Usage_View_State,
 	events_view:            Events_View_State,
 	diri1_migrated_once:    bool,
+	d1_rows:                D1_Rows, // diri1_rows.odin
 	checkout:               Checkout_State,
 	ws_inspect:             Workspace_Inspect_State,
 	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
@@ -501,31 +502,30 @@ App_State :: struct {
 g_app: App_State
 
 app_init :: proc() {
-	g_app = App_State{
-		locale          = .EN,
-		dark_mode       = true,
-		theme_preset    = .Neutral,
-		tint_surfaces   = true,
-		ui_zoom         = 1.0,
-		sidebar_side    = .Left,
-		sidebar_open    = true,
-		sidebar_width   = 244.0,
-		size_tier       = .Default,
-		settings_tab    = 1, // Open straight onto Appearance (matches reference screenshot!)
-		alerts_on       = true,
-		sounds_on       = true,
-		notify          = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS},
-		active_agent      = -1,
-		prev_active_agent = -1,
-		steps_expanded    = true,
-		sidebar_open_sp = spring_init(1.0),
-		sidebar_side_sp = spring_init(0.0),
-		peek_sp         = spring_init(0.0),
-		overlay_scale   = spring_init(1.0),
-		send_btn_scale  = spring_init(1.0),
-		ask_q           = Ask_Questions_State{selected = {-1, -1}},
-		split_vis       = Split_Visual_State{hover_split_idx = -1, resizing_div = -1},
-	}
+	runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	g_app.locale = .EN
+	g_app.dark_mode = true
+	g_app.theme_preset = .Neutral
+	g_app.tint_surfaces = true
+	g_app.ui_zoom = 1.0
+	g_app.sidebar_side = .Left
+	g_app.sidebar_open = true
+	g_app.sidebar_width = 244.0
+	g_app.size_tier = .Default
+	g_app.settings_tab = 1 // Open straight onto Appearance (matches reference screenshot!)
+	g_app.alerts_on = true
+	g_app.sounds_on = true
+	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
+	g_app.active_agent = -1
+	g_app.prev_active_agent = -1
+	g_app.steps_expanded = true
+	g_app.sidebar_open_sp = spring_init(1.0)
+	g_app.sidebar_side_sp = spring_init(0.0)
+	g_app.peek_sp = spring_init(0.0)
+	g_app.overlay_scale = spring_init(1.0)
+	g_app.send_btn_scale = spring_init(1.0)
+	g_app.ask_q = Ask_Questions_State{selected = {-1, -1}}
+	g_app.split_vis = Split_Visual_State{hover_split_idx = -1, resizing_div = -1}
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	usage_view_init(&g_app.usage_view)
 	events_view_init(&g_app.events_view)
@@ -737,7 +737,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
-		if !app.onboarding_completed && onboarding_is_fresh(st) do welcome_open(app, false)
+		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
 
 	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
@@ -1466,6 +1466,7 @@ app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 }
 
 destroy_all_terminals :: proc(app: ^App_State) {
+	d1_rows_flush(app) // diri1_rows.odin
 	g_dterm_quitting = true // dterm_client.odin: the daemon keeps them
 	for i in 0 ..< MAX_TERM_SESSIONS {
 		if app.terms[i] != nil {
@@ -1893,6 +1894,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
 		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	}
+	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
 	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
 	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
 
@@ -1902,8 +1904,8 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		return dts
 	}
 	ts := term_session_create(96, 30, app.dark_mode)
-	use_resume := (len(resume_id) > 0) || (a.diri1_source_len > 0)
-	ok := use_resume ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
+	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
+	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
 	if !ok {
 		term_session_destroy(ts)
 		return nil
@@ -2038,92 +2040,6 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	select_agent(app, idx)
 	analytics_record_session(.Terminal, agent)
 	return idx
-}
-
-// Non-destructive lazy import of Diri 1.0 TUI sessions (NEVER modifies ~/.diri or kills live Diri 1.0 holders!)
-apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan, mark_persisted: bool = true) -> int {
-	if scan == nil || !scan.found_diri1_dir do return 0
-
-	ids_path := diri1_default_imported_ids_path()
-	defer delete(ids_path)
-	imported := diri1_load_imported_ids(ids_path)
-	defer diri1_destroy_imported_ids(&imported)
-
-	pending := diri1_filter_new_sessions(scan, &imported)
-	defer diri1_sessions_destroy(&pending)
-	if len(pending) == 0 do return 0
-
-	added := 0
-	prev_new_chat_group := app.new_chat_group
-	new_ids := make([dynamic]string, 0, len(pending), context.temp_allocator)
-	for s in pending {
-		if app.agent_count >= MAX_AGENTS do break
-		// Skip if already present in live sidebar
-		dup := false
-		for ai in 0 ..< app.agent_count {
-			if app.agents[ai].diri1_source_len > 0 && string(app.agents[ai].diri1_source_buf[:app.agents[ai].diri1_source_len]) == s.source_id {
-				dup = true
-				break
-			}
-		}
-		if dup || dup_row_with_resume(app, s.resume_id) do continue // dup_resume.odin: already a row
-
-		gidx := -1
-		proj_path_for_agent := ""
-		if len(s.project_path) > 0 {
-			gidx = add_or_select_project_folder(app, s.project_path, s.project_name)
-			proj_path_for_agent = strings.trim_right(strings.trim_space(s.project_path), "/")
-		} else if len(s.cwd) > 0 {
-			gidx = add_or_select_project_folder(app, s.cwd, s.project_name)
-			proj_path_for_agent = strings.trim_right(strings.trim_space(s.cwd), "/")
-		}
-
-		app.next_term_seq += 1
-		idx := app.agent_count
-		a := &app.agents[idx]
-		a^ = Agent_Thread{
-			kind       = .Terminal,
-			term_slot  = -1, // Lazy-spawn on first click -> 0 extra processes at startup!
-			term_agent = s.agent,
-			group      = gidx,
-			sort_ts    = s.updated_unix, // the sidebar's age slot (0 = unknown: no age)
-		}
-		id_str := fmt.bprintf(a.id_buf[:], "d1-%d", app.next_term_seq)
-		a.id_len = len(id_str)
-		ttl := len(s.title) > 0 ? s.title : tui_agent_display_name(s.agent)
-		tn := min(len(ttl), len(a.title_buf))
-		if tn > 0 do copy(a.title_buf[:tn], ttl[:tn])
-		a.title_len = tn
-		if len(s.cwd) > 0 {
-			cn := min(len(s.cwd), len(a.term_cwd_buf))
-			copy(a.term_cwd_buf[:cn], s.cwd[:cn])
-			a.term_cwd_len = cn
-		}
-		if len(proj_path_for_agent) > 0 {
-			gn := min(len(proj_path_for_agent), len(a.term_group_path_buf))
-			copy(a.term_group_path_buf[:gn], proj_path_for_agent[:gn])
-			a.term_group_path_len = gn
-		}
-		if len(s.resume_id) > 0 {
-			rn := min(len(s.resume_id), len(a.term_resume_buf))
-			copy(a.term_resume_buf[:rn], s.resume_id[:rn])
-			a.term_resume_len = rn
-		}
-		if len(s.source_id) > 0 {
-			sn := min(len(s.source_id), len(a.diri1_source_buf))
-			copy(a.diri1_source_buf[:sn], s.source_id[:sn])
-			a.diri1_source_len = sn
-			append(&new_ids, s.source_id)
-		}
-		diri1_rest_on_row_imported(a, s.pinned, ttl != tui_agent_display_name(s.agent) && !strings.has_prefix(s.source_id, "herdr:")) // diri1_import_rest.odin
-		app.agent_count += 1
-		added += 1
-	}
-	app.new_chat_group = prev_new_chat_group
-	if mark_persisted && len(new_ids) > 0 {
-		_ = diri1_mark_imported_ids(ids_path, new_ids[:])
-	}
-	return added
 }
 
 poll_all_terminals :: proc(app: ^App_State) -> bool {
@@ -4006,6 +3922,7 @@ app_frame :: proc "c" (
 
 	// Welcome to Diri: first run, or Help › Welcome to Diri (welcome.odin).
 	welcome_tick(&g_app)
+	d1_rows_tick(&g_app) // diri1_rows.odin
 	if g_app.onboarding.active {
 		{
 			th := theme_current(&g_app)
@@ -7808,9 +7725,8 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_diri1_in_flight = false
-	_ = apply_diri1_migration_scan(&g_app, &g_bg_diri1_scan, mark_persisted = false)
-	diri1_scan_destroy(&g_bg_diri1_scan)
 	g_app.diri1_migrated_once = true
+	d1_rows_take_scan(&g_app, &g_bg_diri1_scan) // diri1_rows.odin
 	diri_os_request_render()
 }
 
@@ -8140,6 +8056,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 }
 
 main :: proc() {
+	d1_raise_file_limit() // diri1_auto.odin
 	is_daemon := false
 	is_daemon_stop := false
 	is_tui := false
@@ -8239,6 +8156,7 @@ main :: proc() {
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
+	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
@@ -8284,7 +8202,7 @@ main :: proc() {
 			sync_app_from_daemon(&g_app)
 		} else if !os.exists(state_path) {
 			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
-			welcome_open(&g_app, false)
+			if !diri1_auto_waits(&g_app) do welcome_open(&g_app, false)
 		}
 		g_daemon_needs_spawn = true
 	}
@@ -8592,6 +8510,8 @@ test_window_frame_persistence_json_and_screen_clamping :: proc(t: ^testing.T) {
 
 @(test)
 test_collapsible_projects_and_no_project_mode :: proc(t: ^testing.T) {
+	test_app_wide_lock() // the collapsed list is app-wide state (diri1_rows_tests.odin)
+	defer test_app_wide_unlock()
 	app := new(App_State)
 	defer free(app)
 

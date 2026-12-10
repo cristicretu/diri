@@ -37,6 +37,10 @@ Diri1_Prefs :: struct {
 	order_ids:     [dynamic]string, // 1.0 project ids, top first
 	has_font_pt:   bool,
 	font_pt:       f32, // terminal text size; the family maps to Odin's one terminal face
+	has_locale:    bool, // diri1_auto.odin, when the welcome is skipped
+	locale:        Locale,
+	pinned_sessions: [dynamic]string, // pinned from the sidebar: 1.0 keeps these here, not in state.json
+	pinned_projects: [dynamic]string, // 1.0 project ids
 }
 
 // 1.0's terminal theme names (diri-term themes.rs) that have an Odin preset. Others stay behind.
@@ -119,6 +123,13 @@ diri1_prefs_read :: proc(home: string, diri1_dir: string) -> (p: Diri1_Prefs) {
 			}
 		}
 		if fs, fok := d1p_f32(obj, "terminalFontSize"); fok && term_font_clamp(fs) > 0 do p.has_font_pt, p.font_pt = true, term_font_clamp(fs)
+		switch json_obj_str(obj, "uiLanguage", "") { // "system" stays with Odin's default
+		case "en":      p.has_locale, p.locale = true, .EN
+		case "es":      p.has_locale, p.locale = true, .ES
+		case "zh-Hans": p.has_locale, p.locale = true, .ZH
+		}
+		d1p_ids(obj, "sidebarPinnedSessions", &p.pinned_sessions)
+		d1p_ids(obj, "sidebarPinnedProjects", &p.pinned_projects)
 		d1p_ids(obj, "sidebarCollapsedProjects", &p.collapsed_ids)
 		d1p_ids(obj, "sidebarProjectOrder", &p.order_ids)
 		return

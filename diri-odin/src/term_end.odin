@@ -499,6 +499,7 @@ remote_launch_reconcile :: proc(app: ^App_State, hi: int) {
 	for &r in g_remote.records {
 		if !r.from_disk || r.host != host do continue
 		r.from_disk = false
+		if len(r.d1) > 0 do continue // diri1_remote.odin: not started yet, or started again when opened
 		v, code := remote_launch_verdict(r, cn.listed[:])
 		switch v {
 		case .Live:
@@ -560,7 +561,7 @@ term_end_remote_restart :: proc(app: ^App_State, idx: int, ts: ^Term_Session) ->
 	}
 
 	sid := remote_new_sid()
-	argv := remote_argv_for(rec.agent)
+	argv := len(rec.d1) > 0 ? d1_remote_argv(rec.d1, rec.agent, rec.cwd) : remote_argv_for(rec.agent)
 	frame := make([dynamic]u8)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(rec.agent), title = rec.title, argv = argv, cwd = cwd,

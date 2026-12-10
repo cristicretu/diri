@@ -329,6 +329,7 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 	for e in arr {
 		o := e.(json.Object) or_continue
 		id := json_obj_str(o, "id", "")
+		if at := dterm_agent_index(app, id); at >= 0 && app.agents[at].dterm_id_len == 0 do app.agents[at].dterm_id_len = copy(app.agents[at].dterm_id_buf[:], id)
 		if len(id) == 0 || dterm_agent_index(app, id) >= 0 do continue
 		meta := json_obj_str(o, "meta", "")
 		mo: json.Object
@@ -348,6 +349,9 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 }
 
 dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
+	if h, ok := d1_hash_of_term(dt); ok { // diri1_rows.odin: the row and its terminal share 1.0's id
+		if i := find_agent_idx_by_id(app, d1_row_id(h)); i >= 0 do return i
+	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if a.kind == .Terminal && a.dterm_id_len > 0 && string(a.dterm_id_buf[:a.dterm_id_len]) == dt do return i
@@ -359,19 +363,26 @@ dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
 // runs it in the app, as before).
 dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: string) -> ^Term_Session {
 	if len(g_dterm_sock) == 0 do return nil
+	if h, ok := d1_hash_of_row(agent_id(a)); ok && a.dterm_id_len == 0 do a.dterm_id_len = copy(a.dterm_id_buf[:], d1_term_id(h)) // diri1_rows.odin
 	if a.dterm_id_len == 0 do a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+	ts := term_session_create(96, 30, app.dark_mode)
+	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a)) {
+		term_session_destroy(ts)
+		return nil
+	}
+	return ts
+}
+
+dterm_row_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"project":`)
 	json_write_str(&sb, string(a.term_group_path_buf[:a.term_group_path_len]))
 	strings.write_string(&sb, `,"title":`)
 	json_write_str(&sb, string(a.title_buf[:a.title_len]))
-	fmt.sbprintf(&sb, `,"ts":%d}`, a.sort_ts)
-	ts := term_session_create(96, 30, app.dark_mode)
-	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, strings.to_string(sb)) {
-		term_session_destroy(ts)
-		return nil
-	}
-	return ts
+	fmt.sbprintf(&sb, `,"ts":%d`, a.sort_ts)
+	strings.write_string(&sb, d1_rows_meta(app, a)) // diri1_rows.odin: how Diri 1.0 launched it
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
 }
 
 // close_session_at / undo: a closed row keeps running until its undo entry goes, as before; the

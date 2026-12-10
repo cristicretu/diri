@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 
-MAX_SPLITS      :: 8
+MAX_SPLITS      :: 32
 MAX_SPLIT_PANES :: 6
 MAX_SPLIT_NODES :: MAX_SPLIT_PANES * 2 - 1
 

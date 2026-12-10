@@ -44,6 +44,7 @@ Remote_Record :: struct {
 	from_disk: bool,          // loaded at launch and not yet checked against its host's first list
 	end_kind:  Term_End_Kind, // runtime: why the session is over (None = live)
 	end_code:  i32,
+	d1:        string,        // diri1_remote.odin: how to resume a session that came from Diri 1.0
 }
 
 Remote_Term_Link :: struct {
@@ -203,6 +204,10 @@ remote_sessions_json :: proc(recs: []Remote_Record, allocator := context.temp_al
 		json_write_str(&sb, r.title)
 		strings.write_string(&sb, `,"parent":`)
 		json_write_str(&sb, r.parent)
+		if len(r.d1) > 0 {
+			strings.write_string(&sb, `,"d1":`)
+			json_write_str(&sb, r.d1)
+		}
 		if r.touched do strings.write_string(&sb, `,"touched":true`)
 		fmt.sbprintf(&sb, `,"ts":%d}}`, r.ts)
 	}
@@ -238,6 +243,7 @@ remote_parse_sessions :: proc(data: []u8, allocator := context.allocator) -> [dy
 			parent = strings.clone(json_obj_str(o, "parent", ""), allocator),
 			ts = json_obj_i64(o, "ts", 0),
 			touched = json_obj_bool(o, "touched", false), from_disk = true,
+			d1 = strings.clone(json_obj_str(o, "d1", ""), allocator),
 		})
 	}
 	return out
@@ -506,6 +512,7 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		}
 	}
 	append(&g_remote.links, Remote_Term_Link{app_fd = ts.master_fd, host = rec.host, sid = rec.sid})
+	d1_remote_start(cn, rec) // diri1_remote.odin: a session from Diri 1.0 starts here
 	remote_conn_push(cn, Remote_Cmd{
 		kind = .Attach, sid = strings.clone(rec.sid), mux_fd = sv[1],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),

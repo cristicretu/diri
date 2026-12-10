@@ -1234,3 +1234,50 @@ test_remote_chat_turn_survives_daemon_restart :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(th.last_error, "session"), "host's error (got %q)", th.last_error)
 	testing.expect(t, !th.running)
 }
+
+// A Diri 1.0 session on another machine, opened here: the host resumes it, its exit leaves the login
+// shell, and opening it again finds the one that runs instead of starting a second.
+@(test)
+test_remote_diri1_session_starts_once :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+	agent := fmt.tprintf("%s/agent", f.home)
+	_ = os.write_entire_file(agent, transmute([]u8)string("#!/bin/sh\necho x >>\"$HOME/starts\"\necho \"agent in $(pwd) got $*\"\nread line\n"))
+	posix.chmod(strings.clone_to_cstring(agent, context.temp_allocator), posix.S_IRWXU)
+	rec := Remote_Record{
+		sid = d1_term_id(d1_sid_hash("s-remote")), host = "fixture", agent = .Codex, cwd = f.home, title = "x",
+		d1 = fmt.tprintf(`{{"sid":"s-remote","bin":"%s","resume":"th-1"}}`, agent),
+	}
+	testing.expect(t, rp.valid_sid(rec.sid))
+	open :: proc(cn: ^Remote_Conn, rec: ^Remote_Record) -> posix.FD {
+		sv: [2]posix.FD
+		posix.socketpair(.UNIX, .STREAM, .IP, &sv)
+		remote_fd_flags(sv[0], true)
+		remote_fd_flags(sv[1], true)
+		d1_remote_start(cn, rec)
+		remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(rec.sid), mux_fd = sv[1], cols = 200, rows = 24})
+		return sv[0]
+	}
+	a1, a2: [dynamic]u8
+	defer delete(a1)
+	defer delete(a2)
+	fd := open(cn, &rec)
+	testing.expectf(t, read_until(fd, &a1, "got resume th-1", 15_000), "%s", string(a1[:]))
+	posix.close(fd)
+	fd = open(cn, &rec)
+	testing.expectf(t, read_until(fd, &a2, "got resume th-1", 15_000), "%s", string(a2[:]))
+	n, _ := os.read_entire_file_from_path(fmt.tprintf("%s/starts", f.home), context.temp_allocator)
+	testing.expect_value(t, len(n), 2) // one line
+	// The agent quits: the same terminal goes on as a shell.
+	nl := "\necho still-$((40+2))\n"
+	posix.write(fd, raw_data(nl), 1)
+	time.sleep(1500 * time.Millisecond)
+	posix.write(fd, raw_data(nl), len(nl))
+	testing.expectf(t, read_until(fd, &a2, "still-42", 15_000), "%s", string(a2[:]))
+	posix.close(fd)
+}

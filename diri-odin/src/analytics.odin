@@ -107,6 +107,7 @@ Analytics_Store :: struct {
 	counts:          [Analytics_Session_Kind][Tui_Agent_Kind]int,
 	days:            [ANALYTICS_MAX_DAYS]Analytics_Day,
 	day_count:       int,
+	share_chosen:    bool, // the switch was used in Odin; until then Diri 1.0's choice counts (diri1_telemetry.odin)
 }
 
 Analytics_Meta :: struct {
@@ -443,8 +444,8 @@ analytics_encode_store :: proc(s: ^Analytics_Store, allocator := context.temp_al
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, "{\"v\":1,\"install\":")
 	json_write_str(&sb, string(s.install[:]))
-	fmt.sbprintf(&sb, ",\"created_ms\":%d,\"share\":%v,\"preexisting\":%v,\"first_launch_ms\":%d,\"last_sent_ms\":%d,\"sessions_total\":%d,\"returned_days\":%d",
-		s.created_ms, s.share, s.preexisting, s.first_launch_ms, s.last_sent_ms, s.sessions_total, s.returned_days)
+	fmt.sbprintf(&sb, ",\"created_ms\":%d,\"share\":%v,\"share_chosen\":%v,\"preexisting\":%v,\"first_launch_ms\":%d,\"last_sent_ms\":%d,\"sessions_total\":%d,\"returned_days\":%d",
+		s.created_ms, s.share, s.share_chosen, s.preexisting, s.first_launch_ms, s.last_sent_ms, s.sessions_total, s.returned_days)
 	strings.write_string(&sb, ",\"steps\":{")
 	first := true
 	for step in Analytics_Step {
@@ -490,6 +491,7 @@ analytics_decode_store :: proc(data: []u8, s: ^Analytics_Store) -> bool {
 	}
 	s.created_ms = num(obj, "created_ms")
 	s.share = json_obj_bool(obj, "share", false)
+	s.share_chosen = json_obj_bool(obj, "share_chosen", !s.share)
 	s.preexisting = json_obj_bool(obj, "preexisting", false)
 	s.first_launch_ms = num(obj, "first_launch_ms")
 	s.last_sent_ms = num(obj, "last_sent_ms")
@@ -581,6 +583,7 @@ analytics_start :: proc(app_version, build: string) {
 		a.loaded = true
 		a.writable = true
 	}
+	_ = diri1_share_apply(&a.store, diri1_share_read(diri1_support_dir_default())) // diri1_telemetry.odin: off in Diri 1.0 stays off
 	if a.live do analytics_note_launch(&a.store, now)
 	analytics_save()
 }
@@ -606,6 +609,7 @@ analytics_sharing_on :: proc() -> bool {
 
 analytics_set_sharing :: proc(on: bool) {
 	analytics_set_share(&g_analytics.store, on)
+	g_analytics.store.share_chosen = true
 	analytics_save()
 }
 
@@ -618,6 +622,10 @@ analytics_tick :: proc(elapsed_sec: f32) {
 	if !a.live || !a.loaded || a.in_flight do return
 	now := now_unix_ms()
 	if !analytics_due(&a.store, now, a.last_attempt_ms) do return
+	if diri1_share_apply(&a.store, diri1_share_read(diri1_support_dir_default())) { // turned off in Diri 1.0 meanwhile
+		analytics_save()
+		if !a.store.share do return
+	}
 	a.last_attempt_ms = now
 	a.sent = a.store
 	meta := Analytics_Meta{app_version = a.app_version, build = a.build, os_version = analytics_os_version(), arch = analytics_arch()}

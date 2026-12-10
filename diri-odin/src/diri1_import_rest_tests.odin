@@ -223,6 +223,8 @@ test_diri1_rest_pure_decisions :: proc(t: ^testing.T) {
 
 @(test)
 test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
+	test_app_wide_lock() // the collapsed list is app-wide state
+	defer test_app_wide_unlock()
 	defer free_all(context.temp_allocator)
 	root := d1t_root("prefs")
 	defer os.remove_all(root)

@@ -224,6 +224,13 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		if v.unsettled_at != 0 do fmt.sbprintf(sb, `,"unsettled_at":%d`, v.unsettled_at)
 		strings.write_byte(sb, '}')
 	}
+	for id, v in app.ui_view.entries { // a row still to come (diri1_rows.odin) keeps what was saved about it
+		if !d1_rows_keeps(app, id) || find_agent_idx_by_id(app, id) >= 0 do continue
+		if !first do strings.write_byte(sb, ',')
+		first = false
+		json_write_str(sb, id)
+		fmt.sbprintf(sb, `:{{"last_viewed_at":%d,"snoozed_until":%d,"snoozed_at":%d,"woke_at":%d,"viewed_at":%d,"settled_at":%d,"unsettled_at":%d}}`, v.last_viewed_at, v.snoozed_until, v.snoozed_at, v.woke_at, v.viewed_at, v.settled_at, v.unsettled_at)
+	}
 	strings.write_string(sb, "}}\n")
 }
 

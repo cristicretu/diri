@@ -16,7 +16,6 @@ import "core:time"
 //                       ~/Library/Application Support/Dirijor/sessions/<id>/{recovery,last-activity}.json
 //   - Override env:     $DIRIJOR_APP_SUPPORT/state.json
 //   - Fallback / home:  ~/.diri/state.json
-//   - Linux XDG:        $XDG_STATE_HOME/diri/state.json or ~/.local/state/diri/state.json
 //
 // GUARANTEES:
 //   1. 100% read-only on Diri 1.0 directories: NEVER writes, renames, locks,
@@ -25,8 +24,7 @@ import "core:time"
 //      daemon or PTY holder process.
 //   3. Spawns independent Diri 2.0 PTYs via safe direct-exec argv (NO shell
 //      string concatenation!) with strict resume_id validation.
-//   4. Idempotent dedup tracked exclusively inside Diri 2.0's own isolated
-//      ~/.diri-odin/migrated_diri1.ids file (atomic 0600 write).
+//   4. What came over is recorded in ~/.diri-odin/diri1_rows.json (diri1_rows.odin).
 // ═════════════════════════════════════════════════════════════════════════════
 
 DIRI1_MAX_STATE_FILE_BYTES :: 64 * 1024 * 1024
@@ -37,6 +35,7 @@ Diri1_Migrated_Project :: struct {
 	source_id: string,
 	name:      string,
 	path:      string,
+	pinned:    bool, // shown in 1.0's sidebar even without sessions
 }
 
 Diri1_Migrated_Session :: struct {
@@ -51,12 +50,21 @@ Diri1_Migrated_Session :: struct {
 	archived:          bool,
 	updated_unix:      i64,
 	pinned:            bool, // pinned in 1.0's sidebar
+	// diri1_rows.odin / diri1_launch.odin
+	parent:            string,
+	host:              string, // ssh destination, for a session on another machine
+	archived_unix:     i64,
+	titled:            bool,   // the title is one 1.0 showed, not the agent's name
+	launch:            D1_Launch,
 }
 
 Diri1_Migration_Scan :: struct {
 	found_diri1_dir: bool,
 	projects:        [dynamic]Diri1_Migrated_Project,
 	sessions:        [dynamic]Diri1_Migrated_Session,
+	splits:          [dynamic]D1_Split,
+	broken:          bool, // state.json didn't parse; this is what could be read
+	lost_hosts:      int,  // sessions on a machine hosts.json no longer names
 }
 
 // ── Destructors (Zero Memory Leaks) ──────────────────────────────────────────
@@ -78,16 +86,10 @@ diri1_session_destroy :: proc(s: ^Diri1_Migrated_Session) {
 	delete(s.title)
 	delete(s.cwd)
 	delete(s.resume_id)
+	delete(s.parent)
+	delete(s.host)
+	d1_launch_destroy(&s.launch)
 	s^ = {}
-}
-
-diri1_sessions_destroy :: proc(sessions: ^[dynamic]Diri1_Migrated_Session) {
-	if sessions == nil do return
-	for &s in sessions^ {
-		diri1_session_destroy(&s)
-	}
-	delete(sessions^)
-	sessions^ = nil
 }
 
 diri1_scan_destroy :: proc(s: ^Diri1_Migration_Scan) {
@@ -100,16 +102,9 @@ diri1_scan_destroy :: proc(s: ^Diri1_Migration_Scan) {
 		diri1_session_destroy(&sess)
 	}
 	delete(s.sessions)
+	for &sp in s.splits do d1_split_destroy(&sp)
+	delete(s.splits)
 	s^ = {}
-}
-
-diri1_destroy_imported_ids :: proc(ids: ^map[string]bool) {
-	if ids == nil do return
-	for k in ids^ {
-		delete(k)
-	}
-	delete(ids^)
-	ids^ = nil
 }
 
 // ── Diri 1.0 Agent Kind Mapping (All 22 Canonical Manifests + Legacy Cases) ─
@@ -128,13 +123,13 @@ diri1_map_agent_kind :: proc(raw: string) -> (Tui_Agent_Kind, bool) {
 		return .Pi, true
 	case "gemini", "gemini-cli", "gemini_cli":
 		return .Gemini, true
-	case "antigravity", "agy":
+	case "antigravity", "agy", "antigravity-cli":
 		return .Antigravity, true
 	case "opencode", "open-code", "open_code":
 		return .OpenCode, true
 	case "cursor", "cursor-agent", "cursor_agent":
 		return .Cursor, true
-	case "amp", "sourcegraph-amp":
+	case "amp", "sourcegraph-amp", "amp-local":
 		return .Amp, true
 	case "aider", "aider-chat":
 		return .Aider, true
@@ -144,7 +139,7 @@ diri1_map_agent_kind :: proc(raw: string) -> (Tui_Agent_Kind, bool) {
 		return .Copilot, true
 	case "devin", "devin-cli":
 		return .Devin, true
-	case "droid", "factory-droid":
+	case "droid", "factory-droid", "factory":
 		return .Droid, true
 	case "grok", "grok-cli", "grok-build":
 		return .Grok, true
@@ -389,27 +384,7 @@ diri1_resume_id_from_transcript :: proc(agent: Tui_Agent_Kind, transcript_path: 
 // Sanitize a fallback title (e.g. originatingPrompt) into a single clean line <= 96 bytes.
 @(private = "file")
 diri1_clean_title :: proc(raw: string, allocator := context.temp_allocator) -> string {
-	tr := strings.trim_space(raw)
-	if len(tr) == 0 do return ""
-	buf: [96]u8
-	w := 0
-	prev_space := false
-	for i := 0; i < len(tr) && w < len(buf); i += 1 {
-		b := tr[i]
-		if b == '\r' || b == '\n' || b == '\t' {
-			if !prev_space && w > 0 {
-				buf[w] = ' '
-				w += 1
-				prev_space = true
-			}
-		} else if b >= 0x20 {
-			buf[w] = b
-			w += 1
-			prev_space = (b == ' ')
-		}
-	}
-	res := strings.trim_space(string(buf[:w]))
-	return strings.clone(res, allocator)
+	return d1_one_line(raw, allocator) // diri1_scan_more.odin
 }
 
 // Reads `<diri_home>/sessions/<id>/<filename>` strictly read-only to enrich resume_id/transcript_path.
@@ -455,68 +430,19 @@ diri1_read_capsule_resume_info :: proc(
 	return resume_id, occurred_sec
 }
 
-// ── Default Diri 1.0 Directory Resolution (Strictly Read-Only) ───────────────
-
-// Locates the active Diri 1.0 state directory without creating or modifying anything.
-// Precedence matches `diri/crates/diri-proto/src/paths.rs`:
-//   1. $DIRIJOR_APP_SUPPORT (if absolute)
-//   2. $HOME/Library/Application Support/Dirijor (macOS primary)
-//   3. $HOME/.diri (legacy / non-macOS fallback)
-//   4. $XDG_STATE_HOME/diri or $HOME/.local/state/diri (Linux XDG)
-diri1_default_dir :: proc(allocator := context.allocator) -> (path: string, found: bool) {
-	candidates: [5]string
-	cand_count := 0
-
-	if app_sup, ok := os.lookup_env("DIRIJOR_APP_SUPPORT", context.temp_allocator); ok && len(app_sup) > 1 && app_sup[0] == '/' {
-		candidates[cand_count] = strings.trim_right(app_sup, "/")
-		cand_count += 1
-	}
-
-	if home, ok := os.lookup_env("HOME", context.temp_allocator); ok && len(home) > 0 {
-		h := strings.trim_right(home, "/")
-		candidates[cand_count] = fmt.tprintf("%s/Library/Application Support/Dirijor", h)
-		cand_count += 1
-		candidates[cand_count] = fmt.tprintf("%s/.diri", h)
-		cand_count += 1
-		if xdg, xok := os.lookup_env("XDG_STATE_HOME", context.temp_allocator); xok && len(xdg) > 1 && xdg[0] == '/' {
-			candidates[cand_count] = fmt.tprintf("%s/diri", strings.trim_right(xdg, "/"))
-			cand_count += 1
-		}
-		candidates[cand_count] = fmt.tprintf("%s/.local/state/diri", h)
-		cand_count += 1
-	}
-
-	// Pass 1: prefer the first candidate containing an actual `state.json` or `sessions/` dir
-	first_existing := ""
-	for i in 0 ..< cand_count {
-		c := candidates[i]
-		if !diri1_is_dir_ro(c) do continue
-		if len(first_existing) == 0 do first_existing = c
-		state_p := fmt.tprintf("%s/state.json", c)
-		sess_p := fmt.tprintf("%s/sessions", c)
-		if diri1_is_regular_file_ro(state_p, DIRI1_MAX_STATE_FILE_BYTES) || diri1_is_dir_ro(sess_p) {
-			return strings.clone(c, allocator), true
-		}
-	}
-
-	if len(first_existing) > 0 {
-		return strings.clone(first_existing, allocator), true
-	}
-	return "", false
-}
-
 // ── Main Diri 1.0 Read-Only Scanner ──────────────────────────────────────────
 
 diri1_scan_default :: proc() -> Diri1_Migration_Scan {
-	dir, ok := diri1_default_dir(context.temp_allocator)
-	if !ok || len(dir) == 0 {
-		return Diri1_Migration_Scan{}
-	}
+	dir := diri1_support_dir_default()
+	if len(dir) == 0 do return Diri1_Migration_Scan{}
 	agy_db := ""
 	if home, hok := os.lookup_env("HOME", context.temp_allocator); hok && len(home) > 0 {
 		agy_db = fmt.tprintf("%s/.gemini/antigravity-cli/conversation_summaries.db", strings.trim_right(home, "/"))
 	}
-	return diri1_scan_dir(dir, agy_db)
+	scan := diri1_scan_dir(dir, agy_db)
+	p := diri1_prefs_read(os.get_env("HOME", context.temp_allocator), dir)
+	d1_scan_pins(&scan, &p) // diri1_scan_more.odin
+	return scan
 }
 
 // Scans a Diri 1.0 state directory (e.g. `~/Library/Application Support/Dirijor` or `~/.diri`)
@@ -586,26 +512,31 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 	}
 
 	// 1. Parse authoritative `<diri_home>/state.json` (read-only!)
-	state_path := fmt.tprintf("%s/state.json", home_trimmed)
-	if diri1_is_regular_file_ro(state_path, DIRI1_MAX_STATE_FILE_BYTES) {
-		if data, err := os.read_entire_file_from_path(state_path, context.allocator); err == nil {
-			defer delete(data)
-			if val, jerr := json.parse(data); jerr == .None {
-				defer json.destroy_value(val)
-				if root, is_obj := val.(json.Object); is_obj {
+	cfg := d1_config_read(home_trimmed) // diri1_scan_more.odin
+	remote_projects := make(map[string]Diri1_Migrated_Project, 16, context.temp_allocator)
+	state_unix: i64
+	if fi, ferr := os.stat(fmt.tprintf("%s/state.json", home_trimmed), context.temp_allocator); ferr == nil do state_unix = time.to_unix_seconds(fi.modification_time)
+	{
+		{
+			{
+				root, is_obj, broken := d1_state_read(home_trimmed)
+				scan.broken = broken
+				if is_obj {
+					d1_splits_read(root, &scan.splits)
 					// 1a. Parse `projects`
 					if pv, has_p := root["projects"]; has_p {
 						if parr, is_arr := pv.(json.Array); is_arr {
 							for item in parr {
 								pobj, is_po := item.(json.Object)
 								if !is_po do continue
-								// Skip remote-host projects (no local root on this Mac)
-								if len(strings.trim_space(json_obj_str(pobj, "host", ""))) > 0 {
-									continue
-								}
 								pid := diri1_obj_first_str(pobj, {"id", "projectID", "project_id"})
 								proot := diri1_obj_first_str(pobj, {"root", "path", "cwd"})
 								pname := json_obj_str(pobj, "name", "")
+								// A folder on another machine: only its sessions' rows need it.
+								if len(strings.trim_space(json_obj_str(pobj, "host", ""))) > 0 {
+									remote_projects[pid] = {source_id = pid, name = pname, path = proot}
+									continue
+								}
 								_ = add_or_find_project(&scan, &proj_by_id, &proj_by_path, pid, pname, proot)
 							}
 						}
@@ -622,9 +553,14 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 								if len(sid) == 0 do continue
 								if seen_sessions[sid] do continue
 
-								// Skip remote SSH sessions (only local TUI sessions can spawn locally in cwd)
-								if len(strings.trim_space(json_obj_str(sobj, "host", ""))) > 0 {
-									continue
+								host_id := strings.trim_space(json_obj_str(sobj, "host", ""))
+								host_ssh := ""
+								if len(host_id) > 0 {
+									host_ssh = cfg.hosts[host_id] or_else host_id // an id 1.0 no longer lists was usually the destination itself
+									if !remote_valid_target(host_ssh) {
+										scan.lost_hosts += 1
+										continue
+									}
 								}
 								// Skip non-TUI note entries
 								if kv, has_k := sobj["kind"]; has_k && diri1_is_note_kind_value(kv) {
@@ -647,28 +583,32 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 										has_agent = true
 									}
 								}
-								if fv, has_f := sobj["foregroundAgent"]; has_f {
-									if fk, ok := diri1_parse_agent_kind_value(fv); ok && fk != .Shell && fk != .Generic {
-										agent = fk
-									}
-								}
+								// foregroundAgent only changed 1.0's icon: the session stays the shell it is.
+								kind_id, kind_cmd := d1_kind_id(sobj["kind"])
+								if len(kind_id) == 0 do kind_id = diri1_obj_first_str(sobj, {"manifestId", "manifest_id", "agent"})
+								custom := !has_agent && len(kind_id) > 0
+								if custom do agent = .Generic
 
 								cwd := strings.trim_right(diri1_obj_first_str(sobj, {"cwd", "worktreePath", "worktree_path"}), "/")
+								if agent == .Shell && len(host_id) == 0 { // where the shell was, if that folder is still there
+									if tc := strings.trim_right(json_obj_str(sobj, "terminalCwd", ""), "/"); len(tc) > 0 && diri1_is_dir_ro(tc) do cwd = tc
+								}
 								proj_id := diri1_obj_first_str(sobj, {"projectID", "projectId", "project_id"})
+								rproj := remote_projects[proj_id]
 
 								// Match owning project by projectID, then by cwd, else synthesize from cwd
 								pidx := -1
-								if len(proj_id) > 0 {
+								if len(proj_id) > 0 && len(host_id) == 0 {
 									if existing, ok := proj_by_id[proj_id]; ok {
 										pidx = existing
 									}
 								}
-								if pidx < 0 && len(cwd) > 0 {
+								if pidx < 0 && len(cwd) > 0 && len(host_id) == 0 {
 									if existing, ok := proj_by_path[cwd]; ok {
 										pidx = existing
 									}
 								}
-								if pidx < 0 && len(cwd) > 0 {
+								if pidx < 0 && len(cwd) > 0 && len(host_id) == 0 {
 									pidx = add_or_find_project(&scan, &proj_by_id, &proj_by_path, proj_id, "", cwd)
 								}
 								if len(cwd) == 0 && pidx >= 0 {
@@ -678,17 +618,32 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 								proj_src_id := pidx >= 0 ? scan.projects[pidx].source_id : proj_id
 								proj_name := pidx >= 0 ? scan.projects[pidx].name : diri1_path_basename(cwd)
 								proj_path := pidx >= 0 ? scan.projects[pidx].path : cwd
+								if len(host_id) > 0 {
+									if len(rproj.path) > 0 do proj_path = rproj.path
+									proj_name = len(rproj.name) > 0 ? rproj.name : diri1_path_basename(proj_path)
+									if len(cwd) == 0 do cwd = len(rproj.path) > 0 ? rproj.path : (cfg.host_dirs[host_id] or_else "")
+								}
 
 								// Title resolution: explicit title -> originatingPrompt -> agent display name
 								title_raw := diri1_obj_first_str(sobj, {"title", "name"})
 								title_clean := diri1_clean_title(title_raw, context.temp_allocator)
+								if json_obj_int(sobj, "titleSource", 1) == 0 do title_clean = "" // 1.0's placeholder
 								orig_raw := diri1_obj_first_str(sobj, {"originatingPrompt", "originating_prompt"})
 								if len(title_clean) == 0 {
 									title_clean = diri1_clean_title(orig_raw, context.temp_allocator)
 								}
-								if len(title_clean) == 0 {
-									title_clean = tui_agent_display_name(agent)
+								titled := len(title_clean) > 0
+								resume_for_launch := diri1_obj_first_str(sobj, {"agentSessionID", "agentSessionId", "agent_session_id"})
+								launch := d1_launch_for(&cfg, kind_id, custom, host_id, resume_for_launch)
+								launch.sid = sid
+								launch.was = agent == .Generic && !custom ? kind_cmd : ""
+								launch.tp = json_obj_str(sobj, "transcriptPath", "")
+								if ap, has_ap := sobj["accountProfile"].(json.Object); has_ap && len(host_id) == 0 && json_obj_str(ap, "agent", kind_id) == kind_id {
+									launch.cfg = json_obj_str(ap, "configHome", "")
+									launch.store = json_obj_str(ap, "loginStore", "")
 								}
+								if agent == .Pi && len(host_id) == 0 && diri1_is_safe_path_component(sid) do launch.sdir = fmt.tprintf("%s/sessions/%s/provider", home_trimmed, sid)
+								if !titled do title_clean = custom ? launch.name : tui_agent_display_name(agent)
 
 								// Resume ID: `agentSessionID` -> `transcriptPath` -> per-session recovery/last-activity capsule
 								resume_id := diri1_obj_first_str(sobj, {
@@ -722,6 +677,11 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 									archived          = archived,
 									updated_unix      = updated,
 									pinned            = json_obj_bool(sobj, "pinned", false),
+									parent            = strings.clone(json_obj_str(sobj, "parent", "")),
+									host              = strings.clone(host_ssh),
+									archived_unix     = diri1_timestamp_to_unix_sec(sobj, {"archivedAt", "archived_at"}),
+									titled            = titled,
+									launch            = d1_launch_clone(launch),
 								})
 								sid_key := scan.sessions[sidx].source_id
 								seen_sessions[sid_key] = true
@@ -761,8 +721,16 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 					sid := diri1_obj_first_str(obj, {"sessionId", "sessionID", "session_id"})
 					if len(sid) == 0 do sid = ent.name
 					if !seen_sessions[sid] {
+						// state.json is the list. A capsule it doesn't name is a closed session's, unless
+						// the session started after the file was written or the file couldn't be read.
+						if state_unix > 0 && !scan.broken && diri1_timestamp_to_unix_sec(obj, {"createdAt"}) < state_unix {
+							json.destroy_value(val)
+							continue
+						}
 						mid := diri1_obj_first_str(obj, {"manifestId", "manifest_id"})
-						agent, _ := diri1_map_agent_kind(mid)
+						agent, known := diri1_map_agent_kind(mid)
+						custom := !known && len(mid) > 0
+						if custom do agent = .Generic
 						cwd := strings.trim_right(json_obj_str(obj, "cwd", ""), "/")
 						pidx := -1
 						if len(cwd) > 0 {
@@ -784,13 +752,22 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 							if cap_ts > updated do updated = cap_ts
 						}
 
+						launch := d1_launch_for(&cfg, mid, custom, "", resume_id)
+						launch.sid = sid
+						launch.tp = json_obj_str(obj, "transcriptPath", "")
+						if ap, has_ap := obj["accountProfile"].(json.Object); has_ap {
+							launch.cfg = json_obj_str(ap, "configHome", "")
+							launch.store = json_obj_str(ap, "loginStore", "")
+						}
+						if agent == .Pi do launch.sdir = fmt.tprintf("%s/sessions/%s/provider", home_trimmed, sid)
 						sidx := len(scan.sessions)
 						append(&scan.sessions, Diri1_Migrated_Session{
+							launch            = d1_launch_clone(launch),
 							source_id         = strings.clone(sid),
 							project_source_id = strings.clone(proj_src_id),
 							project_name      = strings.clone(proj_name),
 							project_path      = strings.clone(proj_path),
-							title             = strings.clone(tui_agent_display_name(agent)),
+							title             = strings.clone(custom ? launch.name : tui_agent_display_name(agent)),
 							cwd               = strings.clone(cwd),
 							agent             = agent,
 							resume_id         = strings.clone(resume_id),
@@ -852,7 +829,7 @@ diri1_match_antigravity_sessions :: proc(
 	cands := make([dynamic]Match_Cand, 0, len(sessions) * 4, context.temp_allocator)
 	for si in 0 ..< len(sessions) {
 		s := &sessions[si]
-		if s.archived || s.agent != .Antigravity || len(s.resume_id) > 0 do continue
+		if s.agent != .Antigravity || len(s.resume_id) > 0 || len(s.host) > 0 do continue
 		cwd := strings.trim_right(strings.trim_space(s.cwd), "/")
 		if len(cwd) == 0 do continue
 
@@ -892,19 +869,23 @@ diri1_match_antigravity_sessions :: proc(
 			fuser := strings.to_lower(cstr_buf_to_string(convs[ci].first_user[:]), context.temp_allocator)
 
 			score := 0
+			named := false // the first prompt or the title matches, not just a word of it
 			if len(orig_low) >= 8 {
 				pref := orig_low[:min(len(orig_low), 40)]
 				if strings.contains(fuser, pref) {
+					named = true
 					score += 220
 				}
 			}
 			if len(title_low) >= 8 {
 				pref := title_low[:min(len(title_low), 40)]
 				if strings.contains(fuser, pref) {
+					named = true
 					score += 200
 				}
 			}
 			if len(title_low) >= 4 && len(ctitle) > 0 && strings.contains(ctitle, title_low) {
+				named = true
 				score += 120
 			}
 
@@ -947,7 +928,8 @@ diri1_match_antigravity_sessions :: proc(
 				}
 			}
 
-			if score >= 25 || ws_matches == 1 {
+			// Sure or not at all: opening someone else's conversation is worse than a new one.
+			if named || diff <= 300 {
 				append(&cands, Match_Cand{sess_idx = si, conv_idx = ci, score = score, dt_diff = diff})
 			}
 		}
@@ -967,6 +949,12 @@ diri1_match_antigravity_sessions :: proc(
 	matched := 0
 	for c in cands {
 		if used_sess[c.sess_idx] || used_conv[c.conv_idx] do continue
+		tie := false // two conversations fit this session equally well: neither
+		for o in cands do if o.sess_idx == c.sess_idx && o.conv_idx != c.conv_idx && !used_conv[o.conv_idx] && o.score == c.score do tie = true
+		if tie {
+			used_sess[c.sess_idx] = true
+			continue
+		}
 		used_sess[c.sess_idx] = true
 		used_conv[c.conv_idx] = true
 		cid := cstr_buf_to_string(convs[c.conv_idx].conversation_id[:])
@@ -988,7 +976,7 @@ diri1_resolve_antigravity_resume_ids :: proc(
 ) {
 	need := false
 	for &s in sessions {
-		if !s.archived && s.agent == .Antigravity && len(s.resume_id) == 0 {
+		if s.agent == .Antigravity && len(s.resume_id) == 0 {
 			need = true
 			break
 		}
@@ -1053,222 +1041,23 @@ diri1_build_resume_argv :: proc(
 ) -> int {
 	if out_argv == nil do return 0
 	out_argv^ = {}
-
-	switch agent {
-	case .Claude:
-		out_argv[0] = "claude"
-		if diri1_is_safe_resume_id(resume_id, false) {
-			out_argv[1] = "--resume"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = nil
-		return 1
-
-	case .Codex:
-		out_argv[0] = "codex"
-		if diri1_is_safe_resume_id(resume_id, false) {
-			out_argv[1] = "resume"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = nil
-		return 1
-
-	case .Pi:
-		out_argv[0] = "pi"
-		if diri1_is_safe_resume_id(resume_id, true) {
-			out_argv[1] = "--session"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = nil
-		return 1
-
-	case .OpenCode:
-		out_argv[0] = "opencode"
-		if diri1_is_safe_resume_id(resume_id, false) {
-			out_argv[1] = "-s"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = nil
-		return 1
-
-	case .Gemini:
-		out_argv[0] = "gemini"
-		if diri1_is_safe_resume_id(resume_id, false) {
-			out_argv[1] = "--resume"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = nil
-		return 1
-
-	case .Antigravity:
-		out_argv[0] = "agy"
-		if diri1_is_safe_resume_id(resume_id, false) {
-			out_argv[1] = "--resume"
-			out_argv[2] = strings.clone_to_cstring(resume_id, allocator)
-			out_argv[3] = nil
-			return 3
-		}
-		out_argv[1] = "--continue"
-		out_argv[2] = nil
-		return 2
-
-	case .Cursor, .Amp, .Aider, .Cline, .Copilot, .Devin,
-	     .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		bin := term_manifest_binary(agent)
-		if len(bin) == 0 do return 0
-		out_argv[0] = bin
-		out_argv[1] = nil
-		return 1
-
-	case .Shell, .Generic:
+	if agent == .Shell || agent == .Generic {
 		sh, ok := os.lookup_env("SHELL", context.temp_allocator)
 		if !ok || len(sh) == 0 || strings.contains_any(sh, "\r\n\x00") {
 			sh = "/bin/zsh"
 		}
 		out_argv[0] = strings.clone_to_cstring(sh, allocator)
 		out_argv[1] = "-l"
-		out_argv[2] = nil
 		return 2
 	}
-
-	return 0
-}
-
-// ── Idempotent Migration Tracking (~/.diri-odin/migrated_diri1.ids) ──────────
-
-diri1_default_imported_ids_path :: proc(allocator := context.allocator) -> string {
-	dir := diri_data_dir(context.temp_allocator)
-	return fmt.aprintf("%s/migrated_diri1.ids", dir, allocator = allocator)
-}
-
-diri1_load_imported_ids :: proc(path: string, allocator := context.allocator) -> map[string]bool {
-	ids := make(map[string]bool, 32, allocator)
-	if len(path) == 0 do return ids
-
-	data, err := os.read_entire_file_from_path(path, context.allocator)
-	if err != nil do return ids
-	defer delete(data)
-
-	content := string(data)
-	for line in strings.split_lines_iterator(&content) {
-		id := strings.trim_space(line)
-		if len(id) == 0 || id[0] == '#' do continue
-		if !(id in ids) {
-			ids[strings.clone(id, allocator)] = true
-		}
-	}
-	return ids
-}
-
-diri1_save_imported_ids :: proc(path: string, ids: ^map[string]bool) -> bool {
-	if len(path) == 0 || ids == nil do return false
-
-	keys := make([dynamic]string, 0, len(ids^), context.temp_allocator)
-	for k in ids^ {
-		if len(k) > 0 {
-			append(&keys, k)
-		}
-	}
-	slice.sort(keys[:])
-
-	sb: strings.Builder
-	strings.builder_init(&sb)
-	defer strings.builder_destroy(&sb)
-	for k in keys {
-		strings.write_string(&sb, k)
-		strings.write_byte(&sb, '\n')
-	}
-
-	bytes := transmute([]u8)strings.to_string(sb)
-	// Ensure parent directory exists (e.g. ~/.diri-odin on fresh install) without touching existing dirs like /tmp
-	if slash := strings.last_index_byte(path, '/'); slash > 0 {
-		parent := path[:slash]
-		if !diri1_is_dir_ro(parent) {
-			cparent := strings.clone_to_cstring(parent, context.temp_allocator)
-			_ = diri_posix_mkdir_0700(cparent)
-		}
-	}
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
-}
-
-// Atomically records one Diri 1.0 session ID as imported in `path` (e.g. ~/.diri-odin/migrated_diri1.ids).
-// Idempotent: marking an already-recorded ID is a no-op and succeeds.
-diri1_mark_imported_id :: proc(path: string, source_id: string) -> bool {
-	clean := strings.trim_space(source_id)
-	if len(path) == 0 || len(clean) == 0 || strings.contains_any(clean, "\r\n\x00") {
-		return false
-	}
-	ids := diri1_load_imported_ids(path)
-	defer diri1_destroy_imported_ids(&ids)
-
-	if clean in ids {
-		return true
-	}
-	ids[strings.clone(clean)] = true
-	return diri1_save_imported_ids(path, &ids)
-}
-
-// Atomically records a batch of Diri 1.0 session IDs in a single write.
-diri1_mark_imported_ids :: proc(path: string, source_ids: []string) -> bool {
-	if len(path) == 0 do return false
-	ids := diri1_load_imported_ids(path)
-	defer diri1_destroy_imported_ids(&ids)
-
-	changed := false
-	for sid in source_ids {
-		clean := strings.trim_space(sid)
-		if len(clean) == 0 || strings.contains_any(clean, "\r\n\x00") do continue
-		if !(clean in ids) {
-			ids[strings.clone(clean)] = true
-			changed = true
-		}
-	}
-	if !changed do return true
-	return diri1_save_imported_ids(path, &ids)
-}
-
-// Returns deep-cloned sessions from `scan` that have not yet been imported (skipping archived by default).
-// Caller owns the returned slice and must free it with `diri1_sessions_destroy`.
-diri1_filter_new_sessions :: proc(
-	scan: ^Diri1_Migration_Scan,
-	imported: ^map[string]bool,
-	include_archived := false,
-	allocator := context.allocator,
-) -> [dynamic]Diri1_Migrated_Session {
-	out := make([dynamic]Diri1_Migrated_Session, 0, scan != nil ? len(scan.sessions) : 0, allocator)
-	if scan == nil do return out
-
-	for &s in scan.sessions {
-		if !include_archived && s.archived do continue
-		if len(s.source_id) == 0 do continue
-		if imported != nil && (s.source_id in imported^) do continue
-
-		append(&out, Diri1_Migrated_Session{
-			source_id         = strings.clone(s.source_id, allocator),
-			project_source_id = strings.clone(s.project_source_id, allocator),
-			project_name      = strings.clone(s.project_name, allocator),
-			project_path      = strings.clone(s.project_path, allocator),
-			title             = strings.clone(s.title, allocator),
-			cwd               = strings.clone(s.cwd, allocator),
-			agent             = s.agent,
-			resume_id         = strings.clone(s.resume_id, allocator),
-			archived          = s.archived,
-			updated_unix      = s.updated_unix,
-			pinned            = s.pinned,
-		})
-	}
-	return out
+	bin := term_manifest_binary(agent)
+	if len(bin) == 0 do return 0
+	out_argv[0] = bin
+	// diri1_launch.odin: only ever by id. Without one the agent starts fresh.
+	args := make([dynamic]string, 0, 4, context.temp_allocator)
+	if !d1_resume_args(agent, resume_id, &args) do return 1
+	for a, i in args do out_argv[i + 1] = strings.clone_to_cstring(a, allocator)
+	return len(args) + 1
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1438,7 +1227,7 @@ test_diri1_scan_realistic_state_and_capsules :: proc(t: ^testing.T) {
 	testing.expect(t, test_diri1_write_fixture(fmt.tprintf("%s/sessions/s_codex_cap/last-activity.json", root), codex_activity), "write codex activity")
 
 	// Unflushed recovery capsule for s_orphan_pi (not in state.json yet)
-	pi_capsule := `{"version":1,"sessionId":"s_orphan_pi","manifestId":"pi","cwd":"/Users/dev/dirijor","createdAt":1756218300000.0,"transcriptPath":"/Users/dev/.pi/agent/sessions/pi_sess_01.jsonl"}`
+	pi_capsule := `{"version":1,"sessionId":"s_orphan_pi","manifestId":"pi","cwd":"/Users/dev/dirijor","createdAt":4102444800000.0,"transcriptPath":"/Users/dev/.pi/agent/sessions/pi_sess_01.jsonl"}`
 	testing.expect(t, test_diri1_write_fixture(fmt.tprintf("%s/sessions/s_orphan_pi/recovery.json", root), pi_capsule), "write pi capsule")
 
 	scan := diri1_scan_dir(root)
@@ -1450,45 +1239,48 @@ test_diri1_scan_realistic_state_and_capsules :: proc(t: ^testing.T) {
 	testing.expect_value(t, scan.projects[0].path, "/Users/dev/dirijor")
 	testing.expect_value(t, scan.projects[1].name, "anara")
 
-	// 5 local sessions: s_claude_1, s_codex_cap, s_opencode_1, s_orphan_pi, s_shell_fg_gemini, s_archived_1 = 6 total (remote skipped)
-	testing.expect_value(t, len(scan.sessions), 6)
+	// Everything but the note. A session on another machine keeps its ssh destination.
+	testing.expect_value(t, len(scan.sessions), 7)
+	testing.expect_value(t, scan.sessions[1].source_id, "s_remote_skip")
+	testing.expect_value(t, scan.sessions[1].host, "prod")
+	testing.expect_value(t, scan.sessions[1].cwd, "/srv/app")
 
 	// Verify newest-first sorting & exact field extraction
-	testing.expect_value(t, scan.sessions[0].source_id, "s_claude_1")
-	testing.expect_value(t, scan.sessions[0].agent, Tui_Agent_Kind.Claude)
-	testing.expect_value(t, scan.sessions[0].cwd, "/Users/dev/dirijor/.worktrees/v2")
-	testing.expect_value(t, scan.sessions[0].project_name, "dirijor")
-	testing.expect_value(t, scan.sessions[0].project_path, "/Users/dev/dirijor")
-	testing.expect_value(t, scan.sessions[0].title, "Metal renderer polish")
-	testing.expect_value(t, scan.sessions[0].resume_id, "550e8400-e29b-41d4-a716-446655440000")
-	testing.expect_value(t, scan.sessions[0].archived, false)
-	testing.expect_value(t, scan.sessions[0].updated_unix, i64(1756218900))
+	testing.expect_value(t, scan.sessions[2].source_id, "s_claude_1")
+	testing.expect_value(t, scan.sessions[2].agent, Tui_Agent_Kind.Claude)
+	testing.expect_value(t, scan.sessions[2].cwd, "/Users/dev/dirijor/.worktrees/v2")
+	testing.expect_value(t, scan.sessions[2].project_name, "dirijor")
+	testing.expect_value(t, scan.sessions[2].project_path, "/Users/dev/dirijor")
+	testing.expect_value(t, scan.sessions[2].title, "Metal renderer polish")
+	testing.expect_value(t, scan.sessions[2].resume_id, "550e8400-e29b-41d4-a716-446655440000")
+	testing.expect_value(t, scan.sessions[2].archived, false)
+	testing.expect_value(t, scan.sessions[2].updated_unix, i64(1756218900))
 
 	// s_codex_cap bumped to 1756218600 via last-activity.json and enriched with codex-thread-9988!
-	testing.expect_value(t, scan.sessions[1].source_id, "s_codex_cap")
-	testing.expect_value(t, scan.sessions[1].agent, Tui_Agent_Kind.Codex)
-	testing.expect_value(t, scan.sessions[1].title, "Refactor auth middleware and add tests")
-	testing.expect_value(t, scan.sessions[1].resume_id, "codex-thread-9988")
-	testing.expect_value(t, scan.sessions[1].updated_unix, i64(1756218600))
+	testing.expect_value(t, scan.sessions[3].source_id, "s_codex_cap")
+	testing.expect_value(t, scan.sessions[3].agent, Tui_Agent_Kind.Codex)
+	testing.expect_value(t, scan.sessions[3].title, "Refactor auth middleware and add tests")
+	testing.expect_value(t, scan.sessions[3].resume_id, "codex-thread-9988")
+	testing.expect_value(t, scan.sessions[3].updated_unix, i64(1756218600))
 
 	// s_opencode_1
-	testing.expect_value(t, scan.sessions[2].source_id, "s_opencode_1")
-	testing.expect_value(t, scan.sessions[2].agent, Tui_Agent_Kind.OpenCode)
-	testing.expect_value(t, scan.sessions[2].resume_id, "ses_9f8e7d6c")
+	testing.expect_value(t, scan.sessions[4].source_id, "s_opencode_1")
+	testing.expect_value(t, scan.sessions[4].agent, Tui_Agent_Kind.OpenCode)
+	testing.expect_value(t, scan.sessions[4].resume_id, "ses_9f8e7d6c")
 
-	// s_orphan_pi recovered from recovery.json with transcriptPath resume!
-	testing.expect_value(t, scan.sessions[3].source_id, "s_orphan_pi")
-	testing.expect_value(t, scan.sessions[3].agent, Tui_Agent_Kind.Pi)
-	testing.expect_value(t, scan.sessions[3].resume_id, "/Users/dev/.pi/agent/sessions/pi_sess_01.jsonl")
+	// s_orphan_pi started after state.json was written: from recovery.json, with transcriptPath resume
+	testing.expect_value(t, scan.sessions[0].source_id, "s_orphan_pi")
+	testing.expect_value(t, scan.sessions[0].agent, Tui_Agent_Kind.Pi)
+	testing.expect_value(t, scan.sessions[0].resume_id, "/Users/dev/.pi/agent/sessions/pi_sess_01.jsonl")
 
-	// s_shell_fg_gemini honored foregroundAgent override!
-	testing.expect_value(t, scan.sessions[4].source_id, "s_shell_fg_gemini")
-	testing.expect_value(t, scan.sessions[4].agent, Tui_Agent_Kind.Gemini)
-	testing.expect_value(t, scan.sessions[4].resume_id, "gem-session-42")
+	// A shell an agent was typed into is still a shell
+	testing.expect_value(t, scan.sessions[5].source_id, "s_shell_fg_gemini")
+	testing.expect_value(t, scan.sessions[5].agent, Tui_Agent_Kind.Shell)
+	testing.expect_value(t, scan.sessions[5].resume_id, "gem-session-42")
 
 	// s_archived_1 properly flagged archived!
-	testing.expect_value(t, scan.sessions[5].source_id, "s_archived_1")
-	testing.expect_value(t, scan.sessions[5].archived, true)
+	testing.expect_value(t, scan.sessions[6].source_id, "s_archived_1")
+	testing.expect_value(t, scan.sessions[6].archived, true)
 }
 
 @(test)
@@ -1683,14 +1475,14 @@ test_diri1_build_resume_argv_and_injection_safety :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(argv[0]), "gemini")
 
 	// 6. Other TUI agents use canonical manifest binary
-	n = diri1_build_resume_argv(.Cursor, "ignored-id", &argv)
-	testing.expect_value(t, n, 1)
+	n = diri1_build_resume_argv(.Cursor, "cursor-chat-1", &argv)
+	testing.expect_value(t, n, 3)
+	testing.expect_value(t, string(argv[1]), "--resume")
 	testing.expect_value(t, string(argv[0]), "cursor-agent")
 
-	n = diri1_build_resume_argv(.Antigravity, "", &argv)
-	testing.expect_value(t, n, 2)
+	n = diri1_build_resume_argv(.Antigravity, "", &argv) // never "the last one"
+	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "agy")
-	testing.expect_value(t, string(argv[1]), "--continue")
 
 	n = diri1_build_resume_argv(.Kiro, "", &argv)
 	testing.expect_value(t, n, 1)
@@ -1733,83 +1525,6 @@ test_diri1_build_resume_argv_and_injection_safety :: proc(t: ^testing.T) {
 	n = diri1_build_resume_argv(.Pi, "--eval=bad", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "pi")
-}
-
-@(test)
-test_diri1_idempotent_dedup_and_persistence :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-
-	ids_path := fmt.tprintf("/tmp/diri1_migrate_test_ids_%d.ids", os.get_pid())
-	cids_path := strings.clone_to_cstring(ids_path, context.temp_allocator)
-	diri_unlink_file(cids_path)
-	defer diri_unlink_file(cids_path)
-
-	// Construct an in-memory scan with 2 active + 1 archived session
-	scan := Diri1_Migration_Scan{found_diri1_dir = true}
-	defer diri1_scan_destroy(&scan)
-
-	append(&scan.sessions, Diri1_Migrated_Session{
-		source_id = strings.clone("s_1"), project_source_id = strings.clone("p1"),
-		project_name = strings.clone("repo"), project_path = strings.clone("/tmp/repo"),
-		title = strings.clone("First"), cwd = strings.clone("/tmp/repo"),
-		agent = .Claude, resume_id = strings.clone("uuid-1"), archived = false, updated_unix = 200,
-	})
-	append(&scan.sessions, Diri1_Migrated_Session{
-		source_id = strings.clone("s_2"), project_source_id = strings.clone("p1"),
-		project_name = strings.clone("repo"), project_path = strings.clone("/tmp/repo"),
-		title = strings.clone("Second"), cwd = strings.clone("/tmp/repo"),
-		agent = .Codex, resume_id = strings.clone("uuid-2"), archived = false, updated_unix = 150,
-	})
-	append(&scan.sessions, Diri1_Migrated_Session{
-		source_id = strings.clone("s_arch"), project_source_id = strings.clone("p1"),
-		project_name = strings.clone("repo"), project_path = strings.clone("/tmp/repo"),
-		title = strings.clone("Archived"), cwd = strings.clone("/tmp/repo"),
-		agent = .Claude, resume_id = strings.clone("uuid-arch"), archived = true, updated_unix = 100,
-	})
-
-	// Run 1: nothing imported yet -> returns s_1 and s_2 (skips s_arch!)
-	imp1 := diri1_load_imported_ids(ids_path)
-	defer diri1_destroy_imported_ids(&imp1)
-	new1 := diri1_filter_new_sessions(&scan, &imp1)
-	defer diri1_sessions_destroy(&new1)
-	testing.expect_value(t, len(new1), 2)
-	testing.expect_value(t, new1[0].source_id, "s_1")
-	testing.expect_value(t, new1[1].source_id, "s_2")
-
-	// Mark s_1 imported (and mark s_1 a second time to verify idempotency)
-	testing.expect(t, diri1_mark_imported_id(ids_path, "s_1"), "mark s_1")
-	testing.expect(t, diri1_mark_imported_id(ids_path, "s_1"), "re-mark s_1 idempotent")
-
-	// Run 2: reload from disk -> only s_2 remains unimported!
-	imp2 := diri1_load_imported_ids(ids_path)
-	defer diri1_destroy_imported_ids(&imp2)
-	testing.expect_value(t, len(imp2), 1)
-	testing.expect(t, "s_1" in imp2, "s_1 persisted")
-
-	new2 := diri1_filter_new_sessions(&scan, &imp2)
-	defer diri1_sessions_destroy(&new2)
-	testing.expect_value(t, len(new2), 1)
-	testing.expect_value(t, new2[0].source_id, "s_2")
-
-	// Mark s_2 imported -> Run 3 yields 0 new sessions!
-	testing.expect(t, diri1_mark_imported_id(ids_path, "s_2"), "mark s_2")
-	imp3 := diri1_load_imported_ids(ids_path)
-	defer diri1_destroy_imported_ids(&imp3)
-	new3 := diri1_filter_new_sessions(&scan, &imp3)
-	defer diri1_sessions_destroy(&new3)
-	testing.expect_value(t, len(new3), 0)
-
-	// New session created later in Diri 1.0 is cleanly picked up on Run 4!
-	append(&scan.sessions, Diri1_Migrated_Session{
-		source_id = strings.clone("s_3_later"), project_source_id = strings.clone("p1"),
-		project_name = strings.clone("repo"), project_path = strings.clone("/tmp/repo"),
-		title = strings.clone("Created later in Diri 1.0"), cwd = strings.clone("/tmp/repo"),
-		agent = .Pi, resume_id = strings.clone("pi-3"), archived = false, updated_unix = 300,
-	})
-	new4 := diri1_filter_new_sessions(&scan, &imp3)
-	defer diri1_sessions_destroy(&new4)
-	testing.expect_value(t, len(new4), 1)
-	testing.expect_value(t, new4[0].source_id, "s_3_later")
 }
 
 @(test)
@@ -1866,17 +1581,16 @@ test_diri1_antigravity_conversation_matching_and_resume_argv :: proc(t: ^testing
 	// Strict workspace isolation: dirijor session MUST NOT match huggy conversation!
 	testing.expect_value(t, sessions[2].resume_id, "")
 
-	// Resume argv with matched UUID -> `agy --resume <uuid>`
+	// Resume argv with matched UUID -> `agy --conversation <uuid>`
 	argv: [6]cstring
 	argc := diri1_build_resume_argv(.Antigravity, sessions[0].resume_id, &argv)
 	testing.expect_value(t, argc, 3)
 	testing.expect_value(t, string(argv[0]), "agy")
-	testing.expect_value(t, string(argv[1]), "--resume")
+	testing.expect_value(t, string(argv[1]), "--conversation")
 	testing.expect_value(t, string(argv[2]), "db2625bd-c3aa-4d4a-a9be-3bea00201228")
 
-	// Fallback argv without UUID -> `agy --continue`
+	// Without one: a new conversation, never `--continue`
 	argc2 := diri1_build_resume_argv(.Antigravity, "", &argv)
-	testing.expect_value(t, argc2, 2)
+	testing.expect_value(t, argc2, 1)
 	testing.expect_value(t, string(argv[0]), "agy")
-	testing.expect_value(t, string(argv[1]), "--continue")
 }

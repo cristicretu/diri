@@ -63,6 +63,7 @@ project_collapse_note :: proc(app: ^App_State, gidx: int) {
 	g := &app.groups[gidx]
 	path := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
 	if len(path) == 0 do return
+	context.allocator = runtime.heap_allocator() // the list outlives the caller
 	if g.collapsed {
 		if path in g_collapsed_paths do return
 		g_collapsed_paths[strings.clone(path)] = true

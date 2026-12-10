@@ -109,7 +109,7 @@ for the owner's approval.
 ## Test plan
 
 - Unit: `test_diri1_prefs_read_and_apply` (settings import is read-only and idempotent), the
-  existing `test_diri1_*` import tests.
+  import tests listed under "What comes over from 1.0".
 - Signature: `DIRI_BUNDLE_ID=com.dirijor.diri ./build.sh --release`, then
   `codesign --verify -R="$(codesign -d -r- ~/Applications/diri.app | sed -n 's/^designated => //p')"`
   on the result. Done for this change.
@@ -153,21 +153,117 @@ for the owner's approval.
 | Localizations en, zh-Hans, es; developer-tools category | yes | yes (added) |
 | Icon: Assets.car (`diri`), icon.icns fallback; dev builds `diri-dev` | yes | yes (added) |
 
-## Settings: what comes over from 1.0
+## What comes over from 1.0
 
-Imported (read-only, safe to run twice): projects and sessions with resume, archived state,
-hosts (ssh target), notes, notifications on/off, sounds on/off, sidebar width (new), schedules
-(odin/switch-over).
+Automatic. A Mac with 1.0's state never sees the welcome: sessions, hosts, notes and settings are
+read at launch, and again about every 30 seconds while 1.0 is still used, so sessions started there
+later appear too. 1.0's files are only read. A row closed in Odin stays closed, and a row opened in
+Odin no longer follows 1.0. What came over is kept in `~/.diri-odin/diri1_rows.json` (sessions,
+split tabs, pinned projects) and `diri1_import.json` (hosts, notes, settings).
 
-Not imported, with the reason:
+State folder: `DIRIJOR_APP_SUPPORT`, else `~/Library/Application Support/Dirijor`, else `~/.diri`.
+A dev build of 1.0 with its own folder comes over only through that variable.
 
-- Accounts: Odin keeps its own login slots. 1.0's Claude stores are Keychain items named after
-  1.0's folder; reusing them needs an account that points outside Odin's folder. Credentials are
-  never copied.
-- Terminal theme, font and window material: Odin has no matching settings.
-- Per-event alert routes, dock badge, talk-with-agent settings: different model in Odin.
-- Conversation titles renamed in 1.0: Odin has no per-conversation title store yet.
-- Window placement and sidebar order: Odin's layout differs; it starts with its own.
-- Usage history: Odin recomputes it from the agents' own transcripts, so nothing is lost.
-- Agent catalog choices (which agents show in quick create): Odin's catalog differs.
-- Keybindings: 1.0 has no custom keybindings to carry.
+"Was" is the importer before this change: wrong, dropped or fine.
+
+### Sessions (`state.json`, `sessions/*/recovery.json`)
+
+Every session becomes a terminal row, in the sidebar, in History and in search. None becomes a chat.
+
+| 1.0 | Was | Now |
+|---|---|---|
+| id | wrong: new row ids every launch, closed rows came back | kept: row id `d1-<hash>`, terminal id derived from the same hash |
+| kind | wrong: a shell that once ran an agent became that agent; custom agents became shells | kept: 1.0's kind; custom agents run their own program and arguments |
+| cwd, terminalCwd | wrong: paths over 256 bytes cut; the shell's folder ignored | kept |
+| projectID | dropped past 32 projects | kept, up to 256 |
+| title, titleSource | wrong: could end in half a character | kept; a renamed title is not replaced by the terminal's |
+| originatingPrompt | kept as the title when there is no other | same |
+| agentSessionID | wrong: 6 agents, some with the wrong flag, some guessing the last conversation | kept, see "Resume" |
+| transcriptPath | Pi only | kept: Pi resumes from it, Claude's is checked before resuming |
+| accountProfile | dropped | kept: the session starts with the same config folder and login |
+| resumability | ignored: "No conversation found" | Claude ids that were never written start under that id instead |
+| parent | dropped | kept |
+| pinned, and pins made from the sidebar | the second was ignored | kept |
+| archivedAt | dropped | kept, under Settled |
+| host | dropped | kept: a remote terminal on that host |
+| createdAt, updatedAt, lastTurnCompletedAt | kept | kept: they order the rows |
+| worktreePath, gitBranch | folder used | same; Odin reads the branch from the folder |
+| commandRun | dropped | a shell in the same folder that names the command; the command does not run again |
+| noteId | not a session | comes with the notes |
+| status, needsInput, ports, memory, progress, PR and artifact lists, hibernation, lastSeenAt | dropped | dropped: live facts, read again once the row runs. Unread marks are lost |
+| scheduledRun | dropped | dropped: the row stays, without its link to the schedule |
+| scrollback of ended sessions (`completed-terminals/`) | dropped | dropped: an agent redraws its conversation when it resumes; an ended shell starts empty |
+| order | kept | kept by recency. A manual order of sessions inside a project is dropped |
+| split tabs | dropped | kept once, up to 32 tabs; a tab with more panes than Odin allows becomes separate rows |
+| named workspaces, window per tab | dropped | dropped: Odin has one sidebar grouped by project |
+
+Limits: 1,024 rows, of which 128 are left free for new work, and 256 projects. Past that the newest
+come over, a line on the home screen says how many did not fit, and they appear as rows are closed.
+
+A damaged `state.json` is read as far as it goes, then `state.json.corrupt` and the recovery files
+fill the gaps. A recovery file older than a good `state.json` is a session 1.0 closed, and stays closed.
+
+### Resume
+
+| Agent | Arguments | Checked against |
+|---|---|---|
+| Claude, Gemini, Cursor | `--resume <id>` | installed CLI |
+| Codex | `resume <id>` | installed CLI |
+| Antigravity | `--conversation <id>` (`--resume` is an alias) | installed CLI |
+| OpenCode | `-s <id>` | installed CLI |
+| Droid | `--resume <id>` | vendor docs |
+| Copilot | `--resume=<id>` | vendor docs |
+| Kimi | `--session <id>` | vendor docs |
+| Pi | `--session <file>` | 1.0's manifest |
+| Hermes, Qoder | `--resume <id>` | 1.0's manifest |
+| Kilo | `-s <id>` | 1.0's manifest |
+| Aider | `--restore-chat-history` (per folder, its only way) | 1.0's manifest |
+| Amp, Cline, Devin, Grok, Kiro, Maki | none by id | start a new conversation, and say so |
+
+- No id recorded: a new conversation with one line that says so. Never "the latest in this folder",
+  which can be a different one. 1.0 did not record most Antigravity ids. They are looked up in
+  Antigravity's own list, in the same folder, by first prompt, title or a last change within five
+  minutes of the session's. That is a match, not a record; two equal matches mean a new conversation.
+- Launch arguments, permission mode and model from `agents.json`, and a custom executable path, are
+  passed again. So is Diri's MCP server.
+- Missing folder or missing agent: a shell, with one line and the exact command to run later.
+- An agent that quits leaves its login shell in the same row.
+- Remote: nothing connects until the row is opened. If 1.0's helper still runs the session on the
+  host, the terminal says so and asks before ending it there.
+
+### Everything else
+
+| 1.0 | Now |
+|---|---|
+| Projects (local) | kept when they have a session or are pinned; empty ones stay behind, their folders are untouched |
+| Projects (remote) | kept as the place of their sessions' rows |
+| Project order, collapsed, pinned | kept |
+| Notes, with pasted pictures | kept, and followed until edited in Odin. The web-image cache is dropped |
+| Hosts (`hosts.json`) | kept: ssh destination. A host removed in Odin stays removed |
+| Accounts | kept: logins are used in place, never copied. Profiles on ssh hosts are dropped |
+| Schedules | kept (diri1_schedules.odin). One that runs when files arrive in a folder has no match and is dropped, with the reason shown |
+| Sharing usage data (`telemetry/config.json`) | kept, before Odin sends anything. Off, missing or unreadable in 1.0 means off here |
+| Notifications, sounds, language | kept on a first run |
+| Sidebar width, window frame, terminal theme, terminal text size | kept once. Themes without an Odin preset are dropped |
+| Titles of conversations renamed in History | kept |
+| Agent programs and launch arguments (`agents.json`, `manifests/overrides`) | kept for the sessions that came over. New sessions started in Odin do not use them |
+| Custom shortcuts (`shortcut_overrides`), global shortcut | dropped: Odin's shortcuts cannot be changed |
+| Launch recipes | dropped: Odin has no recipes. They stay in 1.0's `prefs.json` |
+| Default agent, default host | dropped: Odin starts with the last one used |
+| Default terminal for ssh links and scripts | dropped: Odin does not open them yet |
+| Terminal font family, weights, line height, cursor, ligatures, Option as Meta, paste protection, shell command | dropped: no such settings |
+| Window material, interface style, density, horizontal tabs, inspector | dropped: Odin's layout differs |
+| Alert routes per event, muted sessions, dock badge, talk with agent, voices | dropped |
+| Open at login | same bundle id, so macOS keeps it; see above |
+| Hibernation and memory limits | dropped: Odin has neither setting |
+| Quick open folders, update channel, skipped version | dropped |
+| Tasks between agents (`tasks-v1.sqlite`, `operations-v1.sqlite`) | dropped. An agent that resumes cannot complete a task it was given in 1.0 |
+| Message receipts (`message-receipts-v1.sqlite`) | dropped: they only stop a message being typed twice |
+| Notification feed (`notifications.sqlite`) | dropped |
+| Phone devices (`phone-devices.json`, `phone-access.token`) | dropped: a phone has to be paired again |
+| Computer use (`computer-use.json`) | dropped: set up again in Odin. macOS keeps the permissions with the bundle id |
+| Activity log, usage cache | dropped: usage is computed again from the agents' own transcripts |
+
+Tests: `test_d1_*`, `test_diri1_*` and `test_remote_diri1_session_starts_once`.
+`DIRI1_COMPARE_DIR=<copy of 1.0's folder>` makes `test_d1_every_session_has_its_row` compare a real
+state session by session.

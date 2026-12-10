@@ -158,6 +158,7 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
 		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
 		if a.dterm_id_len > 0 do write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
+		else if h, ok := d1_hash_of_row(id); ok do write_kv(sb, "dt", d1_term_id(h)) // diri1_rows.odin: found again by it
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
 		url := ""
@@ -298,6 +299,7 @@ layout_store_restore_once :: proc(app: ^App_State) {
 	if ls.restored || !app.prefs_synced_once do return
 	ls.restored = true
 	if len(ls.path) == 0 do return
+	d1_rows_restore(app) // diri1_rows.odin: first, so its rows are found below
 	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
 	if err == nil do layout_restore_from_bytes(app, data)
 	dterm_client_sync_rows(app) // dterm_client.odin: daemon terminals the layout didn't show
@@ -385,6 +387,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
 	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
+	if h, ok := d1_hash_of_term(json_obj_str(o, "dt", "")); ok do id_str = fmt.bprintf(a.id_buf[:], "%s", d1_row_id(h)) // diri1_rows.odin
 	a.id_len = len(id_str)
 	return strings.clone(id_str, context.temp_allocator)
 }

@@ -130,6 +130,7 @@ WL_S :: enum {
 	M_Settings,
 	M_Ev_Reply,
 	M_Row_Mobile,
+	Import_No_Room, // diri1_rows.odin: %d sessions
 }
 
 T :: [WL_S]string
@@ -258,6 +259,7 @@ WL_COPY_EN :: T{
 	.Your_Theme = "Your theme",
 	.Import_Running = "Importing…",
 	.Import_Finished = "Import finished",
+	.Import_No_Room = "%d older sessions didn't fit in the sidebar. Close some rows to make room.",
 }
 
 WL_COPY_ES :: T{
@@ -384,6 +386,7 @@ WL_COPY_ES :: T{
 	.Your_Theme = "Tu tema",
 	.Import_Running = "Importando…",
 	.Import_Finished = "Importación terminada",
+	.Import_No_Room = "%d sesiones antiguas no caben en la barra lateral. Cierra algunas filas para hacer sitio.",
 }
 
 WL_COPY_ZH :: T{
@@ -510,6 +513,7 @@ WL_COPY_ZH :: T{
 	.Your_Theme = "你的主题",
 	.Import_Running = "正在导入…",
 	.Import_Finished = "导入完成",
+	.Import_No_Room = "侧边栏放不下 %d 个较早的会话。关闭一些行即可腾出位置。",
 }
 
 WL_COPY := [Locale]T{

@@ -28,7 +28,7 @@ TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
 TERM_SCROLLBACK_MAX    :: 2000
 TERM_MAX_HYPERLINKS    :: 256
 TERM_SYNC_TIMEOUT_SEC  :: f32(0.25)
-MAX_TERM_SESSIONS      :: 32
+MAX_TERM_SESSIONS      :: 256
 
 Term_Cursor_Shape :: enum u8 {
 	Block     = 0,
@@ -493,40 +493,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 		}
 	}
 
-	// Auto-inject Diri MCP + optional Computer Use MCP into TUI agents (Claude, Codex, Agy, Pi, OpenCode)!
-	if agent != .Shell && agent != .Generic {
-		inj := mcp_inject_env_and_args(
-			mcp_target_from_tui_kind(agent),
-			Mcp_Inject_Spec{},
-			true,
-			context.temp_allocator,
-		)
-		for ea in inj.extra_args {
-			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, context.temp_allocator))
-		}
-		if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
-			#partial switch agent {
-			case .Claude:
-				if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
-					if written, ok := mcp_write_config_file_atomic(
-						mcp_default_inject_dir(context.temp_allocator),
-						"cua-mcp.json",
-						cua_json,
-						context.temp_allocator,
-					); ok {
-						append(&argv, cstring("--mcp-config"))
-						append(&argv, strings.clone_to_cstring(written, context.temp_allocator))
-					}
-				}
-			case .Codex:
-				if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
-					for ca in cua_args {
-						if len(ca) > 0 do append(&argv, strings.clone_to_cstring(ca, context.temp_allocator))
-					}
-				}
-			}
-		}
-	}
+	term_append_mcp_args(agent, &argv)
 	append(&argv, nil)
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
@@ -538,6 +505,43 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	ts.master_fd = mfd
 	if !ts.headless do diri_os_watch_extra_fd(mfd)
 	return true
+}
+
+term_append_mcp_args :: proc(agent: Tui_Agent_Kind, argv: ^[dynamic]cstring) {
+	// Auto-inject Diri MCP + optional Computer Use MCP into TUI agents (Claude, Codex, Agy, Pi, OpenCode)!
+	if agent != .Shell && agent != .Generic {
+		inj := mcp_inject_env_and_args(
+			mcp_target_from_tui_kind(agent),
+			Mcp_Inject_Spec{},
+			true,
+			context.temp_allocator,
+		)
+		for ea in inj.extra_args {
+			if len(ea) > 0 do append(argv, strings.clone_to_cstring(ea, context.temp_allocator))
+		}
+		if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+			#partial switch agent {
+			case .Claude:
+				if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+					if written, ok := mcp_write_config_file_atomic(
+						mcp_default_inject_dir(context.temp_allocator),
+						"cua-mcp.json",
+						cua_json,
+						context.temp_allocator,
+					); ok {
+						append(argv, cstring("--mcp-config"))
+						append(argv, strings.clone_to_cstring(written, context.temp_allocator))
+					}
+				}
+			case .Codex:
+				if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
+					for ca in cua_args {
+						if len(ca) > 0 do append(argv, strings.clone_to_cstring(ca, context.temp_allocator))
+					}
+				}
+			}
+		}
+	}
 }
 
 // Spawn a TUI agent in its own independent PTY using safe direct-exec native CLI resume flags

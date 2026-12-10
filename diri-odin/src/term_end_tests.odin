@@ -164,6 +164,9 @@ test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
 		}
 		return false
 	}
+	// Typed before its prompt, a line is lost when the shell takes over the terminal.
+	prompts :: proc(ts: ^Term_Session) -> int {return strings.count(string(term_extract_all_for_test(ts)), "% ") + strings.count(string(term_extract_all_for_test(ts)), "$ ")}
+	testing.expect(t, run_until(app, ts, 15_000, proc(app: ^App_State, ts: ^Term_Session) -> bool {return prompts(ts) > 0}), "prompt")
 	time.sleep(1200 * time.Millisecond)
 	term_write_str(ts, "exit 3\r")
 	ok := run_until(app, ts, 15_000, proc(app: ^App_State, ts: ^Term_Session) -> bool {return ts.end.kind != .None})

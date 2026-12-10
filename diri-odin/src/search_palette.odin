@@ -701,6 +701,7 @@ search_resume_session :: proc(app: ^App_State, i: int) {
 search_resume_hit :: proc(app: ^App_State, h: ^Search_Hit) {
 	if g_search.resume_in_flight do return
 	sid := hit_key(h)
+	if d1_open_conversation(app, sid) do return // diri1_rows.odin: Diri 1.0's sessions are terminals
 	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], fmt.tprintf("rs-%s", search_safe_id(sid)))
 	g_search.pending_open_slen = set_buf(g_search.pending_open_sid[:], sid)
 	g_search.pending_open_until = app.elapsed_sec + 10.0

@@ -29,6 +29,8 @@ D1_Marker :: struct {
 	layout:  bool,
 	window:  bool,
 	applied: map[string]string, // row key -> title Odin gave it (heap)
+	seen:    map[string]string, // hosts ("h:<id>") and notes ("n:<file>") brought over (diri1_auto.odin)
+	has_seen: bool,
 }
 
 D1_Rest_Bg :: struct {
@@ -37,6 +39,7 @@ D1_Rest_Bg :: struct {
 	collapsed: [dynamic]string, // project paths (heap)
 	order:     [dynamic]string,
 	titles:    map[string]string, // row key -> 1.0 title (heap)
+	more:      D1_Auto, // diri1_auto.odin
 }
 
 D1_Rest :: struct {
@@ -72,6 +75,11 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 	if t, tok := o["titles"].(json.Object); tok {
 		for k, tv in t do if s, sok := tv.(json.String); sok do m.applied[strings.clone(k)] = strings.clone(string(s))
 	}
+	m.seen = make(map[string]string)
+	if t, tok := o["seen"].(json.Object); tok {
+		m.has_seen = true
+		for k, tv in t do if s, sok := tv.(json.String); sok do m.seen[strings.clone(k)] = strings.clone(string(s))
+	}
 	return
 }
 
@@ -86,6 +94,17 @@ diri1_marker_json :: proc(m: ^D1_Marker, allocator := context.temp_allocator) ->
 		strings.write_byte(&sb, ':')
 		json_write_str(&sb, v)
 	}
+	if m.has_seen {
+		strings.write_string(&sb, `},"seen":{`)
+		first = true
+		for k, v in m.seen {
+			if !first do strings.write_byte(&sb, ',')
+			first = false
+			json_write_str(&sb, k)
+			strings.write_byte(&sb, ':')
+			json_write_str(&sb, v)
+		}
+	}
 	strings.write_string(&sb, "}}\n")
 	return strings.to_string(sb)
 }
@@ -95,6 +114,10 @@ diri1_marker_destroy :: proc(m: ^D1_Marker) {
 		delete(k); delete(v)
 	}
 	delete(m.applied)
+	for k, v in m.seen {
+		delete(k); delete(v)
+	}
+	delete(m.seen)
 	m^ = {}
 }
 
@@ -113,15 +136,6 @@ diri1_marker_save :: proc(path: string, m: ^D1_Marker) -> bool {
 }
 
 // ── 1.0's state: project roots and session titles ────────────────────────────
-
-diri1_dir_for_home :: proc(home: string) -> string {
-	h := strings.trim_right(home, "/")
-	for c in ([2]string{"%s/Library/Application Support/Dirijor", "%s/.diri"}) {
-		dir := fmt.tprintf(c, h)
-		if os.exists(fmt.tprintf("%s/state.json", dir)) || os.exists(fmt.tprintf("%s/prefs.json", dir)) do return dir
-	}
-	return ""
-}
 
 // Row keys: "r:<conversation id>" and "s:<1.0 session id>".
 diri1_row_key :: proc(resume, source: string) -> string {
@@ -233,7 +247,7 @@ diri1_rest_seed_window :: proc() {
 	if wl_diri1_import_off() do return
 	g_d1r.enabled = true
 	home := os.get_env("HOME", context.temp_allocator)
-	d1 := diri1_dir_for_home(home)
+	d1 := diri1_support_dir_default()
 	if len(d1) == 0 do return
 	mpath := diri1_marker_path()
 	m := diri1_marker_load(mpath)
@@ -279,8 +293,9 @@ d1r_bg_work :: proc "c" (_: rawptr) {
 	bg.marker = diri1_marker_load(diri1_marker_path())
 	g_d1r.bg = bg
 	home := os.get_env("HOME", context.temp_allocator)
-	d1 := diri1_dir_for_home(home)
+	d1 := diri1_support_dir_default()
 	if len(d1) == 0 do return
+	d1_auto_read(&bg.more, &bg.marker, d1) // diri1_auto.odin: hosts and notes
 	roots := diri1_read_state_titles(d1, &bg.titles)
 	p := diri1_prefs_read(home, d1)
 	for id in p.collapsed_ids do if r, ok := roots[id]; ok do append(&bg.collapsed, strings.clone(r))
@@ -298,6 +313,7 @@ d1r_bg_done :: proc "c" (_: rawptr) {
 	if bg == nil do return
 	g_d1r.marker = bg.marker
 	g_d1r.titles = bg.titles
+	d1_auto_apply(&g_app, &g_d1r.marker, &bg.more, &bg.prefs)
 	diri1_rest_apply(&g_app, &g_d1r.marker, &bg.prefs, bg.collapsed[:], bg.order[:])
 	for s in bg.collapsed do delete(s)
 	for s in bg.order do delete(s)
@@ -376,12 +392,6 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 }
 
 // ── Titles ───────────────────────────────────────────────────────────────────
-
-// Called for each row the 1.0 importer adds (apply_diri1_migration_scan).
-diri1_rest_on_row_imported :: proc(a: ^Agent_Thread, pinned, has_title: bool) {
-	if pinned do a.pinned = true
-	a.title_from_diri1 = has_title
-}
 
 // terminal_names.odin, when a terminal would relabel its row: true keeps the row's title.
 diri1_title_hold :: proc(a: ^Agent_Thread) -> bool {

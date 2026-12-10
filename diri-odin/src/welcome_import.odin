@@ -7,6 +7,7 @@ import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 // What can come over from this Mac. Every scanner only reads; the plan is a description of what
 // Diri would add, shown in the first chapter and applied at Done. Scanners take `home`
@@ -334,7 +335,7 @@ wl_import_run :: proc(app: ^App_State) {
 	if wl_plan_found(p, .Diri1) {
 		wl_marker_set(wl_diri1_off_path(), !on[.Diri1])
 		if on[.Diri1] {
-			wl_import.added += apply_diri1_migration_scan(app, &p.diri1, mark_persisted = false)
+			wl_import.added += apply_diri1_migration_scan(app, &p.diri1)
 			app.diri1_migrated_once = true
 			// remote_add_host starts connecting at once, so tests and renders leave hosts alone.
 			if !wl.headless {
@@ -362,7 +363,7 @@ wl_import_run :: proc(app: ^App_State) {
 	if len(p.herdr) > 0 do wl_marker_set(wl_herdr_on_path(), on[.Herdr])
 	if on[.Herdr] && len(p.herdr) > 0 {
 		scan := wl_herdr_as_scan(p)
-		wl_import.added += apply_diri1_migration_scan(app, &scan, mark_persisted = false)
+		wl_import.added += apply_diri1_migration_scan(app, &scan)
 		diri1_scan_destroy(&scan)
 	}
 
@@ -398,7 +399,7 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	scan := wl_herdr_as_scan(&g_wl_herdr_bg)
-	_ = apply_diri1_migration_scan(&g_app, &scan, mark_persisted = false)
+	_ = apply_diri1_migration_scan(&g_app, &scan)
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
 	diri_os_request_render()
@@ -436,34 +437,87 @@ wl_herdr_source_id :: proc(h: ^Wl_Herdr_Pane) -> string {
 wl_import_notes :: proc(paths: []string, dir: string) -> int {
 	added := 0
 	for path in paths {
-		base := path[strings.last_index_byte(path, '/') + 1:]
-		stem := strings.trim_suffix(base, ".md")
-		idb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&idb, "diri1-")
-		for i in 0 ..< len(stem) {
-			b := stem[i]
-			ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
-			strings.write_byte(&idb, ok ? b : '-')
-		}
-		id := strings.to_string(idb)
-		if len(id) > 120 do id = id[:120]
-		if fp, ok := note_file_path(id, dir); !ok || os.exists(fp) do continue
-		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-		if err != nil || len(data) > 4 << 20 do continue
-		md := string(data)
-		title := stem
-		if strings.has_prefix(md, "# ") {
-			nl := strings.index_byte(md, '\n')
-			title = strings.trim_space(md[2:nl < 0 ? len(md) : nl])
-			md = nl < 0 ? "" : md[nl + 1:]
-		}
-		doc: Note_Doc
-		note_doc_init(&doc, id, title, "")
-		note_doc_from_markdown(&doc, md)
-		if note_doc_save(&doc, dir) do added += 1
-		note_doc_destroy(&doc)
+		if fp, ok := note_file_path(wl_note_id(path), dir); !ok || os.exists(fp) do continue
+		if wl_note_convert(path, dir) do added += 1
 	}
 	return added
+}
+
+// Odin's id for a Diri 1.0 note file.
+wl_note_id :: proc(path: string) -> string {
+	stem := strings.trim_suffix(path[strings.last_index_byte(path, '/') + 1:], ".md")
+	idb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&idb, "diri1-")
+	for i in 0 ..< len(stem) {
+		b := stem[i]
+		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+		strings.write_byte(&idb, ok ? b : '-')
+	}
+	id := strings.to_string(idb)
+	if len(id) > 120 do id = id[:120]
+	return id
+}
+
+// Writes (or replaces) Odin's copy of the note.
+wl_note_convert :: proc(path: string, dir: string) -> bool {
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil || len(data) > 4 << 20 do return false
+	md := string(data)
+	title := strings.trim_suffix(path[strings.last_index_byte(path, '/') + 1:], ".md")
+	if strings.has_prefix(md, "# ") {
+		nl := strings.index_byte(md, '\n')
+		title = strings.trim_space(md[2:nl < 0 ? len(md) : nl])
+		md = nl < 0 ? "" : md[nl + 1:]
+	}
+	md = wl_note_pictures(path, md, dir)
+	doc: Note_Doc
+	note_doc_init(&doc, wl_note_id(path), title, "")
+	defer note_doc_destroy(&doc)
+	note_doc_from_markdown(&doc, md)
+	if !note_doc_save(&doc, dir) do return false
+	// Saving dates a note now; this one was last edited in 1.0.
+	fp, _ := note_file_path(doc.id, dir)
+	if fi, serr := os.stat(path, context.temp_allocator); serr == nil {
+		doc.updated_at = time.to_unix_seconds(fi.modification_time)
+		doc.created_at = min(doc.created_at, doc.updated_at)
+		sb := strings.builder_make(context.temp_allocator)
+		note_doc_to_json(&sb, &doc)
+		body := strings.to_string(sb)
+		return diri_atomic_write_file(strings.clone_to_cstring(fp, context.temp_allocator), raw_data(body), i32(len(body))) == 0
+	}
+	return true
+}
+
+// Pictures pasted into a 1.0 note are files next to it ("assets/<note>/<hash>.png"). Odin's notes
+// show no pictures: the files are copied beside Odin's note and the line names the copy.
+@(private = "file")
+wl_note_pictures :: proc(path, md, dir: string) -> string {
+	if !strings.contains(md, "](assets/") do return md
+	from := path[:strings.last_index_byte(path, '/')]
+	to := fmt.tprintf("%s/diri1-assets", note_resolve_dir(dir))
+	sb := strings.builder_make(0, len(md) + 256, context.temp_allocator)
+	rest := md
+	for {
+		k := strings.index(rest, "](assets/")
+		if k < 0 do break
+		strings.write_string(&sb, rest[:k + 2])
+		rest = rest[k + 2:]
+		end := strings.index_byte(rest, ')')
+		if end < 0 do break
+		rel := rest[len("assets/"):end]
+		src := fmt.tprintf("%s/assets/%s", from, rel)
+		slash := strings.index_byte(rel, '/')
+		if !strings.contains(rel, "..") && slash > 0 {
+			dst := fmt.tprintf("%s/%s", to, rel)
+			_ = os.make_directory_all(fmt.tprintf("%s/%s", to, rel[:slash]))
+			if pic, perr := os.read_entire_file_from_path(src, context.temp_allocator); perr == nil && len(pic) <= 32 << 20 && os.write_entire_file(dst, pic) == nil {
+				strings.write_string(&sb, dst)
+				rest = rest[end:]
+			}
+		}
+	}
+	strings.write_string(&sb, rest)
+	return strings.to_string(sb)
 }
 
 @(private = "file")
@@ -492,6 +546,12 @@ wl_notes_finish :: proc() {
 
 // The quiet line at the bottom of the window while imports run, and for a few seconds after.
 wl_import_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, dt: f32) -> bool {
+	if d := &g_app.d1_rows; !wl_import.running && d.waiting > 0 && d.notice_s < 12 { // once per launch
+		d.notice_s += dt
+		label := fmt.tprintf(WL_COPY[g_app.locale][.Import_No_Room], d.waiting)
+		draw_text_centered_y(dl, label, sheet.x + (sheet.w - measure_text(label, 12)) * 0.5, Rect{sheet.x, sheet.y + sheet.h - 30, sheet.w, 20}, 12, th.text_muted)
+		return true
+	}
 	if !wl_import.running && wl_import.shown == 0 && wl_import.added == 0 do return false
 	if !wl_import.running {
 		wl_import.shown += dt

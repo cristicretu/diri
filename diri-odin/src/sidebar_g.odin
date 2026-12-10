@@ -1068,9 +1068,21 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	scroll := app.sidebar_scroll.offset
 	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 		idx := int(it.idx)
-		if sg.row_count >= len(sg.rows) do return
 		rr := Rect{x, y^, w, row_h}
 		si, _ := find_split_for_agent(app, idx)
+		// A very long list: the first rows and the ones near the viewport are laid out, the rest only
+		// take their space.
+		near := rr.y + rr.h > sg.list_vp_r.y - 200 && rr.y < sg.list_vp_r.y + sg.list_vp_r.h + 200
+		if sg.row_count >= (near ? len(sg.rows) : len(sg.rows) - 80) {
+			if si >= 0 {
+				if emitted[si] do return
+				emitted[si] = true
+			} else {
+				sbg_note_row_y(app, idx, rr.y - top_y + scroll)
+			}
+			y^ += row_step
+			return
+		}
 		ri := sg.row_count
 		if si >= 0 {
 			if emitted[si] do return

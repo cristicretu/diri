@@ -129,9 +129,9 @@ dup_argv_names :: proc(argv: []string, id: string) -> bool {
 		if i == 0 do continue
 		if a == id {
 			prev := argv[i - 1]
-			if prev == "--resume" || prev == "-r" || prev == "--session-id" || prev == "resume" || prev == "--session" do return true
+			if prev == "--resume" || prev == "-r" || prev == "--session-id" || prev == "resume" || prev == "--session" || prev == "--conversation" || prev == "-s" do return true
 		}
-		if strings.has_suffix(a, id) && (strings.has_prefix(a, "--resume=") || strings.has_prefix(a, "--session-id=")) && len(a) - len(id) == strings.index_byte(a, '=') + 1 do return true
+		if strings.has_suffix(a, id) && (strings.has_prefix(a, "--resume=") || strings.has_prefix(a, "--session-id=") || strings.has_prefix(a, "--conversation=")) && len(a) - len(id) == strings.index_byte(a, '=') + 1 do return true
 	}
 	return false
 }

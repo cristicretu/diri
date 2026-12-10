@@ -453,6 +453,7 @@ history_resume_in_terminal :: proc(app: ^App_State, r: ^Hist_Row) {
 			return
 		}
 	}
+	if d1_open_conversation(app, r.sid) do return // diri1_rows.odin
 	if history_resume_argv(r) == nil {
 		h := history_hit_for_row(r)
 		search_resume_hit(app, &h)

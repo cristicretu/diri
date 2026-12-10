@@ -42,7 +42,7 @@ DTERM_TX_MAX        :: 8 << 20   // app this far behind: drop the queue, send a 
 DTERM_SAVE_EVERY_MS :: 10_000 // under steady output
 DTERM_SAVE_QUIET_MS :: 1_000  // after output stops
 DTERM_FG_DEBOUNCE_MS :: 300
-DTERM_MAX           :: 64
+DTERM_MAX           :: 256
 
 Dterm :: struct {
 	id:         string,
@@ -73,6 +73,7 @@ Dterm :: struct {
 	fg_due_ms:  i64,
 	fg_sig:     string,
 	cwd:        string, // last known working directory of the shell / program
+	runs_agent: bool,   // diri1_launch.odin: a custom agent (.Generic) runs; its exit drops to the shell too
 }
 
 Dterm_Service :: struct {
@@ -386,6 +387,14 @@ dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
 		ts.pid, ts.master_fd = pid, mfd
 		ts.launch_agent, ts.agent_kind = t.agent, t.agent
 		ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], cwd)
+	} else if st, handled, spawned := d1_launch(ts, t.agent, cwd, t.resume, t.meta); handled { // diri1_launch.odin
+		if !spawned do return false
+		t.agent, t.runs_agent = st.agent, st.runs
+		if st.resume != t.resume {
+			delete(t.resume)
+			t.resume = strings.clone(st.resume)
+		}
+		g_dterm.index_dirty = true
 	} else {
 		use_resume := dterm_restore_plan(t.agent, t.resume, t.agent == .Claude && len(t.resume) > 0 && dterm_claude_transcript_exists(t.resume))
 		ok := false
@@ -663,6 +672,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	dt_send_snapshot(t)
+	if want := json_obj_str(o, "agent", ""); t.agent == .Shell && len(want) > 0 && want != "Shell" do dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell"}`)) // a shell opened instead (diri1_launch.odin), or the agent quit since
 	if t.running && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
 	delete(t.fg_sig)
 	t.fg_sig = ""
@@ -869,17 +879,18 @@ dt_child_ended :: proc(t: ^Dterm) {
 	ts.exited = true
 	ts.exit_code = code
 	// An agent that quits drops back to a login shell in the same tab (never a dead pane).
-	if t.agent != .Shell && t.agent != .Generic && len(g_dterm_test_argv) == 0 {
+	if (t.runs_agent || (t.agent != .Shell && t.agent != .Generic)) && len(g_dterm_test_argv) == 0 {
 		ts.headless = true
 		if term_fallback_to_shell(ts) {
 			t.agent = .Shell
+			t.runs_agent = false
 			t.running = true
 			t.exited = false
 			delete(t.resume)
 			t.resume = ""
 			g_dterm.index_dirty = true
-			dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`))
 			dt_send_snapshot(t) // modes were reset here; the app takes the new state whole
+			dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell","respawned":true}`)) // after it: a snapshot drops what is queued
 			return
 		}
 	}
@@ -1127,6 +1138,7 @@ dterm_service_start :: proc(sock_path, state_path: string) -> bool {
 		t.ts.exited = a.exited
 		t.ts.launch_agent = t.agent
 		t.ts.agent_kind = t.agent
+		if l, _, has := d1_launch_from_meta(t.meta); has && t.agent == .Generic do t.runs_agent = a.running && len(l.bin) > 0 // diri1_launch.odin
 		t.ts.launch_cwd_len = copy(t.ts.launch_cwd_buf[:], t.launch_cwd)
 		delete(a.id)
 	}

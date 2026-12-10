@@ -29,6 +29,7 @@ D1_ACCOUNTS_MAX_BYTES :: 512 * 1024
 
 // 1.0's state folder, if it has an account catalog.
 diri1_accounts_dir :: proc(home: string) -> string {
+	if e := os.get_env("DIRIJOR_APP_SUPPORT", context.temp_allocator); len(e) > 1 && e[0] == '/' && d1a_regular(fmt.tprintf("%s/accounts.json", strings.trim_right(e, "/"))) do return fmt.tprintf("%s", strings.trim_right(e, "/"))
 	h := strings.trim_right(home, "/")
 	for c in ([2]string{"%s/Library/Application Support/Dirijor", "%s/.diri"}) {
 		dir := fmt.tprintf(c, h)
