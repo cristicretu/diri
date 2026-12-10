@@ -274,7 +274,6 @@ dup_scan_live :: proc(id: string) -> (out: Dup_Live) {
 
 // ── Rows ──────────────────────────────────────────────────────────────────────
 
-@(private = "file")
 dup_row_resume :: proc(a: ^Agent_Thread) -> string {
 	if a.kind != .Terminal || a.archived || a.term_resume_len == 0 || !dup_agent_resumes(a.term_agent) || remote_agent_is(a) do return ""
 	return string(a.term_resume_buf[:a.term_resume_len])

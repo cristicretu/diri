@@ -1985,8 +1985,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		gn := min(len(base_cwd), len(a.term_group_path_buf))
 		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
 		a.term_group_path_len = gn
-		id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-		a.id_len = len(id_str)
+		id_str := term_row_new_id(a) // term_family_app.odin: stable, also the daemon's id for it
 		title := tui_agent_display_name(agent)
 		tn := min(len(title), len(a.title_buf))
 		copy(a.title_buf[:tn], title[:tn])
@@ -2033,8 +2032,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
 		a.term_group_path_len = gn
 	}
-	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-	a.id_len = len(id_str)
+	_ = term_row_new_id(a)
 	title := tui_agent_display_name(agent)
 	tn := min(len(title), len(a.title_buf))
 	copy(a.title_buf[:tn], title[:tn])
@@ -2077,6 +2075,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			}
 		}
 		if dup || dup_row_with_resume(app, s.resume_id) do continue // dup_resume.odin: already a row
+		if term_d1_row_taken(app, s.source_id) do continue // term_family_app.odin
 
 		gidx := -1
 		proj_path_for_agent := ""
@@ -2098,8 +2097,8 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan,
 			group      = gidx,
 			sort_ts    = s.updated_unix, // the sidebar's age slot (0 = unknown: no age)
 		}
-		id_str := fmt.bprintf(a.id_buf[:], "d1-%d", app.next_term_seq)
-		a.id_len = len(id_str)
+		term_d1_row_id(a, s.source_id) // term_family_app.odin
+		term_old_id_moved(app, "d1-", agent_id(a))
 		ttl := len(s.title) > 0 ? s.title : tui_agent_display_name(s.agent)
 		tn := min(len(ttl), len(a.title_buf))
 		if tn > 0 do copy(a.title_buf[:tn], ttl[:tn])
@@ -2164,6 +2163,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 		} else {
 			a.has_reply = false
 		}
+		if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 		if a.is_thinking || ts.osc_progress_state == 3 {
 			any_anim = true
 		}
@@ -3906,6 +3906,7 @@ app_frame :: proc "c" (
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
+	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
@@ -7834,6 +7835,7 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	_ = apply_diri1_migration_scan(&g_app, &g_bg_diri1_scan, mark_persisted = false)
 	diri1_scan_destroy(&g_bg_diri1_scan)
 	g_app.diri1_migrated_once = true
+	term_old_d1_done(&g_app) // term_family_app.odin
 	diri_os_request_render()
 }
 
@@ -8161,6 +8163,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	}
 	if !g_app.onboarding.active do welcome_launch_imports()
 	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
+	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
 }
 
 main :: proc() {

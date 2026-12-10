@@ -157,7 +157,11 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
 		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
 		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
-		if a.dterm_id_len > 0 do write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
+		if a.dterm_id_len > 0 {
+			write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
+		} else {
+			write_kv(sb, "row", id) // not started yet: keeps its id
+		}
 		if a.d1_sid_len > 0 do write_kv(sb, "d1_sid", string(a.d1_sid_buf[:a.d1_sid_len]))
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
@@ -302,6 +306,7 @@ layout_store_restore_once :: proc(app: ^App_State) {
 	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
 	if err == nil do layout_restore_from_bytes(app, data)
 	dterm_client_sync_rows(app) // dterm_client.odin: daemon terminals the layout didn't show
+	term_old_ids_done(app, "term-", "hist-") // term_family_app.odin
 	ls.last_sig = layout_signature(app)
 	sb := strings.builder_make(0, 2048, context.temp_allocator)
 	layout_serialize(app, &sb)
@@ -386,9 +391,16 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
 	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do a.d1_sid_len = copy(a.d1_sid_buf[:], d1)
-	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-	a.id_len = len(id_str)
-	return strings.clone(id_str, context.temp_allocator)
+	if dt := string(a.dterm_id_buf[:a.dterm_id_len]); term_row_is_dterm_id(dt) { // term_family_app.odin
+		a.id_len = copy(a.id_buf[:], dt)
+	} else if rid := json_obj_str(o, "row", ""); term_row_is_dterm_id(rid) && find_agent_idx_by_id(app, rid) < 0 {
+		a.id_len = copy(a.id_buf[:], rid)
+	} else {
+		_ = term_row_new_id(a)
+	}
+	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
+	term_old_id_moved(app, "term-", agent_id(a)) // term_family_app.odin
+	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
 @(private = "file")

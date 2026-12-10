@@ -109,10 +109,12 @@ Queued_Message :: struct {
 	queued_at:   i64,
 	effort:      Effort_Level,
 	jid:         string, // journal id of the prompt (thread_journal.odin)
+	by:          string, // session that queued it; "" = the person (term_family.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
 	delete(q.jid)
+	delete(q.by)
 	delete(q.id)
 	delete(q.prompt)
 	delete(q.model_id)
@@ -233,6 +235,7 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
+	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 }
 
 Store_State :: struct {
@@ -308,6 +311,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.origin)
 	delete(t.acp_agent)
 	delete(t.acp_sid)
+	delete(t.turn_by)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
@@ -555,6 +559,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"origin\":")
 			json_write_str(sb, t.origin)
 		}
+		if len(t.turn_by) > 0 {
+			strings.write_string(sb, ",\"turn_by\":")
+			json_write_str(sb, t.turn_by)
+		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
@@ -632,6 +640,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				if len(q.jid) > 0 {
 					strings.write_string(sb, ",\"jid\":")
 					json_write_str(sb, q.jid)
+				}
+				if len(q.by) > 0 {
+					strings.write_string(sb, ",\"by\":")
+					json_write_str(sb, q.by)
 				}
 				strings.write_byte(sb, '}')
 			}
@@ -814,6 +826,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
+						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
@@ -871,6 +884,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
 										queued_at = json_obj_i64(qobj, "queued_at", 0),
 										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
+										by        = strings.clone(json_obj_str(qobj, "by", "")),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {

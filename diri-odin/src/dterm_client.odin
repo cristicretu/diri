@@ -357,8 +357,9 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 		row["cwd"] = json.String(json_obj_str(o, "cwd", ""))
 		row["resume"] = json.String(json_obj_str(o, "resume", ""))
 		row["project"] = json.String(json_obj_str(mo, "project", ""))
-		row["title"] = json.String(json_obj_str(mo, "title", ""))
-		row["ts"] = json.Integer(json_obj_i64(mo, "ts", 0))
+		row["title"] = json.String(json_obj_str(o, "title", json_obj_str(mo, "title", "")))
+		row["ts"] = json.Integer(json_obj_i64(o, "active_at", json_obj_i64(mo, "ts", 0)))
+		row["parent"] = json.String(json_obj_str(o, "parent", ""))
 		row["dt"] = json.String(id)
 		_ = layout_make_terminal(app, row)
 	}
@@ -376,7 +377,14 @@ dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
 // runs it in the app, as before).
 dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: string) -> ^Term_Session {
 	if len(g_dterm_sock) == 0 do return nil
-	if a.dterm_id_len == 0 do a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+	if a.dterm_id_len == 0 { // the row's own id (term_family_app.odin)
+		if id := agent_id(a); term_row_is_dterm_id(id) {
+			a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+		} else {
+			a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+		}
+	}
+	fam_app_know(string(a.dterm_id_buf[:a.dterm_id_len]))
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"project":`)
 	json_write_str(&sb, string(a.term_group_path_buf[:a.term_group_path_len]))

@@ -142,6 +142,7 @@ Ui_View_Store :: struct {
 	path:        string,                    // empty = in-memory only (tests, perf replay)
 	writing:     bool,
 	write_again: bool,
+	moved:       bool, // entries moved to new ids, not saved yet (term_family_app.odin)
 }
 
 ui_view_default_path :: proc() -> string {

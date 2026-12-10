@@ -556,6 +556,8 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 	json_write_str(&sb, prompt)
 	strings.write_string(&sb, `,"cwd":`)
 	json_write_str(&sb, th.cwd)
+	strings.write_string(&sb, `,"sender_session_id":`) // an answer carries on the turn that asked
+	json_write_str(&sb, th.turn_by)
 	strings.write_byte(&sb, '}')
 	daemon_handle_client_line(d, -1, strings.to_string(sb))
 	daemon_save_state(d)

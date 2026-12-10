@@ -574,6 +574,7 @@ term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
 	if ts == nil do return false
 	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
 	if ts.dterm do return dterm_client_fg_tick(ts, now_sec) // the daemon reports it (dterm_client.odin)
+	if ts.headless do return false // the daemon's copy: dt_fg_check hands it over (dterm_family.odin)
 	fg := &ts.tn
 	if ts.master_fd < 0 || ts.exited do return false
 	out_act := ts.last_output_sec != fg.out_seen || fg.checks == 0
