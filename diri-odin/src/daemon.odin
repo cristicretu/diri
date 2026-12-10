@@ -82,6 +82,7 @@ Daemon :: struct {
 	clients:        [dynamic]Daemon_Client_Conn,
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
 	closed_redo:    [dynamic]string,              // Redo stack of restored thread IDs (⌘⇧Z!)
@@ -675,6 +676,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 	delete(th.last_error)
 	th.last_error = ""
 	limit_on_launch(th) // usage_limit.odin
+	auto_resume_on_launch(th) // auto_resume.odin
 	now := diri_now_unix()
 	th.updated_at = now
 	if len(th.title) == 0 {
@@ -2085,6 +2087,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 			live_note_unread(d, th, job) // live_turns.odin
 		}
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
+		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
@@ -2096,7 +2099,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_broadcast_state(d)
 		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 {
+		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}
@@ -2697,6 +2700,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
+		auto_resume_tick(&d)  // auto_resume.odin
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		remote_chat_gc(d.jobs[:])
 
@@ -2784,6 +2788,16 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)
 		out_pending = daemon_out_flush(&d)
 		daemon_out_reap(&d)
+
+		if daemon_rest_tick(&d, time.tick_now()) {
+			fds, ready := [1]i32{d.listen_fd}, [1]u8{}
+			_ = diri_fd_poll(raw_data(fds[:]), 1, 0, raw_data(ready[:]))
+			if ready[0] == 0 { // nobody is connecting right now
+				daemon_save_state(&d)
+				g_dlife_exit_reason = "the app is closed and nothing is running (daemon_rest.odin)"
+				break
+			}
+		}
 
 		free_all(context.temp_allocator)
 	}
