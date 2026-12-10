@@ -29,8 +29,10 @@ import "core:time"
 //                SCHED_CATCH_UP_S, and the run says why: the Mac was asleep, Diri wasn't running
 //   missed       older than that: recorded, not run
 //   skipped      the previous run's session is still working (one run at a time per schedule)
-// Each run is a new session, a normal thread tagged event_route_id = "sched:<id>", titled with
-// the schedule's name, in its project, on its host. Failures alert through the app's existing
+// A schedule keeps one conversation, as in Diri 1.0: the first run opens a normal thread tagged
+// event_route_id = "sched:<id>", titled with the schedule's name, in its project, on its host, and
+// every later run is the next turn there. A new one opens only when that thread was closed or the
+// schedule's agent, host or folder changed (sched_continue_thread). Failures alert through the app's existing
 // alerts (Failed sound); finished runs wait in the sidebar until opened.
 //
 // Waking the Mac takes root. Diri's wake helper (installed and approved once by Diri 1.0, socket
@@ -509,7 +511,7 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 		i := sched_find(e, id)
 		if i < 0 do return
 		rid := json_obj_str(o, "rid", "")
-		for &r in e.list[i].runs do if len(rid) == 0 || r.rid == rid do r.seen = true
+		_ = sched_mark_seen(&e.list[i], rid)
 	case "x":
 		sched_d1_gone_add(e, id) // diri1_takeover.odin
 	case "w":
@@ -650,40 +652,104 @@ sched_last_run_working :: proc(d: ^Daemon, s: ^Schedule) -> bool {
 	return false
 }
 
-// Opens the run's session and starts the agent. Returns the run.
+// The thread the schedule's newest run used, while it is still open and still matches what the
+// schedule launches. -1 = open a new one.
+sched_continue_thread :: proc(d: ^Daemon, s: ^Schedule, spec: Model_Spec) -> int {
+	for ri := len(s.runs) - 1; ri >= 0; ri -= 1 {
+		r := &s.runs[ri]
+		if len(r.tid) == 0 do continue
+		ti := store_find_thread(&d.state, r.tid)
+		if ti < 0 do return -1
+		th := &d.state.threads[ti]
+		if th.closed_bg || th.host != s.host do return -1
+		if len(s.host) == 0 && len(s.cwd) > 0 && th.cwd != s.cwd do return -1
+		if model_spec_by_id(th.model_id).provider != spec.provider do return -1
+		return ti
+	}
+	return -1
+}
+
+// A schedule shows one row. Its other runs' threads that were never replied to, pinned or still
+// working go to Settled. Called when a thread becomes the schedule's conversation, not on every
+// run, so one brought back from Settled stays back.
+sched_settle_others :: proc(d: ^Daemon, s: ^Schedule, keep: string) {
+	for &r in s.runs {
+		if len(r.tid) == 0 || r.tid == keep do continue
+		ti := store_find_thread(&d.state, r.tid)
+		if ti < 0 do continue
+		th := &d.state.threads[ti]
+		if th.archived || th.pinned || th.running || len(th.queued) > 0 || daemon_find_job(d, th.id) >= 0 do continue
+		runs, asked := 0, 0
+		for &o in s.runs do if o.tid == th.id do runs += 1
+		for &m in th.messages do if m.from_user do asked += 1
+		if asked <= runs do th.archived = true
+	}
+}
+
+// Marks a run read, with every other finished run in the same conversation: opening it shows them
+// all. An empty rid means every run.
+sched_mark_seen :: proc(s: ^Schedule, rid: string) -> (changed: bool) {
+	tid := ""
+	if i := sched_find_run(s, rid); i >= 0 do tid = s.runs[i].tid
+	for &r in s.runs {
+		if r.seen || r.state == .Running do continue
+		if len(rid) == 0 || r.rid == rid || (len(tid) > 0 && r.tid == tid) {
+			r.seen = true
+			changed = true
+		}
+	}
+	return
+}
+
+// Starts a run in the schedule's conversation (opening it the first time). Returns the run.
 sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: int) -> ^Sched_Run {
 	e := &d.schedules
 	s := &e.list[si]
+	spec := model_spec_by_id(s.model_id)
+	tidx := sched_continue_thread(d, s, spec) // before this run joins the list
 	run := sched_new_run(e, s, due, now, .Running, why, missed)
 
-	spec := model_spec_by_id(s.model_id)
-	d.next_seq += 1
-	tid := fmt.aprintf("t-%d-%d", now, d.next_seq)
-	th := Store_Thread{
-		id             = tid,
-		group_idx      = s.group_idx,
-		title          = strings.clone(s.name),
-		cwd            = strings.clone(s.cwd),
-		model_id       = strings.clone(spec.id),
-		updated_at     = now,
-		event_route_id = fmt.aprintf("%s%s", SCHED_ROUTE_PREFIX, s.id),
+	if tidx < 0 {
+		d.next_seq += 1
+		th := Store_Thread{
+			id             = fmt.aprintf("t-%d-%d", now, d.next_seq),
+			group_idx      = s.group_idx,
+			title          = strings.clone(s.name),
+			cwd            = strings.clone(s.cwd),
+			model_id       = strings.clone(spec.id),
+			updated_at     = now,
+			event_route_id = fmt.aprintf("%s%s", SCHED_ROUTE_PREFIX, s.id),
+		}
+		if len(s.host) > 0 && remote_valid_target(s.host) {
+			th.host = strings.clone(s.host)
+			th.remote_cwd = strings.clone(s.remote_cwd)
+			th.origin = strings.clone(s.origin)
+		}
+		inject_at(&d.state.threads, 0, th)
+		tidx = 0
 	}
-	if len(s.host) > 0 && remote_valid_target(s.host) {
-		th.host = strings.clone(s.host)
-		th.remote_cwd = strings.clone(s.remote_cwd)
-		th.origin = strings.clone(s.origin)
-	}
-	inject_at(&d.state.threads, 0, th)
-	run.tid = strings.clone(tid)
+	th := &d.state.threads[tidx]
+	th.archived = false
+	run.tid = strings.clone(th.id)
+	turns := 0
+	for &r in s.runs do if r.tid == th.id do turns += 1
+	if turns <= 2 do sched_settle_others(d, s, th.id)
 	e.running_n += 1
 	sched_journal_run(e, s, run)
 
+	// Someone is talking to it: the run waits its turn instead of cutting them off.
+	if th.running || daemon_find_job(d, th.id) >= 0 {
+		_ = daemon_enqueue_message(d, tidx, spec, s.prompt, s.cwd, nil)
+		e.dirty = true
+		return run
+	}
+
 	if e.launch_hook != nil {
-		e.launch_hook(d, 0, s)
+		e.launch_hook(d, tidx, s)
 	} else {
 		// A run is not the person choosing a model: keep their default.
 		keep := strings.clone(d.state.prefs.default_model, context.temp_allocator)
-		daemon_launch_thread_turn(d, 0, spec, s.prompt, s.cwd, nil, false)
+		daemon_launch_thread_turn(d, tidx, spec, s.prompt, s.cwd, nil, false)
 		if d.state.prefs.default_model != keep {
 			delete(d.state.prefs.default_model)
 			d.state.prefs.default_model = strings.clone(keep)
@@ -1164,13 +1230,7 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 		i := sched_find(e, id)
 		if i < 0 do return sched_reply(false)
 		rid := json_obj_str(obj, "rid", "")
-		changed := false
-		for &r in e.list[i].runs {
-			if (len(rid) == 0 || r.rid == rid) && !r.seen && r.state != .Running {
-				r.seen = true
-				changed = true
-			}
-		}
+		changed := sched_mark_seen(&e.list[i], rid)
 		if changed {
 			sb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&sb, `{"k":"v","id":`)

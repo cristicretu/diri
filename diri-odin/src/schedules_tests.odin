@@ -491,6 +491,104 @@ test_sched_skip_if_running :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.next_due, utc(2026, 12, 8, 16, 0))
 }
 
+// A repeating schedule keeps one conversation, across a daemon restart too.
+@(test)
+test_sched_runs_share_one_conversation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("one-chat")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	_ = op(d, `{"op":"sched_upsert","when":"every hour","prompt":"sweep","cwd":"/tmp/proj","model_id":"claude-opus-5-5"}`)
+	s := &d.schedules.list[0]
+	run_at :: proc(d: ^Daemon, h: i64) -> string {
+		d.schedules.now_override = utc(2026, 12, 8, h, 0)
+		sched_tick(d)
+		s := &d.schedules.list[0]
+		return s.runs[len(s.runs) - 1].tid
+	}
+	done :: proc(d: ^Daemon, tid: string) {
+		finish_thread(d, tid, "fine", "")
+		d.schedules.now_override += 60
+		sched_tick(d)
+	}
+	first := strings.clone(run_at(d, 9), context.temp_allocator)
+	done(d, first)
+	// Another chat opens above it: the run still finds its own.
+	inject_at(&d.state.threads, 0, Store_Thread{id = strings.clone("t-mine"), title = strings.clone("Mine")})
+	testing.expect_value(t, run_at(d, 10), first)
+	testing.expect_value(t, len(d.state.threads), 2)
+	testing.expect_value(t, len(d.state.threads[0].messages), 0)
+	done(d, first)
+
+	// Opening the conversation reads both runs; a replayed journal agrees.
+	_ = op(d, fmt.tprintf(`{{"op":"sched_seen","id":"%s","rid":"%s"}}`, s.id, s.runs[1].rid))
+	testing.expect(t, s.runs[0].seen && s.runs[1].seen, "both read")
+
+	// Settled: the next run brings it back.
+	ti := store_find_thread(&d.state, first)
+	d.state.threads[ti].archived = true
+	testing.expect_value(t, run_at(d, 11), first)
+	testing.expect(t, !d.state.threads[ti].archived, "back in the list")
+	done(d, first)
+
+	// You are talking to it when a run is due: the run waits, your turn goes on.
+	d.state.threads[ti].running = true
+	n := len(d.state.threads[ti].messages)
+	testing.expect_value(t, run_at(d, 12), first)
+	testing.expect_value(t, len(d.state.threads[ti].messages), n)
+	testing.expect_value(t, len(d.state.threads[ti].queued), 1)
+	testing.expect_value(t, s.runs[3].state, Sched_Run_State.Running)
+	queued_message_destroy(&d.state.threads[ti].queued[0])
+	clear(&d.state.threads[ti].queued)
+	done(d, first)
+
+	// Another folder is another conversation, and so is another agent. The old one is settled.
+	_ = op(d, fmt.tprintf(`{{"op":"sched_upsert","id":"%s","cwd":"/tmp/other"}}`, s.id))
+	second := strings.clone(run_at(d, 13), context.temp_allocator)
+	testing.expect(t, second != first, "new folder, new conversation")
+	testing.expect(t, d.state.threads[store_find_thread(&d.state, first)].archived, "the old one is settled")
+	done(d, second)
+
+	// Closed: a new one opens.
+	ti = store_find_thread(&d.state, second)
+	store_thread_destroy(&d.state.threads[ti])
+	ordered_remove(&d.state.threads, ti)
+	testing.expect(t, run_at(d, 14) != second, "closed, so a new conversation")
+}
+
+// Rows left from when every run opened its own chat fold into Settled, except ones you used.
+@(test)
+test_sched_old_run_rows_settle_once :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("settle")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	_ = op(d, `{"op":"sched_upsert","when":"every hour","prompt":"sweep"}`)
+	s := &d.schedules.list[0]
+	for id in ([4]string{"t-old", "t-replied", "t-pinned", "t-last"}) {
+		r := sched_new_run(&d.schedules, s, 1, 1, .Done, .On_Time, 0)
+		r.tid = strings.clone(id)
+		th := Store_Thread{id = strings.clone(id), model_id = strings.clone(s.model_id), pinned = id == "t-pinned"}
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("sweep")})
+		if id == "t-replied" do append(&th.messages, Store_Message{from_user = true, text = strings.clone("and the other one?")})
+		append(&d.state.threads, th)
+	}
+	archived :: proc(d: ^Daemon, id: string) -> bool {return d.state.threads[store_find_thread(&d.state, id)].archived}
+	for h in i64(9) ..< 12 {
+		d.schedules.now_override = utc(2026, 12, 8, h, 0)
+		sched_tick(d)
+		testing.expect_value(t, s.runs[len(s.runs) - 1].tid, "t-last")
+		testing.expect_value(t, archived(d, "t-old"), h == 9) // brought back by hand after the first run: it stays
+		testing.expect(t, !archived(d, "t-replied") && !archived(d, "t-pinned") && !archived(d, "t-last"), "yours stay")
+		d.state.threads[store_find_thread(&d.state, "t-old")].archived = false
+		finish_thread(d, "t-last", "fine", "")
+		d.schedules.now_override += 60
+		sched_tick(d)
+	}
+}
+
 @(test)
 test_sched_persistence_and_replay :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

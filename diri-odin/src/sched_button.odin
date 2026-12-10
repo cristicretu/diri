@@ -107,8 +107,10 @@ sched_button_note_active :: proc(app: ^App_State) {
 	si, ri := sched_find_run_by_tid(tid)
 	if si < 0 do return
 	s := &g_sched_ui.list[si]
-	run := &s.runs[ri]
-	if run.seen || run.state == .Running do return
+	// The conversation holds every run: any unread one counts, not only the newest.
+	run: ^Sched_C_Run
+	for &r in s.runs[ri:] do if r.tid == tid && !r.seen && r.state != .Running {run = &r; break}
+	if run == nil do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `,"rid":`)
 	json_write_str(&sb, run.rid)
