@@ -35,7 +35,14 @@ entry_id :: proc(r: ^D1_Row) -> string {
 @(private = "file")
 parent_id :: proc(d: ^D1_Rows, r: ^D1_Row) -> string {
 	if len(r.parent) == 0 do return ""
-	p := d1_row_find(d, d1_sid_hash(r.parent))
+	return phone_d1_row_id(d, d1_term_id(d1_sid_hash(r.parent)))
+}
+
+// The row that shows the 1.0 session `id` ("d1<hash>"); any other id is already a row's.
+phone_d1_row_id :: proc(d: ^D1_Rows, id: string) -> string {
+	h, ours := d1_hash_of_row(id)
+	if !ours do return id
+	p := d1_row_find(d, h)
 	if p == nil do return ""
 	if p.taken do return strings.has_prefix(p.row, "term-") ? "" : p.row
 	return entry_id(p)

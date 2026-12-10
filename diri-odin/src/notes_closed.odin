@@ -1,6 +1,7 @@
 package diri
 
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 // ── Closing notes ────────────────────────────────────────────────────────────
@@ -24,7 +25,12 @@ Notes_Closed :: struct {
 	items:  [dynamic]Closed_Note,
 }
 
-g_notes_closed: Notes_Closed
+when ODIN_TEST {
+	@(thread_local)
+	g_notes_closed: Notes_Closed // tests run side by side
+} else {
+	g_notes_closed: Notes_Closed
+}
 
 // Last active session id, to notice when the user leaves a note (heap-free, fixed buffer).
 @(private = "file")
@@ -67,7 +73,6 @@ notes_closed_index :: proc(nc: ^Notes_Closed, id: string) -> int {
 	return -1
 }
 
-@(private = "file")
 notes_closed_save :: proc(nc: ^Notes_Closed) {
 	sb := strings.builder_make(context.temp_allocator)
 	for c in nc.items {
@@ -80,7 +85,7 @@ notes_closed_save :: proc(nc: ^Notes_Closed) {
 	_ = diri_atomic_write_file(strings.clone_to_cstring(notes_closed_path(nc.dir), context.temp_allocator), raw_data(bytes), i32(len(bytes)))
 }
 
-notes_closed_add :: proc(nc: ^Notes_Closed, id, title: string) {
+notes_closed_add :: proc(nc: ^Notes_Closed, id, title: string, save := true) {
 	notes_closed_load(nc)
 	if !note_is_safe_id(id) do return
 	t := note_title_is_default(title) ? NOTE_UNTITLED : title
@@ -90,7 +95,26 @@ notes_closed_add :: proc(nc: ^Notes_Closed, id, title: string) {
 		return
 	}
 	append(&nc.items, Closed_Note{id = strings.clone(id), title = strings.clone(t)})
-	notes_closed_save(nc)
+	if save do notes_closed_save(nc)
+}
+
+// Ids added to the file itself, off the main thread (diri1_notes.odin). What is loaded hears of them
+// from d1_notes_apply.
+notes_closed_append_file :: proc(dir: string, ids: []string) {
+	if len(ids) == 0 do return
+	path := notes_closed_path(dir)
+	data, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, string(data))
+	if len(data) > 0 && data[len(data) - 1] != '\n' do strings.write_byte(&sb, '\n')
+	have := strings.split_lines(string(data), context.temp_allocator)
+	for id in ids {
+		if slice.contains(have, id) do continue
+		strings.write_string(&sb, id)
+		strings.write_byte(&sb, '\n')
+	}
+	note_ensure_dir(note_resolve_dir(dir))
+	_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(sb.buf), i32(len(sb.buf)))
 }
 
 // Opened again (palette, agent, undo close): no longer closed.
@@ -218,5 +242,11 @@ notes_reopen_closed :: proc(app: ^App_State, i: int) {
 	id := strings.clone(g_notes_closed.items[i].id, context.temp_allocator)
 	title := strings.clone(g_notes_closed.items[i].title, context.temp_allocator)
 	notes_closed_forget(&g_notes_closed, id)
-	_ = create_note_session(app, -2, id, title, true)
+	group := -2
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	if note_doc_load(id, &doc) {
+		if g := note_group_for(app, doc.project_path); g >= 0 do group = g // its own project, as after a relaunch
+	}
+	_ = create_note_session(app, group, id, title, true)
 }

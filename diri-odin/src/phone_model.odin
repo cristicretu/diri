@@ -16,8 +16,8 @@ import "core:time"
 // so the list is the same with the app quit.
 
 Phone_Note_Row :: struct {
-	id, title, project: string,
-	created, updated:   i64,
+	id, title, project, parent: string,
+	created, updated:           i64,
 }
 
 Phone_Files :: struct {
@@ -151,7 +151,7 @@ read_notes :: proc(f: ^Phone_Files, al: mem.Allocator) {
 		if !note_doc_load(id, &doc, dir) || doc.id != id || note_doc_is_blank(&doc) do continue
 		append(&out, Phone_Note_Row{
 			id = strings.clone(id, al), title = strings.clone(phone_note_title(doc.title), al),
-			project = strings.clone(doc.project_path, al), created = doc.created_at, updated = doc.updated_at,
+			project = strings.clone(doc.project_path, al), parent = strings.clone(doc.parent, al), created = doc.created_at, updated = doc.updated_at,
 		})
 	}
 	f.notes = out[:]
@@ -622,6 +622,7 @@ list_notes :: proc(l: ^Phone_List) {
 		sb := strings.builder_make(l.al)
 		row_head(&sb, n.id, "note", n.project, project_or(n.project, ""), n.title, "note")
 		kv_str(&sb, "noteId", n.id)
+		phone_row_parent(&sb, phone_d1_row_id(&l.files.d1, n.parent), false)
 		strings.write_string(&sb, `,"status":{"idle":{}}`)
 		row_times(&sb, n.created, n.updated, n.updated, false, view.settled_at)
 		strings.write_byte(&sb, '}')

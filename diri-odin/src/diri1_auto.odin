@@ -2,14 +2,12 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:hash"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 
 // Diri 1.0 comes over by itself. A Mac with 1.0's state never sees the welcome: its answers are
-// 1.0's settings. Sessions are diri1_rows.odin's; this is the hosts, the notes and, on a first run,
+// 1.0's settings. Sessions are diri1_rows.odin's; this is the hosts, the notes (diri1_notes.odin) and, on a first run,
 // the settings the welcome would have asked about.
 //
 // Hosts and notes are looked at on every launch while 1.0 is still around. What came over is in
@@ -23,7 +21,7 @@ D1_Auto_Host :: struct {
 
 D1_Auto :: struct {
 	hosts: [dynamic]D1_Auto_Host, // not seen before (heap)
-	notes: int,
+	notes: [dynamic]D1_Auto_Note, // diri1_notes.odin
 }
 
 g_d1_first_run: bool // the welcome was skipped: also take 1.0's alerts, sounds and language
@@ -82,47 +80,7 @@ d1_auto_read :: proc(out: ^D1_Auto, m: ^D1_Marker, dir: string, notes_dir := "")
 			}
 		}
 	}
-	out.notes = d1_auto_notes(m, dir, notes_dir)
-}
-
-d1_auto_note_hash :: proc(path: string) -> (string, bool) {
-	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil do return "", false
-	return fmt.tprintf("%016x", hash.fnv64a(data)), true
-}
-
-// Returns how many notes were written.
-d1_auto_notes :: proc(m: ^D1_Marker, dir: string, notes_dir := "") -> (n: int) {
-	ents, err := os.read_all_directory_by_path(fmt.tprintf("%s/notes", dir), context.temp_allocator)
-	if err != nil do return
-	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
-	for e in ents {
-		if e.type != .Regular || !strings.has_suffix(e.name, ".md") || e.name[0] == '.' do continue
-		id := wl_note_id(e.name)
-		fp := note_file_path(id, notes_dir) or_continue
-		src := d1_auto_note_hash(e.fullpath) or_continue
-		key := fmt.tprintf("n:%s", e.name)
-		rec, seen := m.seen[key]
-		have, exists := d1_auto_note_hash(fp)
-		if seen {
-			k := strings.index_byte(rec, ':')
-			if k < 0 || rec[:k] == src || !exists || rec[k + 1:] != have do continue // unchanged there, or removed or edited here
-		} else if exists {
-			m.seen[strings.clone(key)] = fmt.aprintf("%s:", src) // from before this was recorded: leave it alone
-			continue
-		}
-		if !wl_note_convert(e.fullpath, notes_dir) do continue
-		n += 1
-		now, _ := d1_auto_note_hash(fp)
-		val := fmt.aprintf("%s:%s", src, now)
-		if seen {
-			delete(rec)
-			m.seen[key] = val
-		} else {
-			m.seen[strings.clone(key)] = val
-		}
-	}
-	return
+	_ = d1_auto_notes(m, dir, notes_dir, &out.notes) // diri1_notes.odin
 }
 
 // Main thread.
@@ -133,11 +91,7 @@ d1_auto_apply :: proc(app: ^App_State, m: ^D1_Marker, a: ^D1_Auto, p: ^Diri1_Pre
 		delete(h.ssh)
 	}
 	delete(a.hosts)
-	if a.notes > 0 {
-		app.notes_hydrated = false
-		hydrate_saved_notes_once(app)
-		sbg_mark_dirty(app, false)
-	}
+	d1_notes_apply(app, &a.notes) // diri1_notes.odin
 	a^ = {}
 	if !g_d1_first_run do return
 	g_d1_first_run = false

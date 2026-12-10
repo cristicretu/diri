@@ -500,7 +500,10 @@ d1_rows_show :: proc(app: ^App_State) -> (made: int) {
 		made += 1
 	}
 	d.waiting = waiting
-	if made > 0 do sbg_mark_dirty(app, false)
+	if made > 0 {
+		d1_notes_place(app) // diri1_notes.odin
+		sbg_mark_dirty(app, false)
+	}
 	return
 }
 
@@ -520,6 +523,7 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan)
 		append(&app.d1_rows.tabs, strings.clone(key))
 		app.d1_rows.dirty = true
 	}
+	d1_notes_place(app) // diri1_notes.odin
 	d1_splits_apply(app, scan.splits[:])
 	d1_rows_save(&app.d1_rows)
 	return made

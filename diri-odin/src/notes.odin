@@ -56,6 +56,7 @@ Note_Doc :: struct {
 	title:          string,
 	icon:           string, // Page emoji ("📝")
 	project_path:   string,
+	parent:         string, // id of the session the note sits under ("" = none)
 	created_at:     i64,
 	updated_at:     i64,
 	last_editor:    string, // "user" or agent name like "Claude Opus 5.5"
@@ -69,6 +70,7 @@ Note_Summary :: struct {
 	title:        string,
 	icon:         string,
 	project_path: string,
+	parent:       string,
 	last_editor:  string,
 	updated_at:   i64,
 	block_count:  int,
@@ -142,6 +144,7 @@ note_doc_destroy :: proc(doc: ^Note_Doc) {
 	delete(doc.title)
 	delete(doc.icon)
 	delete(doc.project_path)
+	delete(doc.parent)
 	delete(doc.last_editor)
 	for &b in doc.blocks {
 		note_block_destroy(&b)
@@ -224,6 +227,10 @@ note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
 	json_write_str(sb, len(doc.icon) > 0 ? doc.icon : "📝")
 	strings.write_string(sb, ",\"project_path\":")
 	json_write_str(sb, doc.project_path)
+	if len(doc.parent) > 0 {
+		strings.write_string(sb, ",\"parent\":")
+		json_write_str(sb, doc.parent)
+	}
 	fmt.sbprintf(sb, ",\"created_at\":%d", doc.created_at)
 	fmt.sbprintf(sb, ",\"updated_at\":%d", doc.updated_at)
 	strings.write_string(sb, ",\"last_editor\":")
@@ -303,6 +310,7 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 		title          = strings.clone(title_s),
 		icon           = strings.clone(icon_s),
 		project_path   = strings.clone(proj_s),
+		parent         = strings.clone(json_obj_str(root, "parent", "")),
 		created_at     = json_obj_i64(root, "created_at", 0),
 		updated_at     = json_obj_i64(root, "updated_at", 0),
 		last_editor    = strings.clone(editor_s),
@@ -467,6 +475,7 @@ notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> 
 			title        = strings.clone(json_obj_str(root, "title", "Untitled note"), allocator),
 			icon         = strings.clone(icon_s, allocator),
 			project_path = strings.clone(json_obj_str(root, "project_path", ""), allocator),
+			parent       = strings.clone(json_obj_str(root, "parent", ""), allocator),
 			last_editor  = strings.clone(editor_s, allocator),
 			updated_at   = json_obj_i64(root, "updated_at", 0),
 			block_count  = bcount,
