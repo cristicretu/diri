@@ -101,7 +101,6 @@ img { max-width: 100%; }
 .feature-copy { display: grid; grid-template-columns: 5fr 6fr; gap: 16px 64px; align-items: end; padding-bottom: 48px; }
 .feature-copy p, .row-copy p { color: var(--body); font-size: 18px; line-height: 1.5; text-wrap: pretty; }
 .phones { display: grid; grid-template-columns: repeat(3, minmax(0, 300px)); justify-content: space-between; gap: 32px; }
-.phones figcaption { margin-top: 20px; font-size: 15px; color: var(--muted); text-wrap: balance; }
 
 .row { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); gap: 64px; padding: 64px 0; border-top: 1px solid var(--line); }
 .row:last-child { padding-bottom: 0; }
@@ -163,7 +162,7 @@ img { max-width: 100%; }
   .stage .phone { display: none; }
   .phones { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 74%; justify-content: start; gap: 20px; margin: 0 -20px; padding: 2px 20px 12px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-left: 20px; scrollbar-width: none; }
   .phones::-webkit-scrollbar { display: none; }
-  .phones figure { scroll-snap-align: start; }
+  .phones .phone { scroll-snap-align: start; }
   .more dl { grid-template-columns: 1fr; gap: 24px; }
   .home :is(.feature, .rows, .more, .faq, .closing) { padding-top: 88px; }
   .closing { padding-bottom: 96px; }
