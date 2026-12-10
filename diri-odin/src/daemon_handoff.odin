@@ -28,6 +28,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import "core:testing"
 
@@ -990,6 +991,9 @@ handoff_test_script :: proc(path, body: string) -> bool {
 
 @(test)
 test_handoff_json_roundtrip_keeps_run_table :: proc(t: ^testing.T) {
+	// The handoff parks and lists the process-wide terminal service: not while a terminal test runs it.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	d: Daemon
 	d.listen_fd = -1
@@ -1086,6 +1090,9 @@ test_handoff_unknown_version_drains_and_never_kills :: proc(t: ^testing.T) {
 // exec fails after the target passed its probe: the old daemon must keep everything.
 @(test)
 test_handoff_exec_failure_keeps_old_daemon :: proc(t: ^testing.T) {
+	// The handoff parks and lists the process-wide terminal service: not while a terminal test runs it.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	fake := "/tmp/diri-handoff-test-caps.sh"
 	_ = os.remove(fake)

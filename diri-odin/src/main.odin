@@ -2054,6 +2054,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 poll_all_terminals :: proc(app: ^App_State) -> bool {
 	any_anim := false
 	term_parse_frame_begin() // terminal_pty_read.odin
+	defer term_parse_frame_end()
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
 		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue

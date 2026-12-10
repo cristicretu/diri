@@ -179,3 +179,48 @@ test_pty_watch_drains_more_than_the_kernel_buffer_between_frames :: proc(t: ^tes
 	testing.expect_value(t, diri_os_fd_pending(mfd), 0)
 	testing.expect_value(t, ts.primary.cells[0].ch, 'x')
 }
+
+// The parse budget ends with the frame's poll: a terminal polled later on the same thread, outside
+// a frame, reads normally (a leftover deadline used to stop it for good).
+@(test)
+test_term_parse_deadline_ends_with_the_frame :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	_ = poll_all_terminals(app)
+	time.sleep(time.Duration(TERM_PARSE_BUDGET_MS + 1) * time.Millisecond)
+	testing.expect(t, !term_parse_budget_spent())
+}
+
+// One busy tab can spend the whole frame budget. The terminals polled after it still get a bounded
+// slice each frame, so they keep updating.
+@(test)
+test_term_gets_a_slice_when_the_frame_budget_is_spent :: proc(t: ^testing.T) {
+	defer term_parse_frame_end()
+	spent := time.tick_add(time.tick_now(), -time.Millisecond) // the busy tab ran first
+
+	// A terminal the app runs itself.
+	ts := term_session_create(80, 24, true)
+	r, w := scroll_test_pipe()
+	ts.master_fd = r
+	defer {diri_fd_close(w); ts.master_fd = -1; diri_fd_close(r); term_session_destroy(ts)}
+	out: [40 * 1024]u8
+	for &b in out do b = 'x'
+	testing.expect_value(t, diri_fd_write_all(w, raw_data(out[:]), i32(len(out))), 0)
+	g_term_parse_deadline = spent
+	testing.expect(t, term_session_poll(ts, 0), "reads with the budget spent")
+	testing.expect_value(t, ts.primary.cells[0].ch, 'x')
+	testing.expect_value(t, len(scroll_test_drain(r)), len(out) - TERM_PARSE_MIN_SLICE) // and no more than the slice
+
+	// A terminal the daemon runs.
+	dt := term_session_create(80, 24, true)
+	dr, dw := scroll_test_pipe()
+	dt.dterm = true
+	dt.master_fd = dr
+	dt.dterm_dark = dt.dark_mode_hint ? 1 : 0
+	defer {diri_fd_close(dw); dt.dterm = false; dt.master_fd = -1; diri_fd_close(dr); term_session_destroy(dt)}
+	frame := make([dynamic]u8, context.temp_allocator)
+	dterm_frame_write(&frame, .Data, transmute([]u8)string("hello"))
+	testing.expect_value(t, diri_fd_write_all(dw, raw_data(frame[:]), i32(len(frame))), 0)
+	testing.expect(t, dterm_client_poll(dt, 0), "reads with the budget spent")
+	testing.expect_value(t, dt.primary.cells[0].ch, 'h')
+}

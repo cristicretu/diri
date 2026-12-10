@@ -210,12 +210,12 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	}
 	got := false
 	buf: [16384]u8
-	for _ in 0 ..< 256 {
-		if term_parse_budget_spent() { // the frame's parse budget (terminal_pty_read.odin)
+	for i in 0 ..< 256 {
+		if i > 0 && term_parse_budget_spent() { // the frame's parse budget (terminal_pty_read.odin); the first slice is always read
 			if diri_os_fd_pending(ts.master_fd) > 0 do diri_os_request_render() // parse the rest next frame
 			break
 		}
-		n := term_pty_read(ts.master_fd, buf[:])
+		n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
 		if n > 0 {
 			append(&ts.dterm_rx, ..buf[:n])
 		}
