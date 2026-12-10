@@ -602,6 +602,15 @@ analytics_record_chat :: proc(model_id: string) {
 	analytics_record_session(.Chat, analytics_agent_from_provider(model_spec_by_id(model_id).provider))
 }
 
+// The one answer to "may anything leave this Mac": the switch, the environment and the kind of
+// build. Crash reports ask it too (crash_reports.odin).
+analytics_may_send :: proc() -> bool {
+	a := &g_analytics
+	if !a.live || !a.loaded do return false
+	if diri1_share_apply(&a.store, diri1_share_read(diri1_support_dir_default())) do analytics_save() // turned off in Diri 1.0 meanwhile
+	return a.store.share
+}
+
 analytics_sharing_on :: proc() -> bool {
 	if !g_analytics.loaded do return true // not read yet (tests): show the default
 	return g_analytics.store.share

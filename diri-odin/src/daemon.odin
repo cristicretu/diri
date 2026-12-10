@@ -2422,6 +2422,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
 	}
 	diri_posix_ignore_sigpipe()
+	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
 	d: Daemon
 	d.listen_fd = -1
@@ -2489,6 +2490,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	d.listen_fd = lfd
 	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
 	defer dlife_end(&d)
+	when !ODIN_TEST do crash_test_from_env("daemon") // crash_reports.odin: end-to-end test only
 	if !dterm_service_start(sock_path, state_path) do dlog("terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
 	defer dterm_service_stop(false)
 	phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on

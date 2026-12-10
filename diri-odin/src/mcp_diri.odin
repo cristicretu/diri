@@ -2305,6 +2305,9 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 		eff_sock = diri_default_sock_path(context.temp_allocator)
 	}
 
+	crash_arm(dl_private_dir("", eff_sock), "mcp") // crash_reports.odin
+	crash_test_from_env("mcp")
+
 	caller_sid := os.get_env("DIRI_SESSION_ID", context.temp_allocator)
 	if len(caller_sid) == 0 {
 		caller_sid = os.get_env("DIRIJOR_SESSION_ID", context.temp_allocator)
