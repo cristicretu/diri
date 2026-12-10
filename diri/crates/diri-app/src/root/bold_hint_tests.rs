@@ -13,6 +13,7 @@ fn hint_showing(root: &RootView) -> bool {
         .is_some_and(|toast| toast.message == crate::i18n::t("toast.bold_hint"))
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_bold_hint_shows_once_and_dont_show_again_keeps_it_away(cx: &mut TestAppContext) {
     let services = test_services();
@@ -57,4 +58,23 @@ fn the_bold_hint_shows_once_and_dont_show_again_keeps_it_away(cx: &mut TestAppCo
     root.update(cx, |root, _| root.bold_hint_shown = false);
     root.update(cx, |root, cx| root.bold_shortcut_used(cx));
     root.read_with(cx, |root, _| assert!(!hint_showing(root)));
+}
+
+/// Elsewhere the sidebar is on Ctrl+B while a note still bolds with the
+/// platform key, so the two never meet and the hint, which says ⌘B, would be
+/// wrong.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_bold_hint_stays_silent_where_bold_is_not_the_sidebar_key(cx: &mut TestAppContext) {
+    let services = test_services();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        RootView::new(services, false, PreviewScenario::Empty, window, cx)
+    });
+    cx.run_until_parked();
+
+    root.update(cx, |root, cx| root.bold_shortcut_used(cx));
+    root.read_with(cx, |root, _| {
+        assert!(!hint_showing(root));
+        assert!(!root.bold_hint_shown, "silent, not used up");
+    });
 }

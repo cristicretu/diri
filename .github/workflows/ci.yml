@@ -188,7 +188,10 @@ jobs:
   engine-linux:
     name: Rust engine (Linux x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Warm it fits in well under 20 minutes. With no cache it needs all of
+    # them, and a run cut off there passed every test but never saved the
+    # cache, so the next one started cold again and failed the same way.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: diri

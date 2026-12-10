@@ -2149,8 +2149,6 @@ mod tests {
 
     #[test]
     fn trusted_transcript_reads_the_validated_inode_after_path_replacement() {
-        use std::os::unix::fs::symlink;
-
         let home = tempfile::tempdir().expect("home");
         let agent_id = "0199f2c4-1a2b-4c3d-8e9f-000000000099";
         let path = home
@@ -2177,7 +2175,12 @@ mod tests {
             &replacement,
             "{\"type\":\"ai-title\",\"aiTitle\":\"swapped path\"}\n",
         );
-        symlink(&replacement, &path).expect("swap final component");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&replacement, &path).expect("swap final component");
+        // Creating a symlink takes a privilege on Windows; any other file at
+        // the path is the same swap.
+        #[cfg(not(unix))]
+        std::fs::rename(&replacement, &path).expect("swap final component");
 
         assert_eq!(
             trusted.latest_claude_title().as_deref(),

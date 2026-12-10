@@ -416,25 +416,28 @@ mod tests {
         assert!(push(&queue, 0, Duration::from_millis(10)));
         // Taking backlog bytes for four patiences, then going quiet. The
         // queue itself is never drained, so only progress keeps the pump
-        // waiting.
+        // waiting. A patience is a hundred of the reader's steps: the pump is
+        // right to give up on a reader that takes nothing for one, and a
+        // loaded runner stretches a 5 ms sleep past 20 ms.
+        let patience = Duration::from_millis(500);
+        let started = Instant::now();
         let reader = {
             let queue = Arc::clone(&queue);
             std::thread::spawn(move || {
-                for _ in 0..16 {
+                while started.elapsed() < patience * 4 {
                     std::thread::sleep(Duration::from_millis(5));
                     queue.note_progress();
                 }
             })
         };
-        let started = Instant::now();
-        assert!(!push(&queue, 1, Duration::from_millis(20)));
+        assert!(!push(&queue, 1, patience));
         let waited = started.elapsed();
         reader.join().expect("reader");
         assert!(
-            waited >= Duration::from_millis(80),
+            waited >= patience * 4,
             "gave up after {waited:?} while the subscriber was still reading"
         );
-        assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+        assert!(waited < Duration::from_secs(30), "waited {waited:?}");
     }
 
     #[test]

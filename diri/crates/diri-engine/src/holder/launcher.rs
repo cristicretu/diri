@@ -431,9 +431,13 @@ fn spawn_manager(executable_path: &Path, directory: &Path) -> HolderResult<Start
                 return Err(std::io::Error::last_os_error());
             }
             // Nothing of the daemon's may leak into the long-lived manager.
+            // Marked, not closed: one of these is the pipe `spawn` reports a
+            // failed exec through. Closed, a Holder that cannot run aborts the
+            // child, `spawn` still succeeds, and the caller waits out the
+            // whole readiness budget for a manager that never started.
             let max = libc::getdtablesize();
             for fd in 3..max {
-                libc::close(fd);
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
             Ok(())
         });
@@ -538,6 +542,70 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         path.is_file()
+    }
+}
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::*;
+
+    #[test]
+    fn a_holder_that_cannot_run_fails_the_spawn_itself() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let Err(error) = spawn_manager(&root.path().join("no-such-holder"), root.path()) else {
+            panic!("a missing executable was reported as started");
+        };
+        assert!(
+            error.to_string().contains("no-such-holder"),
+            "the error names what could not run: {error}"
+        );
+    }
+
+    /// The manager outlives the Engine, so an Engine descriptor it kept would
+    /// stay open for as long as any session does.
+    #[test]
+    fn the_manager_inherits_no_descriptor() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let null = std::fs::File::open("/dev/null").expect("open");
+        // Out of the range a shell uses for its own script, and inheritable:
+        // F_DUPFD leaves close-on-exec off.
+        // SAFETY: duplicates a live descriptor; the result is owned below.
+        let fd = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(fd >= 100);
+        // SAFETY: `fd` was just created and has no other owner.
+        let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+        let probe = root.path().join("probe");
+        let report = root.path().join("report");
+        std::fs::write(
+            &probe,
+            format!(
+                "#!/bin/sh\nif [ -e /dev/fd/{fd} ]; then echo open; else echo closed; fi \
+                 > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
+                report.display()
+            ),
+        )
+        .expect("probe");
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).expect("mode");
+
+        // Linux refuses to exec a file another test's fork still holds open
+        // for writing; that clears as soon as the fork execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while let Err(error) = spawn_manager(&probe, root.path()) {
+            assert!(std::time::Instant::now() < deadline, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        while !report.exists() {
+            assert!(std::time::Instant::now() < deadline, "probe never ran");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&report).expect("report"),
+            "closed\n"
+        );
+        drop(inherited);
     }
 }
 

@@ -17,7 +17,7 @@ version="${DIRI_VERSION:-${cargo_version}}"
 formats="${DIRI_LINUX_FORMATS:-appimage,deb}"
 source_commit="${SOURCE_COMMIT:-$(git -C "${repository_dir}" rev-parse HEAD)}"
 
-for tool in cargo cargo-packager npm python3; do
+for tool in cargo cargo-packager curl npm python3 sha256sum; do
     if ! command -v "${tool}" >/dev/null 2>&1; then
         echo "error: ${tool} is required to package diri for Linux" >&2
         exit 1
@@ -76,6 +76,37 @@ packager_config="$(python3 "${script_dir}/linux-packager-config.py" \
     --output "${dist_dir}" \
     --version "${version}" \
     --license-inventory "${license_inventory}")"
+
+# cargo-packager saves AppRun with mode 0764 and copies it into the AppDir, so
+# the AppImage's entry point could only be run by the user who built it.
+# appimagetool refuses such an AppDir since November 2026. cargo-packager
+# keeps a tool that is already in its cache, so put AppRun there runnable by
+# everyone.
+install_apprun() {
+    local arch digest tools apprun
+    arch="$(uname -m)"
+    case "${arch}" in
+        x86_64) digest=f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f ;;
+        aarch64) digest=072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578 ;;
+        *) return 0 ;;
+    esac
+    tools="${XDG_CACHE_HOME:-${HOME}/.cache}/.cargo-packager/AppImage"
+    apprun="${tools}/AppRun-${arch}"
+    mkdir -p "${tools}"
+    if [[ ! -f "${apprun}" ]]; then
+        curl --fail --silent --show-error --location --retry 3 --output "${apprun}.part" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${arch}"
+        mv "${apprun}.part" "${apprun}"
+    fi
+    if ! sha256sum --check --status <<<"${digest}  ${apprun}"; then
+        echo "error: ${apprun} is not the reviewed AppRun; delete it and retry" >&2
+        return 1
+    fi
+    chmod 755 "${apprun}"
+}
+if [[ "${formats}" == *appimage* ]]; then
+    install_apprun
+fi
 
 echo "==> Creating ${formats} packages"
 cargo-packager --config "${packager_config}" --formats "${formats}"
