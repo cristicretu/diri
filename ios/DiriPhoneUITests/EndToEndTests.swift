@@ -53,9 +53,9 @@ final class EndToEndTests: XCTestCase {
 
         // Pair through the paste-link path, whether or not the simulator is
         // already paired with something.
-        if app.buttons["connection-menu"].waitForExistence(timeout: 5) {
-            app.buttons["connection-menu"].tap()
-            app.buttons["add-gateway"].tap()
+        if app.buttons["settings"].waitForExistence(timeout: 5) {
+            app.buttons["settings"].tap()
+            app.buttons["Connect a Mac…"].tap()
         } else if app.buttons["Already set up? Scan a code"].waitForExistence(timeout: 5) {
             app.buttons["Already set up? Scan a code"].tap()
         }
@@ -69,23 +69,24 @@ final class EndToEndTests: XCTestCase {
         field.typeText(link)
         app.buttons["pairing-connect"].tap()
 
-        // New Claude session on this Mac, in place.
-        let newSession = app.buttons["new-session"]
+        // A first message starts Claude on this Mac, in place.
+        let newSession = app.descendants(matching: .any)["new-session"].firstMatch
         XCTAssertTrue(newSession.waitForExistence(timeout: 30), "pairing did not reach the session list")
         newSession.tap()
-        let worktree = app.switches["new-session-worktree"]
-        XCTAssertTrue(worktree.waitForExistence(timeout: 10))
-        if (worktree.value as? String) == "1" { worktree.switches.firstMatch.tap() }
-        let start = app.buttons["new-session-start"]
-        XCTAssertTrue(waitUntil(timeout: 30) { start.isEnabled }, "Start never enabled — is Claude installed?")
-        start.tap()
+        let first = app.textViews["composer-field"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.tap()
+        Self.dismissKeyboardTips(app)
+        first.typeText("Reply with the word ready.")
+        app.buttons["composer-send"].firstMatch.tap()
 
-        // The session opens on its terminal, drawn as a TUI: Claude's welcome
-        // box and status line carry colour.
+        // Its terminal is drawn as a TUI: Claude's welcome box and status line
+        // carry colour.
+        let options = app.buttons["session-menu"]
+        XCTAssertTrue(options.waitForExistence(timeout: 120), "the new session never opened")
+        options.tap()
+        if app.buttons["Show terminal"].waitForExistence(timeout: 3) { app.buttons["Show terminal"].tap() }
         let terminal = app.descendants(matching: .any)["terminal-text"]
-        XCTAssertTrue(waitUntil(timeout: 120) {
-            terminal.exists && app.buttons["voice-mode-open"].isEnabled
-        }, "the new session never opened")
         XCTAssertTrue(waitUntil(timeout: 60) { Self.coloured(terminal) > 0 },
                       "no coloured cells: \(terminal.value as? String ?? "")")
         // Give the agent a moment to draw its prompt before typing into it.

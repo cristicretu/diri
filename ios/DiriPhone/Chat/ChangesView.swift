@@ -66,7 +66,27 @@ struct ChangesView: View {
     @State private var problem: String?
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Changes").foregroundStyle(Tokens.Ink.primary)
+                if let files, !files.isEmpty {
+                    Text(files.count == 1 ? "1 file" : "\(files.count) files").foregroundStyle(Tokens.Ink.tertiary)
+                }
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(uiImage: OdinIcon.close.image(15))
+                        .foregroundStyle(Tokens.Ink.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            .font(Font(Odin.font(13.5)))
+            .padding(.leading, 20)
+            .padding(.trailing, 8)
+            .frame(height: 54)
+            .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
                     ForEach(files ?? []) { file in
@@ -76,33 +96,27 @@ struct ChangesView: View {
                     }
                 }
             }
-            .background(Tokens.Ink.background)
             .overlay {
                 if let problem {
-                    ContentUnavailableView("Can’t load the changes", systemImage: "wifi.slash", description: Text(problem))
+                    Text("Can’t load the changes. \(problem)")
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(Tokens.Ink.tertiary)
+                        .padding(32)
                 } else if files == nil {
                     ProgressView()
                 } else if files?.isEmpty == true {
                     Text("No changes").foregroundStyle(Tokens.Ink.tertiary)
                 }
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { await load() }
         }
-    }
-
-    private var title: String {
-        guard let files, !files.isEmpty else { return "Changes" }
-        return files.count == 1 ? "1 file" : "\(files.count) files"
+        .background(Color(uiColor: Odin.Ink.surface1).ignoresSafeArea())
+        .task { await load() }
     }
 
     private func header(_ file: FileChange) -> some View {
         Button { toggle(file) } label: {
             HStack(spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                Image(uiImage: OdinIcon.chevronRight.image(11))
                     .foregroundStyle(Tokens.Ink.tertiary)
                     .rotationEffect(.degrees(open.contains(file.path) ? 90 : 0))
                     .frame(width: 14)
@@ -127,7 +141,7 @@ struct ChangesView: View {
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 56)
-            .background(Tokens.Ink.background)
+            .background(Color(uiColor: Odin.Ink.surface1))
             .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
             .contentShape(.rect)
         }
@@ -173,7 +187,7 @@ struct ChangesView: View {
 
     private func loadPatch(_ file: FileChange) async {
         guard patches[file.path] == nil, file.binary != true, let client = model.client(for: sessionID) else { return }
-        if let patch = try? await client.patch(sessionID: sessionID, path: file.path) {
+        if let patch = try? await client.patch(sessionID: sessionID, path: file.path, oldPath: file.oldPath) {
             patches[file.path] = DiffLine.parse(patch)
         }
     }

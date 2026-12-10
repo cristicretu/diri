@@ -60,6 +60,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         wheelPan.addTarget(self, action: #selector(wheelPanned(_:)))
         wheelPan.maximumNumberOfTouches = 1
+        wheelPan.isEnabled = session.programOwnsWheel
         addGestureRecognizer(wheelPan)
 
         isAccessibilityElement = true
@@ -235,6 +236,9 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     // MARK: - Updates
 
     private func apply(_ change: TerminalBuffer.Change) {
+        // Present on a plain shell it would keep the scroll view's own pan
+        // from ever starting.
+        if wheelPan.isEnabled != session.programOwnsWheel { wheelPan.isEnabled = session.programOwnsWheel }
         if session.buffer.palette != colors.palette {
             colors = TerminalColors(palette: session.buffer.palette)
             backgroundColor = UIColor(cgColor: colors.background)

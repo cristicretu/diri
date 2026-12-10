@@ -52,6 +52,18 @@ The 212 customers who already got two copies. Their orders are fine, and a corre
 
 All 48 tests in `packages/billing` pass."""
 
+NOTE = """# Reading view
+
+Photos glare at night. Dim only the bright ones.
+
+## To do
+- [x] Follow the system setting
+- [ ] Measure brightness on upload
+- [ ] Try it on an old phone
+
+> Text first, photos second.
+"""
+
 PATCH = {
     "src/receipts/send.ts": """@@ -14,22 +14,27 @@ export async function sendReceipt(order: Order) {
    const receipt = renderReceipt(order)
@@ -141,7 +153,7 @@ def build_state():
                 surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
                 approval={"id": "ap_1", "title": "Run a command", "detail": "pnpm db:migrate --env staging",
                           "reason": "Adds the addresses table so I can test the form against real rows.",
-                          "ruleLabel": "pnpm db:migrate", "createdAt": t - 2 * MINUTE}, approvalCount=1,
+                          "ruleLabel": "Always allow pnpm db:migrate …", "createdAt": t - 2 * MINUTE}, approvalCount=1,
                 changes={"files": 6, "added": 214, "removed": 9}),
         session("s_palette", "p_site", "Dark mode for the reading view", kind="codex", status=waiting_question, age=9,
                 seen=False, gitBranch="dark-reading",
@@ -169,6 +181,7 @@ def build_state():
                 model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
                 preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
         session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal"),
+        session("s_note", "p_site", "Reading view", kind={"agent": {"id": "note"}}, age=2900, surface="note", noteId="n_1"),
         session("s_tax", "p_store", "Round tax per line, not per order", age=300, gitBranch="tax-rounding", surface="chat",
                 model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
                 preview="Totals now match the invoices to the cent."),
@@ -181,10 +194,10 @@ def build_state():
              "startedAt": t - 22 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": REPLY, "startedAt": t - 22 * MINUTE,
              "workedSeconds": 754, "state": "done", "steps": [
-                 step("Searched for sendReceipt", "search"), step("Read src/receipts/send.ts", "read"),
-                 step("Read src/mail/provider.ts", "read"), step("Ran pnpm test billing", "command"),
-                 step("Edited src/receipts/send.ts", "edit"), step("Created src/receipts/check.ts", "edit"),
-                 step("Edited src/receipts/send.test.ts", "edit"), step("Ran pnpm test billing", "command"),
+                 step("Search sendReceipt", "search"), step("Read src/receipts/send.ts", "read"),
+                 step("Read src/mail/provider.ts", "read"), step("Run pnpm test billing", "command"),
+                 step("Edited src/receipts/send.ts", "edit"), step("Wrote src/receipts/check.ts", "edit"),
+                 step("Edited src/receipts/send.test.ts", "edit"), step("Run pnpm test billing", "command"),
                  step("Edited README.md", "edit")]},
         ],
         "s_migrate": [
@@ -193,8 +206,8 @@ def build_state():
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "startedAt": t - 14 * MINUTE, "workedSeconds": 720,
              "state": "streaming", "text": "The form and the picker are in place, and the saved address is filled in at checkout. "
              "Next I need the new table on staging so I can try it with real rows.", "steps": [
-                 step("Read src/checkout/address.tsx", "read"), step("Created src/checkout/picker.tsx", "edit"),
-                 step("Edited prisma/schema.prisma", "edit"), step("Ran pnpm test checkout", "command")]},
+                 step("Read src/checkout/address.tsx", "read"), step("Wrote src/checkout/picker.tsx", "edit"),
+                 step("Edited prisma/schema.prisma", "edit"), step("Run pnpm test checkout", "command")]},
         ],
         "s_palette": [
             {"id": "m_1", "role": "user", "text": "Add a dark mode to the reading view. Follow the system setting.",
@@ -211,13 +224,13 @@ def build_state():
              "state": "done", "text": "Offline search works. The index for the sample library is 14.2 MB, and a query takes about 8 ms "
              "on this Mac.\n\nOne gap: edits made offline are searchable only after the next launch.",
              "steps": [step("Read crates/index/src/lib.rs", "read"), step("Edited crates/index/src/store.rs", "edit"),
-                       step("Ran cargo test -p index", "command")]},
+                       step("Run cargo test -p index", "command")]},
             {"id": "m_3", "role": "user", "text": "Fix the gap too.", "startedAt": t - 6 * MINUTE, "state": "done"},
             {"id": "m_4", "role": "agent", "model": "Opus 5.5", "startedAt": t - 6 * MINUTE, "workedSeconds": 360,
              "state": "streaming", "text": "I'm writing each edit to the index as it is saved. The old path rebuilt it on launch, "
              "so I'm keeping that only as a repair step.", "steps": [
                  step("Edited crates/index/src/live.rs", "edit"),
-                 step("Running cargo test -p index", "command", running=True)]},
+                 step("Run cargo test -p index", "command", running=True)]},
         ],
     }
     for s in sessions:
@@ -228,7 +241,7 @@ def build_state():
     return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set()}
 
 
-FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "diffFiles", "settle"]
+FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -267,7 +280,7 @@ class Fixture:
         """A short made-up turn, so sending something looks alive."""
         with self.lock:
             s = self.session(sid)
-            s.update(status={"working": {}}, activity="Reading the code", turnStartedAt=now(), updatedAt=now())
+            s.update(status={"working": {}}, activity="Read the code", turnStartedAt=now(), updatedAt=now())
             for key in ("approval", "ask", "needsInput", "approvalCount"):
                 s.pop(key, None)
             log = self.state["messages"][sid]
@@ -276,7 +289,7 @@ class Fixture:
                 last = {"id": f"m_{len(log) + 1}", "role": "agent", "model": (s.get("model") or {}).get("label"),
                         "text": "", "steps": [], "startedAt": now(), "state": "streaming"}
                 log.append(last)
-            last["steps"].append(step("Reading the code", "read", running=True))
+            last["steps"].append(step("Read the code", "read", running=True))
             self.changed(sid, last)
 
         def run():
@@ -443,6 +456,10 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True},
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True},
                     {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True}]}
+            case ("GET", ["api", "projects"]) if new:
+                return {"projects": f.state["projects"]}
+            case ("POST", ["api", "upload"]) if new:
+                return {"id": f"up_{now()}", "url": "/api/upload/1"}
             case ("POST", ["api", "spawn"]):
                 return self.spawn(body)
             case (_, ["api", "session", sid, *rest]):
@@ -489,6 +506,13 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["transcript"]):
                 turns = [{"role": m["role"], "text": m["text"], "turn": i // 2 + 1} for i, m in enumerate(log)]
                 return {"available": s["kind"] != {"shell": {}}, "turns": turns[-int(query.get("limit", 20)):]}
+            case ("GET", ["note"]):
+                return {"noteId": "n_1", "title": s["title"], "version": f.state.setdefault("noteVersion", "v1"),
+                        "markdown": f.state.setdefault("note", NOTE)}
+            case ("PUT", ["note"]):
+                f.state["note"] = body["markdown"]
+                f.state["noteVersion"] = f"v{now()}"
+                return {"version": f.state["noteVersion"]}
             case ("GET", ["spoken"]):
                 return {"turn": None, "text": None}
             case ("GET", ["diff"]):

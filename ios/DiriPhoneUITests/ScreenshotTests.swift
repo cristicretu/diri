@@ -24,29 +24,60 @@ final class ScreenshotTests: XCTestCase {
 
     func testCaptureScreens() {
         var app = launch()
-        save("home")
-        app.buttons["new-session"].firstMatch.tap()
-        settle(1.5)
-        if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); settle(1) }
-        app.typeText("Show delivery dates on the order page")
-        settle(0.5)
-        save("new-task")
+        save("sidebar")
+        app.any("session-row-s_receipts").press(forDuration: 0.9)
+        settle(1)
+        save("row-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        settle(1)
+        app.any("project-p_tide").tap()
+        app.any("settled").tap()
+        settle(1)
+        save("sidebar-folded")
+        app.any("project-p_tide").tap()
+        app.any("project-filter").tap()
+        settle(1)
+        save("filter")
         app.terminate()
 
-        for session in ["s_receipts", "s_migrate", "s_palette", "s_search"] {
+        app = launch()
+        app.any("sidebar-search").tap()
+        settle(1.5)
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); settle(1) }
+        save("search")
+        app.terminate()
+
+        app = launch()
+        app.any("new-session").tap()
+        settle(1)
+        save("new")
+        app.any("new-permission").tap()
+        settle(1)
+        save("permission")
+        app.terminate()
+        app = launch()
+        app.any("new-session").tap()
+        settle(1)
+        app.any("new-model").tap()
+        settle(1)
+        save("models")
+        app.terminate()
+
+        for session in ["s_receipts", "s_migrate", "s_palette", "s_search", "s_shell"] {
             app = launch(session)
             save("chat-\(session.dropFirst(2))")
             if session == "s_receipts" {
-                app.swipeUp()
+                app.swipeDown()
                 settle(1)
-                save("chat-receipts-end")
-                // An older Mac sends no counts, so there the menu is the way in.
-                if app.buttons["open-changes"].firstMatch.exists {
-                    app.buttons["open-changes"].firstMatch.tap()
-                } else {
-                    app.buttons["session-menu"].tap()
-                    app.buttons["Changes"].firstMatch.tap()
-                }
+                app.any("turn-steps").tap()
+                settle(1)
+                save("steps")
+                app.any("composer-field").tap()
+                settle(1)
+                app.typeText("Send the correction email too")
+                settle(0.5)
+                save("typing")
+                app.any("open-changes").tap()
                 settle(1.5)
                 save("changes")
             }
@@ -70,4 +101,8 @@ final class ScreenshotTests: XCTestCase {
     private func settle(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
+}
+
+private extension XCUIApplication {
+    func any(_ id: String) -> XCUIElement { descendants(matching: .any)[id].firstMatch }
 }

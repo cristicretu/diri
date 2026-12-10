@@ -9,7 +9,7 @@ final class NoteTextView: UITextView, UITextViewDelegate {
     /// Every text change, after styling.
     var onChange: (String) -> Void = { _ in }
 
-    private static let bodySize: CGFloat = 16
+    private static let bodySize: CGFloat = 17
     private var restyling = false
     /// Ticking a box should not pop the keyboard up for a note being read.
     fileprivate var wasEditingBeforeTap = false
@@ -19,9 +19,8 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         delegate = self
         backgroundColor = .clear
         textColor = UIColor(Tokens.Ink.primary)
-        tintColor = UIColor(Tokens.Ink.clay)
+        tintColor = UIColor(Tokens.Ink.primary)
         font = .systemFont(ofSize: Self.bodySize)
-        keyboardAppearance = .dark
         autocapitalizationType = .sentences
         smartDashesType = .no
         smartQuotesType = .no

@@ -11,7 +11,7 @@ struct DiriPhoneApp: App {
                 if !model.hasGateways {
                     ConnectView()
                 } else {
-                    RootView()
+                    ShellView(model: model).ignoresSafeArea()
                 }
             }
             .environment(model)

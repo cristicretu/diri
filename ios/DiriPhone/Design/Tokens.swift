@@ -27,7 +27,7 @@ extension Tokens {
         static let primary = dynamic(light: 0x111111, dark: 0xF5F5F7)
         static let secondary = dynamic(light: 0x48484D, dark: 0xBDBDC2)
         static let tertiary = dynamic(light: 0x63636A, dark: 0x8E8E93)
-        static let background = dynamic(light: 0xFFFFFF, dark: 0x111112)
+        static let background = dynamic(light: 0xFFFFFF, dark: 0x161617)
         /// Message bubbles and code.
         static let surface = dynamic(light: 0xF2F2F4, dark: 0x1E1E20)
         static let floatingSurface = dynamic(light: 0xFFFFFF, dark: 0x252528)

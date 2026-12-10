@@ -5,8 +5,6 @@ import SwiftUI
 /// not being typed into; and never overwrites a change it has not seen.
 struct NoteScreen: View {
     let sessionID: String
-    var showsSidebarButton: Bool
-    var onShowSidebar: () -> Void = {}
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -48,8 +46,16 @@ struct NoteScreen: View {
             }
         }
         .background(Tokens.Ink.background.ignoresSafeArea())
-        .toolbar { toolbar }
-        .navigationBarTitleDisplayMode(.inline)
+        // Quiet while everything is saved.
+        .overlay(alignment: .top) {
+            if state != .saved, draft.version != nil {
+                Text(stateLabel)
+                    .font(.footnote)
+                    .foregroundStyle(stateColor)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("note-save-state")
+            }
+        }
         .task(id: scenePhase == .active) {
             draft.bind(model: model, sessionID: sessionID)
             guard scenePhase == .active else {
@@ -76,49 +82,12 @@ struct NoteScreen: View {
         }
     }
 
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        if showsSidebarButton {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(action: onShowSidebar) { Image(systemName: "sidebar.leading") }
-                    .accessibilityLabel("Sessions")
-                    .accessibilityIdentifier("show-sessions")
-            }
-        }
-        ToolbarItem(placement: .principal) {
-            VStack(spacing: 0) {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Tokens.Ink.primary)
-                    .lineLimit(1)
-                Text(stateLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(stateColor)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("note-save-state")
-            }
-            .frame(maxWidth: 220)
-        }
-    }
-
-    private var title: String {
-        let first = markdown.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
-        if first.hasPrefix("# ") {
-            let heading = first.dropFirst(2).trimmingCharacters(in: .whitespaces)
-            if !heading.isEmpty { return heading }
-        }
-        let recorded = session?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return recorded.isEmpty ? "Untitled" : recorded
-    }
-
     private var stateLabel: String {
         switch state {
         case .loading: "Opening…"
-        case .saved: "Note · saved"
+        case .saved: "Saved"
         case .edited, .saving: "Saving…"
-        case .failed: "Not saved · retrying"
+        case .failed: "Not saved, trying again"
         }
     }
 

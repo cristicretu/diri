@@ -90,20 +90,75 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(files.map(\.removed), [1, 1])
     }
 
-    // MARK: - Home
+    // MARK: - Sidebar
 
-    func testHomeSortsByWhatNeedsAPerson() throws {
-        let content = HomeSection.build([
-            try session("idle", status: "idle", seen: 10),
-            try session("done", status: "idle", seen: 1),
-            try session("busy", status: "working"),
-            try session("asksLater", status: "needsInput", updated: 9),
-            try session("asksFirst", status: "needsInput", updated: 4),
-            try session("helper", status: "working", parent: "busy"),
-            try session("shell", kind: "shell", status: "idle", seen: 1),
+    @MainActor
+    private func outline(_ sessions: [SessionRecord], _ change: (inout SidebarOutline.State) -> Void = { _ in }) -> [SidebarOutline.Item] {
+        var state = SidebarOutline.State()
+        change(&state)
+        return SidebarOutline.build(sessions, projects: [:], state: state, now: Date(timeIntervalSince1970: 100))
+    }
+
+    @MainActor
+    func testSidebarListsNewestFirstUnderTheirProject() throws {
+        let items = outline([
+            try session("old", status: "idle", updated: 1, seen: 10),
+            try session("busy", status: "working", updated: 3),
+            try session("asks", status: "needsInput", updated: 2),
+            try session("gone", status: "idle", extra: #","settled":true"#),
         ])
-        XCTAssertEqual(content.map(\.section), [.needsYou, .finished, .working, .earlier])
-        XCTAssertEqual(content.map { $0.sessions.map(\.id) }, [["asksFirst", "asksLater"], ["done"], ["busy"], ["shell", "idle"]])
+        XCTAssertEqual(items.map(\.key), ["search", "new", "folder:p", "session:busy", "session:asks", "session:old", "gap", "settled"])
+        guard case let .session(asks) = items[4], case let .session(busy) = items[3] else { return XCTFail("not rows") }
+        XCTAssertEqual(asks.trailing, .needsYou)
+        XCTAssertTrue(asks.news)
+        XCTAssertEqual(busy.trailing, .working)
+        XCTAssertFalse(busy.news)
+    }
+
+    @MainActor
+    func testLongProjectsFoldButKeepTheOpenChat() throws {
+        let sessions = try (0 ..< 9).map { try session("s\($0)", status: "idle", updated: Double(50 - $0), seen: 99) }
+        let items = outline(sessions) { $0.selected = "s8" }
+        XCTAssertEqual(items.compactMap { if case let .session(row) = $0 { row.id } else { nil } }, ["s0", "s1", "s2", "s3", "s4", "s5", "s8"])
+        XCTAssertEqual(items.last, .more(project: "p", hidden: 2))
+        XCTAssertEqual(outline(sessions) { $0.expanded = ["p"] }.last, .more(project: "p", hidden: 0))
+    }
+
+    @MainActor
+    func testAClosedProjectShowsItsLoudestState() throws {
+        let items = outline([
+            try session("busy", status: "working"), try session("asks", status: "needsInput"), try session("idle", status: "idle", seen: 99),
+        ]) { $0.closed = ["p"] }
+        XCTAssertEqual(items.last, .folder(.init(id: "p", name: "p", open: false, count: 3, signal: .attention)))
+    }
+
+    @MainActor
+    func testStartedSessionsSitUnderTheirParent() throws {
+        let items = outline([
+            try session("top", status: "idle", updated: 1, seen: 99),
+            try session("other", status: "idle", updated: 2, seen: 99),
+            try session("child", status: "idle", updated: 9, seen: 99, parent: "top"),
+            // Two that name each other must still be listed.
+            try session("loopA", status: "idle", updated: 0, seen: 99, parent: "loopB"),
+            try session("loopB", status: "idle", updated: 0, seen: 99, parent: "loopA"),
+        ])
+        let rows = items.compactMap { if case let .session(row) = $0 { row } else { nil } }
+        XCTAssertEqual(rows.prefix(3).map(\.id), ["other", "top", "child"])
+        XCTAssertEqual(rows.prefix(3).map(\.depth), [0, 0, 1])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 5)
+    }
+
+    func testAgesAndDurations() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertEqual([30, 300, 7200, 200_000, 700_000].map { SidebarOutline.age((1_000_000 - $0) * 1000, now: now) }, ["now", "5m", "2h", "2d", "1w"])
+        XCTAssertEqual([48, 720, 754, 4330].map(SidebarOutline.worked), ["48s", "12m", "12m 34s", "1h 12m"])
+    }
+
+    // MARK: - Reply layout
+
+    func testProseSharesOneViewAroundCode() {
+        let parts = ProsePart.split(MarkdownBlock.parse("# A\ntext\n- one\n```\ncode\n```\nafter"))
+        XCTAssertEqual(parts.map(\.kind), [0, 2, 0])
     }
 
     /// A row from today's Mac carries none of the new keys.
@@ -111,10 +166,8 @@ final class ChatTests: XCTestCase {
     func testApprovalDecodes() throws {
         let plain = try session("a", status: "needsInput")
         XCTAssertNil(plain.approval)
-        XCTAssertFalse(DecisionPanel.applies(to: plain))
         let rich = try session("b", status: "needsInput", extra: #","surface":"chat","approval":{"id":"1","title":"Run a command","detail":"ls"}"#)
         XCTAssertEqual(rich.approval?.detail, "ls")
-        XCTAssertTrue(DecisionPanel.applies(to: rich))
     }
 
     private func session(_ id: String, kind: String = "claudeCode", status: String, updated: Double = 5, seen: Double = 0,

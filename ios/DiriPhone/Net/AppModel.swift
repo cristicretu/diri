@@ -379,6 +379,9 @@ final class AppModel {
         return found
     }
 
+    /// The Mac's project order, for the sidebar.
+    var projectOrder: [String] { orderPrefs.projectOrder }
+
     func project(of session: SessionRecord) -> String {
         projects[session.projectID]?.displayName ?? (session.cwd as NSString).lastPathComponent
     }
@@ -566,9 +569,22 @@ final class AppModel {
         try await requireClient(id).diff(sessionID: id)
     }
 
-    func decide(_ decision: ApprovalDecision, approval: String, sessionID: String) async throws {
+    func decide(_ decision: ApprovalDecision, approval: String, note: String? = nil, sessionID: String) async throws {
         defer { Task { await refreshOwner(of: sessionID) } }
-        try await requireClient(sessionID).decide(decision, approval: approval, sessionID: sessionID)
+        try await requireClient(sessionID).decide(decision, approval: approval, note: note, sessionID: sessionID)
+    }
+
+    func dismiss(ask: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).dismiss(ask: ask, sessionID: sessionID)
+    }
+
+    /// Uploads a picture to the Mac that owns `sessionID`, or the live one.
+    func upload(_ jpeg: Data, for sessionID: String?) async throws -> String {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        return try await client.upload(jpeg)
     }
 
     func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
@@ -618,12 +634,13 @@ final class AppModel {
     }
 
     func spawn(kind: String, cwd: String, prompt: String?, host: String? = nil,
-               worktree: Bool = false, branch: String? = nil, base: String? = nil) async throws -> SessionRecord {
+               worktree: Bool = false, branch: String? = nil, base: String? = nil,
+               start: DiriClient.StartOptions = .init()) async throws -> SessionRecord {
         guard let client = liveClient, let live = liveGatewayID else {
             throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
         }
         let record = try await client.spawn(kind: kind, cwd: cwd, prompt: prompt,
-            host: host, worktree: worktree, branch: branch, base: base)
+            host: host, worktree: worktree, branch: branch, base: base, start: start)
         sessionOwner[record.id] = live
         await refresh(gateway: live)
         return record

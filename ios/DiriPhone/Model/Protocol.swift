@@ -249,6 +249,8 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     var status: SessionStatus
     var needsInput: NeedsInputDetail?
     var parent: String?
+    /// Odin's name for `parent`; also there for shells, which the old app hid.
+    var parentID: String?
     var createdAt: Double
     var updatedAt: Double
     var lastSeenAt: Double?

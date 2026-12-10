@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// A reply cut into blocks the chat can lay out natively. Half-written
 /// Markdown is normal (a reply streams in), so nothing here can fail: an open
@@ -115,94 +115,6 @@ enum MarkdownBlock: Hashable, Sendable {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible
         )
-        var result = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-        for run in result.runs {
-            if run.inlinePresentationIntent?.contains(.code) == true {
-                result[run.range].font = .system(.callout, design: .monospaced)
-                result[run.range].backgroundColor = Tokens.Ink.surface
-            }
-            if run.link != nil { result[run.range].underlineStyle = .single }
-        }
-        return result
-    }
-}
-
-struct MarkdownView: View {
-    let blocks: [MarkdownBlock]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                view(block).padding(.top, index == 0 ? 0 : gap(blocks[index - 1], block))
-            }
-        }
-        .foregroundStyle(Tokens.Ink.primary)
-        .textSelection(.enabled)
-    }
-
-    private func gap(_ above: MarkdownBlock, _ below: MarkdownBlock) -> CGFloat {
-        switch (above, below) {
-        case (.item, .item): 8
-        case (.heading, _): 8
-        case (_, .heading): 24
-        default: 14
-        }
-    }
-
-    @ViewBuilder
-    private func view(_ block: MarkdownBlock) -> some View {
-        switch block {
-        case let .heading(level, text):
-            Text(text)
-                .font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                .accessibilityAddTraits(.isHeader)
-        case let .paragraph(text):
-            prose(text)
-        case let .item(marker, depth, text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker)
-                    .foregroundStyle(Tokens.Ink.tertiary)
-                    .monospacedDigit()
-                    .frame(minWidth: 16, alignment: .leading)
-                prose(text)
-            }
-            .padding(.leading, CGFloat(min(depth, 3)) * 20)
-        case let .quote(text):
-            prose(text)
-                .foregroundStyle(Tokens.Ink.secondary)
-                .padding(.leading, 14)
-                .overlay(alignment: .leading) { Tokens.Ink.hairline.frame(width: 2) }
-        case let .code(_, code):
-            ScrollView(.horizontal) {
-                Text(code)
-                    .font(.system(.footnote, design: .monospaced))
-                    .lineSpacing(3)
-                    .fixedSize()
-                    .padding(14)
-            }
-            .scrollIndicators(.hidden)
-            .background(Tokens.Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-            .contextMenu { Button("Copy code", systemImage: "doc.on.doc") { UIPasteboard.general.string = code } }
-        case let .table(header, rows):
-            ScrollView(.horizontal) {
-                Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 8) {
-                    GridRow { ForEach(Array(header.enumerated()), id: \.offset) { Text($1).fontWeight(.semibold) } }
-                    Divider()
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { Text($1).frame(maxWidth: 220, alignment: .leading) }
-                        }
-                    }
-                }
-                .font(.subheadline)
-            }
-            .scrollIndicators(.hidden)
-        case .rule:
-            Tokens.Ink.hairline.frame(height: 1).padding(.vertical, 4)
-        }
-    }
-
-    private func prose(_ text: AttributedString) -> some View {
-        Text(text).font(.body).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }

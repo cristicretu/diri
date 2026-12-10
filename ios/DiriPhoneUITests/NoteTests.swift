@@ -29,7 +29,6 @@ final class NoteTests: XCTestCase {
         let editor = app.textViews["note-editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 20))
         let state = app.staticTexts["note-save-state"]
-        XCTAssertTrue(state.waitForExistence(timeout: 10))
         settle(1)
         save(dir, "note")
 
@@ -44,9 +43,8 @@ final class NoteTests: XCTestCase {
         save(dir, "note-keyboard")
         app.buttons["md-hide"].tap()
 
-        let saved = NSPredicate(format: "label == %@", "Note · saved")
-        expectation(for: saved, evaluatedWith: state)
-        waitForExpectations(timeout: 10)
+        // The save line is there only while something is unsaved.
+        XCTAssertTrue(state.waitForNonExistence(timeout: 10))
         XCTAssertTrue((editor.value as? String ?? "").contains("- [ ] from the phone"))
 
         app.buttons["show-sessions"].tap()

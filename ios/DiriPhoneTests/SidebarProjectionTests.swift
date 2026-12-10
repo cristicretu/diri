@@ -193,14 +193,4 @@ final class DesktopOrderTests: XCTestCase {
         XCTAssertEqual(place("a", ["c", "b", "a"]), ["-", "b"], "last goes after its new upper neighbour")
         XCTAssertEqual(place("a", ["a"]), ["-", "-"])
     }
-
-    func testRunsFollowTheTree() {
-        let rows = [("p", 0), ("c1", 1), ("c2", 1), ("q", 0)].map { id, depth in
-            SidebarRow(session: session(id, project: "/a", created: 0), depth: depth, hasChildren: false,
-                       collapsed: false, pinned: false, rails: 0)
-        }
-        let group = SidebarGroup(project: Project(id: "/a", name: "a"), rows: rows, archived: [], pinned: false)
-        let runs = ReorderSheet.runs(in: group)
-        XCTAssertEqual(runs.map { $0.sessions.map(\.id) }, [["p", "q"], ["c1", "c2"]])
-    }
 }

@@ -16,6 +16,11 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
         var denied: Bool?
     }
 
+    struct Attachment: Codable, Hashable, Sendable {
+        var name: String
+        var url: String?
+    }
+
     var id: String
     var role: String
     var text: String
@@ -25,7 +30,11 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var startedAt: Double?
     var workedSeconds: Double?
     var state: String?
+    var error: String?
+    var attachments: [Attachment]?
+    var seq: UInt64?
 
+    var isQueued: Bool { state == "queued" }
     var isUser: Bool { role == "user" }
     var isStreaming: Bool { state == "streaming" }
 }
@@ -101,16 +110,41 @@ extension DiriClient {
         }
     }
 
-    /// True when this Mac promises one delivery per id, so a lost reply can be
-    /// retried safely.
-    func sendMessage(_ text: String, to sessionID: String, id: String) async throws {
-        let path = "/api/session/\(escape(sessionID))/send"
-        _ = try await send(try request(path, method: "POST", body: ["text": text, "submit": true, "id": id]))
+    /// With `sendOnce` the Mac delivers each id once, so a lost reply can be
+    /// retried safely. `steer` reaches the running turn instead of waiting.
+    func sendMessage(_ text: String, to sessionID: String, id: String, steer: Bool = false, attachments: [String] = []) async throws {
+        var body: [String: Any] = ["text": text, "submit": true, "id": id]
+        if steer { body["mode"] = "steer" }
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        _ = try await send(try request("/api/session/\(escape(sessionID))/send", method: "POST", body: body))
     }
 
-    func decide(_ decision: ApprovalDecision, approval: String, sessionID: String) async throws {
-        _ = try await send(try request("/api/session/\(escape(sessionID))/approval", method: "POST",
-                                       body: ["id": approval, "decision": decision.rawValue]))
+    func unqueue(_ messageID: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/unqueue", method: "POST", body: ["messageId": messageID]))
+    }
+
+    /// Takes a JPEG and answers with the id `send` and `spawn` attach.
+    func upload(_ jpeg: Data) async throws -> String {
+        struct Payload: Decodable { var id: String }
+        var upload = try request("/api/upload", method: "POST")
+        upload.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        upload.timeoutInterval = 120
+        upload.httpBody = jpeg
+        return try decode(Payload.self, from: try await send(upload)).id
+    }
+
+    func picture(_ path: String) async throws -> Data {
+        try await send(try request(path))
+    }
+
+    func decide(_ decision: ApprovalDecision, approval: String, note: String? = nil, sessionID: String) async throws {
+        var body: [String: Any] = ["id": approval, "decision": decision.rawValue]
+        if let note { body["message"] = note }
+        _ = try await send(try request("/api/session/\(escape(sessionID))/approval", method: "POST", body: body))
+    }
+
+    func dismiss(ask: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/answer", method: "POST", body: ["id": ask, "dismiss": true]))
     }
 
     func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
@@ -136,9 +170,10 @@ extension DiriClient {
         return try decode(Payload.self, from: try await send(try request("/api/session/\(escape(sessionID))/changes?scope=all"))).files
     }
 
-    func patch(sessionID: String, path: String) async throws -> String {
+    func patch(sessionID: String, path: String, oldPath: String? = nil) async throws -> String {
         struct Payload: Decodable { var patch: String }
-        let url = "/api/session/\(escape(sessionID))/changes/file?scope=all&path=\(escape(path))"
+        var url = "/api/session/\(escape(sessionID))/changes/file?scope=all&path=\(escape(path))"
+        if let oldPath { url += "&oldPath=\(escape(oldPath))" }
         return try decode(Payload.self, from: try await send(try request(url))).patch
     }
 
@@ -147,6 +182,7 @@ extension DiriClient {
         var label: String
         var provider: String
         var available: Bool?
+        var efforts: [String]?
     }
 
     struct ModelList: Decodable, Sendable {

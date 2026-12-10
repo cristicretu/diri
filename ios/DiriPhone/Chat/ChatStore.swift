@@ -24,6 +24,8 @@ final class ChatStore {
         enum State: Equatable { case sending, waiting, uncertain }
         let id: String
         let text: String
+        var attachments: [String] = []
+        var steer = false
         var state: State
     }
 
@@ -32,6 +34,8 @@ final class ChatStore {
     private(set) var entries: [Entry] = []
     private(set) var outbox: [Outgoing] = []
     private(set) var features: Set<String> = []
+    private(set) var hasEarlier = false
+    private var loadingEarlier = false
     var draft = ""
 
     private unowned let model: AppModel
@@ -70,6 +74,7 @@ final class ChatStore {
             if features.contains("messages") {
                 let page = try await client.messages(sessionID: sessionID)
                 seq = page.seq ?? 0
+                hasEarlier = page.hasMore ?? false
                 replace(page.messages)
             } else {
                 // A Diri 1.0 Mac: the plain transcript of the terminal agent.
@@ -105,6 +110,8 @@ final class ChatStore {
     private func apply(_ event: DiriClient.ChatEvent) {
         switch event {
         case let .message(message):
+            // Reconnecting with the highest number brings exactly what was missed.
+            seq = max(seq, message.seq ?? 0)
             let entry = Entry(message: message, blocks: MarkdownBlock.parse(message.text))
             if let index = entries.lastIndex(where: { $0.id == message.id }) {
                 entries[index] = entry
@@ -129,11 +136,23 @@ final class ChatStore {
 
     // MARK: - Sending
 
-    func send() {
+    /// Older turns, when the top of the chat comes near.
+    func loadEarlier() async {
+        guard hasEarlier, !loadingEarlier, let first = entries.first, let client = model.client(for: sessionID) else { return }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        guard let page = try? await client.messages(sessionID: sessionID, before: first.id) else { return }
+        let known = Set(entries.map(\.id))
+        entries.insert(contentsOf: page.messages.filter { !known.contains($0.id) }
+            .map { Entry(message: $0, blocks: MarkdownBlock.parse($0.text)) }, at: 0)
+        hasEarlier = page.hasMore ?? false
+    }
+
+    func send(attachments: [String] = [], steer: Bool = false) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         draft = ""
-        let item = Outgoing(id: UUID().uuidString, text: text, state: .sending)
+        let item = Outgoing(id: UUID().uuidString, text: text, attachments: attachments, steer: steer, state: .sending)
         outbox.append(item)
         Task { await deliver(item.id) }
     }
@@ -145,7 +164,9 @@ final class ChatStore {
             outbox[index].state = .sending
             guard let client = model.client(for: sessionID) else { return }
             do {
-                try await client.sendMessage(outbox[index].text, to: sessionID, id: id)
+                try await client.sendMessage(
+                    outbox[index].text, to: sessionID, id: id, steer: outbox[index].steer, attachments: outbox[index].attachments
+                )
                 return
             } catch {
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }

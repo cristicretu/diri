@@ -180,7 +180,7 @@ struct TermPalette: Hashable, Sendable, Decodable {
 
     static let standard = TermPalette(
         foreground: 0xD4D7DD,
-        background: 0x121318,
+        background: 0x161617,
         ansi: [
             0x1D1F27, 0xF0605A, 0x6CCB7E, 0xE8C46B, 0x6C9EF8, 0xC98AF0, 0x5FC7D6, 0xC8CCD4,
             0x5C6170, 0xFF7A73, 0x8BE19C, 0xF5D78A, 0x8DB5FF, 0xDBA7F7, 0x82DCE8, 0xF4F5F7,

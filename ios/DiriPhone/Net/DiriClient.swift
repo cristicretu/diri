@@ -330,10 +330,25 @@ actor DiriClient {
         _ = try await send(try request("/api/session/\(escape(sessionID))/seen", method: "POST"))
     }
 
+    /// What Odin understands on top of the first spawn call; an older Mac
+    /// ignores it.
+    struct StartOptions: Sendable {
+        var surface: String?
+        var model: String?
+        var permission: String?
+        var id: String?
+        var attachments: [String] = []
+    }
+
     func spawn(kind: String, cwd: String, prompt: String?, host: String? = nil,
                worktree: Bool = false, branch: String? = nil, base: String? = nil,
-               title: String? = nil) async throws -> SessionRecord {
+               title: String? = nil, start: StartOptions = .init()) async throws -> SessionRecord {
         var body: [String: Any] = ["kind": kind, "cwd": cwd]
+        if let surface = start.surface { body["surface"] = surface }
+        if let model = start.model { body["model"] = model }
+        if let permission = start.permission { body["permMode"] = permission }
+        if let id = start.id { body["id"] = id }
+        if !start.attachments.isEmpty { body["attachments"] = start.attachments }
         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["title"] = title }
         if let host { body["host"] = host }
         if worktree {
