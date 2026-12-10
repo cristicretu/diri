@@ -730,7 +730,6 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	ordered_remove(&th.tool_approvals, qi)
 }
 
-@(private = "file")
 approval_find :: proc(th: ^Store_Thread, id: string) -> int {
 	for &a, i in th.tool_approvals do if a.id == id do return i
 	return -1

@@ -353,6 +353,18 @@ when ODIN_OS == .Darwin {
 		diri_slack_socket_poll_event  :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_slack_socket_status      :: proc(out_err_buf: [^]u8, err_cap: i32) -> i32 ---
 		diri_http_post_json           :: proc(url, auth_header, extra_headers: cstring, body: [^]u8, body_len: i32, out_resp: [^]u8, resp_cap: i32) -> i32 ---
+		// phone_posix.c, phone_bridge.m
+		diri_phone_listen        :: proc(ip: u32, port: i32) -> i32 ---
+		diri_phone_local_port    :: proc(fd: i32) -> i32 ---
+		diri_phone_accept        :: proc(lfd: i32, peer: ^u32) -> i32 ---
+		diri_phone_send_timeout  :: proc(fd: i32, ms: i32) ---
+		diri_phone_shutdown      :: proc(fd: i32) ---
+		diri_phone_connect_local :: proc(port: i32) -> i32 ---
+		diri_phone_candidates    :: proc(out: [^]u32, cap: i32) -> i32 ---
+		diri_phone_route_socket  :: proc() -> i32 ---
+		diri_phone_route_drain   :: proc(fd: i32) -> i32 ---
+		diri_phone_raise_nofile  :: proc(want: i32) ---
+		diri_os_qr_modules       :: proc(text: [^]u8, len: i32, out: [^]u8, cap: i32) -> i32 ---
 	}
 }
 

@@ -95,6 +95,7 @@ term_sb_trim :: proc(ts: ^Term_Session) {
 		}
 	}
 	remove_range(&ts.sb_lines, 0, drop)
+	ts.sb_gen += 1
 	if ts.scroll_offset > len(ts.sb_lines) do ts.scroll_offset = len(ts.sb_lines)
 }
 

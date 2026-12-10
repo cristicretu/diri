@@ -358,6 +358,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	}
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 { // one row per daemon terminal
 		if di := dterm_agent_index(app, dt); di >= 0 do return strings.clone(agent_id(&app.agents[di]), context.temp_allocator)
+		if phone_term_was_ended(dt) do return "" // closed from the phone while the app was quit (phone_app.odin)
 	}
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return ""
@@ -386,6 +387,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
 	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
 	a.id_len = len(id_str)
+	ui_view_adopt_terminal(app, idx) // status_indicator.odin
 	return strings.clone(id_str, context.temp_allocator)
 }
 

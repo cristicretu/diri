@@ -178,6 +178,8 @@ ui_view_parse :: proc(s: ^Ui_View_Store, data: []u8) {
 	for id, ev in threads {
 		eo, eok := ev.(json.Object)
 		if !eok do continue
+		id := id
+		if dt := json_obj_str(eo, "dt", ""); len(dt) > 0 do id = fmt.tprintf("dt:%s", dt) // its row id changes every launch
 		_ = ui_view_put(s, id, Ui_Thread_View{
 			last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
 			forced_unread   = json_obj_bool(eo, "unread", false),
@@ -222,9 +224,21 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		if v.settled_at != 0 do fmt.sbprintf(sb, `,"settled_at":%d`, v.settled_at)
 		if v.settled_working do strings.write_string(sb, `,"settled_working":true`)
 		if v.unsettled_at != 0 do fmt.sbprintf(sb, `,"unsettled_at":%d`, v.unsettled_at)
+		if a := &app.agents[ai]; a.kind == .Terminal && a.dterm_id_len > 0 { // which daemon terminal, for the phone's list
+			strings.write_string(sb, `,"dt":`)
+			json_write_str(sb, string(a.dterm_id_buf[:a.dterm_id_len]))
+		}
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, "}}\n")
+}
+
+// A restored terminal row gets a new id every launch: its saved view is filed under the terminal's.
+ui_view_adopt_terminal :: proc(app: ^App_State, idx: int) {
+	a := &app.agents[idx]
+	if a.dterm_id_len == 0 do return
+	key := fmt.tprintf("dt:%s", string(a.dterm_id_buf[:a.dterm_id_len]))
+	if v, ok := ui_view_get(&app.ui_view, key); ok do _ = ui_view_put(&app.ui_view, agent_id(a), v)
 }
 
 Ui_View_Write_Job :: struct {

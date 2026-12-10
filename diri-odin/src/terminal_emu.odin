@@ -235,6 +235,7 @@ Term_Session :: struct {
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
 	pen_sid:             u16, // cached id of the pen (term_pen_style)
 	blank_sid:           u16, // cached id of erased cells (term_blank_style)
+	sb_gen:              u32, // history rows were trimmed or erased: their numbers shifted (phone_term.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -1245,6 +1246,7 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
 				for &line in ts.sb_lines do delete(line)
 				clear(&ts.sb_lines)
 				ts.scroll_offset = 0
+				ts.sb_gen += 1
 			}
 		}
 	case 'K': // EL

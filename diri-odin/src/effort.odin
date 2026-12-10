@@ -115,6 +115,12 @@ effort_load :: proc() {
 	}
 }
 
+// The daemon outlives the app's choices: read the file again.
+effort_reload :: proc() {
+	g_effort_loaded = false
+	effort_load()
+}
+
 effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
 	effort_load()
 	return g_effort_sel[p]

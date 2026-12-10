@@ -1833,6 +1833,7 @@ app_sync_pending_daemon_split :: proc(app: ^App_State) {
 			_ = split_add_session(app, new_idx, side)
 		}
 	}
+	phone_app_tick(app) // phone_app.odin
 	if app.client.pending_tool_tab.pending {
 		app.client.pending_tool_tab.pending = false
 		kind := app.client.pending_tool_tab.kind
@@ -3749,6 +3750,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // remote_settings.odin
 	case SETTINGS_TAB_ACCOUNTS:
 		sg.row_count = 0 // accounts_view.odin
+	case SETTINGS_TAB_PHONE:
+		sg.row_count = 0 // phone_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -5523,6 +5526,8 @@ app_frame :: proc "c" (
 						// accounts_view.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
 						// remote_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_PHONE && phone_settings_click(&g_app, ev.x, ev.y) {
+						// phone_settings.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -7319,6 +7324,7 @@ app_frame :: proc "c" (
 				tr(g_app.locale, .Settings_About),
 				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
 				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
+				phone_settings_title(g_app.locale), // phone_settings.odin
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -7338,6 +7344,7 @@ app_frame :: proc "c" (
 				case 5: draw_info_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7371,6 +7378,10 @@ app_frame :: proc "c" (
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
+			} else if g_app.settings_tab == SETTINGS_TAB_PHONE {
+				g_app.settings_update_btn_r = {}
+				g_app.settings_cua_btn_r = {}
+				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
 			} else if g_app.settings_tab == 4 {
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}

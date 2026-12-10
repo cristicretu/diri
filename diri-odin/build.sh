@@ -17,7 +17,7 @@ open("build/shader_src.h", "w").write(f"static const unsigned char DIRI_SHADER_M
 '
 fi
 
-if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
+if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a ]]; then
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
@@ -25,8 +25,10 @@ if [[ ! -f build/platform_macos.a || src/platform_macos.m -nt build/platform_mac
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
     clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -c src/phone_posix.c -o build/phone_posix.o
+    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
     rm -f src/platform_macos.a build/platform_macos.a
-    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o
+    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 

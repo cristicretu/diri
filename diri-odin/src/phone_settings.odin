@@ -1,0 +1,427 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+
+// Settings › Phone access: the switch, the code to scan, and the paired iPhones. The daemon owns all
+// of it (the gateway works with the app quit); the page asks for the state when it is open. The
+// pairing link is a key: it is only sent to the app, only when the page asks, and is never logged.
+
+SETTINGS_TAB_PHONE :: 8
+
+// ── Daemon side ──────────────────────────────────────────────────────────────
+
+@(private = "file")
+g_phone_told: Phone_State
+
+// The gateway's state changed, or a phone paired: a page that is open asks again.
+phone_state_tick :: proc(d: ^Daemon) {
+	st := sync.atomic_load(&g_phone.state)
+	paired := sync.atomic_exchange(&g_phone.paired, false)
+	if st == g_phone_told && !paired do return
+	g_phone_told = st
+	phone_tell_settings(d)
+}
+
+@(private = "file")
+phone_tell_settings :: proc(d: ^Daemon) {
+	for &c in d.clients do if c.is_app do _ = daemon_send_line(c.fd, `{"ev":"phone_changed"}`)
+}
+
+@(private = "file")
+state_name :: proc(s: Phone_State) -> string {
+	switch s {
+	case .Off:          return "off"
+	case .Starting:     return "starting"
+	case .No_Tailscale: return "no_tailscale"
+	case .Signed_Out:   return "signed_out"
+	case .Port_Busy:    return "port_busy"
+	case .On:           return "on"
+	case .Failed:       return "failed"
+	}
+	return ""
+}
+
+// What to scan: the token, or in the per-device mode a code good for one iPhone for ten minutes.
+phone_pairing_link :: proc() -> string {
+	if sync.atomic_load(&g_phone.state) != .On do return ""
+	key, ok := "", false
+	if g_phone_cfg.tailnet do key, ok = phone_pairing_current()
+	else do key, ok = phone_token_load()
+	if !ok do return ""
+	return fmt.tprintf("http://%s:%d/?token=%s", phone_ip_string(sync.atomic_load(&g_phone.addr)), sync.atomic_load(&g_phone.port), key)
+}
+
+phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object) {
+	ci := daemon_client_index(d, client_fd)
+	if ci < 0 || !d.clients[ci].is_app do return // an agent's tools share this socket
+	switch op {
+	case "phone_set":
+		c := &g_phone_cfg
+		if v, has := obj["enabled"].(json.Boolean); has && bool(v) != c.enabled {
+			c.enabled = bool(v)
+			phone_config_save()
+			if c.enabled do _ = phone_start(d)
+			else do phone_stop()
+		}
+		if v, has := obj["tailnet"].(json.Boolean); has && bool(v) != c.tailnet {
+			c.tailnet = bool(v)
+			phone_config_save()
+			sync.atomic_store(&g_phone.tailnet, c.tailnet)
+			if phone_running() do phone_auth_changed()
+		}
+	case "phone_rotate":
+		if phone_token_rotate() && phone_running() do phone_auth_changed()
+	case "phone_remove_device":
+		if phone_device_remove(json_obj_str(obj, "id", "")) && phone_running() do phone_auth_changed()
+	}
+	g_phone_told = sync.atomic_load(&g_phone.state)
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"ev":"phone_state","enabled":%v,"tailnet":%v,"state":"%s","link":`, g_phone_cfg.enabled, g_phone_cfg.tailnet, state_name(g_phone_told))
+	json_write_str(&sb, phone_pairing_link())
+	strings.write_string(&sb, `,"devices":[`)
+	if g_phone_cfg.tailnet do for dev, i in phone_devices_load() {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `{"id":`)
+		json_write_str(&sb, dev.id)
+		strings.write_string(&sb, `,"name":`)
+		json_write_str(&sb, dev.name)
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_string(&sb, "]}")
+	_ = daemon_send_line(client_fd, strings.to_string(sb))
+}
+
+// ── App side ─────────────────────────────────────────────────────────────────
+
+PHONE_SET_ROWS :: 8
+PHONE_QR_MAX :: 101
+
+Phone_Set_Device :: struct {
+	id, name: string, // heap
+}
+
+Phone_Settings_View :: struct {
+	known:    bool,
+	enabled:  bool,
+	tailnet:  bool,
+	state:    Phone_State,
+	link:     string, // heap
+	devices:  [dynamic]Phone_Set_Device,
+	qr:       [PHONE_QR_MAX * PHONE_QR_MAX]u8,
+	qr_side:  int,
+	stale:    bool,
+	drawn_at: time.Tick,
+	asked_at: time.Tick,
+	copied_at: time.Tick,
+	confirm:  bool, // "Disconnect all iPhones" was clicked once
+	has_app:  bool, // Tailscale is installed
+	on_r, each_r, copy_r, reset_r, ts_r: Rect,
+	remove_r: [PHONE_SET_ROWS]Rect,
+}
+
+g_phone_set: Phone_Settings_View
+
+phone_settings_event :: proc(ev: string, obj: json.Object) {
+	v := &g_phone_set
+	if ev == "phone_changed" {
+		v.stale = true
+		return
+	}
+	v.known = true
+	v.enabled = json_obj_bool(obj, "enabled", false)
+	v.tailnet = json_obj_bool(obj, "tailnet", false)
+	name := json_obj_str(obj, "state", "")
+	for s in Phone_State do if state_name(s) == name do v.state = s
+	if link := json_obj_str(obj, "link", ""); link != v.link {
+		replace_str(&v.link, link)
+		v.qr_side = 0
+		if len(link) > 0 {
+			n := int(diri_os_qr_modules(raw_data(link), i32(len(link)), &v.qr[0], i32(len(v.qr))))
+			if n * n <= len(v.qr) do v.qr_side = n
+		}
+	}
+	for d in v.devices {
+		delete(d.id)
+		delete(d.name)
+	}
+	clear(&v.devices)
+	arr, _ := obj["devices"].(json.Array)
+	for e in arr do if o, ok := e.(json.Object); ok do append(&v.devices, Phone_Set_Device{strings.clone(json_obj_str(o, "id", "")), strings.clone(json_obj_str(o, "name", ""))})
+}
+
+@(private = "file")
+phone_settings_refresh :: proc(app: ^App_State) {
+	v := &g_phone_set
+	now := time.tick_now()
+	reopened := v.drawn_at == {} || time.duration_seconds(time.tick_diff(v.drawn_at, now)) > 1.5
+	v.drawn_at = now
+	if reopened {
+		v.confirm = false
+		v.has_app = os.exists("/Applications/Tailscale.app")
+	}
+	// A one-iPhone code runs out, so an open page renews it.
+	old := v.enabled && v.tailnet && time.duration_seconds(time.tick_diff(v.asked_at, now)) > 60
+	if reopened || v.stale || old {
+		v.stale = false
+		v.asked_at = now
+		_ = daemon_client_write_line(&app.client, `{"op":"phone_state"}`)
+	}
+	if v.enabled && v.tailnet do diri_os_request_render_after(60_100)
+}
+
+@(private = "file")
+Pstr :: enum {
+	Title,
+	On,
+	Scan,
+	Same,
+	Copy,
+	Copied,
+	Each,
+	Tip_Each,
+	Once,
+	Reset,
+	Reset_Sure,
+	Tip_Reset,
+	Paired,
+	Remove,
+	Starting,
+	No_Ts,
+	Off_Ts,
+	Busy,
+	Failed,
+	Open_Ts,
+	Get_Ts,
+}
+
+@(private = "file")
+pstr :: proc(loc: Locale, s: Pstr) -> string {
+	en := [Pstr]string{
+		.Title = "Phone access", .On = "Use Diri from your iPhone",
+		.Scan = "In Diri on your iPhone, choose Scan pairing code and point it here.",
+		.Same = "Tailscale must be connected on both, with the same account.",
+		.Copy = "Copy link", .Copied = "Copied",
+		.Each = "Pair each iPhone on its own", .Tip_Each = "Each iPhone gets its own code and can be removed here. iPhones you already use have to scan again.",
+		.Once = "This code pairs one iPhone and runs out after 10 minutes.",
+		.Reset = "Disconnect all iPhones", .Reset_Sure = "Disconnect all? They have to scan a new code",
+		.Tip_Reset = "Makes a new code. iPhones paired with the old one stop working.",
+		.Paired = "Paired iPhones", .Remove = "Remove",
+		.Starting = "Starting…",
+		.No_Ts = "Your iPhone reaches this Mac through Tailscale. Install it on both and sign in with the same account.",
+		.Off_Ts = "Tailscale isn't connected on this Mac. Open it and sign in.",
+		.Busy = "Diri 1.0 is still answering your iPhone. This one takes over when you quit it.",
+		.Failed = "Couldn't start. Trying again.",
+		.Open_Ts = "Open Tailscale", .Get_Ts = "Get Tailscale",
+	}
+	es := [Pstr]string{
+		.Title = "Acceso del teléfono", .On = "Usar Diri desde tu iPhone",
+		.Scan = "En Diri en tu iPhone, elige «Scan pairing code» y apunta aquí.",
+		.Same = "Tailscale debe estar conectado en ambos, con la misma cuenta.",
+		.Copy = "Copiar enlace", .Copied = "Copiado",
+		.Each = "Enlazar cada iPhone por separado", .Tip_Each = "Cada iPhone usa su propio código y se puede quitar aquí. Los que ya usas tienen que escanear de nuevo.",
+		.Once = "Este código enlaza un iPhone y caduca a los 10 minutos.",
+		.Reset = "Desconectar todos los iPhone", .Reset_Sure = "¿Desconectar todos? Tendrán que escanear otro código",
+		.Tip_Reset = "Crea un código nuevo. Los iPhone enlazados con el anterior dejan de funcionar.",
+		.Paired = "iPhone enlazados", .Remove = "Quitar",
+		.Starting = "Iniciando…",
+		.No_Ts = "Tu iPhone llega a este Mac por Tailscale. Instálalo en ambos e inicia sesión con la misma cuenta.",
+		.Off_Ts = "Tailscale no está conectado en este Mac. Ábrelo e inicia sesión.",
+		.Busy = "Diri 1.0 sigue atendiendo a tu iPhone. Este lo hará cuando lo cierres.",
+		.Failed = "No se pudo iniciar. Reintentando.",
+		.Open_Ts = "Abrir Tailscale", .Get_Ts = "Obtener Tailscale",
+	}
+	zh := [Pstr]string{
+		.Title = "手机访问", .On = "在 iPhone 上使用 Diri",
+		.Scan = "在 iPhone 的 Diri 中选择“Scan pairing code”，对准这里。",
+		.Same = "两台设备都需连接 Tailscale，并使用同一账户。",
+		.Copy = "拷贝链接", .Copied = "已拷贝",
+		.Each = "每部 iPhone 单独配对", .Tip_Each = "每部 iPhone 使用自己的配对码，可在此移除。已在使用的 iPhone 需要重新扫描。",
+		.Once = "此码只能配对一部 iPhone，10 分钟后失效。",
+		.Reset = "断开所有 iPhone", .Reset_Sure = "确定全部断开？它们需要扫描新的配对码",
+		.Tip_Reset = "生成新的配对码。用旧码配对的 iPhone 将无法使用。",
+		.Paired = "已配对的 iPhone", .Remove = "移除",
+		.Starting = "正在启动…",
+		.No_Ts = "iPhone 通过 Tailscale 连接这台 Mac。请在两台设备上安装并登录同一账户。",
+		.Off_Ts = "这台 Mac 上的 Tailscale 未连接。请打开并登录。",
+		.Busy = "Diri 1.0 仍在响应你的 iPhone。退出它后由此版本接管。",
+		.Failed = "无法启动，正在重试。",
+		.Open_Ts = "打开 Tailscale", .Get_Ts = "获取 Tailscale",
+	}
+	switch loc {
+	case .EN: return en[s]
+	case .ES: return es[s]
+	case .ZH: return zh[s]
+	}
+	return ""
+}
+
+phone_settings_title :: proc(loc: Locale) -> string {return pstr(loc, .Title)}
+
+// Settings rail glyph, in the rail's stroke weight.
+draw_phone_icon :: proc(dl: ^Draw_List, cx, cy: f32, c: Color) {
+	r := Rect{cx - 4, cy - 6.5, 8, 13}
+	draw_rect(dl, Rect{r.x, r.y, r.w, r.h}, Color{}, 2.4, c, 1.2)
+	draw_rect(dl, Rect{cx - 1.5, r.y + r.h - 3, 3, 1.1}, c, 0.5)
+}
+
+@(private = "file")
+para :: proc(dl: ^Draw_List, s: string, x, y, w, px: f32, col: Color) -> f32 {
+	line := px * 1.5
+	cy := y
+	// Wrap on spaces; Chinese has none, so also between characters there.
+	start, last, i := 0, -1, 0
+	for i < len(s) {
+		n := 1
+		for i + n < len(s) && s[i + n] & 0xC0 == 0x80 do n += 1
+		if s[i] == ' ' || n >= 3 do last = i
+		if measure_text(s[start:i + n], px, .Regular) > w && last > start {
+			draw_text(dl, s[start:last], x, cy + px, px, col, .Regular)
+			cy += line
+			start = s[last] == ' ' ? last + 1 : last
+			last = -1
+		}
+		i += n
+	}
+	draw_text(dl, s[start:], x, cy + px, px, col, .Regular)
+	return cy + line
+}
+
+phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool) {
+	v := &g_phone_set
+	loc := app.locale
+	phone_settings_refresh(app)
+	px, pw := pane.x + 28, max(260, pane.w - 56)
+	y := pane.y + 62
+	v.on_r, v.each_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}
+	v.remove_r = {}
+	if !v.known do return
+	hot :: proc(r: Rect, mx, my: f32, live: bool) -> bool {return live && rect_contains(r, mx, my)}
+
+	draw_text_ellipsized(dl, pstr(loc, .On), px, Rect{px, y + 5, pw - 60, 20}, pw - 60, 13.5, th.text, .Regular)
+	v.on_r = Rect{px + pw - 34, y + 5, 34, 20}
+	draw_settings_switch(dl, v.on_r, v.enabled, hot(v.on_r, mx, my, live), th)
+	y += 48
+	if !v.enabled do return
+	draw_rect(dl, Rect{px, y - 14, pw, 1}, th.border)
+	y += 6
+
+	if v.state != .On {
+		msg := Pstr.Starting
+		#partial switch v.state {
+		case .No_Tailscale, .Signed_Out: msg = v.has_app || v.state == .Signed_Out ? .Off_Ts : .No_Ts
+		case .Port_Busy: msg = .Busy
+		case .Failed:    msg = .Failed
+		}
+		y = para(dl, pstr(loc, msg), px, y, min(pw, 440), 13, th.text_secondary) + 10
+		if msg == .Off_Ts && v.has_app || msg == .No_Ts {
+			lbl := pstr(loc, msg == .No_Ts ? .Get_Ts : .Open_Ts)
+			v.ts_r = Rect{px, y, measure_text(lbl, 12.5, .Regular) + 28, 30}
+			draw_ff_button(dl, v.ts_r, lbl, .Outline, th, .Compact, hot(v.ts_r, mx, my, live), false, false)
+			y += 44
+		}
+	} else {
+		side := f32(0)
+		if v.qr_side > 0 {
+			m := max(f32(3), f32(int(196 / f32(v.qr_side + 8)))) // whole pixels, so every module is square
+			side = m * f32(v.qr_side + 8)
+			// Black on white in every theme: that is what cameras read.
+			draw_rect(dl, Rect{px, y, side, side}, Color{1, 1, 1, 1}, 10)
+			for r in 0 ..< v.qr_side do for c := 0; c < v.qr_side; {
+				if v.qr[r * v.qr_side + c] == 0 {
+					c += 1
+					continue
+				}
+				n := 1
+				for c + n < v.qr_side && v.qr[r * v.qr_side + c + n] != 0 do n += 1
+				draw_rect(dl, Rect{px + f32(c + 4) * m, y + f32(r + 4) * m, f32(n) * m, m}, Color{0, 0, 0, 1})
+				c += n
+			}
+		}
+		tx, tw := px + side + 24, pw - side - 24
+		ty := para(dl, pstr(loc, .Scan), tx, y + 6, tw, 13.5, th.text) + 8
+		ty = para(dl, pstr(loc, v.tailnet ? .Once : .Same), tx, ty, tw, 12.5, th.text_muted) + 14
+		if len(v.link) > 0 {
+			done := v.copied_at != {} && time.duration_seconds(time.tick_since(v.copied_at)) < 1.6
+			if done do diri_os_request_render_after(1700)
+			lbl := pstr(loc, done ? .Copied : .Copy)
+			v.copy_r = Rect{tx, ty, max(measure_text(pstr(loc, .Copy), 12.5, .Regular), measure_text(pstr(loc, .Copied), 12.5, .Regular)) + 28, 30}
+			draw_ff_button(dl, v.copy_r, lbl, .Outline, th, .Compact, hot(v.copy_r, mx, my, live), false, false)
+			ty += 30
+		}
+		y = max(y + side, ty) + 24
+	}
+
+	draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+	y += 12
+	tr_ := Rect{px, y + 5, min(pw - 60, measure_text(pstr(loc, .Each), 13.5, .Regular) + 4), 20}
+	draw_text_ellipsized(dl, pstr(loc, .Each), px, tr_, pw - 60, 13.5, th.text, .Regular)
+	tip(tr_, pstr(loc, .Tip_Each), "", 9300, !live)
+	v.each_r = Rect{px + pw - 34, y + 5, 34, 20}
+	draw_settings_switch(dl, v.each_r, v.tailnet, hot(v.each_r, mx, my, live), th)
+	y += 44
+
+	if v.tailnet {
+		if len(v.devices) == 0 do return
+		draw_text_ellipsized(dl, pstr(loc, .Paired), px, Rect{px, y, pw, 18}, pw, 12, th.text_muted, .Regular)
+		y += 26
+		for d, i in v.devices {
+			if i >= PHONE_SET_ROWS || y + 34 > pane.y + pane.h do break
+			lbl := pstr(loc, .Remove)
+			bw := measure_text(lbl, 12, .Regular) + 20
+			v.remove_r[i] = Rect{px + pw - bw, y, bw, 24}
+			draw_text_ellipsized(dl, len(d.name) > 0 ? d.name : d.id, px, Rect{px, y + 2, pw - bw - 12, 20}, pw - bw - 12, 13, th.text, .Regular)
+			draw_ff_button(dl, v.remove_r[i], lbl, .Ghost, th, .Compact, hot(v.remove_r[i], mx, my, live), false, false)
+			y += 32
+		}
+	} else if v.state == .On {
+		lbl := pstr(loc, v.confirm ? .Reset_Sure : .Reset)
+		v.reset_r = Rect{px, y, min(pw, measure_text(lbl, 12.5, .Regular) + 28), 30}
+		draw_ff_button(dl, v.reset_r, lbl, .Outline, th, .Compact, hot(v.reset_r, mx, my, live), false, false)
+		if !v.confirm do tip(v.reset_r, pstr(loc, .Tip_Reset), "", 9301, !live)
+	}
+}
+
+phone_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
+	v := &g_phone_set
+	armed := v.confirm
+	v.confirm = false
+	switch {
+	case rect_contains(v.on_r, x, y) && v.on_r.w > 0:
+		v.enabled = !v.enabled // shown at once; the daemon's answer confirms
+		v.state = .Starting
+		_ = daemon_client_write_line(&app.client, v.enabled ? `{"op":"phone_set","enabled":true}` : `{"op":"phone_set","enabled":false}`)
+	case rect_contains(v.each_r, x, y) && v.each_r.w > 0:
+		v.tailnet = !v.tailnet
+		_ = daemon_client_write_line(&app.client, v.tailnet ? `{"op":"phone_set","tailnet":true}` : `{"op":"phone_set","tailnet":false}`)
+	case rect_contains(v.copy_r, x, y) && v.copy_r.w > 0:
+		diri_os_clipboard_set(raw_data(v.link), i32(len(v.link)))
+		v.copied_at = time.tick_now()
+	case rect_contains(v.ts_r, x, y) && v.ts_r.w > 0:
+		diri_os_open_url(v.has_app ? "file:///Applications/Tailscale.app" : "https://tailscale.com/download")
+	case rect_contains(v.reset_r, x, y) && v.reset_r.w > 0:
+		if armed do _ = daemon_client_write_line(&app.client, `{"op":"phone_rotate"}`)
+		else do v.confirm = true
+	case:
+		for r, i in v.remove_r do if r.w > 0 && i < len(v.devices) && rect_contains(r, x, y) {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"op":"phone_remove_device","id":`)
+			json_write_str(&sb, v.devices[i].id)
+			strings.write_byte(&sb, '}')
+			_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+@(test)
+test_phone_settings_strings_complete :: proc(t: ^testing.T) {
+	for l in Locale do for s in Pstr do testing.expect(t, len(pstr(l, s)) > 0)
+}

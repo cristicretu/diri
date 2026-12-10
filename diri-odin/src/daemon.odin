@@ -13,6 +13,7 @@ Daemon_Client_Conn :: struct {
 	rx_buf:   [dynamic]u8,
 	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet
 	out_dead: bool,
+	is_app:   bool, // said hello: the Diri app, not an MCP or command-line client
 }
 
 Daemon_Tool_Step_Ref :: struct {
@@ -249,6 +250,7 @@ daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
 	// Never removes clients here (callers may be iterating them); daemon_out_reap closes the
 	// dead ones at the end of the loop turn.
 	for &c in d.clients do _ = daemon_send_line(c.fd, line)
+	phone_on_broadcast(d, line) // phone_net.odin
 }
 
 daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
@@ -1666,6 +1668,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 
+	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
+		phone_daemon_op(d, client_fd, op, obj)
+
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
 	}
@@ -2462,6 +2467,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	defer dlife_end(&d)
 	if !dterm_service_start(sock_path, state_path) do dlog("terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
 	defer dterm_service_stop(false)
+	phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
+	defer phone_stop()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
@@ -2518,6 +2525,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			nfds += 1
 		}
 
+		phone_slot: i32 = -1
+		if pfd := phone_daemon_fd(); pfd >= 0 && nfds < 128 { // phone_net.odin
+			phone_slot = nfds
+			poll_fds[nfds] = pfd
+			nfds += 1
+		}
+
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
@@ -2536,6 +2550,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
 			}
 		}
+
+		if phone_slot >= 0 && poll_ready[phone_slot] != 0 do phone_daemon_tick(&d)
 
 		// 2. Drain client commands
 		ci := 0
