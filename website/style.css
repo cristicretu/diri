@@ -51,8 +51,11 @@ img { max-width: 100%; }
 .site-header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 28px; height: 64px; }
 .site-header::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(50% - 50vw); background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: blur(20px) saturate(1.4); border-bottom: 1px solid transparent; transition: border-color 160ms ease; }
 .site-header.scrolled::before, .guide-page .site-header::before { border-color: var(--line); }
-.wordmark { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
-.site-nav { display: flex; gap: 24px; }
+.wordmark { display: inline-flex; align-items: baseline; gap: 7px; font-size: 17px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; }
+/* The mark is a letter: it stands on the same line as the name and the menu. */
+.wordmark .brand-mark { width: 15px; height: 18px; }
+.site-nav { display: flex; gap: 24px; line-height: 24px; }
+.site-header > .site-nav { translate: 0 1px; }
 .site-nav a, .github-link { font-size: 14px; color: var(--body); transition: color 140ms ease; }
 .site-nav a[aria-current] { color: var(--ink); }
 .header-actions { display: flex; align-items: center; gap: 20px; margin-left: auto; }
