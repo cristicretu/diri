@@ -683,15 +683,38 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 	}
 }
 
-// Whether thread `i` is listed under `p`. A parent that isn't listed, or was settled or snoozed
-// while its child wasn't, doesn't take the child along: it stands in its own section instead.
+// Whether thread `i` is listed under `p`. A settled or snoozed parent keeps a child that has been
+// quiet since: putting a finished job away puts its helpers away too. A child that works, asks
+// something or finished something later, and one brought back by hand, stands in its own section,
+// and so does one whose own child does.
 @(private = "file")
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
 	if app.agents[i].dup_hidden do return false
 	ps := c.section[p]
 	if ps == .Hidden do return false
-	if ps == .Settled || ps == .Snoozed do return c.section[i] == ps
+	if (ps != .Settled && ps != .Snoozed) || c.section[i] == ps do return true
+	v, _ := ui_view_get(&app.ui_view, agent_id(&app.agents[p]))
+	return sbg_quiet_since(app, i, ps == .Settled ? v.settled_at : v.snoozed_at, 0)
+}
+
+@(private = "file")
+sbg_quiet_since :: proc(app: ^App_State, i: int, at: i64, depth: int) -> bool {
+	c := &app.sbg
+	a := &app.agents[i]
+	if a.pinned || a.is_thinking || a.needs_attention do return false
+	#partial switch resolve_agent_status(a) {
+	case .Awaiting_Input, .Plan_Ready: return false
+	}
+	if max(c.sort_key[i], a.status_completed_at, a.status_failed_at) > at do return false
+	if v, ok := ui_view_get(&app.ui_view, agent_id(a)); ok && (v.unsettled_at > at || v.woke_at > at) do return false
+	if depth >= 8 do return true
+	id := agent_id(a)
+	for j in 0 ..< app.agent_count {
+		b := &app.agents[j]
+		if j == i || b.archived || b.parent_id_len == 0 || string(b.parent_id_buf[:b.parent_id_len]) != id do continue
+		if c.section[j] != .Settled && c.section[j] != .Snoozed && c.section[j] != .Hidden && !sbg_quiet_since(app, j, at, depth + 1) do return false
+	}
 	return true
 }
 

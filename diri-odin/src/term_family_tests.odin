@@ -209,7 +209,7 @@ test_fam_app_applies_the_terminal_list :: proc(t: ^testing.T) {
 agent_parent_id_for_test :: proc(a: ^Agent_Thread) -> string {return string(a.parent_id_buf[:a.parent_id_len])}
 
 @(test)
-test_fam_settled_parent_keeps_children_listed :: proc(t: ^testing.T) {
+test_fam_settled_parent_takes_quiet_children :: proc(t: ^testing.T) {
 	app := fam_app_make()
 	defer fam_app_free(app)
 	now := diri_now_unix()
@@ -222,8 +222,18 @@ test_fam_settled_parent_keeps_children_listed :: proc(t: ^testing.T) {
 	sbg_settle(app, p)
 	sbg_rebuild(app, now)
 	testing.expect_value(t, app.sbg.section[p], Sbg_Section.Settled)
-	testing.expect_value(t, app.sbg.section[c], Sbg_Section.Active)
-	testing.expect(t, depth_of(app, c) == 0 && depth_of(app, g) == 1, "still listed, with its own child")
+	testing.expect(t, depth_of(app, c) == 1 && depth_of(app, g) == 2, "quiet helpers are put away with it")
+	app.agents[g].is_thinking = true
+	sbg_rebuild(app, now)
+	testing.expect(t, depth_of(app, c) == 0 && depth_of(app, g) == 1, "a working one stays listed, under its own parent")
+	app.agents[g].is_thinking = false
+	app.agents[c].needs_attention = true
+	sbg_rebuild(app, now)
+	testing.expect_value(t, depth_of(app, c), 0)
+	app.agents[c].needs_attention = false
+	app.agents[c].sort_ts = now + 60 // finished a turn since
+	sbg_rebuild(app, now)
+	testing.expect(t, depth_of(app, c) == 0 && app.sbg.section[c] == .Active)
 	sbg_unsettle(app, p)
 	sbg_rebuild(app, now)
 	testing.expect_value(t, depth_of(app, c), 1)
