@@ -14,7 +14,7 @@ import "core:strings"
 //               restart means for the sessions, Restart, Later
 //   Restarting  Restart was clicked; one line until the app quits
 //   Failed      the app is still here UN_FAIL_AFTER later
-//   Back        the updated app: "Updated", then gone
+//   Back        the updated app: "Updated", gone after UN_BACK_FOR or a click
 //
 // The note opens by itself once per update version, then only from the entry. It goes back into the
 // entry on Later or after UN_OPEN_FOR with the window in front, and the update installs on quit.
@@ -69,6 +69,7 @@ Un_Hit :: enum {
 	Entry,
 	Restart,
 	Later,
+	Dismiss, // a click anywhere on "Updated"
 }
 
 Update_Note :: struct {
@@ -189,11 +190,7 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
 			return UN_OPEN_FOR, false
 		}
 		return left(n, in_.now, UN_FAIL_AFTER), false
-	case .Back:
-		if !in_.key || in_.hover {
-			n.since = in_.now
-			return 0, false
-		}
+	case .Back: // nothing to decide: gone on time, whatever window is in front
 		if due(n, in_.now, UN_BACK_FOR) {
 			un_enter(n, .None, in_.now)
 			return n.ver_len > 0 ? 0.5 : 0, false
@@ -211,6 +208,8 @@ un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f32) {
 	case .Open, .Failed:
 		if hit == .Restart do un_enter(n, .Restarting, now)
 		if hit == .Later do un_enter(n, .Small, now)
+	case .Back:
+		if hit == .Dismiss do un_enter(n, .None, now)
 	}
 }
 
@@ -636,6 +635,8 @@ un_hit :: proc(x, y: f32) -> Un_Hit {
 	case .Open, .Failed:
 		if rect_contains(n.restart_r, x, y) do return .Restart
 		if rect_contains(n.later_r, x, y) do return .Later
+	case .Back:
+		if n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
 	}
 	return .None
 }
@@ -645,7 +646,7 @@ update_note_mouse_down :: proc(app: ^App_State, sidebar_shown: bool, x, y: f32) 
 	n := &g_un
 	if app.beh.overlay_count > 0 || n.vis.value <= 0 do return false
 	hit := un_hit(x, y)
-	if hit == .Entry && !sidebar_shown do return false
+	if (hit == .Entry || hit == .Dismiss) && !sidebar_shown do return false
 	if hit != .None {
 		n.press = hit
 		n.press_sp.target = 1

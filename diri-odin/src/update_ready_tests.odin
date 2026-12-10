@@ -187,3 +187,22 @@ test_update_note_back_without_a_daemon :: proc(t: ^testing.T) {
 	testing.expect_value(t, n.phase, Un_Phase.None)
 	testing.expect(t, !n.back_due)
 }
+
+// Another app in front, or the pointer resting on it: "Updated" still goes on time. A click sends it
+// away at once.
+@(test)
+test_update_note_back_always_leaves :: proc(t: ^testing.T) {
+	n := Update_Note{back_due = true}
+	in_ := un_t_in("", 0)
+	in_.key = false
+	in_.hover = true
+	wake, _ := un_step(&n, in_)
+	testing.expect(t, n.phase == .Back && wake > 0)
+	_ = un_t_run(&n, in_, 0, UN_BACK_FOR + 0.2)
+	testing.expect_value(t, n.phase, Un_Phase.None)
+
+	c := Update_Note{back_due = true}
+	_, _ = un_step(&c, in_)
+	un_act(&c, .Dismiss, 1)
+	testing.expect_value(t, c.phase, Un_Phase.None)
+}
