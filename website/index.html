@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Diri: one app for all your coding agents</title>
-  <meta name="description" content="Run Claude Code, Codex, Gemini and other coding agents side by side on your Mac, and answer them from your iPhone. Free and open source.">
+  <meta name="description" content="Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/">
   <meta property="og:type" content="website">
@@ -15,7 +15,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://diri.sh/">
   <meta property="og:title" content="One app for all your coding agents">
-  <meta property="og:description" content="Run Claude Code, Codex, Gemini and other coding agents side by side on your Mac, and answer them from your iPhone. Free and open source.">
+  <meta property="og:description" content="Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.">
   <meta property="og:image" content="https://diri.sh/assets/social-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <meta property="og:image:alt" content="The Diri window on a Mac, with the same session open on an iPhone.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="One app for all your coding agents">
-  <meta name="twitter:description" content="Run Claude Code, Codex, Gemini and other coding agents side by side on your Mac, and answer them from your iPhone. Free and open source.">
+  <meta name="twitter:description" content="Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.">
   <meta name="twitter:image" content="https://diri.sh/assets/social-card.jpg">
   <meta name="twitter:image:alt" content="The Diri window on a Mac, with the same session open on an iPhone.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
@@ -46,7 +46,7 @@
       "@id": "https://diri.sh/#webpage",
       "url": "https://diri.sh/",
       "name": "Diri: one app for all your coding agents",
-      "description": "Run Claude Code, Codex, Gemini and other coding agents side by side on your Mac, and answer them from your iPhone. Free and open source.",
+      "description": "Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.",
       "isPartOf": {
         "@id": "https://diri.sh/#website"
       },
@@ -66,7 +66,7 @@
       "@id": "https://diri.sh/#app",
       "name": "Diri",
       "url": "https://diri.sh/",
-      "description": "Run Claude Code, Codex, Gemini and other coding agents side by side on your Mac, and answer them from your iPhone. Free and open source.",
+      "description": "Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": [
         "macOS",
@@ -109,7 +109,7 @@
           "name": "Is Diri free?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. It is free and open source under AGPL-3.0. You sign in to each agent with the account you already have."
+            "text": "Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account."
           }
         },
         {
@@ -117,7 +117,7 @@
           "name": "Which agents work with it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Any other command line agent runs in a terminal session."
+            "text": "Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal."
           }
         },
         {
@@ -125,7 +125,7 @@
           "name": "What happens when I close Diri?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Your agents keep working. Open Diri again and every session is where you left it. Restarting the Mac stops them, and you can pick up the same conversation afterwards."
+            "text": "Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up."
           }
         },
         {
@@ -133,7 +133,7 @@
           "name": "How does the iPhone app reach my Mac?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Through Tailscale, which connects your own devices privately. Nothing goes through a Diri server. Scan the code in Settings on the Mac once and the phone stays paired."
+            "text": "Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it."
           }
         },
         {
@@ -141,15 +141,15 @@
           "name": "Does Diri see my code or prompts?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Sessions, notes and history stay on your Mac. Diri sends anonymous usage counts and crash reports, never prompts, output, file names or project names, and one switch turns that off."
+            "text": "No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings."
           }
         },
         {
           "@type": "Question",
-          "name": "What do I need?",
+          "name": "What do I need to run it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A Mac with Apple silicon and macOS 14 or newer. The iPhone app is a public beta. Intel Macs and Linux can use Diri 1.0."
+            "text": "A Mac with Apple silicon and macOS 14 or newer. The iPhone app is in public beta. If you’re on an Intel Mac or Linux, use Diri 1.0."
           }
         }
       ]
@@ -174,7 +174,7 @@
     <main id="main">
       <section class="intro" aria-labelledby="page-title">
         <h1 id="page-title">One app for all your coding agents</h1>
-        <p>Run Claude Code, Codex, Gemini and others side by side on your Mac. Answer them from your iPhone.</p>
+        <p>Diri runs Claude Code, Codex, Gemini and others side by side on your Mac. When one needs you, you can answer from your iPhone.</p>
         <div class="intro-actions">
           <a id="download-primary" class="button primary" href="https://github.com/cristicretu/diri/releases/latest"><span class="button-label">Download for macOS</span></a>
           <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
@@ -197,37 +197,37 @@
       </section>
 
       <section class="feature" id="features" aria-labelledby="feature-phone">
-        <div class="feature-copy"><h2 id="feature-phone">Answer from your iPhone</h2><p>See every session, allow a command, answer a question or start something new. The phone talks to your own Mac, with no server in between.</p></div>
+        <div class="feature-copy"><h2 id="feature-phone">Answer from your iPhone</h2><p>Agents stop and wait when they need permission. You can give it from wherever you are, or start something new. The app connects to your own Mac over Tailscale.</p></div>
         <div class="phones">
-          <figure><div class="phone"><picture><source srcset="/assets/app/phone-sessions-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-sessions-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="The session list on an iPhone, grouped by project. Two sessions need an answer."></picture></div><figcaption>Every session, with the ones that need you</figcaption></figure>
-          <figure><div class="phone"><picture><source srcset="/assets/app/phone-approve-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-approve-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="An approval on an iPhone: Claude asks to run a database command on staging, with Deny and Allow once."></picture></div><figcaption>Allow a command, or say why not</figcaption></figure>
-          <figure><div class="phone"><picture><source srcset="/assets/app/phone-ask-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-ask-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="A question on an iPhone: which photos should dim in dark mode, with three answers."></picture></div><figcaption>Answer a question in one tap</figcaption></figure>
+          <figure><div class="phone"><picture><source srcset="/assets/app/phone-sessions-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-sessions-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="The session list on an iPhone, grouped by project. Two sessions need an answer."></picture></div><figcaption>Amber means it’s waiting for you</figcaption></figure>
+          <figure><div class="phone"><picture><source srcset="/assets/app/phone-approve-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-approve-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="An approval on an iPhone: Claude asks to run a database command on staging, with Deny and Allow once."></picture></div><figcaption>Read the command before you allow it</figcaption></figure>
+          <figure><div class="phone"><picture><source srcset="/assets/app/phone-ask-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/phone-ask-dark.webp" width="780" height="1696" loading="lazy" decoding="async" alt="A question on an iPhone: which photos should dim in dark mode, with three answers."></picture></div><figcaption>Pick an answer or type your own</figcaption></figure>
         </div>
       </section>
 
       <section class="feature" aria-labelledby="feature-terminals">
-        <div class="feature-copy"><h2 id="feature-terminals">Chats and real terminals</h2><p>Talk to an agent in a chat, or run its own command line app in a terminal. Put any of them next to each other.</p></div>
+        <div class="feature-copy"><h2 id="feature-terminals">Chats and real terminals</h2><p>Use Diri’s own chat, or open Claude Code in a terminal the way you always have. Both fit in the same window.</p></div>
         <div class="mac split"><picture><source srcset="/assets/app/mac-split-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-split-dark.webp" width="2720" height="1700" loading="lazy" decoding="async" alt="Claude Code fixing a Linux build in a terminal, next to a chat where Claude and Codex work on a cart total."></picture></div>
       </section>
 
       <section class="rows" aria-label="Working with several agents">
-        <section class="row" aria-labelledby="feature-tag"><div class="row-copy"><h3 id="feature-tag">Bring in a second agent</h3><p>Type @ and a name. It reads the same chat, does its part and answers there.</p></div><div class="mac tag"><picture><source srcset="/assets/app/mac-tag-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-tag-dark.webp" width="2000" height="1360" loading="lazy" decoding="async" alt="A chat where Codex reviews Claude’s change and Claude fixes what it found."></picture></div></section>
-        <section class="row" aria-labelledby="feature-split"><div class="row-copy"><h3 id="feature-split">Let one agent run several</h3><p>Ask it to split the work. It starts the sessions, waits for them and puts the pieces together.</p></div><div class="mac fan"><picture><source srcset="/assets/app/mac-fan-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-fan-dark.webp" width="2000" height="1360" loading="lazy" decoding="async" alt="Claude started three sessions for search, sync and settings. They sit under it in the sidebar."></picture></div></section>
-        <section class="row" aria-labelledby="feature-notes"><div class="row-copy"><h3 id="feature-notes">Keep the plan beside the work</h3><p>Notes hold checklists, tables and code. You and your agents edit the same page.</p></div><div class="mac note"><picture><source srcset="/assets/app/mac-note-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-note-dark.webp" width="2720" height="1700" loading="lazy" decoding="async" alt="A launch checklist open next to the chat it belongs to."></picture></div></section>
+        <section class="row" aria-labelledby="feature-tag"><div class="row-copy"><h3 id="feature-tag">Get a second opinion</h3><p>Type @Codex in a chat with Claude, and Codex reads the conversation and replies in it. Here it found a rounding bug that Claude had missed.</p></div><div class="mac tag"><picture><source srcset="/assets/app/mac-tag-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-tag-dark.webp" width="2000" height="1360" loading="lazy" decoding="async" alt="A chat where Codex reviews Claude’s change and Claude fixes what it found."></picture></div></section>
+        <section class="row" aria-labelledby="feature-split"><div class="row-copy"><h3 id="feature-split">Split up a big job</h3><p>Just ask. The agent starts a session for each part and checks the results when they finish. You can open any of them while they work.</p></div><div class="mac fan"><picture><source srcset="/assets/app/mac-fan-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-fan-dark.webp" width="2000" height="1360" loading="lazy" decoding="async" alt="Claude started three sessions for search, sync and settings. They sit under it in the sidebar."></picture></div></section>
+        <section class="row" aria-labelledby="feature-notes"><div class="row-copy"><h3 id="feature-notes">Notes next to the chat</h3><p>Keep the checklist where the work is happening. Agents can read a note too, and tick things off as they go.</p></div><div class="mac note"><picture><source srcset="/assets/app/mac-note-light.webp" media="(prefers-color-scheme: light)"><img src="/assets/app/mac-note-dark.webp" width="2720" height="1700" loading="lazy" decoding="async" alt="A launch checklist open next to the chat it belongs to."></picture></div></section>
       </section>
 
       <section class="more" aria-labelledby="more-title">
         <h2 id="more-title">Also in Diri</h2>
-        <dl><div><dt>Every change, line by line</dt><dd>Read the diff beside the chat: the last turn, what isn’t committed, or the whole branch.</dd></div><div><dt>Your servers too</dt><dd>Run a session on any machine you reach over SSH. It keeps going when your Mac sleeps.</dd></div><div><dt>Schedules and events</dt><dd>Start an agent every morning, on a repeating check, or when a webhook arrives.</dd></div><div><dt>Quit whenever you like</dt><dd>Agents keep running when you close Diri, and while it updates.</dd></div><div><dt>A browser next to the chat</dt><dd>Open the page an agent is building in a pane beside it.</dd></div><div><dt>Apps on your Mac</dt><dd>Let an agent see, click and type in the apps you allow.</dd></div><div><dt>Find anything</dt><dd>⌘K searches sessions, messages, commands and past conversations.</dd></div><div><dt>What it costs</dt><dd>Today’s spend and tokens sit at the bottom of the sidebar.</dd></div><div><dt>Every past conversation</dt><dd>Pick up old Claude Code and Codex chats, including ones started outside Diri.</dd></div></dl>
+        <dl><div><dt>See what changed</dt><dd>The diff opens beside the chat. Look at the last turn, or everything on the branch.</dd></div><div><dt>Remote machines</dt><dd>If you can SSH into it, you can run agents on it. They carry on while your Mac sleeps.</dd></div><div><dt>Schedules</dt><dd>Have an agent start every morning at 9, or whenever a webhook comes in.</dd></div><div><dt>Safe to quit</dt><dd>Closing Diri doesn’t stop your agents. Updating it doesn’t either.</dd></div><div><dt>Built-in browser</dt><dd>Open localhost right next to the chat that’s changing it.</dd></div><div><dt>Computer use</dt><dd>Agents can click and type in your Mac apps, but only the ones you allow.</dd></div><div><dt>Search</dt><dd>Press ⌘K to find a session, a command, or something you said weeks ago.</dd></div><div><dt>Usage</dt><dd>An estimate of today’s cost sits at the bottom of the sidebar.</dd></div><div><dt>Old conversations</dt><dd>Diri opens past Claude Code and Codex chats, even the ones you had in another terminal.</dd></div></dl>
       </section>
 
       <section class="faq" id="faq" aria-labelledby="faq-title">
         <h2 id="faq-title">Questions</h2>
-        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes. It is free and open source under AGPL-3.0. You sign in to each agent with the account you already have.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Any other command line agent runs in a terminal session.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Your agents keep working. Open Diri again and every session is where you left it. Restarting the Mac stops them, and you can pick up the same conversation afterwards.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Through Tailscale, which connects your own devices privately. Nothing goes through a Diri server. Scan the code in Settings on the Mac once and the phone stays paired.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions, notes and history stay on your Mac. Diri sends anonymous usage counts and crash reports, never prompts, output, file names or project names, and one switch turns that off.</p></details><details><summary>What do I need?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with Apple silicon and macOS 14 or newer. The iPhone app is a public beta. Intel Macs and Linux can use Diri 1.0.</p></details></div>
+        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with Apple silicon and macOS 14 or newer. The iPhone app is in public beta. If you’re on an Intel Mac or Linux, use Diri 1.0.</p></details></div>
       </section>
 
       <section class="closing" aria-labelledby="closing-title">
-        <h2 id="closing-title">Try it on your next task</h2>
+        <h2 id="closing-title">Download Diri</h2>
         <div class="intro-actions">
           <a class="button primary" href="https://github.com/cristicretu/diri/releases/latest">Download for macOS</a>
           <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>

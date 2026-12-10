@@ -147,7 +147,7 @@ async function buildAgents(outputs, cards, entries) {
   // Index: every agent with the facts that differ between them.
   const yes = v => v ? 'Yes' : '—';
   const resumeLabel = { exact: 'Exact', session: 'Per session', latest: 'Latest', none: '—' };
-  const md = `diri runs ${agents.length} terminal coding agents out of the box, plus any other command you point it at. Every one gets live status, notifications, its own worktree and the review panel. The table shows where they differ. [Supported agents](/docs/agents/) in the docs explains each column.
+  const md = `diri runs ${agents.length} terminal coding agents, plus any other command you give it. Every one gets live status, notifications, its own worktree and the review panel. The table shows where they differ. [Supported agents](/docs/agents/) in the docs explains each column.
 
 | Agent | Status | Resume | Fork | Starts other agents |
 | --- | --- | --- | --- | --- |
@@ -157,7 +157,7 @@ Missing yours? Any terminal agent runs in diri as a plain session, and a short J
 `;
   const { html } = await render(md);
   const grid = `<ul class="agent-grid">${agents.map(a => `<li><a href="/agents/${a.id}/">${agentLogo(a, 'sm')}<span>${esc(a.name)}</span></a></li>`).join('')}</ul>`;
-  const description = `Every coding agent diri runs out of the box, from Claude Code and Codex to Gemini, Copilot and OpenCode, and what diri adds to each.`;
+  const description = `Every coding agent diri knows how to run, from Claude Code and Codex to Gemini, Copilot and OpenCode, and what diri adds to each.`;
   outputs.set('agents/index.html', article({
     url: '/agents/', title: 'Every agent, side by side', docTitle: 'Supported coding agents · Diri', description, eyebrow: 'Agents',
     lead: `Claude Code, Codex, Cursor, Gemini and ${agents.length - 4} more, with the CLIs and accounts you already have.`,
