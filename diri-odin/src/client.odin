@@ -41,6 +41,7 @@ Daemon_Client :: struct {
 	last_line_delta:    bool, // the last applied line only appended streamed text (client_pump.odin)
 	terms_line:         string, // the daemon's last terminal list (term_family_app.odin)
 	terms_version:      u32,
+	phone_rows:         [dynamic]string, // what a phone did to rows this app owns (phone_app.odin)
 }
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
@@ -323,6 +324,14 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.roster_version += 1
 			return true
 		}
+
+	case "phone_state", "phone_changed": // phone_settings.odin
+		phone_settings_event(ev, obj)
+		return true
+
+	case "phone_row": // phone_app.odin
+		phone_app_queue(c, trimmed)
+		return true
 
 	case "open_tool_tab":
 		kind := json_obj_str(obj, "kind", "")

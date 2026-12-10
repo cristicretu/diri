@@ -240,6 +240,7 @@ Term_Session :: struct {
 	open_argv:           []string, // what the first start runs instead of a login shell (open_handler.odin)
 	inj:                 Term_Inject_State, // what the agent was started with (term_inject.odin)
 	row_working:         bool, // last turn state seen by the sidebar row (term_family_app.odin)
+	sb_gen:              u32, // history rows were trimmed or erased: their numbers shifted (phone_term.odin)
 }
 
 tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
@@ -1229,6 +1230,7 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
 				for &line in ts.sb_lines do delete(line)
 				clear(&ts.sb_lines)
 				ts.scroll_offset = 0
+				ts.sb_gen += 1
 			}
 		}
 	case 'K': // EL

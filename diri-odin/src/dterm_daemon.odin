@@ -78,6 +78,7 @@ Dterm :: struct {
 	d1_sid:     string,   // that session's id there
 	d1_off:     u64,      // its output up to here is on the screen
 	fam:        Dterm_Fam, // parent, status, activity, messages (dterm_family.odin)
+	ph:         Phone_Term, // phone_term.odin
 }
 
 Dterm_Service :: struct {
@@ -266,6 +267,7 @@ dt_note_output :: proc(t: ^Dterm) {
 	t.unsaved = true
 	t.out_ms = now
 	fam_on_output(t) // dterm_family.odin; also for sessions in 1.0's holder
+	phone_term_output(t) // phone_term.odin
 }
 
 dterm_save_all :: proc() {
@@ -601,10 +603,14 @@ dt_handle_frames :: proc(t: ^Dterm) {
 				append(&t.tin, ..payload)
 				dt_flush_input(t)
 				fam_on_input(t, payload)
+				phone_term_mac_input(t) // phone_term.odin
 				if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
 			}
 		case .Resize:
-			if c, r, ok2 := dterm_read_u16_pair(payload); ok2 do dt_resize(t, c, r)
+			if c, r, ok2 := dterm_read_u16_pair(payload); ok2 {
+				phone_term_mac_resize(t) // phone_term.odin
+				dt_resize(t, c, r)
+			}
 		case .Close:
 			remove_range(&t.rx, 0, used)
 			dt_end(t)
@@ -725,6 +731,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	}
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
+	phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	dt_send_snapshot(t)
@@ -989,6 +996,7 @@ dt_child_ended :: proc(t: ^Dterm) {
 	c := code
 	dt_send(t, .Exit, ([^]u8)(&c)[:4])
 	g_dterm.index_dirty = true
+	phone_term_changed(t) // phone_term.odin
 }
 
 // ── Thread ────────────────────────────────────────────────────────────────────
@@ -1052,6 +1060,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 		}
 		if len(pending) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
 		if len(g_dterm_reap) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
+		timeout = phone_term_timeout(now, timeout) // phone_term.odin
 		_ = posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), timeout)
 
 		// wake pipe: drain
@@ -1165,6 +1174,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 			if t.unsaved && now >= dt_save_due(t) do dt_save_snapshot(t)
 		}
 		fam_pump() // requests from the daemon's main thread, and the list it publishes
+		phone_term_tick(now) // phone_term.odin: requests from phones, and status for their list
 		if g_dterm.index_dirty do dt_write_index()
 		ri := 0
 		for ri < len(g_dterm_reap) {
@@ -1195,7 +1205,7 @@ dterm_int_end :: proc(t: ^Dterm) {dt_end(t)}
 dterm_int_wake :: proc() {dt_wake()}
 
 // A terminal started without the app: it runs at once, and the app attaches when its tab is shown.
-dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string) -> (t: ^Dterm, why: string) {
+dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string, cols := 96, rows := 30) -> (t: ^Dterm, why: string) {
 	if len(g_dterm.terms) >= DTERM_MAX do return nil, fmt.tprintf("%d terminals are already open", DTERM_MAX)
 	t = new(Dterm)
 	t.id = strings.clone(id)
@@ -1205,7 +1215,7 @@ dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string) -
 	t.meta = strings.clone(meta)
 	t.created = diri_now_unix()
 	t.conn = -1
-	t.ts = term_session_create(96, 30)
+	t.ts = term_session_create(cols, rows)
 	if !dt_spawn(t, cwd) {
 		term_session_destroy(t.ts)
 		t.ts = nil
@@ -1434,4 +1444,44 @@ dterm_handoff_adopt :: proc(root: json.Object, adopt_fd: proc(fd: int) -> i32) {
 			exit_code = i32(json_obj_int(o, "exit_code", 0)),
 		})
 	}
+}
+
+// ── For phones (phone_term.odin) ─────────────────────────────────────────────
+// Terminal thread only, except phone_dterm_wake.
+
+phone_dterm_wake :: proc() {
+	if g_dterm.started do dt_wake()
+}
+
+phone_dterm_find :: proc(id: string) -> ^Dterm {
+	return dt_find(id)
+}
+
+phone_dterm_input :: proc(t: ^Dterm, bytes: []u8) {
+	if t.d1 != nil && !t.d1.owns do d1h_focus(t, true)
+	append(&t.tin, ..bytes)
+	dt_flush_input(t)
+	fam_on_input(t, bytes)
+	if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
+}
+
+phone_dterm_resize :: proc(t: ^Dterm, cols, rows: int) {
+	dt_resize(t, cols, rows)
+	dt_flush(t)
+}
+
+// What attaching does for a terminal restored from disk: the note, then the shell or agent again.
+phone_dterm_start :: proc(t: ^Dterm) -> bool {
+	if t.running || t.exited do return false
+	if d1h_start(t, t.d1_sid) {
+		delete(t.restore_note)
+		t.restore_note = ""
+		g_dterm.index_dirty = true
+		return true
+	}
+	if len(t.restore_note) > 0 do dt_mark_restored(t)
+	cwd := len(t.cwd) > 0 && os.exists(t.cwd) ? t.cwd : t.launch_cwd
+	if !dt_spawn(t, cwd) do return false
+	g_dterm.index_dirty = true
+	return true
 }

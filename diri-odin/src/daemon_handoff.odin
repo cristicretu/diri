@@ -124,6 +124,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		hx_write(sb, c.rx_buf[:])
 		strings.write_string(sb, `,"tx":`)
 		hx_write(sb, c.tx[:])
+		if c.is_app do strings.write_string(sb, `,"app":true`)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"jobs":[`)
@@ -187,6 +188,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 	strings.write_byte(sb, ']')
 	handoff_write_closed(d, sb)
 	dterm_handoff_write(sb, &g_dterm_handoff_fds) // dterm_daemon.odin: terminal masters + saved screens
+	phone_handoff_write(sb) // phone_net.odin
 	strings.write_byte(sb, '}')
 }
 
@@ -390,6 +392,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 
 	if fd := handoff_adopt_fd(json_obj_int(root, "listen_fd", -1)); fd >= 0 do d.listen_fd = fd
 	dterm_handoff_adopt(root, handoff_adopt_fd) // dterm_daemon.odin: terminals keep running
+	phone_handoff_adopt(root) // phone_net.odin
 	if known do d.next_seq = i64(json_obj_int(root, "next_seq", 0))
 
 	if cv, ok := root["clients"].(json.Array); ok {
@@ -397,7 +400,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			o := v.(json.Object) or_continue
 			fd := handoff_adopt_fd(json_obj_int(o, "fd", -1))
 			if fd < 0 do continue
-			c := Daemon_Client_Conn{fd = fd}
+			c := Daemon_Client_Conn{fd = fd, is_app = json_obj_bool(o, "app", false)}
 			if known {
 				hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
 				hx_read(json_obj_str(o, "tx", ""), &c.tx)
@@ -592,6 +595,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		// newer build, so switch to it. Apps run from elsewhere (dev builds) never trigger this.
 		build := json_obj_str(obj, "build", "")
 		exe := json_obj_str(obj, "exe", "")
+		if ci := daemon_client_index(d, client_fd); ci >= 0 do d.clients[ci].is_app = true
 		if len(build) > 0 && build != d.build_id && len(exe) > 0 && exe == d.exe_path {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
 				dlog("automatic upgrade failed: %s", err)

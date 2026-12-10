@@ -1,10 +1,76 @@
 package diri
 
 import "base:runtime"
+import "core:c"
 import "core:os"
+import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+
+// ── Starting a command ───────────────────────────────────────────────────────
+// os.process_start forks this (many-threaded) process. When the command can't start, e.g. its folder
+// was deleted, the fork calls exit(), which runs AppKit's exit handlers in a half-copied process and
+// crashes: a macOS crash report for the app, though the app was fine. The fork also inherits whatever
+// another thread just opened, and a program holding a copy of a pipe keeps its reader waiting.
+// posix_spawn has neither problem. Same arguments and results.
+
+foreign import proc_libc "system:c"
+
+@(default_calling_convention = "c", private = "file")
+foreign proc_libc {
+	posix_spawn_file_actions_addopen :: proc(fa: rawptr, fd: c.int, path: cstring, oflag: c.int, mode: posix.mode_t) -> c.int ---
+	posix_spawn_file_actions_addchdir_np :: proc(fa: rawptr, path: cstring) -> c.int ---
+}
+
+@(private = "file")
+PROC_SPAWN_FLAGS :: c.short(0x4000 when ODIN_OS == .Darwin else 0) // POSIX_SPAWN_CLOEXEC_DEFAULT
+
+proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error) {
+	if len(desc.command) == 0 do return {}, .Invalid_Path
+	exe := desc.command[0]
+	if strings.index_byte(exe, '/') < 0 {
+		found := ""
+		path := os.get_env("PATH", context.temp_allocator)
+		for dir in strings.split_iterator(&path, ":") {
+			if len(dir) == 0 do continue
+			full := strings.concatenate({dir, "/", exe}, context.temp_allocator)
+			if os.is_file(full) && posix.access(strings.clone_to_cstring(full, context.temp_allocator), {.X_OK}) == .OK {
+				found = full
+				break
+			}
+		}
+		if len(found) == 0 do return {}, .Not_Exist
+		exe = found
+	}
+	argv := make([]cstring, len(desc.command) + 1, context.temp_allocator)
+	for a, i in desc.command do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+	env := posix.environ
+	if desc.env != nil {
+		cenv := make([]cstring, len(desc.env) + 1, context.temp_allocator)
+		for e, i in desc.env do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
+		env = raw_data(cenv)
+	}
+	fa: [256]u8 // opaque posix_spawn_file_actions_t
+	at: [512]u8 // opaque posix_spawnattr_t
+	posix_spawn_file_actions_init(&fa)
+	defer posix_spawn_file_actions_destroy(&fa)
+	posix_spawnattr_init(&at)
+	defer posix_spawnattr_destroy(&at)
+	posix_spawnattr_setflags(&at, PROC_SPAWN_FLAGS)
+	for f, i in ([3]^os.File{desc.stdin, desc.stdout, desc.stderr}) {
+		if f != nil do posix_spawn_file_actions_adddup2(&fa, c.int(os.fd(f)), c.int(i))
+		else do posix_spawn_file_actions_addopen(&fa, c.int(i), "/dev/null", c.int(2), 0) // O_RDWR
+	}
+	if len(desc.working_dir) > 0 do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(desc.working_dir, context.temp_allocator))
+	pid: posix.pid_t
+	if r := posix.posix_spawn(&pid, strings.clone_to_cstring(exe, context.temp_allocator), &fa, &at, raw_data(argv), env); r != .NONE {
+		return {}, os.Platform_Error(r)
+	}
+	process, _ = os.process_open(int(pid))
+	process.pid = int(pid)
+	return process, nil
+}
 
 // ── Running a command and capturing its output, without spinning ─────────────
 // core:os's process_exec waits for output by polling both pipes with a zero timeout in a loop, so
@@ -35,7 +101,7 @@ proc_exec :: proc(
 		d := desc
 		d.stdout = stdout_w
 		d.stderr = stderr_w
-		process = os.process_start(d) or_return
+		process = proc_start(d) or_return
 	}
 
 	out_b := make([dynamic]byte, allocator)
@@ -105,4 +171,15 @@ proc_exec_test_cpu_ms :: proc() -> f64 {
 	ts: posix.timespec
 	posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)
 	return f64(ts.tv_sec) * 1000 + f64(ts.tv_nsec) / 1e6
+}
+
+@(test)
+test_proc_start_failures_are_errors :: proc(t: ^testing.T) {
+	_, _, _, e1 := proc_exec(os.Process_Desc{command = {"/bin/echo", "x"}, working_dir = "/nonexistent-folder-for-diri"}, context.temp_allocator)
+	testing.expect(t, e1 != nil, "a folder that is gone")
+	_, _, _, e2 := proc_exec(os.Process_Desc{command = {"no-such-program-for-diri"}}, context.temp_allocator)
+	testing.expect(t, e2 != nil, "a program that isn't installed")
+	_, out, _, e3 := proc_exec(os.Process_Desc{command = {"sh", "-c", "pwd; echo $A; ls /dev/fd | wc -l"}, working_dir = "/usr", env = {"A=b", "PATH=/usr/bin:/bin"}}, context.temp_allocator)
+	testing.expect_value(t, e3, nil)
+	testing.expect(t, strings.has_prefix(string(out), "/usr\nb\n"), string(out))
 }

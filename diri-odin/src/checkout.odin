@@ -76,7 +76,6 @@ checkout_is_safe_branch_name :: proc(br: string) -> bool {
 	return true
 }
 
-@(private = "file")
 checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_allocator) -> (git_dir: string, common_dir: string, ok: bool) {
 	clean := strings.trim_right(strings.trim_space(repo_path), "/")
 	if len(clean) == 0 do return "", "", false

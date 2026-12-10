@@ -1171,7 +1171,7 @@ voice_speak_via_external_blocking :: proc(
 		if len(voice_id) > 0 {
 			append(&cmd, "--voice", voice_id)
 		}
-		proc_handle, serr := os.process_start(os.Process_Desc{
+		proc_handle, serr := proc_start(os.Process_Desc{
 			command = cmd[:],
 			stdin   = r_pipe,
 		})
@@ -1189,7 +1189,7 @@ voice_speak_via_external_blocking :: proc(
 		if len(strings.trim_space(custom_cmd)) == 0 do return false
 		r_pipe, w_pipe, perr := os.pipe()
 		if perr != nil do return false
-		proc_handle, serr := os.process_start(os.Process_Desc{
+		proc_handle, serr := proc_start(os.Process_Desc{
 			command = {"/bin/sh", "-c", custom_cmd},
 			stdin   = r_pipe,
 		})

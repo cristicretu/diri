@@ -12,7 +12,7 @@ import "core:sync"
 import "core:time"
 
 SETTINGS_TAB_HOSTS :: 6
-SETTINGS_TAB_COUNT :: 8
+SETTINGS_TAB_COUNT :: 9
 
 // Rail position of a settings tab: Accounts sits under Usage (accounts_view.odin), Hosts above About.
 settings_nav_pos :: proc(tab: int) -> int {
@@ -20,8 +20,9 @@ settings_nav_pos :: proc(tab: int) -> int {
 	case SETTINGS_TAB_ACCOUNTS: return 3
 	case 3: return 4
 	case 4: return 5
-	case 5: return 7
+	case 5: return 8
 	case 6: return 6
+	case SETTINGS_TAB_PHONE: return 7 // phone_settings.odin
 	}
 	return tab
 }

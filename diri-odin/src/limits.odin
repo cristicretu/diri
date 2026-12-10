@@ -725,7 +725,7 @@ limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string
 		os.close(in_r); os.close(in_w)
 		return "", false
 	}
-	p, perr := os.process_start(os.Process_Desc{
+	p, perr := proc_start(os.Process_Desc{
 		working_dir = diri_ensure_data_dir(),
 		command     = argv,
 		env         = env,

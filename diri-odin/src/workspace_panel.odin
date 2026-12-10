@@ -732,12 +732,12 @@ workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State)
 workspace_open_in_editor :: proc(app_name, editor_id, cwd: string) {
 	if len(cwd) == 0 do return
 	if len(app_name) > 0 && len(workspace_find_app_bundle(app_name)) > 0 {
-		_, _ = os.process_start(os.Process_Desc{command = {"/usr/bin/open", "-a", app_name, cwd}})
+		_, _ = proc_start(os.Process_Desc{command = {"/usr/bin/open", "-a", app_name, cwd}})
 	} else {
 		for e in EDITOR_CATALOG {
 			if e.id != editor_id do continue
 			if bin := workspace_find_bin(e.cli); len(bin) > 0 {
-				_, _ = os.process_start(os.Process_Desc{command = {bin, cwd}})
+				_, _ = proc_start(os.Process_Desc{command = {bin, cwd}})
 				break
 			}
 		}
@@ -875,7 +875,7 @@ pr_meta_bg_done :: proc "c" (_: rawptr) {
 
 workspace_open_in_finder :: proc(cwd: string) {
 	if len(cwd) == 0 do return
-	_, _ = os.process_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
+	_, _ = proc_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
 }
 
 // ── Automated Workspace & Diri 1.0 Artifact Capture Proofs ─────────────────────

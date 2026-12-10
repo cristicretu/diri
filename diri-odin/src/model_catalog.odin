@@ -678,7 +678,7 @@ models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, timeo
 		os.close(out_f)
 		return "", false
 	}
-	h, serr := os.process_start(os.Process_Desc{command = cmd, working_dir = cwd, stdin = in_r, stdout = out_f})
+	h, serr := proc_start(os.Process_Desc{command = cmd, working_dir = cwd, stdin = in_r, stdout = out_f})
 	os.close(in_r)
 	os.close(out_f)
 	if serr != nil {

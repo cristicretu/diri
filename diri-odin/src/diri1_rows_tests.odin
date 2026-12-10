@@ -440,7 +440,7 @@ test_d1_remote_session_resumes_on_its_host :: proc(t: ^testing.T) {
 
 	// 1.0's helper still runs it there. Not run a second time unless the person says so.
 	d1t_exec(fmt.tprintf("%s/bin/holder", home), "#!/bin/sh\n\"$1\" 300 & echo $! >\"$2\"; wait\n")
-	holder, herr := os.process_start({command = {"/bin/sh", fmt.tprintf("%s/bin/holder", home), "/bin/sleep", fmt.tprintf("%s/agent.pid", home), "__holder"}})
+	holder, herr := proc_start({command = {"/bin/sh", fmt.tprintf("%s/bin/holder", home), "/bin/sleep", fmt.tprintf("%s/agent.pid", home), "__holder"}})
 	testing.expect(t, herr == nil)
 	pid := ""
 	for _ in 0 ..< 200 {

@@ -199,6 +199,18 @@ fam_load_dropped :: proc(root: json.Object) {
 	for v in arr do if s, ok := v.(json.String); ok && len(s) > 0 do append(&g_fam.closed, strings.clone(s))
 }
 
+// Ends a terminal for good. The app drops its row, now or at its next launch.
+fam_close :: proc(t: ^Dterm) {
+	if len(g_fam.closed) >= FAM_CLOSED_KEEP {
+		delete(g_fam.closed[0])
+		ordered_remove(&g_fam.closed, 0)
+	}
+	append(&g_fam.closed, strings.clone(t.id))
+	g_fam.dirty = true
+	g_dterm.index_dirty = true
+	dterm_int_end(t)
+}
+
 fam_service_start :: proc() {
 	_ = term_home_dir() // cached before the terminal thread reads it
 	g_fam.base = dterm_now_ms()
@@ -298,7 +310,6 @@ fam_retry_plain :: proc(t: ^Dterm) -> bool {
 
 // ── Status ───────────────────────────────────────────────────────────────────
 
-@(private = "file")
 fam_sec :: proc(ms: i64) -> f32 {
 	return f32(f64(ms - g_fam.base) / 1000.0) + 1
 }
@@ -311,7 +322,6 @@ fam_agent :: proc(t: ^Dterm) -> Tui_Agent_Kind {
 	return .Shell
 }
 
-@(private = "file")
 fam_eval :: proc(t: ^Dterm, now: i64) {
 	f := &t.fam
 	ts := t.ts
@@ -343,6 +353,7 @@ fam_eval :: proc(t: ^Dterm, now: i64) {
 		g_fam.dirty = true
 	}
 	if f.status != prev || f.blocked != prev_blocked do g_fam.dirty = true
+	if f.status != prev do phone_term_status(t) // phone_term.odin
 	if f.sent_ms > 0 && now - f.sent_ms > FAM_EXPECT_MS {
 		f.sent_ms = 0
 		g_fam.dirty = true
@@ -856,14 +867,7 @@ fam_request :: proc(o: json.Object) -> string {
 	case "term_close":
 		t := dterm_int_find(id)
 		if t == nil do return fam_err("no such terminal")
-		if len(g_fam.closed) >= FAM_CLOSED_KEEP {
-			delete(g_fam.closed[0])
-			ordered_remove(&g_fam.closed, 0)
-		}
-		append(&g_fam.closed, strings.clone(id))
-		g_fam.dirty = true
-		g_dterm.index_dirty = true
-		dterm_int_end(t)
+		fam_close(t)
 		return `{"ok":true}`
 
 	case "term_read":
