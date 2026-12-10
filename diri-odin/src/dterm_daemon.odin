@@ -565,7 +565,10 @@ dt_handle_frames :: proc(t: ^Dterm) {
 				if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
 			}
 		case .Resize:
-			if c, r, ok2 := dterm_read_u16_pair(payload); ok2 do dt_resize(t, c, r)
+			if c, r, ok2 := dterm_read_u16_pair(payload); ok2 {
+				phone_term_mac_resize(t) // phone_term.odin
+				dt_resize(t, c, r)
+			}
 		case .Close:
 			remove_range(&t.rx, 0, used)
 			dt_end(t)
@@ -662,6 +665,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	}
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
+	phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	dt_send_snapshot(t)

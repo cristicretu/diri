@@ -141,6 +141,13 @@ phone_term_mac_input :: proc(t: ^Dterm) {
 	phone_term_changed(t)
 }
 
+// The Mac chose a size of its own: nothing to hand back any more.
+phone_term_mac_resize :: proc(t: ^Dterm) {
+	if t.ph.mac_cols == 0 do return
+	t.ph.mac_cols, t.ph.mac_rows = 0, 0
+	phone_term_changed(t)
+}
+
 phone_term_timeout :: proc(now: i64, timeout: i32) -> i32 {
 	if !phone_running() do return timeout
 	out := timeout
@@ -640,6 +647,7 @@ Phone_Remote :: struct {
 	exit_code: int,
 	sync_ms:   i64,
 	stop:      bool,
+	fed:       bool, // the host has sent its screen
 }
 
 @(private = "file")
@@ -753,6 +761,7 @@ remote_thread :: proc(rt: ^Phone_Remote) {
 			n := diri_fd_read_nonblock(rt.fd, &buf[0], i32(len(buf)))
 			if n > 0 {
 				term_feed(rt.ts, buf[:n], 0)
+				rt.fed = true
 				total += int(n)
 				got = true
 				continue
@@ -816,12 +825,12 @@ phone_remote_do :: proc(q: ^Phone_Term_Req) -> bool {
 	if rt == nil do return true // not found
 	defer remote_release(rt)
 	q.found, q.ok = true, true
-	if q.grid != nil && q.start { // a first frame with something on it, when the host is quick
-		for _ in 0 ..< 30 {
+	if q.grid != nil || q.history != nil { // just attached: its screen is on the way
+		for _ in 0 ..< 60 {
 			sync.mutex_lock(&rt.mu)
-			blank := rt.ts.primary.cur_x == 0 && rt.ts.primary.cur_y == 0 && !rt.ts.use_alt && !rt.exited
+			ready := rt.fed || rt.exited
 			sync.mutex_unlock(&rt.mu)
-			if !blank || sync.atomic_load(&g_phone.stopping) do break
+			if ready || sync.atomic_load(&g_phone.stopping) do break
 			diri_sleep_ms(50)
 		}
 	}

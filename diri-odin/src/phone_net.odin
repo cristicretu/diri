@@ -207,6 +207,9 @@ phone_config_save :: proc() {
 
 phone_boot :: proc(d: ^Daemon) {
 	if len(d.state_path) == 0 do return
+	if _, loop := phone_loopback_port(); loop { // a scratch daemon's tests never reach a real host either
+		if v, ok := os.lookup_env("DIRI_PHONE_SSH", context.temp_allocator); ok && len(g_remote_cfg.ssh_path) == 0 do g_remote_cfg.ssh_path = strings.clone(v)
+	}
 	phone_config_load(d.state_path)
 	if g_phone_cfg.enabled do _ = phone_start(d)
 	else do phone_awake_end()
@@ -803,13 +806,11 @@ phone_still_admitted :: proc(c: ^Phone_Conn, r: ^Phone_Request) -> bool {
 // 1.0 runs `caffeinate -i -w <pid>` while phone access is on, so a Mac left at home stays
 // reachable. Same here, only while the gateway really serves.
 
-g_phone_no_caffeinate: bool // tests
-
 phone_awake_tick :: proc() {
 	s := &g_phone
 	want := sync.atomic_load(&s.state) == .On && !sync.atomic_load(&s.stopping)
-	if _, loop := phone_loopback_port(); loop do want = false
-	if want && s.caff_pid == 0 && !g_phone_no_caffeinate {
+	if _, loop := phone_loopback_port(); loop do if _, asked := os.lookup_env("DIRI_PHONE_AWAKE", context.temp_allocator); !asked do want = false
+	if want && s.caff_pid == 0 {
 		argv := [5]cstring{"/usr/bin/caffeinate", "-i", "-w", fmt.ctprintf("%d", diri_getpid()), nil}
 		o, e: i32
 		if diri_proc_spawn_argv(&argv[0], "", &s.caff_pid, &o, &e) != 0 {

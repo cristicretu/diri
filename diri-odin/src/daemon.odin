@@ -926,6 +926,12 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 			// Steer immediately supersedes the running turn!
 			_ = daemon_supersede_active_job(d, th.id)
 		}
+		// Opened empty (from a phone): still called after its model, so the first message names it.
+		if len(th.messages) == 0 && len(prompt) > 0 && th.title == model_spec_by_id(th.model_id).short {
+			is_new_thread = true
+			delete(th.title)
+			th.title = clean_provisional_title(prompt, context.allocator)
+		}
 	}
 
 	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread)

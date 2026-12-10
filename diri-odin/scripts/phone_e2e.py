@@ -13,8 +13,10 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -22,6 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import daemon_handoff_e2e as H
+import dterm_e2e as T
 
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys, time
@@ -45,6 +48,7 @@ content = json.loads(first)["message"]["content"]
 text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
 out({"type": "system", "subtype": "init", "session_id": "s-%d" % os.getpid()})
 out({"type": "stream_event", "event": {"type": "message_start"}})
+if "voice check" in text: time.sleep(8)
 if "SLOW" in text:
     for i in range(400): delta("word%d " % i); time.sleep(0.02)
 elif "APPROVE" in text:
@@ -64,6 +68,7 @@ elif "DEMO" in text:
     delta("Moved the retry into the client and added a test.\n\n- `fetchWithRetry` now waits **1 s, 2 s, 4 s**\n- the test covers a dropped connection\n\n```ts\nawait fetchWithRetry(url, { tries: 3 })\n```\n")
 else:
     delta("You said: "); time.sleep(0.05); delta(text.strip().split("\n")[-1])
+    if "thanks" in text: delta(" (%d)" % os.getpid())
 out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "s"})
 '''
 
@@ -210,10 +215,11 @@ class Scene(H.Env):
         kw.setdefault("cwd", self.repo)
         return self.phone("POST", "/api/spawn", kw)
 
-    def note(self, nid="note-1", title="Release plan", body="Ship on Thursday.\n\n- [ ] tag the build\n- [x] write the notes\n\n## After\n\nWatch the logs."):
+    def note(self, nid="note-1", title="Release plan"):
         d = os.path.join(self.home, ".diri-odin", "notes")
         os.makedirs(d, exist_ok=True)
-        blocks = [{"id": "b-1", "kind": "paragraph", "text": "Ship on Thursday."}, {"id": "b-2", "kind": "todo", "text": "tag the build"}]
+        blocks = [{"id": "b-1", "kind": "paragraph", "text": "Ship on Thursday."}, {"id": "b-2", "kind": "todo", "text": "tag the build"},
+                  {"id": "b-3", "kind": "heading_2", "text": "After"}, {"id": "b-4", "kind": "paragraph", "text": "Watch the logs for an hour."}]
         json.dump({"id": nid, "title": title, "version": 1, "created_at": int(time.time()), "updated_at": int(time.time()), "blocks": blocks}, open(os.path.join(d, nid + ".json"), "w"))
 
 
@@ -518,7 +524,152 @@ def t_idle(env):
     return "%.2f s CPU in 20 s with two idle streams; memory %+d KB over 3000 requests" % (used, r1 - r0)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_handoff, t_hostile, t_slow, t_idle]
+def t_settings(env):
+    """The Settings page's requests, and waiting for Diri 1.0 to let go of the port."""
+    env.env["DIRI_PHONE_AWAKE"] = "1"
+    awake = lambda: subprocess.run(["pgrep", "-P", str(env.proc.pid), "caffeinate"], capture_output=True, text=True).stdout.split()
+    busy = socket.socket()
+    busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    busy.bind(("127.0.0.1", env.port)); busy.listen(1)
+    env.start(env.bins[0])
+    c = H.Client(env.sock)
+    c.send({"op": "phone_set", "enabled": False})  # no hello: an agent's tool, not the app
+    c.pump(0.5)
+    assert not [e for e in c.events if e.get("ev") == "phone_state"]
+    c.close()
+    c = H.Client(env.sock)
+    c.send({"op": "hello", "app": True})
+
+    def op(**kw):
+        c.pump(0.05)
+        del c.events[:]
+        c.send(kw)
+        c.wait(lambda: any(e.get("ev") == "phone_state" for e in c.events), what=kw["op"])
+        return [e for e in c.events if e.get("ev") == "phone_state"][-1]
+    until(lambda: op(op="phone_state")["state"] == "port_busy", what="seeing the port taken")
+    assert op(op="phone_state")["enabled"] and op(op="phone_state")["link"] == ""  # on, as in 1.0
+    assert not awake()  # nothing to stay awake for yet
+    busy.close()
+    t0 = time.time()
+    c.wait(lambda: any(e.get("ev") == "phone_changed" for e in c.events), what="the page hearing of it")
+    until(env.alive_http, 10, "the takeover")
+    took = time.time() - t0
+    kept = until(awake, what="keeping the Mac awake")
+    assert len(kept) == 1
+    st = op(op="phone_state")
+    assert st["state"] == "on" and st["link"] == "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), st["state"]
+    ev = env.phone.stream("/api/events")
+    until(lambda: ev.of("ready"), what="events")
+    new = op(op="phone_rotate")["link"].split("token=")[1]
+    assert new != env.token
+    until(lambda: ev.closed, 5, "the old stream ending")
+    assert env.phone.raw("GET", "/api/sessions")[0] == 401
+    env.phone.token = new
+    env.phone.rows()
+    c.close()
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    assert awake() == kept, (awake(), kept)  # the same one, not a second
+    c = H.Client(env.sock)
+    c.send({"op": "hello", "app": True})
+    off = op(op="phone_set", enabled=False)
+    until(lambda: not awake(), 5, "letting the Mac sleep")
+    assert off["state"] == "off" and not off["enabled"] and off["link"] == "" and not env.alive_http()
+    c.close()
+    env.proc.terminate(); env.proc.wait(10)
+    env.start(env.bins[0])
+    time.sleep(1)
+    assert not env.alive_http(), "came back on by itself"
+    c = H.Client(env.sock)
+    c.send({"op": "hello", "app": True})
+    op(op="phone_set", enabled=True)
+    until(env.alive_http, 10, "turning on")
+    env.phone.rows()
+    return "port taken over in %.1f s" % took
+
+
+FAKE_SSH = r'''#!/bin/sh
+# No network: drops ssh's options and runs the command here, with a HOME of its own.
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-p|-l|-i|-F|-J) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+done
+host="$1"; shift
+[ "$host" = box ] || { echo "ssh: no route to $host" >&2; exit 255; }
+HOME=@HOME@; export HOME; cd "$HOME"
+exec /bin/sh -c "$*"
+'''
+
+
+def t_host(env):
+    """A session on another machine, over a fake ssh and the real helper."""
+    far = os.path.join("/tmp", "dphh%d" % os.getpid())  # short: the helper's socket path has to fit
+    os.makedirs(os.path.join(far, "work", "api"))
+    ssh = os.path.join(far, "ssh")
+    open(ssh, "w").write(FAKE_SSH.replace("@HOME@", far)); os.chmod(ssh, 0o755)
+    env.env["DIRI_PHONE_SSH"] = ssh
+    json.dump({"hosts": [{"name": "box", "target": "box"}, {"name": "gone", "target": "gone"}]}, open(os.path.join(env.home, ".diri-odin", "hosts.json"), "w"))
+    env.up()
+    p = env.phone
+    sid = None
+    try:
+        hosts = p("GET", "/api/hosts")["hosts"]
+        assert len(hosts) == 2, hosts
+        d = p("GET", "/api/directories?host=box&path=~/work")
+        assert [e["name"] for e in d["entries"]] == ["api"], d
+        assert any(a["kind"] == "shell" for a in p("GET", "/api/agents?host=box")["agents"])
+        t0 = time.time()
+        p("GET", "/api/directories?host=gone&path=~", want=502)
+        s = p("POST", "/api/spawn", {"kind": "shell", "cwd": far + "/work", "host": "box"})
+        sid = s["id"]
+        assert p.row(sid) and s.get("host") == "box", s
+        st = p.stream("/api/session/%s/stream" % sid)
+        until(lambda: st.of("snapshot"), 20, what="snapshot")
+        p("POST", "/api/session/%s/resize" % sid, {"cols": 50, "rows": 18})
+        p("POST", "/api/session/%s/input" % sid, {"data": b64("echo far-$((6*7)); pwd\r"), "id": "r1"})
+        p("POST", "/api/session/%s/input" % sid, {"data": b64("echo far-$((6*7)); pwd\r"), "id": "r1"})
+        t = until(lambda: (lambda t: t if "\nfar-42" in t else None)(p("GET", "/api/session/%s/screen" % sid)["text"]), 20, what="the host's answer")
+        assert t.count("\nfar-42") == 1 and "dphh" in t, t
+        assert p("GET", "/api/session/%s/grid" % sid)["cols"] == 50
+        p("GET", "/api/session/%s/diff" % sid, want=404)
+        st.close()
+        time.sleep(7)  # let go of; the session keeps running there
+        assert "\nfar-42" in p("GET", "/api/session/%s/screen" % sid)["text"]
+    finally:
+        if sid: p("POST", "/api/session/%s/kill" % sid, {})
+        time.sleep(1)
+        shutil.rmtree(far, ignore_errors=True)
+    until(lambda: p.row(sid) is None or p.row(sid).get("archivedAt"), what="closed")
+
+
+def t_mac(env):
+    """The same terminal open on the Mac and the phone: sizes, and typing on either."""
+    env.up()
+    p = env.phone
+    sid = env.spawn(kind="shell")["id"]
+    m = T.Term(env, sid, cwd=env.repo, cols=120, rows=40)
+    size = lambda: (lambda g: (g["cols"], g["rows"]))(p("GET", "/api/session/%s/grid" % sid))
+    until(lambda: size() == (120, 40), what="the Mac's size")
+    p("POST", "/api/session/%s/resize" % sid, {"cols": 48, "rows": 20})
+    until(lambda: size() == (48, 20), what="the phone's size")
+    p("POST", "/api/session/%s/input" % sid, {"data": b64("echo from-phone\r"), "id": "m1"})
+    m.wait_data("from-phone")
+    p("POST", "/api/session/%s/refit" % sid, {})
+    until(lambda: size() == (120, 40), what="the hand-back")
+    p("POST", "/api/session/%s/resize" % sid, {"cols": 48, "rows": 20})
+    m.type("echo from-mac\r")  # typing on the Mac takes the size back
+    until(lambda: size() == (120, 40), what="the Mac's size after typing")
+    until(lambda: "\nfrom-mac" in p("GET", "/api/session/%s/screen" % sid)["text"], what="the Mac's typing")
+    p("POST", "/api/session/%s/resize" % sid, {"cols": 48, "rows": 20})
+    m.send(T.RESIZE, struct.pack("<HH", 100, 30))  # the Mac's window changed meanwhile
+    until(lambda: size() == (100, 30), what="the Mac's new size")
+    p("POST", "/api/session/%s/refit" % sid, {})
+    time.sleep(0.2)
+    assert size() == (100, 30), size()
+    m.close()
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_host, t_idle]
 
 
 def serve(env):
@@ -527,10 +678,12 @@ def serve(env):
     p = env.phone
     ids = {}
     ids["shell"] = env.spawn(kind="shell", title="Dev server")["id"]
-    p("POST", "/api/session/%s/send" % ids["shell"], {"text": "for c in 31 32 33 34 35 36; do printf '\\033[%sm  color %s  \\033[0m\\n' $c $c; done; seq 1 1500 | tail -5", "submit": True})
+    until(lambda: "$" in p("GET", "/api/session/%s/screen" % ids["shell"])["text"], what="the prompt")
+    p("POST", "/api/session/%s/send" % ids["shell"], {"text": "seq 1 1500 | sed 's|^|request |'; for c in 31 32 33 34 35 36; do printf '\\033[%sm  color %s  \\033[0m\\n' $c $c; done", "submit": True})
     ids["chat"] = env.spawn(kind="claude-code", prompt="DEMO Move the retry logic into the client", title="Retry in the client")["id"]
     ids["approval"] = env.spawn(kind="claude-code", prompt="APPROVE the cleanup", permMode="ask", title="Clean the build")["id"]
     ids["ask"] = env.spawn(kind="claude-code", prompt="ASK about the button", title="Button color")["id"]
+    ids["slow"] = env.spawn(kind="claude-code", prompt="hello", title="Long answer")["id"]
     ids["note"] = "note-1"
     json.dump({"url": "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), "cwd": env.repo, "pid": env.proc.pid, "ids": ids}, open(os.path.join(env.root, "scene.json"), "w"))
     print("serving; scene in", os.path.join(env.root, "scene.json"), flush=True)

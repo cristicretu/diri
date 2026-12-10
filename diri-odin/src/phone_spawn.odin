@@ -520,6 +520,10 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 		phone_chat_line(d, strings.to_string(sb))
 	}
 	if prompt && len(q.title) > 0 {
+		for &tj in d.title_jobs do if tj.thread_id == q.id { // this one is named already
+			delete(tj.thread_id)
+			tj.thread_id = ""
+		}
 		sb = strings.builder_make(context.temp_allocator)
 		strings.write_string(&sb, `{"op":"set_thread_flags","thread_id":`)
 		phone_json_str(&sb, q.id)
