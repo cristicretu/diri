@@ -35,12 +35,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSCameraUsageDescription: Scan the private pairing code shown in Diri on your Mac.
         NSLocalNetworkUsageDescription: Connect to Diri on your Mac to control your coding sessions.
-        NSMicrophoneUsageDescription: Voice mode listens for your reply to an agent and transcribes it on this iPhone.
-        NSSpeechRecognitionUsageDescription: Voice mode turns what you say into a message for your agent. Recognition runs on this iPhone.
-        # Voice mode keeps reading turns aloud and listening with the screen
-        # locked; the microphone engine is what keeps the app alive meanwhile.
-        UIBackgroundModes:
-          - audio
+        NSMicrophoneUsageDescription: Dictation turns what you say into a message. It is transcribed on this iPhone.
+        NSSpeechRecognitionUsageDescription: Dictation turns what you say into a message. Recognition runs on this iPhone.
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:

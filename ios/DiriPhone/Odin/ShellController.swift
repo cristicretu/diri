@@ -67,6 +67,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         cover.accessibilityLabel = "Close sidebar"
         cover.accessibilityTraits = .button
         header.onSidebar = { [weak self] in self?.toggleSidebar() }
+        header.onCrumb = { [weak self] in
+            Haptics.play(.pick)
+            self?.open($0)
+        }
         header.onChanges = { [weak self] in self?.showChanges() }
 
         pan.delegate = self
@@ -232,7 +236,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         } else { .new(newCount) }
         if next != shown { show(next) }
 
-        header.project.text = session.map { model.project(of: $0) }
+        header.crumbs = session.map { session in
+            [SheetHeader.Crumb(name: model.project(of: session), opens: .new(project: session.projectID))]
+                + model.ancestors(of: session).map { .init(name: $0.displayTitle, opens: .session($0.id)) }
+        } ?? []
         header.title.text = session?.displayTitle
         header.hasSession = session != nil
         header.hasChanges = session.map { !$0.isNote } ?? false
@@ -360,28 +367,36 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 }
 
-/// Project › title, with the sidebar button on the left and the changed files
-/// on the right.
+/// Where this session is, as on the Mac: its project, the sessions it was
+/// started from, its title. Each step but the last opens. The sidebar button
+/// is on the left, the changed files on the right.
 @MainActor
 final class SheetHeader: UIView {
-    let project = UILabel(Odin.font(13.5), Odin.Ink.muted)
+    struct Crumb: Equatable {
+        var name: String
+        var opens: SidebarController.Destination
+    }
+
     let title = UILabel(Odin.font(13.5), Odin.Ink.text)
     let more = OdinButton(.dots, 16, label: "Session options")
     var onSidebar: () -> Void = {}
     var onChanges: () -> Void = {}
+    var onCrumb: (SidebarController.Destination) -> Void = { _ in }
+    /// Outermost first.
+    var crumbs: [Crumb] = [] { didSet { if crumbs != oldValue { build() } } }
     var safeTop: CGFloat = 0
     var hasSession = false
     var hasChanges = false
     private let toggle = OdinButton(.layoutLeft, 16, label: "Sessions")
     private let changes = OdinButton(.folder, 16, label: "Changes")
-    private let chevron = UIImageView(image: OdinIcon.chevronRight.image(12))
+    private let folded = OdinButton(.dots, 14, label: "More steps")
+    private var steps: [CrumbButton] = []
+    private var chevrons: [UIImageView] = []
     private let line = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = Odin.Ink.surface1
-        chevron.tintColor = Odin.Ink.muted
-        chevron.contentMode = .center
         line.backgroundColor = Odin.Ink.border
         toggle.onTap = { [weak self] in self?.onSidebar() }
         changes.onTap = { [weak self] in self?.onChanges() }
@@ -389,34 +404,106 @@ final class SheetHeader: UIView {
         toggle.accessibilityIdentifier = "show-sessions"
         changes.accessibilityIdentifier = "open-changes"
         more.accessibilityIdentifier = "session-menu"
+        folded.showsMenuAsPrimaryAction = true
+        folded.tintColor = Odin.Ink.muted
+        folded.accessibilityIdentifier = "crumbs-hidden"
+        folded.opens { [weak self] in
+            UIMenu(children: (self?.crumbs.dropFirst() ?? []).map { crumb in
+                UIAction(title: crumb.name) { _ in self?.onCrumb(crumb.opens) }
+            })
+        }
         title.accessibilityTraits = .header
-        for view in [toggle, project, chevron, title, changes, more, line] as [UIView] { addSubview(view) }
+        for view in [toggle, title, changes, folded, more, line] as [UIView] { addSubview(view) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private func build() {
+        (steps as [UIView] + chevrons).forEach { $0.removeFromSuperview() }
+        steps = crumbs.enumerated().map { index, crumb in
+            let button = CrumbButton(crumb.name)
+            button.accessibilityIdentifier = index == 0 ? "crumb-project" : "crumb-parent"
+            button.accessibilityHint = index == 0 ? "Starts a session here" : "Opens this session"
+            button.onTap = { [weak self] in self?.onCrumb(crumb.opens) }
+            return button
+        }
+        chevrons = crumbs.map { _ in
+            let view = UIImageView(image: OdinIcon.chevronRight.image(12))
+            view.tintColor = Odin.Ink.muted
+            view.contentMode = .center
+            return view
+        }
+        (steps as [UIView] + chevrons).forEach { insertSubview($0, at: 0) }
+        setNeedsLayout()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let height = bounds.height - safeTop, middle = safeTop + height / 2, side: CGFloat = 44
         toggle.frame = CGRect(x: 8, y: middle - side / 2, width: side, height: side)
-        for view in [project, chevron, title, more, line] as [UIView] { view.isHidden = !hasSession }
+        for view in [title, more, line] as [UIView] { view.isHidden = !hasSession }
         changes.isHidden = !hasSession || !hasChanges
         more.frame = CGRect(x: bounds.width - 8 - side, y: middle - side / 2, width: side, height: side)
         changes.frame = more.frame.offsetBy(dx: -side + 4, dy: 0)
-        let end = (changes.isHidden ? more.frame.minX : changes.frame.minX) - 4
-        var x = toggle.frame.maxX + 4
-        project.sizeToFit()
-        // The title matters more than the project: it keeps its room.
-        let room = end - x
-        let projectWidth = min(project.bounds.width, room * 0.34)
-        let line1 = ceil(title.font.lineHeight)
-        project.frame = CGRect(x: x, y: middle - line1 / 2, width: projectWidth, height: line1)
-        x = project.frame.maxX + Odin.pt(4)
-        chevron.frame = CGRect(x: x, y: middle - Odin.pt(6), width: Odin.pt(12), height: Odin.pt(12))
-        x = chevron.frame.maxX + Odin.pt(5)
-        title.frame = CGRect(x: x, y: middle - line1 / 2, width: max(0, end - x), height: line1)
         line.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
+
+        // The title matters more than the way to it: it keeps its room, and
+        // the steps in between fold into a menu when they would take it.
+        let end = (changes.isHidden ? more.frame.minX : changes.frame.minX) - 4, start = toggle.frame.maxX + 4, room = end - start
+        let arrow = Odin.pt(12), gap = Odin.pt(4), between = arrow + gap * 2
+        let widths = steps.enumerated().map { min($0.element.fit, room * ($0.offset == 0 ? 0.34 : 0.28)) }
+        let folds = steps.count > 1 && widths.reduce(0, +) + between * CGFloat(steps.count) > room * 0.62
+        folded.isHidden = !folds || !hasSession
+        var x = start
+        func chevron(_ index: Int) {
+            chevrons[index].frame = CGRect(x: x + gap, y: middle - arrow / 2, width: arrow, height: arrow)
+            x += between
+        }
+        for (index, step) in steps.enumerated() {
+            step.isHidden = folds && index > 0
+            chevrons[index].isHidden = folds && index > 1
+            if folds, index > 1 { continue }
+            if folds, index == 1 {
+                folded.frame = CGRect(x: x - 8, y: middle - side / 2, width: Odin.pt(14) + 16, height: side)
+                x += Odin.pt(14)
+            } else {
+                // The touch area reaches into the space around the words.
+                step.reachSide = gap + 2
+                step.frame = CGRect(x: x, y: middle - side / 2, width: widths[index], height: side)
+                x += widths[index]
+            }
+            chevron(index)
+        }
+        let line1 = ceil(title.font.lineHeight)
+        title.frame = CGRect(x: x, y: middle - line1 / 2, width: max(0, end - x), height: line1)
     }
+}
+
+/// One step of the way: plain words that darken under the finger.
+final class CrumbButton: OdinButton {
+    private let words = UILabel(Odin.font(13.5), Odin.Ink.muted)
+    var reachSide: CGFloat = 0
+
+    init(_ name: String) {
+        super.init(frame: .zero)
+        words.text = name
+        words.isUserInteractionEnabled = false
+        pressedFill = .clear
+        accessibilityLabel = name
+        addSubview(words)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    var fit: CGFloat { ceil(words.intrinsicContentSize.width) }
+    override var isHighlighted: Bool { didSet { words.textColor = isHighlighted ? Odin.Ink.text : Odin.Ink.muted } }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        words.frame = bounds
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -reachSide, dy: 0).contains(point) }
 }
 
 /// What only a terminal on a phone needs.

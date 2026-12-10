@@ -17,7 +17,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var card: (key: String, view: CardView)?
     private var turns: [(id: String, view: TurnView, spacing: CGFloat)] = []
     private let status = UILabel(Odin.font(Odin.body), Odin.Ink.muted, lines: 0)
-    private var voice: UIViewController?
     private var reading: Task<Void, Never>?
     private var keyboard: CGFloat = 0
     private var atEnd = true
@@ -70,7 +69,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             self?.stopping = true
             self?.attempt { try await $0.stop($1) }
         }
-        composer.onVoice = { [weak self] in self?.startVoice() }
         composer.presenter = self
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
 
@@ -306,30 +304,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    private func startVoice() {
-        guard voice == nil, let client = model.client(for: sessionID) else { return }
-        Haptics.play(.light)
-        view.endEditing(true)
-        let host = UIHostingController(rootView: VoicePanel(sessionID: sessionID, client: client) { [weak self] in self?.endVoice() }.environment(model))
-        host.view.backgroundColor = .clear
-        host.sizingOptions = .intrinsicContentSize
-        addChild(host)
-        dock.addSubview(host.view)
-        host.didMove(toParent: self)
-        voice = host
-        composer.isHidden = true
-        animateDock()
-    }
-
-    private func endVoice() {
-        voice?.willMove(toParent: nil)
-        voice?.view.removeFromSuperview()
-        voice?.removeFromParent()
-        voice = nil
-        composer.isHidden = false
-        animateDock()
-    }
-
     // MARK: - Layout
 
     override func viewDidLayoutSubviews() {
@@ -347,16 +321,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             card.frame = CGRect(x: left + inset, y: 0, width: column - inset * 2, height: height)
             top = height + Odin.pt(6)
         }
-        let lower: UIView
-        let height: CGFloat
-        if let voice {
-            lower = voice.view
-            height = voice.view.sizeThatFits(CGSize(width: column, height: view.bounds.height * 0.5)).height
-        } else {
-            lower = composer
-            height = composer.height(column)
-        }
-        lower.frame = CGRect(x: left, y: top, width: column, height: height)
+        let height = composer.height(column)
+        composer.frame = CGRect(x: left, y: top, width: column, height: height)
         let dockHeight = top + height + bottom
         dock.frame = CGRect(x: 0, y: view.bounds.height - dockHeight, width: view.bounds.width, height: dockHeight)
         fade.frame = CGRect(x: 0, y: dock.frame.minY - Odin.pt(32), width: view.bounds.width, height: Odin.pt(32))

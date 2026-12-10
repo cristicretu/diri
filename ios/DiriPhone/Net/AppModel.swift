@@ -34,7 +34,12 @@ final class AppModel {
     private(set) var outcomes: [String: GatewayProbe.Outcome] = [:]
     private(set) var liveGatewayID: String?
 
-    var selectedSessionID: String?
+    var selectedSessionID: String? {
+        didSet { if let oldValue, oldValue != selectedSessionID { notes.left(oldValue) } }
+    }
+    /// Notes are kept on this phone and matched with the Mac's.
+    let notes: NoteStore
+    let icons = ProjectIcons()
     /// `-session <id>`, the companion to `-endpoint`: opens straight into one
     /// session so the detail screen can be driven without a human tapping.
     let initialSessionID: String? = {
@@ -75,15 +80,28 @@ final class AppModel {
         self.store = store
         // `-endpoint <enrolment url>` seeds one gateway without going through
         // the keychain, which is how the simulator gets pointed at a real host.
+        var isSeeded = false
         if let index = CommandLine.arguments.firstIndex(of: "-endpoint"),
            index + 1 < CommandLine.arguments.count,
            let seeded = DiriClient.Endpoint(enrolmentURL: CommandLine.arguments[index + 1])
         {
-            gateways = [Gateway(name: Gateway.provisionalName(for: seeded), endpoint: seeded)]
+            isSeeded = true
+            gateways = [Gateway(id: "endpoint", name: Gateway.provisionalName(for: seeded), endpoint: seeded)]
             persists = false
         } else {
             gateways = GatewayStore.load(from: store)
         }
+        // A seeded launch never touches the person's own notes.
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
+        if CommandLine.arguments.contains("-forgetNotes"), isSeeded { try? FileManager.default.removeItem(at: folder) }
+        notes = NoteStore(directory: folder)
+        notes.reach = { [weak self] id in
+            guard let self, let gateway = id ?? liveGatewayID, outcomes[gateway]?.isReachable == true, let client = clients[gateway] else { return nil }
+            return (gateway, client)
+        }
+        notes.takesNotes = { [weak self] in await self?.known(features: $0)?.contains("notes") }
+        notes.onChange = { [weak self] in self?.rebuild() }
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.active else { return }
@@ -102,6 +120,7 @@ final class AppModel {
 
     private func setGateways(_ list: [Gateway]) {
         gateways = list
+        notes.forget(gatewaysExcept: Set(list.map(\.id)))
         if persists { GatewayStore.save(list, to: store) }
         restart()
     }
@@ -141,6 +160,7 @@ final class AppModel {
         clients = [:]
         probeClients = [:]
         payloads = [:]
+        features = [:] // the Mac may have been updated
         outcomes = [:]
         liveGatewayID = nil
 
@@ -149,6 +169,7 @@ final class AppModel {
             sessions = []
             projectOrder = []
             sessionOwner = [:]
+            features = [:]
             agents = []
             projects = [:]
             host = ""
@@ -182,6 +203,7 @@ final class AppModel {
         if active {
             restart()
         } else {
+            notes.flushAll()
             eventTasks.values.forEach { $0.cancel() }
             eventTasks = [:]
             pollTask?.cancel()
@@ -349,6 +371,27 @@ final class AppModel {
         projects = merged.projects
         sessionOwner = merged.owner
         projectOrder = merged.projectOrder
+        for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
+        addNotes()
+    }
+
+    /// Notes the Mac does not list yet, or cannot be asked about, and words
+    /// it has not seen.
+    private func addNotes() {
+        guard !notes.notes.isEmpty else { return }
+        let places = Dictionary(sessions.enumerated().filter(\.element.isNote).map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for note in notes.notes.values {
+            if let place = places[note.id] {
+                guard note.unsaved else { continue }
+                sessions[place].title = note.session.title
+                sessions[place].updatedAt = note.updatedAt
+                sessions[place].lastSeenAt = note.updatedAt
+            } else {
+                sessions.append(note.session)
+                if let gateway = note.gateway { sessionOwner[note.id] = gateway }
+                if projects[note.projectID] == nil, let name = note.project { projects[note.projectID] = Project(id: note.projectID, name: name) }
+            }
+        }
     }
 
     struct Merged {
@@ -371,7 +414,8 @@ final class AppModel {
                 result.owner[session.id] = gateway.id
                 result.sessions.append(session)
             }
-            for project in payload.projects ?? [] where result.projects[project.id] == nil {
+            for var project in payload.projects ?? [] where result.projects[project.id] == nil {
+                project.gateway = gateway.id
                 result.projects[project.id] = project
             }
             result.projectOrder += payload.sidebar?.projectOrder ?? []
@@ -397,12 +441,16 @@ final class AppModel {
     private var features: [String: Set<String>] = [:]
 
     /// What the Mac that owns `sessionID` (or the live one) can do. Asked once
-    /// per launch; an unreachable Mac is asked again next time.
+    /// each time the app opens; an unreachable Mac is asked again next time.
     func features(for sessionID: String? = nil) async -> Set<String> {
-        guard let gateway = sessionID.flatMap({ sessionOwner[$0] }) ?? liveGatewayID,
-              let client = clients[gateway] else { return [] }
+        guard let gateway = sessionID.flatMap({ sessionOwner[$0] }) ?? liveGatewayID else { return [] }
+        return await known(features: gateway) ?? []
+    }
+
+    /// Nil when that Mac did not answer.
+    private func known(features gateway: String) async -> Set<String>? {
         if let known = features[gateway] { return known }
-        guard let health = try? await client.health() else { return [] }
+        guard let client = clients[gateway], let health = try? await client.health() else { return nil }
         let found = Set(health.features ?? [])
         features[gateway] = found
         return found
@@ -410,6 +458,26 @@ final class AppModel {
 
     func project(of session: SessionRecord) -> String {
         projects[session.projectID]?.displayName ?? (session.cwd as NSString).lastPathComponent
+    }
+
+    /// The tile of a project: what the Mac shows for it, or a letter.
+    func look(of projectID: String) -> ProjectLook {
+        guard let project = projects[projectID] else { return .letter }
+        if let style = project.style {
+            let glyph = style.icon.flatMap { ProjectStyles.glyphs[$0] == nil ? nil : $0 }, color = style.color.flatMap(ProjectStyles.color)
+            if glyph != nil || color != nil { return .style(glyph: glyph, color: color) }
+        }
+        return icons.image(project, from: project.gateway.flatMap { clients[$0] }).map(ProjectLook.picture) ?? .letter
+    }
+
+    /// The sessions this one was started from, outermost first.
+    func ancestors(of session: SessionRecord) -> [SessionRecord] {
+        var found: [SessionRecord] = [], seen = Set([session.id]), next = session.parentID ?? session.parent
+        while let id = next, seen.insert(id).inserted, let parent = self.session(id) {
+            found.insert(parent, at: 0)
+            next = parent.parentID ?? parent.parent
+        }
+        return found
     }
 
     /// Refetches the list of the Mac that owns `sessionID`.
@@ -512,14 +580,21 @@ final class AppModel {
     }
 
     func markSeen(_ id: String) async {
+        if let note = notes.notes[id], note.version == nil { return }
         guard let client = client(for: id) else { return }
         try? await client.markSeen(sessionID: id)
         if let owner = sessionOwner[id] { await refresh(gateway: owner) }
     }
 
     func kill(_ id: String) async throws {
+        if let note = notes.notes[id], note.version == nil {
+            notes.remove(id)
+            rebuild()
+            return
+        }
         guard let client = client(for: id) else { return }
         try await client.kill(sessionID: id)
+        notes.remove(id)
         if let owner = sessionOwner[id] { await refresh(gateway: owner) }
     }
 
@@ -536,16 +611,25 @@ final class AppModel {
         return record
     }
 
-    /// Starts a note on the live gateway's Mac. Notes live in that Mac's
-    /// notes store, so a note always belongs to a local project folder.
-    func spawnNote(title: String, cwd: String) async throws -> SessionRecord {
-        guard let client = liveClient, let live = liveGatewayID else {
-            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+    /// A new note, at once and on this phone: the Mac gets it with its first
+    /// words. Diri 1.0 can only make an empty one itself.
+    func newNote(folder: String?) async throws -> SessionRecord {
+        if let live = liveGatewayID, let client = liveClient, let folder, let able = await known(features: live), able.isEmpty {
+            let record = try await client.spawn(kind: AgentKind.note.id, cwd: folder, prompt: nil)
+            sessionOwner[record.id] = live
+            await refresh(gateway: live)
+            return record
         }
-        let record = try await client.spawn(kind: AgentKind.note.id, cwd: cwd, prompt: nil, title: title)
-        sessionOwner[record.id] = live
-        await refresh(gateway: live)
-        return record
+        let project = liveProjects.first { $0.root == folder }
+        let note = notes.create(folder: folder, projectID: project?.id ?? folder ?? "none",
+                                project: project?.displayName ?? folder.map { ($0 as NSString).lastPathComponent } ?? "No project", gateway: liveGatewayID)
+        return note.session
+    }
+
+    /// Reads a note the Mac lists that is not on this phone yet.
+    func fetchNote(_ id: String) async {
+        if let owner = sessionOwner[id], let row = session(id) { notes.follow(owner, sessions.filter { sessionOwner[$0.id] == owner && ($0.id == row.id || $0.isNote) }) }
+        await notes.sync(id)
     }
 
     /// The live gateway's own projects. A note is spawned there, so only its

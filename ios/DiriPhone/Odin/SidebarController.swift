@@ -4,7 +4,7 @@ import UIKit
 /// shelf at the bottom, and the footer.
 @MainActor
 final class SidebarController: UIViewController, UICollectionViewDelegate {
-    enum Destination { case session(String), new(project: String?), search, connect }
+    enum Destination: Equatable { case session(String), new(project: String?), search, connect }
 
     var onOpen: (Destination) -> Void = { _ in }
 
@@ -177,7 +177,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             row.filter(active: state.scope != nil) { [weak self] in self?.scopeMenu() ?? UIMenu() }
         case let .folder(folder):
             row.top = cell.fixedHeight - Odin.pt(34)
-            row.tile(folder.name)
+            row.tile(folder.name, model.look(of: folder.id))
             row.title.text = folder.name
             row.title.font = Odin.font(Odin.row, .medium)
             row.title.alpha = 0.92
@@ -191,7 +191,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             let chosen = entry.id == model.selectedSessionID
             row.depth = entry.depth
             if entry.settled {
-                row.tile(model.project(of: session))
+                row.tile(model.project(of: session), model.look(of: session.projectID))
                 row.icon.alpha = 0.45
                 row.tileView.alpha = 0.45
             } else {
@@ -331,6 +331,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 
     private func close(_ session: SessionRecord) {
         let busy = session.attention == .working || session.attention == .needsInput
+        // Closing a note keeps it on the Mac; one only this phone has is gone.
+        let only = model.notes.notes[session.id].map { $0.version == nil && !$0.isBlank } ?? false
         let close = { [weak self] in
             guard let self else { return }
             Haptics.play(.stop)
@@ -339,10 +341,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 if model.selectedSessionID == session.id { model.selectedSessionID = nil }
             }
         }
-        guard busy else { close(); return }
-        let alert = UIAlertController(title: "Close this session?", message: "It is still working and will be stopped.", preferredStyle: .alert)
+        guard busy || only else { close(); return }
+        let alert = only
+            ? UIAlertController(title: "Delete this note?", message: "It is only on this iPhone.", preferredStyle: .alert)
+            : UIAlertController(title: "Close this session?", message: "It is still working and will be stopped.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Close session", style: .destructive) { _ in close() })
+        alert.addAction(UIAlertAction(title: only ? "Delete note" : "Close session", style: .destructive) { _ in close() })
         present(alert, animated: true)
     }
 
@@ -360,7 +364,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         let used = state.projectOrder + model.sessions.map(\.projectID)
         for id in used where seen.insert(id).inserted {
             guard let project = model.projects[id], model.sessions.contains(where: { $0.projectID == id }) else { continue }
-            choices.append(UIAction(title: project.displayName, image: TileView.image(project.displayName), state: state.scope == id ? .on : .off) { [weak self] _ in self?.scope(id) })
+            choices.append(UIAction(title: project.displayName, image: TileView.image(project.displayName, model.look(of: id), traits: traitCollection), state: state.scope == id ? .on : .off) { [weak self] _ in self?.scope(id) })
         }
         return UIMenu(children: choices)
     }
@@ -496,9 +500,9 @@ final class SidebarRowView: UIView {
         icon.tintColor = tint
     }
 
-    func tile(_ name: String) {
+    func tile(_ name: String, _ look: ProjectLook) {
         tileView.isHidden = false
-        tileView.name = name
+        tileView.set(name, look)
     }
 
     func chevron(open: Bool) {
@@ -639,44 +643,5 @@ final class SidebarRowView: UIView {
             elbow.path = path.cgPath
             elbow.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
         }
-    }
-}
-
-/// A project's mark: its first letter on a small tile.
-final class TileView: UIView {
-    private let letter = UILabel()
-    var name = "" { didSet { letter.text = name.first.map { String($0).uppercased() } } }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = Odin.Ink.tile
-        letter.textAlignment = .center
-        letter.textColor = Odin.Ink.secondary
-        addSubview(letter)
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = Odin.pt(4)
-        layer.cornerCurve = .continuous
-        letter.font = Odin.font(8.5, .semibold)
-        letter.frame = bounds
-    }
-
-    /// The same tile for a system menu, which only takes images.
-    static func image(_ name: String) -> UIImage {
-        let side: CGFloat = 20
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-            let box = CGRect(x: 0, y: 0, width: side, height: side)
-            UIColor.black.withAlphaComponent(0.16).setFill()
-            UIBezierPath(roundedRect: box, cornerRadius: 5.5).fill()
-            let text = NSAttributedString(string: name.first.map { String($0).uppercased() } ?? "", attributes: [
-                .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: UIColor.black,
-            ])
-            let size = text.size()
-            text.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2))
-        }.withRenderingMode(.alwaysTemplate)
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One session: its terminal, edge to edge, with glass chrome floating over
-/// it — the title bar on top, the composer (or voice) at the bottom.
+/// it — the title bar on top, the message field at the bottom.
 struct SessionScreen: View {
     let sessionID: String
     var onCommand: (TerminalView.Command) -> Void = { _ in }
@@ -11,10 +11,9 @@ struct SessionScreen: View {
     @State private var draft = ""
     @State private var busy = false
     @State private var error: String?
-    @State private var voiceMode = false
+    @State private var dictating = Dictating()
     @State private var typing = false
     @State private var composerHeight: CGFloat = 64
-    @State private var voiceHeight: CGFloat = 0
     @FocusState private var composerFocused: Bool
 
     private var session: SessionRecord? { model.session(sessionID) }
@@ -40,16 +39,12 @@ struct SessionScreen: View {
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
                 linkBanner(terminal)
-                if !voiceMode, let detail = session?.needsInput, session?.attention == .needsInput {
+                if let detail = session?.needsInput, session?.attention == .needsInput {
                     NeedsInputBanner(detail: detail) { index in
                         terminal.send(Array(String(index + 1).utf8))
                     }
                 }
-                if voiceMode {
-                    VoicePanel(sessionID: sessionID, client: client) { voiceMode = false }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { voiceHeight = $0 }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if !typing {
+                if !typing {
                     composer(terminal)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
@@ -109,7 +104,7 @@ struct SessionScreen: View {
 
     private var bottomChrome: CGFloat {
         if typing { return 0 }
-        return voiceMode ? voiceHeight + 6 : composerHeight + 6
+        return composerHeight + 6
     }
 
     private func edgeFade(top: Bool) -> some View {
@@ -124,26 +119,34 @@ struct SessionScreen: View {
     /// Odin's field, with the keyboard for typing straight into the program.
     private func composer(_ terminal: TerminalSession) -> some View {
         let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return HStack(alignment: .bottom, spacing: 2) {
-            round(.terminal, "Type in the terminal") { TerminalRegistry.shared.existingView(sessionID)?.becomeFirstResponder() }
-                .accessibilityIdentifier("terminal-keyboard")
-            TextField("Message...", text: $draft, axis: .vertical)
-                .lineLimit(1 ... 5)
-                .font(Font(Odin.font(Odin.body)))
-                .foregroundStyle(Color(uiColor: Odin.Ink.text))
-                .padding(.vertical, 9)
-                .focused($composerFocused)
-                .submitLabel(.send)
-                .accessibilityIdentifier("composer-field")
-            if empty {
-                round(.microphone, "Voice mode") { voiceMode = true }
-                    .accessibilityIdentifier("voice-mode-open")
-            } else {
-                round(.arrowUp, "Send", filled: true, action: submit)
-                    .disabled(busy)
-                    .accessibilityIdentifier("composer-send")
+        let speaking = dictating.state != .off
+        return VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 2) {
+                round(.terminal, "Type in the terminal") { TerminalRegistry.shared.existingView(sessionID)?.becomeFirstResponder() }
+                    .accessibilityIdentifier("terminal-keyboard")
+                TextField("Message...", text: $draft, axis: .vertical)
+                    .lineLimit(1 ... 5)
+                    .font(Font(Odin.font(Odin.body)))
+                    .foregroundStyle(Color(uiColor: Odin.Ink.text))
+                    .padding(.vertical, 9)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .accessibilityIdentifier("composer-field")
+                if !speaking {
+                    round(.microphone, "Dictate") { dictating.start(from: draft) }
+                        .accessibilityIdentifier("dictate")
+                }
+                if !empty {
+                    round(.arrowUp, "Send", filled: true, action: submit)
+                        .disabled(busy)
+                        .accessibilityIdentifier("composer-send")
+                }
             }
+            if speaking { DictationBar(dictating: dictating).padding(.trailing, 2) }
         }
+        .onAppear { dictating.onText = { draft = $0 } }
+        .onDisappear { dictating.stop() }
+        .onChange(of: draft) { _, text in dictating.edited(text) }
         .padding(6)
         .background(Color(uiColor: Odin.Ink.field), in: .rect(cornerRadius: 26, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color(uiColor: Odin.Ink.borderStrong)) }
@@ -165,6 +168,7 @@ struct SessionScreen: View {
     private func submit() {
         let text = draft
         guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        dictating.stop()
         busy = true
         Haptics.play(.send)
         Task {

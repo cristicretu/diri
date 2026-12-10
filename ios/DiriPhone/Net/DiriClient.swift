@@ -226,6 +226,17 @@ actor DiriClient {
         var version: String
     }
 
+    /// Puts a note written on this phone on the Mac, as `note-<id>`. Asking
+    /// twice makes one note.
+    func spawnNote(id: String, folder: String?, markdown: String) async throws -> SessionRecord {
+        let body: [String: Any] = ["kind": AgentKind.note.id, "id": id, "cwd": folder ?? "", "markdown": markdown]
+        return try decode(SessionRecord.self, from: try await send(try request("/api/spawn", method: "POST", body: body)))
+    }
+
+    func projectIcon(_ id: String) async throws -> Data {
+        try await send(try request("/api/project/icon?id=\(escape(id))"))
+    }
+
     enum NoteSave: Equatable, Sendable {
         case saved(version: String)
         /// The Mac (or an agent) changed the note since it was loaded.
@@ -395,7 +406,7 @@ actor DiriClient {
         )
     }
 
-    // MARK: - Voice
+    // MARK: - Conversation as text
 
     struct Turn: Codable, Equatable, Sendable {
         var role: String
@@ -414,26 +425,6 @@ actor DiriClient {
         return try decode(Payload.self, from: try await send(try request(path))).turns
     }
 
-    struct Spoken: Codable, Equatable, Sendable {
-        var turn: Int?
-        var text: String?
-    }
-
-    /// What the agent most recently said aloud (its `speak` summary), if any.
-    func spoken(sessionID: String) async throws -> Spoken {
-        try decode(Spoken.self, from: try await send(try request("/api/session/\(escape(sessionID))/spoken")))
-    }
-
-    private struct VoicePrefs: Codable { var readAloud: Bool }
-
-    func readAloud() async throws -> Bool {
-        try decode(VoicePrefs.self, from: try await send(try request("/api/voice"))).readAloud
-    }
-
-    func setReadAloud(_ on: Bool) async throws {
-        _ = try await send(try request("/api/voice", method: "POST", body: ["readAloud": on]))
-    }
-
     // MARK: - Events
 
     struct ServerEvent: Equatable, Sendable {
@@ -441,31 +432,10 @@ actor DiriClient {
         var data: String
     }
 
-    /// `turn_finished` — an agent ended its turn.
-    struct TurnFinished: Decodable, Equatable, Sendable {
-        var sessionID: String
-        var turn: Int?
-        var spoken: String?
-
-        init(sessionID: String, turn: Int?, spoken: String?) {
-            self.sessionID = sessionID
-            self.turn = turn
-            self.spoken = spoken
-        }
-
-        init?(_ event: ServerEvent) {
-            guard event.name == "turn_finished",
-                  let value = try? JSONDecoder().decode(Self.self, from: Data(event.data.utf8))
-            else { return nil }
-            self = value
-        }
-    }
-
     /// Server-sent events.
     ///
     /// The list treats every event as *refetch*: applying deltas would risk
     /// leaving it subtly wrong after a dropped stream, where a refetch cannot.
-    /// Voice mode reads the payload of `turn_finished`.
     func events() -> AsyncStream<ServerEvent> {
         AsyncStream { continuation in
             let task = Task {

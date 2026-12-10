@@ -18,8 +18,10 @@ import argparse
 import copy
 import json
 import queue
+import struct
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -128,8 +130,9 @@ def step(label, kind="other", **extra):
 def build_state(settled=0):
     t = now()
     projects = [
-        {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront"},
-        {"id": "p_tide", "name": "tidepool", "root": "/Users/sam/code/tidepool"},
+        {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront", "icon": "18f3a"},
+        {"id": "p_tide", "name": "tidepool", "root": "/Users/sam/code/tidepool",
+         "style": {"icon": "anchor", "color": "teal"}},
         {"id": "p_site", "name": "field-notes", "root": "/Users/sam/code/field-notes"},
     ]
 
@@ -180,7 +183,7 @@ def build_state(settled=0):
         session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
                 model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
                 preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
-        session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal"),
+        session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal", parentID="s_receipts"),
         session("s_logs", "p_tide", "tail -f server.log", kind="shell", age=200, surface="terminal"),
         # Unopened 1.0 sessions the Mac will not open: one that still runs elsewhere, one on a host it has no files for.
         session("d1_busy", "p_tide", "Trim the changelog", age=320, surface="chat",
@@ -245,13 +248,29 @@ def build_state(settled=0):
             {"id": "m_1", "role": "user", "text": s["title"] + ".", "startedAt": s["updatedAt"] - 5 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": (s.get("model") or {}).get("label"), "text": s.get("preview") or "Done.",
              "startedAt": s["updatedAt"] - 5 * MINUTE, "workedSeconds": 290, "state": "done", "steps": []}])
-    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set()}
+    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+            "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
+
+
+def icon_png(side=64):
+    """A shopfront: an orange square with a striped awning."""
+    def pixel(x, y):
+        if 14 <= y < 30 and 10 <= x < 54:
+            return (255, 255, 255) if (x - 10) // 9 % 2 == 0 else (255, 214, 184)
+        if 30 <= y < 52 and 14 <= x < 50 and not (36 <= x < 45 and y >= 36):
+            return (255, 255, 255)
+        return (226, 98, 38)
+    rows = b"".join(b"\0" + bytes(c for x in range(side) for c in pixel(x, y)) for y in range(side))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 BUSY = "This conversation is running in another app on your Mac. Close it there first."
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
-FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail"]
+FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
+            "notes", "projectIcons"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -276,6 +295,15 @@ class Fixture:
             for key in NEW_KEYS:
                 s.pop(key, None)
         return s
+
+    def write_note(self, sid, markdown):
+        s = self.session(sid)
+        self.state["notes"][sid] = {"markdown": markdown, "version": f"v{time.time_ns()}"}
+        first = markdown.split("\n")[0]
+        s["title"] = (first[2:].strip() if first.startswith("# ") else "") or "Untitled"
+        s["updatedAt"] = s["lastSeenAt"] = now()
+        self.row(sid)
+        return self.state["notes"][sid]["version"]
 
     def publish(self, event, data, sid=None):
         for q, wanted in list(self.listeners):
@@ -391,6 +419,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def picture(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def sse(self, events, sid=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -434,6 +469,11 @@ class Handler(BaseHTTPRequestHandler):
                 with f.lock:
                     f.state = build_state(Fixture.settled)
                 f.publish("updated", {})
+            elif parts[1] == "note":  # someone edits it on the Mac
+                with f.lock:
+                    f.write_note(body["id"], body["markdown"])
+            elif parts[1] == "takes-notes":
+                f.state["takesNotes"] = bool(body.get("on"))
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
             return self.reply({"ok": True})
@@ -457,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
         match (method, parts):
             case ("GET", ["api", "health"]):
                 return {"ok": True, "host": "Studio", "daemon": "connected",
-                        **({"app": "odin", "features": FEATURES} if new else {})}
+                        **({"app": "odin", "features": [x for x in FEATURES if x != "notes" or f.state["takesNotes"]]} if new else {})}
             case ("GET", ["api", "sessions"]):
                 return {"host": "Studio", "projects": f.state["projects"],
                         "sessions": [f.public(s) for s in f.state["sessions"] if new or not s.get("settled")],
@@ -486,6 +526,10 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True},
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True},
                     {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True}]}
+            case ("GET", ["api", "project", "icon"]) if new:
+                if query.get("id") != "p_store":
+                    return {"error": "the project has no icon"}, 404
+                return lambda: self.picture(icon_png())
             case ("GET", ["api", "projects"]) if new:
                 return {"projects": f.state["projects"]}
             case ("POST", ["api", "upload"]) if new:
@@ -501,6 +545,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def spawn(self, body):
         f = self.fixture
+        if body.get("kind") == "note":
+            if not f.state["takesNotes"]:
+                return {"error": "unknown agent"}, 400
+            sid = "note-" + (body.get("id") or str(now()))
+            if not f.session(sid):
+                home = next((p for p in f.state["projects"] if p["root"] == body.get("cwd")), {"id": "none", "root": ""})
+                f.state["sessions"].insert(0, {
+                    "id": sid, "kind": {"agent": {"id": "note"}}, "cwd": home["root"], "projectID": home["id"], "title": "",
+                    "status": {"idle": {}}, "createdAt": now(), "updatedAt": now(), "pinned": False, "surface": "note", "noteId": sid})
+                f.state["messages"][sid] = []
+                f.write_note(sid, body.get("markdown") or "")
+            return f.public(f.session(sid))
         prompt = body.get("prompt") or ""
         sid = f"s_new{len(f.state['sessions'])}"
         project = next((p for p in f.state["projects"] if p["root"] == body.get("cwd")), f.state["projects"][0])
@@ -544,12 +600,12 @@ class Handler(BaseHTTPRequestHandler):
                 turns = [{"role": m["role"], "text": m["text"], "turn": i // 2 + 1} for i, m in enumerate(log)]
                 return {"available": s["kind"] != {"shell": {}}, "turns": turns[-int(query.get("limit", 20)):]}
             case ("GET", ["note"]):
-                return {"noteId": "n_1", "title": s["title"], "version": f.state.setdefault("noteVersion", "v1"),
-                        "markdown": f.state.setdefault("note", NOTE)}
+                return {"noteId": sid, "title": s["title"], **f.state["notes"][sid]}
             case ("PUT", ["note"]):
-                f.state["note"] = body["markdown"]
-                f.state["noteVersion"] = f"v{now()}"
-                return {"version": f.state["noteVersion"]}
+                note = f.state["notes"][sid]
+                if note["version"] != body["version"]:
+                    return {"noteId": sid, "title": s["title"], **note, "error": "the note changed on your Mac"}, 409
+                return {"version": f.write_note(sid, body["markdown"])}
             case ("GET", ["spoken"]):
                 return {"turn": None, "text": None}
             case ("GET", ["diff"]):

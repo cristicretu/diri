@@ -150,7 +150,12 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
-        project.set(folder.map { ($0 as NSString).lastPathComponent } ?? "Choose a folder", image: OdinIcon.folder.image(13))
+        let name = folder.map { ($0 as NSString).lastPathComponent }
+        if let name, let folder, case let look = look(folder), !look.isLetter {
+            project.set(name, image: TileView.image(name, look, side: Odin.pt(15), traits: traitCollection), tint: Odin.Ink.secondary)
+        } else {
+            project.set(name ?? "Choose a folder", image: OdinIcon.folder.image(13))
+        }
         composer.setNeedsLayout()
         view.setNeedsLayout()
     }
@@ -202,12 +207,16 @@ final class NewController: UIViewController {
         let folders = (model.recentDirectories + model.liveProjects.compactMap(\.root)).filter { seen.insert($0).inserted }
         var items: [UIMenuElement] = folders.prefix(12).map { path in
             let name = (path as NSString).lastPathComponent
-            return UIAction(title: name, image: TileView.image(name), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
+            return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
         }
         items.append(UIMenu(options: .displayInline, children: [
             UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() },
         ]))
         return UIMenu(children: items)
+    }
+
+    private func look(_ path: String) -> ProjectLook {
+        model.liveProjects.first { $0.root == path }.map { model.look(of: $0.id) } ?? .letter
     }
 
     private func use(_ path: String) {
@@ -249,8 +258,10 @@ final class NewController: UIViewController {
     }
 
     private func startNote() {
-        guard let folder, !composer.busy else { return }
-        begin { try await self.model.spawnNote(title: "", cwd: folder) } done: {}
+        guard !composer.busy else { return }
+        // Without the Mac, the folder used last.
+        let folder = folder ?? UserDefaults.standard.string(forKey: Keys.folder)
+        begin { try await self.model.newNote(folder: folder) } done: {}
     }
 
     private func begin(_ work: @escaping @MainActor () async throws -> SessionRecord, done: @escaping () -> Void) {

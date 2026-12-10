@@ -28,26 +28,7 @@ final class VoiceClientTests: XCTestCase {
         XCTAssertEqual(VoiceStub.lastRequest?.value(forHTTPHeaderField: "X-Diri-Token"), "tok")
     }
 
-    func testSpokenToleratesNulls() async throws {
-        VoiceStub.json = #"{"turn":null,"text":null}"#
-        let spoken = try await client.spoken(sessionID: "s_1")
-        XCTAssertEqual(spoken, .init(turn: nil, text: nil))
-        XCTAssertEqual(VoiceStub.lastRequest?.url?.path, "/api/session/s_1/spoken")
-    }
-
-    func testReadAloudPostsTheFlag() async throws {
-        VoiceStub.json = #"{"readAloud":true}"#
-        try await client.setReadAloud(true)
-        XCTAssertEqual(VoiceStub.lastRequest?.httpMethod, "POST")
-        XCTAssertEqual(VoiceStub.lastRequest?.url?.path, "/api/voice")
-        let body = try XCTUnwrap(VoiceStub.lastBody)
-        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-        XCTAssertEqual(json["readAloud"] as? Bool, true)
-        let current = try await client.readAloud()
-        XCTAssertTrue(current)
-    }
-
-    func testSSEParserFramesEventsAndDecodesTurnFinished() {
+    func testSSEParserFramesEvents() {
         var parser = SSEParser()
         var events: [DiriClient.ServerEvent] = []
         for line in ["event: session.updated", #"data: {"id":"s"}"#, "",
@@ -56,10 +37,6 @@ final class VoiceClientTests: XCTestCase {
             events += parser.feed(line)
         }
         XCTAssertEqual(events.map(\.name), ["session.updated", "turn_finished", "ping"])
-        XCTAssertEqual(DiriClient.TurnFinished(events[1]), .init(sessionID: "s_1", turn: 3, spoken: "Done."))
-        XCTAssertNil(DiriClient.TurnFinished(events[0]))
-        let nulls = DiriClient.ServerEvent(name: "turn_finished", data: #"{"sessionID":"s","turn":null,"spoken":null}"#)
-        XCTAssertEqual(DiriClient.TurnFinished(nulls), .init(sessionID: "s", turn: nil, spoken: nil))
     }
 
     func testUnknownNeedsInputKindStillDecodesTheSession() throws {

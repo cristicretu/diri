@@ -149,7 +149,7 @@ extension SessionRecord {
 }
 
 @MainActor
-private enum IconCache {
+enum IconCache {
     static var images: [String: UIImage] = [:]
     static func image(_ key: String, _ make: () -> UIImage) -> UIImage {
         if let image = images[key] { return image }

@@ -352,6 +352,17 @@ struct Project: Codable, Hashable, Sendable {
     var name: String?
     var root: String?
     var host: String?
+    /// The look picked for its tile on the Mac, by name.
+    var style: Style?
+    /// It has an icon of its own; the value changes with the picture.
+    var icon: String?
+    /// The paired Mac it is on. Set by the phone.
+    var gateway: String?
+
+    struct Style: Codable, Hashable, Sendable {
+        var icon: String?
+        var color: String?
+    }
 
     var displayName: String {
         name ?? root.map { ($0 as NSString).lastPathComponent } ?? id
