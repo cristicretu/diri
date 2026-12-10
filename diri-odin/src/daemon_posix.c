@@ -1,3 +1,4 @@
+#include <notify.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
@@ -751,6 +752,14 @@ void diri_local_time(int32_t *out) {
 // ── Daemon upgrade handoff (daemon_handoff.odin) ─────────────────────────────
 
 #include <mach-o/loader.h>
+
+// fork() runs libnotify's handler in the child. If another thread was inside libnotify's one-time
+// setup at that moment (the first localtime() does it), the child inherits it half done and macOS
+// kills it ("os_once_t is corrupt") before it can exec: an agent "stopped before it answered", a
+// terminal that ends at once. So do that setup while the process still has one thread.
+__attribute__((constructor)) static void notify_setup_before_threads(void) {
+    (void)notify_is_valid_token(-1);
+}
 
 // LC_UUID of the running main executable as 32 hex chars. The linker writes a fresh one per link,
 // so it identifies a build without any build-time stamping. Returns length or 0.
