@@ -18,7 +18,7 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 ## App pictures
 
-Everything in `assets/app/` is the real Mac and iPhone app showing made-up projects, once per theme. Never use real session titles, prompts or project names. On a narrow screen `style.css` shows one pane of each Mac window, because a whole window would be unreadable there.
+Everything in `assets/app/` is the real Mac and iPhone app showing made-up projects, once per theme. Each picture comes in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Render the Mac app at 4x, scale down, and encode with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text. Never use real session titles, prompts or project names. On a narrow screen `style.css` shows one pane of each Mac window, because a whole window would be unreadable there.
 
 ## Downloads
 

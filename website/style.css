@@ -90,11 +90,11 @@ img { max-width: 100%; }
 
 /* The app itself. Frames add only what the window and the phone really have. */
 .mac img { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); background: var(--sheet); }
-.phone { padding: 2.6%; border-radius: 15% / 7%; background: #000; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
+.phone { padding: 8px; border-radius: 15% / 7%; background: #000; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
 .phone img { display: block; width: 100%; height: auto; border-radius: 13% / 6%; background: var(--sheet); }
 .stage { position: relative; padding: 0 0 56px; }
 .stage .mac { width: 93%; }
-.stage .phone { position: absolute; right: 0; bottom: 0; width: 20.5%; padding: .5%; }
+.stage .phone { position: absolute; right: 0; bottom: 0; width: 20.5%; padding: 6px; }
 
 .home :is(.feature, .rows, .more, .faq, .closing) { padding-top: 144px; }
 .home h2 { font-size: clamp(28px, 3.2vw, 42px); line-height: 1.1; letter-spacing: -.028em; font-weight: 600; text-wrap: balance; }
@@ -104,6 +104,8 @@ img { max-width: 100%; }
 
 .row { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); gap: 64px; padding: 64px 0; border-top: 1px solid var(--line); }
 .row:last-child { padding-bottom: 0; }
+/* At full width every picture sits at exactly half the pixels of its 2x file. */
+@media (min-width: 1264px) { .row { grid-template-columns: minmax(0, 1fr) 786px; } }
 .row h3 { font-size: 24px; line-height: 1.2; letter-spacing: -.018em; font-weight: 600; text-wrap: balance; }
 .row-copy p { margin-top: 12px; font-size: 17px; }
 
@@ -155,8 +157,8 @@ img { max-width: 100%; }
   /* A whole window is unreadable at this width, so each picture shows one pane of it at close to real size. */
   .mac { --pane: 37.4%; --zoom: 137.4%; overflow: hidden; aspect-ratio: 728 / 680; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong); }
   .mac img { width: var(--zoom); max-width: none; margin-left: calc(-1 * var(--pane)); border-radius: 0; box-shadow: none; }
-  .mac:is(.hero, .split, .note) { --zoom: 251.8%; --pane: 50.6%; aspect-ratio: 540 / 600; }
-  .mac.note { --pane: 150%; }
+  .mac:is(.hero, .split) { --zoom: 251.8%; --pane: 50.6%; aspect-ratio: 540 / 600; }
+  .mac.note { --zoom: 271.8%; --pane: 171.8%; aspect-ratio: 368 / 430; }
   .stage { padding: 0; }
   .stage .mac { width: 100%; }
   .stage .phone { display: none; }
