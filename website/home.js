@@ -129,6 +129,77 @@ if (!still) {
   reach(tree, async () => { await wait(500); work('all', 620); }, .6);
 }
 
+// The sheet. Each agent glides to its next empty cell, clicks, and types, on Diri’s own spring (stiffness 300, damping 30).
+const desk = $('[data-desk]');
+const SPRING = `linear(${Array.from({ length: 31 }, (_, i) => { const t = i / 30 * .45, w = 8.66; return (i === 30 ? 1 : 1 - Math.exp(-15 * t) * (Math.cos(w * t) + 15 / w * Math.sin(w * t))).toFixed(4); }).join()})`;
+const seenNow = el => { const box = el.getBoundingClientRect(); return !document.hidden && box.bottom > 0 && box.top < innerHeight; };
+const fillIn = async (name, pause) => {
+  const hand = $(`[data-pointer="${name}"]`, desk), cells = $$(`[data-by="${name}"]`, desk), words = cells.map(cell => cell.textContent);
+  let at = null;
+  for (;;) {
+    for (const cell of cells) cell.textContent = '';
+    await wait(pause);
+    for (const [i, cell] of cells.entries()) {
+      while (!seenNow(desk)) await wait(400);
+      const box = cell.getBoundingClientRect(), base = desk.getBoundingClientRect();
+      const to = `translate(${box.left - base.left + box.width * ((box.width < 150 ? .66 : .34) + .12 * (i * 7 % 5) / 5)}px, ${box.top - base.top + box.height * .55}px)`;
+      if (at) hand.animate({ transform: [at, to] }, { duration: 450, easing: SPRING });
+      hand.style.transform = at = to; hand.classList.add('on');
+      await wait(430);
+      hand.classList.remove('click'); void hand.offsetWidth; hand.classList.add('click'); cell.classList.add('hit');
+      await wait(240);
+      for (const letter of words[i]) { cell.textContent += letter; await wait(55 + 40 * Math.random()); }
+      await wait(260 + pause * .4);
+      cell.classList.remove('hit');
+    }
+    await wait(1200); hand.classList.remove('on'); at = null;
+    await wait(6000);
+  }
+};
+if (!still) for (const [name, pause] of [['claude', 300], ['gemini', 900]]) fillIn(name, pause);
+
+// The day. It passes on its own until you take the hand, and carries on a little after you let go.
+const day = $('[data-day]'), now = $('.now', day), clock = $('output', now), ticks = $$('.ticks i', day);
+const runs = $$('.runs li').map(li => ({ li, from: li.dataset.at * 60, long: +li.dataset.for, when: $('.when', li), said: '' }));
+const hhmm = m => `${Math.floor(m / 60) % 24}:${String(Math.floor(m % 60)).padStart(2, '0')}`;
+let minute = 510, aim = 510, held = 0, last = 0, ticking = 0;
+const drawDay = () => {
+  const t = minute / 1440;
+  now.style.left = `${t * 100}%`; now.style.setProperty('--t', t); clock.value = hhmm(minute);
+  day.setAttribute('aria-valuenow', Math.round(minute)); day.setAttribute('aria-valuetext', hhmm(minute));
+  for (const [i, tick] of ticks.entries()) {
+    const far = (i * 15 - minute) / 52, lift = Math.exp(-far * far), hour = i % 4 === 0;
+    tick.style.transform = `scaleY(${(hour ? .3 : .14) + lift * (hour ? .56 : .72)})`; tick.style.opacity = (hour ? .4 : .22) + lift * .55;
+  }
+  for (const run of runs) {
+    const done = Math.min(1, Math.max(0, (minute - run.from) / run.long)), say = done <= 0 ? run.when.dataset.when : done < 1 ? 'Working' : `Finished in ${run.long} min`;
+    run.li.style.setProperty('--done', done);
+    if (say === run.said) continue;
+    run.said = say; run.when.textContent = say;
+    if (done <= 0) continue;
+    run.when.insertAdjacentHTML('afterbegin', '<span class="state"></span>'); setState($('.state', run.when), done < 1 ? 'working' : 'done');
+  }
+};
+const passDay = at => {
+  const gone = Math.min(50, at - last || 0); last = at;
+  if (!still && at > held) aim += gone * .024;
+  if (aim >= 1440) { aim = 0; minute = 0; }
+  minute += (aim - minute) * (still ? 1 : 1 - Math.exp(-gone / 45));
+  drawDay(); ticking = requestAnimationFrame(passDay);
+};
+const grab = event => { const box = day.getBoundingClientRect(); aim = Math.min(1439, Math.max(0, (event.clientX - box.left) / box.width * 1440)); held = Infinity; };
+day.addEventListener('pointerdown', event => { day.setPointerCapture(event.pointerId); grab(event); });
+day.addEventListener('pointermove', event => { if (day.hasPointerCapture(event.pointerId)) grab(event); });
+day.addEventListener('lostpointercapture', () => { held = performance.now() + 2200; });
+day.addEventListener('keydown', event => {
+  const by = { ArrowRight: 15, ArrowUp: 15, ArrowLeft: -15, ArrowDown: -15, PageUp: 60, PageDown: -60 }[event.key];
+  const to = event.key === 'Home' ? 0 : event.key === 'End' ? 1439 : by ? aim + by : null;
+  if (to === null) return;
+  event.preventDefault(); aim = Math.min(1439, Math.max(0, to)); held = performance.now() + 6000;
+});
+drawDay();
+new IntersectionObserver(([entry]) => { cancelAnimationFrame(ticking); last = performance.now(); if (entry.isIntersecting) ticking = requestAnimationFrame(passDay); }, { threshold: .2 }).observe(day);
+
 // The note. Claude ticks one while you read. The rest is yours: tick, type, Return for a new line.
 const note = $('[data-note]'), list = $('ul', note);
 const tick = (item, on) => $('button', item).setAttribute('aria-checked', on);

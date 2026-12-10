@@ -229,7 +229,54 @@ img { max-width: 100%; }
 .by { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; vertical-align: bottom; font-size: 15px; line-height: 27px; color: var(--muted); opacity: 0; transition: opacity 300ms ease; }
 .by.shown { opacity: 1; }
 
-.more dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 48px; margin-top: 48px; }
+/* Two agents fill in a sheet with the pointers Diri draws for them: same arrow, ring, outline and spring. */
+.computer, .day { padding-top: 176px; }
+.head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px 96px; align-items: end; }
+.home .head p { margin-top: 0; max-width: 30em; color: var(--body); font-size: 19px; text-wrap: pretty; }
+.desk { position: relative; margin-top: 56px; }
+.desk table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: 8px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.desk :is(th, td) { height: 58px; padding: 0 22px; border: 0 solid var(--line); border-width: 1px 0 0 1px; font-weight: 400; text-align: left; }
+.desk thead th { border-top: 0; background: var(--fill); color: var(--body); font-weight: 500; }
+.desk :is(th, td):first-child { border-left: 0; }
+.desk tbody th { color: var(--muted); }
+.desk :is(th, td):last-child { width: 34%; }
+.desk td:last-child { padding: 0; }
+.desk input { width: 100%; height: 57px; padding: 0 22px; border: 0; border-radius: 4px; background: none; outline: none; }
+.desk input::placeholder { color: var(--muted); opacity: 1; }
+.desk input:focus { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.desk td.hit { box-shadow: inset 0 0 0 2px var(--who); border-radius: 5px; animation: hit 700ms ease-in both; }
+@keyframes hit { 70%, 100% { box-shadow: inset 0 0 0 2px transparent; } }
+.desk [data-by="claude"] { --who: var(--claude); } .desk [data-by="gemini"] { --who: #4f8ffa; }
+.pointer { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; transition: opacity 200ms ease; --who: var(--claude); }
+.pointer.gemini { --who: #4f8ffa; }
+.pointer.on { opacity: 1; }
+.pointer svg { display: block; width: 20px; height: 29px; margin: -1.3px; fill: var(--who); stroke: #fff; stroke-width: 1.4; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .35)); }
+.pointer b { position: absolute; left: 16px; top: 24px; padding: 2px 7px; border-radius: 5px; background: var(--who); color: #fff; font-size: 13px; line-height: 17px; font-weight: 500; }
+.pointer::before { content: ''; position: absolute; left: -19px; top: -19px; width: 38px; height: 38px; border: 2.5px solid var(--who); border-radius: 50%; opacity: 0; }
+.pointer.click::before { animation: ring 280ms ease-out; }
+@keyframes ring { from { opacity: .9; scale: .3; } to { opacity: 0; scale: 1.4; } }
+
+/* One day. The marks rise around the hand, and the runs below show what has happened by then. */
+.home .day .under { margin-top: 20px; max-width: 36em; }
+.ruler { position: relative; margin-top: 104px; padding-bottom: 34px; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; outline-offset: 12px; }
+.ticks { display: flex; justify-content: space-between; align-items: flex-end; height: 84px; }
+.ticks i { width: 1px; height: 100%; background: var(--ink); transform-origin: 50% 100%; transform: scaleY(.14); opacity: .22; }
+.ticks .hour { transform: scaleY(.3); opacity: .4; }
+.hours span { position: absolute; bottom: 0; left: calc(var(--at) * 100%); color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.now { position: absolute; z-index: 1; left: 0; top: -12px; height: 96px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+.now output { position: absolute; bottom: 100%; left: 0; padding-bottom: 6px; font-size: 34px; line-height: 1; letter-spacing: -.025em; font-weight: 600; font-variant-numeric: tabular-nums; translate: calc(var(--t, .354) * -100%) 0; }
+.runs { position: relative; height: 112px; margin: 22px 0 0; padding: 0; list-style: none; font-size: 17px; }
+.runs li { position: absolute; top: 0; left: calc(var(--at) * 100%); right: 0; }
+.runs li > i { display: block; width: calc(var(--long) / (1 - var(--at)) * 100%); height: 6px; border-radius: 3px; overflow: hidden; background: var(--fill-strong); }
+.runs .codex { color: var(--ink); }
+.runs i b { display: block; height: 100%; border-radius: 3px; background: currentColor; transform: translateX(calc(var(--done, 1) * 100% - 100%)); }
+.runs p { display: flex; align-items: center; gap: 9px; margin-top: 14px; }
+.runs .agent-logo { width: 15px; height: 15px; }
+.runs .when { gap: 8px; margin-top: 3px; color: var(--muted); font-size: 15px; white-space: nowrap; }
+.runs .when .state { min-width: 0; }
+.runs .dot { margin: 0 2px 0 0; }
+
+.more dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 40px 40px; margin-top: 48px; }
 .more dt { font-size: 17px; font-weight: 500; }
 .more dd { margin-top: 6px; color: var(--muted); font-size: 16px; text-wrap: pretty; }
 
@@ -269,6 +316,14 @@ img { max-width: 100%; }
   .opinion, .notes { grid-template-columns: minmax(0, 1fr); gap: 40px; }
   :is(.opinion, .notes) .side-copy { order: -1; }
   .tree { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .head { grid-template-columns: minmax(0, 1fr); }
+  .desk :is(th, td) { padding: 0 16px; }
+  .desk input { padding: 0 16px; }
+  /* No room to hang each run under its hour, so they become a list. */
+  .runs { height: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding-top: 32px; }
+  .runs li { position: static; }
+  .runs li > i { position: absolute; top: 0; left: calc(var(--at) * 100%); width: calc(var(--long) * 100%); }
+  .runs p:first-of-type { margin-top: 0; }
   .panes { padding-left: 32px; }
   .branch { padding-right: 20px; }
   .more dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
@@ -303,7 +358,15 @@ img { max-width: 100%; }
   .rows { order: 1; }
   .answer .phone { margin: 36px auto 0 !important; }
   .answer .phone { width: min(300px, 78vw); margin: 0 auto; }
-  .opinion, .both, .split-up, .notes { padding-top: 112px; }
+  .opinion, .both, .split-up, .notes, .computer, .day { padding-top: 112px; }
+  .desk { margin: 36px -8px 0; }
+  .desk table { font-size: 15px; }
+  .desk :is(th, td) { height: 50px; padding: 0 10px; }
+  .desk input { height: 49px; padding: 0 10px; font-size: 16px; }
+  .ruler { margin-top: 84px; }
+  .runs { grid-template-columns: 1fr; gap: 18px; }
+  .ticks i:not(.hour) { display: none; }
+  .hours span:nth-child(even) { display: none; }
   .rows { margin: 32px -14px 0; }
   .row { padding: 0 14px; }
   .chat { font-size: 17px; }
