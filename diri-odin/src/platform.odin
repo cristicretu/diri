@@ -229,6 +229,7 @@ when ODIN_OS == .Darwin {
 		diri_os_window_corner    :: proc() -> f32 ---
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
+		diri_os_pixel_scale      :: proc() -> f32 ---
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_os_marks_test_attach :: proc(w, h: f32) ---

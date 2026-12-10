@@ -269,8 +269,7 @@ draw_ff_thinking_indicator :: proc(
 	sm := size_metrics(tier)
 	h: f32 = 24.0
 	pt := sm.cap_pt + 0.5
-	// Crisp 3x3 Matrix Dot Loader
-	draw_matrix_loader(dl, x + 7.0, y + h * 0.5, phase_sec, th.text_secondary, 2.2, 1.6)
+	draw_working_mark(dl, x + 7.0, y + h * 0.5, phase_sec, th.text_secondary)
 	avail := max(0, max_w - 22)
 	meta_w := len(meta) > 0 ? measure_text(meta, pt, .Regular) + 6.0 : 0.0
 	lbl_w := min(measure_text(label, pt, .Regular), max(0, avail - meta_w))
@@ -457,7 +456,7 @@ draw_ff_thinking_steps_live :: proc(
 	// Subtle hover text brighten only (ZERO heavy box border, exact Fluid Functionalism restraint!)
 	tx := r.x
 	if running && show_loader {
-		draw_matrix_loader(dl, tx + 6.0, toggle_r.y + toggle_r.h * 0.5, phase_sec, th.text_secondary, 1.8, 1.3)
+		draw_working_mark(dl, tx + 6.0, toggle_r.y + toggle_r.h * 0.5, phase_sec, th.text_secondary)
 		tx += 18.0
 	}
 

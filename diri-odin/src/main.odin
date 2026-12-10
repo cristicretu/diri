@@ -42,6 +42,7 @@ Settings_Select_Kind :: enum {
 	Palette,
 	Surface_Tint,
 	Density,
+	Working_Mark, // mark_patterns.odin
 	Alerts,
 	Sounds,
 	Auto_Speak,
@@ -673,6 +674,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_bg_only        = app.notify.bg_only,
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
+		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 	}
 }
@@ -742,6 +744,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
+		g_mark_pattern = st.prefs.working_mark
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
 
@@ -3084,6 +3087,9 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Density_Default)
 		out[1] = tr(loc, .Density_Compact)
 		return 2, g_app.size_tier == .Compact ? 1 : 0
+	case .Working_Mark:
+		for p in Mark_Pattern do out[int(p)] = mark_pattern_name(p, loc)
+		return len(Mark_Pattern), int(g_mark_pattern)
 	case .Alerts:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3132,6 +3138,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.tint_surfaces = (idx == 0)
 	case .Density:
 		app.size_tier = (idx == 1) ? .Compact : .Default
+	case .Working_Mark:
+		if idx >= 0 && idx < len(Mark_Pattern) do g_mark_pattern = Mark_Pattern(idx)
 	case .Alerts:
 		app.alerts_on = (idx == 0)
 	case .Sounds:
@@ -3681,7 +3689,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[1] = .Palette
 		sg.row_kinds[2] = .Surface_Tint
 		sg.row_kinds[3] = .Density
-		sg.row_count = 4
+		sg.row_kinds[4] = .Working_Mark
+		sg.row_count = 5
 	case 2:
 		sg.row_count = 0 // Usage Graphs dashboard
 	case 3:
@@ -3829,6 +3838,7 @@ app_frame :: proc "c" (
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
 	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
+	g_marks_still = diri_os_reduce_motion()
 	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
@@ -4060,10 +4070,7 @@ app_frame :: proc "c" (
 	more_popup_h := min(height - 64.0, f32(max(1, lg.more_count)) * 30.0 + 12.0)
 	more_popup_r := anchor_popup(lg.more_btn_r, 196.0, more_popup_h, width, height)
 
-	proj_tgt_entries: [MAX_PROJECT_TARGETS]Project_Target_Entry
-	proj_tgt_count := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU) ? build_project_target_entries(&g_app, &proj_tgt_entries) : 0
-	proj_tgt_h := min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
-	proj_tgt_popup_r := anchor_popup(lg.project_pill_r, max(224.0, lg.project_pill_r.w + 36.0), proj_tgt_h, width, height)
+	pp_frame(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 
 	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
 	checkout_item_count := ckm.count
@@ -4116,7 +4123,6 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_CONTEXT_MENU, ctx_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_PROJECT_PICKER_MENU, picker_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_MORE_LAUNCHERS_MENU, more_popup_r)
-	behavior_set_overlay_bounds(&g_app.beh, ID_PROJECT_TARGET_MENU, proj_tgt_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_USAGE_POPOVER, usage_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CHECKOUT_MENU, checkout_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_WORKSPACE_POPOVER, ws_popup_r)
@@ -4432,13 +4438,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_PROJECT_TARGET_MENU:
-					for i in 0 ..< proj_tgt_count {
-						ir := Rect{proj_tgt_popup_r.x + 6, proj_tgt_popup_r.y + 6 + f32(i) * 30, proj_tgt_popup_r.w - 12, 28}
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_PROJECT_TARGET_MENU, i32(i))
-							break
-						}
-					}
+					pp_hover(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -4693,6 +4693,10 @@ app_frame :: proc "c" (
 				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
+				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
@@ -4784,7 +4788,8 @@ app_frame :: proc "c" (
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
 				}
-				if eres.handled do continue
+				pp_sync(&g_app)
+				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
 			}
 			// ⌘+ / ⌘= (Zoom In), ⌘- (Zoom Out), ⌘0 (Actual Size 100%) — works globally everywhere!
 			if (ev.mods & MOD_CMD) != 0 && (ev.key == .Equal || ev.key == .Minus || ev.key == .Num_0) {
@@ -5098,7 +5103,9 @@ app_frame :: proc "c" (
 				continue
 			}
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
+			pp_sync(&g_app)
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
+			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if oid == ID_CMD_MENU && idx >= 0 && int(idx) < cmd_count {
@@ -5117,14 +5124,15 @@ app_frame :: proc "c" (
 					execute_launcher_item(&g_app, picker_items[idx], g_app.picker_group, want_split)
 				} else if oid == ID_MORE_LAUNCHERS_MENU && idx >= 0 && int(idx) < lg.more_count {
 					execute_launcher_item(&g_app, lg.more_items[idx], g_app.new_chat_group, want_split)
-				} else if oid == ID_PROJECT_TARGET_MENU && idx >= 0 && int(idx) < proj_tgt_count {
-					execute_project_target_entry(&g_app, proj_tgt_entries[idx])
+				} else if oid == ID_PROJECT_TARGET_MENU {
+					pp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 				}
 				continue
 			}
 			if outcome != .None do continue
+			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5234,6 +5242,7 @@ app_frame :: proc "c" (
 		case .Text, .IME_Marked:
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
+			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5367,15 +5376,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_PROJECT_TARGET_MENU:
-					for i in 0 ..< proj_tgt_count {
-						ir := Rect{proj_tgt_popup_r.x + 6, proj_tgt_popup_r.y + 6 + f32(i) * 30, proj_tgt_popup_r.w - 12, 28}
-						if rect_contains(ir, ev.x, ev.y) {
-							entry := proj_tgt_entries[i]
-							behavior_dismiss_top(&g_app.beh)
-							execute_project_target_entry(&g_app, entry)
-							break
-						}
-					}
+					pp_click(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -5445,6 +5446,10 @@ app_frame :: proc "c" (
 							rr := set_g.row_sel_r[ri]
 							if rk == .Palette {
 								if theme_swatches_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
+							if rk == .Working_Mark {
+								if mark_tiles_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
 								continue
 							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
@@ -5793,16 +5798,7 @@ app_frame :: proc "c" (
 					// remote_ui.odin: cycles This Mac / hosts
 				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
-					proj_tgt_count = build_project_target_entries(&g_app, &proj_tgt_entries)
-					proj_tgt_h = min(height - 64.0, f32(max(1, proj_tgt_count)) * 30.0 + 12.0)
-					proj_tgt_popup_r = anchor_popup(lg.project_pill_r, max(224.0, lg.project_pill_r.w + 36.0), proj_tgt_h, width, height)
-					if behavior_open_overlay(&g_app.beh, Overlay_Layer{
-						id = ID_PROJECT_TARGET_MENU, kind = .Dropdown,
-						bounds = proj_tgt_popup_r, trigger_bounds = lg.project_pill_r,
-						roving_count = i32(proj_tgt_count), roving_index = i32(clamp(g_app.new_chat_group, 0, max(0, proj_tgt_count - 1))),
-					}) {
-						trigger_overlay_entrance(&g_app)
-					}
+					pp_open(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
 					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
 				} else {
@@ -7361,6 +7357,8 @@ app_frame :: proc "c" (
 						anim |= settings_preview_draw(&g_app, &dl, rk, sr, &th, mx, my, is_top, dt)
 					} else if rk == .Palette {
 						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
+					} else if rk == .Working_Mark {
+						mark_tiles_draw(&dl, &g_app, sr, &th, mx, my, is_top) // mark_patterns.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
@@ -7485,33 +7483,7 @@ app_frame :: proc "c" (
 			dl.clip = old
 
 		case ID_PROJECT_TARGET_MENU:
-			pr := rect_scale_center(proj_tgt_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
-			old := clip_push(&dl, pr)
-			for i in 0 ..< proj_tgt_count {
-				e := proj_tgt_entries[i]
-				ir := Rect{proj_tgt_popup_r.x + 6, proj_tgt_popup_r.y + 6 + f32(i) * 30, proj_tgt_popup_r.w - 12, 28}
-				if e.kind == .Choose_Folder && i > 0 {
-					draw_rect(&dl, Rect{proj_tgt_popup_r.x + 10, ir.y - 1.0, proj_tgt_popup_r.w - 20, 1.0}, th.border)
-				}
-				rov := (ov.roving_index == i32(i))
-				if rov do draw_rect(&dl, ir, th.hover_fill, 8.0)
-				sel := (e.kind == .No_Project && g_app.new_chat_group < 0) || (e.kind == .Existing_Group && e.group_idx == g_app.new_chat_group)
-				ic := (sel || rov) ? th.text : th.text_muted
-				if e.kind == .Choose_Folder {
-					draw_plus_icon(&dl, ir.x + 15.0, ir.y + 14.0, ic, 3.8)
-				} else if e.kind == .No_Project {
-					draw_chat_icon(&dl, ir.x + 15.0, ir.y + 14.0, ic, 12.5)
-				} else {
-					draw_files_icon(&dl, ir.x + 15.0, ir.y + 14.0, ic, 12.5)
-				}
-				tcol := (sel || rov) ? th.text : (e.kind == .Discovered_Repo ? th.text_muted : th.text_secondary)
-				draw_text_ellipsized(&dl, e.label, ir.x + 28.0, ir, max(16.0, ir.w - 48.0), 12.5, tcol, .Regular)
-				if sel {
-					draw_check_icon(&dl, ir.x + ir.w - 14.0, ir.y + 14.0, th.text_secondary)
-				}
-			}
-			dl.clip = old
+			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
 
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
@@ -8590,7 +8562,7 @@ test_collapsible_projects_and_no_project_mode :: proc(t: ^testing.T) {
 	testing.expect_value(t, sg3.row_count, 4)
 
 	// Project target popover must always offer "No project" first!
-	entries: [16]Project_Target_Entry
+	entries: [MAX_PROJECT_TARGETS]Project_Target_Entry
 	ec := build_project_target_entries(app, &entries)
 	testing.expect(t, ec >= 2, "target menu must contain No project + existing project")
 	testing.expect_value(t, entries[0].kind, Project_Target_Kind.No_Project)

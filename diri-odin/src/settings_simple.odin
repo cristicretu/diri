@@ -69,6 +69,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Palette:      return tr(loc, .Theme_Palette), ""
 	case .Surface_Tint: return tr(loc, .Surface_Tint), tr(loc, .Desc_Surface_Tint)
 	case .Density:      return tr(loc, .Density_Label), ""
+	case .Working_Mark: return tr(loc, .Working_Mark), ""
 	case .Alerts:       return tr(loc, .Notify_Alerts), tr(loc, .Desc_Alerts)
 	case .Sounds:       return tr(loc, .Notify_Sounds), tr(loc, .Desc_Sounds)
 	case .Auto_Speak:   return tr(loc, .Auto_Speak_Label), ""

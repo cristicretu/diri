@@ -342,6 +342,8 @@ static void set_backing_scale(float sc) {
     if (g_atlas_tex) atlas_reset();
 }
 
+float diri_os_pixel_scale(void) { return g_backing_scale; }
+
 static void ensure_img_atlas(void) {
     if (g_img_tex || !g_device) return;
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -3212,28 +3214,24 @@ double diri_os_media_time(void) {
 
 static void mark_build(CALayer *box, const DiriMark *m, float z) {
     for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
-    double period = 2.0 * M_PI / (5.2 * (m->speed > 0.01f ? m->speed : 1.0));
+    double period = m->period / (m->speed > 0.01f ? m->speed : 1.0);
     double now = CACurrentMediaTime();
-    static const float phase[9] = {0.0f, 0.7f, 1.4f, 4.9f, 2.8f, 2.1f, 4.2f, 3.5f, 2.8f};
     float step = (m->dot + m->gap) * z, d = m->dot * z;
     CGColorRef col = CGColorCreateSRGB(m->r, m->g, m->b, 1.0);
     for (int i = 0; i < 9; i++) {
         CALayer *dot = [CALayer layer];
         dot.frame = CGRectMake((i % 3) * step, (i / 3) * step, d, d);
-        dot.cornerRadius = 0.65f * z;
+        dot.cornerRadius = 0.36f * d; // MARK_ROUND
         dot.backgroundColor = col;
         CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-        NSMutableArray *vals = [NSMutableArray arrayWithCapacity:33];
-        for (int k = 0; k <= 32; k++) {
-            double w = 0.5 + 0.5 * sin(2.0 * M_PI * k / 32.0 - phase[i] * 0.85);
-            [vals addObject:@((0.18 + 0.82 * w * w) * m->a)];
-        }
+        NSMutableArray *vals = [NSMutableArray arrayWithCapacity:(NSUInteger)m->steps + 1];
+        for (int k = 0; k <= m->steps; k++) [vals addObject:@(m->keys[i * (m->steps + 1) + k] * m->a)];
         a.values = vals;
         a.duration = period;
         a.repeatCount = HUGE_VALF;
         a.beginTime = now - fmod(now, period); // same phase as every other mark (and the Metal loader)
         a.removedOnCompletion = NO;
-        dot.opacity = (float)(0.18 + 0.82 * 0.25) * m->a;
+        dot.opacity = 0.4f * m->a;
         [dot addAnimation:a forKey:@"mark"];
         [box addSublayer:dot];
     }
@@ -3275,7 +3273,7 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
             [g_marks_host addSublayer:box];
         }
         next[key] = box;
-        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z];
+        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f %p", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z, (const void *)m->keys];
         if (![box.name isEqualToString:look]) {
             box.name = look;
             mark_build(box, m, z);

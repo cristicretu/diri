@@ -475,7 +475,7 @@ Project_Target_Entry :: struct {
 	path:      string,
 }
 
-MAX_PROJECT_TARGETS :: 16
+MAX_PROJECT_TARGETS :: MAX_GROUPS + 6 // every project, "No project", four found repositories, "Choose folder..."
 
 build_project_target_entries :: proc(app: ^App_State, out: ^[MAX_PROJECT_TARGETS]Project_Target_Entry) -> int {
 	n := 0
