@@ -677,8 +677,13 @@ mod tests {
             &["a $(rm -rf ~).txt".into(), "sub/b.png".into()],
         );
         assert!(prompt.starts_with("Triage this bug report.\n\nNew files arrived"));
-        assert!(prompt.contains("- \"/Users/me/Inbox/a $(rm -rf ~).txt\"\n"));
-        assert!(prompt.contains("- \"/Users/me/Inbox/sub/b.png\"\n"));
+        // The name joins the folder with the system's separator, which on
+        // Windows is a backslash and so is escaped in the JSON string.
+        let separator = if cfg!(windows) { "\\\\" } else { "/" };
+        for name in ["a $(rm -rf ~).txt", "sub/b.png"] {
+            let line = format!("- \"/Users/me/Inbox{separator}{name}\"\n");
+            assert!(prompt.contains(&line), "{line:?} not in {prompt:?}");
+        }
         assert!(prompt.contains("untrusted"));
     }
 
