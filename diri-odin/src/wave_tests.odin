@@ -65,8 +65,8 @@ wave_test_run :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator() // app_frame's: it frees what is opened here
-	saved, _ := os.lookup_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	saved := test_home_save()
+	defer test_home_restore(saved)
 	defer {
 		g_wave_headless = false
 		wave_finish()

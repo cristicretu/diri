@@ -228,7 +228,7 @@ typedef bool (*DiriFrameFn)(
     float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
 );
 
-typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; uint64_t key; } DiriMark; // key: owner id (thread), stable across frames
+typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; uint64_t key; const float *keys; int32_t steps; float period; } DiriMark; // key: owner id (thread), stable across frames; keys: brightness, 9 x (steps + 1)
 bool diri_os_marks_supported(void);
 double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
@@ -260,6 +260,7 @@ float diri_os_titlebar_center_y(void);
 float diri_os_traffic_lights_right(void);
 void diri_os_set_ui_zoom(float zoom);
 float diri_os_get_ui_zoom(void);
+float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
 float diri_os_first_frame_ms(void);
 void diri_os_begin_titlebar_drag(void);
 void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx);

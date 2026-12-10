@@ -1,5 +1,6 @@
 package diri
 
+import "core:sync"
 import "core:testing"
 
 // Remembers where draw_text_ellipsized cuts a line, so a steady frame does not re-measure it.
@@ -46,6 +47,8 @@ text_fit_store :: proc(hash, key: u64, cut: int) {
 
 @(test)
 text_fit_cache_hit_draws_same_quads :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	if !diri_os_headless_init(2.0, 1.0) do return
 	long := "Run cd /Users/someone/project/src && grep -rn \"ellipsis handling\" *.odin | head -40 && ./build.sh --release 2>&1 | tail -5 && echo done with a long trailing argument list"
 	box := Rect{10, 10, 300, 23}

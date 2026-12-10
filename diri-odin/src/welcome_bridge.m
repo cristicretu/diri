@@ -5,8 +5,26 @@
 #import <AVFoundation/AVFoundation.h>
 #include <stdbool.h>
 
+void diri_os_request_render(void);
+
+// Read every frame (working marks), so it is kept and refreshed when the setting changes; the change
+// also asks for a frame, since a window whose marks run in Core Animation draws none on its own.
 bool diri_os_reduce_motion(void) {
-    return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    static bool on;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        on = ws.accessibilityDisplayShouldReduceMotion;
+        [ws.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                                           object:nil
+                                            queue:[NSOperationQueue mainQueue]
+                                       usingBlock:^(NSNotification *n) {
+            (void)n;
+            on = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+            diri_os_request_render();
+        }];
+    });
+    return on;
 }
 
 static AVAudioEngine *g_engine;

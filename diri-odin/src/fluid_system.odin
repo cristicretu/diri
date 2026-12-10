@@ -1170,29 +1170,17 @@ draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
 	draw_rect(dl, Rect{kx, ky, knob_d, knob_d}, Color{1, 1, 1, 0.96}, knob_d * 0.5)
 }
 
-// Crisp 3x3 Matrix Dot Loader (smooth diagonal wave brightness pulse, zero bitmaps!)
-draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0) {
+// 3x3 dot loader in one of the mark patterns (mark_patterns.odin), on whole device pixels.
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
 	q0 := dl.count
-	defer ca_mark_record(dl, q0, cx, cy, dot_sz, gap, speed, color) // ca_marks.odin: Core Animation may take it over
-	step := dot_sz + gap
-	total := dot_sz * 3.0 + gap * 2.0
-	x0 := cx - total * 0.5
-	y0 := cy - total * 0.5
-	// Smooth clockwise perimeter + center wave phase (looks ultra-crafted at 120fps!)
-	phase_map := [9]f32{
-		0.0, 0.7, 1.4,
-		4.9, 2.8, 2.1,
-		4.2, 3.5, 2.8,
+	g := mark_geom(cx, cy, dot_sz, gap, diri_os_pixel_scale())
+	u := mark_cycle(pattern, elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it
+	for i in 0 ..< 9 {
+		r := Rect{g.x + f32(i % 3) * (g.dot + g.gap), g.y + f32(i / 3) * (g.dot + g.gap), g.dot, g.dot}
+		draw_rect(dl, r, Color{color[0], color[1], color[2], color[3] * mark_level(pattern, i, u)}, g.dot * MARK_ROUND)
 	}
-	t := loader_phase(elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it
-	for r in 0 ..< 3 {
-		for c in 0 ..< 3 {
-			idx := r * 3 + c
-			w := 0.5 + 0.5 * math.sin(t - phase_map[idx] * 0.85)
-			alpha := (0.18 + 0.82 * w * w) * color[3]
-			draw_rect(dl, Rect{x0 + f32(c) * step, y0 + f32(r) * step, dot_sz, dot_sz}, Color{color[0], color[1], color[2], alpha}, 0.65)
-		}
-	}
+	// Core Animation may take it over (ca_marks.odin); under Reduce Motion there is nothing to run.
+	if !g_marks_still do ca_mark_record(dl, q0, g.x + g.size * 0.5, g.y + g.size * 0.5, g.dot, g.gap, speed, color, pattern)
 }
 
 // Official Untitled UI Check icon

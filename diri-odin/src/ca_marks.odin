@@ -23,6 +23,7 @@ Ca_Mark :: struct {
 	dot, gap: f32,
 	color:    Color,
 	speed:    f32, // phase rate multiplier (Connecting runs at 0.55)
+	pattern:  Mark_Pattern,
 	q0, q1:   i32, // the loader's quads in the frame's draw list
 	dl:       uintptr, // which draw list (only the frame's main one is hosted)
 	key:      u64, // owner (a sidebar row's thread id hash); 0 = keyed by draw order
@@ -34,6 +35,9 @@ Ca_Mark_Out :: struct {
 	r, g, b, a:       f32,
 	speed:            f32,
 	key:              u64, // the platform keeps one layer per key across frames
+	keys:             ^f32, // brightness, 9 dots x (steps + 1), from the pattern's table (mark_patterns.odin)
+	steps:            i32,
+	period:           f32, // seconds per cycle at speed 1
 }
 
 g_ca_marks: [CA_MARKS_MAX]Ca_Mark
@@ -56,8 +60,8 @@ g_loader_clock: f64
 
 // Radians into the loader's wave at the current clock. Wrapped in f64 before narrowing, so the
 // phase stays exact after days of uptime.
-loader_phase :: proc(elapsed_sec, speed: f32) -> f32 {
-	rate := 5.2 * f64(speed > 0.01 ? speed : 1.0)
+loader_phase :: proc(elapsed_sec, speed: f32, base_rate: f64 = 5.2) -> f32 {
+	rate := base_rate * f64(speed > 0.01 ? speed : 1.0)
 	if g_loader_clock <= 0 do return f32(f64(elapsed_sec) * rate)
 	period := 2.0 * math.PI / rate
 	return f32(math.mod(g_loader_clock, period) * rate)
@@ -69,12 +73,12 @@ ca_marks_frame_begin :: proc() {
 }
 
 // Called by draw_matrix_loader after it drew quads q0 ..< dl.count.
-ca_mark_record :: proc(dl: ^Draw_List, q0: i32, cx, cy, dot, gap, speed: f32, color: Color) {
+ca_mark_record :: proc(dl: ^Draw_List, q0: i32, cx, cy, dot, gap, speed: f32, color: Color, pattern: Mark_Pattern = .Wave) {
 	if g_ca_mark_count >= CA_MARKS_MAX || dl.count <= q0 {
 		if dl.count > q0 do g_ca_marks_unhosted += 1
 		return
 	}
-	g_ca_marks[g_ca_mark_count] = Ca_Mark{cx = cx, cy = cy, dot = dot, gap = gap, color = color, speed = speed, q0 = q0, q1 = dl.count, dl = uintptr(dl), key = g_ca_mark_key}
+	g_ca_marks[g_ca_mark_count] = Ca_Mark{cx = cx, cy = cy, dot = dot, gap = gap, color = color, speed = speed, pattern = pattern, q0 = q0, q1 = dl.count, dl = uintptr(dl), key = g_ca_mark_key}
 	g_ca_mark_count += 1
 }
 
@@ -93,7 +97,7 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 			continue
 		}
 		for qi in m.q0 ..< m.q1 do main.quads[qi].a = 0
-		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = m.color[0], g = m.color[1], b = m.color[2], a = m.color[3], speed = m.speed, key = m.key != 0 ? m.key : (u64(1) << 63) | u64(mi)}
+		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = m.color[0], g = m.color[1], b = m.color[2], a = m.color[3], speed = m.speed, key = m.key != 0 ? m.key : (u64(1) << 63) | u64(mi), keys = &mark_keys(m.pattern)[0][0], steps = MARK_STEPS, period = f32(MARK_PERIOD[m.pattern])}
 		n += 1
 	}
 	if !g_ca_marks_force || g_ca_marks_test_view do diri_os_marks_set(raw_data(out[:]), i32(n))

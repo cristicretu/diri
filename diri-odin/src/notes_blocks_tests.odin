@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -67,6 +68,8 @@ test_note_table_fit_widths :: proc(t: ^testing.T) {
 
 @(test)
 test_note_table_rows_are_as_tall_as_their_wrapped_cells :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	if !diri_os_headless_init(2.0, 1.0) do return
 	th := theme_build(.Neutral, true, false)
 	sm := size_metrics(.Default)
@@ -269,6 +272,8 @@ nt_frame :: proc(ed: ^Note_Editor_State, dl: ^Draw_List, vp: Rect, th: ^Theme, m
 
 @(test)
 test_note_drag_rectangle_and_table_controls :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	if !diri_os_headless_init(2.0, 1.0) do return
 	ed: Note_Editor_State
 	nt_editor(&ed, []Note_Block_Kind{.Paragraph, .Table, .Paragraph, .Paragraph}, []string{"Intro", NT_SPEC_TABLE, "After", "End"})
@@ -349,6 +354,8 @@ test_note_drag_rectangle_and_table_controls :: proc(t: ^testing.T) {
 
 @(test)
 test_note_long_note_frame_cost :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	if !diri_os_headless_init(2.0, 1.0) do return
 	kinds := make([dynamic]Note_Block_Kind, 0, 600)
 	texts := make([dynamic]string, 0, 600)

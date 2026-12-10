@@ -4,6 +4,7 @@ import "core:bytes"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 TEXT_ATLAS :: 2048 // ATLAS_SIZE, platform_macos.m
@@ -12,6 +13,8 @@ TEXT_ATLAS :: 2048 // ATLAS_SIZE, platform_macos.m
 // must land on one pixel of the screen it is on. DIRI_TEXT_PNG=<dir> keeps the pictures.
 @(test)
 test_text_redrawn_for_another_screen :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	W :: 420
 	H :: 190
