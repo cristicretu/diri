@@ -113,13 +113,11 @@ d1_remote_row :: proc(app: ^App_State, r: ^D1_Row) -> int {
 		strings.write_string(&rs, `,"resume":`)
 		json_write_str(&rs, r.resume)
 		strings.write_byte(&rs, '}')
-		parent := ""
-		if p := d1_row_find(&app.d1_rows, d1_sid_hash(r.parent)); len(r.parent) > 0 && p != nil do parent = len(p.host) > 0 ? fmt.tprintf("r:%s", d1_term_id(p.h)) : d1_row_id(p.h)
 		hi := remote_host_index(r.host)
 		append(&g_remote.records, Remote_Record{
 			sid = strings.clone(sid), host = strings.clone(hi >= 0 ? g_remote.hosts[hi].name : r.host), agent = r.agent,
 			cwd = strings.clone(r.cwd), project = strings.clone(d1_remote_project(app, r.pname)), title = strings.clone(d1_one_line(r.title)),
-			parent = strings.clone(parent), ts = r.ts, d1 = strings.clone(strings.to_string(rs)),
+			parent = strings.clone(d1_row_of(app, r.parent)), ts = r.ts, d1 = strings.clone(strings.to_string(rs)),
 		})
 		remote_save_sessions()
 		ri = len(g_remote.records) - 1

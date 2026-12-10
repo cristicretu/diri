@@ -56,6 +56,9 @@ Diri1_Migrated_Session :: struct {
 	archived_unix:     i64,
 	titled:            bool,   // the title is one 1.0 showed, not the agent's name
 	launch:            D1_Launch,
+	// diri1_earlier.odin
+	created_unix:      i64,
+	was_closed:        bool, // closed in an earlier Odin that kept no list
 }
 
 Diri1_Migration_Scan :: struct {
@@ -64,7 +67,9 @@ Diri1_Migration_Scan :: struct {
 	sessions:        [dynamic]Diri1_Migrated_Session,
 	splits:          [dynamic]D1_Split,
 	broken:          bool, // state.json didn't parse; this is what could be read
-	lost_hosts:      int,  // sessions on a machine hosts.json no longer names
+	state_unix:      i64,  // when 1.0 last wrote state.json
+	stale:           [dynamic]D1_Stale, // closed in 1.0: not imported (diri1_earlier.odin)
+	earlier:         D1_Earlier,
 }
 
 // ── Destructors (Zero Memory Leaks) ──────────────────────────────────────────
@@ -104,6 +109,7 @@ diri1_scan_destroy :: proc(s: ^Diri1_Migration_Scan) {
 	delete(s.sessions)
 	for &sp in s.splits do d1_split_destroy(&sp)
 	delete(s.splits)
+	d1_earlier_destroy(s)
 	s^ = {}
 }
 
@@ -442,6 +448,7 @@ diri1_scan_default :: proc() -> Diri1_Migration_Scan {
 	scan := diri1_scan_dir(dir, agy_db)
 	p := diri1_prefs_read(os.get_env("HOME", context.temp_allocator), dir)
 	d1_scan_pins(&scan, &p) // diri1_scan_more.odin
+	d1_earlier_read(&scan, g_d1_earlier, diri_data_dir(context.temp_allocator)) // diri1_earlier.odin
 	return scan
 }
 
@@ -516,6 +523,7 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 	remote_projects := make(map[string]Diri1_Migrated_Project, 16, context.temp_allocator)
 	state_unix: i64
 	if fi, ferr := os.stat(fmt.tprintf("%s/state.json", home_trimmed), context.temp_allocator); ferr == nil do state_unix = time.to_unix_seconds(fi.modification_time)
+	scan.state_unix = state_unix
 	{
 		{
 			{
@@ -554,13 +562,10 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 								if seen_sessions[sid] do continue
 
 								host_id := strings.trim_space(json_obj_str(sobj, "host", ""))
-								host_ssh := ""
+								host_ssh, bad_host := "", ""
 								if len(host_id) > 0 {
 									host_ssh = cfg.hosts[host_id] or_else host_id // an id 1.0 no longer lists was usually the destination itself
-									if !remote_valid_target(host_ssh) {
-										scan.lost_hosts += 1
-										continue
-									}
+									if !remote_valid_target(host_ssh) do host_ssh, bad_host = "", d1_one_line(host_ssh) // a row that says so
 								}
 								// Skip non-TUI note entries
 								if kv, has_k := sobj["kind"]; has_k && diri1_is_note_kind_value(kv) {
@@ -636,6 +641,7 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 								resume_for_launch := diri1_obj_first_str(sobj, {"agentSessionID", "agentSessionId", "agent_session_id"})
 								launch := d1_launch_for(&cfg, kind_id, custom, host_id, resume_for_launch)
 								launch.sid = sid
+								launch.bad_host = bad_host
 								launch.was = agent == .Generic && !custom ? kind_cmd : ""
 								launch.tp = json_obj_str(sobj, "transcriptPath", "")
 								if ap, has_ap := sobj["accountProfile"].(json.Object); has_ap && len(host_id) == 0 && json_obj_str(ap, "agent", kind_id) == kind_id {
@@ -682,6 +688,7 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 									archived_unix     = diri1_timestamp_to_unix_sec(sobj, {"archivedAt", "archived_at"}),
 									titled            = titled,
 									launch            = d1_launch_clone(launch),
+									created_unix      = diri1_timestamp_to_unix_sec(sobj, {"createdAt", "created_at"}),
 								})
 								sid_key := scan.sessions[sidx].source_id
 								seen_sessions[sid_key] = true
@@ -724,6 +731,10 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 						// state.json is the list. A capsule it doesn't name is a closed session's, unless
 						// the session started after the file was written or the file couldn't be read.
 						if state_unix > 0 && !scan.broken && diri1_timestamp_to_unix_sec(obj, {"createdAt"}) < state_unix {
+							cagent, _ := diri1_map_agent_kind(diri1_obj_first_str(obj, {"manifestId", "manifest_id"}))
+							crid := diri1_obj_first_str(obj, {"agentSessionID", "agentSessionId", "agent_session_id"})
+							if len(crid) == 0 do crid = diri1_resume_id_from_transcript(cagent, diri1_obj_first_str(obj, {"transcriptPath", "transcript_path"}))
+							append(&scan.stale, D1_Stale{strings.clone(sid), strings.clone(crid), diri1_timestamp_to_unix_sec(obj, {"updatedAt", "createdAt"})})
 							json.destroy_value(val)
 							continue
 						}

@@ -166,13 +166,25 @@ A dev build of 1.0 with its own folder comes over only through that variable.
 
 "Was" is the importer before this change: wrong, dropped or fine.
 
+### People who already use Odin
+
+Builds before this one imported at every launch and kept no list, so the first launch without
+`diri1_rows.json` works out what became of each session (`src/diri1_earlier.odin`):
+
+- A terminal or chat already has the conversation: that row stays the only one.
+- Its terminal or chat was closed, and 1.0 did not use the session after that: not brought back.
+- Settled or snoozed as `d1-<n>`, the old row ids: carried to the new id. Skipped if 1.0 was used
+  since that import, because the numbers followed 1.0's order.
+- Anything else gets a row. The old build showed these at every launch too, and did not record which
+  of them had been closed. Closed now, they stay closed.
+
 ### Sessions (`state.json`, `sessions/*/recovery.json`)
 
 Every session becomes a terminal row, in the sidebar, in History and in search. None becomes a chat.
 
 | 1.0 | Was | Now |
 |---|---|---|
-| id | wrong: new row ids every launch, closed rows came back | kept: row id `d1-<hash>`, terminal id derived from the same hash |
+| id | wrong: new row ids every launch, closed rows came back | kept: one id made from 1.0's, `d1<hash>`, for the row, its terminal and the agent's `DIRI_SESSION_ID` (`r:d1<hash>` for the row of a session on a host) |
 | kind | wrong: a shell that once ran an agent became that agent; custom agents became shells | kept: 1.0's kind; custom agents run their own program and arguments |
 | cwd, terminalCwd | wrong: paths over 256 bytes cut; the shell's folder ignored | kept |
 | projectID | dropped past 32 projects | kept, up to 256 |
@@ -185,7 +197,7 @@ Every session becomes a terminal row, in the sidebar, in History and in search. 
 | parent | dropped | kept |
 | pinned, and pins made from the sidebar | the second was ignored | kept |
 | archivedAt | dropped | kept, under Settled |
-| host | dropped | kept: a remote terminal on that host |
+| host | dropped | kept: a remote terminal on that host. If Diri can't connect to the address, the row opens a shell here that says so and shows the command to run there |
 | createdAt, updatedAt, lastTurnCompletedAt | kept | kept: they order the rows |
 | worktreePath, gitBranch | folder used | same; Odin reads the branch from the folder |
 | commandRun | dropped | a shell in the same folder that names the command; the command does not run again |
@@ -260,7 +272,7 @@ fill the gaps. A recovery file older than a good `state.json` is a session 1.0 c
 | Tasks between agents (`tasks-v1.sqlite`, `operations-v1.sqlite`) | dropped. An agent that resumes cannot complete a task it was given in 1.0 |
 | Message receipts (`message-receipts-v1.sqlite`) | dropped: they only stop a message being typed twice |
 | Notification feed (`notifications.sqlite`) | dropped |
-| Phone devices (`phone-devices.json`, `phone-access.token`) | dropped: a phone has to be paired again |
+| Phone devices (`phone-devices.json`, `phone-access.token`) | kept: the phone gateway reads both files where they are, so a paired phone stays paired |
 | Computer use (`computer-use.json`) | dropped: set up again in Odin. macOS keeps the permissions with the bundle id |
 | Activity log, usage cache | dropped: usage is computed again from the agents' own transcripts |
 

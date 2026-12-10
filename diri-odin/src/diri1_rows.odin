@@ -12,13 +12,15 @@ import "core:strings"
 //
 // Every 1.0 session gets one entry, keyed by its 1.0 id, the first time it is seen. The sidebar row
 // is made from the entry, so it is there at launch before 1.0's files are read again, and even if
-// they are gone. Its row id ("d1-<hash>") and its terminal's id in the daemon ("d1<hash>") come from
-// the 1.0 id: the same session is the same row in every launch, so what hangs off the row id
-// (settled, snoozed, split panes, children) stays with it.
+// they are gone. Its row, its terminal in the daemon and the agent in it (DIRI_SESSION_ID) share one
+// id, "d1<hash>", made from the 1.0 id: the same session is the same row in every launch, so what
+// hangs off it (settled, snoozed, split panes, children, messages) stays with it. On another machine
+// the row is "r:d1<hash>", like every remote row.
 //
 //   Closed in Odin: the entry says so and the row never comes back; undo clears it.
 //   New in 1.0: added by the next scan, at launch and while both apps are open.
 //   Changed in 1.0: taken over unless the same thing was changed in Odin.
+//   From an earlier Odin, which kept no such list: diri1_earlier.odin.
 //   Gone from 1.0: kept. Only Odin closes an Odin row.
 //   More sessions than rows: the rest wait here, newest first, and a line says how many.
 //
@@ -53,6 +55,7 @@ D1_Row :: struct {
 	launch:   D1_Launch,
 	shown:    bool, // runtime: has had a row this run
 	pending_split: bool,
+	row:      string, // taken: the id of the row that shows it
 }
 
 D1_Rows :: struct {
@@ -80,8 +83,8 @@ d1_sid_hash :: proc(sid: string) -> u64 {
 	return hash.fnv64a(transmute([]u8)sid)
 }
 
-// "d1-<16 hex>" (row), "d1<16 hex>" (daemon terminal, remote session).
-d1_row_id :: proc(h: u64) -> string {return fmt.tprintf("d1-%016x", h)}
+// The row's id, and its terminal's. ("d1-<n>" were the row ids of earlier builds.)
+d1_row_id :: proc(h: u64) -> string {return d1_term_id(h)}
 d1_term_id :: proc(h: u64) -> string {return fmt.tprintf("d1%016x", h)}
 
 @(private = "file")
@@ -101,9 +104,8 @@ d1_hex16 :: proc(s: string) -> (h: u64, ok: bool) {
 
 // The entry's hash from a row id, local or remote.
 d1_hash_of_row :: proc(id: string) -> (u64, bool) {
-	if strings.has_prefix(id, "d1-") do return d1_hex16(id[3:])
-	if strings.has_prefix(id, "r:d1") do return d1_hex16(id[4:])
-	return 0, false
+	if strings.has_prefix(id, "r:") do return d1_hash_of_term(id[2:])
+	return d1_hash_of_term(id)
 }
 
 d1_hash_of_term :: proc(dt: string) -> (u64, bool) {
@@ -116,6 +118,16 @@ d1_row_agent_id :: proc(r: ^D1_Row) -> string {
 	return len(r.host) > 0 ? fmt.tprintf("r:%s", d1_term_id(r.h)) : d1_row_id(r.h)
 }
 
+// The row that shows a 1.0 session: its own, or the one that already had the conversation.
+d1_row_of :: proc(app: ^App_State, sid: string) -> string {
+	if len(sid) == 0 do return ""
+	r := d1_row_find(&app.d1_rows, d1_sid_hash(sid))
+	if r == nil do return ""
+	if !r.taken do return d1_row_agent_id(r)
+	if len(r.resume) > 0 do for i in 0 ..< app.agent_count do if dup_row_resume(&app.agents[i]) == r.resume do return agent_id(&app.agents[i])
+	return strings.has_prefix(r.row, "term-") ? "" : r.row // "term-<n>" is another row in the next launch
+}
+
 d1_row_find :: proc(d: ^D1_Rows, h: u64) -> ^D1_Row {
 	i, ok := d.index[h]
 	return ok ? &d.rows[i] : nil
@@ -123,7 +135,7 @@ d1_row_find :: proc(d: ^D1_Rows, h: u64) -> ^D1_Row {
 
 @(private = "file")
 d1_row_destroy :: proc(r: ^D1_Row) {
-	for s in ([?]string{r.sid, r.cwd, r.project, r.pname, r.title, r.resume, r.parent, r.host, r.was_title}) do delete(s)
+	for s in ([?]string{r.sid, r.cwd, r.project, r.pname, r.title, r.resume, r.parent, r.host, r.was_title, r.row}) do delete(s)
 	d1_launch_destroy(&r.launch)
 	r^ = {}
 }
@@ -191,6 +203,7 @@ d1_rows_json :: proc(d: ^D1_Rows, allocator := context.temp_allocator) -> string
 		kb(&sb, "closed", r.closed)
 		kb(&sb, "taken", r.taken)
 		kb(&sb, "opened", r.opened)
+		kv(&sb, "row", r.row)
 		kv(&sb, "was_title", r.was_title)
 		kb(&sb, "was_pinned", r.was_pinned)
 		if r.was_arch != 0 do fmt.sbprintf(&sb, `,"was_arch":%d`, r.was_arch)
@@ -233,6 +246,7 @@ d1_rows_parse :: proc(d: ^D1_Rows, data: []u8) -> bool {
 			closed = json_obj_bool(o, "closed", false),
 			taken = json_obj_bool(o, "taken", false),
 			opened = json_obj_bool(o, "opened", false),
+			row = strings.clone(json_obj_str(o, "row", "")),
 			was_title = strings.clone(json_obj_str(o, "was_title", "")),
 			was_pinned = json_obj_bool(o, "was_pinned", false),
 			was_arch = json_obj_i64(o, "was_arch", 0),
@@ -299,17 +313,21 @@ d1_rows_save :: proc(d: ^D1_Rows, now := false) {
 // A row someone already has for this session: the same conversation, or (from an earlier import, whose
 // rows weren't tied to 1.0's ids) the same terminal.
 @(private = "file")
-d1_existing_row :: proc(app: ^App_State, s: ^Diri1_Migrated_Session) -> bool {
-	if len(s.host) > 0 do return false
-	if dup_row_with_resume(app, s.resume_id) do return true
-	for i in 0 ..< app.agent_count {
+d1_existing_row :: proc(app: ^App_State, s: ^Diri1_Migrated_Session) -> string {
+	if len(s.host) > 0 || len(s.launch.bad_host) > 0 do return ""
+	if len(s.resume_id) > 0 do for i in 0 ..< app.agent_count do if dup_row_resume(&app.agents[i]) == s.resume_id do return agent_id(&app.agents[i])
+	if len(s.resume_id) > 0 && app.client.has_state { // continued as a chat here
+		for &th in app.client.state.threads do if th.claude_sid == s.resume_id || th.codex_sid == s.resume_id || th.gemini_sid == s.resume_id do return th.id
+	}
+	rows: for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if a.kind != .Terminal || a.dterm_id_len == 0 || a.term_agent != s.agent do continue
+		for &r in app.d1_rows.rows do if r.taken && r.row == agent_id(a) do continue rows // another session's: two shells can look alike
 		if _, ours := d1_hash_of_row(agent_id(a)); ours do continue
 		if string(a.term_cwd_buf[:a.term_cwd_len]) != s.cwd || string(a.title_buf[:a.title_len]) != s.title do continue
-		if a.term_resume_len == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return true
+		if a.term_resume_len == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return agent_id(a)
 	}
-	return false
+	return ""
 }
 
 // Adds what is new and takes over what changed in 1.0. Returns how many entries are new.
@@ -330,10 +348,12 @@ d1_rows_merge :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (added: i
 				was_title = strings.clone(s.title), was_pinned = s.pinned, was_arch = arch,
 				launch = d1_launch_clone(s.launch),
 			}
-			n.taken = d1_existing_row(app, &s)
+			if len(s.launch.bad_host) > 0 do d1_set(&n.project, "") // a folder on that machine
+			if at := d1_existing_row(app, &s); len(at) > 0 do n.taken, n.row = true, strings.clone(at)
+			n.closed = s.was_closed && !n.taken
 			d1_rows_append(d, n)
 			d.dirty = true
-			if !n.taken do added += 1
+			if !n.taken && !n.closed do added += 1
 			continue
 		}
 		if r.closed || r.taken do continue
@@ -435,10 +455,7 @@ d1_row_make :: proc(app: ^App_State, r: ^D1_Row) -> int {
 	a := &app.agents[idx]
 	d1_agent_fill(a, r)
 	a.diri1_source_len = copy(a.diri1_source_buf[:], r.sid)
-	if len(r.parent) > 0 {
-		ph := d1_sid_hash(r.parent)
-		if p := d1_row_find(&app.d1_rows, ph); p != nil do a.parent_id_len = copy(a.parent_id_buf[:], d1_row_agent_id(p))
-	}
+	if p := d1_row_of(app, r.parent); len(p) > 0 do a.parent_id_len = copy(a.parent_id_buf[:], p)
 	d1_settle_archived(app, a, r)
 	r.shown = true
 	return idx
@@ -487,6 +504,10 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan)
 	if scan == nil || !scan.found_diri1_dir do return 0
 	_ = d1_rows_merge(app, scan)
 	made := d1_rows_show(app)
+	if scan.earlier.ran { // diri1_earlier.odin: once
+		_ = d1_earlier_settle(app, scan)
+		g_d1_earlier.ran = false // its lists stay: a scan may be reading them
+	}
 	for &p in scan.projects { // pinned ones show without sessions; each comes over once
 		key := fmt.tprintf("p:%s", p.path)
 		if !p.pinned || len(p.path) == 0 || slice.contains(app.d1_rows.tabs[:], key) do continue
@@ -523,7 +544,7 @@ d1_splits_apply :: proc(app: ^App_State, splits: []D1_Split) -> (made: int) {
 			r := d1_row_find(d, d1_sid_hash(sid))
 			if r == nil do continue
 			known += 1
-			i := find_agent_idx_by_id(app, d1_row_agent_id(r))
+			i := find_agent_idx_by_id(app, d1_row_of(app, sid))
 			if i < 0 do continue
 			if si, _ := find_split_for_agent(app, i); si >= 0 do continue
 			sp.panes[pi] = i
@@ -665,7 +686,7 @@ d1_rows_cwd :: proc(app: ^App_State, a: ^Agent_Thread, cwd: string) -> string {
 // ui-state.json keeps what is saved about an entry whose row isn't there yet.
 d1_rows_keeps :: proc(app: ^App_State, id: string) -> bool {
 	h, ok := d1_hash_of_row(id)
-	if !ok do return false
+	if !ok do return g_d1_earlier.ran && d1_old_number(id) > 0 // until the first scan is in
 	d1_rows_load(&app.d1_rows)
 	r := d1_row_find(&app.d1_rows, h)
 	return r != nil && !r.closed && !r.shown

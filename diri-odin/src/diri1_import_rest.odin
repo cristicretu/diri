@@ -250,6 +250,7 @@ diri1_rest_seed_window :: proc() {
 	d1 := diri1_support_dir_default()
 	if len(d1) == 0 do return
 	mpath := diri1_marker_path()
+	g_d1_earlier = d1_earlier_find(diri_data_dir(context.temp_allocator)) // diri1_earlier.odin: before anything is written
 	m := diri1_marker_load(mpath)
 	defer diri1_marker_destroy(&m)
 	if m.window do return

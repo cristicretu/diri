@@ -30,6 +30,7 @@ D1_Launch :: struct {
 	sdir:  string,   // this session's own conversation folder (Pi)
 	tp:    string,   // transcript path 1.0 recorded
 	was:   string,   // the command a command tab ran
+	bad_host: string, // it ran on another machine, and this isn't an address ssh takes
 }
 
 D1_Launch_Plan :: struct {
@@ -59,11 +60,12 @@ d1_launch_clone :: proc(l: D1_Launch, allocator := context.allocator) -> D1_Laun
 	r.sdir = strings.clone(l.sdir, allocator)
 	r.tp = strings.clone(l.tp, allocator)
 	r.was = strings.clone(l.was, allocator)
+	r.bad_host = strings.clone(l.bad_host, allocator)
 	return r
 }
 
 d1_launch_destroy :: proc(l: ^D1_Launch) {
-	for s in ([?]string{l.sid, l.bin, l.name, l.cfg, l.store, l.sdir, l.tp, l.was}) do delete(s)
+	for s in ([?]string{l.sid, l.bin, l.name, l.cfg, l.store, l.sdir, l.tp, l.was, l.bad_host}) do delete(s)
 	for s in l.args do delete(s)
 	for s in l.rargs do delete(s)
 	delete(l.args)
@@ -97,6 +99,7 @@ d1_launch_write :: proc(sb: ^strings.Builder, l: ^D1_Launch) {
 	kv(sb, "sdir", l.sdir)
 	kv(sb, "tp", l.tp)
 	kv(sb, "was", l.was)
+	kv(sb, "bad_host", l.bad_host)
 	strings.write_byte(sb, '}')
 }
 
@@ -119,6 +122,7 @@ d1_launch_read :: proc(o: json.Object) -> (l: D1_Launch) {
 	l.sdir = json_obj_str(o, "sdir", "")
 	l.tp = json_obj_str(o, "tp", "")
 	l.was = json_obj_str(o, "was", "")
+	l.bad_host = json_obj_str(o, "bad_host", "")
 	return
 }
 
@@ -304,7 +308,7 @@ d1_launch_plan :: proc(agent: Tui_Agent_Kind, resume, cwd, project: string, l: ^
 			p.resume = ""
 			if diri1_is_safe_resume_id(resume) {
 				p.resume = resume
-				if d1_claude_written(resume, l, home) do append(&cmd, "--resume", resume)
+				if len(l.bad_host) > 0 || d1_claude_written(resume, l, home) do append(&cmd, "--resume", resume)
 				else do append(&cmd, "--session-id", resume)
 			} else {
 				p.resume = dterm_new_uuid(context.temp_allocator)
@@ -333,6 +337,18 @@ d1_launch_plan :: proc(agent: Tui_Agent_Kind, resume, cwd, project: string, l: ^
 	env := make([dynamic]string, 0, 32, context.temp_allocator)
 	if is_agent do d1_account_env(agent, l, home, &env)
 
+	if len(l.bad_host) > 0 {
+		p.note = fmt.tprintf("This session ran on another machine, and Diri can't connect to its address: %s", l.bad_host)
+		if is_agent {
+			hand := by_hand(bin, env[:], cmd[:])
+			if len(cwd) > 0 do hand = fmt.tprintf("cd %s && %s", d1_sh_quote(cwd), hand)
+			p.note = fmt.tprintf("%s\r\nOn that machine, run: %s", p.note, hand)
+		}
+		p.cwd = home
+		p.agent = .Shell
+		p.resume = ""
+		return p, true
+	}
 	if len(cwd) > 0 && !d1_is_dir(cwd) {
 		p.cwd = home
 		if len(project) > 0 && d1_is_dir(project) {
