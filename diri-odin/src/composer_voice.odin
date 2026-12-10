@@ -30,9 +30,9 @@ Dictation :: struct {
 	wave:        [DICT_WAVE_BARS]f32,
 	wave_acc:    f32,
 	wave_peak:   f32,
-	base:        [4096]u8, // draft text before dictation started (restored on cancel)
+	base:        [FIELD_CAP]u8, // draft text before dictation started (restored on cancel)
 	base_len:    int,
-	written:     [4096]u8, // exact draft text we last wrote (detects user edits mid-dictation)
+	written:     [FIELD_CAP]u8, // exact draft text we last wrote (detects user edits mid-dictation)
 	written_len: int,
 	err:         [256]u8,
 	err_len:     int,

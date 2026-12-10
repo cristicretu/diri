@@ -305,6 +305,7 @@ void diri_os_popup_edit_menu(float x, float y, int32_t flags);
 int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool web_focused);
 
 void diri_os_clipboard_set(const char *utf8, int32_t len);
+int32_t diri_os_clipboard_text_len(void);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
 int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap);

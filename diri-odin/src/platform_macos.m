@@ -3906,6 +3906,14 @@ void diri_os_clipboard_set(const char *utf8, int32_t len) {
     }
 }
 
+int32_t diri_os_clipboard_text_len(void) {
+    @autoreleasepool {
+        NSString *s = [diri_pb() stringForType:NSPasteboardTypeString];
+        NSUInteger n = s ? [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+        return n > INT32_MAX ? INT32_MAX : (int32_t)n;
+    }
+}
+
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     @autoreleasepool {

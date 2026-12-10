@@ -4787,9 +4787,13 @@ app_frame :: proc "c" (
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
 						}
+						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app) {
+							attached_clip = true
+							g_app.beh.focused_id = ID_COMPOSER_INPUT
+						}
 					}
 					if !attached_clip {
-						pbuf: [4096]u8
+						pbuf: [FIELD_CAP]u8 = ---
 						pn := diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf)))
 						if pn > 0 {
 							dst_f := &g_app.composer_field

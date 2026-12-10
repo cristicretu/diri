@@ -335,7 +335,7 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		_ = field_delete_selection(f)
 		return true, true
 	case .Paste:
-		buf: [4096]u8
+		buf: [FIELD_CAP]u8 = ---
 		n := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
 		if n <= 0 do return true, false
 		return true, field_append_text(f, string(buf[:n]), allow_newlines)
@@ -655,6 +655,11 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 			fbuf: [4096]u8
 			fn := diri_os_clipboard_extract_files(strings.clone_to_cstring(save_dir, context.temp_allocator), raw_data(fbuf[:]), i32(len(fbuf)))
 			if fn > 0 && composer_attach_files_from_blob(app, string(fbuf[:fn])) > 0 {
+				app.beh.focused_id = ID_COMPOSER_INPUT
+				res.handled = true
+				return
+			}
+			if f == &app.composer_field && composer_paste_as_file(app) {
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				res.handled = true
 				return

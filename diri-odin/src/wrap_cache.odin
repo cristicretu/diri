@@ -7,6 +7,8 @@ foreign libc_wrap {
 	pthread_main_np :: proc() -> i32 ---
 }
 
+wrap_on_main_thread :: proc() -> bool {return pthread_main_np() != 0}
+
 // ── Wrap results cache ───────────────────────────────────────────────────────
 // wrap_text_lines measures the line prefix after every word, and text over 128 bytes is not in
 // the platform's shaped-line cache, so wrapping a paragraph shapes it O(words) times. Callers

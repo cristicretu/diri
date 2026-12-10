@@ -18,8 +18,8 @@ package diri
 import "core:encoding/json"
 import "core:strings"
 
-MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (8 KB each)
-HOME_DRAFT_TEXT :: 8192 // typed text plus quotes as markdown (composer_quotes.odin)
+MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (72 KB each, only touched when used)
+HOME_DRAFT_TEXT :: FIELD_CAP + 8192 // typed text plus quotes as markdown (composer_quotes.odin)
 
 Home_Draft :: struct {
 	used:       bool,

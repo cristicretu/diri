@@ -151,6 +151,7 @@ bench_main :: proc(args: []string) -> int {
 	case "long":      return bench_long(state_path)
 	case "newthread": return bench_newthread(state_path)
 	case "typing":    return bench_typing(state_path)
+	case "draft":     return bench_draft(state_path)
 	case "memory":    return bench_memory(state_path)
 	case "vt":        return bench_vt(dir)
 	case "dterm":     return bench_dterm(dir) // bench_dterm.odin
@@ -364,6 +365,38 @@ bench_typing :: proc(state_path: string) -> int {
 		`{{"case":"typing","keystrokes":%d,"key_frame_p50_ms":%.3f,"key_frame_p95_ms":%.3f,"key_frame_max_ms":%.3f,"stream_frame_p50_ms":%.3f,"stream_frame_p95_ms":%.3f,"stream_frame_p99_ms":%.3f,"streamed_chars_per_thread":%d,"footprint_mb":%.1f}}` + "\n",
 		len(key_ms), pct(key_ms[:], 0.5), pct(key_ms[:], 0.95), pct(key_ms[:], 1.0), pct(all_ms[:], 0.5), pct(all_ms[:], 0.95), pct(all_ms[:], 0.99), len(th.messages[3].text), diri_os_footprint_mb(),
 	)
+	return 0
+}
+
+// A message being written, at four lengths: the frame that shows it, and the frame after a key.
+// The message box is laid out on every frame, whatever caused the frame.
+@(private = "file")
+bench_draft :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+	SRC :: "please look at the failing invoice tests, find out why the ledger total is off by one cent and fix it without touching the public api; "
+	for want in ([]int{100, 300, 1000, 4000, 60_000}) {
+		f := &g_app.composer_field
+		f.len = 0
+		for f.len < want {
+			n := copy(f.buf[f.len:want], SRC)
+			f.len += n
+		}
+		f.cursor, f.sel_anchor, f.cursor_active = f.len, f.len, true
+		_, _ = bench_settle(600)
+		hold: [120]f64
+		for i in 0 ..< 120 { hold[i], _ = bench_frame(nil) }
+		keys: [60]f64
+		for i in 0 ..< 60 {
+			f.len = min(f.len, len(f.buf) - 64)
+			ev := [1]Event{text_event("x")}
+			keys[i], _ = bench_frame(ev[:])
+			_, _ = bench_frame(nil)
+		}
+		fmt.printf(`{{"case":"draft","chars":%d,"still_p50_ms":%.3f,"still_p95_ms":%.3f,"key_p50_ms":%.3f,"key_p95_ms":%.3f,"key_max_ms":%.3f}}` + "\n",
+			want, pct(hold[:], 0.5), pct(hold[:], 0.95), pct(keys[:], 0.5), pct(keys[:], 0.95), pct(keys[:], 1.0))
+	}
 	return 0
 }
 
