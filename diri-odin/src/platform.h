@@ -162,6 +162,49 @@ void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.
 void diri_vm_free(void *p, size_t size);     // hand freed-but-cached malloc pages back to the OS
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg);
 
+/* ── The welcome's closing wave (wave.odin, wave_bridge.m) ─────────────────── */
+#define DIRI_WAVE_OFF      0
+#define DIRI_WAVE_CAPTURE  1 /* this frame is drawn as usual and kept: what the wave leaves */
+#define DIRI_WAVE_PICTURES 2 /* the app draws into a picture and the wave draws the window */
+#define DIRI_WAVE_COLOUR   3 /* the app draws the window; the wave adds its colour on top */
+#define DIRI_WAVE_DOTS     96
+
+/* Matches WaveU in wave.metal and Wave_U in wave.odin: 4-byte members only. */
+typedef struct {
+    float size[2], px[2];
+    float ox, oy, spine, radius, squash, time, energy, swell;
+    float gravity, glow, clear_radius, rim, tilt, hold, hair_clear_radius;
+    int32_t ring, launched, content, live;
+    float fade;
+    float amplitude, lens_width, aberration, blur, blur_ahead, blur_behind, near_blur;
+    float lead, tail, strength;
+    float rim_width, rim_softness, corner, uneven, pulse;
+    float hair_w, hair_o, hair_white;
+    int32_t pal_count;
+    float pal[9][3], ahead[3], behind[3], lumps[7][3];
+    float dot_size, dot_scale;
+} DiriWaveU;
+
+typedef struct {
+    int32_t mode;
+    float blur_pt; /* far blur radius, wave points */
+    float dot_pt;  /* largest dot, wave points */
+    int32_t dot_count;
+    DiriWaveU u;   /* px, dot_size and dot_scale are filled in here */
+    float dots[DIRI_WAVE_DOTS][4]; /* x, y, opacity, size */
+} DiriWaveFrame;
+
+void diri_os_wave_prepare(void);  /* compiles the pipelines in the background */
+void diri_os_wave_frame(const DiriWaveFrame *f); /* for the frame being built; NULL = none */
+void diri_os_wave_release(void);
+void diri_os_wave_drop(void); /* ends it now: hidden, closed, or the pictures no longer fit */
+bool diri_os_wave_lost(void);     /* the platform had to end it (window hidden, resized, moved) */
+int32_t diri_os_wave_bytes(void); /* GPU memory held for the wave; 0 when none */
+
+void diri_os_headless_keep_alpha(bool on); /* PNGs keep the window's alpha (default: opaque backdrop) */
+double diri_os_headless_frame_gpu_ms(int32_t quad_count, float logical_w, float logical_h, const float *bg);
+float diri_os_window_corner(void); /* radius of the window's corners, 0 in full screen */
+
 typedef struct {
     float x, y, w, h;
 } DiriScreenRect;

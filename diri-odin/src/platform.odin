@@ -217,6 +217,16 @@ when ODIN_OS == .Darwin {
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_anim_fps         :: proc() -> i32 ---
 		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
+		// The welcome's closing wave (wave.odin, wave_bridge.m)
+		diri_os_wave_prepare     :: proc() ---
+		diri_os_wave_frame       :: proc(f: ^Wave_Frame) ---
+		diri_os_wave_release     :: proc() ---
+		diri_os_wave_drop        :: proc() ---
+		diri_os_wave_lost        :: proc() -> bool ---
+		diri_os_wave_bytes       :: proc() -> i32 ---
+		diri_os_headless_keep_alpha :: proc(on: bool) ---
+		diri_os_headless_frame_gpu_ms :: proc(quad_count: i32, logical_w, logical_h: f32, bg: ^[4]f32) -> f64 ---
+		diri_os_window_corner    :: proc() -> f32 ---
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---

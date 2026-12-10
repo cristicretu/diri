@@ -31,6 +31,7 @@
 #include <libproc.h>
 #include <sys/resource.h>
 #include "platform.h"
+#include "wave_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -2027,6 +2028,57 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     return text_nav ? 1 : 0;
 }
 
+// The app's quads into `target`, then whatever `over` adds in the same pass.
+static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = clear;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    if (quad_count > 0) {
+        float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+        [enc setRenderPipelineState:g_pipeline];
+        [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+        [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+        [enc setFragmentTexture:g_atlas_tex atIndex:0];
+        [enc setFragmentSamplerState:g_sampler atIndex:0];
+        [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+        [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+        [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+    }
+    if (over) over(enc);
+    [enc endEncoding];
+}
+
+// One frame of the window. Straight to `target`, unless the welcome's closing wave is out
+// (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
+static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
+    if (diri_wave_mode() == DIRI_WAVE_OFF) {
+        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+        return;
+    }
+    NSUInteger W = target.width, H = target.height;
+    id<MTLTexture> picture = diri_wave_picture(g_device, W, H);
+    if (picture) {
+        encode_quads(cb, picture, clear, quad_count, logical_w, logical_h, sc, nil);
+        diri_wave_picture_done(cb);
+    }
+    int mode = diri_wave_mode(); // taking the picture can end the wave
+    if (mode == DIRI_WAVE_PICTURES) {
+        encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+    } else if (mode == DIRI_WAVE_COLOUR) {
+        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+    } else {
+        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+    }
+    diri_wave_frame_done();
+}
+
+void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
+
+
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
     CAMetalLayer *_layer;
     DiriEvent _events[MAX_EVENTS];
@@ -2251,6 +2303,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
 
 - (void)tickOffScreen {
     if (!g_frame_fn || !self.window) return;
+    diri_os_wave_drop(); // nobody sees it
     NSSize sz = self.bounds.size;
     if (sz.width < 1 || sz.height < 1) return;
     double t = now_ms();
@@ -2701,31 +2754,10 @@ static void perform_titlebar_double_click(NSWindow *win) {
         id<CAMetalDrawable> drawable = [_layer nextDrawable];
         t_drawable_wait = now_ms() - t_dw0;
         if (drawable) {
-            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.colorAttachments[0].texture = drawable.texture;
-            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             // Premultiplied clear color so subtle frosted glass composites cleanly over NSVisualEffectView!
-            rp.colorAttachments[0].clearColor = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
-
+            MTLClearColor clear = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
             id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-            if (quad_count > 0) {
-                float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
-                [enc setRenderPipelineState:g_pipeline];
-                [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-                [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
-                [enc setFragmentTexture:g_atlas_tex atIndex:0];
-                [enc setFragmentSamplerState:g_sampler atIndex:0];
-                [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
-                [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
-                [enc setFragmentSamplerState:g_img_sampler atIndex:1];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                        vertexStart:0
-                        vertexCount:4
-                      instanceCount:(NSUInteger)quad_count];
-            }
-            [enc endEncoding];
+            encode_frame(cb, drawable.texture, clear, quad_count, logical_w, logical_h, sc);
             [cb presentDrawable:drawable];
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
@@ -2885,7 +2917,31 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
     }
 }
 
+// GPU time (ms) of one frame as the window would draw it, closing wave included; -1 = none.
+double diri_os_headless_frame_gpu_ms(int32_t quad_count, float logical_w, float logical_h, const float *bg) {
+    if (!g_device) return -1;
+    @autoreleasepool {
+        static id<MTLTexture> tex;
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        if (!tex || tex.width != W || tex.height != H) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+            td.usage = MTLTextureUsageRenderTarget;
+            td.storageMode = MTLStorageModePrivate;
+            tex = [g_device newTextureWithDescriptor:td];
+        }
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode_frame(cb, tex, MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]), quad_count, logical_w, logical_h, sc);
+        [cb commit];
+        [cb waitUntilCompleted];
+        return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    }
+}
+
 // Draws the quads currently in the shared quad buffer into an offscreen texture and writes a PNG.
+static bool g_headless_glass; // keep the window's real alpha in PNGs, as the compositor gets it
+void diri_os_headless_keep_alpha(bool on) { g_headless_glass = on; }
+
 bool diri_os_headless_render_png(const char *path, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
     if (!g_device || !path || logical_w < 1 || logical_h < 1) return false;
     @autoreleasepool {
@@ -2896,29 +2952,13 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         td.storageMode = MTLStorageModeShared;
         id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
         if (!tex) return false;
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = tex;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         // Opaque backdrop stands in for the window's NSVisualEffectView glass.
         float a = bg ? bg[3] : 1.0f;
         float r = bg ? bg[0] : 0.1f, g = bg ? bg[1] : 0.1f, b = bg ? bg[2] : 0.1f;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
+        MTLClearColor clear = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
+        if (g_headless_glass) clear = MTLClearColorMake(r * a, g * a, b * a, a);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-        if (quad_count > 0) {
-            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
-            [enc setRenderPipelineState:g_pipeline];
-            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
-            [enc setFragmentTexture:g_atlas_tex atIndex:0];
-            [enc setFragmentSamplerState:g_sampler atIndex:0];
-            [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
-            [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
-            [enc setFragmentSamplerState:g_img_sampler atIndex:1];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
-        }
-        [enc endEncoding];
+        encode_frame(cb, tex, clear, quad_count, logical_w, logical_h, sc);
         [cb commit];
         [cb waitUntilCompleted];
 
@@ -4455,6 +4495,13 @@ static DiriScreenRect g_normal_frame = {0, 0, 1080, 720};
 static bool g_has_normal_frame = false;
 static uint64_t g_save_frame_gen = 0;
 
+float diri_os_window_corner(void) {
+    if (g_main_window && (g_main_window.styleMask & NSWindowStyleMaskFullScreen)) return 0.0f;
+    float r = 10.0f;
+    if (@available(macOS 26.0, *)) r = 16.0f;
+    return r / g_ui_zoom;
+}
+
 static void save_window_frame_now(NSWindow *win) {
     if (!win || g_bench_startup) return;
     bool is_fs = g_in_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0);
@@ -4849,6 +4896,7 @@ static void setup_menu(NSString *app_name) {
     save_window_frame_now(w);
 }
 - (void)windowWillClose:(NSNotification *)n {
+    diri_os_wave_drop();
     save_window_frame_now((NSWindow *)n.object);
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
@@ -5239,6 +5287,7 @@ static void diri_alerts_watch_occlusion(void) {
         DiriMetalView *v = g_active_view;
         if (v && (g_main_window.occlusionState & NSWindowOcclusionStateVisible)) [v requestFrame];
         else if (!(g_main_window.occlusionState & NSWindowOcclusionStateVisible)) {
+            diri_os_wave_drop();
             // Hidden: hand malloc's cached free pages (freed temp arenas, scratch) back to the
             // system while nothing is drawn, so the next visible frame pays nothing for it.
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ malloc_zone_pressure_relief(NULL, 0); });

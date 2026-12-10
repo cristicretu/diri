@@ -19,6 +19,7 @@ import "core:strings"
 //   welcome_sounds.odin   small UI sounds in the intro's voice
 //   welcome_import.odin   what can come over (read-only scans) and applying it
 //   welcome_copy.odin     the words, in English, Spanish and Chinese
+//   wave.odin             the wave that carries the last chapter into the app
 // ═════════════════════════════════════════════════════════════════════════════
 
 when ODIN_OS == .Darwin {
@@ -46,9 +47,11 @@ Wl_State :: struct {
 	headless:     bool,
 	reduce:       bool,
 	dt:           f32,
+	view_w:       f32,
 	view_h:       f32,
 
 	mx, my:       f32,
+	click:        Maybe([2]f32), // where the button being activated was clicked; nil from the keyboard
 	pressed:      int,
 	hits:         [96]Wl_Hit,
 	hit_n:        int,
@@ -97,6 +100,7 @@ wl: Wl_State
 // chapter with the current settings, and offers imports again.
 welcome_open :: proc(app: ^App_State, replay: bool) {
 	if app.onboarding.active do return
+	wave_finish()
 	welcome_release()
 	wl.replay = replay
 	wl.owns_prefs = !replay
@@ -123,6 +127,7 @@ welcome_open :: proc(app: ^App_State, replay: bool) {
 // sync_app_from_daemon), whose settings then apply as usual.
 welcome_close :: proc(app: ^App_State) {
 	wl_look_editor_close()
+	wave_finish() // closed, not finished: no wave
 	if !wl.headless do diri_os_audio_stop()
 	wl.intro_on = false
 	app.onboarding.active = false
@@ -335,6 +340,7 @@ wl_look_editor_sync :: proc() {
 welcome_frame :: proc(dl: ^Draw_List, events: []Event, w, h, dt: f32) -> bool {
 	wl.elapsed += dt
 	wl.dt = dt
+	wl.view_w = w
 	wl.view_h = h
 	in_look := wl.section == .Look && !wl.intro_on
 	if in_look && !theme_editor_is_open() do wl_look_editor_open()
@@ -344,6 +350,8 @@ welcome_frame :: proc(dl: ^Draw_List, events: []Event, w, h, dt: f32) -> bool {
 	wl_apply_live(&g_app)
 
 	th := wl_current_theme()
+	if wl.section == .More || wl.hover_id == WL_ID_DONE do wave_prepare() // Done is next
+
 	anim := false
 	anim |= wl_step_clock(dt)
 	anim |= wl_step_springs(dt)
@@ -558,7 +566,11 @@ wl_handle_event :: proc(ev: Event, w, h: f32) {
 		wl.pressed = wl_hit_at(ev.x, ev.y)
 	case .Mouse_Up:
 		id := wl_hit_at(ev.x, ev.y)
-		if id >= 0 && id == wl.pressed do wl_activate(id)
+		if id >= 0 && id == wl.pressed {
+			wl.click = [2]f32{ev.x, ev.y}
+			wl_activate(id)
+			wl.click = nil
+		}
 		wl.pressed = -1
 	case .Scroll:
 		// Scroll pages through chapters: one gesture, one chapter.
@@ -636,5 +648,12 @@ wl_done :: proc() {
 	} else {
 		start_new_chat_home(app)
 	}
+	// This frame is the welcome's last; the next ones are the app's, seen through the wave.
+	wave_start(wl_hit_rect(wl.section == .More ? WL_ID_CONTINUE : WL_ID_DONE), wl.click, wl.view_w, wl.view_h, wl.reduce)
 	diri_os_request_render()
+}
+
+wl_hit_rect :: proc(id: int) -> Rect {
+	for h in wl.hits[:wl.hit_n] do if h.id == id do return h.r
+	return {}
 }

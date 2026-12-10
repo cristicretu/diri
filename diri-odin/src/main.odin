@@ -3802,6 +3802,11 @@ app_frame :: proc "c" (
 	perf_frame_begin(events, event_count)
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
+	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
+	when WAVE_DEV {
+		wave_dev_keys(events[:event_count])
+		wave_dev_auto(dt_in)
+	}
 
 	if !g_app.clock_started {
 		g_app.clock_start_tick = time.tick_now()
@@ -3949,6 +3954,7 @@ app_frame :: proc "c" (
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
+			diri_os_browser_hide_all() // a replay opens over the app, web pages included
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
@@ -6398,7 +6404,7 @@ app_frame :: proc "c" (
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
 	vis_browser_n := 0
-	browser_obscured := blocked || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
+	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
 
 	perf_lap(.Anim)
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
@@ -7616,6 +7622,7 @@ app_frame :: proc "c" (
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
+	anim |= wave_playing() // wave.odin
 	ambient_anim |= layout_store_tick(&g_app) // debounced layout.json save (one more frame for a trailing write)
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
@@ -8090,6 +8097,9 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 }
 
 main :: proc() {
+	when WAVE_DEV { // wave_dev.odin: a build for trying the wave, never shipped
+		if !wave_dev_enter() do os.exit(1)
+	}
 	d1_raise_file_limit() // diri1_auto.odin
 	is_daemon := false
 	is_daemon_stop := false
@@ -8104,6 +8114,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(wl_render_main(os.args[i + 1]))
+		}
+		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
+			os.exit(wave_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
@@ -8245,6 +8258,7 @@ main :: proc() {
 		g_daemon_needs_spawn = true
 	}
 
+	when WAVE_DEV do wave_dev_last_chapter(&g_app)
 	perf_init()
 	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
 	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames

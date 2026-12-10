@@ -24,6 +24,7 @@ browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: 
 	if slot < 0 do return
 	switch diri_os_browser_obscure(slot) {
 	case 0:
+		if wave_covers() do return // better a blank pane for a moment than a page on top of the wave
 		if vis_n^ < len(vis_slots) {
 			vis_slots[vis_n^] = slot
 			vis_n^ += 1

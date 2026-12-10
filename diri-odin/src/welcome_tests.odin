@@ -11,7 +11,6 @@ import "core:testing"
 // history discovery skips /tmp and /var/folders as temporary), and diri_data_dir() is already a
 // test folder under ODIN_TEST, so nothing here reads or writes the person's real files.
 
-@(private = "file")
 wl_test_home :: proc(tag: string) -> string {
 	h := fmt.aprintf("%s/../build/test-homes/%s-%d", #directory, tag, os.get_pid())
 	wl_remove_tree(h)
@@ -57,7 +56,6 @@ wl_free_stamps :: proc(m: ^map[string]Wl_File_Stamp) {
 }
 
 // A fresh app with HOME at `home`, as after launch.
-@(private = "file")
 wl_test_app :: proc(home: string) {
 	os.set_env("HOME", home)
 	g_welcome_headless = true
