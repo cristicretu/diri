@@ -91,6 +91,7 @@ Daemon :: struct {
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -464,6 +465,7 @@ daemon_enqueue_message :: proc(
 	prompt: string,
 	req_cwd: string,
 	attachments: []string,
+	by: string = "",
 ) -> string {
 	if tidx < 0 || tidx >= len(d.state.threads) do return ""
 	th := &d.state.threads[tidx]
@@ -476,6 +478,7 @@ daemon_enqueue_message :: proc(
 		cwd       = strings.clone(req_cwd),
 		queued_at = diri_now_unix(),
 		effort    = spec.effort,
+		by        = strings.clone(by),
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -518,12 +521,13 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	}
 	spec := model_spec_by_id(len(mid_tmp) > 0 ? mid_tmp : DEFAULT_MODEL_ID)
 	spec.effort = effort_clamp(spec, q.effort)
+	by := fam_turn_by(d, th, q.by, is_steer) // term_family.odin
 	if is_steer {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
 	delete(d.journal.pending_jid)
 	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
-	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false)
+	daemon_launch_thread_turn(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, false, turn_by = by)
 	return true
 }
 
@@ -636,9 +640,11 @@ daemon_launch_thread_turn :: proc(
 	is_new_thread: bool,
 	user_mention: Message_Mention_Info = {},
 	cli_prompt_override: string = "",
+	turn_by: string = "", // the session that starts it (term_family.odin)
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
+	fam_turn_started(th, turn_by)
 	if daemon_find_job(d, th.id) >= 0 {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
@@ -885,6 +891,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
@@ -918,15 +925,16 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 				eff_mode = (d.state.prefs.followup_mode == 1) ? "steer" : "queue"
 			}
 			if eff_mode == "queue" {
-				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts)
+				_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, atts, by)
 				return
 			}
 			// Steer immediately supersedes the running turn!
+			by = fam_turn_by(d, th, by, true)
 			_ = daemon_supersede_active_job(d, th.id)
 		}
 	}
 
-	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread)
+	daemon_launch_thread_turn(d, tidx, spec, prompt, req_cwd, atts, is_new_thread, turn_by = by)
 }
 
 daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
@@ -1339,12 +1347,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			daemon_send_line(client_fd, strings.to_string(rb))
 			return
 		}
+		if fam_open_terminal_op(d, client_fd, obj) do return // term_family.odin
 		mid := json_obj_str(obj, "model_id", "")
 		gidx := json_obj_int(obj, "group_idx", 0)
 		if len(parent_id) > 0 {
 			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				gidx = d.state.threads[pi].group_idx
 				if len(cwd) == 0 do cwd = d.state.threads[pi].cwd
+			} else {
+				fam_inherit(d, parent_id, &gidx, &cwd) // a terminal
 			}
 		}
 		spec: Model_Spec
@@ -1383,7 +1394,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
-			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true)
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, turn_by = json_obj_str(obj, "caller_session_id", ""))
 		} else {
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -1412,18 +1423,24 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		strings.write_byte(&rb, '}')
 		daemon_send_line(client_fd, strings.to_string(rb))
 
+	case "set_parent":
+		fam_set_parent_op(d, client_fd, obj) // term_family.odin
+
 	case "tag_agent":
+		if fam_tag_agent_op(d, client_fd, obj) do return // tagged from a terminal (term_family.odin)
 		daemon_tag_agent_op(d, client_fd, obj) // group_chat.odin
 
 	case "report_to_parent":
 		parent_id := json_obj_str(obj, "parent_session_id", "")
-		child_id := json_obj_str(obj, "session_id", "")
+		child_id := json_obj_str(obj, "child_session_id", json_obj_str(obj, "session_id", ""))
 		summary := strings.trim_space(json_obj_str(obj, "summary", ""))
-		if len(summary) > 0 {
+		if len(summary) > 0 && !fam_report_op(d, parent_id, child_id, summary, obj) {
 			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				sender_mid := DEFAULT_MODEL_ID
 				if ci := store_find_thread(&d.state, child_id); ci >= 0 {
 					sender_mid = d.state.threads[ci].model_id
+				} else {
+					sender_mid = fam_sender_model(child_id) // a terminal
 				}
 				append(&d.state.threads[pi].messages, Store_Message{
 					from_user = false,
@@ -2007,6 +2024,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 			}
 		}
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
+		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
@@ -2439,7 +2457,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
-		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir()) // diri1_takeover.odin
+		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
@@ -2534,6 +2552,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				daemon_send_line(cfd, eev)
 				daemon_sched_send_state(&d, cfd)
 				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
+				fam_daemon_send(cfd) // term_family.odin
 			}
 		}
 
@@ -2596,6 +2615,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
+		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		remote_chat_gc(d.jobs[:])
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)

@@ -319,7 +319,7 @@ bext_settings_draw :: proc(dl: ^Draw_List, px, cy, pw: f32, th: ^Theme, mx, my: 
 		if !g_bext.in_flight && g_bext.status != .Waiting do g_bext.status = .Unknown
 	}
 	g_bext.last_draw = time.tick_now()
-	draw_rect(dl, Rect{px, cy - 13, pw, 1}, th.border)
+	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 	label := "Your browser"
 	l_r := Rect{px, cy + 7, measure_text(label, 13.5, .Regular) + 4, 20}
 	draw_text_ellipsized(dl, label, px, l_r, max(60, pw - 160), 13.5, th.text, .Regular)

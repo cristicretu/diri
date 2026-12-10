@@ -45,11 +45,11 @@ INPUT, RESIZE, CLOSE, META, RESTART = 10, 11, 12, 13, 14
 class Term:
     """One app pane attached to a daemon terminal."""
 
-    def __init__(self, env, tid, agent="Shell", cwd="", resume="", cols=100, rows=30, read=True):
+    def __init__(self, env, tid, agent="Shell", cwd="", resume="", cols=100, rows=30, read=True, meta=None):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(env.sock + ".term")
         hello = {"op": "term_attach", "create": True, "id": tid, "agent": agent, "cwd": cwd,
-                 "resume": resume, "meta": json.dumps({"project": cwd, "ts": 1}), "cols": cols, "rows": rows, "dark": True}
+                 "resume": resume, "meta": json.dumps(dict({"project": cwd, "ts": 1}, **(meta or {}))), "cols": cols, "rows": rows, "dark": True}
         self.s.sendall((json.dumps(hello) + "\n").encode())
         self.s.setblocking(False)
         self.buf = b""

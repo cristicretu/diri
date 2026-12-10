@@ -174,6 +174,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	first := json_obj_str(obj, "model_id", "")
 	if len(first) == 0 do first = json_obj_str(obj, "agent", "")
+	if len(first) == 0 do first = json_obj_str(obj, "target_model_id", "") // diri_tag_agent (mcp_diri.odin)
 	add_target(&specs, first)
 	if av, ok := obj["agents"]; ok {
 		if arr, is_arr := av.(json.Array); is_arr {

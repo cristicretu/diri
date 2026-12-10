@@ -678,7 +678,7 @@ limit_daemon_resume :: proc(d: ^Daemon, tidx: int, now: i64) {
 	}
 	th.limit.resumed_at = now
 	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
-	daemon_launch_thread_turn(d, tidx, spec, LIMIT_RESUME_PROMPT, "", nil, false)
+	daemon_launch_thread_turn(d, tidx, spec, LIMIT_RESUME_PROMPT, "", nil, false, turn_by = strings.clone(th.turn_by, context.temp_allocator))
 }
 
 // A new turn (sent, queued or resumed) ends the pause.

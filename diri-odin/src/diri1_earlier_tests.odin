@@ -90,6 +90,7 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 	defer diri1_scan_destroy(&scan)
 	d1_earlier_read(&scan, found, odin)
 	_ = apply_diri1_migration_scan(a, &scan)
+	term_old_ids_done(a, "d1-")
 
 	row :: proc(a: ^App_State, n: int) -> ^Agent_Thread {
 		i := find_agent_idx_by_id(a, d1_row_id(d1_sid_hash(fmt.tprintf("s%d", n))))
@@ -159,5 +160,49 @@ test_d1_session_on_an_unusable_host_says_so :: proc(t: ^testing.T) {
 		claude := r.term_agent == .Claude
 		testing.expect_value(t, strings.contains(p.note, "-oProxyCommand=x box"), claude)
 		testing.expect_value(t, strings.contains(p.note, fmt.tprintf("On that machine, run: cd /w/app && claude --resume %s", de_id(1))), claude)
+	}
+}
+
+// The row, its terminal and the agent in it are one session, so what the agent opens nests under it,
+// and the row is the terminal 1.0 still runs when it does (d1_holder.odin).
+@(test)
+test_d1_row_is_a_full_session :: proc(t: ^testing.T) {
+	a := new(App_State)
+	defer {
+		d1_rows_destroy(&a.d1_rows)
+		free(a)
+	}
+	a.active_agent, a.prev_active_agent = -1, -1
+	a.prefs_synced_once, a.notes_hydrated = true, true
+	scan := Diri1_Migration_Scan{found_diri1_dir = true}
+	defer diri1_scan_destroy(&scan)
+	add :: proc(scan: ^Diri1_Migration_Scan, sid, parent, host: string) {
+		append(&scan.sessions, Diri1_Migrated_Session{
+			source_id = strings.clone(sid), parent = strings.clone(parent), host = strings.clone(host), title = strings.clone(sid), agent = .Claude,
+			project_path = strings.clone("/w/app"), cwd = strings.clone("/w/app"), resume_id = strings.clone(fmt.tprintf("conv-%s", sid)), updated_unix = 5,
+		})
+	}
+	add(&scan, "s-top", "", "")
+	add(&scan, "s-kid", "s-top", "")
+	_ = apply_diri1_migration_scan(a, &scan)
+	top, kid := find_agent_idx_by_id(a, d1_row_id(d1_sid_hash("s-top"))), find_agent_idx_by_id(a, d1_row_id(d1_sid_hash("s-kid")))
+	if !testing.expect(t, top >= 0 && kid >= 0) do return
+	id := agent_id(&a.agents[top])
+	testing.expect(t, term_row_is_dterm_id(id) && term_id_is_terminal(id), id)
+	testing.expect_value(t, string(a.agents[top].d1_sid_buf[:a.agents[top].d1_sid_len]), "s-top")
+	parent := d1_parent_from_meta(dterm_row_meta(a, &a.agents[kid]))
+	defer delete(parent)
+	testing.expect_value(t, parent, id)
+
+	i := a.agent_count // the chat it opened
+	a.agents[i] = Agent_Thread{kind = .Chat, group = a.agents[top].group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 6}
+	a.agents[i].id_len = copy(a.agents[i].id_buf[:], "t-1")
+	a.agents[i].parent_id_len = copy(a.agents[i].parent_id_buf[:], id)
+	a.agent_count += 1
+	sbg_rebuild(a, 10)
+	for want, k in ([3]int{0, 1, 1}) {
+		idx, d := ([3]int{top, kid, i})[k], -1
+		for j in 0 ..< a.sbg.count do if int(a.sbg.items[j].idx) == idx do d = int(a.sbg.items[j].depth)
+		testing.expect_value(t, d, want)
 	}
 }

@@ -442,6 +442,7 @@ sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(a.kind) << 32)
 		for k in 0 ..< min(a.id_len, 16) do h = fnv(h, u64(a.id_buf[k]))
 		for k in max(0, a.id_len - 8) ..< a.id_len do h = fnv(h, u64(a.id_buf[k]))
+		for k in 0 ..< a.parent_id_len do h = fnv(h, u64(a.parent_id_buf[k]))
 		h = fnv(h, u64(i64(a.group) + 1) | u64(a.pinned) << 40 | u64(a.archived) << 41)
 	}
 	return h
@@ -615,7 +616,8 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		pid := string(a.parent_id_buf[:a.parent_id_len])
 		for j in 0 ..< n {
 			if j != i && !app.agents[j].archived && agent_id(&app.agents[j]) == pid {
-				c.parent[i] = i16(j)
+				p := fam_app_shown_parent(app, j) // term_family_app.odin
+				if p != i && sbg_rides(app, i, p) do c.parent[i] = i16(p)
 				break
 			}
 		}
@@ -679,6 +681,18 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if c.grp_len[g] == 0 do c.grp_start[g] = i32(k)
 		c.grp_len[g] = i32(k) - c.grp_start[g] + 1
 	}
+}
+
+// Whether thread `i` is listed under `p`. A parent that isn't listed, or was settled or snoozed
+// while its child wasn't, doesn't take the child along: it stands in its own section instead.
+@(private = "file")
+sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
+	c := &app.sbg
+	if app.agents[i].dup_hidden do return false
+	ps := c.section[p]
+	if ps == .Hidden do return false
+	if ps == .Settled || ps == .Snoozed do return c.section[i] == ps
+	return true
 }
 
 @(private = "file")

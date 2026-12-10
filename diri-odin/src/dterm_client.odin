@@ -56,7 +56,7 @@ dc_send_hello :: proc(ts: ^Term_Session, fd: i32) -> bool {
 
 // Points `ts` at daemon terminal `id`, creating it there (agent, cwd, resume) when it doesn't exist.
 // False when the daemon can't be reached; the caller then runs the terminal in the app.
-dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agent_Kind, cwd, resume, meta: string) -> bool {
+dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agent_Kind, cwd, resume, meta: string, d1_sid := "") -> bool {
 	if len(sock) == 0 || len(id) == 0 do return false
 	fd := dc_connect(sock)
 	if fd < 0 do return false
@@ -71,12 +71,27 @@ dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agen
 	json_write_str(&sb, resume)
 	strings.write_string(&sb, `,"meta":`)
 	json_write_str(&sb, meta)
+	if len(d1_sid) > 0 { // runs in Diri 1.0: the daemon attaches to it there (d1_holder.odin)
+		strings.write_string(&sb, `,"d1":`)
+		json_write_str(&sb, d1_sid)
+	}
 	delete(ts.dterm_hello)
 	ts.dterm_hello = strings.clone(strings.to_string(sb))
-	if !dc_send_hello(ts, fd) {
+	sent := false
+	if len(ts.open_argv) > 0 { // open_handler.odin: only this first attach says what to run
+		plain := ts.dterm_hello
+		open_argv_write_json(&sb, ts.open_argv)
+		ts.dterm_hello = strings.to_string(sb)
+		sent = dc_send_hello(ts, fd)
+		ts.dterm_hello = plain
+	} else {
+		sent = dc_send_hello(ts, fd)
+	}
+	if !sent {
 		diri_fd_close(fd)
 		return false
 	}
+	term_clear_open_argv(ts)
 	term_end_mark_spawn(ts)
 	ts.dterm = true
 	ts.master_fd = fd
@@ -85,6 +100,7 @@ dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agen
 	ts.agent_kind = agent
 	ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], cwd)
 	ts.dterm_req_cols, ts.dterm_req_rows = ts.primary.cols, ts.primary.rows
+	if len(d1_sid) > 0 do ts.dterm_req_cols = 0 // keeps its size until the pane asks for one
 	ts.dterm_dark = ts.dark_mode_hint ? 1 : 0
 	if g_dterm_client_watch do diri_os_watch_extra_fd(fd)
 	return true
@@ -176,7 +192,8 @@ dc_reconnect :: proc(ts: ^Term_Session, now_sec: f32) {
 		return
 	}
 	ts.master_fd = fd
-	ts.dterm_req_cols, ts.dterm_req_rows = ts.primary.cols, ts.primary.rows
+	ts.dterm_req_cols, ts.dterm_req_rows = 0, 0 // the pane asks again if its size isn't this one
+	ts.d1_focus = 0
 	if g_dterm_client_watch do diri_os_watch_extra_fd(fd)
 }
 
@@ -341,8 +358,9 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 		row["cwd"] = json.String(json_obj_str(o, "cwd", ""))
 		row["resume"] = json.String(json_obj_str(o, "resume", ""))
 		row["project"] = json.String(json_obj_str(mo, "project", ""))
-		row["title"] = json.String(json_obj_str(mo, "title", ""))
-		row["ts"] = json.Integer(json_obj_i64(mo, "ts", 0))
+		row["title"] = json.String(json_obj_str(o, "title", json_obj_str(mo, "title", "")))
+		row["ts"] = json.Integer(json_obj_i64(o, "active_at", json_obj_i64(mo, "ts", 0)))
+		row["parent"] = json.String(json_obj_str(o, "parent", ""))
 		row["dt"] = json.String(id)
 		_ = layout_make_terminal(app, row)
 	}
@@ -363,10 +381,17 @@ dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
 // runs it in the app, as before).
 dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: string) -> ^Term_Session {
 	if len(g_dterm_sock) == 0 do return nil
-	if h, ok := d1_hash_of_row(agent_id(a)); ok && a.dterm_id_len == 0 do a.dterm_id_len = copy(a.dterm_id_buf[:], d1_term_id(h)) // diri1_rows.odin
-	if a.dterm_id_len == 0 do a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+	if a.dterm_id_len == 0 { // the row's own id (term_family_app.odin)
+		if id := agent_id(a); term_row_is_dterm_id(id) {
+			a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+		} else {
+			a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+		}
+	}
+	fam_app_know(string(a.dterm_id_buf[:a.dterm_id_len]))
 	ts := term_session_create(96, 30, app.dark_mode)
-	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a)) {
+	open_argv_attach(ts) // open_handler.odin
+	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a), string(a.d1_sid_buf[:a.d1_sid_len])) {
 		term_session_destroy(ts)
 		return nil
 	}

@@ -96,6 +96,9 @@ main :: proc() {
 	switch cmd {
 	case "browser-setup":
 		os.exit(ext_setup_main(len(args) > 2 && args[2] == "--open"))
+	case "browser-repair":
+		fmt.println(ext_repair())
+		return
 	case "browser-status":
 		fmt.println(ext_status_json())
 		return

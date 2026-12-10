@@ -383,8 +383,7 @@ sched_list_draw_open :: proc(dl: ^Draw_List, app: ^App_State, s: ^Sched_C, x, y_
 	draw_text_centered_y(dl, wake_lbl, x + 24, Rect{x, y, w, 22}, 12.5, th.text_secondary, .Regular)
 	if s.wake_mac && !(g_sched_ui.wake_helper && g_sched_ui.wake_ok) {
 		lw := wr.w + 10
-		msg := g_sched_ui.wake_helper ? "Couldn't set a wake time. Runs wait until the Mac wakes." : "Diri can't wake this Mac yet. Runs wait until it wakes."
-		draw_text_ellipsized(dl, msg, x + lw, Rect{x, y, w, 22}, max(0, w - lw), 12, th.status_waiting, .Regular)
+		login_wake_draw(app, dl, &g_sched_ui, x + lw, y, max(0, w - lw), th, mx, my, live && in_body) // login_items.odin
 	}
 	y += 34
 
@@ -595,6 +594,7 @@ sched_list_event :: proc(app: ^App_State, ev: Event) -> bool {
 		ei := sched_ui_find(sched_list_expanded_id())
 		if ei >= 0 {
 			s := &u.list[ei]
+			if login_wake_click(ev.x, ev.y) do return true // login_items.odin
 			for b in Sched_List_Btn {
 				if l.btn_r[b].w <= 0 || !rect_contains(l.btn_r[b], ev.x, ev.y) do continue
 				if b != .Delete do l.confirm_del = false

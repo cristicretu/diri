@@ -461,7 +461,7 @@ perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: 
 	u.rule_n = 0
 	rules := app.client.state.approval_rules[:]
 	if len(rules) == 0 do return
-	draw_rect(dl, Rect{px, y - 13, pw, 1}, th.border)
+	draw_rect(dl, Rect{px, y - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 	draw_text_ellipsized(dl, "Always allowed", px, Rect{px, y + 7, pw, 20}, pw, 13.5, th.text, .Regular)
 	cy := y + 36
 	last_project := ""

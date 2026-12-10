@@ -11,6 +11,11 @@
 #        SKIP_BUILD=1      reuse build/Diri Odin.app (it must be a DIRI_UPDATES=1 build)
 #        SKIP_NOTARIZE=1   local rehearsal: sign only
 #        DIRI_APPCAST_BASE feed to extend (default: the published one)
+# scripts/package_cutover.sh drives the same steps for the release that replaces Diri 1.0, with
+# env:   DIRI_PKG_VERSION DIRI_PKG_LABEL DIRI_PKG_APP DIRI_PKG_BASE DIRI_PKG_VOLUME DIRI_PKG_FEED
+#        DIRI_PKG_TAG      the release tag (default odin-v<version>)
+#        DIRI_PKG_STAGE    command run with the unsigned app's path, to add files before signing
+#        DIRI_PKG_NO_STEPS set: don't print the publishing steps
 set -euo pipefail
 cd "$(dirname "$0")/.."
 N="${1:?usage: package_beta.sh <n> <build-number>}"
@@ -21,20 +26,27 @@ ID="${DIRI_SIGN_IDENTITY:-Developer ID Application: CRISTIAN EMANUEL CRETU (A56R
 NOTARY="${NOTARY_PROFILE:-dirijor-notary}"
 SHA="$(git rev-parse --short HEAD)"
 FULL_SHA="$(git rev-parse HEAD)"
-VERSION="2.0.0-beta.${N}"
-TAG="odin-v${VERSION}"
+VERSION="${DIRI_PKG_VERSION:-2.0.0-beta.${N}}"
+LABEL="${DIRI_PKG_LABEL-beta ${N} (${SHA})}"
+APP_NAME="${DIRI_PKG_APP:-Diri Odin}"
+BASE="${DIRI_PKG_BASE:-Diri-Odin-${VERSION}}"
+VOLUME="${DIRI_PKG_VOLUME:-Diri Odin}"
+FEED="${DIRI_PKG_FEED:-odin-appcast.xml}"
+TAG="${DIRI_PKG_TAG:-odin-v${VERSION}}"
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
     DIRI_UPDATES=1 DIRI_BUILD_NUMBER="${BN}" ./build.sh --release
 fi
 
 rm -rf "${OUT}"; mkdir -p "${OUT}"
-APP="${OUT}/Diri Odin.app"
+APP="${OUT}/${APP_NAME}.app"
 ditto "build/Diri Odin.app" "${APP}"
 P="${APP}/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${BN}" "${P}"
-plutil -replace DiriBuildLabel -string "beta ${N} (${SHA})" "${P}"
+plutil -replace DiriBuildLabel -string "${LABEL}" "${P}"
 /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "${P}" >/dev/null 2>&1 || { echo "error: no SUFeedURL; build with DIRI_UPDATES=1" >&2; exit 1; }
+
+[[ -z "${DIRI_PKG_STAGE:-}" ]] || "${DIRI_PKG_STAGE}" --stage "${APP}"
 
 # Inside out, hardened runtime, secure timestamp; never --deep (it drops nested entitlements).
 sign() { codesign --force --options runtime --timestamp --sign "${ID}" "$@"; }
@@ -63,12 +75,12 @@ if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
 fi
 
 # The update: the stapled app, zipped the way Sparkle expects (ditto keeps symlinks and xattrs).
-ZIP="${OUT}/Diri-Odin-${VERSION}.zip"
+ZIP="${OUT}/${BASE}.zip"
 ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ZIP}"
 
-DMG="${OUT}/Diri-Odin-${VERSION}.dmg"
-mkdir "${OUT}/dmgroot"; ditto "${APP}" "${OUT}/dmgroot/Diri Odin.app"; ln -s /Applications "${OUT}/dmgroot/Applications"
-hdiutil create -volname "Diri Odin" -srcfolder "${OUT}/dmgroot" -ov -format UDZO "${DMG}" >/dev/null
+DMG="${OUT}/${BASE}.dmg"
+mkdir "${OUT}/dmgroot"; ditto "${APP}" "${OUT}/dmgroot/${APP_NAME}.app"; ln -s /Applications "${OUT}/dmgroot/Applications"
+hdiutil create -volname "${VOLUME}" -srcfolder "${OUT}/dmgroot" -ov -format UDZO "${DMG}" >/dev/null
 rm -rf "${OUT}/dmgroot"
 codesign --force --timestamp --sign "${ID}" "${DMG}"
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
@@ -77,9 +89,10 @@ if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     spctl -a -t open --context context:primary-signature -v "${DMG}"
 fi
 
-DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/odin-appcast.xml"
-cp "${OUT}/odin-appcast.xml" "${OUT}/appcast.xml"
-(cd "${OUT}" && shasum -a 256 "$(basename "${DMG}")" "$(basename "${ZIP}")" odin-appcast.xml > SHA256SUMS)
+DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/${FEED}"
+cp "${OUT}/${FEED}" "${OUT}/appcast.xml"
+(cd "${OUT}" && shasum -a 256 "$(basename "${DMG}")" "$(basename "${ZIP}")" "${FEED}" > SHA256SUMS)
+[[ -z "${DIRI_PKG_NO_STEPS:-}" ]] || exit 0
 
 cat <<EOF
 

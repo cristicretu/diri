@@ -48,6 +48,7 @@ Settings_Select_Kind :: enum {
 	Share_Usage,
 	New_Session, // ⌘N opens a chat or a terminal
 	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
+	Open_At_Login, // login_items.odin
 }
 
 Message :: struct {
@@ -164,6 +165,8 @@ Agent_Thread :: struct {
 	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
 	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
+	d1_sid_buf:           [64]u8, // d1_holder.odin: the Diri 1.0 session this row is, while it runs there
+	d1_sid_len:           int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -1461,6 +1464,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
+	if a.kind == .Terminal && a.dup_ext_pid > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
 	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return nil
 	return app.terms[a.term_slot]
 }
@@ -1895,6 +1899,10 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	}
 	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
+	if len(g_open_cwd) > 0 { // open_handler.odin
+		cwd = g_open_cwd
+		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+	}
 	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
 	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
 
@@ -1904,6 +1912,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		return dts
 	}
 	ts := term_session_create(96, 30, app.dark_mode)
+	open_argv_attach(ts)
 	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
 	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
 	if !ok {
@@ -1978,8 +1987,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		gn := min(len(base_cwd), len(a.term_group_path_buf))
 		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
 		a.term_group_path_len = gn
-		id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-		a.id_len = len(id_str)
+		id_str := term_row_new_id(a) // term_family_app.odin: stable, also the daemon's id for it
 		title := tui_agent_display_name(agent)
 		tn := min(len(title), len(a.title_buf))
 		copy(a.title_buf[:tn], title[:tn])
@@ -1994,7 +2002,8 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	ts: ^Term_Session
 	if len(g_dterm_sock) == 0 { // with a daemon, ensure_terminal_spawned below starts it there
 		ts = term_session_create(96, 30, app.dark_mode)
-		if !term_session_spawn(ts, agent, base_cwd) {
+		open_argv_attach(ts) // open_handler.odin
+		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : base_cwd) {
 			term_session_destroy(ts)
 			return -1
 		}
@@ -2025,8 +2034,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
 		a.term_group_path_len = gn
 	}
-	id_str := fmt.bprintf(a.id_buf[:], "term-%d", app.next_term_seq)
-	a.id_len = len(id_str)
+	_ = term_row_new_id(a)
 	title := tui_agent_display_name(agent)
 	tn := min(len(title), len(a.title_buf))
 	copy(a.title_buf[:tn], title[:tn])
@@ -2047,7 +2055,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 	term_parse_frame_begin() // terminal_pty_read.odin
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
-		if a.kind != .Terminal do continue
+		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
@@ -2069,6 +2077,7 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 		} else {
 			a.has_reply = false
 		}
+		if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 		if a.is_thinking || ts.osc_progress_state == 3 {
 			any_anim = true
 		}
@@ -3089,6 +3098,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		return 2, g_app.start_in_terminal ? 1 : 0
 	case .New_Chat_Perm:
 		return perm_default_options(&g_app, out) // approvals_ui.odin
+	case .Open_At_Login:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, login_switch_is_on() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3125,6 +3138,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .New_Chat_Perm:
 		perm_default_apply(app, idx) // approvals_ui.odin
 		return // daemon state, not prefs
+	case .Open_At_Login:
+		login_row_toggle() // macOS's state, not prefs
+		return
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3612,8 +3628,8 @@ Settings_Geom :: struct {
 	pane_r:      Rect,
 	close_r:     Rect,
 	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
-	row_sel_r:   [6]Rect,
-	row_kinds:   [6]Settings_Select_Kind,
+	row_sel_r:   [7]Rect,
+	row_kinds:   [7]Settings_Select_Kind,
 	row_count:   int,
 }
 
@@ -3635,7 +3651,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
 	for i in 0 ..< len(sg.row_sel_r) {
-		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * SETTINGS_ROW_PITCH, sel_w, sel_h}
+		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
 	}
 
 	switch app.settings_tab {
@@ -3646,7 +3662,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[3] = .Followup_Mode
 		sg.row_kinds[4] = .New_Chat_Perm
 		sg.row_kinds[5] = .Share_Usage
-		sg.row_count = 6
+		sg.row_kinds[6] = .Open_At_Login
+		sg.row_count = 7
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3803,6 +3820,7 @@ app_frame :: proc "c" (
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
+	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
@@ -3834,8 +3852,10 @@ app_frame :: proc "c" (
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := poll_all_terminals(&g_app)
+	open_handler_tick(&g_app) // open_handler.odin: ssh links, man pages and scripts macOS hands us
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
+	d1_row_tick(&g_app) // d1_row.odin: sessions that run in Diri 1.0
 	alerts_tick(&g_app)
 	voice_fast_anim := false
 
@@ -4687,7 +4707,6 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
-			if !is_home && dup_resume_scroll(&g_app, ev.x, ev.y, ev.dy) do continue // dup_resume.odin: read-only transcript
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
@@ -5294,7 +5313,7 @@ app_frame :: proc "c" (
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
 			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
-			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Continue here / Close the other copy
+			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -6486,8 +6505,8 @@ app_frame :: proc "c" (
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
 				if pa.kind == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
-					p_grid, p_ro := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
-					if !p_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
+					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
 					continue
 				}
 
@@ -6685,8 +6704,8 @@ app_frame :: proc "c" (
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
-				t_grid, t_ro := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
-				if !t_ro do anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
+				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
 			} else {
 			if is_home {
 				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)
@@ -7331,18 +7350,21 @@ app_frame :: proc "c" (
 				g_app.settings_update_btn_r = {}
 				g_app.settings_cua_btn_r = {}
 				// Rows: title left, select or switch right, hairline between rows.
+				pitch := settings_row_pitch(g_app.settings_tab)
 				row_base := set_g.pane_r.y + 96 + settings_content_shift(g_app.settings_tab)
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
-					by := row_base + f32(ri) * SETTINGS_ROW_PITCH
+					by := row_base + f32(ri) * pitch
 					rt, rtip := settings_row_label(&g_app, rk)
 					text_max := max(60.0, (sr.x - 16) - px)
 					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
 					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
 					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
 					s_hov := is_top && rect_contains(sr, mx, my)
-					if settings_kind_is_switch(rk) {
+					if rk == .Open_At_Login {
+						login_row_draw(&g_app, &dl, sr, px, &th, s_hov) // login_items.odin
+					} else if settings_kind_is_switch(rk) {
 						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
 						anim |= settings_preview_draw(&g_app, &dl, rk, sr, &th, mx, my, is_top, dt)
 					} else if rk == .Palette {
@@ -7352,13 +7374,13 @@ app_frame :: proc "c" (
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
 					}
 					if ri < set_g.row_count - 1 {
-						draw_rect(&dl, Rect{px, by + 47, pw, 1}, th.border)
+						draw_rect(&dl, Rect{px, by + 34 + (pitch - 34) * 0.5, pw, 1}, th.border)
 					}
 				}
 				// Computer use on General: one line, and an action only while there is one to take.
 				if g_app.settings_tab == 0 {
-					cy := row_base + f32(set_g.row_count) * SETTINGS_ROW_PITCH
-					draw_rect(&dl, Rect{px, cy - 13, pw, 1}, th.border)
+					cy := row_base + f32(set_g.row_count) * pitch
+					draw_rect(&dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 					cu_t := tr(g_app.locale, .Computer_Use)
 					cu_r := Rect{px, cy + 7, measure_text(cu_t, 13.5, .Regular) + 4, 20}
 					draw_text_ellipsized(&dl, cu_t, px, cu_r, max(60, pw - 160), 13.5, th.text, .Regular)
@@ -7379,8 +7401,8 @@ app_frame :: proc "c" (
 						g_app.settings_cua_btn_r = cb_r
 						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
-					anim |= bext_settings_draw(&dl, px, cy + SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // cua_ask.odin
-					perm_settings_draw(&dl, &g_app, px, cy + 2 * SETTINGS_ROW_PITCH, pw, &th, mx, my, is_top) // approvals_ui.odin
+					anim |= bext_settings_draw(&dl, px, cy + pitch, pw, &th, mx, my, is_top) // cua_ask.odin
+					perm_settings_draw(&dl, &g_app, px, cy + 2 * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
 				}
 			}
 			dl.clip = old
@@ -7727,6 +7749,7 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	g_bg_diri1_in_flight = false
 	g_app.diri1_migrated_once = true
 	d1_rows_take_scan(&g_app, &g_bg_diri1_scan) // diri1_rows.odin
+	term_old_d1_done(&g_app) // term_family_app.odin
 	diri_os_request_render()
 }
 
@@ -8053,6 +8076,8 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		trigger_bg_diri1_migration()
 	}
 	if !g_app.onboarding.active do welcome_launch_imports()
+	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
+	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
 }
 
 main :: proc() {
@@ -8153,6 +8178,7 @@ main :: proc() {
 		os.exit(code)
 	}
 
+	if odin_copies_yield(len(custom_sock) > 0) do return // odin_copies.odin: the cut-over build already runs
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()

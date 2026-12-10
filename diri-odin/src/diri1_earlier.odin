@@ -25,7 +25,6 @@ D1_Earlier :: struct {
 	ran:   bool,
 	at:    i64,             // when the earlier Odin last wrote its import marker
 	order: [dynamic]string, // 1.0 ids in the order the old build numbered them
-	resumes: [dynamic]string, // their conversations
 }
 
 // Which sessions the scan leaves out but the old build listed.
@@ -83,9 +82,7 @@ d1_old_number :: proc(id: string) -> int {
 
 d1_earlier_destroy :: proc(scan: ^Diri1_Migration_Scan) {
 	for s in scan.earlier.order do delete(s)
-	for s in scan.earlier.resumes do delete(s)
 	delete(scan.earlier.order)
-	delete(scan.earlier.resumes)
 	for s in scan.stale {
 		delete(s.sid)
 		delete(s.resume)
@@ -121,7 +118,6 @@ d1_earlier_read :: proc(scan: ^Diri1_Migration_Scan, found: Diri1_Earlier_Found,
 			if len(o.resume) > 0 && o.resume in had do continue // one row per conversation
 			if len(o.resume) > 0 do had[o.resume] = true
 			append(&scan.earlier.order, strings.clone(o.sid))
-			append(&scan.earlier.resumes, strings.clone(o.resume))
 		}
 	}
 
@@ -203,38 +199,19 @@ d1_earlier_chats :: proc(path: string, out: ^map[string]i64) {
 }
 
 // Main thread, with the rows already made: what was settled or snoozed on "d1-<n>" goes to the row of
-// the session that had that number.
-d1_earlier_settle :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (moved: int) {
-	if !scan.earlier.ran do return
-	Old :: struct {
-		n:  int,
-		id: string,
-		v:  Ui_Thread_View,
+// the session that had that number (term_old_id_moved, term_family_app.odin). The terminals of the
+// saved layout took the first numbers, which app.next_term_seq has counted; a session one of those
+// showed got none. herdr's sessions are numbered the same way, by their own scan.
+d1_earlier_numbers :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) {
+	give :: proc(app: ^App_State, sid: string) {
+		r := d1_row_find(&app.d1_rows, d1_sid_hash(sid))
+		if r != nil && r.taken do return
+		app.next_term_seq += 1
+		if r != nil && !r.closed do term_old_id_moved(app, "d1-", d1_row_id(r.h))
 	}
-	olds := make([dynamic]Old, 0, 16, context.temp_allocator)
-	for id, v in app.ui_view.entries do if n := d1_old_number(id); n > 0 do append(&olds, Old{n, id, v})
-	if len(olds) == 0 do return
-	// The terminals of the saved layout took the first numbers, and a session one of those showed got none.
-	order := make([dynamic]string, 0, len(scan.earlier.order), context.temp_allocator)
-	for sid in scan.earlier.order {
-		if r := d1_row_find(&app.d1_rows, d1_sid_hash(sid)); r == nil || !r.taken do append(&order, sid)
+	if scan.earlier.ran {
+		for sid in scan.earlier.order do give(app, sid)
+	} else {
+		for &s in scan.sessions do if strings.has_prefix(s.source_id, "herdr:") do give(app, s.source_id)
 	}
-	base := 0
-	for i in 0 ..< app.agent_count {
-		a := &app.agents[i]
-		if _, ours := d1_hash_of_row(agent_id(a)); a.kind == .Terminal && !ours && !remote_agent_is(a) do base += 1
-	}
-	for o in olds {
-		if o.n > base && o.n - base <= len(order) {
-			sid := order[o.n - base - 1]
-			if r := d1_row_find(&app.d1_rows, d1_sid_hash(sid)); r != nil && !r.taken && !r.closed {
-				if ui_view_put(&app.ui_view, d1_row_id(r.h), o.v) do moved += 1
-			}
-		}
-		k, _ := delete_key(&app.ui_view.entries, o.id)
-		delete(k, app.ui_view.entries.allocator)
-	}
-	ui_view_save(app)
-	sbg_mark_dirty(app, false)
-	return
 }

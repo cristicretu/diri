@@ -516,7 +516,11 @@ term_pid_argv :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc:
 
 // Foreground program of a PTY, raw: pid, executable, argv (in args_buf) and shell cwd.
 term_fg_raw :: proc(master_fd: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
-	pgid := tn_tcgetpgrp(master_fd)
+	return term_fg_raw_pgid(tn_tcgetpgrp(master_fd), cwd_buf, args_buf, argv)
+}
+
+// The same for a PTY someone else holds, given its foreground process group.
+term_fg_raw_pgid :: proc(pgid: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
 	if pgid <= 0 do return
 	path_buf: [1024]u8
 	leader_exe := pid_exe(pgid, path_buf[:])
@@ -570,6 +574,7 @@ term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
 	if ts == nil do return false
 	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
 	if ts.dterm do return dterm_client_fg_tick(ts, now_sec) // the daemon reports it (dterm_client.odin)
+	if ts.headless do return false // the daemon's copy: dt_fg_check hands it over (dterm_family.odin)
 	fg := &ts.tn
 	if ts.master_fd < 0 || ts.exited do return false
 	out_act := ts.last_output_sec != fg.out_seen || fg.checks == 0

@@ -483,7 +483,7 @@ history_add_resume_terminal :: proc(app: ^App_State, r: ^Hist_Row) -> int {
 		group        = gidx,
 		sort_ts      = diri_now_unix(),
 	}
-	a.id_len = len(fmt.bprintf(a.id_buf[:], "hist-%d", app.next_term_seq))
+	_ = term_row_new_id(a) // term_family_app.odin
 	a.title_len = set_buf(a.title_buf[:], history_row_title(r))
 	a.term_cwd_len = set_buf(a.term_cwd_buf[:], cwd)
 	if gidx >= 0 {

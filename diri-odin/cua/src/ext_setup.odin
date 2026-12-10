@@ -1,5 +1,6 @@
 package cua
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -262,6 +263,31 @@ ext_offer_setup :: proc() -> bool {
 		time.sleep(500 * time.Millisecond) // only while a web task waits on the person
 	}
 	return false
+}
+
+// Setup wrote this binary's path into the browsers' files. When that copy of Diri is gone (an old
+// "Diri Odin.app" deleted after the app became diri.app), point them here. Files that still lead
+// to a copy that exists, and browsers that were never set up, are left alone. Returns how many
+// files changed.
+ext_repair :: proc() -> int {
+	host := os.args[0]
+	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
+	return ext_repair_to(host)
+}
+
+ext_repair_to :: proc(host_bin: string) -> (n: int) {
+	for b in EXT_BROWSERS {
+		path := fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME)
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do continue
+		v, perr := json.parse(data, allocator = context.temp_allocator)
+		if perr != .None do continue
+		o := v.(json.Object) or_continue
+		target := o["path"].(json.String) or_continue
+		if target == host_bin || os.exists(target) do continue
+		if ext_write_if_changed(path, ext_host_manifest_json(host_bin)) do n += 1
+	}
+	return
 }
 
 // `diri-cua browser-setup [--open]`

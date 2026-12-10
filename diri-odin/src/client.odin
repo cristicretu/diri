@@ -39,6 +39,8 @@ Daemon_Client :: struct {
 	pending_tool_tab:   Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
 	last_line_delta:    bool, // the last applied line only appended streamed text (client_pump.odin)
+	terms_line:         string, // the daemon's last terminal list (term_family_app.odin)
+	terms_version:      u32,
 }
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
@@ -68,6 +70,7 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.pending_tool_tab.split)
 	delete(c.pending_tool_tab.target_session_id)
 	store_state_destroy(&c.state)
+	delete(c.terms_line)
 	events_client_snapshot_destroy(&c.events)
 	for len(c.provisional) > 0 do send_instant_forget(c, c.provisional[0].id)
 	delete(c.provisional)
@@ -169,6 +172,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	ev := json_obj_str(obj, "ev", "")
 	switch ev {
+	case "terms":
+		fam_client_take(c, trimmed)
+		c.dirty_version += 1
+		return true
+
 	case "state":
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {

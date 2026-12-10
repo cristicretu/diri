@@ -427,14 +427,23 @@ d1_launch :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd, resume, meta: s
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	shell := os.get_env("SHELL", context.temp_allocator)
 	if len(shell) == 0 do shell = "/bin/zsh"
+	// What term_inject.odin puts around an agent: variables in front, which a login shell passes on,
+	// and arguments behind, which belong inside the shell's command.
+	plain := ts.inj.plain
+	env := make([dynamic]cstring, 0, 8, context.temp_allocator)
 	mcp := make([dynamic]string, 0, 8, context.temp_allocator)
-	if agent != .Shell && agent != .Generic {
-		c := make([dynamic]cstring, 0, 8, context.temp_allocator)
-		if has || len(d1_find_bin(string(term_manifest_binary(agent)), home)) == 0 do term_append_mcp_args(agent, &c)
-		for a in c do append(&mcp, string(a))
+	in_args := false
+	for a in term_inject_argv(ts, agent, {"\x01"}) {
+		if a == nil do continue
+		if a == "\x01" do in_args = true
+		else if in_args do append(&mcp, string(a))
+		else do append(&env, a)
 	}
 	p, use := d1_launch_plan(agent, resume, cwd, project, has ? &l : nil, home, shell, mcp[:])
-	if !use do return
+	if !use {
+		ts.inj.plain = plain // the ordinary launch asks again
+		return
+	}
 	st = {p.agent, p.resume, p.runs}
 	if len(p.note) > 0 {
 		note := fmt.tprintf("%s\r\n\r\n", p.note)
@@ -445,10 +454,13 @@ d1_launch :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd, resume, meta: s
 	ts.launch_agent = p.agent
 	ts.agent_kind = p.agent
 	ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], p.cwd)
-	argv := make([]cstring, len(p.argv) + 1, context.temp_allocator)
-	for a, i in p.argv do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+	if len(term_inject_id(ts)) == 0 do ts.inj.injected = false // run by the app: its retry knows nothing of 1.0's settings
+	argv := make([dynamic]cstring, 0, len(env) + len(p.argv) + 1, context.temp_allocator)
+	append(&argv, ..env[:])
+	for a in p.argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
+	append(&argv, nil)
 	pid, mfd: i32 = -1, -1
-	if diri_pty_spawn(raw_data(argv), strings.clone_to_cstring(p.cwd, context.temp_allocator), i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 do return st, true, false
+	if diri_pty_spawn(raw_data(argv[:]), strings.clone_to_cstring(p.cwd, context.temp_allocator), i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 do return st, true, false
 	ts.pid, ts.master_fd = pid, mfd
 	if !ts.headless do diri_os_watch_extra_fd(mfd)
 	return st, true, true

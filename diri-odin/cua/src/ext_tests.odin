@@ -184,6 +184,15 @@ test_ext_setup_writes_user_manifests_only :: proc(t: ^testing.T) {
 	r2 := ext_setup("/X/Diri Odin.app/Contents/Resources/cua/diri-cua", ext, "")
 	testing.expect_value(t, r2.error, "")
 	testing.expect_value(t, r2.preferred, "Google Chrome")
+
+	// That copy of Diri is gone (/X never existed): both browsers move to the one that asks.
+	mine := fmt.tprintf("%s/diri-cua", root)
+	testing.expect_value(t, ext_repair_to(mine), 2)
+	m2, _ := os.read_entire_file_from_path(fmt.tprintf("%s/Library/Application Support/net.imput.helium/NativeMessagingHosts/dev.diri.odin.json", home), context.temp_allocator)
+	testing.expect(t, strings.contains(string(m2), mine))
+	_ = os.write_entire_file(mine, transmute([]u8)string("x"))
+	testing.expect_value(t, ext_repair_to("/Y/diri-cua"), 0) // its copy still exists: left alone
+	testing.expect(t, !os.exists(fmt.tprintf("%s/Library/Application Support/BraveSoftware", home)))
 }
 
 @(test)

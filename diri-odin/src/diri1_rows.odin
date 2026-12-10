@@ -455,6 +455,7 @@ d1_row_make :: proc(app: ^App_State, r: ^D1_Row) -> int {
 	a := &app.agents[idx]
 	d1_agent_fill(a, r)
 	a.diri1_source_len = copy(a.diri1_source_buf[:], r.sid)
+	if len(r.host) == 0 && len(r.launch.bad_host) == 0 && d1h_sid_ok(r.sid) do a.d1_sid_len = copy(a.d1_sid_buf[:], r.sid) // d1_holder.odin: while it still runs in 1.0, the row shows that terminal
 	if p := d1_row_of(app, r.parent); len(p) > 0 do a.parent_id_len = copy(a.parent_id_buf[:], p)
 	d1_settle_archived(app, a, r)
 	r.shown = true
@@ -504,10 +505,8 @@ apply_diri1_migration_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan)
 	if scan == nil || !scan.found_diri1_dir do return 0
 	_ = d1_rows_merge(app, scan)
 	made := d1_rows_show(app)
-	if scan.earlier.ran { // diri1_earlier.odin: once
-		_ = d1_earlier_settle(app, scan)
-		g_d1_earlier.ran = false // its lists stay: a scan may be reading them
-	}
+	d1_earlier_numbers(app, scan) // diri1_earlier.odin
+	if scan.earlier.ran do g_d1_earlier.ran = false // once. Its lists stay: a scan may be reading them
 	for &p in scan.projects { // pinned ones show without sessions; each comes over once
 		key := fmt.tprintf("p:%s", p.path)
 		if !p.pinned || len(p.path) == 0 || slice.contains(app.d1_rows.tabs[:], key) do continue
@@ -623,6 +622,7 @@ d1_rows_tick :: proc(app: ^App_State) {
 		d.has_scan = false
 		_ = apply_diri1_migration_scan(app, &d.scan)
 		diri1_scan_destroy(&d.scan)
+		term_old_d1_done(app) // term_family_app.odin
 	}
 	if app.elapsed_sec < d.next_s do return
 	d.next_s = app.elapsed_sec + 1
@@ -671,7 +671,20 @@ d1_rows_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `,"d1":`)
 	d1_launch_write(&sb, &r.launch)
+	if a.parent_id_len > 0 {
+		strings.write_string(&sb, `,"d1_parent":`)
+		json_write_str(&sb, string(a.parent_id_buf[:a.parent_id_len]))
+	}
 	return strings.to_string(sb)
+}
+
+// The parent 1.0 knew, for the daemon, which keeps the parents of its terminals (dterm_family.odin).
+d1_parent_from_meta :: proc(meta: string) -> string {
+	if !strings.contains(meta, `"d1_parent"`) do return ""
+	v, err := json.parse(transmute([]u8)meta, allocator = context.temp_allocator)
+	o, ok := v.(json.Object)
+	if err != .None || !ok do return ""
+	return strings.clone(json_obj_str(o, "d1_parent", ""))
 }
 
 // The folder to start in: the entry's, when the row's own copy was cut.

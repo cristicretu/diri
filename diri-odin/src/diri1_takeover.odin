@@ -47,6 +47,15 @@ D1_Takeover :: struct {
 	// Tests
 	passes:   int,
 	test_pid: i32, // the pid to watch for a running 1.0 (a fake socket's peer is the test itself)
+	// Stopping a headless Engine (d1_engine_stop.odin)
+	stop:       bool,
+	woke:       bool, // paused agents were resumed since the Engine was last seen
+	app_pid:    i32,  // 1.0's app, watched for its exit
+	app_seen:   i32,
+	stop_at:    i64,  // Unix seconds: the grace ends
+	stop_tries: int,
+	test_grace: int,
+	missing:    bool, // one that is on there couldn't be brought over yet (its agent has no model here)
 }
 
 O_EVTONLY  :: 0x00008000
@@ -62,13 +71,14 @@ foreign d1_libc {
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 
 // After daemon_sched_boot. `dir` is 1.0's data folder; nothing happens when it doesn't exist.
-d1_takeover_boot :: proc(d: ^Daemon, dir: string) {
+// `stop`: ask 1.0's Engine to exit once 1.0's app is gone (d1_engine_stop.odin).
+d1_takeover_boot :: proc(d: ^Daemon, dir: string, stop := false) {
 	t := &d.d1
 	if t.active || len(dir) == 0 || !os.is_dir(dir) do return
 	if len(dir) + len("/daemon.sock") >= 104 do return // can't probe it, so never assume it's closed
 	kq, err := kqueue.kqueue()
 	if err != .NONE do return
-	t^ = D1_Takeover{active = true, dir = strings.clone(dir), kq = i32(kq), dir_fd = -1, db_fd = -1, test_pid = t.test_pid}
+	t^ = D1_Takeover{active = true, dir = strings.clone(dir), kq = i32(kq), dir_fd = -1, db_fd = -1, test_pid = t.test_pid, stop = stop, test_grace = t.test_grace}
 	d1_takeover_check(d)
 }
 
@@ -99,6 +109,7 @@ d1_takeover_ready :: proc(d: ^Daemon) {
 		#partial switch ev.filter {
 		case .Proc:
 			if i32(ev.ident) == t.pid do t.pid = 0 // one-shot
+			if i32(ev.ident) == t.app_pid do t.app_pid = 0
 		case .Timer:
 			t.timer = false
 		case .VNode:
@@ -169,7 +180,6 @@ d1_watch_file :: proc(t: ^D1_Takeover, fd: ^i32, path: string, on: bool) {
 	fd^ = i32(f)
 }
 
-@(private = "file")
 d1_watch_pid :: proc(t: ^D1_Takeover, pid: i32) -> bool {
 	ev := kqueue.KEvent{ident = uintptr(pid), filter = .Proc, flags = {.Add, .One_Shot}}
 	ev.fflags.fproc = {.Exit}
@@ -195,6 +205,8 @@ d1_takeover_check :: proc(d: ^Daemon) {
 			d1_watch_file(t, &t.dir_fd, t.dir, false)
 			d1_watch_file(t, &t.db_fd, db_path, true)
 			_ = d1_takeover_pass(d, true) // new ones come over paused
+			t.woke = false
+			if s := d1_stop_consider(d); s > 0 do d1_timer(t, s)
 			if pid <= 0 {
 				d1_timer(t, D1_SLOW_POLL_S)
 				return
@@ -208,7 +220,8 @@ d1_takeover_check :: proc(d: ^Daemon) {
 		}
 		t.pid = 0
 		d1_watch_file(t, &t.db_fd, db_path, false)
-		if !d1_takeover_pass(d, false) do d1_timer(t, D1_RETRY_S)
+		d1_stop_gone(t)
+		if !d1_takeover_pass(d, false) || t.missing do d1_timer(t, D1_RETRY_S)
 		// Armed after the pass, so its own write to 1.0's database doesn't wake it.
 		d1_watch_file(t, &t.dir_fd, t.dir, true)
 		return
@@ -223,6 +236,8 @@ d1_takeover_pass :: proc(d: ^Daemon, d1_running: bool) -> bool {
 	t := &d.d1
 	e := &d.schedules
 	t.passes += 1
+	if t.missing do models_reload_cache()
+	t.missing = false
 	db_path := fmt.tprintf("%s/%s", t.dir, D1_SCHED_DB)
 	list := d1_sched_read_db(db_path, context.temp_allocator)
 	hosts := d1_read_hosts(t.dir, context.temp_allocator)
@@ -248,7 +263,10 @@ d1_takeover_pass :: proc(d: ^Daemon, d1_running: bool) -> bool {
 			}
 		}
 		si := sched_find(e, oid)
-		if si < 0 do continue
+		if si < 0 {
+			if s.enabled do t.missing = true
+			continue
+		}
 		if s.enabled do on_in_d1[oid] = true
 		// Turned back on in 1.0 while it runs: 1.0 has it until it closes again.
 		if d1_running && s.enabled && e.list[si].d1_taken && !e.list[si].paused {
