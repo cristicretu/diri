@@ -1,11 +1,20 @@
 package diri
 
+import "core:hash/xxhash"
+
 foreign import libc_wrap "system:c"
 
 @(private = "file")
 foreign libc_wrap {
 	pthread_main_np :: proc() -> i32 ---
 }
+
+// For cache keys over text that is looked up every frame. XXH3 asserts on an empty slice.
+text_hash :: proc(s: string) -> u64 {
+	return len(s) == 0 ? 0x9E3779B97F4A7C15 : u64(xxhash.XXH3_64(transmute([]u8)s))
+}
+
+wrap_on_main_thread :: proc() -> bool {return pthread_main_np() != 0}
 
 // ── Wrap results cache ───────────────────────────────────────────────────────
 // wrap_text_lines measures the line prefix after every word, and text over 128 bytes is not in
@@ -34,10 +43,7 @@ g_wrap_cache: []Wrap_Cache_Entry
 
 @(private = "file")
 wrap_cache_key :: proc(text: string, max_w, size_pt: f32, style: Font_Style) -> u64 {
-	h: u64 = 14695981039346656037
-	for i in 0 ..< len(text) {
-		h = (h ~ u64(text[i])) * 1099511628211
-	}
+	h := text_hash(text)
 	h = (h ~ u64(transmute(u32)max_w)) * 1099511628211
 	h = (h ~ u64(transmute(u32)size_pt)) * 1099511628211
 	h = (h ~ u64(style)) * 1099511628211

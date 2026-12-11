@@ -1,17 +1,10 @@
-// Agent cursor overlay + background-first focus control for diri-cua.
+// Agent cursor overlay (120 Hz GPU Cubic Bezier motion arc + MinJerk + click squish)
+// and background-first focus control for diri-cua.
 //
-// Cursor: one borderless NSPanel per lane (agent session slot), created on the first action,
-// pinned just above the target window with orderWindow:relativeTo: (never activates), and
-// closed ~1.2 s after the last action. Nothing exists while no action runs: no window, no
-// timer (the hide is a one-shot dispatch_after). Motion is Core Animation, so the glide and
-// ripple run in the render server, not in this process.
-//
-// The panel never takes focus: non-activating style, canBecomeKey/Main NO, ignores the mouse,
-// the process is an Accessory app (no Dock icon, no Cmd-Tab), and sharingType None keeps it
-// out of window captures, including the agent's own screenshots.
-//
-// Focus: cua_hal_open opens URLs/apps through NSWorkspace with activates = NO; the caller
-// (Odin) watches the frontmost pid and puts the owner's app back if a target activated itself.
+// Cursor: one borderless non-activating NSPanel per lane (agent session slot), created on
+// the first action, pinned just above the target window with orderWindow:relativeTo: (never
+// activates or covers unrelated foreground windows), and closed ~1.2 s after the last action.
+// All animation runs in the WindowServer Core Animation compositor (0% idle CPU).
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
@@ -21,13 +14,14 @@
 #import <stdatomic.h>
 
 #include "cua_shims.h"
+#include <math.h>
 #include <string.h>
 
 bool cua_window_bounds(uint32_t window_id, CGRect *out_rect); // macos_cua_shim.m
 
 #define CUA_LANES 16
 static const double kHideAfter = 1.2;   // seconds after the last action
-static const double kFadeOut   = 0.2;
+static const double kFadeOut   = 0.22;
 
 // ── Main run loop (owned by `diri-cua mcp`) ──────────────────────────────────
 
@@ -93,6 +87,7 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @interface CuaLane : NSObject
 @property (strong) CuaLanePanel *panel;
 @property (strong) CALayer      *canvas;   // y-up (AppKit) coordinates, sized to the target window
+@property (strong) CAShapeLayer *trail;    // subtle fading Bezier arc trail
 @property (strong) CALayer      *cursor;   // pointer + label; anchor (0,1) = hotspot
 @property (strong) CAShapeLayer *pointer;
 @property (strong) CALayer      *pill;
@@ -116,9 +111,7 @@ static CGColorRef rgba_color(uint32_t rgba, CGFloat alpha) {
 
 #define CURSOR_BOX_H 40.0
 
-// The macOS arrow (13 x 20 pt), hotspot at the top-left of the cursor box. Points are listed
-// y-down and flipped into the box's y-up space; no layer uses geometryFlipped, so the live
-// panel and renderInContext (PNG checks) draw identically.
+// Crisp macOS arrow (13 x 20 pt), hotspot at top-left of the cursor box (y-up space).
 static CGPathRef arrow_path(void) {
     static const CGFloat pts[7][2] = {
         {0, 0}, {0, 17}, {4.2, 13.2}, {7.0, 19.6}, {9.7, 18.4}, {7.0, 12.2}, {12.6, 12.2},
@@ -133,26 +126,176 @@ static CGPathRef arrow_path(void) {
     return p;
 }
 
-// Window-style (top-left, y-down) point/rect -> the canvas's y-up space of height `h`.
 static CGPoint flip_pt(CGPoint p, CGFloat h) { return CGPointMake(p.x, h - p.y); }
 static CGRect  flip_rect(CGRect r, CGFloat h) { return CGRectMake(r.origin.x, h - r.origin.y - r.size.height, r.size.width, r.size.height); }
 
-// Builds the layer tree shared by the live panel and the PNG renderer.
+// ── Cubic Bezier Signature Arc + MinJerk Easing Physics ──────────────────────
+
+typedef struct {
+    CGPoint p0, p1, p2, p3;
+    double  dist;
+    double  duration;
+} CuaArcSpec;
+
+static CGPoint cubic_eval(CGPoint p0, CGPoint p1, CGPoint p2, CGPoint p3, double u) {
+    double inv = 1.0 - u;
+    double b0 = inv * inv * inv;
+    double b1 = 3.0 * inv * inv * u;
+    double b2 = 3.0 * inv * u * u;
+    double b3 = u * u * u;
+    return CGPointMake(
+        b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+        b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y
+    );
+}
+
+static CuaArcSpec compute_signature_arc(CGPoint from, CGPoint to) {
+    double dx = to.x - from.x;
+    double dy = to.y - from.y;
+    double d = hypot(dx, dy);
+
+    CuaArcSpec spec;
+    spec.p0 = from;
+    spec.p3 = to;
+    spec.dist = d;
+
+    if (d < 4.0) {
+        spec.p1 = from;
+        spec.p2 = to;
+        spec.duration = 0.08;
+        return spec;
+    }
+
+    double ux = dx / d, uy = dy / d;
+    double nx = -uy, ny = ux;
+    // Natural upward bow on horizontal moves (AppKit canvas is y-up, so prefer ny > 0).
+    double side = (ny < -0.15) ? -1.0 : ((ny > 0.15) ? 1.0 : (dx >= 0.0 ? 1.0 : -1.0));
+    double bow = fmin(d * 0.16, 92.0) * side;
+
+    spec.p1 = CGPointMake(from.x + ux * (d * 0.26) + nx * bow,        from.y + uy * (d * 0.26) + ny * bow);
+    spec.p2 = CGPointMake(to.x   - ux * (d * 0.22) + nx * (bow * 0.72), to.y - uy * (d * 0.22) + ny * (bow * 0.72));
+
+    // Fitts's Law distance-adaptive duration: snappy 140..340 ms (never sluggish!).
+    spec.duration = fmax(0.14, fmin(0.34, 0.12 + 0.055 * log2(d / 24.0 + 1.0)));
+    return spec;
+}
+
+static CGPathRef arc_spec_cgpath(CuaArcSpec s) {
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, s.p0.x, s.p0.y);
+    CGPathAddCurveToPoint(path, NULL, s.p1.x, s.p1.y, s.p2.x, s.p2.y, s.p3.x, s.p3.y);
+    return path;
+}
+
+// Builds arc-length re-parameterized MinJerk position + velocity-coupled tilt keyframes.
+static void build_arc_animations(
+    CuaArcSpec spec,
+    CAKeyframeAnimation **out_pos,
+    CAKeyframeAnimation **out_rot
+) {
+    enum { LUT_N = 64 };
+    double cum_len[LUT_N + 1];
+    CGPoint lut_pts[LUT_N + 1];
+    cum_len[0] = 0.0;
+    lut_pts[0] = spec.p0;
+    for (int i = 1; i <= LUT_N; i++) {
+        double u = (double)i / (double)LUT_N;
+        lut_pts[i] = cubic_eval(spec.p0, spec.p1, spec.p2, spec.p3, u);
+        cum_len[i] = cum_len[i - 1] + hypot(lut_pts[i].x - lut_pts[i - 1].x, lut_pts[i].y - lut_pts[i - 1].y);
+    }
+    double total_len = fmax(cum_len[LUT_N], 1e-4);
+
+    // Subtle tangent follow-through vector at arrival (1.4% of distance, max 4 pt).
+    double end_dx = spec.p3.x - spec.p2.x;
+    double end_dy = spec.p3.y - spec.p2.y;
+    double end_d = fmax(hypot(end_dx, end_dy), 1e-4);
+    double ft_mag = fmin(spec.dist * 0.014, 4.0);
+    double ft_x = (end_dx / end_d) * ft_mag;
+    double ft_y = (end_dy / end_d) * ft_mag;
+
+    const int FRAMES = 32;
+    NSMutableArray *pos_vals = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+    NSMutableArray *rot_vals = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+    NSMutableArray *key_times = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+
+    CGPoint prev = spec.p0;
+    double dt = spec.duration / (double)FRAMES;
+    for (int k = 0; k <= FRAMES; k++) {
+        double t = (double)k / (double)FRAMES;
+        // MinJerk quintic ease: 10t^3 - 15t^4 + 6t^5 (zero vel & accel at endpoints).
+        double s = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+        double target_len = s * total_len;
+
+        // LUT binary/linear lookup for uniform arc-length progression.
+        int hi = 1;
+        while (hi < LUT_N && cum_len[hi] < target_len) hi++;
+        double seg = fmax(cum_len[hi] - cum_len[hi - 1], 1e-6);
+        double frac = fmax(0.0, fmin(1.0, (target_len - cum_len[hi - 1]) / seg));
+        CGPoint p = CGPointMake(
+            lut_pts[hi - 1].x + (lut_pts[hi].x - lut_pts[hi - 1].x) * frac,
+            lut_pts[hi - 1].y + (lut_pts[hi].y - lut_pts[hi - 1].y) * frac
+        );
+
+        // Micro follow-through bump between t=0.78 and t=1.0, settling cleanly to exact target at t=1.0.
+        if (spec.dist > 36.0 && t > 0.78 && t < 1.0) {
+            double u = (t - 0.78) / 0.22;
+            double env = sin(u * M_PI) * (1.0 - u);
+            p.x += ft_x * env;
+            p.y += ft_y * env;
+        }
+        if (k == FRAMES) p = spec.p3;
+
+        double vx = (k == 0) ? 0.0 : (p.x - prev.x) / fmax(dt, 1e-4);
+        double tilt = fmax(-0.095, fmin(0.095, -vx / 14000.0)); // gentle ~5.4 deg max banking
+        if (k == 0 || k >= FRAMES - 2) tilt = 0.0;
+        prev = p;
+
+        [pos_vals addObject:[NSValue valueWithPoint:NSPointFromCGPoint(p)]];
+        [rot_vals addObject:@(tilt)];
+        [key_times addObject:@(t)];
+    }
+
+    CAKeyframeAnimation *pos_anim = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    pos_anim.values = pos_vals;
+    pos_anim.keyTimes = key_times;
+    pos_anim.duration = spec.duration;
+    pos_anim.calculationMode = kCAAnimationLinear;
+
+    CAKeyframeAnimation *rot_anim = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rot_anim.values = rot_vals;
+    rot_anim.keyTimes = key_times;
+    rot_anim.duration = spec.duration;
+    rot_anim.calculationMode = kCAAnimationLinear;
+
+    *out_pos = pos_anim;
+    *out_rot = rot_anim;
+}
+
+// ── Layer Tree Builder (Shared by Live Panel and Visual PNG Checks) ──────────
+
 static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     CALayer *canvas = [CALayer layer];
     canvas.anchorPoint = CGPointZero;
 
-    // Element outline: shows what the action targets, then fades.
+    // Element outline: crisp highlight of the targeted control, then fades.
     CAShapeLayer *outline = [CAShapeLayer layer];
     outline.fillColor = NULL;
     outline.lineWidth = 1.5;
     outline.opacity = 0;
     [canvas addSublayer:outline];
 
+    // Subtle Bezier arc trail (motivating spatial continuity without neon glow slop).
+    CAShapeLayer *trail = [CAShapeLayer layer];
+    trail.fillColor = NULL;
+    trail.lineWidth = 1.5;
+    trail.lineCap = kCALineCapRound;
+    trail.opacity = 0;
+    [canvas addSublayer:trail];
+
     // Click ripple, centred on the hotspot.
     CAShapeLayer *ripple = [CAShapeLayer layer];
-    ripple.bounds = CGRectMake(0, 0, 30, 30);
-    CGPathRef ring = CGPathCreateWithEllipseInRect(CGRectInset(ripple.bounds, 1, 1), NULL);
+    ripple.bounds = CGRectMake(0, 0, 32, 32);
+    CGPathRef ring = CGPathCreateWithEllipseInRect(CGRectInset(ripple.bounds, 1.5, 1.5), NULL);
     ripple.path = ring;
     CGPathRelease(ring);
     ripple.fillColor = NULL;
@@ -172,9 +315,8 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     ptr.strokeColor = CGColorGetConstantColor(kCGColorWhite);
     ptr.lineWidth = 1.4;
     ptr.lineJoin = kCALineJoinRound;
-    // A soft shadow keeps the arrow readable on white and on black.
     ptr.shadowColor = CGColorGetConstantColor(kCGColorBlack);
-    ptr.shadowOpacity = 0.35f;
+    ptr.shadowOpacity = 0.32f;
     ptr.shadowRadius = 2.0;
     ptr.shadowOffset = CGSizeMake(0, -1); // y-up: just below
     [cursor addSublayer:ptr];
@@ -197,6 +339,7 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     [canvas addSublayer:cursor];
 
     lane.canvas = canvas;
+    lane.trail = trail;
     lane.cursor = cursor;
     lane.pointer = ptr;
     lane.pill = pill;
@@ -207,8 +350,9 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
 
 static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
     lane.pointer.fillColor = rgba_color(rgba, 1.0);
+    lane.trail.strokeColor = rgba_color(rgba, 0.36);
     lane.ripple.strokeColor = rgba_color(rgba, 1.0);
-    lane.outline.strokeColor = rgba_color(rgba, 0.9);
+    lane.outline.strokeColor = rgba_color(rgba, 0.85);
     lane.pill.backgroundColor = rgba_color(rgba, 0.92);
     NSString *s = (label && label[0]) ? [NSString stringWithUTF8String:label] : nil;
     if (s.length > 0) {
@@ -234,7 +378,6 @@ static bool g_app_ready = false;
 static bool ensure_accessory_app(void) {
     if (g_app_ready) return true;
     if (!cua_hal_gui_session_available()) return false;
-    // Accessory: no Dock icon, no menu bar, not in Cmd-Tab. Never call activate.
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     g_app_ready = true;
@@ -250,8 +393,8 @@ static CuaLane *lane_create(CGRect cg_frame) {
     p.backgroundColor = [NSColor clearColor];
     p.hasShadow = NO;
     p.ignoresMouseEvents = YES;
-    p.level = NSNormalWindowLevel;          // same level as the target, ordered right above it
-    p.hidesOnDeactivate = NO;               // this process is never active
+    p.level = NSNormalWindowLevel;          // same level as target, ordered right above it
+    p.hidesOnDeactivate = NO;
     p.releasedWhenClosed = NO;
     p.becomesKeyOnlyIfNeeded = YES;
     p.floatingPanel = NO;
@@ -287,7 +430,7 @@ static void lane_close(uint32_t idx) {
 static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHideAfter * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CuaLane *lane = g_lanes[idx];
-        if (!lane || lane.gen != gen) return; // a newer action re-armed it
+        if (!lane || lane.gen != gen) return;
         [CATransaction begin];
         [CATransaction setAnimationDuration:kFadeOut];
         lane.canvas.opacity = 0;
@@ -302,12 +445,14 @@ static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
 static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize size, bool fresh, bool reduce_motion) {
     CGPoint dst = flip_pt(CGPointMake(ev->norm_x * size.width, ev->norm_y * size.height), size.height);
     bool clicky = ev->kind == CUA_MOTION_CLICK || ev->kind == CUA_MOTION_FILL;
+    double impact_delay = 0.0;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     lane.canvas.opacity = 1;
     if (fresh || reduce_motion) {
         lane.cursor.position = dst;
+        lane.trail.opacity = 0;
         if (fresh && !reduce_motion) {
             CABasicAnimation *in = [CABasicAnimation animationWithKeyPath:@"opacity"];
             in.fromValue = @0; in.toValue = @1; in.duration = 0.12;
@@ -316,29 +461,62 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
     } else {
         CALayer *pres = lane.cursor.presentationLayer;
         CGPoint from = pres ? pres.position : lane.cursor.position;
-        CASpringAnimation *glide = [CASpringAnimation animationWithKeyPath:@"position"];
-        glide.fromValue = [NSValue valueWithPoint:NSPointFromCGPoint(from)];
-        glide.toValue = [NSValue valueWithPoint:NSPointFromCGPoint(dst)];
-        glide.mass = 1.0;
-        glide.stiffness = 300.0;
-        glide.damping = 30.0; // critically damped-ish: no overshoot past the target
-        glide.duration = fmin(glide.settlingDuration, 0.45);
+        CuaArcSpec spec = compute_signature_arc(from, dst);
+        impact_delay = spec.duration * 0.90;
+
+        CAKeyframeAnimation *pos_anim = nil;
+        CAKeyframeAnimation *rot_anim = nil;
+        build_arc_animations(spec, &pos_anim, &rot_anim);
         lane.cursor.position = dst;
-        [lane.cursor addAnimation:glide forKey:@"glide"];
+        [lane.cursor addAnimation:pos_anim forKey:@"glide"];
+        [lane.pointer addAnimation:rot_anim forKey:@"tilt"];
+
+        // Subtle arc trail that sweeps along behind the pointer and dissolves on arrival.
+        if (spec.dist > 28.0) {
+            CGPathRef tp = arc_spec_cgpath(spec);
+            lane.trail.path = tp;
+            CGPathRelease(tp);
+            CABasicAnimation *se = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+            se.fromValue = @0; se.toValue = @1; se.duration = spec.duration * 0.85;
+            se.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            CABasicAnimation *ss = [CABasicAnimation animationWithKeyPath:@"strokeStart"];
+            ss.fromValue = @0; ss.toValue = @1; ss.beginTime = spec.duration * 0.35; ss.duration = spec.duration * 0.85;
+            ss.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.85; op.toValue = @0; op.duration = spec.duration * 1.25;
+            CAAnimationGroup *tg = [CAAnimationGroup animation];
+            tg.animations = @[se, ss, op];
+            tg.duration = spec.duration * 1.25;
+            [lane.trail addAnimation:tg forKey:@"trail"];
+        }
     }
     lane.cursor.opacity = 1;
 
     if (clicky) {
+        double t_hit = CACurrentMediaTime() + impact_delay;
+        // Pointer click squish: 10% scale compression on press, springy release.
+        if (!reduce_motion) {
+            CAKeyframeAnimation *sq = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+            sq.values = @[@1.0, @0.88, @1.02, @1.0];
+            sq.keyTimes = @[@0.0, @0.32, @0.72, @1.0];
+            sq.duration = 0.21;
+            sq.beginTime = t_hit;
+            sq.fillMode = kCAFillModeBackwards;
+            [lane.pointer addAnimation:sq forKey:@"squish"];
+        }
+        // Single-ring impact ripple synchronized to cursor landing.
         lane.ripple.position = dst;
         CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        sc.fromValue = @0.3; sc.toValue = @1.4;
+        sc.fromValue = @0.30; sc.toValue = @1.38;
         CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fd.fromValue = @0.9; fd.toValue = @0;
+        fd.fromValue = @0.85; fd.toValue = @0;
+        CABasicAnimation *lw = [CABasicAnimation animationWithKeyPath:@"lineWidth"];
+        lw.fromValue = @2.2; lw.toValue = @0.8;
         CAAnimationGroup *g = [CAAnimationGroup animation];
-        g.animations = @[sc, fd];
-        g.duration = 0.28;
+        g.animations = @[sc, fd, lw];
+        g.duration = 0.32;
         g.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        g.beginTime = CACurrentMediaTime() + (fresh || reduce_motion ? 0.0 : 0.12); // after the glide lands
+        g.beginTime = t_hit;
         g.fillMode = kCAFillModeBackwards;
         [lane.ripple addAnimation:g forKey:@"ripple"];
     }
@@ -350,7 +528,7 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
         lane.outline.path = rp;
         CGPathRelease(rp);
         CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fd.fromValue = @0.8; fd.toValue = @0; fd.duration = 0.7;
+        fd.fromValue = @0.75; fd.toValue = @0; fd.duration = 0.65;
         fd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
         [lane.outline addAnimation:fd forKey:@"outline"];
     }
@@ -383,8 +561,6 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     lane_set_style(lane, ev.rgba, ev.agent_label);
     [CATransaction commit];
 
-    // Pin above the target every action (the target may have moved in z-order). Neither
-    // call activates this process or the target.
     if (ev.window_id != 0) {
         [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
     } else {
@@ -399,7 +575,7 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
 }
 
 void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) {
-    if (!ev || !atomic_load(&g_loop_running)) return; // no AppKit loop: nothing to draw
+    if (!ev || !atomic_load(&g_loop_running)) return;
     CuaCursorOverlayEvent copy = *ev;
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool { overlay_on_main(copy); }
@@ -443,11 +619,9 @@ int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) {
     return (int32_t)strlen(out);
 }
 
-// ── PNG render of the cursor over a synthetic window (visual checks) ────────
+// ── PNG render of the cursor & Bezier arc over a synthetic window ───────────
 
 static void draw_fixture_window(CGContextRef c, CGSize sz, bool dark) {
-    // Window body, title bar, and a few text-like rows plus a button, so the cursor is seen
-    // against realistic content rather than a flat fill.
     CGColorRef bg = dark ? rgba_color(0x1E1E20FF, 1) : rgba_color(0xFFFFFFFF, 1);
     CGColorRef bar = dark ? rgba_color(0x2A2A2DFF, 1) : rgba_color(0xF2F2F4FF, 1);
     CGColorRef line = dark ? rgba_color(0x3A3A3EFF, 1) : rgba_color(0xDCDCE0FF, 1);
@@ -499,15 +673,14 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, cons
         CGColorSpaceRelease(cs);
         if (!c) return false;
         CGContextScaleCTM(c, scale, scale);
-        // The fixture draws top-left like a window; the cursor layers render in the same y-up
-        // space as the live panel.
         CGContextSaveGState(c);
         CGContextTranslateCTM(c, 0, sz.height);
         CGContextScaleCTM(c, 1, -1);
         draw_fixture_window(c, sz, dark);
         CGContextRestoreGState(c);
 
-        CGPoint pts[3] = {CGPointMake(92, 265), CGPointMake(380, 96), CGPointMake(300, 200)};
+        CGPoint starts[3] = {CGPointMake(280, 140), CGPointMake(170, 160), CGPointMake(460, 260)};
+        CGPoint pts[3]    = {CGPointMake(92, 265),  CGPointMake(380, 96),  CGPointMake(300, 200)};
         int n = lanes < 1 ? 1 : (lanes > 3 ? 3 : lanes);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -516,11 +689,20 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, cons
             lane_build_layers(lane, scale);
             lane.canvas.frame = CGRectMake(0, 0, sz.width, sz.height);
             lane_set_style(lane, rgba[i], n > 1 ? labels[i] : "");
-            lane.cursor.position = flip_pt(pts[i], sz.height);
+            CGPoint from_y = flip_pt(starts[i], sz.height);
+            CGPoint to_y   = flip_pt(pts[i], sz.height);
+            CuaArcSpec arc = compute_signature_arc(from_y, to_y);
+            CGPathRef tp = arc_spec_cgpath(arc);
+            lane.trail.path = tp;
+            CGPathRelease(tp);
+            lane.trail.strokeStart = 0.25;
+            lane.trail.strokeEnd = 1.0;
+            lane.trail.opacity = 0.65f;
+
+            lane.cursor.position = to_y;
             lane.cursor.opacity = 1;
             if (i == 0) {
-                // Frozen mid-click: ripple at full size and half faded, button outlined.
-                lane.ripple.position = flip_pt(pts[i], sz.height);
+                lane.ripple.position = to_y;
                 lane.ripple.opacity = 0.55f;
                 lane.ripple.transform = CATransform3DMakeScale(1.0, 1.0, 1);
                 CGPathRef rp = CGPathCreateWithRoundedRect(flip_rect(CGRectMake(30, 248, 124, 34), sz.height), 8, 8, NULL);
@@ -553,8 +735,6 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, cons
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 int32_t cua_hal_frontmost_pid(void) {
-    // Process Manager reads the live front process; NSWorkspace.frontmostApplication is only
-    // refreshed by this process's main run loop, which the MCP worker thread can't rely on.
     ProcessSerialNumber psn;
     pid_t pid = 0;
     if (GetFrontProcess(&psn) == noErr && GetProcessPID(&psn, &pid) == noErr) return (int32_t)pid;
@@ -571,10 +751,13 @@ bool cua_hal_activate_pid(int32_t pid) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!app || app.terminated) return false;
-        [app activateWithOptions:0];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
         for (int i = 0; i < 20; i++) {
             if (cua_hal_frontmost_pid() == pid) return true;
-            usleep(20 * 1000);
+            usleep(15 * 1000);
         }
         return cua_hal_frontmost_pid() == pid;
     }

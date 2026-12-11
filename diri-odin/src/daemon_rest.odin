@@ -1,0 +1,72 @@
+package diri
+
+// The daemon quits by itself once the app is closed and nothing is left for it to do, so a closed
+// Diri uses no memory. Opening the app starts it again (daemon_client_connect_or_spawn). It stays
+// for anything that has to go on without the app: a running agent or terminal, a schedule, an
+// event route, the iPhone app, a session waiting for its usage limit, a takeover from Diri 1.0.
+
+import "core:testing"
+import "core:time"
+
+DAEMON_REST_AFTER      :: 20 * time.Second // quitting and reopening the app keeps the daemon
+DAEMON_REST_AFTER_UNDO :: 10 * time.Minute // sessions closed just now can still be reopened with undo
+
+Daemon_Rest :: struct {
+	seen_client: bool, // started by hand or by a bench with no app yet: stays
+	alone_since: time.Tick,
+	alone:       bool,
+}
+
+daemon_rest_busy :: proc(d: ^Daemon) -> bool {
+	if len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.reap_pids) > 0 do return true
+	if len(d.events.pending_debounces) > 0 do return true
+	for &s in d.schedules.list do if !s.paused do return true
+	for &r in d.events.config.routes do if r.enabled do return true
+	for &a in d.state.pending_approvals do if a.status == .Pending do return true
+	for &th in d.state.threads do if th.running || th.background || th.limit.resume_at > 0 || th.auto.at > 0 do return true
+	return dterm_running_count() > 0 || phone_daemon_fd() >= 0 || d1_takeover_fd(d) >= 0
+}
+
+// Each loop turn. True: time to quit.
+daemon_rest_tick :: proc(d: ^Daemon, now: time.Tick) -> bool {
+	r := &d.rest
+	if len(d.clients) > 0 {
+		r.seen_client, r.alone = true, false
+		return false
+	}
+	if !r.seen_client || daemon_rest_busy(d) {
+		r.alone = false
+		return false
+	}
+	if !r.alone {
+		r.alone, r.alone_since = true, now
+		return false
+	}
+	undo := len(d.closed_undo) > 0 || len(d.closed_redo) > 0
+	return time.tick_diff(r.alone_since, now) >= (undo ? DAEMON_REST_AFTER_UNDO : DAEMON_REST_AFTER)
+}
+
+@(test)
+test_daemon_rests_only_with_nothing_to_do :: proc(t: ^testing.T) {
+	d: Daemon
+	t0 := time.tick_now()
+	later := time.tick_add(t0, DAEMON_REST_AFTER)
+	testing.expect(t, !daemon_rest_tick(&d, t0) && !daemon_rest_tick(&d, later), "no app yet: stays")
+	append(&d.clients, Daemon_Client_Conn{fd = -1})
+	defer delete(d.clients)
+	testing.expect(t, !daemon_rest_tick(&d, t0))
+	clear(&d.clients)
+	testing.expect(t, !daemon_rest_tick(&d, t0), "the app may come back")
+	testing.expect(t, daemon_rest_tick(&d, later), "quits")
+
+	append(&d.schedules.list, Schedule{})
+	defer delete(d.schedules.list)
+	testing.expect(t, !daemon_rest_tick(&d, later), "a schedule keeps it")
+	d.schedules.list[0].paused = true
+	testing.expect(t, !daemon_rest_tick(&d, later), "the wait starts again")
+	testing.expect(t, daemon_rest_tick(&d, time.tick_add(later, DAEMON_REST_AFTER)), "a paused one doesn't")
+
+	append(&d.state.threads, Store_Thread{limit = {resume_at = 5}})
+	defer delete(d.state.threads)
+	testing.expect(t, !daemon_rest_tick(&d, later), "a paused session resumes by itself")
+}

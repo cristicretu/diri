@@ -55,6 +55,15 @@ pacing_input_on_slow_link_renders_directly :: proc(t: ^testing.T) {
 	testing.expect(t, diri_pacing_input_delay_ms(20, false, 120, 30.0) < 0, "paused link resumes at full rate")
 }
 
+@(test)
+pacing_drains_a_full_queue_once :: proc(t: ^testing.T) {
+	v :: 1000.0 / 120.0
+	testing.expect(t, diri_pacing_drain(7.4, 1.0, v, 5000.0), "a cheap frame blocked on the queue: skip one refresh")
+	testing.expect(t, !diri_pacing_drain(0.8, 1.0, v, 5000.0), "the usual short wait")
+	testing.expect(t, !diri_pacing_drain(7.4, 9.0, v, 5000.0), "the work doesn't fit: the wait is real")
+	testing.expect(t, !diri_pacing_drain(7.4, 1.0, v, 50.0), "not again right away")
+}
+
 // Simulates a trackpad scroll stream (event every 8.3 ms) while the spinner animates at 20 Hz,
 // driving the same decisions the display link makes, and checks the frame intervals.
 @(test)

@@ -152,6 +152,7 @@ main :: proc() {
 		}
 		ab_shutdown()
 		ext_disconnect()
+		coord_release_all()
 
 	case "call":
 		if len(args) < 3 {

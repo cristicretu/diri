@@ -2068,8 +2068,8 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	return idx
 }
 
-poll_all_terminals :: proc(app: ^App_State) -> bool {
-	any_anim := false
+// Returns true while some terminal's status can still change with no new output (term_pump.odin).
+poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 	term_parse_frame_begin() // terminal_pty_read.odin
 	defer term_parse_frame_end()
 	for ai in 0 ..< app.agent_count {
@@ -2077,33 +2077,37 @@ poll_all_terminals :: proc(app: ^App_State) -> bool {
 		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
-		if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
-		_ = term_session_poll(ts, app.elapsed_sec)
-
-		a.term_agent = ts.agent_kind
-		a.is_thinking = (ts.status == .Working)
-		a.needs_attention = (ts.status == .Needs_Attention)
-		if ts.status == .Working {
-			a.seen_term_done = false
-			a.has_reply = false
-		} else if ts.status == .Done {
-			if is_agent_visible(app, ai) {
-				a.seen_term_done = true
-				a.has_reply = false
-			} else {
-				a.has_reply = !a.seen_term_done
-			}
-		} else {
-			a.has_reply = false
-		}
-		if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
-		if a.is_thinking || ts.osc_progress_state == 3 {
-			any_anim = true
-		}
-
-		term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
+		_ = term_poll_row(app, ai, ts)
+		pending |= term_status_pending(ts)
 	}
-	return any_anim
+	return
+}
+
+// One terminal: its output, status and row facts.
+term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
+	a := &app.agents[ai]
+	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
+	got_output = term_session_poll(ts, app.elapsed_sec)
+
+	a.term_agent = ts.agent_kind
+	a.is_thinking = (ts.status == .Working)
+	a.needs_attention = (ts.status == .Needs_Attention)
+	if ts.status == .Working {
+		a.seen_term_done = false
+		a.has_reply = false
+	} else if ts.status == .Done {
+		if is_agent_visible(app, ai) {
+			a.seen_term_done = true
+			a.has_reply = false
+		} else {
+			a.has_reply = !a.seen_term_done
+		}
+	} else {
+		a.has_reply = false
+	}
+	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
+	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
+	return
 }
 
 select_model_idx :: proc(app: ^App_State, idx: int) {
@@ -3816,7 +3820,8 @@ app_frame :: proc "c" (
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
-	term_ambient_anim := poll_all_terminals(&g_app)
+	term_ambient_anim := false
+	if poll_all_terminals(&g_app) do diri_os_request_term_pump_after(TERM_POLL_MS) // term_pump.odin
 	open_handler_tick(&g_app) // open_handler.odin: ssh links, man pages and scripts macOS hands us
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
@@ -4787,9 +4792,13 @@ app_frame :: proc "c" (
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
 						}
+						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app) {
+							attached_clip = true
+							g_app.beh.focused_id = ID_COMPOSER_INPUT
+						}
 					}
 					if !attached_clip {
-						pbuf: [4096]u8
+						pbuf: [FIELD_CAP]u8 = ---
 						pn := diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf)))
 						if pn > 0 {
 							dst_f := &g_app.composer_field
@@ -6488,7 +6497,7 @@ app_frame :: proc "c" (
 					}
 					if p_live.running {
 						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
-						ambient_anim = true
+						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 34.0
 					}
 				} else {
@@ -6513,7 +6522,7 @@ app_frame :: proc "c" (
 					}
 					if pa.is_thinking {
 						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
-						ambient_anim = true
+						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 32.0
 					}
 				}
@@ -6863,11 +6872,7 @@ app_frame :: proc "c" (
 							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
 						}
 						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
-						if pend {
-							ambient_anim = true // the breathing logo
-						} else {
-							idle_label_tick_seconds() // idle_ticks.odin
-						}
+						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
 					}
 					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
 					if g_app.client.has_state {
@@ -6891,7 +6896,6 @@ app_frame :: proc "c" (
 									g_app.reply_hit_count += 1
 								}
 								cy += tb_h
-								ambient_anim = true
 							}
 						}
 					}
@@ -7533,19 +7537,21 @@ app_frame :: proc "c" (
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
 	anim |= wave_playing() // wave.odin
-	ambient_anim |= layout_store_tick(&g_app) // debounced layout.json save (one more frame for a trailing write)
+	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
+	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
 	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
 	if anim {
 		diri_os_set_anim_fps(120)
 		return true
 	}
 	if ambient_anim {
-		diri_os_set_anim_fps(20)
+		// Loops Core Animation can't run just now (a menu covers one): at the display's rate too.
+		diri_os_set_anim_fps(120)
 		return true
 	}
 	return false
@@ -8164,8 +8170,10 @@ main :: proc() {
 
 	when WAVE_DEV do wave_dev_last_chapter(&g_app)
 	perf_init()
+	width_warm_load() // width_warm.odin: before Frame 0 measures anything
 	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
 	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames
+	diri_os_set_term_pump_fn(app_term_pump) // term_pump.odin: hidden terminals between frames
 	diri_os_run("Diri", 1080, 720, app_frame)
 }
 

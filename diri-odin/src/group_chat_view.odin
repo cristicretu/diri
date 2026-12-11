@@ -64,22 +64,20 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 	if !m.mention.pending do return 0, false
 	txt, step := group_block_live_text(group_block_child(app, m))
 	if len(txt) > 0 {
-		return words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0, true
+		return words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0, false
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
-	return REPLY_THINK_H + 6.0, true
+	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation
 }
 
 // "•••" in the agent's own place, with its latest step beside it when there is one.
 group_draw_typing :: proc(dl: ^Draw_List, x, y, w: f32, step: string, t, pt: f32, th: ^Theme) {
 	cy := y + REPLY_LINE_CY
 	for di in 0 ..< 3 {
-		wave := math.sin(t * 4.8 - f32(di) * 0.85)
-		dy := -max(0.0, wave) * 2.0
-		c := th.text_secondary
-		c[3] *= 0.35 + 0.55 * (0.5 + 0.5 * wave)
 		dx := x + 3.0 + f32(di) * 9.0
-		draw_rect(dl, Rect{dx - 2.5, cy + dy - 2.5, 5.0, 5.0}, c, 2.5)
+		q0 := dl.count
+		draw_rect(dl, Rect{dx - 2.5, cy - 2.5, 5.0, 5.0}, th.text_secondary, 2.5)
+		ca_sprite_record(dl, q0, ca_mark_key_for("typing-dot"), TYPING_DOT_S, ca_curve_typing, f32(di) + 20) // ca_sprites.odin
 	}
 	if len(step) > 0 && w > 80.0 {
 		draw_text_ellipsized(dl, step, x + 34.0, Rect{x, y, w, REPLY_THINK_H}, w - 34.0, pt, th.text_muted, .Regular)

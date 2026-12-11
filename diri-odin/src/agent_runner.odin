@@ -293,6 +293,14 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 
 // Builds direct argv for execvp (ZERO shell string interpolation!).
 // Returned cstrings and backing strings are allocated in `allocator` (typically temp_allocator).
+// Claude Code tools that cannot work in an Odin chat, where the process ends with the turn:
+// - wakeups and cron jobs live in the process, so "Scheduled" was said and nothing ever ran
+//   (diri_schedule_agent does this and survives the session);
+// - ReportFindings hands review findings to a host that draws them and tells the model not to write
+//   them down; Odin doesn't draw them, so the reader saw nothing.
+// Terminals keep them all. They also cost about 1,900 tokens on every request.
+CLAUDE_CHAT_NO_TOOLS :: "ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings"
+
 build_provider_argv :: proc(
 	spec: Model_Spec,
 	sid: string,
@@ -323,6 +331,8 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
 		}
+		append(&argv, cstring("--disallowedTools"))
+		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))
 		append_unique_attachment_dirs(&argv, attachments, allocator)
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))

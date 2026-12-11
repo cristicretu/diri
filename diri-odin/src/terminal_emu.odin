@@ -1898,7 +1898,7 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 		probed := false
 		for {
 			if got_data && term_parse_budget_spent() { // the first slice is always read
-				if diri_os_fd_pending(ts.master_fd) > 0 do diri_os_request_render() // parse the rest next frame
+				if diri_os_fd_pending(ts.master_fd) > 0 do term_parse_rest_later() // term_pump.odin
 				break
 			}
 			n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
@@ -1998,10 +1998,9 @@ draw_terminal_pane :: proc(
 	if ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3 {
 		pcol := (ts.osc_progress_state == 2) ? Color{0.92, 0.34, 0.34, 0.85} : th.status_active
 		if ts.osc_progress_state == 3 {
-			t := f32(math.mod(f64(elapsed_sec * 0.75), 1.0))
-			bw := vp.w * 0.28
-			bx := vp.x + (vp.w + bw) * t - bw
-			draw_rect(dl, Rect{bx, vp.y, bw, 2.0}, pcol, 1.0)
+			q0 := dl.count
+			draw_rect(dl, Rect{vp.x, vp.y, vp.w * 0.28, 2.0}, pcol, 1.0)
+			ca_sprite_record(dl, q0, ca_mark_key_for("term-sweep"), TERM_SWEEP_S, ca_curve_sweep, vp.w) // ca_sprites.odin
 		} else {
 			frac := clamp(f32(ts.osc_progress_pct) / 100.0, 0.04, 1.0)
 			draw_rect(dl, Rect{vp.x, vp.y, vp.w * frac, 2.0}, pcol, 1.0)
@@ -2251,5 +2250,5 @@ draw_terminal_pane :: proc(
 	dl.clip = old
 	term_end_draw(dl, ts, full_vp, th) // term_end.odin: ended / offline state, never a raw exit code
 
-	return ts.osc_progress_state == 3
+	return false
 }

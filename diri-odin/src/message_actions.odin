@@ -68,13 +68,13 @@ Msg_Actions :: struct {
 	edit_mi:      int,
 	edit_tid:     [64]u8,
 	edit_tid_len: int,
-	edit_draft:   [4096]u8, // composer draft before Edit (restored on cancel)
+	edit_draft:   [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
 	edit_draft_n: int,
 	edit_x_r:     Rect,
 	// Fork: select the new thread once the daemon broadcasts it, then prefill the composer
 	pend_tid:     [64]u8,
 	pend_tid_len: int,
-	pend_text:    [4096]u8,
+	pend_text:    [FIELD_CAP]u8,
 	pend_text_n:  int,
 	pend_t:       f32,
 	// Revert availability (git work tree), cached per thread

@@ -205,6 +205,8 @@ def run_cua(args, url, scratch):
         env["DIRI_CUA_CDP_PORT"] = str(port)
     else:
         env["DIRI_CUA_BROWSER_PROFILE"] = profile
+        env["DIRI_CUA_BRIDGE_DIR"] = os.path.join(scratch, "no-bridge")
+        env["DIRI_CUA_COORD_DIR"] = os.path.join(scratch, "coord")
         env.pop("DIRI_CUA_CDP_PORT", None)
     try:
         for task in ("find", "search"):

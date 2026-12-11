@@ -34,20 +34,24 @@ cua_phase_label :: proc(p: string) -> string {
 }
 
 Cua_Rep_Call :: struct {
-	ts:      i64,
-	thread:  string,
-	tool:    string,
-	backend: string,
-	ms:      f64,
-	ph:      [len(CUA_PHASES)]f64,
-	resp_b:  int,
-	tok:     int,
-	ok:      bool,
-	err:     string,
-	retries: int,
-	step:    int,
-	ovh_us:  f64,
-	turn:    int, // index into turns, -1 when no turn line covers it
+	ts:        i64,
+	thread:    string,
+	tool:      string,
+	backend:   string,
+	app:       string,
+	delivery:  string,
+	focus:     string,
+	verified:  bool,
+	ms:        f64,
+	ph:        [len(CUA_PHASES)]f64,
+	resp_b:    int,
+	tok:       int,
+	ok:        bool,
+	err:       string,
+	retries:   int,
+	step:      int,
+	ovh_us:    f64,
+	turn:      int, // index into turns, -1 when no turn line covers it
 	turn_step: int,
 }
 
@@ -119,6 +123,10 @@ Cua_Report :: struct {
 	model:         string             `json:"model"`,
 	slowest:       []Cua_Rep_Slow     `json:"slowest"`,
 	failures:      []Cua_Rep_Count    `json:"failures"`,
+	apps:          []Cua_Rep_Count    `json:"apps"`,
+	deliveries:    []Cua_Rep_Count    `json:"deliveries"`,
+	focus_steals:  int                `json:"focus_steals"`,
+	verified:      int                `json:"verified_calls"`,
 	sizes:         []Cua_Rep_Size_Row `json:"sizes"`,
 	overhead_us:   f64                `json:"trace_overhead_us"`,
 	verdict:       string             `json:"verdict"`,
@@ -164,19 +172,23 @@ cua_report_parse :: proc(data: string, since_ms: i64, thread: string, calls: ^[d
 		switch json_obj_str(o, "k", "") {
 		case "call":
 			c := Cua_Rep_Call{
-				ts      = ts,
-				thread  = strings.clone(th, allocator),
-				tool    = strings.clone(json_obj_str(o, "tool", "unknown"), allocator),
-				backend = strings.clone(json_obj_str(o, "backend", "none"), allocator),
-				ms      = jf(o, "ms"),
-				resp_b  = int(jf(o, "resp_b")),
-				tok     = int(jf(o, "tok")),
-				ok      = json_obj_bool(o, "ok", true),
-				err     = strings.clone(json_obj_str(o, "err", ""), allocator),
-				retries = int(jf(o, "retries")),
-				step    = int(jf(o, "step")),
-				ovh_us  = jf(o, "ovh_us"),
-				turn    = -1,
+				ts       = ts,
+				thread   = strings.clone(th, allocator),
+				tool     = strings.clone(json_obj_str(o, "tool", "unknown"), allocator),
+				backend  = strings.clone(json_obj_str(o, "backend", "none"), allocator),
+				app      = strings.clone(json_obj_str(o, "app", ""), allocator),
+				delivery = strings.clone(json_obj_str(o, "delivery", ""), allocator),
+				focus    = strings.clone(json_obj_str(o, "focus", ""), allocator),
+				verified = json_obj_bool(o, "verified", false),
+				ms       = jf(o, "ms"),
+				resp_b   = int(jf(o, "resp_b")),
+				tok      = int(jf(o, "tok")),
+				ok       = json_obj_bool(o, "ok", true),
+				err      = strings.clone(json_obj_str(o, "err", ""), allocator),
+				retries  = int(jf(o, "retries")),
+				step     = int(jf(o, "step")),
+				ovh_us   = jf(o, "ovh_us"),
+				turn     = -1,
 			}
 			if ph, pok := o["ph"].(json.Object); pok {
 				for name, i in CUA_PHASES do c.ph[i] = jf(ph, name)
@@ -310,14 +322,34 @@ cua_report_compute :: proc(calls: []Cua_Rep_Call, turns: []Cua_Rep_Turn, since: 
 	}
 	rep.slowest = slow[:]
 
-	// Failures by code.
+	// Failures, apps, delivery paths, and focus-steal audit.
 	fails := make(map[string]int)
+	apps_m := make(map[string]int)
+	deliv_m := make(map[string]int)
 	defer delete(fails)
-	for c in calls do if !c.ok do fails[len(c.err) > 0 ? c.err : "error"] += 1
+	defer delete(apps_m)
+	defer delete(deliv_m)
+	for c in calls {
+		if !c.ok do fails[len(c.err) > 0 ? c.err : "error"] += 1
+		if len(c.app) > 0 do apps_m[c.app] += 1
+		if len(c.delivery) > 0 do deliv_m[c.delivery] += 1
+		if len(c.focus) > 0 do rep.focus_steals += 1
+		if c.verified do rep.verified += 1
+	}
 	fl := make([dynamic]Cua_Rep_Count)
 	for k, n in fails do append(&fl, Cua_Rep_Count{k, n})
 	slice.sort_by(fl[:], proc(a, b: Cua_Rep_Count) -> bool { return a.count != b.count ? a.count > b.count : a.key < b.key })
 	rep.failures = fl[:]
+
+	al := make([dynamic]Cua_Rep_Count)
+	for k, n in apps_m do append(&al, Cua_Rep_Count{k, n})
+	slice.sort_by(al[:], proc(a, b: Cua_Rep_Count) -> bool { return a.count != b.count ? a.count > b.count : a.key < b.key })
+	rep.apps = al[:]
+
+	dl := make([dynamic]Cua_Rep_Count)
+	for k, n in deliv_m do append(&dl, Cua_Rep_Count{k, n})
+	slice.sort_by(dl[:], proc(a, b: Cua_Rep_Count) -> bool { return a.count != b.count ? a.count > b.count : a.key < b.key })
+	rep.deliveries = dl[:]
 
 	// What the model reads per observation.
 	sizes := make([dynamic]Cua_Rep_Size_Row)
@@ -463,6 +495,25 @@ cua_report_text :: proc(rep: ^Cua_Report, allocator := context.temp_allocator) -
 		}
 	}
 	strings.write_byte(&sb, '\n')
+	if len(rep.apps) > 0 {
+		strings.write_string(&sb, "Apps          ")
+		for a, i in rep.apps[:min(6, len(rep.apps))] {
+			if i > 0 do strings.write_string(&sb, ", ")
+			fmt.sbprintf(&sb, "%s %d", a.key, a.count)
+		}
+		strings.write_byte(&sb, '\n')
+	}
+	if len(rep.deliveries) > 0 {
+		strings.write_string(&sb, "Delivery      ")
+		for d, i in rep.deliveries[:min(6, len(rep.deliveries))] {
+			if i > 0 do strings.write_string(&sb, ", ")
+			fmt.sbprintf(&sb, "%s %d", d.key, d.count)
+		}
+		strings.write_byte(&sb, '\n')
+	}
+	if rep.focus_steals > 0 {
+		fmt.sbprintf(&sb, "Focus steals  %d (restored where possible)\n", rep.focus_steals)
+	}
 	if rep.overhead_us > 0 do fmt.sbprintf(&sb, "Trace cost    %.0f µs per call (median)\n", rep.overhead_us)
 	return strings.to_string(sb)
 }

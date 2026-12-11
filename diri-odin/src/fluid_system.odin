@@ -570,8 +570,12 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 }
 
 // ── Native Text Input Buffer (UTF-8 + macOS IME + Caret/Selection + Option/Cmd Editing) ──
+// Longest text a field holds. The message box takes pasted logs and specs, so this is generous;
+// anything longer is attached as a file instead of being cut (composer_paste.odin).
+FIELD_CAP :: 64 * 1024
+
 Text_Field :: struct {
-	buf:           [4096]u8,
+	buf:           [FIELD_CAP]u8,
 	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
 	len:           int,
 	cursor:        int,
@@ -779,8 +783,7 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 	f.marked_len = 0
 
 	// Normalize CRLF/LF into a stack buffer first so we can insert cleanly at cursor!
-	norm_buf: [4096]u8
-	norm := len(txt) <= len(norm_buf) ? norm_buf[:] : make([]u8, len(txt), context.temp_allocator)
+	norm := make([]u8, len(txt), context.temp_allocator)
 	nn := 0
 	i := 0
 	for i < len(txt) && nn < len(norm) {

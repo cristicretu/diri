@@ -190,16 +190,23 @@ open_report_json :: proc(rep: Open_Report, allocator := context.allocator) -> st
 
 // Creates a Chrome tab without selecting it or raising Chrome (`Target.createTarget`
 // background:true over the browser endpoint). `/json/new` would open it as the active tab.
-cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.temp_allocator) -> (Surface_Info, bool) {
+// When `headless_own` is true (Diri's own invisible `--headless=new` browser), give each tab
+// its own invisible headless window (`newWindow:true, background:false`) so Chromium's
+// InputRouter ticks compositor frames immediately instead of stalling 5 s on mouse events
+// while 10 parallel tabs stay active simultaneously with zero desktop focus impact.
+cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.temp_allocator, cached_browser_ws := "", headless_own := false) -> (Surface_Info, bool) {
 	p := port > 0 ? port : cdp_resolve_port()
-	body, _, ok := cdp_http_request("127.0.0.1", p, "GET", "/json/version", "", "", 300, context.temp_allocator)
-	if !ok || len(body) == 0 do return {}, false
-	val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
-	if perr != .None do return {}, false
-	obj, is_obj := val.(json.Object)
-	if !is_obj do return {}, false
-	browser_ws := cdp_json_str(obj, "webSocketDebuggerUrl")
-	if len(browser_ws) == 0 do return {}, false
+	browser_ws := cached_browser_ws
+	if len(browser_ws) == 0 {
+		body, _, ok := cdp_http_request("127.0.0.1", p, "GET", "/json/version", "", "", 300, context.temp_allocator)
+		if !ok || len(body) == 0 do return {}, false
+		val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+		if perr != .None do return {}, false
+		obj, is_obj := val.(json.Object)
+		if !is_obj do return {}, false
+		browser_ws = cdp_json_str(obj, "webSocketDebuggerUrl")
+		if len(browser_ws) == 0 do return {}, false
+	}
 
 	conn, cok := cdp_connect(browser_ws, 1500)
 	if !cok do return {}, false
@@ -209,7 +216,11 @@ cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.te
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"url":`)
 	write_json_string(&sb, len(url) > 0 ? url : "about:blank")
-	strings.write_string(&sb, `,"background":true,"newWindow":false}`)
+	if headless_own {
+		strings.write_string(&sb, `,"background":true,"newWindow":true,"width":1280,"height":900}`)
+	} else {
+		strings.write_string(&sb, `,"background":true,"newWindow":false}`)
+	}
 	raw, rok := cdp_call(&conn, "Target.createTarget", strings.to_string(sb), context.temp_allocator)
 	if !rok do return {}, false
 	rv, rerr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
@@ -221,17 +232,13 @@ cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.te
 	tid := cdp_json_str(res, "targetId")
 	if len(tid) == 0 do return {}, false
 
-	// The tab's page websocket comes from /json/list.
-	for t in cdp_list_tabs(p, context.temp_allocator) {
-		if strings.has_prefix(tid, t.id[len("tab:"):]) {
-			out := t
-			out.id = strings.clone(t.id, allocator)
-			out.title = strings.clone(t.title, allocator)
-			out.app_or_url = strings.clone(t.app_or_url, allocator)
-			out.ws_url = strings.clone(t.ws_url, allocator)
-			return out, true
-		}
-	}
+	// Direct page websocket construction avoids an extra /json/list HTTP round trip!
 	short := len(tid) > 12 ? tid[:12] : tid
-	return Surface_Info{id = fmt.aprintf("tab:%s", short, allocator = allocator), kind = .Browser_Tab, app_or_url = strings.clone(url, allocator)}, true
+	ws_page := fmt.aprintf("ws://127.0.0.1:%d/devtools/page/%s", p, tid, allocator = allocator)
+	return Surface_Info{
+		id         = fmt.aprintf("tab:%s", short, allocator = allocator),
+		kind       = .Browser_Tab,
+		app_or_url = strings.clone(url, allocator),
+		ws_url     = ws_page,
+	}, true
 }

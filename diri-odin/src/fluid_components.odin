@@ -734,43 +734,38 @@ composer_wrap_lines :: proc(
 		return
 	}
 	avail := max(40.0, max_w)
-	pos := 0
+	if !wrap_on_main_thread() {
+		composer_wrap_fresh(txt, avail, pt, out, nil)
+		return
+	}
+	if composer_wrap_kept_get(txt, avail, pt, out) do return // text_wrap_fit.odin
+	reuse := composer_wrap_reuse_begin(txt, avail, pt, out)
+	composer_wrap_fresh(txt, avail, pt, out, &reuse)
+	composer_wrap_kept_put(txt, avail, pt, out[:])
+}
+
+// Wraps from reuse.from (the start without one) and appends to out.
+composer_wrap_fresh :: proc(txt: string, avail, pt: f32, out: ^[dynamic]Composer_Wrapped_Line, reuse: ^Composer_Wrap_Reuse) {
+	pos := reuse != nil ? reuse.from : 0
 	for pos <= len(txt) {
 		nl := pos
 		for nl < len(txt) && txt[nl] != '\n' {
 			nl += 1
 		}
 		para_end := nl
+		if reuse != nil && composer_wrap_reuse_tail(reuse, pos, out) do return
 		if pos == para_end {
 			append(out, Composer_Wrapped_Line{pos, pos})
 		} else {
 			cur := pos
 			for cur < para_end {
+				if reuse != nil && composer_wrap_reuse_tail(reuse, cur, out) do return
 				seg := txt[cur:para_end]
-				if measure_text(seg, pt, .Regular) <= avail {
+				best, _ := text_fit_prefix(seg, avail, pt, .Regular) // text_wrap_fit.odin
+				if best >= len(seg) {
 					append(out, Composer_Wrapped_Line{cur, para_end})
 					cur = para_end
 					break
-				}
-				lo := 1
-				hi := len(seg)
-				best := 0
-				for lo <= hi {
-					mid := (lo + hi) / 2
-					m := mid
-					for m > 0 && m < len(seg) && (seg[m] & 0xC0) == 0x80 {
-						m -= 1
-					}
-					if m == 0 {
-						_, rw := utf8.decode_rune_in_string(seg)
-						m = max(1, rw)
-					}
-					if measure_text(seg[:m], pt, .Regular) <= avail {
-						best = m
-						lo = mid + 1
-					} else {
-						hi = mid - 1
-					}
 				}
 				if best <= 0 {
 					_, rw := utf8.decode_rune_in_string(seg)

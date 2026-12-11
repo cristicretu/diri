@@ -10,7 +10,7 @@ package diri
 // Now the socket's read source runs app_daemon_pump on the main thread: it applies the lines to
 // the client store (as the frame did) and asks for a frame only when something visible changed.
 // Text streaming into a thread that isn't on screen changes nothing there; its sidebar row is
-// redrawn by the running spinner's own 20 Hz frames.
+// redrawn when its state changes (the spinner runs in Core Animation).
 
 import "base:runtime"
 import "core:sys/posix"
@@ -29,26 +29,54 @@ app_daemon_pump :: proc "c" () -> bool {
 @(private = "file")
 pump_thread_on_screen :: proc(tid: string) -> bool {
 	app := &g_app
-	if app.active_agent >= 0 && app.active_agent < app.agent_count && (agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid) {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && (agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid || group_shows_reply(app, app.active_agent, tid)) {
 		app.pump_active_delta = true // the frame follows the bottom for it (main.odin)
 	}
 	return app_thread_on_screen(tid)
 }
 
-// Whether a thread's messages are on screen: the focused thread, or any pane of its split.
+// Whether a thread's messages are on screen: the focused thread, any pane of its split, or a tagged
+// agent whose reply is being written into one of those.
 // Home and anything unexpected count as on screen.
 app_thread_on_screen :: proc(tid: string) -> bool {
 	app := &g_app
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return true
-	if agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid do return true
+	if agent_id(&app.agents[app.active_agent]) == tid || app_active_thread_id(app) == tid || group_shows_reply(app, app.active_agent, tid) do return true
 	si, _ := find_split_for_agent(app, app.active_agent)
 	if si < 0 do return false
 	sp := &app.splits[si]
 	for pi in 0 ..< sp.pane_count {
 		ai := sp.panes[pi]
-		if ai >= 0 && ai < app.agent_count && agent_id(&app.agents[ai]) == tid do return true
+		if ai >= 0 && ai < app.agent_count && (agent_id(&app.agents[ai]) == tid || group_shows_reply(app, ai, tid)) do return true
 	}
 	return false
+}
+
+@(private = "file")
+group_shows_reply :: proc(app: ^App_State, ai: int, tid: string) -> bool {
+	live := app_store_thread_for_agent(app, ai)
+	return live != nil && group_has_pending(live, tid) // group_chat_view.odin
+}
+
+@(test)
+test_tagged_agent_text_draws_in_its_parent :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.agent_count = 1
+	a := &app.agents[0]
+	a.kind, a.term_slot, a.browser_slot, a.note_slot = .Chat, -1, -1, -1
+	a.id_len = copy(a.id_buf[:], "parent")
+	app.client.has_state = true
+	append(&app.client.state.threads, Store_Thread{id = "parent"})
+	defer delete(app.client.state.threads)
+	pth := &app.client.state.threads[0]
+	append(&pth.messages, Store_Message{})
+	defer delete(pth.messages)
+	pth.messages[0].mention.child_thread_id = "kid"
+	testing.expect(t, !group_shows_reply(app, 0, "kid"), "its reply is done: the block's text is the parent's")
+	pth.messages[0].mention.pending = true
+	testing.expect(t, group_shows_reply(app, 0, "kid"), "streaming into the parent's block")
+	testing.expect(t, !group_shows_reply(app, 0, "other"), "someone else")
 }
 
 @(test)
