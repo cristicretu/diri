@@ -88,11 +88,11 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         continue-on-error: true
-        timeout-minutes: 16
+        timeout-minutes: 28
         run: |
           New-Item -ItemType Directory -Force build/shots/windows | Out-Null
-          ./build_windows.ps1 -Test -Names (python scripts/platform/test_names.py windows) *> build/shots/windows/tests.log
-          Get-Content build/shots/windows/tests.log -Tail 60
+          ./build_windows.ps1 -Test *> build/shots/windows/tests.log
+          Get-Content build/shots/windows/tests.log -Tail 80
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
