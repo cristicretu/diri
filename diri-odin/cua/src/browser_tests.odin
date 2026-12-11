@@ -149,6 +149,40 @@ test_fill_modes_and_type_op :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_mcp_upload_dialog_and_observe_ref :: proc(t: ^testing.T) {
+	raw := `[{"op":"upload","ref":"@e9","paths":["/tmp/a.pdf","/tmp/b.png"]},{"op":"dialog","accept":false,"text":"confirm"}]`
+	v, err := json.parse(transmute([]u8)string(raw), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 2)
+	up := acts[0].(Act_Upload)
+	testing.expect_value(t, up.sref, "e9")
+	testing.expect_value(t, len(up.paths), 2)
+	testing.expect_value(t, up.paths[0], "/tmp/a.pdf")
+	dlg := acts[1].(Act_Dialog)
+	testing.expect(t, !dlg.accept)
+	testing.expect_value(t, dlg.text, "confirm")
+
+	// Targeted cua_observe(ref) returns full untruncated value on desktop/mock surfaces.
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	long_val := "Line 1 of a very long draft email body that exceeds eighty characters easily and ends with -- Signature Alice"
+	nodes := [1]Ui_Node{
+		{role = .Text_Field, flags = {.Enabled, .Editable}, bounds = {0.1, 0.1, 0.8, 0.5}, label = "Body", value = long_val, native_id = 77},
+	}
+	registry_add_mock(&reg, "mock:draft", .Mock_Surface, "Draft", "Mail", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	resp, ok := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:draft","ref":"@1"}}}`)
+	defer delete(resp)
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(resp, "-- Signature Alice"), resp)
+}
+
+@(test)
 test_mcp_parses_browser_refs_and_new_steps :: proc(t: ^testing.T) {
 	raw := `[{"op":"click","ref":"@e12"},{"op":"fill","ref":"e4","text":"odin","submit":true},{"op":"click","ref":7},{"op":"click","ref":"9"},{"op":"goto","url":"example.com"},{"op":"wait","text":"Results"},{"op":"back"},{"op":"press","key":"Enter"}]`
 	v, err := json.parse(transmute([]u8)string(raw), allocator = context.temp_allocator)

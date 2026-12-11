@@ -795,6 +795,34 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator), "", ""
 }
 
+ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
+	lim := max_chars > 0 ? max_chars : 16000
+	expr := fmt.tprintf(
+		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ try {{ const r = d.createRange(); r.selectNodeContents(e); r.setEnd(s.anchorNode, s.anchorOffset); s0 = r.toString().length; s1 = s0 + s.toString().length; }} catch {{}} }} }} return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
+		ab_ref_js(ref), lim, lim,
+	)
+	raw, ok := ab_eval(t, expr)
+	if !ok do return "", "could not read element"
+	if raw == "MISSING" do return "", fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+	v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if perr != .None do return "", "could not parse element state"
+	o, is_o := v.(json.Object)
+	if !is_o do return "", "could not parse element state"
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "[%s] @%s %s", surface_id, strings.trim_prefix(ref, "@"), ext_obj_str(o, "role"))
+	if lbl := ext_obj_str(o, "label"); len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
+	fmt.sbprintf(&sb, " | len=%d", ext_obj_int(o, "len"))
+	if s0 := ext_obj_int(o, "s0"); s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, ext_obj_int(o, "s1"))
+	if ce, _ := o["ce"].(json.Boolean); ce do strings.write_string(&sb, " | contenteditable")
+	if tr, _ := o["tr"].(json.Boolean); tr do strings.write_string(&sb, " | truncated")
+	strings.write_byte(&sb, '\n')
+	strings.write_string(&sb, ext_obj_str(o, "val"))
+	return strings.to_string(sb), ""
+}
+
 Ab_Act_Report :: struct {
 	executed: int,
 	error:    string,
@@ -829,6 +857,14 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	executed := 0
 	step_err := ""
 	url_before := t.last_url
+	watch_dl := false
+	for act in actions {
+		#partial switch _ in act {
+		case Act_Click, Act_Key, Act_Goto: watch_dl = true
+		}
+	}
+	dl_before: map[string]i64
+	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 	for act in actions {
 		if e := ab_exec(t, act); len(e) > 0 {
 			step_err = e
@@ -845,6 +881,11 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))))
 	if len(step_err) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", step_err)
+	if watch_dl {
+		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
+			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+		}
+	}
 	strings.write_string(&sb, body)
 	return strings.to_string(sb), ""
 }
@@ -855,7 +896,7 @@ ab_ref_js :: proc(ref: string) -> string {
 	if strings.has_prefix(r, "@") do r = r[1:]
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
-	strings.write_string(&sb, `document.querySelector('[data-diri-ref=' + JSON.stringify(`)
+	strings.write_string(&sb, `((sel) => { const f = (root) => { if (!root) return null; const h = root.querySelector && root.querySelector(sel); if (h) return h; for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) { const r = f(el.shadowRoot); if (r) return r; } if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const r = f(el.contentDocument); if (r) return r; } } catch {} } } return null; }; return f(document); })('[data-diri-ref=' + JSON.stringify(`)
 	write_json_string(&sb, r)
 	strings.write_string(&sb, `) + ']')`)
 	return strings.to_string(sb)
@@ -1049,10 +1090,13 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		return ab_press(t, a.key, a.mods)
 
 	case Act_Scroll:
-		dy := a.dy != 0 ? a.dy : 600
+		dy := a.dy != 0 ? a.dy : (a.dx == 0 ? f32(600) : f32(0))
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		target := has_ref ? ab_ref_js(ref) : "null"
-		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; (e || window).scrollBy(%.0f, %.0f); return ''; }})()`, target, a.dx, dy))
+		_, _ = ab_eval(t, fmt.tprintf(
+			`(() => {{ const dx = %.0f, dy = %.0f; const start = %s; const canS = (el) => {{ if (!el || el === document.body || el === document.documentElement) return false; const cs = getComputedStyle(el); return (dy !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) || (dx !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 2); }}; if (start) {{ let c = start; for (let g = 0; g < 32 && c; g++) {{ if (canS(c)) {{ c.scrollBy(dx, dy); return ''; }} c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null; }} start.scrollBy(dx, dy); return ''; }} const se = document.scrollingElement || document.documentElement; if (se && ((dy > 0 && se.scrollTop + se.clientHeight < se.scrollHeight - 1) || (dy < 0 && se.scrollTop > 1))) {{ window.scrollBy(dx, dy); return ''; }} let best = null, bs = 0; for (const el of document.querySelectorAll('*')) {{ if (canS(el)) {{ const r = el.getBoundingClientRect(); const ar = r.width * r.height; if (ar > 4000 && ar > bs) {{ bs = ar; best = el; }} }} }} (best || window).scrollBy(dx, dy); return ''; }})()`,
+			a.dx, dy, target,
+		))
 		return ""
 
 	case Act_Swipe:
@@ -1132,6 +1176,63 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			return ""
 		}
 		return ab_navigate(t, a.url)
+
+	case Act_Upload:
+		if len(a.paths) == 0 do return "upload requires paths"
+		_, _ = ab_call(t, "DOM.getDocument", `{"depth":0}`)
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		sel_expr := has_ref ? ab_ref_js(ref) : "null"
+		expr := fmt.tprintf(
+			`(() => {{ const toFi = (el) => {{ if (!el) return null; if (el.tagName === 'INPUT' && el.type === 'file') return el; if (el.tagName === 'LABEL' && el.htmlFor) {{ const l = document.getElementById(el.htmlFor); if (l && l.type === 'file') return l; }} return (el.querySelector && el.querySelector('input[type="file"]')) || (el.parentElement && el.parentElement.querySelector('input[type="file"]')) || null; }}; const hit = %s; return toFi(hit) || document.querySelector('input[type="file"]'); }})()`,
+			sel_expr,
+		)
+		raw, ok := ab_call(t, "Runtime.evaluate", fmt.tprintf(`{{"expression":%s,"returnByValue":false}}`, ab_json_quote(expr)))
+		if !ok do return "upload failed"
+		oid := ""
+		if v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); perr == .None {
+			if root, ok_r := v.(json.Object); ok_r {
+				if res, ok_rs := root["result"].(json.Object); ok_rs {
+					if r2, ok_r2 := res["result"].(json.Object); ok_r2 {
+						oid = cdp_json_str(r2, "objectId")
+					}
+				}
+			}
+		}
+		if len(oid) == 0 do return `no <input type="file"> found on the page`
+		nraw, nok := ab_call(t, "DOM.requestNode", fmt.tprintf(`{{"objectId":%s}}`, ab_json_quote(oid)))
+		if !nok do return "could not resolve file input"
+		nid := 0
+		if v, perr := json.parse(transmute([]u8)nraw, allocator = context.temp_allocator); perr == .None {
+			if root, ok_r := v.(json.Object); ok_r {
+				if res, ok_rs := root["result"].(json.Object); ok_rs {
+					nid = ext_obj_int(res, "nodeId")
+				}
+			}
+		}
+		if nid <= 0 do return "could not resolve file input node"
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"nodeId":%d,"files":[`, nid)
+		for p, i in a.paths {
+			if i > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, p)
+		}
+		strings.write_string(&sb, `]}`)
+		if _, sok := ab_call(t, "DOM.setFileInputFiles", strings.to_string(sb)); !sok do return "setFileInputFiles failed"
+		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ this.dispatchEvent(new Event('input', {{bubbles:true}})); this.dispatchEvent(new Event('change', {{bubbles:true}})); }}"}}`, ab_json_quote(oid)))
+		return ""
+
+	case Act_Dialog:
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"accept":%s`, a.accept ? "true" : "false")
+		if len(a.text) > 0 {
+			strings.write_string(&sb, `,"promptText":`)
+			write_json_string(&sb, a.text)
+		}
+		strings.write_byte(&sb, '}')
+		if _, ok := ab_call(t, "Page.handleJavaScriptDialog", strings.to_string(sb)); !ok do return "no JavaScript dialog to handle"
+		return ""
 	}
 	return "unsupported step"
 }

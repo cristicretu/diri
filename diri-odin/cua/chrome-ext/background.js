@@ -24,6 +24,10 @@ let port = null;
 let timers = 0; // live timers started by sleep() / withTimeout()
 let inflight = 0; // commands being handled
 const attached = new Set(); // tabs the debugger is attached to right now
+const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
+const spawnedBy = new Map(); // openerTabId -> [newTabId] during an act batch
+const activeGuard = new Map(); // windowId -> user's active tabId during an act batch
+const reconnectStamps = []; // rate-limit clean host-reload reconnects (max 3/min)
 
 // ── Ownership (survives service-worker restarts, cleared with the browser session) ──
 
@@ -267,11 +271,12 @@ function pageSnapshot() {
     }
     if (e.matches(INTER)) { out.push(control(e)); return; }
     // Fast textContent check avoids O(N^2) innerText layout reflows on empty containers.
+    // Never skip elements with a shadowRoot (web components often have empty light-DOM text).
     const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.querySelector(FIELD + ',iframe,canvas')) return;
+    if (!rawTxt && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
     const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
+    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
       const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
       const line = cut(clean(inline(e)), 400);
       if (line && line !== out[out.length - 1]) out.push(pre + line);
@@ -328,30 +333,239 @@ function pagePump() {
   return { timers: soon, fetches: T.f, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
-// Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
-// Arrow <-> I-beam caret morph on typing, click squish, impact ripple, target highlight,
-// and persistent visibility across multi-second LLM thinking gaps (zero JS timers).
-function pageCursor(sel, nx, ny, tint, who, click, typing) {
-  const findEl = (s) => {
-    if (!s) return null;
-    let el = document.querySelector(s);
-    if (el) return el;
-    for (const fr of document.querySelectorAll('iframe')) {
-      try { el = fr.contentDocument && fr.contentDocument.querySelector(s); if (el) return el; } catch {}
+// Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
+// walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
+function pageReadRef(sel, role, name, nth, maxChars) {
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const kind = (e) => {
+    const r = e.getAttribute('role');
+    if (r) return r;
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      if (ty === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    return e.isContentEditable ? 'textbox' : t.toLowerCase();
+  };
+  const elLabel = (e) => {
+    let s = e.getAttribute('aria-label') || '';
+    if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    return clean(s).slice(0, 120);
+  };
+  const findDeep = (root, doc, win) => {
+    if (!root) return null;
+    if (sel) {
+      const direct = root.querySelector(sel);
+      if (direct) return { el: direct, doc, win };
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        const hit = findDeep(el.shadowRoot, doc, win);
+        if (hit) return hit;
+      }
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const hit = findDeep(el.contentDocument, el.contentDocument, el.contentWindow || win);
+            if (hit) return hit;
+          }
+        } catch {}
+      }
     }
     return null;
   };
+  const findSemantic = (wantRole, wantName, wantNth) => {
+    const rl = String(wantRole || '').trim().toLowerCase();
+    const nl = String(wantName || '').trim().toLowerCase();
+    const roleMatch = (k) => {
+      if (!rl) return true;
+      if (k === rl) return true;
+      if ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) return true;
+      if (rl === 'btn' && k === 'button') return true;
+      if (rl === 'check' && (k === 'checkbox' || k === 'radio')) return true;
+      return false;
+    };
+    let seen = 0;
+    const scan = (root, doc, win) => {
+      if (!root) return null;
+      for (const el of root.querySelectorAll(INTER)) {
+        if (el.id === '__diri_cursor') continue;
+        if (roleMatch(kind(el)) && (!nl || elLabel(el).toLowerCase().includes(nl))) {
+          if (seen === (wantNth || 0)) return { el, doc, win };
+          seen++;
+        }
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) { const hit = scan(el.shadowRoot, doc, win); if (hit) return hit; }
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument) { const hit = scan(el.contentDocument, el.contentDocument, el.contentWindow || win); if (hit) return hit; } } catch {}
+        }
+      }
+      return null;
+    };
+    return scan(document, document, window);
+  };
+  const found = sel ? findDeep(document, document, window) : ((role || name) ? findSemantic(role, name, nth) : null);
+  if (!found) return { err: 'missing' };
+  const { el, doc, win } = found;
+  let val = '';
+  if (el.tagName === 'SELECT') val = el.selectedOptions[0] ? el.selectedOptions[0].text : '';
+  else if (el.isContentEditable) val = el.innerText;
+  else if ('value' in el) val = el.type === 'password' ? '••••' : String(el.value || '');
+  else val = el.innerText || el.textContent || '';
+  const totalLen = val.length;
+  const lim = maxChars > 0 ? maxChars : 16000;
+  const truncated = totalLen > lim;
+  if (truncated) val = val.slice(0, lim);
+  let selStart = -1, selEnd = -1, selectedText = '';
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+    selStart = el.selectionStart ?? -1;
+    selEnd = el.selectionEnd ?? -1;
+    if (selStart >= 0 && selEnd > selStart) selectedText = String(el.value || '').slice(selStart, selEnd).slice(0, 500);
+  } else if (el.isContentEditable) {
+    const s = win.getSelection && win.getSelection();
+    if (s && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) {
+      selectedText = s.toString().slice(0, 500);
+      try {
+        const pre = doc.createRange();
+        pre.selectNodeContents(el);
+        pre.setEnd(s.anchorNode, s.anchorOffset);
+        selStart = pre.toString().length;
+        selEnd = selStart + selectedText.length;
+      } catch {}
+    }
+  }
+  return {
+    tag: el.tagName.toLowerCase(),
+    role: kind(el),
+    label: elLabel(el),
+    contenteditable: !!el.isContentEditable,
+    focused: doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement)),
+    value: val,
+    total_length: totalLen,
+    truncated,
+    selection_start: selStart,
+    selection_end: selEnd,
+    selected_text: selectedText,
+  };
+}
+
+// Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
+// Arrow <-> I-beam caret morph on typing, click squish, impact ripple, target highlight,
+// and persistent visibility across multi-second LLM thinking gaps (zero JS timers).
+function pageCursor(sel, nx, ny, tint, who, click, typing, role, name, nth) {
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const kind = (e) => {
+    const r = e.getAttribute('role');
+    if (r) return r;
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      if (ty === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    return e.isContentEditable ? 'textbox' : 'el';
+  };
+  const elLabel = (e) => {
+    let s = e.getAttribute('aria-label') || '';
+    if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    return clean(s);
+  };
+  const findDeep = (root, s, ox, oy) => {
+    if (!root || !s) return null;
+    const direct = root.querySelector(s);
+    if (direct) return { el: direct, ox, oy };
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        const hit = findDeep(el.shadowRoot, s, ox, oy);
+        if (hit) return hit;
+      }
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            const hit = findDeep(el.contentDocument, s, ox + fr.left, oy + fr.top);
+            if (hit) return hit;
+          }
+        } catch {}
+      }
+    }
+    return null;
+  };
+  const findSemantic = (wantRole, wantName, wantNth) => {
+    const rl = String(wantRole || '').trim().toLowerCase();
+    const nl = String(wantName || '').trim().toLowerCase();
+    const roleMatch = (k) => {
+      if (!rl) return true;
+      if (k === rl) return true;
+      if ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) return true;
+      if (rl === 'btn' && k === 'button') return true;
+      if (rl === 'check' && (k === 'checkbox' || k === 'radio')) return true;
+      return false;
+    };
+    let seen = 0;
+    const scan = (root, ox, oy) => {
+      if (!root) return null;
+      for (const el of root.querySelectorAll(INTER)) {
+        if (el.id === '__diri_cursor') continue;
+        if (roleMatch(kind(el)) && (!nl || elLabel(el).toLowerCase().includes(nl))) {
+          if (seen === (wantNth || 0)) return { el, ox, oy };
+          seen++;
+        }
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) { const hit = scan(el.shadowRoot, ox, oy); if (hit) return hit; }
+        if (el.tagName === 'IFRAME') {
+          try {
+            if (el.contentDocument) {
+              const fr = el.getBoundingClientRect();
+              const hit = scan(el.contentDocument, ox + fr.left, oy + fr.top);
+              if (hit) return hit;
+            }
+          } catch {}
+        }
+      }
+      return null;
+    };
+    return scan(document, 0, 0);
+  };
   let x, y, w = 1, h = 1, rx = 0, ry = 0;
-  const e = sel ? findEl(sel) : (typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement ? document.activeElement : null);
-  if (sel && !e) return { missing: true };
-  if (e) {
+  let hit = null;
+  if (sel) hit = findDeep(document, sel, 0, 0);
+  else if (role || name) hit = findSemantic(role, name, nth);
+  if ((sel || role || name) && !hit) return { missing: true };
+  if (!hit && typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) {
+    hit = { el: document.activeElement, ox: 0, oy: 0 };
+  }
+  if (hit) {
+    const e = hit.el;
     let r = e.getBoundingClientRect();
-    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+    const vrTop = r.top + hit.oy, vrBottom = r.bottom + hit.oy, vrLeft = r.left + hit.ox, vrRight = r.right + hit.ox;
+    if (vrTop < 0 || vrBottom > innerHeight || vrLeft < 0 || vrRight > innerWidth) {
       e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       r = e.getBoundingClientRect();
     }
-    rx = r.left; ry = r.top; w = r.width; h = r.height;
-    x = r.left + r.width / 2; y = r.top + r.height / 2;
+    rx = r.left + hit.ox; ry = r.top + hit.oy; w = r.width; h = r.height;
+    x = rx + r.width / 2; y = ry + r.height / 2;
   } else {
     const existing = document.getElementById('__diri_cursor');
     if (typing && existing && existing.__pos) {
@@ -460,10 +674,122 @@ function pageCursor(sel, nx, ny, tint, who, click, typing) {
   return { x, y, w, h, vw: innerWidth, vh: innerHeight };
 }
 
-// One step in the page with synthetic DOM events. Returns "" or an error.
+// One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const e = sel ? document.querySelector(sel) : null;
-  if (sel && !e) return { err: 'missing' };
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const kind = (el) => {
+    const r = el.getAttribute && el.getAttribute('role');
+    if (r) return r;
+    const t = el.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (el.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      if (ty === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    return el.isContentEditable ? 'textbox' : 'el';
+  };
+  const elLabel = (el) => {
+    let s = (el.getAttribute && el.getAttribute('aria-label')) || '';
+    if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
+    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText;
+    if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
+    return clean(s);
+  };
+  const findDeep = (root, s, doc, win) => {
+    if (!root || !s) return null;
+    const direct = root.querySelector ? root.querySelector(s) : null;
+    if (direct) return { el: direct, doc, win };
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of all) {
+      if (el.shadowRoot) {
+        const hit = findDeep(el.shadowRoot, s, doc, win);
+        if (hit) return hit;
+      }
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const hit = findDeep(el.contentDocument, s, el.contentDocument, el.contentWindow || win);
+            if (hit) return hit;
+          }
+        } catch {}
+      }
+    }
+    return null;
+  };
+  const findSemantic = (wantRole, wantName, wantNth) => {
+    const rl = String(wantRole || '').trim().toLowerCase();
+    const nl = String(wantName || '').trim().toLowerCase();
+    const roleMatch = (k) => {
+      if (!rl) return true;
+      if (k === rl) return true;
+      if ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) return true;
+      if (rl === 'btn' && k === 'button') return true;
+      if (rl === 'check' && (k === 'checkbox' || k === 'radio')) return true;
+      return false;
+    };
+    let seen = 0;
+    const scan = (root, doc, win) => {
+      if (!root) return null;
+      const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
+      for (const el of list) {
+        if (el.id === '__diri_cursor') continue;
+        if (roleMatch(kind(el)) && (!nl || elLabel(el).toLowerCase().includes(nl))) {
+          if (seen === (wantNth || 0)) return { el, doc, win };
+          seen++;
+        }
+      }
+      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const el of all) {
+        if (el.shadowRoot) { const hit = scan(el.shadowRoot, doc, win); if (hit) return hit; }
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument) { const hit = scan(el.contentDocument, el.contentDocument, el.contentWindow || win); if (hit) return hit; } } catch {}
+        }
+      }
+      return null;
+    };
+    return scan(document, document, window);
+  };
+  const deepActive = () => {
+    let doc = document, win = window;
+    let cur = doc.activeElement;
+    for (let guard = 0; guard < 8 && cur; guard++) {
+      if (cur.shadowRoot && cur.shadowRoot.activeElement) {
+        cur = cur.shadowRoot.activeElement;
+        continue;
+      }
+      if (cur.tagName === 'IFRAME') {
+        try {
+          if (cur.contentDocument && cur.contentDocument.activeElement) {
+            doc = cur.contentDocument;
+            win = cur.contentWindow || win;
+            cur = doc.activeElement;
+            continue;
+          }
+        } catch {}
+      }
+      break;
+    }
+    return { el: cur || doc.body, doc, win };
+  };
+  let found = null;
+  if (sel) found = findDeep(document, sel, document, window);
+  else if ((step.role || step.name) && step.op !== 'text' && step.op !== 'wait' && step.op !== 'key' && step.op !== 'press') {
+    found = findSemantic(step.role, step.name, step.nth || 0);
+  }
+  if ((sel || ((step.role || step.name) && step.op !== 'text' && step.op !== 'wait' && step.op !== 'key' && step.op !== 'press')) && !found) {
+    return { err: 'missing' };
+  }
+  const activeCtx = found ? null : deepActive();
+  const e = found ? found.el : null;
+  const doc = found ? found.doc : activeCtx.doc;
+  const win = found ? found.win : activeCtx.win;
   const fire = (t, type, init, Ctor) => t.dispatchEvent(new Ctor(type, Object.assign({ bubbles: true, cancelable: true, composed: true }, init)));
   const keyInfo = (k) => {
     const map = { enter: ['Enter', 'Enter', 13], return: ['Enter', 'Enter', 13], tab: ['Tab', 'Tab', 9], escape: ['Escape', 'Escape', 27], esc: ['Escape', 'Escape', 27], backspace: ['Backspace', 'Backspace', 8], delete: ['Delete', 'Delete', 46], space: [' ', 'Space', 32], arrowdown: ['ArrowDown', 'ArrowDown', 40], down: ['ArrowDown', 'ArrowDown', 40], arrowup: ['ArrowUp', 'ArrowUp', 38], up: ['ArrowUp', 'ArrowUp', 38], arrowleft: ['ArrowLeft', 'ArrowLeft', 37], left: ['ArrowLeft', 'ArrowLeft', 37], arrowright: ['ArrowRight', 'ArrowRight', 39], right: ['ArrowRight', 'ArrowRight', 39], pagedown: ['PageDown', 'PageDown', 34], pageup: ['PageUp', 'PageUp', 33], home: ['Home', 'Home', 36], end: ['End', 'End', 35] };
@@ -472,7 +798,7 @@ function pageStep(step, sel) {
     return { key: k, code: k.length === 1 ? 'Key' + k.toUpperCase() : k, keyCode: k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0 };
   };
   const setValue = (el, v) => {
-    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const proto = el.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype;
     const d = Object.getOwnPropertyDescriptor(proto, 'value');
     if (d && d.set) d.set.call(el, v); else el.value = v;
   };
@@ -487,19 +813,19 @@ function pageStep(step, sel) {
   const placeCaret = (el, mode) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      if (document.activeElement !== el) el.focus({ preventScroll: true });
+      if (doc.activeElement !== el) el.focus({ preventScroll: true });
       const n = el.value.length;
       if (mode === 'start') { try { el.setSelectionRange(0, 0); } catch {} }
       else if (mode === 'end') { try { el.setSelectionRange(n, n); } catch {} }
       return;
     }
     if (el.isContentEditable) {
-      const activeInside = document.activeElement === el || (document.activeElement && el.contains(document.activeElement));
+      const activeInside = doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement));
       if (!activeInside) el.focus({ preventScroll: true });
-      const s = window.getSelection();
+      const s = win.getSelection();
       if (!s) return;
       if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return;
-      const r = document.createRange();
+      const r = doc.createRange();
       r.selectNodeContents(el);
       r.collapse(mode === 'start');
       s.removeAllRanges();
@@ -516,13 +842,13 @@ function pageStep(step, sel) {
       fire(el, 'input', { inputType, data: text }, InputEvent);
       return;
     }
-    const ok = typeof document.execCommand === 'function' && document.execCommand('insertText', false, text);
+    const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text);
     if (!ok && el && el.isContentEditable) {
-      const s = window.getSelection();
+      const s = win.getSelection();
       if (s && s.rangeCount > 0) {
         const r = s.getRangeAt(0);
         r.deleteContents();
-        const tn = document.createTextNode(text);
+        const tn = doc.createTextNode(text);
         r.insertNode(tn);
         r.setStartAfter(tn);
         r.collapse(true);
@@ -554,7 +880,7 @@ function pageStep(step, sel) {
     }
     if (t && t.isContentEditable) {
       placeCaret(t, 'insert');
-      if (html && typeof document.execCommand === 'function' && document.execCommand('insertHTML', false, html)) {
+      if (html && typeof doc.execCommand === 'function' && doc.execCommand('insertHTML', false, html)) {
         return true;
       }
       insert(t, text, 'insertFromPaste');
@@ -562,19 +888,128 @@ function pageStep(step, sel) {
     }
     return false;
   };
+  const doCopyOrCut = (t, isCut) => {
+    let copied = '';
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+      const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0;
+      if (en > s) copied = t.value.slice(s, en);
+    } else {
+      const selObj = win.getSelection && win.getSelection();
+      copied = selObj ? selObj.toString() : '';
+    }
+    let prevented = false;
+    try {
+      const dt = typeof DataTransfer === 'function' ? new DataTransfer() : null;
+      if (dt && copied) dt.setData('text/plain', copied);
+      const ev = new ClipboardEvent(isCut ? 'cut' : 'copy', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+      prevented = !t.dispatchEvent(ev);
+      if (dt && dt.getData('text/plain')) copied = dt.getData('text/plain');
+    } catch {}
+    if (isCut && !prevented) {
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+        const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0;
+        if (en > s) {
+          setValue(t, t.value.slice(0, s) + t.value.slice(en));
+          try { t.setSelectionRange(s, s); } catch {}
+          fire(t, 'input', { inputType: 'deleteByCut' }, InputEvent);
+          fire(t, 'change', {}, Event);
+        }
+      } else if (t && t.isContentEditable && typeof doc.execCommand === 'function') {
+        doc.execCommand('delete');
+      }
+    }
+    return copied;
+  };
+  const moveInputCaret = (t, key, mods) => {
+    const v = t.value || '';
+    const n = v.length;
+    const s = t.selectionStart ?? n;
+    const en = t.selectionEnd ?? n;
+    const shift = !!(mods & 1), alt = !!(mods & 4), cmd = !!(mods & 8), ctrl = !!(mods & 2);
+    const dir = t.selectionDirection === 'backward' ? 'backward' : 'forward';
+    const anchor = dir === 'backward' ? en : s;
+    let head = dir === 'backward' ? s : en;
+    const lineStart = (pos) => { const nl = v.lastIndexOf('\n', Math.max(0, pos - 1)); return nl < 0 ? 0 : nl + 1; };
+    const lineEnd = (pos) => { const nl = v.indexOf('\n', pos); return nl < 0 ? n : nl; };
+    const prevWord = (pos) => {
+      let i = pos;
+      while (i > 0 && /\s/.test(v[i - 1])) i--;
+      while (i > 0 && !/\s/.test(v[i - 1])) i--;
+      return i;
+    };
+    const nextWord = (pos) => {
+      let i = pos;
+      while (i < n && !/\s/.test(v[i])) i++;
+      while (i < n && /\s/.test(v[i])) i++;
+      return i;
+    };
+    let next = head;
+    if (key === 'Home') next = (cmd || ctrl) ? 0 : lineStart(head);
+    else if (key === 'End') next = (cmd || ctrl) ? n : lineEnd(head);
+    else if (key === 'ArrowLeft') {
+      if (!shift && s !== en && !cmd && !alt) next = s;
+      else if (cmd) next = lineStart(head);
+      else if (alt) next = prevWord(head);
+      else next = Math.max(0, head - 1);
+    } else if (key === 'ArrowRight') {
+      if (!shift && s !== en && !cmd && !alt) next = en;
+      else if (cmd) next = lineEnd(head);
+      else if (alt) next = nextWord(head);
+      else next = Math.min(n, head + 1);
+    } else if (key === 'ArrowUp') {
+      if (cmd || t.tagName === 'INPUT') next = 0;
+      else {
+        const ls = lineStart(head);
+        const col = head - ls;
+        if (ls === 0) next = 0;
+        else { const pls = lineStart(ls - 1); next = Math.min(ls - 1, pls + col); }
+      }
+    } else if (key === 'ArrowDown') {
+      if (cmd || t.tagName === 'INPUT') next = n;
+      else {
+        const ls = lineStart(head);
+        const le = lineEnd(head);
+        const col = head - ls;
+        if (le >= n) next = n;
+        else { const nls = le + 1; const nle = lineEnd(nls); next = Math.min(nle, nls + col); }
+      }
+    }
+    try {
+      if (shift) {
+        if (next < anchor) t.setSelectionRange(next, anchor, 'backward');
+        else t.setSelectionRange(anchor, next, 'forward');
+      } else {
+        t.setSelectionRange(next, next);
+      }
+    } catch {}
+  };
+  let lastCopied = '';
   const press = (name, mods, st) => {
     const k = keyInfo(name);
-    const t = document.activeElement || document.body;
+    const t = activeCtx ? activeCtx.el : (doc.activeElement || doc.body);
     const init = Object.assign({ key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode }, { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) });
     const go = fire(t, 'keydown', init, KeyboardEvent);
     const low = k.key.toLowerCase();
-    const isPaste = low === 'v' && ((mods & 8) || (mods & 2)) && !(mods & 4);
-    const isSelectAll = low === 'a' && ((mods & 8) || (mods & 2)) && !(mods & 5);
+    const accel = ((mods & 8) || (mods & 2)) && !(mods & 4);
+    const isPaste = low === 'v' && accel;
+    const isSelectAll = low === 'a' && accel && !(mods & 1);
+    const isCopy = low === 'c' && accel && !(mods & 1);
+    const isCut = low === 'x' && accel && !(mods & 1);
+    const isUndo = low === 'z' && accel && !(mods & 1);
+    const isRedo = (low === 'z' && accel && !!(mods & 1)) || (low === 'y' && !!(mods & 2) && !(mods & 13));
     if (go && isPaste) {
       doPaste(t, st && st.clipboard, st && st.clipboard_html, !!(mods & 1));
+    } else if (go && isCopy) {
+      lastCopied = doCopyOrCut(t, false);
+    } else if (go && isCut) {
+      lastCopied = doCopyOrCut(t, true);
+    } else if (go && isUndo) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('undo');
+    } else if (go && isRedo) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('redo');
     } else if (go && isSelectAll) {
       if (t.select) t.select();
-      else if (t.isContentEditable && typeof document.execCommand === 'function') document.execCommand('selectAll');
+      else if (t.isContentEditable && typeof doc.execCommand === 'function') doc.execCommand('selectAll');
     } else if (go && k.key.length === 1 && !(mods & 14)) {
       fire(t, 'keypress', init, KeyboardEvent);
       insert(t, k.key);
@@ -586,24 +1021,98 @@ function pageStep(step, sel) {
       else if (t.tagName === 'A' || t.tagName === 'BUTTON') t.click();
     }
     if (go && k.key === 'Backspace' && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
-      const s = t.selectionStart, en = t.selectionEnd;
-      if (s !== en) setValue(t, t.value.slice(0, s) + t.value.slice(en));
-      else if (s > 0) setValue(t, t.value.slice(0, s - 1) + t.value.slice(s));
+      const s = t.selectionStart ?? t.value.length, en = t.selectionEnd ?? t.value.length;
+      if (s !== en) { setValue(t, t.value.slice(0, s) + t.value.slice(en)); try { t.setSelectionRange(s, s); } catch {} }
+      else if (s > 0) { setValue(t, t.value.slice(0, s - 1) + t.value.slice(s)); try { t.setSelectionRange(s - 1, s - 1); } catch {} }
       fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
-    } else if (go && k.key === 'Backspace' && t.isContentEditable) document.execCommand('delete');
+    } else if (go && k.key === 'Backspace' && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('delete');
+    }
+    if (go && k.key === 'Delete' && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+      const s = t.selectionStart ?? t.value.length, en = t.selectionEnd ?? t.value.length;
+      if (s !== en) { setValue(t, t.value.slice(0, s) + t.value.slice(en)); try { t.setSelectionRange(s, s); } catch {} }
+      else if (s < t.value.length) { setValue(t, t.value.slice(0, s) + t.value.slice(s + 1)); try { t.setSelectionRange(s, s); } catch {} }
+      fire(t, 'input', { inputType: 'deleteContentForward' }, InputEvent);
+    } else if (go && k.key === 'Delete' && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('forwardDelete');
+    }
+    if (go && (k.key === 'ArrowLeft' || k.key === 'ArrowRight' || k.key === 'ArrowUp' || k.key === 'ArrowDown' || k.key === 'Home' || k.key === 'End')) {
+      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') {
+        moveInputCaret(t, k.key, mods);
+      } else if (t.isContentEditable) {
+        const s = win.getSelection && win.getSelection();
+        if (s && typeof s.modify === 'function') {
+          const alter = (mods & 1) ? 'extend' : 'move';
+          const isBack = k.key === 'ArrowLeft' || k.key === 'ArrowUp' || k.key === 'Home';
+          const dir = isBack ? 'backward' : 'forward';
+          let gran = 'character';
+          if (k.key === 'Home' || k.key === 'End') gran = ((mods & 8) || (mods & 2)) ? 'documentboundary' : 'lineboundary';
+          else if (k.key === 'ArrowUp' || k.key === 'ArrowDown') gran = (mods & 8) ? 'documentboundary' : 'line';
+          else if (mods & 8) gran = 'lineboundary';
+          else if (mods & 4) gran = 'word';
+          try { s.modify(alter, dir, gran); } catch {}
+        }
+      }
+    }
     if (go && k.key === 'Tab') {
-      const f = [...document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.getClientRects().length);
+      const f = [...doc.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.getClientRects().length);
       const i = f.indexOf(t);
       const nx = f[(i + ((mods & 1) ? -1 : 1) + f.length) % f.length];
       if (nx) nx.focus();
     }
     fire(t, 'keyup', init, KeyboardEvent);
   };
+  const findScrollable = (startEl, dx, dy) => {
+    const canScroll = (el) => {
+      if (!el || el === doc.body || el === doc.documentElement) return false;
+      const cs = win.getComputedStyle ? win.getComputedStyle(el) : null;
+      if (!cs) return false;
+      const oy = cs.overflowY, ox = cs.overflowX;
+      const vert = dy !== 0 && (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+      const horiz = dx !== 0 && (ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+      return vert || horiz;
+    };
+    if (startEl) {
+      let cur = startEl;
+      for (let g = 0; g < 32 && cur; g++) {
+        if (canScroll(cur)) return cur;
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return startEl;
+    }
+    const se = doc.scrollingElement || doc.documentElement;
+    if (se) {
+      const canWinY = dy !== 0 && se.scrollHeight > se.clientHeight + 2 && ((dy > 0 && se.scrollTop + se.clientHeight < se.scrollHeight - 1) || (dy < 0 && se.scrollTop > 1));
+      const canWinX = dx !== 0 && se.scrollWidth > se.clientWidth + 2;
+      if (canWinY || canWinX) return win;
+    }
+    // Modern SPAs (Gmail, Slack, Notion, modals) lock window overflow and scroll an inner container.
+    let best = null, bestScore = 0;
+    const scanScroll = (root, inDialog) => {
+      const list = root && root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const el of list) {
+        if (el.id === '__diri_cursor') continue;
+        if (canScroll(el)) {
+          const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+          const area = r.width * r.height;
+          if (area > 4000) {
+            const score = area * (inDialog ? 10 : 1);
+            if (score > bestScore) { bestScore = score; best = el; }
+          }
+        }
+        if (el.shadowRoot) scanScroll(el.shadowRoot, inDialog);
+      }
+    };
+    const dlg = doc.querySelector('[role="dialog"],dialog[open],[aria-modal="true"]');
+    if (dlg) scanScroll(dlg, true);
+    if (!best) scanScroll(doc.body || doc.documentElement, false);
+    return best || win;
+  };
   switch (step.op) {
     case 'click': {
-      const t = e || document.elementFromPoint(step.x, step.y) || document.body;
+      const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
-      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: step.right ? 2 : 0, view: window };
+      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: step.right ? 2 : 0, view: win };
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
@@ -615,7 +1124,7 @@ function pageStep(step, sel) {
     }
     case 'fill':
     case 'type': {
-      const t = e || document.activeElement;
+      const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
       if (!t) return { err: 'nothing is focused' };
       const mode = fillMode(step);
       if (t.tagName === 'SELECT') {
@@ -625,6 +1134,7 @@ function pageStep(step, sel) {
         t.value = o.value;
         fire(t, 'input', {}, Event); fire(t, 'change', {}, Event);
       } else if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') {
+        if (t.type === 'file') return { err: 'use op:"upload" with paths:[...] for file inputs' };
         if (t.type === 'checkbox' || t.type === 'radio') { t.focus({ preventScroll: true }); t.click(); }
         else if (mode === 'replace') {
           t.focus({ preventScroll: true });
@@ -642,8 +1152,8 @@ function pageStep(step, sel) {
       } else if (t.isContentEditable) {
         if (mode === 'replace') {
           t.focus({ preventScroll: true });
-          document.execCommand('selectAll');
-          if (step.text) insert(t, step.text); else document.execCommand('delete');
+          doc.execCommand('selectAll');
+          if (step.text) insert(t, step.text); else doc.execCommand('delete');
         } else {
           placeCaret(t, mode);
           if (step.text) insert(t, step.text);
@@ -655,18 +1165,43 @@ function pageStep(step, sel) {
     case 'key':
     case 'press':
       press(step.key || 'Enter', step.mods || 0, step);
-      return {};
+      return lastCopied ? { copied: lastCopied } : {};
     case 'hover': {
-      const t = e || document.elementFromPoint(step.x, step.y) || document.body;
+      const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
-      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: win };
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerenter', pt, PointerEvent); fire(t, 'mouseenter', pt, MouseEvent);
       fire(t, 'pointermove', pt, PointerEvent); fire(t, 'mousemove', pt, MouseEvent);
       return {};
     }
+    case 'drag': {
+      const vw = win.innerWidth || 1280, vh = win.innerHeight || 800;
+      const x0 = (step.x0 ?? 0.3) * vw, y0 = (step.y0 ?? 0.5) * vh;
+      const x1 = (step.x1 ?? 0.7) * vw, y1 = (step.y1 ?? 0.5) * vh;
+      const src = e || doc.elementFromPoint(x0, y0) || doc.body;
+      const dst = doc.elementFromPoint(x1, y1) || doc.body;
+      const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined;
+      const p0 = { clientX: x0, clientY: y0, button: 0, buttons: 1, view: win };
+      const p1 = { clientX: x1, clientY: y1, button: 0, buttons: 0, view: win };
+      fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent);
+      if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
+      for (let i = 1; i <= 4; i++) {
+        const f = i / 4;
+        const pm = { clientX: x0 + (x1 - x0) * f, clientY: y0 + (y1 - y0) * f, buttons: 1, view: win };
+        const over = doc.elementFromPoint(pm.clientX, pm.clientY) || dst;
+        fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent);
+        if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
+      }
+      if (typeof DragEvent === 'function') {
+        fire(dst, 'drop', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+        fire(src, 'dragend', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+      }
+      fire(dst, 'pointerup', p1, PointerEvent); fire(dst, 'mouseup', p1, MouseEvent);
+      return {};
+    }
     case 'clear': {
-      const t = e || document.activeElement;
+      const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
       if (!t) return { err: 'nothing is focused' };
       t.focus({ preventScroll: true });
       if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') {
@@ -674,8 +1209,8 @@ function pageStep(step, sel) {
         fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
         fire(t, 'change', {}, Event);
       } else if (t.isContentEditable) {
-        document.execCommand('selectAll');
-        document.execCommand('delete');
+        doc.execCommand('selectAll');
+        doc.execCommand('delete');
       }
       return {};
     }
@@ -684,7 +1219,7 @@ function pageStep(step, sel) {
       return {};
     }
     case 'select': {
-      const t = e || document.activeElement;
+      const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
       if (!t || t.tagName !== 'SELECT') return { err: 'not a select element' };
       const want = String(step.text || '').toLowerCase();
       const o = [...t.options].find((o) => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want);
@@ -693,11 +1228,28 @@ function pageStep(step, sel) {
       fire(t, 'input', {}, Event); fire(t, 'change', {}, Event);
       return {};
     }
-    case 'scroll':
-      (e || window).scrollBy(step.dx || 0, step.dy || 600);
+    case 'scroll': {
+      const dx = step.dx || 0, dy = step.dy !== undefined ? step.dy : (dx === 0 ? 600 : 0);
+      const target = findScrollable(e, dx, dy);
+      if (target && typeof target.scrollBy === 'function') target.scrollBy(dx, dy);
+      else win.scrollBy(dx, dy);
       return {};
-    case 'text':
-      return { has: (document.body ? document.body.innerText : '').toLowerCase().includes(String(step.text).toLowerCase()) };
+    }
+    case 'text': {
+      const want = String(step.text || '').toLowerCase();
+      const hasIn = (root) => {
+        if (!root) return false;
+        const txt = (root.body ? root.body.innerText : root.textContent) || '';
+        if (txt.toLowerCase().includes(want)) return true;
+        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        for (const el of all) {
+          if (el.shadowRoot && hasIn(el.shadowRoot)) return true;
+          if (el.tagName === 'IFRAME') { try { if (el.contentDocument && hasIn(el.contentDocument)) return true; } catch {} }
+        }
+        return false;
+      };
+      return { has: hasIn(document) };
+    }
   }
   return { err: 'unsupported step' };
 }
@@ -731,10 +1283,18 @@ async function timed(tabId, kind, fn) {
 
 // ── Running page scripts ──
 
-async function run(tabId, func, args = [], world = "ISOLATED") {
+const RUN_TIMEOUT = Symbol("run_timeout");
+
+async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000) {
   return await timed(tabId, "script", async () => {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world });
-    return r ? r.result : undefined;
+    const p = chrome.scripting.executeScript({ target: { tabId }, func, args, world })
+      .then(([r]) => (r ? r.result : undefined));
+    if (timeoutMs > 0) {
+      const res = await withTimeout(p, timeoutMs, RUN_TIMEOUT);
+      if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out (a browser alert/confirm/prompt dialog may be open — handle with op:\"dialog\")");
+      return res;
+    }
+    return await p;
   });
 }
 
@@ -839,7 +1399,22 @@ async function detach(tabId) {
   } catch {}
 }
 
-chrome.debugger.onDetach.addListener((src) => attached.delete(src.tabId));
+chrome.debugger.onDetach.addListener((src) => {
+  attached.delete(src.tabId);
+  pendingDialogs.delete(src.tabId);
+});
+
+chrome.debugger.onEvent.addListener((src, method, params) => {
+  if (method === "Page.javascriptDialogOpening" && src && src.tabId !== undefined) {
+    pendingDialogs.set(src.tabId, {
+      type: (params && params.type) || "alert",
+      message: (params && params.message) || "",
+      defaultPrompt: (params && params.defaultPrompt) || "",
+    });
+  } else if (method === "Page.javascriptDialogClosed" && src && src.tabId !== undefined) {
+    pendingDialogs.delete(src.tabId);
+  }
+});
 
 function cdp(tabId, method, params = {}) {
   return chrome.debugger.sendCommand({ tabId }, method, params);
@@ -892,7 +1467,7 @@ async function snapshotOf(tabId) {
   return await runSafe(tabId, pageSnapshot);
 }
 
-async function doStep(tab, msg, step, trusted) {
+async function doStep(tab, msg, step, trusted, batchState) {
   const tabId = tab.id;
   const sel = refSel(step.ref);
   if (step.ref && !sel) return `${step.ref} is not a page ref; use @eN from the snapshot`;
@@ -902,6 +1477,83 @@ async function doStep(tab, msg, step, trusted) {
       else await chrome.tabs.update(tabId, { url: step.url });
       await waitLoad(tabId, 8000);
       await settle(tabId, 3000, 100);
+      return "";
+    }
+    case "back": {
+      await chrome.tabs.goBack(tabId);
+      await waitLoad(tabId, 8000);
+      await settle(tabId, 3000, 100);
+      return "";
+    }
+    case "dialog": {
+      await attach(tabId);
+      await cdp(tabId, "Page.enable").catch(() => {});
+      const accept = step.accept !== false;
+      const params = { accept };
+      if (typeof step.text === "string" && step.text.length > 0) params.promptText = step.text;
+      try {
+        await cdp(tabId, "Page.handleJavaScriptDialog", params);
+      } catch (e) {
+        return `no JavaScript dialog to handle (${(e && e.message) || e})`;
+      }
+      pendingDialogs.delete(tabId);
+      return "";
+    }
+    case "upload": {
+      const files = Array.isArray(step.paths) ? step.paths.filter((p) => typeof p === "string" && p.length > 0)
+        : (typeof step.path === "string" && step.path.length > 0 ? [step.path] : []);
+      if (!files.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+      await attach(tabId);
+      await cdp(tabId, "DOM.getDocument", { depth: 0 });
+      const expr = `(() => {
+        const sel = ${JSON.stringify(sel)};
+        const wantName = ${JSON.stringify(String(step.name || "").trim().toLowerCase())};
+        const findDeep = (root, fn) => {
+          if (!root) return null;
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const el of all) {
+            if (fn(el)) return el;
+            if (el.shadowRoot) { const h = findDeep(el.shadowRoot, fn); if (h) return h; }
+            if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const h = findDeep(el.contentDocument, fn); if (h) return h; } } catch {} }
+          }
+          return null;
+        };
+        const toFileInput = (el) => {
+          if (!el) return null;
+          if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') return el;
+          if (el.tagName === 'LABEL' && el.htmlFor) {
+            const linked = (el.ownerDocument || document).getElementById(el.htmlFor);
+            if (linked && linked.tagName === 'INPUT' && linked.type === 'file') return linked;
+          }
+          const inside = el.querySelector && el.querySelector('input[type="file"]');
+          if (inside) return inside;
+          if (el.parentElement) {
+            const sib = el.parentElement.querySelector('input[type="file"]');
+            if (sib) return sib;
+          }
+          return null;
+        };
+        if (sel) {
+          const hit = findDeep(document, (el) => el.matches && el.matches(sel));
+          const fi = toFileInput(hit);
+          if (fi) return fi;
+        }
+        if (wantName) {
+          const hit = findDeep(document, (el) => el.tagName === 'INPUT' && el.type === 'file' && ((el.getAttribute('aria-label') || el.name || el.id || '').toLowerCase().includes(wantName)));
+          if (hit) return hit;
+        }
+        return findDeep(document, (el) => el.tagName === 'INPUT' && el.type === 'file');
+      })()`;
+      const ev = await cdp(tabId, "Runtime.evaluate", { expression: expr, returnByValue: false });
+      const objId = ev && ev.result && ev.result.objectId;
+      if (!objId) return "no <input type=\"file\"> found on the page";
+      const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
+      if (!req || !req.nodeId) return "could not resolve file input node";
+      await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
+      await cdp(tabId, "Runtime.callFunctionOn", {
+        objectId: objId,
+        functionDeclaration: "function(){ this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }",
+      }).catch(() => {});
       return "";
     }
     case "wait": {
@@ -923,19 +1575,38 @@ async function doStep(tab, msg, step, trusted) {
   }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";
-  const point = step.op === "click" || isFill || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && sel);
+  const hasSem = !!(step.role || step.name);
+  const point = step.op === "click" || isFill || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && (sel || hasSem));
   const typing = isFill || step.op === "clear";
   let at = null;
   if (point) {
-    at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", typing]);
-    if (at && at.missing) return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
+    at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", typing, step.role || "", step.name || "", step.nth || 0]);
+    if (at && at.missing) {
+      return sel
+        ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
+        : `no element matches role=${JSON.stringify(step.role || "")} name=${JSON.stringify(step.name || "")}`;
+    }
   }
-  if (trusted && (step.op === "click" || isFill || isKey || step.op === "hover")) {
+  if (trusted && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
     } else if (step.op === "hover") {
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+    } else if (step.op === "drag") {
+      const m = await cdp(tabId, "Page.getLayoutMetrics");
+      const vw = (m && m.cssVisualViewport && m.cssVisualViewport.clientWidth) || 1280;
+      const vh = (m && m.cssVisualViewport && m.cssVisualViewport.clientHeight) || 800;
+      const x0 = (step.x0 ?? 0.3) * vw, y0 = (step.y0 ?? 0.5) * vh;
+      const x1 = (step.x1 ?? 0.7) * vw, y1 = (step.y1 ?? 0.5) * vh;
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: x0, y: y0 });
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y: y0, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 8;
+        const e = t * t * t * (10 + t * (-15 + 6 * t));
+        await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: x0 + (x1 - x0) * e, y: y0 + (y1 - y0) * e, buttons: 1 });
+      }
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y: y1, button: "left", clickCount: 1 });
     } else if (isFill) {
       const mRaw = String(step.mode || "").trim().toLowerCase();
       const mode = (mRaw === "replace" || mRaw === "overwrite") ? "replace"
@@ -944,7 +1615,20 @@ async function doStep(tab, msg, step, trusted) {
         : (mRaw === "end" || mRaw === "append") ? "end"
         : (step.op === "type" ? "insert" : "replace");
       const prep = await run(tabId, (s, md, txt) => {
-        const e = s ? document.querySelector(s) : document.activeElement;
+        const findDeep = (root, q, d, w) => {
+          if (!root || !q) return null;
+          const hit = root.querySelector && root.querySelector(q);
+          if (hit) return { el: hit, doc: d, win: w };
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q, d, w); if (r) return r; }
+            if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const r = findDeep(el.contentDocument, q, el.contentDocument, el.contentWindow || w); if (r) return r; } } catch {} }
+          }
+          return null;
+        };
+        const found = s ? findDeep(document, s, document, window) : { el: document.activeElement, doc: document, win: window };
+        const e = found && found.el;
+        const d = (found && found.doc) || document;
+        const w = (found && found.win) || window;
         if (!e) return { err: s ? "missing" : "nothing is focused" };
         if (e.tagName === "SELECT") {
           e.focus({ preventScroll: true });
@@ -958,20 +1642,20 @@ async function doStep(tab, msg, step, trusted) {
         if (md === "replace") {
           e.focus({ preventScroll: true });
           if (e.select) e.select();
-          else document.execCommand("selectAll");
+          else d.execCommand("selectAll");
           return {};
         }
         if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
-          if (document.activeElement !== e) e.focus({ preventScroll: true });
+          if (d.activeElement !== e) e.focus({ preventScroll: true });
           const n = e.value.length;
           if (md === "start") { try { e.setSelectionRange(0, 0); } catch {} }
           else if (md === "end") { try { e.setSelectionRange(n, n); } catch {} }
         } else if (e.isContentEditable) {
-          const inside = document.activeElement === e || (document.activeElement && e.contains(document.activeElement));
+          const inside = d.activeElement === e || (d.activeElement && e.contains(d.activeElement));
           if (!inside) e.focus({ preventScroll: true });
-          const sl = window.getSelection();
+          const sl = w.getSelection();
           if (sl && !(md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {
-            const r = document.createRange();
+            const r = d.createRange();
             r.selectNodeContents(e);
             r.collapse(md === "start");
             sl.removeAllRanges();
@@ -992,10 +1676,17 @@ async function doStep(tab, msg, step, trusted) {
       const kname = String(step.key || "Enter");
       const kmods = step.mods || 0;
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
-      if (isPaste && (step.clipboard || step.clipboard_html)) {
+      const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");
+      const effHtml = (batchState && batchState.copied) ? "" : (step.clipboard_html || "");
+      if (isPaste && (effClip || effHtml)) {
         const plainOnly = !!(kmods & 1);
         const res = await run(tabId, (clipText, clipHtml, plain) => {
-          const t = document.activeElement || document.body;
+          let d = document;
+          let t = d.activeElement || d.body;
+          while (t && t.tagName === "IFRAME") {
+            try { if (t.contentDocument && t.contentDocument.activeElement) { d = t.contentDocument; t = d.activeElement; continue; } } catch {}
+            break;
+          }
           const html = plain ? "" : (clipHtml || "");
           let prevented = false;
           try {
@@ -1005,13 +1696,13 @@ async function doStep(tab, msg, step, trusted) {
             prevented = !t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
           } catch {}
           if (prevented) return { done: true };
-          if (t && t.isContentEditable && html && document.execCommand("insertHTML", false, html)) {
+          if (t && t.isContentEditable && html && d.execCommand("insertHTML", false, html)) {
             return { done: true };
           }
           return { done: false };
-        }, [step.clipboard || "", step.clipboard_html || "", plainOnly]);
-        if ((!res || !res.done) && step.clipboard) {
-          await cdp(tabId, "Input.insertText", { text: step.clipboard });
+        }, [effClip, effHtml, plainOnly]);
+        if ((!res || !res.done) && effClip) {
+          await cdp(tabId, "Input.insertText", { text: effClip });
         }
       } else {
         await cdpKey(tabId, kname, kmods);
@@ -1022,15 +1713,40 @@ async function doStep(tab, msg, step, trusted) {
   let r;
   try {
     const s = Object.assign({}, step);
-    if (step.op === "click" && !sel && at) {
+    if (isKey && batchState && batchState.copied && !s.clipboard_override) {
+      const low = String(s.key || "").toLowerCase();
+      if (low === "v" && (((s.mods || 0) & 8) || ((s.mods || 0) & 2))) {
+        s.clipboard = batchState.copied;
+        s.clipboard_html = "";
+      }
+    }
+    if (step.op === "click" && !sel && !hasSem && at) {
       s.x = at.x;
       s.y = at.y;
     }
     r = await run(tabId, pageStep, [s, sel]);
-  } catch {
+  } catch (e) {
+    if (e && e.code === "script_timeout") {
+      // Check if a JS alert/confirm/prompt dialog is blocking the tab.
+      try {
+        await attach(tabId);
+        await cdp(tabId, "Page.enable");
+      } catch {}
+      const dlg = pendingDialogs.get(tabId);
+      if (dlg) {
+        if (batchState) batchState.dialog = dlg;
+        return `dialog (${dlg.type}): ${JSON.stringify(dlg.message)} — handle with {"op":"dialog","accept":true}`;
+      }
+      return e.message;
+    }
     return ""; // the step started a navigation; settle() waits for it
   }
-  if (r && r.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
+  if (r && r.copied && batchState) batchState.copied = r.copied;
+  if (r && r.err === "missing") {
+    return sel
+      ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
+      : `no element matches role=${JSON.stringify(step.role || "")} name=${JSON.stringify(step.name || "")}`;
+  }
   if (r && r.err === "no-option") return `no option "${step.text}"`;
   if (r && r.err) return r.err;
   return "";
@@ -1072,28 +1788,67 @@ const OPS = {
     return { tab: tab.id, text: await snapshotOf(tab.id) };
   },
 
+  async read_ref(msg) {
+    const tab = await usableTab(msg);
+    if (tab.status !== "complete") await waitLoad(tab.id, 5000);
+    const sel = refSel(msg.ref);
+    if (msg.ref && !sel) throw fail("bad_ref", `${msg.ref} is not a page ref; use @eN from the snapshot`);
+    const r = await runSafe(tab.id, pageReadRef, [sel, msg.role || "", msg.name || "", msg.nth || 0, msg.max_chars || 16000]);
+    if (!r || r.err === "missing") throw fail("missing", `${msg.ref || msg.name || "element"} is not on the page any more; read the page again`);
+    return Object.assign({ tab: tab.id }, r);
+  },
+
   async act(msg) {
     const tab = await usableTab(msg);
+    const s = await state();
     const t0 = performance.now();
     let executed = 0;
     let error = "";
+    const batchState = { copied: "", dialog: null };
+    spawnedBy.set(tab.id, []);
+    let guardedWin = null;
+    try {
+      const [actTab] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (actTab && actTab.id !== tab.id && !owns(s, msg.lane, actTab.id)) {
+        activeGuard.set(tab.windowId, actTab.id);
+        guardedWin = tab.windowId;
+      }
+    } catch {}
     const unwatch = await watchTab(tab.id);
     try {
       for (const step of msg.steps || []) {
         const trusted = msg.via === "cdp" || !!step.trusted;
-        error = await doStep(tab, msg, step, trusted);
+        error = await doStep(tab, msg, step, trusted, batchState);
         if (error) break;
         executed++;
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
           await settle(tab.id, 1500, 35);
         }
       }
-      await settle(tab.id, 5000, 45);
+      if (!batchState.dialog) await settle(tab.id, 5000, 45);
     } finally {
       await unwatch();
-      await detach(tab.id);
+      if (!batchState.dialog) await detach(tab.id);
+      if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
-    return { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: await snapshotOf(tab.id) };
+    const spawnedIds = spawnedBy.get(tab.id) || [];
+    spawnedBy.delete(tab.id);
+    const opened_tabs = [];
+    for (const nid of spawnedIds) {
+      try {
+        const nt = await chrome.tabs.get(nid);
+        opened_tabs.push({ tab: nt.id, title: nt.title || "", url: nt.url || "" });
+      } catch {}
+    }
+    let snapText = "";
+    if (!batchState.dialog) {
+      try { snapText = await snapshotOf(tab.id); } catch {}
+    }
+    const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
+    if (batchState.copied) out.copied = batchState.copied;
+    if (batchState.dialog) out.dialog = batchState.dialog;
+    if (opened_tabs.length) out.opened_tabs = opened_tabs;
+    return out;
   },
 
   async screenshot(msg) {
@@ -1177,7 +1932,33 @@ function post(m) {
   if (port) port.postMessage(m);
 }
 
+chrome.tabs.onCreated.addListener(async (newTab) => {
+  if (newTab.openerTabId === undefined) return;
+  const s = await state();
+  const lane = s.owned[newTab.openerTabId];
+  if (!lane) return;
+  s.owned[newTab.id] = lane;
+  const list = spawnedBy.get(newTab.openerTabId);
+  if (list && !list.includes(newTab.id)) list.push(newTab.id);
+  try {
+    const g = await laneGroup(s, lane);
+    if (g && g.windowId === newTab.windowId) {
+      await chrome.tabs.group({ groupId: g.id, tabIds: [newTab.id] });
+    }
+  } catch {}
+  await save();
+  // If Chrome activated the target="_blank" popup, immediately restore the person's active tab.
+  if (newTab.active && activeGuard.has(newTab.windowId)) {
+    const keepId = activeGuard.get(newTab.windowId);
+    if (keepId !== newTab.id) {
+      chrome.tabs.update(keepId, { active: true }).catch(() => {});
+    }
+  }
+});
+
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  pendingDialogs.delete(tabId);
+  spawnedBy.delete(tabId);
   const s = await state();
   if (s.owned[tabId] === undefined && s.approved[tabId] === undefined) return;
   delete s.owned[tabId];
@@ -1225,6 +2006,14 @@ function connect() {
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (port === p) port = null;
+    // If Diri upgraded and asked the old host to exit cleanly (reload_host), reconnect once
+    // promptly (rate-limited to 3/min; zero idle polling when connected or when host stays gone).
+    const now = Date.now();
+    while (reconnectStamps.length && now - reconnectStamps[0] > 60000) reconnectStamps.shift();
+    if (reconnectStamps.length < 3) {
+      reconnectStamps.push(now);
+      setTimeout(() => { if (!port) connect(); }, 250);
+    }
   });
   sendHello(p);
 }

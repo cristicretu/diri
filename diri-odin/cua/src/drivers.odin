@@ -139,6 +139,7 @@ foreign cua_shims {
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
 	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
+	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
 
 	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
 	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
@@ -218,6 +219,15 @@ cua_clipboard_read :: proc(allocator := context.temp_allocator) -> (text: string
 		cua_hal_free_bytes(hptr)
 	}
 	return text, html
+}
+
+cua_clipboard_write :: proc(text: string) -> bool {
+	if g_cua_test_clipboard_set {
+		g_cua_test_clipboard_text = text
+		g_cua_test_clipboard_html = ""
+		return true
+	}
+	return cua_hal_clipboard_write(strings.clone_to_cstring(text, context.temp_allocator))
 }
 
 @(private = "file")
@@ -805,6 +815,8 @@ registry_exec_action :: proc(
 		return true, ""
 	case Act_Goto:
 		if info.kind != .Browser_Tab do return false, "goto works in browser tabs; open one with cua_open"
+	case Act_Upload, Act_Dialog:
+		if info.kind != .Browser_Tab && info.kind != .Mock_Surface do return false, "upload/dialog apply to browser tabs"
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -862,7 +874,7 @@ registry_exec_action :: proc(
 			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
 		case Act_Key:
 			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 			return true, ""
 		}
 
@@ -988,7 +1000,7 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		}
 		return false, strings.clone(cstr_buf_to_string(ebuf[:]), context.temp_allocator), "ax_menu", false
 
-	case Act_Wait_Idle, Act_Goto:
+	case Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
@@ -1009,6 +1021,8 @@ action_name :: proc(act: Action) -> string {
 	case Act_Menu:      return "menu"
 	case Act_Wait_Idle: return "wait"
 	case Act_Goto:      return "goto"
+	case Act_Upload:    return "upload"
+	case Act_Dialog:    return "dialog"
 	}
 	return "action"
 }
@@ -1071,7 +1085,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 		return true, ""
 	}
 	return true, ""

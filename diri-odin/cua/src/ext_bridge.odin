@@ -35,6 +35,8 @@ Ext_Conn :: struct {
 	profile:     string, // e.g. "Research", "Work", "You"
 	profile_dir: string, // e.g. "Profile 1", "Default"
 	tag:         string, // unique URL/ID-safe slug for this connection (e.g. "research", "default")
+	host_stale:  bool,
+	outdated:    bool,
 }
 
 Ext_Pool :: struct {
@@ -199,40 +201,56 @@ ext_conn_profile_info :: proc(c: ^Ext_Conn, allocator := context.temp_allocator)
 }
 
 // Discovers and connects to every live native host socket in ext_bridge_dir().
-// Returns true when at least one profile connection is open.
+// If any connected host reports `host_stale: true` (Diri was upgraded while the browser stayed open),
+// asks it once to reload cleanly so Chrome respawns the new binary without manual extension reloads.
 ext_connect :: proc() -> bool {
 	ext_prune_closed()
-	for p in ext_socket_candidates(ext_bridge_dir()) {
-		already := false
-		for &ex in g_ext_pool.conns {
-			if ex.open && ex.sock_path == p {
-				already = true
-				break
-			}
-		}
-		if already do continue
-
-		fd, refused := ext_dial(p)
-		if fd < 0 {
-			if refused do _ = os.remove(p)
-			continue
-		}
-		c := Ext_Conn{sock_path = strings.clone(p), fd = fd, open = true}
-		reply, ok := ext_conn_roundtrip(&c, `{"op":"status"}`, 2000)
-		if ok {
-			if o, is_o := reply.(json.Object); is_o {
-				if conn, cok := o["connected"].(json.Boolean); cok && conn {
-					c.browser = strings.clone(ext_obj_str(o, "browser"))
-					c.version = strings.clone(ext_obj_str(o, "version"))
-					c.profile = strings.clone(ext_obj_str(o, "profile"))
-					c.profile_dir = strings.clone(ext_obj_str(o, "profile_dir"))
-					c.tag = ext_unique_tag(c.browser, c.profile, c.profile_dir, c.sock_path)
-					append(&g_ext_pool.conns, c)
-					continue
+	reloaded := false
+	for pass in 0 ..< 2 {
+		for p in ext_socket_candidates(ext_bridge_dir()) {
+			already := false
+			for &ex in g_ext_pool.conns {
+				if ex.open && ex.sock_path == p {
+					already = true
+					break
 				}
 			}
+			if already do continue
+
+			fd, refused := ext_dial(p)
+			if fd < 0 {
+				if refused do _ = os.remove(p)
+				continue
+			}
+			c := Ext_Conn{sock_path = strings.clone(p), fd = fd, open = true}
+			reply, ok := ext_conn_roundtrip(&c, `{"op":"status"}`, 2000)
+			if ok {
+				if o, is_o := reply.(json.Object); is_o {
+					if conn, cok := o["connected"].(json.Boolean); cok && conn {
+						stale, _ := o["host_stale"].(json.Boolean)
+						if stale && pass == 0 {
+							_, _ = ext_conn_roundtrip(&c, `{"op":"reload_host"}`, 500)
+							ext_conn_close(&c)
+							reloaded = true
+							continue
+						}
+						c.browser = strings.clone(ext_obj_str(o, "browser"))
+						c.version = strings.clone(ext_obj_str(o, "version"))
+						c.profile = strings.clone(ext_obj_str(o, "profile"))
+						c.profile_dir = strings.clone(ext_obj_str(o, "profile_dir"))
+						c.host_stale = stale
+						c.outdated = len(c.version) > 0 && c.version != EXT_EXPECTED_VERSION
+						c.tag = ext_unique_tag(c.browser, c.profile, c.profile_dir, c.sock_path)
+						append(&g_ext_pool.conns, c)
+						continue
+					}
+				}
+			}
+			ext_conn_close(&c)
 		}
-		ext_conn_close(&c)
+		if !reloaded do break
+		time.sleep(400 * time.Millisecond)
+		reloaded = false
 	}
 	return len(g_ext_pool.conns) > 0
 }
@@ -550,25 +568,173 @@ ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_a
 	return string(raw)
 }
 
+// ── Native Downloads Watcher (zero extra browser permissions) ────────────────
+
+Cua_Download_Entry :: struct {
+	name:  string,
+	path:  string,
+	size:  i64,
+	mtime: i64,
+}
+
+cua_downloads_dir :: proc(allocator := context.temp_allocator) -> string {
+	if p := os.get_env("DIRI_CUA_DOWNLOADS_DIR", context.temp_allocator); len(p) > 0 {
+		return strings.clone(p, allocator)
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do return ""
+	return fmt.aprintf("%s/Downloads", home, allocator = allocator)
+}
+
+@(private = "file")
+cua_is_partial_download :: proc(name: string) -> bool {
+	return strings.has_suffix(name, ".crdownload") || strings.has_suffix(name, ".download") || strings.has_suffix(name, ".part")
+}
+
+cua_downloads_snapshot :: proc(allocator := context.temp_allocator) -> map[string]i64 {
+	m := make(map[string]i64, 32, allocator)
+	dir := cua_downloads_dir(context.temp_allocator)
+	if len(dir) == 0 do return m
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return m
+	for fi in entries {
+		if fi.type == .Directory || strings.has_prefix(fi.name, ".") do continue
+		m[strings.clone(fi.name, allocator)] = time.time_to_unix_nano(fi.modification_time)
+	}
+	return m
+}
+
+cua_downloads_diff :: proc(before: map[string]i64, allocator := context.temp_allocator) -> []Cua_Download_Entry {
+	dir := cua_downloads_dir(context.temp_allocator)
+	if len(dir) == 0 do return nil
+
+	// If a browser just started writing a .crdownload/.download file, wait briefly for rename to finish.
+	for attempt in 0 ..< 8 {
+		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		if err != nil do return nil
+		has_partial := false
+		for fi in entries {
+			if fi.type == .Directory || strings.has_prefix(fi.name, ".") do continue
+			if cua_is_partial_download(fi.name) {
+				mt := time.time_to_unix_nano(fi.modification_time)
+				prev_mt, existed := before[fi.name]
+				if !existed || mt > prev_mt {
+					has_partial = true
+					break
+				}
+			}
+		}
+		if !has_partial || attempt == 7 do break
+		time.sleep(150 * time.Millisecond)
+	}
+
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return nil
+	out := make([dynamic]Cua_Download_Entry, 0, 4, allocator)
+	for fi in entries {
+		if fi.type == .Directory || strings.has_prefix(fi.name, ".") || cua_is_partial_download(fi.name) do continue
+		mt := time.time_to_unix_nano(fi.modification_time)
+		prev_mt, existed := before[fi.name]
+		if !existed || mt > prev_mt {
+			append(&out, Cua_Download_Entry{
+				name  = strings.clone(fi.name, allocator),
+				path  = strings.clone(fi.fullpath, allocator),
+				size  = fi.size,
+				mtime = mt,
+			})
+		}
+	}
+	return out[:]
+}
+
+cua_format_size :: proc(bytes: i64, allocator := context.temp_allocator) -> string {
+	if bytes >= 1024 * 1024 do return fmt.aprintf("%.1f MB", f64(bytes) / (1024.0 * 1024.0), allocator = allocator)
+	if bytes >= 1024 do return fmt.aprintf("%.1f KB", f64(bytes) / 1024.0, allocator = allocator)
+	return fmt.aprintf("%d B", bytes, allocator = allocator)
+}
+
+ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+	c, tab, cerr := ext_conn_for_surface(surface)
+	if c == nil do return "", strings.clone(cerr, allocator)
+	lim := max_chars > 0 ? max_chars : 16000
+	extra := fmt.tprintf(`"ref":%s,"max_chars":%d`, ab_json_quote(ref), lim)
+	r := ext_with_approval(c, "read_ref", tab, extra)
+	if !r.ok do return "", strings.clone(r.error, allocator)
+	pinfo := ext_conn_profile_info(c, context.temp_allocator)
+	role := ext_obj_str(r.obj, "role")
+	lbl := ext_obj_str(r.obj, "label")
+	val := ext_obj_str(r.obj, "value")
+	total_len := ext_obj_int(r.obj, "total_length")
+	s0 := ext_obj_int(r.obj, "selection_start")
+	s1 := ext_obj_int(r.obj, "selection_end")
+	trunc, _ := r.obj["truncated"].(json.Boolean)
+	ce, _ := r.obj["contenteditable"].(json.Boolean)
+	foc, _ := r.obj["focused"].(json.Boolean)
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "[%s] @%s %s", surface, strings.trim_prefix(ref, "@"), role)
+	if len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
+	fmt.sbprintf(&sb, " | len=%d", total_len)
+	if s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, s1)
+	if ce do strings.write_string(&sb, " | contenteditable")
+	if foc do strings.write_string(&sb, " | focused")
+	if trunc do strings.write_string(&sb, " | truncated")
+	if len(pinfo) > 0 do fmt.sbprintf(&sb, " | profile: %s", pinfo)
+	strings.write_byte(&sb, '\n')
+	strings.write_string(&sb, val)
+	return strings.to_string(sb), ""
+}
+
 // `actions_json` is the tool call's actions array, passed through as written (with clipboard attached for Cmd+V).
 ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", strings.clone(cerr, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	url_before := strings.clone(t.last_url, context.temp_allocator)
+	watch_dl := strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`)
+	dl_before: map[string]i64
+	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 	enriched := ext_enrich_paste_steps(actions_json, context.temp_allocator)
 	r := ext_with_approval(c, "act", tab, fmt.tprintf(`"steps":%s`, enriched), 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
+	// Sync Cmd+C / Cmd+X copy text back to the real macOS pasteboard!
+	if copied := ext_obj_str(r.obj, "copied"); len(copied) > 0 {
+		_ = cua_clipboard_write(copied)
+	}
 	steps := 0
 	if v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator); perr == .None {
 		if a, ok := v.(json.Array); ok do steps = len(a)
 	}
-	snap := ab_split_snapshot(ext_obj_str(r.obj, "text"))
-	body := ab_render_after(t, snap, find, max_chars, snap.url != url_before, context.temp_allocator)
+	snap_raw := ext_obj_str(r.obj, "text")
+	body := ""
+	if len(snap_raw) > 0 {
+		snap := ab_split_snapshot(snap_raw)
+		body = ab_render_after(t, snap, find, max_chars, snap.url != url_before, context.temp_allocator)
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", ext_obj_int(r.obj, "executed"), steps, ext_obj_int(r.obj, "ms"))
 	if e := ext_obj_str(r.obj, "error"); len(e) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", e)
+	if dv, has_d := r.obj["dialog"]; has_d {
+		if dobj, ok_d := dv.(json.Object); ok_d {
+			fmt.sbprintf(&sb, "dialog (%s): %q\n", ext_obj_str(dobj, "type"), ext_obj_str(dobj, "message"))
+		}
+	}
+	if ov, has_o := r.obj["opened_tabs"]; has_o {
+		if oarr, ok_o := ov.(json.Array); ok_o {
+			for item in oarr {
+				oo := item.(json.Object) or_continue
+				ntab := fmt.tprintf("%d", ext_obj_int(oo, "tab"))
+				nsid := ext_surface_id_for(c, ntab, context.temp_allocator)
+				fmt.sbprintf(&sb, "opened_tab: %s | %s | %s\n", nsid, ext_obj_str(oo, "title"), ext_obj_str(oo, "url"))
+			}
+		}
+	}
+	if watch_dl {
+		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
+			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+		}
+	}
 	strings.write_string(&sb, body)
 	return strings.to_string(sb), ""
 }
