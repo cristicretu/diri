@@ -27,6 +27,7 @@ ID_PROJECT_TARGET_MENU  :: Widget_Id(117)
 ID_USAGE_POPOVER        :: Widget_Id(118)
 ID_CHECKOUT_MENU        :: Widget_Id(119)
 ID_WORKSPACE_POPOVER    :: Widget_Id(120)
+ID_RECORDING_MODAL      :: Widget_Id(121)
 
 Sidebar_Side :: enum {
 	Left,
@@ -4082,6 +4083,8 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_MODE_MENU, mode_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_RECORDING_MODAL, cua_rec_modal_rect(width, height))
+	cua_rec_modal_sync_closed(&g_app)
 	usage_popup_w: f32 = 286.0
 	usage_popup_h: f32 = 44.0 + 48.0 + f32(len(Usage_Provider)) * 28.0 + 42.0
 	usage_popup_h += limits_popover_height()
@@ -4672,6 +4675,10 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
+				cua_rec_modal_scroll(ev.dy)
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
@@ -5084,6 +5091,11 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if (ev.mods & MOD_CMD) == 0 {
+				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
+					if cua_rec_modal_key(&g_app, ev.key) do continue
+				}
+			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .B {
 				toggle_sidebar_open(&g_app)
 				continue
@@ -5445,6 +5457,8 @@ app_frame :: proc "c" (
 							trigger_overlay_entrance(&g_app)
 						}
 					}
+				case ID_RECORDING_MODAL:
+					_ = cua_rec_modal_click(&g_app, ev.x, ev.y)
 				case ID_SETTINGS_DIALOG:
 					if rect_contains(set_g.close_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -5914,8 +5928,12 @@ app_frame :: proc "c" (
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, ev.x, ev.y) {
-							curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
-							diri_os_open_url(curl)
+							if cua_rec_is_url(lk.url) {
+								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
+							} else {
+								curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
+								diri_os_open_url(curl)
+							}
 							handled_chat = true
 							break
 						}
@@ -7292,6 +7310,9 @@ app_frame :: proc "c" (
 				dl.clip = list_old
 			}
 			dl.clip = old
+
+		case ID_RECORDING_MODAL:
+			anim |= cua_rec_modal_draw(&dl, width, height, sc, &th, mx, my, is_top)
 
 		case ID_SETTINGS_DIALOG:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)

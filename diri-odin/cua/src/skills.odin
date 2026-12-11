@@ -274,7 +274,6 @@ skills_is_symlink :: proc(path: string) -> bool {
 	return posix.S_ISLNK(st.st_mode)
 }
 
-@(private = "file")
 skills_mkdir_private :: proc(dir: string) -> bool {
 	if len(dir) == 0 do return false
 	if skills_is_symlink(dir) do return false
@@ -297,7 +296,6 @@ skills_mkdir_private :: proc(dir: string) -> bool {
 	return posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode)
 }
 
-@(private = "file")
 skills_write_atomic :: proc(path: string, data: []u8) -> bool {
 	if skills_is_symlink(path) do return false
 	parent := filepath.dir(path)

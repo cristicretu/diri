@@ -69,6 +69,8 @@ static id<MTLSamplerState> g_sampler = nil;
 static id<MTLTexture> g_img_tex = nil;
 static id<MTLTexture> g_img_placeholder_tex = nil;
 static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overlay covers a WKWebView
+extern id<MTLTexture> diri_os_video_texture(void);
+id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
@@ -2324,6 +2326,8 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         [enc setFragmentSamplerState:g_sampler atIndex:0];
         [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
         [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+        id<MTLTexture> vtex = diri_os_video_texture();
+        [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
         [enc setFragmentSamplerState:g_img_sampler atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
     }
@@ -3230,6 +3234,8 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             [enc setFragmentSamplerState:g_sampler atIndex:0];
             [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
             [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+            id<MTLTexture> vtex2 = diri_os_video_texture();
+            [enc setFragmentTexture:(vtex2 ? vtex2 : g_img_placeholder_tex) atIndex:3];
             [enc setFragmentSamplerState:g_img_sampler atIndex:1];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
             [enc endEncoding];

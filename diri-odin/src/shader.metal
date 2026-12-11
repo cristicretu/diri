@@ -143,7 +143,8 @@ static inline float4 diri_shade(
     sampler samp,
     texture2d<float> img_atlas,
     sampler img_samp,
-    texture2d<float> snap_tex
+    texture2d<float> snap_tex,
+    texture2d<float> video_tex
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -153,6 +154,24 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 12: Hardware-decoded AVPlayer video frame (BGRA8Unorm) with rounded SDF clip + border
+    if (in.kind > 11.5 && in.kind < 12.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float4 tex = video_tex.sample(img_samp, in.uv);
+        float a = in.color.a * cov;
+        float3 pm = tex.rgb * a;
+        if (in.border_width > 0.0 && in.border_color.a > 0.0) {
+            float inner_d = d + in.border_width;
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, inner_d) * cov;
+            float ba = in.border_color.a * bmask;
+            return float4(in.border_color.rgb * ba + pm * (1.0 - ba), ba + a * (1.0 - ba));
+        }
+        return float4(pm, a);
     }
 
     // Kind 9: theme canvas field. x = hue 0..360, y = chroma (uv.y at the top) .. 0, lightness uv.x.
@@ -289,9 +308,10 @@ fragment float4 diri_fs(
     sampler samp [[sampler(0)]],
     texture2d<float> img_atlas [[texture(1)]],
     sampler img_samp [[sampler(1)]],
-    texture2d<float> snap_tex [[texture(2)]]
+    texture2d<float> snap_tex [[texture(2)]],
+    texture2d<float> video_tex [[texture(3)]]
 ) {
-    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex);
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;
         float t0 = saturate((y - in.fade.x) / in.fade.z);

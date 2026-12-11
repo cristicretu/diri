@@ -241,6 +241,14 @@ int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
 bool          cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 
+// ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
+
+void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);
+bool  cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+bool  cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+bool  cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path);
+bool  cua_rec_close(void *handle, int64_t end_pts_ms);
+
 // ── iOS Simulator HAL (Headless CoreSimulator / simctl + Vision OCR) ─────────
 
 int32_t cua_sim_list(CuaSimInfo *out, int32_t cap);

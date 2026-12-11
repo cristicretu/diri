@@ -124,18 +124,21 @@ main :: proc() {
 	reg: Surface_Registry
 	sm: Session_Manager
 	skills: Skill_Engine
+	rec: Recorder_State
 	registry_init(&reg, mock_only = false)
 	session_manager_init(&sm, enable_overlay = true)
 	skills_init(&skills)
+	recorder_init(&rec)
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 	defer skills_destroy(&skills)
+	defer recorder_destroy(&rec)
 
 	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
 	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
 	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
 
-	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills}
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
 	defer delete(ctx.last_surface)
 
 	switch cmd {

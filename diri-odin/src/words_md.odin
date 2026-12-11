@@ -1889,6 +1889,10 @@ words_layout_or_draw_whole :: proc(
 			y += box_h + 12.0
 
 		case .Image:
+			if cua_rec_is_url(blk.url) {
+				y += cua_rec_draw_inline_card(dl, blk.url, blk.lang, x, y, w, th, wi, mx, my, blocked)
+				continue
+			}
 			curl := strings.clone_to_cstring(blk.url, context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
 			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
