@@ -565,11 +565,22 @@ bool diri_os_fd_ready(int32_t fd) {
     return r;
 }
 
-int32_t diri_os_fd_watch_pump(int32_t fd) {
-    plat_lock(&g_watch_mu);
+int32_t diri_os_fd_watch_pump(int32_t fd) { // what the thread would do on its next wake, now
+    static uint8_t chunk[65536];
+    for (;;) {
+        plat_lock(&g_watch_mu);
+        if (g_reading != fd || fd < 0) break;
+        plat_unlock(&g_watch_mu);
+        diri_sleep_ms(1);
+    }
     Watch *w = watch_find(fd);
+    int32_t total = w ? 0 : -1, got = 0;
+    while (w && !w->eof && w->len - w->head < PENDING_CAP && (got = diri_fd_read_nonblock(fd, chunk, sizeof chunk)) != 0) {
+        if (got < 0 || !watch_append(w, chunk, (size_t)got)) { w->eof = true; break; }
+        total += got;
+    }
     plat_unlock(&g_watch_mu);
-    return w ? 0 : -1;
+    return total;
 }
 
 int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len) { return diri_fd_write_all(fd, buf, len); }
@@ -898,7 +909,11 @@ void diri_os_headless_run_loop(double seconds) {
 void diri_os_headless_live(bool on, bool occluded, bool key) { (void)on; g_shown = !occluded; g_key = key; }
 bool diri_os_headless_wait(double seconds) { hl_wait(seconds * 1000); return plat_tick(NULL); }
 double diri_os_headless_timer_in_ms(void) { return g_render_at ? fmax(0, g_render_at - plat_now_ms()) : -1; }
-bool diri_os_headless_take_timer(void) { bool had = g_render_at != 0; g_render_at = 0; return had; }
+bool diri_os_headless_take_timer(void) {
+    if (!g_render_at || g_render_at > plat_now_ms()) return false;
+    g_render_at = 0;
+    return true;
+}
 void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) { if (w4) memset(w4, 0, 16); if (loops) *loops = 0; }
 void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (render) *render = g_wakes_render;
@@ -936,6 +951,74 @@ uint8_t *plat_png(const uint8_t *rgba, int32_t w, int32_t h, int32_t *len) {
     uint8_t *p = stbi_write_png_to_mem(rgba, w * 4, w, h, 4, &n);
     *len = n;
     return p;
+}
+
+// ── Project icons: PNG, JPEG, BMP and .ico, fitted into a 64 pixel PNG ────────────────────────
+
+static uint32_t le(const uint8_t *p, int n) { uint32_t v = 0; while (n--) v = v << 8 | p[n]; return v; }
+
+// The largest picture of an .ico: a PNG, or a bitmap with a mask under it.
+static uint8_t *ico_load(const uint8_t *d, size_t len, int *w, int *h) {
+    uint32_t n = len > 22 && le(d, 4) == 0x10000 ? le(d + 4, 2) : 0, best = 0, off = 0, size = 0;
+    for (uint32_t i = 0; i < n && 22 + i * 16 <= len; i++) {
+        const uint8_t *e = d + 6 + i * 16;
+        uint32_t rank = (e[0] ? e[0] : 256) * 64 + le(e + 6, 2);
+        if (rank > best && (uint64_t)le(e + 12, 4) + le(e + 8, 4) <= len) { best = rank; size = le(e + 8, 4); off = le(e + 12, 4); }
+    }
+    const uint8_t *b = d + off;
+    int c;
+    if (size < 40) return NULL;
+    if (memcmp(b, "\x89PNG", 4) == 0) return stbi_load_from_memory(b, (int)size, w, h, &c, 4);
+    uint32_t head = le(b, 4), bw = le(b + 4, 4), bh = le(b + 8, 4) / 2, bits = le(b + 14, 2), used = le(b + 32, 4);
+    if (head < 40 || head > 124 || le(b + 16, 4) || !bw || !bh || bw > 1024 || bh > 1024 || !(bits == 1 || bits == 4 || bits == 8 || bits == 24 || bits == 32)) return NULL;
+    uint32_t colors = bits > 8 ? 0 : used && used <= (1u << bits) ? used : 1u << bits, row = (bw * bits + 31) / 32 * 4, mask_row = (bw + 31) / 32 * 4;
+    if ((uint64_t)head + colors * 4 + (uint64_t)row * bh > size) return NULL;
+    const uint8_t *pal = b + head, *px = pal + colors * 4, *mask = px + row * bh;
+    bool masked = (uint64_t)(mask - b) + (uint64_t)mask_row * bh <= size, alpha = false;
+    uint8_t *out = malloc((size_t)bw * bh * 4);
+    for (uint32_t y = 0; out && y < bh; y++) for (uint32_t x = 0; x < bw; x++) {
+        const uint8_t *r = px + (bh - 1 - y) * row, *q;
+        uint8_t *o = out + (y * bw + x) * 4;
+        if (bits >= 24) q = r + x * bits / 8;
+        else {
+            uint32_t v = r[x * bits / 8] >> (8 - bits - x * bits % 8) & ((1u << bits) - 1);
+            q = pal + (v < colors ? v : 0) * 4;
+        }
+        o[0] = q[2]; o[1] = q[1]; o[2] = q[0];
+        o[3] = bits == 32 ? q[3] : 255;
+        alpha |= bits == 32 && q[3];
+    }
+    if (out && masked && !alpha) for (uint32_t y = 0; y < bh; y++) for (uint32_t x = 0; x < bw; x++)
+        out[(y * bw + x) * 4 + 3] = mask[(bh - 1 - y) * mask_row + x / 8] >> (7 - x % 8) & 1 ? 0 : 255;
+    *w = (int)bw;
+    *h = (int)bh;
+    return out;
+}
+
+int32_t diri_os_icon_bytes_to_png(const uint8_t *d, int32_t len, const char *dst) {
+    int w = 0, h = 0, c;
+    uint8_t *px = len > 0 ? stbi_load_from_memory(d, len, &w, &h, &c, 4) : NULL;
+    if (!px && len > 0) px = ico_load(d, (size_t)len, &w, &h);
+    if (!px) return 0;
+    float k = 64.0f / (float)(w > h ? w : h);
+    int32_t fw = (int32_t)fmaxf(1, roundf((float)w * k)), fh = (int32_t)fmaxf(1, roundf((float)h * k)), n = 0;
+    uint8_t *fit = plat_resize_rgba(px, w, h, fw, fh), *box = calloc(64 * 64, 4);
+    for (int32_t y = 0; fit && box && y < fh; y++) memcpy(box + ((y + (64 - fh) / 2) * 64 + (64 - fw) / 2) * 4, fit + y * fw * 4, (size_t)fw * 4);
+    uint8_t *png = fit && box ? plat_png(box, 64, 64, &n) : NULL;
+    int32_t ok = png && diri_atomic_write_file(dst, png, n) == 0;
+    free(png);
+    free(box);
+    free(fit);
+    free(px);
+    return ok;
+}
+
+int32_t diri_os_icon_file_to_png(const char *src, const char *dst) {
+    size_t len = 0;
+    uint8_t *d = file_read(src, &len);
+    int32_t ok = d ? diri_os_icon_bytes_to_png(d, (int32_t)len, dst) : 0;
+    free(d);
+    return ok;
 }
 
 void plat_gfx_lost(void) {

@@ -63,6 +63,9 @@ done
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 geom() { xdotool getwindowgeometry --shell "$win" | grep -E '^(X|Y|WIDTH|HEIGHT)=' | tr '\n' ' '; }
 if start linux-use left dark; then
+    ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
+    sleep 12; a="$(ticks)"; sleep 5; b="$(ticks)"; echo "idle: $((b - a)) hundredths of a second of processor in 5 s, $(awk '/VmRSS/{print int($2 / 1024)}' "/proc/$pid/status") MB"
+    check "idle costs nothing" '((b - a <= 10))'
     xdotool key --window "$win" ctrl+n; sleep 1; shot linux-new
     xdotool type --window "$win" --delay 12 "Shorten the pricing page intro"; sleep 0.5; shot linux-typed
     xdotool key --window "$win" Return; sleep 5; shot linux-reply

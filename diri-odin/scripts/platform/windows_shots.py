@@ -89,6 +89,9 @@ def start(name, side, theme, frame=None):
     u.SetForegroundWindow(w.HWND(win)); park(); time.sleep(3)
     if u.GetForegroundWindow() != win: x, y, a, b = seen_rect(win); move(x + a // 2, y + 12); click()
     park(); return True
+def cpu(): # seconds of processor the app has used
+    t = [w.FILETIME() for _ in range(4)]; k.GetProcessTimes(w.HANDLE(int(proc._handle)), *[ctypes.byref(x) for x in t])
+    return sum(x.dwHighDateTime << 32 | x.dwLowDateTime for x in t[2:]) / 1e7
 def park(): x, y, a, b = seen_rect(win); move(x + a // 2, y + b - 6)
 def daemons():
     r = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='diri-odin.exe'\" | Where-Object { $_.CommandLine -match '--daemon' } | ForEach-Object { $_.ProcessId }"], capture_output=True, text=True)
@@ -114,6 +117,8 @@ for theme in ("dark", "light"):
 
 if start("windows-use", "left", "dark"):
     x, y, a, b = seen_rect(win)
+    time.sleep(12); was = cpu(); time.sleep(5); used = cpu() - was
+    print("idle: %.2f s of processor in 5 s" % used); check("idle costs nothing", used <= 0.1)
     press("ctrl+n"); shot("windows-new")
     typed("Shorten the pricing page intro"); shot("windows-typed")
     press("enter", 6); shot("windows-reply")

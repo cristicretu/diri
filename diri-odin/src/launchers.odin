@@ -561,7 +561,7 @@ test_launcher_mru_ranking_and_installed_split :: proc(t: ^testing.T) {
 	// Project picker starts with New Chat, then MRU installed TUIs, then Terminal + workspace tools!
 	picker: [MAX_PICKER_ITEMS]Launcher_Item
 	pc := launchers_build_project_picker(&reg, .EN, &picker)
-	testing.expect(t, pc >= 8, "picker includes chat + 3 installed TUIs + 4 workspace tools")
+	testing.expect(t, pc >= (HAS_BROWSER ? 8 : 7), "picker includes chat + 3 installed TUIs + the workspace tools")
 	testing.expect_value(t, picker[0].kind, Launcher_Kind.Gui_Chat)
 	testing.expect_value(t, picker[1].tui_agent, Tui_Agent_Kind.Codex)
 	testing.expect_value(t, picker[4].kind, Launcher_Kind.Terminal)

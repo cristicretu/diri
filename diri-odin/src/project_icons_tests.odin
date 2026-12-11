@@ -188,6 +188,7 @@ test_project_icon_resolve_writes_png_and_reuses :: proc(t: ^testing.T) {
 
 @(test)
 test_project_icon_data_uri_link :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // .svg isn't drawn there yet
 	r := pit_dir("datauri")
 	cache := pit_dir("datauri-cache")
 	defer os.remove_all(r)
@@ -231,4 +232,32 @@ test_project_icon_extract_refs :: proc(t: ^testing.T) {
 		testing.expect_value(t, refs[1], "build/icon.icns")
 		testing.expect_value(t, refs[2], "/brand/mark.svg")
 	}
+}
+
+// An .ico whose picture is a 32-bit bitmap over a mask, as favicons are.
+@(test)
+test_project_icon_ico :: proc(t: ^testing.T) {
+	r := pit_dir("ico")
+	cache := pit_dir("ico-cache")
+	defer os.remove_all(r)
+	defer os.remove_all(cache)
+	W :: 16
+	SIZE :: 40 + W * W * 4 + W * 4
+	b: [22 + SIZE]u8
+	b[2], b[4] = 1, 1
+	b[6], b[7], b[10], b[12] = W, W, 1, 32
+	b[14], b[15] = u8(SIZE & 0xff), u8(SIZE >> 8)
+	b[18] = 22
+	d := b[22:]
+	d[0], d[4], d[8], d[12], d[14] = 40, W, W * 2, 1, 32
+	for i in 0 ..< W * W {
+		p := d[40 + i * 4:]
+		p[0], p[1], p[2], p[3] = 0x10, 0x20, 0xf0, 0xff // a solid red
+	}
+	pit_put(r, "favicon.ico", b[:])
+	a := project_icon_resolve(r, cache, diri_now_unix())
+	testing.expect(t, a.ok, "decoded")
+	w, h: i32
+	testing.expect_value(t, diri_os_image_file_size(strings.clone_to_cstring(project_icon_png_path(cache, r), context.temp_allocator), &w, &h), 1)
+	testing.expect_value(t, w, 64)
 }

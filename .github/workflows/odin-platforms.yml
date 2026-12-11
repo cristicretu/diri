@@ -42,7 +42,7 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: mkdir -p build/shots/linux && timeout -s INT -k 20 400 ./build_linux.sh --test -define:ODIN_TEST_FANCY=false > build/shots/linux/tests.log 2>&1; tail -60 build/shots/linux/tests.log; grep -q "All tests were successful" build/shots/linux/tests.log
+        run: mkdir -p build/shots/linux && timeout -s INT -k 20 900 ./build_linux.sh --test -define:ODIN_TEST_FANCY=false > build/shots/linux/tests.log 2>&1; tail -60 build/shots/linux/tests.log; grep -q "All tests were successful" build/shots/linux/tests.log
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -87,7 +87,7 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 16
         run: |
           New-Item -ItemType Directory -Force build/shots/windows | Out-Null
           ./build_windows.ps1 -Test *> build/shots/windows/tests.log

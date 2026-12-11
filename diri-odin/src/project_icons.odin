@@ -525,7 +525,7 @@ project_icon_resolve :: proc(root, cache_dir: string, now_unix: i64) -> Project_
 	for c, i in cands {
 		if i >= 4 do break
 		ok: bool
-		when ODIN_OS == .Darwin {
+		when NATIVE_PLATFORM { // .svg only on macOS so far
 			if c.data != nil {
 				ok = diri_os_icon_bytes_to_png(raw_data(c.data), i32(len(c.data)), cpng) == 1
 			} else {

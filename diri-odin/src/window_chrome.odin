@@ -270,6 +270,7 @@ split_header_right_reserve :: proc(side: Sidebar_Side, sheet: Rect = {}, width: 
 
 @(test)
 test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // their buttons are tested below
 	inset := traffic_lights_inset()
 	testing.expect(t, inset >= 70.0, "headless fallback reserves the traffic lights")
 	// Right sidebar: the sheet starts at the window edge, so the header is pushed past the lights.
