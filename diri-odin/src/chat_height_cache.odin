@@ -21,6 +21,9 @@ Chat_Height_Cache :: struct {
 	entries:       [dynamic]Chat_Height_Entry,
 }
 
+// One per split pane: a chat in a split skips its off-screen messages the same way.
+g_split_h_cache: [MAX_SPLIT_PANES]Chat_Height_Cache
+
 chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_count: int) {
 	if string(c.thread_id_buf[:c.thread_id_len]) != thread_id {
 		clear(&c.entries)

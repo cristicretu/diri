@@ -7,20 +7,21 @@ import "core:strings"
 import "core:time"
 
 // ── Headless perf replay ─────────────────────────────────────────────────────
-// diri-odin --perf-replay <frames.jsonl> [--serial N] [--frames 240] [--png out.png] [--state state.json]
+// diri-odin --perf-replay <frames.jsonl> [--serial N] [--frames 240] [--png out.png] [--state state.json] [--layout layout.json]
 //
 // Rebuilds the recorded moment without a window: the snapshot state, active thread, window size,
 // zoom and scroll position, then feeds the same scroll events the user produced in the frames
 // leading up to the drop. Every frame runs the real app_frame through the real Metal text
 // pipeline; timings and per-phase costs are printed as JSON, and --png renders the dropped frame.
-// With no --serial it replays the worst drop in the file.
+// With no --serial it replays the worst drop in the file. --layout restores the splits saved in
+// that layout.json: a record doesn't say whether its chat was in one.
 
 Replay_Step :: struct {
 	dy, x, y: f32,
 }
 
 perf_replay_main :: proc(args: []string) -> int {
-	log_path, png_path, state_override := "", "", ""
+	log_path, png_path, state_override, layout_path := "", "", "", ""
 	want_serial: i64 = -1
 	extra_frames := 240
 	for i := 0; i < len(args); i += 1 {
@@ -35,10 +36,12 @@ perf_replay_main :: proc(args: []string) -> int {
 			if i + 1 < len(args) { i += 1; png_path = args[i] }
 		case "--state":
 			if i + 1 < len(args) { i += 1; state_override = args[i] }
+		case "--layout":
+			if i + 1 < len(args) { i += 1; layout_path = args[i] }
 		}
 	}
 	if len(log_path) == 0 {
-		fmt.eprintln("usage: diri-odin --perf-replay <frames.jsonl> [--serial N] [--frames 240] [--png out.png] [--state state.json]")
+		fmt.eprintln("usage: diri-odin --perf-replay <frames.jsonl> [--serial N] [--frames 240] [--png out.png] [--state state.json] [--layout layout.json]")
 		return 2
 	}
 
@@ -143,6 +146,14 @@ perf_replay_main :: proc(args: []string) -> int {
 	sync_app_from_daemon(&g_app)
 	g_app.onboarding.active = false
 	g_app.ui_zoom = zoom
+	if len(layout_path) > 0 {
+		ld, lerr := os.read_entire_file_from_path(layout_path, context.allocator)
+		if lerr != nil {
+			fmt.eprintf("perf-replay: cannot read %s\n", layout_path)
+			return 1
+		}
+		layout_restore_from_bytes(&g_app, ld)
+	}
 	if len(thread) > 0 {
 		for ai in 0 ..< g_app.agent_count {
 			if agent_id(&g_app.agents[ai]) == thread {

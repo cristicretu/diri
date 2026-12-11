@@ -6453,7 +6453,17 @@ app_frame :: proc "c" (
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
 					sel_ptr := is_foc ? &g_app.words_sel : nil
+					p_cache := &g_split_h_cache[pi]
+					chat_height_cache_bind(p_cache, p_live.id, len(p_live.messages))
 					for &m, mi in p_live.messages {
+						m_live := p_live.running && mi == len(p_live.messages) - 1
+						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
+						m_y := cy
+						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_vp) {
+							cy += ce.total_h
+							continue
+						}
+						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
 							tw := min(measure_text(m.text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
@@ -6471,8 +6481,7 @@ app_frame :: proc "c" (
 							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
 							cy += 20.0
 							if len(m.text) > 0 {
-								is_streaming_msg := p_live.running && (mi == len(p_live.messages) - 1)
-								cy += words_layout_or_draw_metal(&dl, m.text, is_streaming_msg, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
