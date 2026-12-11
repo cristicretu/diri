@@ -709,6 +709,16 @@ draw_sidebar_split_pill :: proc(
 	}
 	draw_rect(dl, r, bg, rad, bdr, 1.0)
 
+	if rename_active() { // session_rename.odin: the name gets the whole row
+		for pi in 0 ..< sp.pane_count {
+			ai := sp.panes[pi]
+			if split_is_draft(sp, pi) || ai < 0 || ai >= app.agent_count || !rename_is(&app.agents[ai]) do continue
+			draw_pane_icon(dl, app, ai, r.x + 16, r.y + r.h * 0.5, 12.0, true, th)
+			rename_draw(dl, app, r, r.x + 32, th)
+			return false
+		}
+	}
+
 	for pi in 0 ..< sp.pane_count {
 		ai := sp.panes[pi]
 		if split_is_draft(sp, pi) {

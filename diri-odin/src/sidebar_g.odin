@@ -1756,6 +1756,11 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		}
 	}
 
+	if lifted < 0.01 && rename_is(a) { // session_rename.odin
+		rename_draw(dl, app, r, tx, th)
+		return
+	}
+
 	// Right slot.
 	now := diri_now_unix()
 	right := r.x + r.w - 12

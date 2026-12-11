@@ -13,7 +13,6 @@ import "core:testing"
 @(private = "file") SC_W :: f32(1100)
 @(private = "file") SC_H :: f32(760)
 
-@(private = "file")
 g_sc: struct {
 	quads: [^]Quad,
 	qcap:  i32,
@@ -22,7 +21,6 @@ g_sc: struct {
 	png:   string,
 }
 
-@(private = "file")
 sc_frame :: proc(events: ..Event) {
 	dark: bool
 	ime: [4]f32
@@ -30,10 +28,8 @@ sc_frame :: proc(events: ..Event) {
 	_ = app_frame(raw_data(events), i32(len(events)), SC_W, SC_H, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
 }
 
-@(private = "file")
 sc_settle :: proc(n := 30) {for _ in 0 ..< n do sc_frame()}
 
-@(private = "file")
 sc_shot :: proc(name: string) {
 	if len(g_sc.png) == 0 do return
 	bg := g_sc.bg
@@ -42,14 +38,12 @@ sc_shot :: proc(name: string) {
 	_ = diri_os_headless_render_png(cp, g_sc.qc, SC_W, SC_H, &bg[0])
 }
 
-@(private = "file")
 sc_geom :: proc() -> Sidebar_Geom {
 	lay := compute_shell_layout(SC_W, SC_H, g_app.sidebar_side, g_app.sidebar_width, 1.0, 0.0)
 	return compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, SC_H, lay.sidebar_clip_r)
 }
 
 // Centre of the row of session `id`.
-@(private = "file")
 sc_at :: proc(id: string) -> (x, y: f32) {
 	sg := sc_geom()
 	r, _ := sidebar_find_agent_rect(&sg, find_agent_idx_by_id(&g_app, id))
@@ -57,7 +51,6 @@ sc_at :: proc(id: string) -> (x, y: f32) {
 }
 
 // Session ids listed in the sidebar, top to bottom, without their "s-".
-@(private = "file")
 sc_rows :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sg := sc_geom()
@@ -67,13 +60,11 @@ sc_rows :: proc() -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
 sc_open :: proc() -> string {
 	if g_app.active_agent < 0 do return ""
 	return agent_id(&g_app.agents[g_app.active_agent])[2:]
 }
 
-@(private = "file")
 sc_click :: proc(id: string, mods: u32 = 0) {
 	x, y := sc_at(id)
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
@@ -82,7 +73,6 @@ sc_click :: proc(id: string, mods: u32 = 0) {
 	sc_settle(3)
 }
 
-@(private = "file")
 sc_key :: proc(k: Key_Code, mods: u32 = 0) {
 	sc_frame(Event{kind = .Key_Down, key = k, mods = mods})
 	sc_settle(3)
@@ -105,7 +95,6 @@ sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 }
 
 // Starts over with sessions a..f in one project (a newest) and g, h in a second one; a is open.
-@(private = "file")
 sc_reset :: proc(t: ^testing.T, home: string) -> bool {
 	store_state_destroy(&g_app.client.state)
 	b := strings.builder_make(context.temp_allocator)

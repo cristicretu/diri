@@ -318,6 +318,11 @@ static void set_backing_scale(float sc) {
 
 float diri_os_pixel_scale(void) { return g_backing_scale; }
 
+// For textures the CPU fills or reads. Macs with an Intel or AMD GPU have no shared ones.
+static MTLStorageMode cpu_texture_mode(void) {
+    return [g_device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+}
+
 static void ensure_img_atlas(void) {
     if (g_img_tex || !g_device) return;
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -325,7 +330,7 @@ static void ensure_img_atlas(void) {
                                                                                   height:IMG_ATLAS_SIZE
                                                                                mipmapped:NO];
     itd.usage = MTLTextureUsageShaderRead;
-    itd.storageMode = MTLStorageModeShared;
+    itd.storageMode = cpu_texture_mode();
     g_img_tex = [g_device newTextureWithDescriptor:itd];
 }
 
@@ -1274,6 +1279,7 @@ static int32_t translate_key(unsigned short kc) {
         case 29: case 82: return DIRI_KEY_0;
         case 35: return DIRI_KEY_P;
         case 2: return DIRI_KEY_D;
+        case 15: return DIRI_KEY_R;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -2357,7 +2363,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModeShared;
+        td.storageMode = cpu_texture_mode();
         id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
         if (!tex) return false;
         // Opaque backdrop stands in for the window's NSVisualEffectView glass.
@@ -2367,6 +2373,11 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         if (g_headless_glass) clear = MTLClearColorMake(r * a, g * a, b * a, a);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode_frame(cb, tex, clear, quad_count, logical_w, logical_h, sc);
+        if (td.storageMode == MTLStorageModeManaged) { // bring the GPU's pixels back for getBytes
+            id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+            [be synchronizeResource:tex];
+            [be endEncoding];
+        }
         [cb commit];
         [cb waitUntilCompleted];
 
@@ -2436,7 +2447,7 @@ static void setup_metal(void) {
                                                                                  height:ATLAS_SIZE
                                                                               mipmapped:NO];
     td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
+    td.storageMode = cpu_texture_mode();
     g_atlas_tex = [g_device newTextureWithDescriptor:td];
     atlas_init_empty();
 
@@ -2451,7 +2462,7 @@ static void setup_metal(void) {
                                                                                   height:1
                                                                                mipmapped:NO];
     ptd.usage = MTLTextureUsageShaderRead;
-    ptd.storageMode = MTLStorageModeShared;
+    ptd.storageMode = cpu_texture_mode();
     g_img_placeholder_tex = [g_device newTextureWithDescriptor:ptd];
 
     MTLSamplerDescriptor *isd = [[MTLSamplerDescriptor alloc] init];
@@ -2956,7 +2967,7 @@ void diri_os_snapshot_upload(int32_t owner, CGImageRef img) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                   width:w height:h mipmapped:NO];
     td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
+    td.storageMode = cpu_texture_mode();
     id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
     if (tex) {
         [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
@@ -4121,6 +4132,25 @@ static void position_traffic_lights(NSWindow *win) {
     }
 }
 
+static __weak NSView *g_focus_back;
+
+void diri_os_focus_take(void) {
+    DiriMetalView *v = g_active_view;
+    if (!v || !v.window) return;
+    NSResponder *fr = v.window.firstResponder;
+    if (fr == v) return;
+    g_focus_back = [fr isKindOfClass:[NSView class]] ? (NSView *)fr : nil;
+    [v.window makeFirstResponder:v];
+}
+
+void diri_os_focus_return(void) {
+    NSView *back = g_focus_back;
+    g_focus_back = nil;
+    DiriMetalView *v = g_active_view;
+    if (back && v && back.window == v.window && v.window.firstResponder == v && !back.hiddenOrHasHiddenAncestor)
+        [back.window makeFirstResponder:back];
+}
+
 static void show_and_focus_main_window(void) {
     if (!g_main_window) return;
     if (g_main_window.isMiniaturized) {
@@ -4309,6 +4339,7 @@ static void setup_menu(NSString *app_name) {
     add_key_menu_item(file_menu, @"New Launchpad", @"n", NSEventModifierFlagCommand, DIRI_KEY_N, 8);
     add_key_menu_item(file_menu, @"New Terminal", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
     [file_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(file_menu, @"Rename Session", @"r", NSEventModifierFlagCommand, DIRI_KEY_R, 8);
     add_key_menu_item(file_menu, @"Close Tab", @"w", NSEventModifierFlagCommand, DIRI_KEY_W, 8);
     add_key_menu_item(file_menu, @"Reopen Closed Tab", @"t",
                       NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_T, 8 | 1);

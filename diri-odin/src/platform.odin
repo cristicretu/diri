@@ -82,6 +82,7 @@ Key_Code :: enum i32 {
 	D         = 43,
 	Page_Up   = 45,
 	Page_Down = 46,
+	R         = 47,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 
@@ -339,6 +340,9 @@ when NATIVE_PLATFORM {
 		diri_os_browser_navigate        :: proc(slot: i32, url: cstring) ---
 		diri_os_browser_reload          :: proc(slot: i32) ---
 		diri_os_browser_stop            :: proc(slot: i32) ---
+		diri_os_browser_take_link       :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_focus_take              :: proc() ---
+		diri_os_focus_return            :: proc() ---
 		diri_os_browser_go_back         :: proc(slot: i32) ---
 		diri_os_browser_go_forward      :: proc(slot: i32) ---
 		diri_os_browser_set_frame       :: proc(slot: i32, x, y, w, h: f32, visible: bool) ---

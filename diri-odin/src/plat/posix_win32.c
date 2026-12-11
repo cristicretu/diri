@@ -199,7 +199,7 @@ typedef struct { int32_t fd; int16_t events, revents; } PxPoll;
 enum { P_IN = 1, P_PRI = 2, P_OUT = 4, P_ERR = 8, P_HUP = 16, P_NVAL = 32 };
 
 int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
-    WSAPOLLFD small[64], *w = n <= 64 ? small : malloc(n * sizeof *w);
+    WSAPOLLFD buf_small[64], *w = n <= 64 ? buf_small : malloc(n * sizeof *w);
     uint32_t at_small[64], *at = n <= 64 ? at_small : malloc(n * sizeof *at);
     uint32_t socks = 0, others = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -245,7 +245,7 @@ int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
         } else if (!hits) Sleep(wait < 0 ? INFINITE : (DWORD)wait);
         if (hits || !others || (timeout_ms >= 0 && GetTickCount64() >= end)) break;
     }
-    if (w != small) free(w);
+    if (w != buf_small) free(w);
     if (at != at_small) free(at);
     return hits;
 }

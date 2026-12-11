@@ -174,6 +174,10 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "src", diff_view_tid())
 		fmt.sbprintf(sb, `,"scope":%d`, int(g_dv.scope))
 	}
+	if a.named && a.kind != .Chat {
+		strings.write_string(sb, `,"named":true`)
+		if a.kind != .Terminal do write_kv(sb, "title", string(a.title_buf[:a.title_len]))
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -386,6 +390,7 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
 	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
 	a.title_len = copy(a.title_buf[:], title)
+	a.named = json_obj_bool(o, "named", false)
 	a.term_resume_len = copy(a.term_resume_buf[:], resume)
 	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
@@ -448,6 +453,13 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		}
 	case "diff":
 		id = make_diff(app, o)
+	}
+	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "diff") && json_obj_bool(o, "named", false) {
+		if i := find_agent_idx_by_id(app, id); i >= 0 {
+			a := &app.agents[i]
+			a.title_len = set_buf(a.title_buf[:], json_obj_str(o, "title", ""))
+			a.named = a.title_len > 0
+		}
 	}
 	return
 }

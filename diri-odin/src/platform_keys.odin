@@ -30,7 +30,9 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 				#partial switch ev.key {
 				case .Num_0, .Num_1 ..= .Num_9, .Comma, .Equal, .Minus: // no program listens for these
 					ev.mods = ev.mods &~ MOD_CTRL | MOD_CMD
-				case .Left, .Right, .Up, .Down, .Home, .End, .Page_Up, .Page_Down, .Backspace, .Delete, .Enter, .Escape, .Space:
+				case .Up, .Down: // the session before and after
+					if ev.mods & MOD_SHIFT != 0 do ev.mods = ev.mods &~ (MOD_CTRL | MOD_SHIFT) | MOD_CMD
+				case .Left, .Right, .Home, .End, .Page_Up, .Page_Down, .Backspace, .Delete, .Enter, .Escape, .Space:
 				case:
 					if ev.mods & MOD_SHIFT != 0 do ev.mods = ev.mods &~ (MOD_CTRL | MOD_SHIFT) | MOD_CMD
 				}
@@ -39,12 +41,6 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 			#partial switch ev.key {
 			case .Left, .Right, .Backspace, .Delete:
 				ev.mods = ev.mods &~ MOD_CTRL | MOD_ALT
-			case .Home:
-				ev.key = .Up
-				ev.mods = ev.mods &~ MOD_CTRL | MOD_CMD
-			case .End:
-				ev.key = .Down
-				ev.mods = ev.mods &~ MOD_CTRL | MOD_CMD
 			case:
 				ev.mods = ev.mods &~ MOD_CTRL | MOD_CMD
 			}
@@ -106,13 +102,18 @@ test_platform_keys_map :: proc(t: ^testing.T) {
 	testing.expect_value(t, one(.L, MOD_CTRL | MOD_SHIFT, false), K{.L, MOD_CMD | MOD_SHIFT})
 	testing.expect_value(t, one(.Left, MOD_CTRL | MOD_SHIFT, false), K{.Left, MOD_ALT | MOD_SHIFT})
 	testing.expect_value(t, one(.Backspace, MOD_CTRL, false), K{.Backspace, MOD_ALT})
-	testing.expect_value(t, one(.Home, MOD_CTRL, false), K{.Up, MOD_CMD})
+	testing.expect_value(t, one(.Home, MOD_CTRL, false), K{.Home, MOD_CMD})
+	testing.expect_value(t, one(.Up, MOD_CTRL, false), K{.Up, MOD_CMD})
+	testing.expect_value(t, one(.R, MOD_CTRL, false), K{.R, MOD_CMD})
 	// In a terminal: the program's Ctrl keys reach it, Ctrl+Shift is the app's.
 	testing.expect_value(t, one(.C, MOD_CTRL, true), K{.C, MOD_CTRL})
 	testing.expect_value(t, one(.W, MOD_CTRL, true), K{.W, MOD_CTRL})
 	testing.expect_value(t, one(.C, MOD_CTRL | MOD_SHIFT, true), K{.C, MOD_CMD})
 	testing.expect_value(t, one(.Num_2, MOD_CTRL, true), K{.Num_2, MOD_CMD})
 	testing.expect_value(t, one(.Left, MOD_CTRL, true), K{.Left, MOD_CTRL})
+	testing.expect_value(t, one(.Up, MOD_CTRL, true), K{.Up, MOD_CTRL})
+	testing.expect_value(t, one(.Up, MOD_CTRL | MOD_SHIFT, true), K{.Up, MOD_CMD})
+	testing.expect_value(t, one(.R, MOD_CTRL | MOD_SHIFT, true), K{.R, MOD_CMD})
 	// AltGr types characters; it arrives as Ctrl+Alt.
 	testing.expect_value(t, one(.Unknown, MOD_CTRL | MOD_ALT, false), K{.Unknown, MOD_CTRL | MOD_ALT})
 }
@@ -123,6 +124,7 @@ test_key_label_other :: proc(t: ^testing.T) {
 	testing.expect_value(t, key_label_other("⌘⇧↵", false), "Ctrl+Shift+Enter")
 	testing.expect_value(t, key_label_other("⌘T / ⌘N", false), "Ctrl+T / Ctrl+N")
 	testing.expect_value(t, key_label_other("⌘1–9 · ⌘[ ]", false), "Ctrl+1–9 · Ctrl+[ ]")
+	testing.expect_value(t, key_label_other("⌘↑ ⌘↓ · ⌘1–9", false), "Ctrl+↑ Ctrl+↓ · Ctrl+1–9")
 	testing.expect_value(t, key_label_other("Esc", false), "Esc")
 	testing.expect_value(t, key_label_other("⌘B", true), "Ctrl+Shift+B")
 	testing.expect_value(t, key_label_other("⌘,", true), "Ctrl+,")

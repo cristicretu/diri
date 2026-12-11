@@ -327,6 +327,7 @@ static int32_t key_from_vk(WPARAM vk, uint32_t ch) {
     case 'L': return DIRI_KEY_L;
     case 'N': return DIRI_KEY_N;
     case 'P': return DIRI_KEY_P;
+    case 'R': return DIRI_KEY_R;
     case 'T': return DIRI_KEY_T;
     case 'V': return DIRI_KEY_V;
     case 'W': return DIRI_KEY_W;
@@ -575,7 +576,11 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: g_press_drag = false; mouse_at(DIRI_EV_MOUSE_UP, lp, 0); ReleaseCapture(); return 0;
     case WM_RBUTTONDOWN: mouse_at(DIRI_EV_RIGHT_MOUSE_DOWN, lp, 1); return 0;
     case WM_MBUTTONDOWN: g_mid = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; return 0;
-    case WM_MBUTTONUP: if (abs(GET_X_LPARAM(lp) - g_mid.x) < 5 && abs(GET_Y_LPARAM(lp) - g_mid.y) < 5) mouse_at(DIRI_EV_MIDDLE_CLICK, lp, 1); return 0;
+    case WM_MBUTTONUP: {
+        float slop = 6 * diri_os_pixel_scale();
+        if (fabsf((float)(GET_X_LPARAM(lp) - g_mid.x)) <= slop && fabsf((float)(GET_Y_LPARAM(lp) - g_mid.y)) <= slop) mouse_at(DIRI_EV_MIDDLE_CLICK, lp, 1);
+        return 0;
+    }
     case WM_MOUSEMOVE:
         if (!g_tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, hwnd, 0}; g_tracking = TrackMouseEvent(&t) != 0; plat_caption_state(0, -1); }
         if (g_press_drag && (wp & MK_LBUTTON) && (abs(GET_X_LPARAM(lp) - g_press.x) > 3 || abs(GET_Y_LPARAM(lp) - g_press.y) > 3)) {

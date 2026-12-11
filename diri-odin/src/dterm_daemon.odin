@@ -658,6 +658,7 @@ dt_apply_meta :: proc(t: ^Dterm, js: string) {
 	if m := json_obj_str(o, "meta", ""); len(m) > 0 {
 		delete(t.meta)
 		t.meta = strings.clone(m)
+		fam_touch()
 	}
 	if r := json_obj_str(o, "resume", ""); len(r) > 0 && r != t.resume {
 		delete(t.resume)

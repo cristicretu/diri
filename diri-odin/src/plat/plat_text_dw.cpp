@@ -116,7 +116,7 @@ struct Collect final : IDWriteTextRenderer {
 };
 
 extern "C" int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width) {
-    wchar_t small[512], *w = small;
+    wchar_t few[512], *w = few;
     *width = 0;
     if (len > 512) w = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)len);
     int n = w ? MultiByteToWideChar(CP_UTF8, 0, s, len, w, len > 512 ? len : 512) : 0;
@@ -137,7 +137,7 @@ extern "C" int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style
         l->Release();
     }
     plat_unlock(&g_mu);
-    if (w != small) free(w);
+    if (w != few) free(w);
     return c.n;
 }
 

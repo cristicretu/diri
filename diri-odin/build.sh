@@ -4,6 +4,23 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
 
+# The Macs this build runs on: the one building it, or both (scripts/package_beta.sh).
+archs="${DIRI_ARCHS:-$(uname -m)}"
+arch_flags=()
+for a in ${archs}; do
+    case "${a}" in
+        arm64|x86_64) arch_flags+=(-arch "${a}") ;;
+        *) echo "DIRI_ARCHS: unknown '${a}' (arm64, x86_64)" >&2; exit 1 ;;
+    esac
+done
+export DIRI_ARCHS="${archs}" # cua/build.sh
+odin_arch() { [[ "$1" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64; }
+has_archs() { # file
+    local have a
+    have=" $(lipo -archs "$1" 2>/dev/null) "
+    for a in ${archs}; do [[ "${have}" == *" ${a} "* ]] || return 1; done
+}
+
 t0=$(python3 -c 'import time; print(time.time())')
 
 # AOT-compile shader.metal -> precompiled metallib only when shader.metal changes
@@ -28,22 +45,22 @@ open("build/wave_src.h", "w").write(f"static const unsigned char DIRI_WAVE_METAL
 '
 fi
 
-if [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge_test.m -o build/sparkle_bridge_test.o # only tests link it
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/integration_bridge.m -o build/integration_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
-    clang -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/phone_posix.c -o build/phone_posix.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
-    clang -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/wave_bridge.m -o build/wave_bridge.o
+if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge_test.m -o build/sparkle_bridge_test.o # only tests link it
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/integration_bridge.m -o build/integration_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/phone_posix.c -o build/phone_posix.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/wave_bridge.m -o build/wave_bridge.o
     rm -f src/platform_macos.a build/platform_macos.a
-    ar rcs src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
+    libtool -static -o src/platform_macos.a build/platform_macos.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 
@@ -72,13 +89,22 @@ done
 # "g" prefix: an all-digit or NNNeN sha (7852280e1) would otherwise parse as a number in -define.
 build_tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
-    -minimum-os-version:14.0 \
-    -out:build/diri-odin \
-    -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
-
-# Crash symbols, kept by UUID and stripped from what ships.
-if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh build/diri-odin; fi
+# One executable per kind of Mac, its symbols taken out, then joined.
+slices=()
+for a in ${archs}; do
+    slice="build/bin/${a}/diri-odin"
+    mkdir -p "build/bin/${a}"
+    odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
+        "-target:$(odin_arch "${a}")" \
+        -minimum-os-version:14.0 \
+        -out:"${slice}" \
+        -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
+    # Crash symbols, kept by UUID and stripped from what ships.
+    if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh "${slice}"; fi
+    slices+=("${slice}")
+done
+rm -f build/diri-odin
+if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" build/diri-odin; else lipo -create "${slices[@]}" -output build/diri-odin; fi
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
 if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
@@ -86,7 +112,7 @@ if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto \( -name '*.o
 fi
 
 # Native Odin Computer Use engine (cua/build.sh): rebuilt when its sources change; bundled into the app.
-if [[ ! -f build/cua/diri-cua ]] || [[ -n "$(find cua/src cua/shims -type f -newer build/cua/diri-cua 2>/dev/null)" ]]; then
+if ! has_archs build/cua/diri-cua || [[ -n "$(find cua/src cua/shims -type f -newer build/cua/diri-cua 2>/dev/null)" ]]; then
     if [[ "${build_app}" -eq 1 ]]; then
         cua/build.sh --release
     else

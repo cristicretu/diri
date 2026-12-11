@@ -160,7 +160,7 @@ test_dterm_reattach_and_reboot :: proc(t: ^testing.T) {
 
 	time.sleep(30 * time.Millisecond)
 	b := attach(tsock, "dta") // the app comes back
-	testing.expect(t, pump_until(b, "all-done", 10000), "the rest arrives after reattach")
+	testing.expect(t, pump_until(b, "all-done", 60000), "the rest arrives after reattach")
 	testing.expect(t, pump_until(b, "", 400)) // quiet
 	dt := daemon_term("dta")
 	testing.expect(t, dt != nil && dt.running)

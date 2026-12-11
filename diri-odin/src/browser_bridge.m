@@ -203,6 +203,27 @@ static void browser_slot_attach_to_host(BrowserSlot *bs) {
     }
 }
 
+static NSMutableArray<NSString *> *g_links;
+
+static void browser_queue_link(NSString *url) {
+    if (!g_links) g_links = [NSMutableArray array];
+    if (url.length == 0 || g_links.count >= 8) return;
+    [g_links addObject:url];
+    diri_os_request_render();
+}
+
+int32_t diri_os_browser_take_link(char *out, int32_t cap) {
+    while (g_links.count > 0) {
+        NSString *u = g_links.firstObject;
+        [g_links removeObjectAtIndex:0];
+        NSUInteger n = [u lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (n == 0 || n > (NSUInteger)cap) continue;
+        memcpy(out, u.UTF8String, n);
+        return (int32_t)n;
+    }
+    return 0;
+}
+
 @interface DiriBrowserDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, assign) int32_t slotIndex;
 @end
@@ -311,6 +332,31 @@ static void browser_slot_attach_to_host(BrowserSlot *bs) {
         g_browser_slots[s].state.is_loading = false;
         diri_os_request_render();
     }
+}
+
+// A middle-click or ⌘-click on a link opens it in its own tab (browser_links_tick). Everything else does
+// what WebKit does without this method.
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)action
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    (void)webView;
+    NSURL *url = action.request.URL;
+    NSString *scheme = url.scheme.lowercaseString;
+    bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+    // WebKit numbers the buttons as bits: 1 left, 2 right, 4 middle.
+    bool own_tab = action.navigationType == WKNavigationTypeLinkActivated &&
+                   (action.buttonNumber == 4 || (action.modifierFlags & NSEventModifierFlagCommand));
+    if (web && own_tab) {
+        browser_queue_link(url.absoluteString);
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    if (!action.targetFrame || !url || action.shouldPerformDownload || [NSURLConnection canHandleRequest:action.request]) {
+        decisionHandler(WKNavigationActionPolicyAllow);
+        return;
+    }
+    if (!url.isFileURL) [[NSWorkspace sharedWorkspace] openURL:url];
+    decisionHandler(WKNavigationActionPolicyCancel);
 }
 
 // Handle target="_blank" and window.open() by loading in the same tab instead of silently dropping!

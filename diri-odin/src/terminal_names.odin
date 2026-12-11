@@ -736,7 +736,22 @@ term_names_sync_row :: proc(app: ^App_State, ai: int, a: ^Agent_Thread, ts: ^Ter
 	fg.synced_gen = fg.gen
 	fg.synced_title = fg.title_set_sec
 
-	lbl: string
+	lbl := term_row_label(a, ts)
+	if a.named do return // session_rename.odin: the person's own name stays
+	if diri1_title_hold(a) do return // diri1_import_rest.odin: Diri 1.0's title stays
+	if len(lbl) == 0 && a.title_len == 0 do lbl = tui_agent_display_name(ts.agent_kind)
+	if len(lbl) == 0 do return
+	if lbl == string(a.title_buf[:a.title_len]) do return
+	tn := min(len(lbl), len(a.title_buf))
+	for tn > 0 && !utf8.valid_string(lbl[:tn]) do tn -= 1
+	copy(a.title_buf[:tn], lbl[:tn])
+	a.title_len = tn
+	a.has_key = false
+}
+
+// The label the program in the terminal gives its row, "" when there is none yet. Sets the row's icon.
+term_row_label :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> (lbl: string) {
+	fg := &ts.tn
 	if fg.valid {
 		cwd := term_osc_cwd(ts)
 		if len(cwd) == 0 do cwd = string(fg.cwd_buf[:fg.cwd_len])
@@ -752,15 +767,7 @@ term_names_sync_row :: proc(app: ^App_State, ai: int, a: ^Agent_Thread, ts: ^Ter
 		lbl = term_title_clean(term_osc_title(ts))
 		if ts.agent_kind == .Shell do lbl = ""
 	}
-	if diri1_title_hold(a) do return // diri1_import_rest.odin: Diri 1.0's title stays
-	if len(lbl) == 0 && a.title_len == 0 do lbl = tui_agent_display_name(ts.agent_kind)
-	if len(lbl) == 0 do return
-	if lbl == string(a.title_buf[:a.title_len]) do return
-	tn := min(len(lbl), len(a.title_buf))
-	for tn > 0 && !utf8.valid_string(lbl[:tn]) do tn -= 1
-	copy(a.title_buf[:tn], lbl[:tn])
-	a.title_len = tn
-	a.has_key = false
+	return strings.clone(lbl, context.temp_allocator) // it may point into p
 }
 
 // ── Icons ───────────────────────────────────────────────────────────────────

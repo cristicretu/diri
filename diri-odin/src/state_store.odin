@@ -210,6 +210,7 @@ Store_Thread :: struct {
 	running:                 bool,
 	pinned:                  bool,
 	archived:                bool,
+	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
 	last_error:              string,
 	updated_at:              i64,
 	parent_synced_msg_count: int,
@@ -587,6 +588,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, t.pinned ? "true" : "false")
 		strings.write_string(sb, ",\"archived\":")
 		strings.write_string(sb, t.archived ? "true" : "false")
+		if t.named do strings.write_string(sb, ",\"named\":true")
 		strings.write_string(sb, ",\"last_error\":")
 		json_write_str(sb, t.last_error)
 		fmt.sbprintf(sb, ",\"updated_at\":%d", t.updated_at)
@@ -884,6 +886,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						live_from     = json_obj_int(tobj, "live_from", -1),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
+						named         = json_obj_bool(tobj, "named", false),
 						last_error              = strings.clone(json_obj_str(tobj, "last_error", "")),
 						updated_at              = json_obj_i64(tobj, "updated_at", 0),
 						parent_synced_msg_count = json_obj_int(tobj, "parent_synced_msg_count", 0),

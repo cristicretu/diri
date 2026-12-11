@@ -591,7 +591,7 @@ d1_rows_sync :: proc(app: ^App_State) {
 		if r.pinned != a.pinned do r.pinned, ch = a.pinned, true
 		if t := string(a.title_buf[:a.title_len]); len(t) > 0 && t != r.title && t != d1_one_line(r.title) {
 			ch |= d1_set(&r.title, t)
-			r.titled = a.title_from_diri1
+			r.titled = a.title_from_diri1 || a.named
 		}
 		if len(r.host) == 0 {
 			if !r.opened && (a.dterm_id_len > 0 || a.term_slot >= 0) do r.opened, ch = true, true

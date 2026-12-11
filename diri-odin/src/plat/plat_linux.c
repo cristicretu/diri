@@ -646,7 +646,7 @@ void win_notify(const char *title, const char *body, const char *thread_id) {
 static int32_t key_from_sym(KeySym s) {
     if (s >= XK_a && s <= XK_z) {
         static const int8_t t[26] = {['a' - 'a'] = DIRI_KEY_A, ['b' - 'a'] = DIRI_KEY_B, ['c' - 'a'] = DIRI_KEY_C, ['d' - 'a'] = DIRI_KEY_D, ['j' - 'a'] = DIRI_KEY_J,
-            ['k' - 'a'] = DIRI_KEY_K, ['l' - 'a'] = DIRI_KEY_L, ['n' - 'a'] = DIRI_KEY_N, ['p' - 'a'] = DIRI_KEY_P, ['t' - 'a'] = DIRI_KEY_T,
+            ['k' - 'a'] = DIRI_KEY_K, ['l' - 'a'] = DIRI_KEY_L, ['n' - 'a'] = DIRI_KEY_N, ['p' - 'a'] = DIRI_KEY_P, ['r' - 'a'] = DIRI_KEY_R, ['t' - 'a'] = DIRI_KEY_T,
             ['v' - 'a'] = DIRI_KEY_V, ['w' - 'a'] = DIRI_KEY_W, ['x' - 'a'] = DIRI_KEY_X, ['z' - 'a'] = DIRI_KEY_Z};
         return t[s - XK_a];
     }
@@ -853,7 +853,7 @@ static void button_release(XButtonEvent *b) {
         }
         g_press_drag = false;
         mouse_event(DIRI_EV_MOUSE_UP, b->x, b->y, b->state, 0);
-    } else if (b->button == 2 && abs(b->x - g_press_x) < 5 && abs(b->y - g_press_y) < 5) {
+    } else if (b->button == 2 && fabsf((float)(b->x - g_press_x)) <= 6 * s && fabsf((float)(b->y - g_press_y)) <= 6 * s) {
         mouse_event(DIRI_EV_MIDDLE_CLICK, b->x, b->y, b->state, 1);
     }
 }

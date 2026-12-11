@@ -65,6 +65,9 @@ void diri_os_browser_set_frame(int32_t s, float x, float y, float w, float h, bo
 void diri_os_browser_hide_all(void) {}
 void diri_os_browser_hide_all_except(int32_t a, int32_t b, int32_t c, int32_t d) { (void)a; (void)b; (void)c; (void)d; }
 bool diri_os_browser_get_state(int32_t s, DiriBrowserState *out) { (void)s; (void)out; return false; }
+int32_t diri_os_browser_take_link(char *out, int32_t cap) { (void)out; (void)cap; return 0; }
+void diri_os_focus_take(void) {} // no web page can have the keys
+void diri_os_focus_return(void) {}
 int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
 int32_t diri_os_favicon_request(int32_t s, const char *key) { (void)s; (void)key; return -1; }
 int32_t diri_os_favicon_poll(int32_t r) { (void)r; return -1; }

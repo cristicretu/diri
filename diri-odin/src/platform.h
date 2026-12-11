@@ -82,6 +82,7 @@ enum {
     DIRI_KEY_D = 43,
     DIRI_KEY_PAGE_UP = 45,
     DIRI_KEY_PAGE_DOWN = 46,
+    DIRI_KEY_R = 47,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
 };
 
@@ -442,6 +443,11 @@ void    diri_os_browser_destroy(int32_t slot);
 void    diri_os_browser_navigate(int32_t slot, const char *url);
 void    diri_os_browser_reload(int32_t slot);
 void    diri_os_browser_stop(int32_t slot);
+// Next link middle-clicked (or ⌘-clicked) in a web page, 0 when there is none.
+int32_t diri_os_browser_take_link(char *out, int32_t cap);
+// Typing goes to the app's own view until focus_return, which gives it back to the web page that had it.
+void    diri_os_focus_take(void);
+void    diri_os_focus_return(void);
 void    diri_os_browser_go_back(int32_t slot);
 void    diri_os_browser_go_forward(int32_t slot);
 void    diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);
