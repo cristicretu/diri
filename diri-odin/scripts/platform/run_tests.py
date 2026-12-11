@@ -39,6 +39,15 @@ def ok(code, out):
     return False
 
 
+import time
+for probe in (["-help"], ["-tests:test_agent_events_parse"]):  # how long the program takes to start, and to run one quick test
+    t0 = time.time()
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen([binary] + probe, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+        try: code = p.wait(30)
+        except subprocess.TimeoutExpired: code = None; p.kill(); p.wait()
+        out.seek(0)
+        print("probe %s: exit %s after %.1f s; %s" % (probe[0], code, time.time() - t0, out.read().decode("utf-8", "replace")[-400:].replace("\n", " | ")), flush=True)
 passed, failed, stuck = 0, [], []
 for i in range(0, len(names), 60):
     group = names[i:i + 60]
