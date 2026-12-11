@@ -875,6 +875,7 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt, turn_key)
+		if spec.provider == .Claude do _ = live_claude_ask_commands(&d.jobs[len(d.jobs) - 1]) // the "/" menu (agent_commands.odin)
 	}
 }
 
@@ -1748,6 +1749,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
 		phone_daemon_op(d, client_fd, op, obj)
+
+	case "commands_get": // agent_commands.odin
+		cmd_daemon_get(d, client_fd, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)

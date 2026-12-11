@@ -10,6 +10,7 @@
 #   limit      the usage-limit error, then a failed turn
 #   ask        asks with request_user_input_async (questions on the agentMessage item)
 #   anything else  replies with that text
+# skills/list offers one skill, "tidy"; a turn that carries a skill item replies "+skill:<name>".
 # thread/resume knows "thr-1" (a thread it started) and "exec-0001" (an old `codex exec` session);
 # any other id is refused, like a thread whose rollout is gone.
 import json
@@ -213,10 +214,15 @@ def handle(m):
             send({"id": mid, "result": thread_obj(tid)})
         else:
             send({"id": mid, "error": {"code": -32600, "message": "no rollout found for thread id " + str(tid)}})
+    elif method == "skills/list":
+        cwd = (p.get("cwds") or ["/tmp"])[0]
+        send({"id": mid, "result": {"data": [{"cwd": cwd, "errors": [], "skills": [
+            {"name": "tidy", "description": "Tidy up imports", "path": cwd + "/.codex/skills/tidy/SKILL.md", "scope": "repo", "enabled": True}]}]}})
     elif method == "turn/start":
         text = p["input"][0]["text"]
+        skills = [i["name"] for i in p["input"][1:] if i.get("type") == "skill"]
         send({"id": mid, "result": {"turn": {"id": "turn-%d" % (state["turn"] + 1), "items": [], "status": "inProgress"}}})
-        run_turn(text)
+        run_turn(text + "".join(" +skill:" + n for n in skills))
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": "unexpected " + method}})
 
