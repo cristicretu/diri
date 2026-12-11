@@ -24,6 +24,7 @@ pub mod control;
 pub mod find;
 pub mod frames;
 pub mod grid;
+pub mod hand_back;
 pub mod hosts;
 pub mod include;
 pub mod inline_image;

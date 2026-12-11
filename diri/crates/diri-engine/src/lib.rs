@@ -51,6 +51,7 @@ pub mod find_history;
 pub mod git;
 pub mod global_search;
 pub mod governor;
+pub mod hand_back;
 pub mod history;
 pub mod history_swap;
 pub mod holder;

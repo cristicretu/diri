@@ -327,7 +327,10 @@ fn ensure_daemon_running_with_cancellation(
                     return StartupOutcome::EngineExpected;
                 }
             };
-            if !daemon_needs_refresh(&hello, &expected_hash) {
+            // Coming back from Diri 2, the Engine that kept the agents alive
+            // meanwhile is still the one running; a new one takes in the rest.
+            let handed_back = hand_back_is_pending();
+            if !handed_back && !daemon_needs_refresh(&hello, &expected_hash) {
                 return StartupOutcome::EngineExpected;
             }
             eprintln!(
@@ -504,6 +507,15 @@ fn release_daemon_if_idle(socket_path: &Path) {
         }
         std::thread::sleep(STARTUP_RELEASE_RETRY);
     }
+}
+
+fn hand_back_is_pending() -> bool {
+    let Some(home) = diri_platform::home_dir() else {
+        return false;
+    };
+    diri_proto::hand_back::source_dir(&home).is_some_and(|dir| {
+        diri_proto::hand_back::is_pending(&dir, &DirijorPaths::state_dir(&home))
+    })
 }
 
 fn daemon_needs_refresh(hello: &HelloResult, expected_hash: &str) -> bool {
