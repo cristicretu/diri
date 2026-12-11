@@ -31,6 +31,7 @@ Edit_Surface :: enum u8 {
 	Composer,
 	Cmd_Palette,
 	Project_Filter, // the new-chat project menu (project_picker.odin)
+	Schedule,      // a field of the schedule editor (sched_editor.odin)
 	Ask_Other,
 	Approval_Edit,
 	Browser_URL,
@@ -53,6 +54,8 @@ Edit_Focus_Facts :: struct {
 	browser_editing_url: bool,
 	is_diff:             bool,
 	diff_editing:        bool,
+	sched_page:          bool, // the Scheduled page fills the workspace
+	sched_field:         bool, // and one of its text fields has the keyboard
 }
 
 // Per-frame view of the active pane, passed from app_frame.
@@ -84,7 +87,8 @@ edit_cmd_from_key :: proc(key: Key_Code, mods: u32) -> Edit_Cmd {
 edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.cmd_menu_open && f.focused_id == ID_CMD_INPUT do return .Cmd_Palette
 	if f.overlay_count > 0 && f.focused_id == ID_PROJECT_FILTER do return .Project_Filter
-	if f.overlay_count > 0 do return .None
+	if f.sched_field do return .Schedule // also under its own calendar or list of times
+	if f.overlay_count > 0 || f.sched_page do return .None
 	if f.focused_id == ID_ASK_OTHER_INPUT do return .Ask_Other
 	if f.approval_editing do return .Approval_Edit
 	if f.is_diff do return f.diff_editing ? .Diff_Comment : .Diff
@@ -104,6 +108,8 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 		is_note          = env.is_note,
 		is_browser       = env.is_browser,
 	}
+	f.sched_page = sched_page_active(app)
+	f.sched_field = f.sched_page && sched_ed_takes_text(app)
 	if env.is_browser {
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do f.browser_editing_url = bt.editing_url
 	}
@@ -171,8 +177,9 @@ snap_take :: proc(f: ^Text_Field) -> Field_Snap {
 
 @(private = "file")
 snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
-	n := min(len(s.text), len(f.buf))
-	copy(f.buf[:n], s.text[:n])
+	b := field_bytes(f)
+	n := min(len(s.text), len(b))
+	copy(b[:n], s.text[:n])
 	f.len = n
 	f.cursor = clamp(s.cursor, 0, n)
 	f.sel_anchor = -1
@@ -335,8 +342,9 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		_ = field_delete_selection(f)
 		return true, true
 	case .Paste:
-		buf: [4096]u8
-		n := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
+		small: [4096]u8
+		buf := len(f.ext) > 0 ? make([]u8, len(f.ext), context.temp_allocator) : small[:]
+		n := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
 		if n <= 0 do return true, false
 		return true, field_append_text(f, string(buf[:n]), allow_newlines)
 	case .Select_All:
@@ -363,6 +371,7 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	case .Composer:      return &app.composer_field, i64(app.active_agent), true
 	case .Cmd_Palette:   return &app.cmd_field, 0, false
 	case .Project_Filter: return &g_pp.field, 0, false
+	case .Schedule:      return sched_ed_focus_field()
 	case .Ask_Other:     return &app.ask_q.other_field, 0, false
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:

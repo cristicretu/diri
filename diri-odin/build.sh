@@ -102,6 +102,10 @@ if [[ "${build_app}" -eq 1 ]]; then
     rm -rf "${app_dir}/Contents/Resources/cua"
     cp -R build/cua "${app_dir}/Contents/Resources/cua"
     chmod +x "${app_dir}/Contents/MacOS/diri-odin" "${app_dir}/Contents/Resources/cua/diri-cua"
+    # The notices third-party licences ask to travel with every copy.
+    rm -rf "${app_dir}/Contents/Resources/licenses"
+    mkdir -p "${app_dir}/Contents/Resources/licenses"
+    cp ../NOTICE ../docs/third-party/*.txt "${app_dir}/Contents/Resources/licenses/"
     # Sparkle (the updater): release builds fetch the pinned, checksummed copy when it's missing.
     if [[ "${release_build}" -eq 1 ]]; then
         scripts/fetch_sparkle.sh

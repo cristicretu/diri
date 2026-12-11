@@ -205,17 +205,23 @@ login_row_toggle :: proc() {
 
 // The line and button next to that checkbox while the Mac can't be woken. `daemon_sees_helper` is
 // the daemon's view (the helper's socket exists).
-login_wake_words :: proc(it: Login_Item, daemon_sees_helper: bool) -> (msg, button: string) {
-	if daemon_sees_helper do return "Couldn't set a wake time. Runs wait until the Mac wakes.", ""
-	if it.failed do return "macOS didn't accept it. Runs wait until the Mac wakes.", "Try again"
+login_wake_words :: proc(it: Login_Item, daemon_sees_helper: bool, loc: Locale = .EN) -> (msg, button: string) {
+	say :: proc(loc: Locale, en, es, zh: string) -> string {return loc == .EN ? en : loc == .ES ? es : zh}
+	if daemon_sees_helper do return say(loc, "Couldn't set a wake time. Runs wait until the Mac wakes.", "No se pudo programar el despertar. Las ejecuciones esperan a que el Mac despierte.", "无法设置唤醒时间。任务会等到 Mac 唤醒后运行。"), ""
+	if it.failed do return say(loc, "macOS didn't accept it. Runs wait until the Mac wakes.", "macOS no lo aceptó. Las ejecuciones esperan a que el Mac despierte.", "macOS 未接受。任务会等到 Mac 唤醒后运行。"), say(loc, "Try again", "Reintentar", "重试")
 	#partial switch it.status {
-	case .Off:     return "Runs wait until the Mac wakes.", it.busy ? "Setting up…" : "Set up"
-	case .Blocked: return "Allow diri under Login Items.", "Open System Settings"
+	case .Off:
+		return say(loc, "Runs wait until the Mac wakes.", "Las ejecuciones esperan a que el Mac despierte.", "任务会等到 Mac 唤醒后运行。"),
+			it.busy ? say(loc, "Setting up…", "Configurando…", "正在设置…") : say(loc, "Set up", "Configurar", "设置")
+	case .Blocked:
+		return say(loc, "Allow diri under Login Items.", "Permite diri en Ítems de inicio.", "请在“登录项”中允许 diri。"), say(loc, "Open System Settings", "Abrir Ajustes del Sistema", "打开系统设置")
 	}
-	return "Diri can't wake this Mac yet. Runs wait until it wakes.", ""
+	return say(loc, "Diri can't wake this Mac yet. Runs wait until it wakes.", "Diri aún no puede despertar este Mac. Las ejecuciones esperan a que despierte.", "Diri 暂时无法唤醒此 Mac。任务会等到它唤醒后运行。"), ""
 }
 
-login_wake_draw :: proc(app: ^App_State, dl: ^Draw_List, s: ^Sched_UI, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) {
+// What a schedule that should wake the Mac says while it can't (sched_page.odin draws it), and the
+// button that helps. Also looks again now and then at whether it was allowed.
+login_wake_state :: proc(app: ^App_State, s: ^Sched_UI) -> (msg, button: string, busy: bool) {
 	it := &g_login.items[.Wake]
 	if !s.wake_helper && !it.busy {
 		if it.status == .Unknown || (it.status == .Blocked && time.duration_seconds(time.tick_since(it.checked)) > 2) {
@@ -226,19 +232,10 @@ login_wake_draw :: proc(app: ^App_State, dl: ^Draw_List, s: ^Sched_UI, x, y, w: 
 			if si := sched_ui_waking_index(s); si >= 0 do sched_send_simple(app, "sched_set", s.list[si].id, `,"wake_mac":true`)
 		}
 	}
-	msg, button := login_wake_words(it^, s.wake_helper)
-	right := x + w
-	if len(button) > 0 {
-		bw := measure_text(button, 12.5, .Regular) + 24
-		g_login.wake_btn_r = Rect{right - bw, y - 2, bw, 26}
-		draw_ff_button(dl, g_login.wake_btn_r, button, .Outline, th, .Compact, live && !it.busy && rect_contains(g_login.wake_btn_r, mx, my), false, false)
-		right = g_login.wake_btn_r.x - 12
-	}
-	tw := max(0, right - x)
-	draw_text_ellipsized(dl, msg, x, Rect{x, y, tw, 22}, tw, 12, th.status_waiting, .Regular)
+	msg, button = login_wake_words(it^, s.wake_helper, app.locale)
+	return msg, button, it.busy
 }
 
-@(private = "file")
 sched_ui_waking_index :: proc(s: ^Sched_UI) -> int {
 	for &v, i in s.list do if v.wake_mac && !v.paused do return i
 	return -1

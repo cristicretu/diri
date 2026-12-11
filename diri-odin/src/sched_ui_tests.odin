@@ -1,6 +1,7 @@
 package diri
 
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ── Composer footer ─────────────────────────────────────────────────────────
@@ -108,8 +109,10 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 key :: proc(k: Key_Code) -> Event {return Event{kind = .Key_Down, key = k}}
 
 @(test)
-test_sched_list_expand_and_keys :: proc(t: ^testing.T) {
+test_sched_list_keys :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	list := []Sched_C{
 		{id = "s1", name = "Morning CI check", prompt = "Check CI", label = "Every weekday at 9:00"},
 		{id = "s2", name = "Recap", prompt = "Write a recap", label = "Every Mon, Wed and Fri at 19:30", paused = true},
@@ -124,24 +127,18 @@ test_sched_list_expand_and_keys :: proc(t: ^testing.T) {
 	}
 	g_sched_ui.list = list
 	g_sched_list = {}
-	g_sched_list.sel = -1
+	g_sched_list.test_accept = true
 	sched_page_open(&g_app, .List, "")
 
-	// Click-free: ↓ picks the first row, Return opens it, Return again closes it.
+	// ↓ picks the first row, Return opens that schedule, Escape comes back to the list.
 	testing.expect(t, sched_event(&g_app, key(.Down)))
 	testing.expect_value(t, g_sched_list.sel, 0)
 	testing.expect(t, sched_event(&g_app, key(.Enter)))
-	testing.expect_value(t, sched_list_expanded_id(), "s1")
-	testing.expect(t, sched_event(&g_app, key(.Enter)))
-	testing.expect_value(t, sched_list_expanded_id(), "")
-
-	// Accordion: opening another row closes the first.
-	sched_list_toggle_expand("s1")
-	g_sched_list.prompt_open = true
+	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail)
+	testing.expect_value(t, sched_ui_page_id(), "s1")
+	testing.expect(t, sched_event(&g_app, key(.Escape)))
+	testing.expect_value(t, g_sched_ui.page, Sched_Page.List)
 	testing.expect(t, sched_event(&g_app, key(.Down)))
-	testing.expect(t, sched_event(&g_app, key(.Enter)))
-	testing.expect_value(t, sched_list_expanded_id(), "s2")
-	testing.expect(t, !g_sched_list.prompt_open, "a newly opened row starts with the short preview")
 
 	// ↑ stops at the top, ↓ at the bottom.
 	for _ in 0 ..< 5 do sched_event(&g_app, key(.Up))
@@ -158,7 +155,7 @@ test_sched_list_expand_and_keys :: proc(t: ^testing.T) {
 	testing.expect(t, list[0].paused)
 
 	// The 1.0 row asks first; Escape closes the question, not the page.
-	g_sched_list.sel = 2
+	for _ in 0 ..< 3 do sched_event(&g_app, key(.Down))
 	g_sched_list.test_sent_len = 0
 	testing.expect(t, sched_event(&g_app, key(.Space)))
 	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Ask)
