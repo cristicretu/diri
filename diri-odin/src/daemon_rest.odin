@@ -104,9 +104,12 @@ test_scratch_daemon_rests_and_socket_loss_detected :: proc(t: ^testing.T) {
 	defer os.remove(p)
 	ino := daemon_sock_inode(p)
 	testing.expect(t, ino != 0 && daemon_sock_matches(p, ino))
+	// Replaced: the new file is made while the old one still exists, so it can't share its inode.
+	p2 := fmt.tprintf("%s.new", p)
+	_ = os.write_entire_file(p2, transmute([]u8)string("b"))
+	defer os.remove(p2)
+	_ = os.rename(p2, p)
+	testing.expect(t, daemon_sock_inode(p) != 0 && !daemon_sock_matches(p, ino), "replaced socket inode mismatch detected")
 	_ = os.remove(p)
 	testing.expect(t, !daemon_sock_matches(p, ino), "deleted socket detected")
-	_ = os.write_entire_file(p, transmute([]u8)string("b"))
-	// Replaced file may reuse inode on APFS only rarely, but unlink + new path never matches stale inode 1.
-	testing.expect(t, !daemon_sock_matches(p, ino + 1), "replaced socket inode mismatch detected")
 }
