@@ -732,7 +732,7 @@ test_usage_prices_unpriced_handling :: proc(t: ^testing.T) {
 
 @(test)
 test_usage_scan_limit_is_reported :: proc(t: ^testing.T) {
-	home := fmt.tprintf("/private/tmp/diri-usage-scanlimit-%d-%x", os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
+	home := fmt.tprintf(TEST_TMP + "/diri-usage-scanlimit-%d-%x", os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
 	dir := fmt.tprintf("%s/.pi/agent/sessions/p", home)
 	_ = os.make_directory_all(dir)
 	defer os.remove_all(home)

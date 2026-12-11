@@ -175,7 +175,7 @@ agy_turn_prepare :: proc(argv: ^[dynamic]cstring, env_pairs: []Mcp_Env_Pair) {
 
 @(private = "file")
 agy_test_dir :: proc(tag: string) -> string {
-	dir := fmt.tprintf("/private/tmp/diri-agy-mcp-%s-%d", tag, os.get_pid())
+	dir := fmt.tprintf("%s/diri-agy-mcp-%s-%d", TEST_TMP, tag, os.get_pid())
 	_ = os.remove_all(dir)
 	_ = os.make_directory_all(fmt.tprintf("%s/home/.gemini/config", dir))
 	return dir

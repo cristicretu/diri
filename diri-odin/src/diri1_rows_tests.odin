@@ -15,7 +15,7 @@ import "core:time"
 
 @(private = "file")
 d1t_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("/private/tmp/d1t-%s-%d", name, os.get_pid())
+	d := fmt.tprintf(TEST_TMP + "/d1t-%s-%d", name, os.get_pid())
 	_ = os.remove_all(d)
 	_ = os.make_directory_all(d)
 	return d

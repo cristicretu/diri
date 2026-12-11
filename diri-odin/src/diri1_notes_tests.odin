@@ -48,7 +48,7 @@ Nt :: struct {
 
 @(private = "file")
 nt_begin :: proc(name: string) -> (n: Nt) {
-	n.root = fmt.tprintf("/private/tmp/d1n-%s-%d", name, os.get_pid())
+	n.root = fmt.tprintf(TEST_TMP + "/d1n-%s-%d", name, os.get_pid())
 	_ = os.remove_all(n.root)
 	g_test_data_dir = fmt.tprintf("%s/.diri-odin", n.root)
 	n.d1 = fmt.tprintf("%s/Library/Application Support/Dirijor", n.root)

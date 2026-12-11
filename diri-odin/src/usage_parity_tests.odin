@@ -12,7 +12,7 @@ import "core:time"
 
 @(private = "file")
 parity_home :: proc(tag: string) -> string {
-	return fmt.tprintf("/private/tmp/diri-usage-parity-%s-%d-%x", tag, os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
+	return fmt.tprintf(TEST_TMP + "/diri-usage-parity-%s-%d-%x", tag, os.get_pid(), u64(time.to_unix_nanoseconds(time.now())))
 }
 
 @(private = "file")

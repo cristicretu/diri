@@ -173,7 +173,7 @@ d1p_rm :: proc(dir: string) {
 
 @(test)
 test_diri1_prefs_read_and_apply :: proc(t: ^testing.T) {
-	home := fmt.tprintf("/private/tmp/diri1-prefs-test-%d", os.get_pid())
+	home := fmt.tprintf(TEST_TMP + "/diri1-prefs-test-%d", os.get_pid())
 	d1p_rm(home)
 	defer d1p_rm(home)
 	state := fmt.tprintf("%s/Library/Application Support/Dirijor", home)

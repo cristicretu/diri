@@ -321,6 +321,7 @@ cp_test_make_repo :: proc(name: string) -> string {
 	dir, _ = strings.replace_all(dir, "//", "/", context.temp_allocator)
 	_ = os.make_directory_all(dir)
 	if _, ok := cp_git(dir, {"init", "-q", "-b", "main"}); !ok do return ""
+	_, _ = cp_git(dir, {"config", "core.autocrlf", "false"}) // Git for Windows turns it on
 	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", dir), transmute([]u8)string("one\ntwo\nthree\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/keep.txt", dir), transmute([]u8)string("keep\n"))
 	_, _ = cp_git(dir, {"add", "-A"})

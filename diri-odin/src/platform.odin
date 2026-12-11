@@ -197,6 +197,8 @@ HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
 HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
+
+TEST_TMP :: "/private/tmp" when ODIN_OS == .Darwin else "/tmp" // short enough for socket paths
 HAS_DIRI1        :: ODIN_OS == .Darwin // Diri 1.0's sessions to bring over
 
 // What this computer is called in sentences.

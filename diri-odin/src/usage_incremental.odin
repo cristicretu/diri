@@ -192,7 +192,7 @@ test_usage_incremental_matches_full_scan :: proc(t: ^testing.T) {
 	defer g_usage_price_active = nil
 	defer usage_inc_reset(&g_usage_inc)
 
-	home := fmt.tprintf("/private/tmp/diri-usage-inc-%d", os.get_pid())
+	home := fmt.tprintf(TEST_TMP + "/diri-usage-inc-%d", os.get_pid())
 	dir := fmt.tprintf("%s/.claude/projects/p", home)
 	_ = os.make_directory_all(dir)
 	defer os.remove_all(home)
