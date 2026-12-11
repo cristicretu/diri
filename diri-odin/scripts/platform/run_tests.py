@@ -34,9 +34,9 @@ def run(tests, limit):
 
 
 def ok(code, out):
-    if "All tests were successful" not in out: return False
-    if code is None: stuck.append(1)  # every test passed, then the program didn't end
-    return True
+    if code == 0: return True
+    if code is None and re.search(r"(All tests were|The test was) successful", out): stuck.append(1); return True  # it passed, then didn't end
+    return False
 
 
 passed, failed, stuck = 0, [], []
