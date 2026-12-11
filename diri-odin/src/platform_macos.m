@@ -216,7 +216,7 @@ typedef struct {
     CTFontRef font;
 } FontCacheEntry;
 
-static FontCacheEntry g_font_cache[64];
+static FontCacheEntry g_font_cache[128];
 static int g_font_cache_count = 0;
 
 static CTFontDescriptorRef g_stix_math_desc = NULL;
@@ -236,14 +236,17 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
     return out;
 }
 
-static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5; any thread
+static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
     NSFont *nf = nil;
     if (style == 4 || style == 5) {
         NSFont *base = [NSFont systemFontOfSize:size_pt weight:(style == 5) ? NSFontWeightSemibold : NSFontWeightRegular];
         nf = [NSFont fontWithDescriptor:[base.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic] size:size_pt];
         if (!nf) nf = base;
+    } else if (style == 9) {
+        nf = [NSFont monospacedDigitSystemFontOfSize:size_pt weight:NSFontWeightRegular];
     } else {
-        nf = [NSFont systemFontOfSize:size_pt weight:style == 1 ? NSFontWeightMedium : style == 2 ? NSFontWeightSemibold : NSFontWeightRegular];
+        NSFontWeight w = style == 8 ? NSFontWeightBold : style == 1 ? NSFontWeightMedium : style == 2 ? NSFontWeightSemibold : NSFontWeightRegular;
+        nf = [NSFont systemFontOfSize:size_pt weight:w];
     }
     return (__bridge_retained CTFontRef)nf;
 }
@@ -278,7 +281,7 @@ static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
         }
         ref = nf ? (__bridge_retained CTFontRef)nf : make_ui_ct_font(size_pt, style);
     }
-    if (g_font_cache_count < 64) {
+    if (g_font_cache_count < 128) {
         g_font_cache[g_font_cache_count++] = (FontCacheEntry){ .key = key, .font = ref };
     }
     return ref;
@@ -921,7 +924,7 @@ int32_t diri_os_shape_text(
 // Measures one word into the width cache from a background thread (width_warm.odin). UI styles only.
 // With glyphs, its glyphs too. Returns false when it was there already.
 bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style, bool glyphs) {
-    if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 5 || style == 3) return false;
+    if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 9 || style == 3 || style == 6 || style == 7) return false;
     uint64_t h = shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style);
     const float *rx; const CGGlyph *rg;
     bool measured = width_cache_get(h, len, NULL);
