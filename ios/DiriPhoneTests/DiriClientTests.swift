@@ -240,4 +240,37 @@ private final class StubProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    // MARK: - Refusals
+
+    func testARefusalIsTheMacsOwnSentence() {
+        let busy = DiriClient.Failure.conflict(Data(#"{"error":"It is open in another app."}"#.utf8))
+        XCTAssertEqual(busy.sentence, "It is open in another app.")
+        XCTAssertEqual(busy.localizedDescription, "It is open in another app.")
+        XCTAssertFalse(busy.isAlreadyAnswered)
+        XCTAssertEqual(DiriClient.Failure.http(502, "Files are missing.").sentence, "Files are missing.")
+        XCTAssertNil(DiriClient.Failure.http(500, "").sentence)
+        XCTAssertNil(DiriClient.Failure.daemonUnreachable("lost").sentence, "a lost connection is not a refusal")
+        XCTAssertTrue(DiriClient.Failure.conflict(Data(#"{"error":"already answered"}"#.utf8)).isAlreadyAnswered)
+    }
+
+    // MARK: - Rows from the event stream
+
+    func testEventsChangeOneRow() throws {
+        func row(_ id: String, _ title: String, surface: String? = "chat", project: String = "p") -> String {
+            #"{"id":"\#(id)","kind":{"claudeCode":{}},"cwd":"/r","projectID":"\#(project)","title":"\#(title)","status":{"idle":{}},"createdAt":1,"updatedAt":1,"pinned":false\#(surface.map { #","surface":"\#($0)""# } ?? "")}"#
+        }
+        func event(_ name: String, _ params: String) -> DiriClient.ServerEvent { .init(name: name, data: #"{"seq":1,"params":{\#(params)}}"#) }
+        let list = try JSONDecoder().decode(DiriClient.SessionsResponse.self, from: Data(
+            #"{"host":"Mac","projects":[{"id":"p","name":"p","root":"/r"}],"sessions":[\#(row("a", "A")),\#(row("b", "B"))]}"#.utf8))
+
+        XCTAssertEqual(list.applying(event("session.updated", #""session":\#(row("b", "New"))"#))?.sessions.map(\.title), ["A", "New"])
+        XCTAssertEqual(list.applying(event("session.created", #""session":\#(row("c", "C"))"#))?.sessions.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(list.applying(event("session.removed", #""sessionID":"a""#))?.sessions.map(\.id), ["b"])
+        // These need the whole list again.
+        XCTAssertNil(list.applying(event("session.updated", #""session":\#(row("b", "New", surface: nil))"#)), "a Diri 1.0 row")
+        XCTAssertNil(list.applying(event("session.created", #""session":\#(row("c", "C", project: "q"))"#)), "a project not seen before")
+        XCTAssertNil(list.applying(event("sidebar", "")))
+        XCTAssertNil(list.applying(event("ready", "")))
+    }
 }

@@ -15,7 +15,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail"]`
+PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -53,6 +53,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	if len(s) == 3 && s[1] == "sidebar" && s[2] == "move" && post {
 		sidebar_move(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "project" && s[2] == "icon" && get {
+		phone_project_icon(r, res) // phone_icons.odin
 		return
 	}
 	if len(s) == 3 && s[1] == "upload" && get {
@@ -1291,11 +1295,10 @@ phone_upload_get :: proc(id: string, res: ^Phone_Response) {
 		phone_error(res, 404, "no such picture")
 		return
 	}
-	send_image(res, p)
+	phone_send_image(res, p)
 }
 
-@(private = "file")
-send_image :: proc(res: ^Phone_Response, path: string) {
+phone_send_image :: proc(res: ^Phone_Response, path: string) {
 	ctype := phone_image_type(path)
 	fi, err := os.stat(path, context.temp_allocator)
 	if len(ctype) == 0 || err != nil || fi.type != .Regular || fi.size > PHONE_UPLOAD_MAX {
@@ -1343,5 +1346,5 @@ phone_attachment :: proc(res: ^Phone_Response, id, mid, n: string) {
 	})
 	defer delete(q.path)
 	if len(q.path) == 0 do phone_error(res, 404, "no such picture")
-	else do send_image(res, q.path)
+	else do phone_send_image(res, q.path)
 }

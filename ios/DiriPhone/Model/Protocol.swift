@@ -249,6 +249,8 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     var status: SessionStatus
     var needsInput: NeedsInputDetail?
     var parent: String?
+    /// Odin's name for `parent`; also there for shells, which the old app hid.
+    var parentID: String?
     var createdAt: Double
     var updatedAt: Double
     var lastSeenAt: Double?
@@ -261,6 +263,21 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     /// Which paired gateway this record came from. Set by the phone, never on
     /// the wire; shown only when more than one gateway is reachable.
     var gateway: String?
+
+    // Sent by Macs that list `messages` among their features; absent before.
+    var surface: String?
+    var model: ModelName?
+    /// The agent's last words, plain.
+    var preview: String?
+    /// What it is doing right now.
+    var activity: String?
+    var turnStartedAt: Double?
+    var changes: ChangeCount?
+    var settled: Bool?
+    var error: String?
+    var approval: ApprovalRequest?
+    var approvalCount: Int?
+    var ask: AgentAsk?
 
     struct Hibernation: Codable, Hashable, Sendable {
         var reason: String?
@@ -335,10 +352,60 @@ struct Project: Codable, Hashable, Sendable {
     var name: String?
     var root: String?
     var host: String?
+    /// The look picked for its tile on the Mac, by name.
+    var style: Style?
+    /// It has an icon of its own; the value changes with the picture.
+    var icon: String?
+    /// The paired Mac it is on. Set by the phone.
+    var gateway: String?
+
+    struct Style: Codable, Hashable, Sendable {
+        var icon: String?
+        var color: String?
+    }
 
     var displayName: String {
         name ?? root.map { ($0 as NSString).lastPathComponent } ?? id
     }
+}
+
+/// A command or edit the agent wants allowed.
+struct ApprovalRequest: Codable, Hashable, Sendable {
+    var id: String
+    var title: String
+    /// The exact command, or what an edit changes.
+    var detail: String?
+    var reason: String?
+    /// What "always" would cover; absent when no rule is possible.
+    var ruleLabel: String?
+}
+
+struct AgentAsk: Codable, Hashable, Sendable {
+    struct Option: Codable, Hashable, Sendable {
+        var label: String
+        var description: String?
+    }
+
+    struct Question: Codable, Hashable, Sendable {
+        var header: String?
+        var question: String
+        var multiSelect: Bool?
+        var options: [Option]
+    }
+
+    var id: String
+    var questions: [Question]
+}
+
+struct ModelName: Codable, Hashable, Sendable {
+    var id: String
+    var label: String
+}
+
+struct ChangeCount: Codable, Hashable, Sendable {
+    var files: Int
+    var added: Int
+    var removed: Int
 }
 
 // MARK: - Coding helpers

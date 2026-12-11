@@ -20,22 +20,27 @@ extension Color {
 }
 
 extension Tokens {
-    /// `SemanticColors::dark()` / `::sidebar(Dark)`.
-    ///
-    /// Only the dark family is ported: the phone app is pinned to dark in
-    /// `Info.plist`, matching how this surface is used — a glance at a phone in
-    /// a pocket, not a document you read in daylight.
+    /// Diri Odin's neutral theme (`theme_dark` / `theme_light` in
+    /// `fluid_system.odin`). It follows the system appearance. Terminals keep
+    /// their own dark palette, so their screens pin the dark half.
     enum Ink {
-        static let primary = Color.white
-        static let background = Color(f32: 0.071, 0.075, 0.094)
-        /// Sidebar materials get firmer supporting tones than stock label
-        /// opacities, because on the desktop they sit over live content.
-        static let secondary = Color.white.opacity(0.70)
-        static let tertiary = Color.white.opacity(0.44)
-        static let floatingSurface = Color(f32: 0.141, 0.161, 0.196)
-        static let floatingStroke = Color.white.opacity(0.08)
+        static let primary = dynamic(light: 0x111111, dark: 0xF5F5F7)
+        static let secondary = dynamic(light: 0x48484D, dark: 0xBDBDC2)
+        static let tertiary = dynamic(light: 0x63636A, dark: 0x8E8E93)
+        static let background = dynamic(light: 0xFFFFFF, dark: 0x161617)
+        /// Message bubbles and code.
+        static let surface = dynamic(light: 0xF2F2F4, dark: 0x1E1E20)
+        static let floatingSurface = dynamic(light: 0xFFFFFF, dark: 0x252528)
+        static let floatingStroke = hairline
+        static let hairline = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.10) })
+        /// Text on a `primary` fill.
+        static let onPrimary = dynamic(light: 0xFFFFFF, dark: 0x0F0F10)
 
-        static let attention = Color(f32: 0.961, 0.651, 0.137)
+        static let added = dynamic(light: 0x1A7F37, dark: 0x4ADE80)
+        static let removed = dynamic(light: 0xC4312A, dark: 0xF87171)
+
+        static let attention = dynamic(light: 0xB45309, dark: 0xFBBF24)
         static let danger = Color(f32: 0.961, 0.271, 0.227)
         static let fresh = Color(f32: 0.204, 0.780, 0.349)
         static let genericWorking = Color(f32: 0.541, 0.561, 0.596)
@@ -103,6 +108,14 @@ extension Tokens {
         static let rowSelect = Animation.easeOut(duration: 0.16)
         static let overlayFade = Animation.easeInOut(duration: 0.12)
     }
+}
+
+private func dynamic(light: UInt32, dark: UInt32) -> Color {
+    func color(_ hex: UInt32) -> UIColor {
+        UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+    return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) })
 }
 
 // MARK: - Row fill

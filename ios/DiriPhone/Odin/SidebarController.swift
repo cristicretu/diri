@@ -1,0 +1,647 @@
+import UIKit
+
+/// Odin's sidebar: Search, New, projects with their threads, the Settled
+/// shelf at the bottom, and the footer.
+@MainActor
+final class SidebarController: UIViewController, UICollectionViewDelegate {
+    enum Destination: Equatable { case session(String), new(project: String?), search, connect }
+
+    var onOpen: (Destination) -> Void = { _ in }
+
+    private let model: AppModel
+    private let follower = Follower()
+    private var state = SidebarOutline.State()
+    private var items: [String: SidebarOutline.Item] = [:]
+    private var order: [String] = []
+    private var clock: Timer?
+    private var flatHeight: CGFloat = 0
+
+    private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
+    private var source: UICollectionViewDiffableDataSource<Int, String>!
+    private let footer = UIView()
+    private let computer = UILabel(Odin.font(13), Odin.Ink.secondary)
+    private let gear = OdinButton(.settings, 15, label: "Settings")
+
+    private static let closedKey = "sidebar.closedProjects"
+
+    init(model: AppModel) {
+        self.model = model
+        super.init(nibName: nil, bundle: nil)
+        state.closed = Set(UserDefaults.standard.stringArray(forKey: Self.closedKey) ?? [])
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Odin.Ink.surface0
+        list.backgroundColor = .clear
+        list.delegate = self
+        list.showsVerticalScrollIndicator = false
+        list.delaysContentTouches = false
+        list.keyboardDismissMode = .onDrag
+        list.accessibilityIdentifier = "sidebar"
+        let refresh = UIRefreshControl()
+        refresh.addAction(UIAction { [weak self, weak refresh] _ in
+            Task { await self?.model.refresh(); refresh?.endRefreshing() }
+        }, for: .valueChanged)
+        list.refreshControl = refresh
+
+        let registration = UICollectionView.CellRegistration<SidebarCell, String> { [weak self] cell, _, key in
+            guard let self, let item = items[key] else { return }
+            configure(cell, item)
+        }
+        source = .init(collectionView: list) { list, path, key in
+            list.dequeueConfiguredReusableCell(using: registration, for: path, item: key)
+        }
+
+        gear.showsMenuAsPrimaryAction = true
+        gear.opens { [weak self] in self?.settingsMenu() ?? UIMenu() }
+        gear.preferredMenuElementOrder = .fixed
+        gear.reach = 6
+        gear.accessibilityIdentifier = "settings"
+        computer.accessibilityIdentifier = "computer"
+        for sub in [list, footer] as [UIView] { view.addSubview(sub) }
+        for sub in [computer, gear] as [UIView] { footer.addSubview(sub) }
+        follower.follow { [weak self] in self?.reload() }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        clock = .scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        clock?.invalidate()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let safe = view.safeAreaInsets
+        let footerHeight = Odin.pt(46)
+        footer.frame = CGRect(x: 0, y: view.bounds.height - max(safe.bottom - 10, 0) - footerHeight, width: view.bounds.width, height: footerHeight)
+        let side = Odin.pt(34)
+        gear.frame = CGRect(x: footer.bounds.width - Odin.pt(12) - side, y: (footerHeight - side) / 2, width: side, height: side)
+        computer.frame = CGRect(x: Odin.pt(22), y: 0, width: gear.frame.minX - Odin.pt(30), height: footerHeight)
+        list.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: footer.frame.minY)
+        list.contentInsetAdjustmentBehavior = .never
+        let inset = UIEdgeInsets(top: safe.top + Odin.pt(8), left: 0, bottom: Odin.pt(6), right: 0)
+        if list.contentInset != inset {
+            list.contentInset = inset
+            list.contentOffset.y = -inset.top
+        }
+        if flatHeight != list.bounds.height {
+            flatHeight = list.bounds.height
+            list.collectionViewLayout.invalidateLayout()
+        }
+    }
+
+    // MARK: - Contents
+
+    private func reload() {
+        state.selected = model.selectedSessionID
+        state.projectOrder = model.projectOrder
+        let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
+        let before = items
+        items = Dictionary(built.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<String> = []
+        order = built.map(\.key).filter { seen.insert($0).inserted }
+
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(order)
+        // Titles and selection live on the session, so every kept row is
+        // refreshed; a row that is on screen costs microseconds.
+        snapshot.reconfigureItems(order.filter { before[$0] != nil })
+        source.apply(snapshot, animatingDifferences: !before.isEmpty && view.window != nil)
+
+        switch model.connection {
+        case let .online(host): computer.text = host; computer.textColor = Odin.Ink.secondary
+        case .connecting: computer.text = "Connecting"; computer.textColor = Odin.Ink.muted
+        case .offline, .unconfigured:
+            computer.text = "Can’t reach \(model.gateways.first?.name ?? "your Mac")"
+            computer.textColor = Odin.Ink.failed
+        }
+    }
+
+    /// The session above or below, in the order drawn here.
+    func neighbour(of id: String?, step: Int) -> String? {
+        let ids = order.compactMap { key -> String? in
+            if case let .session(row) = items[key] { row.id } else { nil }
+        }
+        guard !ids.isEmpty else { return nil }
+        guard let index = ids.firstIndex(where: { $0 == id }) else { return ids.first }
+        return ids[(index + step + ids.count) % ids.count]
+    }
+
+    private func height(_ key: String) -> CGFloat {
+        let gap = Odin.pt(2)
+        switch items[key] {
+        case let .folder(folder):
+            let first = order.first { $0.hasPrefix("folder:") } == "folder:" + folder.id
+            return Odin.pt(32) + Odin.pt(first ? 10 : 14) + gap
+        case .more, .moreSettled: return Odin.pt(30)
+        case .settled: return Odin.pt(32)
+        case .gap:
+            // Settled sits at the bottom of a short list.
+            let rest = order.filter { $0 != "gap" }.reduce(0) { $0 + height($1) }
+            let room = flatHeight - list.contentInset.top - list.contentInset.bottom
+            return max(Odin.pt(16), room - rest)
+        default: return Odin.pt(35) + gap
+        }
+    }
+
+    private func layout() -> UICollectionViewLayout {
+        var config = UICollectionLayoutListConfiguration(appearance: .plain)
+        config.showsSeparators = false
+        config.backgroundColor = .clear
+        config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path) }
+        return UICollectionViewCompositionalLayout.list(using: config)
+    }
+
+    private func configure(_ cell: SidebarCell, _ item: SidebarOutline.Item) {
+        cell.fixedHeight = height(item.key)
+        let row = cell.row
+        row.reset(keepsFilter: item == .new)
+        switch item {
+        case .search:
+            row.lead(OdinIcon.search.image(15), Odin.Ink.muted)
+            row.title.text = "Search…"
+            row.accessibilityIdentifier = "sidebar-search"
+        case .new:
+            row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
+            row.title.text = "New"
+            row.filter(active: state.scope != nil) { [weak self] in self?.scopeMenu() ?? UIMenu() }
+        case let .folder(folder):
+            row.top = cell.fixedHeight - Odin.pt(34)
+            row.tile(folder.name, model.look(of: folder.id))
+            row.title.text = folder.name
+            row.title.font = Odin.font(Odin.row, .medium)
+            row.title.alpha = 0.92
+            row.title.textColor = Odin.Ink.text
+            row.chevron(open: folder.open)
+            if !folder.open { row.closedSummary(count: folder.count, signal: folder.signal) }
+            row.accessibilityIdentifier = "project-" + folder.id
+            row.accessibilityValue = folder.open ? "Open" : "Closed"
+        case let .session(entry):
+            guard let session = model.session(entry.id) else { return }
+            let chosen = entry.id == model.selectedSessionID
+            row.depth = entry.depth
+            if entry.settled {
+                row.tile(model.project(of: session), model.look(of: session.projectID))
+                row.icon.alpha = 0.45
+                row.tileView.alpha = 0.45
+            } else {
+                let mark = session.mark(15)
+                row.lead(mark.image, mark.tint)
+            }
+            row.title.text = session.displayTitle
+            row.title.textColor = chosen || entry.news ? Odin.Ink.text : entry.settled ? Odin.Ink.muted : Odin.Ink.secondary
+            row.trailing(entry.trailing)
+            row.selected = chosen
+            row.faded = entry.trailing == .working && !chosen
+            row.accessibilityIdentifier = "session-row-" + entry.id
+        case let .more(_, hidden):
+            row.title.text = hidden > 0 ? "Show \(hidden) more" : "Show less"
+            row.title.font = Odin.font(Odin.caption)
+            row.title.textColor = Odin.Ink.muted
+            row.lead((hidden > 0 ? OdinIcon.chevronDown : .chevronUp).image(11), Odin.Ink.muted)
+        case .moreSettled:
+            row.title.text = "Show more"
+            row.title.font = Odin.font(Odin.caption)
+            row.title.textColor = Odin.Ink.muted
+            row.lead(OdinIcon.chevronDown.image(11), Odin.Ink.muted)
+        case let .settled(count, open):
+            row.title.text = "Settled"
+            row.title.font = Odin.font(13)
+            row.title.textColor = Odin.Ink.muted
+            row.shelf = true
+            row.count(count)
+            row.chevron(open: open)
+            row.accessibilityIdentifier = "settled"
+            row.accessibilityValue = open ? "Open" : "Closed"
+        case .gap:
+            row.isAccessibilityElement = false
+        }
+        row.setNeedsLayout()
+    }
+
+    // MARK: - Touch
+
+    func collectionView(_ list: UICollectionView, shouldHighlightItemAt path: IndexPath) -> Bool {
+        source.itemIdentifier(for: path) != "gap"
+    }
+
+    func collectionView(_ list: UICollectionView, didSelectItemAt path: IndexPath) {
+        list.deselectItem(at: path, animated: false)
+        guard let key = source.itemIdentifier(for: path), let item = items[key] else { return }
+        switch item {
+        case .search: onOpen(.search)
+        case .new: onOpen(.new(project: state.scope))
+        case let .folder(folder):
+            Haptics.play(.pick)
+            toggle(&state.closed, folder.id)
+            UserDefaults.standard.set(Array(state.closed), forKey: Self.closedKey)
+            reload()
+        case let .session(row): onOpen(.session(row.id))
+        case let .more(project, _):
+            Haptics.play(.pick)
+            toggle(&state.expanded, project)
+            reload()
+        case .settled:
+            Haptics.play(.pick)
+            state.settledOpen.toggle()
+            state.settledShown = 10
+            reload()
+            if state.settledOpen, let last = order.last, let path = source.indexPath(for: last) {
+                list.scrollToItem(at: path, at: .bottom, animated: true)
+            }
+        case .moreSettled:
+            Haptics.play(.pick)
+            state.settledShown += 25
+            reload()
+        case .gap: break
+        }
+    }
+
+    private func toggle(_ set: inout Set<String>, _ id: String) {
+        if set.remove(id) == nil { set.insert(id) }
+    }
+
+    private func session(at path: IndexPath) -> SessionRecord? {
+        guard let key = source.itemIdentifier(for: path), case let .session(row)? = items[key] else { return nil }
+        return model.session(row.id)
+    }
+
+    private func swipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let session = session(at: path), session.surface != nil else { return nil }
+        let settled = session.settled == true
+        let action = UIContextualAction(style: .normal, title: nil) { [weak self] _, _, done in
+            done(true)
+            self?.settle(session, !settled)
+        }
+        action.image = (settled ? OdinIcon.undo : .check).image(18).withTintColor(Odin.Ink.text, renderingMode: .alwaysOriginal)
+        action.accessibilityLabel = settled ? "Move back to list" : "Settle"
+        action.backgroundColor = Odin.Ink.surface0
+        return UISwipeActionsConfiguration(actions: [action])
+    }
+
+    func collectionView(_ list: UICollectionView, contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let path = paths.first, let key = source.itemIdentifier(for: path) else { return nil }
+        if case let .folder(folder)? = items[key] {
+            return UIContextMenuConfiguration(identifier: key as NSString, previewProvider: nil) { [weak self] _ in
+                UIMenu(children: [UIAction(title: "New session") { _ in self?.onOpen(.new(project: folder.id)) }])
+            }
+        }
+        guard let session = session(at: path) else { return nil }
+        return UIContextMenuConfiguration(identifier: key as NSString, previewProvider: nil) { [weak self] _ in
+            self?.rowMenu(session)
+        }
+    }
+
+    func collectionView(_ list: UICollectionView, contextMenuConfiguration: UIContextMenuConfiguration, highlightPreviewForItemAt path: IndexPath) -> UITargetedPreview? {
+        guard let cell = list.cellForItem(at: path) as? SidebarCell else { return nil }
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = Odin.Ink.surface2
+        parameters.visiblePath = UIBezierPath(roundedRect: cell.row.capsule.frame, cornerRadius: cell.row.capsule.bounds.height / 2)
+        return UITargetedPreview(view: cell.row, parameters: parameters)
+    }
+
+    /// The desktop's row menu, in its order and words.
+    func rowMenu(_ session: SessionRecord) -> UIMenu {
+        var actions: [UIAction] = []
+        if session.surface == "chat", session.attention == .working || session.attention == .needsInput {
+            actions.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
+        }
+        if session.surface != nil {
+            let settled = session.settled == true
+            actions.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
+        }
+        actions.append(UIAction(title: "Close session", attributes: .destructive) { [weak self] _ in self?.close(session) })
+        return UIMenu(children: actions)
+    }
+
+    private func settle(_ session: SessionRecord, _ settled: Bool) {
+        Haptics.play(.light)
+        run { try await $0.settle(session.id, settled) }
+    }
+
+    private func close(_ session: SessionRecord) {
+        let busy = session.attention == .working || session.attention == .needsInput
+        // Closing a note keeps it on the Mac; one only this phone has is gone.
+        let only = model.notes.notes[session.id].map { $0.version == nil && !$0.isBlank } ?? false
+        let close = { [weak self] in
+            guard let self else { return }
+            Haptics.play(.stop)
+            run { model in
+                try await model.kill(session.id)
+                if model.selectedSessionID == session.id { model.selectedSessionID = nil }
+            }
+        }
+        guard busy || only else { close(); return }
+        let alert = only
+            ? UIAlertController(title: "Delete this note?", message: "It is only on this iPhone.", preferredStyle: .alert)
+            : UIAlertController(title: "Close this session?", message: "It is still working and will be stopped.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: only ? "Delete note" : "Close session", style: .destructive) { _ in close() })
+        present(alert, animated: true)
+    }
+
+    private func run(_ work: @escaping @MainActor (AppModel) async throws -> Void) {
+        Task {
+            do { try await work(model) } catch { say(error) }
+        }
+    }
+
+    // MARK: - Menus
+
+    private func scopeMenu() -> UIMenu {
+        var choices = [UIAction(title: "All projects", image: OdinIcon.filter.image(14), state: state.scope == nil ? .on : .off) { [weak self] _ in self?.scope(nil) }]
+        var seen: Set<String> = []
+        let used = state.projectOrder + model.sessions.map(\.projectID)
+        for id in used where seen.insert(id).inserted {
+            guard let project = model.projects[id], model.sessions.contains(where: { $0.projectID == id }) else { continue }
+            choices.append(UIAction(title: project.displayName, image: TileView.image(project.displayName, model.look(of: id), traits: traitCollection), state: state.scope == id ? .on : .off) { [weak self] _ in self?.scope(id) })
+        }
+        return UIMenu(children: choices)
+    }
+
+    private func scope(_ id: String?) {
+        state.scope = id
+        reload()
+    }
+
+    private func settingsMenu() -> UIMenu {
+        var parts: [UIMenuElement] = model.gateways.map { gateway in
+            let reachable = model.outcomes[gateway.id]?.isReachable == true
+            var actions: [UIAction] = []
+            if gateway.id != model.gateways.first?.id {
+                actions.append(UIAction(title: "Use first") { [weak self] _ in self?.model.preferGateway(gateway.id) })
+            }
+            actions.append(UIAction(title: "Forget", attributes: .destructive) { [weak self] _ in self?.forget(gateway) })
+            let menu = UIMenu(title: gateway.name, children: actions)
+            menu.subtitle = reachable ? "Connected" : "Can’t be reached"
+            return menu
+        }
+        parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })
+        return UIMenu(children: parts)
+    }
+
+    private func forget(_ gateway: Gateway) {
+        let alert = UIAlertController(title: "Forget \(gateway.name)?", message: "You will need its pairing code to connect again.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Forget", style: .destructive) { [weak self] _ in self?.model.removeGateway(gateway.id) })
+        present(alert, animated: true)
+    }
+}
+
+extension UIViewController {
+    /// One plain sentence when something the person asked for did not happen.
+    func say(_ error: Error) {
+        Haptics.play(.refused)
+        let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        present(alert, animated: true)
+    }
+}
+
+// MARK: - Cells
+
+final class SidebarCell: UICollectionViewCell {
+    let row = SidebarRowView()
+    var fixedHeight: CGFloat = 42
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.addSubview(row)
+        backgroundConfiguration = .clear()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        row.frame = contentView.bounds
+    }
+
+    override var isHighlighted: Bool { didSet { row.pressed = isHighlighted } }
+
+    override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attributes.size.height = fixedHeight
+        return attributes
+    }
+}
+
+final class SidebarRowView: UIView {
+    let capsule = UIView()
+    let icon = UIImageView()
+    let tileView = TileView()
+    let title = UILabel()
+    private let label = UILabel()
+    private let dot = UIView()
+    private let loader = LoaderView()
+    private let arrow = UIImageView()
+    /// Only the New row has one.
+    private var filterButton: OdinButton?
+    private let elbow = CAShapeLayer()
+
+    var depth = 0
+    var top: CGFloat = 0
+    var shelf = false
+    var selected = false { didSet { paint() } }
+    var pressed = false { didSet { paint() } }
+    var faded = false
+    private var summary = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        elbow.fillColor = nil
+        elbow.lineWidth = 1
+        layer.addSublayer(elbow)
+        for view in [capsule, icon, tileView, title, label, dot, loader, arrow] as [UIView] { addSubview(view) }
+        icon.contentMode = .center
+        arrow.contentMode = .center
+        title.lineBreakMode = .byTruncatingTail
+        isAccessibilityElement = true
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func reset(keepsFilter: Bool = false) {
+        depth = 0
+        top = 0
+        shelf = false
+        summary = false
+        selected = false
+        faded = false
+        for view in [icon, tileView, label, dot, loader, arrow] as [UIView] { view.isHidden = true; view.alpha = 1 }
+        if !keepsFilter {
+            filterButton?.removeFromSuperview()
+            filterButton = nil
+        }
+        title.isAccessibilityElement = false
+        title.text = nil
+        title.font = Odin.font(Odin.row)
+        title.textColor = Odin.Ink.secondary
+        title.alpha = 1
+        label.font = Odin.font(11.5)
+        isAccessibilityElement = true
+        accessibilityValue = nil
+        accessibilityIdentifier = nil
+        accessibilityTraits = .button
+    }
+
+    func lead(_ image: UIImage, _ tint: UIColor) {
+        icon.isHidden = false
+        icon.image = image
+        icon.tintColor = tint
+    }
+
+    func tile(_ name: String, _ look: ProjectLook) {
+        tileView.isHidden = false
+        tileView.set(name, look)
+    }
+
+    func chevron(open: Bool) {
+        arrow.isHidden = false
+        arrow.image = (open ? OdinIcon.chevronDown : .chevronRight).image(11)
+        arrow.tintColor = Odin.Ink.muted
+    }
+
+    func count(_ value: Int) {
+        label.isHidden = false
+        label.text = "\(value)"
+        label.font = .monospacedDigitSystemFont(ofSize: 12.5 * Odin.scale, weight: .regular)
+        label.textColor = Odin.Ink.muted
+    }
+
+    func closedSummary(count value: Int, signal: SidebarOutline.Folder.Signal?) {
+        summary = true
+        count(value)
+        dot.isHidden = signal == nil
+        dot.backgroundColor = switch signal {
+        case .attention: Odin.Ink.waiting
+        case .failed: Odin.Ink.failed
+        case .unread: Odin.Ink.running
+        default: Odin.Ink.muted
+        }
+    }
+
+    func filter(active: Bool, menu: @escaping () -> UIMenu) {
+        let button = filterButton ?? OdinButton(.filter, 14, label: "Filter by project")
+        if filterButton == nil {
+            button.opens(menu)
+            addSubview(button)
+            filterButton = button
+        }
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .fixed
+        button.accessibilityIdentifier = "project-filter"
+        button.tintColor = active ? Odin.Ink.text : Odin.Ink.muted
+        // The filter is its own control inside the row.
+        isAccessibilityElement = false
+        title.isAccessibilityElement = true
+        title.accessibilityTraits = .button
+        title.accessibilityIdentifier = "new-session"
+        accessibilityIdentifier = nil
+    }
+
+    func trailing(_ value: SidebarOutline.Row.Trailing) {
+        switch value {
+        case .needsYou:
+            label.isHidden = false
+            label.text = "Needs you"
+            label.font = Odin.font(12)
+            label.textColor = Odin.Ink.waiting
+            accessibilityValue = "Needs you"
+        case .working:
+            loader.isHidden = false
+            accessibilityValue = "Working"
+        case .unread:
+            dot.isHidden = false
+            dot.backgroundColor = Odin.Ink.running
+            accessibilityValue = "Finished"
+        case .failed:
+            dot.isHidden = false
+            dot.backgroundColor = Odin.Ink.failed
+            accessibilityValue = "Failed"
+        case let .age(text):
+            label.isHidden = false
+            label.text = text
+            label.textColor = Odin.Ink.muted.withAlphaComponent(0.8)
+            accessibilityValue = text
+        case .draft:
+            label.isHidden = false
+            label.text = "Draft"
+            label.textColor = Odin.Ink.muted
+        }
+    }
+
+    override var accessibilityLabel: String? {
+        get { title.text }
+        set { super.accessibilityLabel = newValue }
+    }
+
+    private func paint() {
+        capsule.backgroundColor = selected ? Odin.Ink.active : pressed ? Odin.Ink.hover : .clear
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = Odin.pt(12), gap = Odin.pt(2)
+        let height = bounds.height - top - gap
+        capsule.frame = CGRect(x: side, y: top, width: bounds.width - side * 2, height: height)
+        capsule.layer.cornerRadius = height / 2
+        capsule.layer.cornerCurve = .continuous
+        let middle = top + height / 2
+        let left = side + CGFloat(depth) * Odin.pt(14)
+        let alpha: CGFloat = faded ? 0.72 : 1
+        for view in [icon, title, label, loader] as [UIView] where faded { view.alpha = alpha }
+
+        icon.bounds.size = icon.image?.size ?? .zero
+        icon.center = CGPoint(x: left + Odin.pt(16), y: middle)
+        tileView.bounds.size = CGSize(width: Odin.pt(14), height: Odin.pt(14))
+        tileView.center = icon.center
+
+        let right = bounds.width - side
+        arrow.bounds.size = arrow.image?.size ?? .zero
+        arrow.center = CGPoint(x: right - Odin.pt(15), y: middle)
+        loader.bounds.size = loader.intrinsicContentSize
+        loader.center = CGPoint(x: right - Odin.pt(18), y: middle)
+        let reach = Odin.pt(35)
+        filterButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
+
+        var limit = right - Odin.pt(14)
+        label.sizeToFit()
+        if !label.isHidden {
+            let end = arrow.isHidden ? right - Odin.pt(13) : arrow.frame.minX - Odin.pt(9)
+            label.frame.origin = CGPoint(x: end - label.bounds.width, y: middle - label.bounds.height / 2)
+            limit = label.frame.minX - Odin.pt(8)
+        } else if !loader.isHidden || !dot.isHidden {
+            limit = right - Odin.pt(30)
+        } else if !arrow.isHidden || filterButton != nil {
+            limit = right - Odin.pt(32)
+        }
+        let start = shelf ? side + Odin.pt(12) : left + Odin.pt(32)
+        let dotSide = Odin.pt(summary ? 6 : 6.5)
+        dot.bounds.size = CGSize(width: dotSide, height: dotSide)
+        dot.layer.cornerRadius = dotSide / 2
+        dot.center = CGPoint(x: summary ? label.frame.minX - Odin.pt(9) : right - Odin.pt(18), y: middle)
+        if summary, !dot.isHidden { limit = dot.frame.minX - Odin.pt(8) }
+        let lineHeight = ceil(title.font.lineHeight)
+        title.frame = CGRect(x: start, y: middle - lineHeight / 2, width: max(0, limit - start), height: lineHeight)
+
+        elbow.isHidden = depth == 0
+        if depth > 0 {
+            let x = left + Odin.pt(2), path = UIBezierPath(), turn = Odin.pt(5)
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: middle - turn))
+            path.addQuadCurve(to: CGPoint(x: x + turn, y: middle), controlPoint: CGPoint(x: x, y: middle))
+            elbow.path = path.cgPath
+            elbow.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
+        }
+    }
+}

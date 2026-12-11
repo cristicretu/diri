@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -32,13 +34,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to Diri on your Mac to control your coding sessions.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice mode listens for your reply to an agent and transcribes it on this iPhone.</string>
+	<string>Dictation turns what you say into a message. It is transcribed on this iPhone.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Voice mode turns what you say into a message for your agent. Recognition runs on this iPhone.</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>audio</string>
-	</array>
+	<string>Dictation turns what you say into a message. Recognition runs on this iPhone.</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
@@ -57,7 +55,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>UIUserInterfaceStyle</key>
-	<string>Dark</string>
 </dict>
 </plist>

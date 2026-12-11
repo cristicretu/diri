@@ -52,9 +52,30 @@ actor DiriClient {
             case .unauthorized: "That token was not accepted."
             case let .daemonUnreachable(detail): "The daemon is not reachable: \(detail)"
             case let .http(code, message): message.isEmpty ? "HTTP \(code)" : message
-            case .conflict: "It changed on your Mac."
+            case .conflict: sentence ?? "It changed on your Mac."
             case .malformed: "The response could not be read."
             }
+        }
+
+        /// The Mac's own words for why it said no, shown as they are.
+        var sentence: String? {
+            switch self {
+            case let .conflict(data): Self.sentence(in: data)
+            case let .http(_, message): message.isEmpty ? nil : message
+            default: nil
+            }
+        }
+
+        /// Someone answered on the Mac first: the list shows it, so there is
+        /// nothing to say.
+        var isAlreadyAnswered: Bool {
+            if case .conflict = self { return sentence == "already answered" }
+            return false
+        }
+
+        static func sentence(in body: Data) -> String? {
+            let text = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
+            return text?.isEmpty == false ? text : nil
         }
     }
 
@@ -136,8 +157,7 @@ actor DiriClient {
         case 409:
             throw Failure.conflict(data)
         default:
-            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw Failure.http(http.statusCode, message ?? "")
+            throw Failure.http(http.statusCode, Failure.sentence(in: data) ?? "")
         }
     }
 
@@ -160,28 +180,58 @@ actor DiriClient {
         /// The Mac sidebar's order. Absent from a gateway with no Mac app
         /// behind it, which then orders the way the Mac would by default.
         var sidebar: SidebarLayout?
+
+        init(host: String, sessions: [SessionRecord], projects: [Project]? = nil, sidebar: SidebarLayout? = nil) {
+            self.host = host
+            self.sessions = sessions
+            self.projects = projects
+            self.sidebar = sidebar
+        }
+
+        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar }
+
+        /// A row this build cannot read is left out, not the whole list: one
+        /// odd session from a newer Mac must not empty the sidebar.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+            sessions = try container.decode([Lossy<SessionRecord>].self, forKey: .sessions).compactMap(\.value)
+            projects = try container.decodeIfPresent([Lossy<Project>].self, forKey: .projects)?.compactMap(\.value)
+            sidebar = try? container.decodeIfPresent(SidebarLayout.self, forKey: .sidebar)
+        }
+
+        /// This list with one event's row changed, added or removed; nil when
+        /// the event does not carry everything the list would.
+        func applying(_ event: ServerEvent) -> SessionsResponse? {
+            struct Change: Decodable {
+                struct Params: Decodable { var session: SessionRecord?; var sessionID: String? }
+                var params: Params
+            }
+            guard ["session.created", "session.updated", "session.removed"].contains(event.name),
+                  let change = try? JSONDecoder().decode(Change.self, from: Data(event.data.utf8)).params
+            else { return nil }
+            var copy = self
+            if event.name == "session.removed" {
+                guard let id = change.sessionID else { return nil }
+                copy.sessions.removeAll { $0.id == id }
+                return copy
+            }
+            // `surface` is on every row Odin sends and on none from Diri 1.0.
+            guard let session = change.session, session.surface != nil,
+                  projects?.contains(where: { $0.id == session.projectID }) != false else { return nil }
+            if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+                copy.sessions[index] = session
+            } else {
+                copy.sessions.append(session)
+            }
+            return copy
+        }
     }
 
     /// `diri_web::SidebarLayout` — the order the Mac draws, not its raw
     /// preferences, so the phone cannot drift from it.
     struct SidebarLayout: Decodable, Equatable, Sendable {
         var projectOrder: [String]
-        var sessionOrder: [String]
-        var pinnedSessions: [String]
-        var pinnedProjects: [String]
-        /// False while the Mac sorts by activity: a drag would mean nothing.
-        var reorderable: Bool
-    }
-
-    /// Replaces the Mac sidebar's manual order, as a drag there would.
-    /// Moves one sidebar row, as one drag on the Mac does. With neither
-    /// `before` nor `after` it goes to the end. `row` is `"session"` or
-    /// `"project"`.
-    func moveSidebarRow(_ row: String, id: String, before: String? = nil, after: String? = nil) async throws {
-        var body: [String: Any] = [row: id]
-        if let before { body["before"] = before }
-        if let after { body["after"] = after }
-        _ = try await send(try request("/api/sidebar/move", method: "POST", body: body))
     }
 
     // MARK: - Notes
@@ -193,6 +243,17 @@ actor DiriClient {
         var markdown: String
         /// Fingerprint of the file as loaded; a save sends it back.
         var version: String
+    }
+
+    /// Puts a note written on this phone on the Mac, as `note-<id>`. Asking
+    /// twice makes one note.
+    func spawnNote(id: String, folder: String?, markdown: String) async throws -> SessionRecord {
+        let body: [String: Any] = ["kind": AgentKind.note.id, "id": id, "cwd": folder ?? "", "markdown": markdown]
+        return try decode(SessionRecord.self, from: try await send(try request("/api/spawn", method: "POST", body: body)))
+    }
+
+    func projectIcon(_ id: String) async throws -> Data {
+        try await send(try request("/api/project/icon?id=\(escape(id))"))
     }
 
     enum NoteSave: Equatable, Sendable {
@@ -226,6 +287,8 @@ actor DiriClient {
         var ok: Bool
         var host: String
         var daemon: String
+        /// What this Mac can do beyond the first API. Absent on Diri 1.0.
+        var features: [String]?
     }
 
     func health() async throws -> Health {
@@ -328,10 +391,25 @@ actor DiriClient {
         _ = try await send(try request("/api/session/\(escape(sessionID))/seen", method: "POST"))
     }
 
+    /// What Odin understands on top of the first spawn call; an older Mac
+    /// ignores it.
+    struct StartOptions: Sendable {
+        var surface: String?
+        var model: String?
+        var permission: String?
+        var id: String?
+        var attachments: [String] = []
+    }
+
     func spawn(kind: String, cwd: String, prompt: String?, host: String? = nil,
                worktree: Bool = false, branch: String? = nil, base: String? = nil,
-               title: String? = nil) async throws -> SessionRecord {
+               title: String? = nil, start: StartOptions = .init()) async throws -> SessionRecord {
         var body: [String: Any] = ["kind": kind, "cwd": cwd]
+        if let surface = start.surface { body["surface"] = surface }
+        if let model = start.model { body["model"] = model }
+        if let permission = start.permission { body["permMode"] = permission }
+        if let id = start.id { body["id"] = id }
+        if !start.attachments.isEmpty { body["attachments"] = start.attachments }
         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["title"] = title }
         if let host { body["host"] = host }
         if worktree {
@@ -347,7 +425,7 @@ actor DiriClient {
         )
     }
 
-    // MARK: - Voice
+    // MARK: - Conversation as text
 
     struct Turn: Codable, Equatable, Sendable {
         var role: String
@@ -366,26 +444,6 @@ actor DiriClient {
         return try decode(Payload.self, from: try await send(try request(path))).turns
     }
 
-    struct Spoken: Codable, Equatable, Sendable {
-        var turn: Int?
-        var text: String?
-    }
-
-    /// What the agent most recently said aloud (its `speak` summary), if any.
-    func spoken(sessionID: String) async throws -> Spoken {
-        try decode(Spoken.self, from: try await send(try request("/api/session/\(escape(sessionID))/spoken")))
-    }
-
-    private struct VoicePrefs: Codable { var readAloud: Bool }
-
-    func readAloud() async throws -> Bool {
-        try decode(VoicePrefs.self, from: try await send(try request("/api/voice"))).readAloud
-    }
-
-    func setReadAloud(_ on: Bool) async throws {
-        _ = try await send(try request("/api/voice", method: "POST", body: ["readAloud": on]))
-    }
-
     // MARK: - Events
 
     struct ServerEvent: Equatable, Sendable {
@@ -393,36 +451,17 @@ actor DiriClient {
         var data: String
     }
 
-    /// `turn_finished` — an agent ended its turn.
-    struct TurnFinished: Decodable, Equatable, Sendable {
-        var sessionID: String
-        var turn: Int?
-        var spoken: String?
-
-        init(sessionID: String, turn: Int?, spoken: String?) {
-            self.sessionID = sessionID
-            self.turn = turn
-            self.spoken = spoken
-        }
-
-        init?(_ event: ServerEvent) {
-            guard event.name == "turn_finished",
-                  let value = try? JSONDecoder().decode(Self.self, from: Data(event.data.utf8))
-            else { return nil }
-            self = value
-        }
-    }
-
     /// Server-sent events.
     ///
     /// The list treats every event as *refetch*: applying deltas would risk
     /// leaving it subtly wrong after a dropped stream, where a refetch cannot.
-    /// Voice mode reads the payload of `turn_finished`.
     func events() -> AsyncStream<ServerEvent> {
         AsyncStream { continuation in
             let task = Task {
                 do {
-                    let request = try request("/api/events")
+                    var request = try request("/api/events")
+                    // The Mac says "still here" every 15 seconds.
+                    request.timeoutInterval = 40
                     let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                         continuation.finish()
@@ -445,6 +484,15 @@ actor DiriClient {
 
     func escape(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
+    }
+}
+
+/// One element of a list, or nil when it does not decode.
+struct Lossy<Value: Decodable>: Decodable {
+    var value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
     }
 }
 

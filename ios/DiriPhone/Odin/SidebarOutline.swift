@@ -1,0 +1,186 @@
+import Foundation
+
+/// The rows of Odin's sidebar, worked out from the session list alone
+/// (`sidebar_g.odin`). Drawing and tapping live elsewhere.
+enum SidebarOutline {
+    struct Row: Hashable {
+        enum Trailing: Hashable {
+            case needsYou, working, unread, failed
+            case age(String)
+            case draft
+        }
+
+        var id: String
+        var depth: Int = 0
+        var trailing: Trailing
+        /// The title is drawn in full ink: something happened here.
+        var news: Bool
+        var settled = false
+    }
+
+    struct Folder: Hashable {
+        /// The loudest thing inside, shown only while it is closed.
+        enum Signal: Int, Hashable { case attention, failed, unread, working }
+        var id: String
+        var name: String
+        var open: Bool
+        var count: Int
+        var signal: Signal?
+    }
+
+    enum Item: Hashable {
+        case search
+        case new
+        case folder(Folder)
+        case session(Row)
+        case more(project: String, hidden: Int)
+        case gap
+        case settled(count: Int, open: Bool)
+        case moreSettled
+
+        /// What stays the same while the row's contents change.
+        var key: String {
+            switch self {
+            case .search: "search"
+            case .new: "new"
+            case let .folder(folder): "folder:" + folder.id
+            case let .session(row): (row.settled ? "settled:" : "session:") + row.id
+            case let .more(project, _): "more:" + project
+            case .gap: "gap"
+            case .settled: "settled"
+            case .moreSettled: "settled-more"
+            }
+        }
+    }
+
+    struct State {
+        var scope: String?
+        var closed: Set<String> = []
+        /// Projects showing more than the first six.
+        var expanded: Set<String> = []
+        var settledOpen = false
+        var settledShown = 10
+        var selected: String?
+        var projectOrder: [String] = []
+    }
+
+    static let threadsShown = 6
+
+    static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
+        var items: [Item] = [.search, .new]
+        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || $0.projectID == state.scope) }
+        let live = visible.filter { $0.settled != true && !$0.isArchived }
+        let newest = live.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+
+        let pinned = newest.filter(\.pinned)
+        items += pinned.map { .session(row($0, now: now)) }
+
+        var byProject: [String: [SessionRecord]] = [:]
+        var found: [String] = []
+        for session in newest where !session.pinned {
+            if byProject[session.projectID] == nil { found.append(session.projectID) }
+            byProject[session.projectID, default: []].append(session)
+        }
+        let placed = state.projectOrder.filter { byProject[$0] != nil }
+        for project in placed + found.filter({ !placed.contains($0) }) {
+            let threads = byProject[project] ?? []
+            let open = !state.closed.contains(project)
+            let name = projects[project]?.displayName ?? (threads[0].cwd as NSString).lastPathComponent
+            items.append(.folder(Folder(
+                id: project, name: name, open: open, count: threads.count,
+                signal: open ? nil : threads.compactMap(signal).min { $0.rawValue < $1.rawValue }
+            )))
+            guard open else { continue }
+            let rows = nested(threads, now: now)
+            let all = state.expanded.contains(project)
+            // The open chat never disappears behind "Show more".
+            let shown = all ? rows : rows.enumerated().filter { $0.offset < threadsShown || $0.element.id == state.selected }.map(\.element)
+            items += shown.map(Item.session)
+            if rows.count > threadsShown { items.append(.more(project: project, hidden: all ? 0 : rows.count - shown.count)) }
+        }
+
+        // Diri 1.0 archives without a `settled` flag: those rows are settled
+        // too, not hidden from both places.
+        let settled = visible.filter { $0.settled == true || $0.isArchived }
+            .sorted { ($0.archivedAt ?? $0.updatedAt, $0.id) > ($1.archivedAt ?? $1.updatedAt, $1.id) }
+        if !settled.isEmpty {
+            items += [.gap, .settled(count: settled.count, open: state.settledOpen)]
+            if state.settledOpen {
+                items += settled.prefix(state.settledShown).map { session in
+                    .session(Row(id: session.id, trailing: .age(age(session.archivedAt ?? session.updatedAt, now: now)), news: false, settled: true))
+                }
+                if settled.count > state.settledShown { items.append(.moreSettled) }
+            }
+        }
+        return items
+    }
+
+    /// Threads another thread started sit under it, two levels at most.
+    private static func nested(_ threads: [SessionRecord], now: Date) -> [Row] {
+        let ids = Set(threads.map(\.id))
+        var children: [String: [SessionRecord]] = [:]
+        var tops: [SessionRecord] = []
+        for thread in threads {
+            if let parent = thread.parentID ?? thread.parent, parent != thread.id, ids.contains(parent) {
+                children[parent, default: []].append(thread)
+            } else {
+                tops.append(thread)
+            }
+        }
+        var rows: [Row] = []
+        var seen: Set<String> = []
+        func add(_ thread: SessionRecord, _ depth: Int) {
+            guard seen.insert(thread.id).inserted else { return }
+            var row = row(thread, now: now)
+            row.depth = min(depth, 2)
+            rows.append(row)
+            for child in children[thread.id] ?? [] { add(child, depth + 1) }
+        }
+        tops.forEach { add($0, 0) }
+        // A loop of parents has no top; its threads are still listed.
+        threads.forEach { add($0, 0) }
+        return rows
+    }
+
+    static func row(_ session: SessionRecord, now: Date) -> Row {
+        let signal = signal(session)
+        let trailing: Row.Trailing = switch signal {
+        case .attention: .needsYou
+        case .failed: .failed
+        case .unread: .unread
+        case .working: .working
+        case nil: .age(age(session.updatedAt, now: now))
+        }
+        return Row(id: session.id, trailing: trailing, news: signal != nil && signal != .working)
+    }
+
+    static func signal(_ session: SessionRecord) -> Folder.Signal? {
+        if session.attention == .needsInput { return .attention }
+        // A shell is always "working" or "done"; neither is news.
+        if session.kind.id == AgentKind.shell.id || session.isNote { return nil }
+        if session.error != nil, session.attention != .working { return .failed }
+        switch session.attention {
+        case .doneUnseen: return .unread
+        case .working: return .working
+        default: return nil
+        }
+    }
+
+    /// now, 5m, 3h, 2d, 1w.
+    static func age(_ millis: Double, now: Date) -> String {
+        let seconds = now.timeIntervalSince1970 - millis / 1000
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(Int(seconds / 60))m" }
+        if seconds < 86400 { return "\(Int(seconds / 3600))h" }
+        if seconds < 7 * 86400 { return "\(Int(seconds / 86400))d" }
+        return "\(Int(seconds / (7 * 86400)))w"
+    }
+
+    /// "48s", "12m 34s", "1h 12m".
+    static func worked(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        if total < 60 { return "\(total)s" }
+        if total < 3600 { return total % 60 == 0 ? "\(total / 60)m" : "\(total / 60)m \(total % 60)s" }
+        return "\(total / 3600)h \(total % 3600 / 60)m"
+    }
+}

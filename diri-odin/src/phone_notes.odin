@@ -6,6 +6,7 @@ import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // Notes on the phone: one Markdown text, its title as the first `# ` line. The Mac keeps notes as
 // blocks, so the version the phone sends back is a fingerprint of that text. A save that didn't
@@ -121,12 +122,85 @@ phone_note_write :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
 		phone_error(res, 500, "couldn't save the note")
 		return
 	}
+	phone_note_tell(id, "note")
 	phone_list_changed()
 	sb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&sb, `{{"version":"%s","title":`, phone_note_version(phone_note_markdown(&doc)))
 	phone_json_str(&sb, title)
 	strings.write_byte(&sb, '}')
 	phone_ok(res, strings.to_string(sb))
+}
+
+@(private = "file")
+New_Note :: struct {
+	dir, project: string,
+}
+
+// A note started on the phone, with what was written so far. The phone names it ("id"), so asking
+// again after a lost answer gives the same note. A folder that is gone never costs the note: it is
+// kept without a project.
+phone_note_new :: proc(o: json.Object, res: ^Phone_Response) {
+	once := json_obj_str(o, "id", "")
+	if len(once) > 0 && (!journal_jid_ok(once) || len(once) > 40 || strings.contains(once, "..")) {
+		phone_error(res, 400, "id must be 3 to 40 letters, digits or dashes")
+		return
+	}
+	if len(strings.trim_space(json_obj_str(o, "host", ""))) > 0 {
+		phone_error(res, 400, "notes are kept on your Mac, not on a host")
+		return
+	}
+	md := text_lf(json_obj_str(o, "markdown", ""))
+	if len(md) > PHONE_NOTE_MAX {
+		phone_error(res, 413, "note is too large to save")
+		return
+	}
+	id := fmt.tprintf("note-%s", once)
+	if len(once) == 0 do id = fmt.tprintf("note-%d-%d", diri_now_unix(), time.tick_now()._nsec)
+	q: New_Note
+	if cwd := strings.trim_space(json_obj_str(o, "cwd", "")); len(cwd) > 0 do q.dir = strings.trim_right(phone_expand_home(cwd), "/")
+	if len(q.dir) > 0 && q.dir[0] == '/' && os.is_dir(q.dir) {
+		reached := phone_on_main(&q, proc(d: ^Daemon, q: ^New_Note) {
+			if gi := phone_ensure_group(d, q.dir); gi >= 0 do q.project = strings.clone(d.state.groups[gi].path)
+		})
+		if !reached {
+			phone_unavailable(res)
+			return
+		}
+	}
+	defer delete(q.project)
+
+	sync.mutex_guard(&g_notes_mu)
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	dir := phone_notes_dir()
+	if path, _ := note_file_path(id, dir); os.is_file(path) {
+		if !load(res, id, &doc) do return
+	} else {
+		title, body := phone_note_split(md)
+		if len(title) == 0 do title = phone_clip(strings.trim_space(json_obj_str(o, "title", "")), 200)
+		note_doc_init(&doc, id, len(title) > 0 ? title : NOTE_UNTITLED, strings.trim_right(q.project, "/"))
+		note_doc_from_markdown(&doc, body)
+		if !note_doc_save(&doc, dir) {
+			phone_error(res, 500, "couldn't save the note")
+			return
+		}
+		phone_note_tell(id, "new_note")
+		phone_list_changed()
+	}
+	row := Phone_Note_Row{id = doc.id, title = phone_note_title(doc.title), project = doc.project_path, created = doc.created_at, updated = doc.updated_at}
+	phone_ok(res, phone_note_row(row, 0, context.temp_allocator))
+}
+
+@(private = "file")
+Note_Told :: struct {
+	id, action: string,
+}
+
+// The running app gives a new note its row, and an unopened one its new title and age.
+@(private = "file")
+phone_note_tell :: proc(id, action: string) {
+	q := Note_Told{id, action}
+	_ = phone_on_main(&q, proc(d: ^Daemon, q: ^Note_Told) {_ = phone_tell_app(d, q.action, "id", q.id)})
 }
 
 // What Markdown can't say (a table's dragged column widths, a folded toggle, a callout's icon) stays

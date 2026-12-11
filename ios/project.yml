@@ -13,7 +13,9 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGN_STYLE: Automatic
     "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": NO
-    MARKETING_VERSION: "0.1.0"
+    # Keep the version TestFlight has already approved: a new one waits for
+    # review again, and a lower one is not offered as an update.
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -33,12 +35,11 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSCameraUsageDescription: Scan the private pairing code shown in Diri on your Mac.
         NSLocalNetworkUsageDescription: Connect to Diri on your Mac to control your coding sessions.
-        NSMicrophoneUsageDescription: Voice mode listens for your reply to an agent and transcribes it on this iPhone.
-        NSSpeechRecognitionUsageDescription: Voice mode turns what you say into a message for your agent. Recognition runs on this iPhone.
-        # Voice mode keeps reading turns aloud and listening with the screen
-        # locked; the microphone engine is what keeps the app alive meanwhile.
-        UIBackgroundModes:
-          - audio
+        NSMicrophoneUsageDescription: Dictation turns what you say into a message. It is transcribed on this iPhone.
+        NSSpeechRecognitionUsageDescription: Dictation turns what you say into a message. Recognition runs on this iPhone.
+        # Without it iOS holds the app's own animations to 60 Hz on ProMotion
+        # iPhones; scrolling is 120 Hz either way.
+        CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
@@ -50,7 +51,6 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIUserInterfaceStyle: Dark
         # diri-web speaks plain HTTP over a WireGuard tunnel. The transport is
         # already encrypted and authenticated by Tailscale; TLS on top would
         # need a certificate authority for names that only exist on the tailnet.
