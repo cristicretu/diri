@@ -2864,9 +2864,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 daemon_sock_inode :: proc(path: string) -> u64 {
 	if len(path) == 0 do return 0
-	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return 0
-	return u64(st.st_ino)
+	when ODIN_OS == .Windows {
+		return 0 // no inode to compare: the socket is always removed on the way out
+	} else {
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return 0
+		return u64(st.st_ino)
+	}
 }
 
 daemon_sock_matches :: proc(path: string, expected_ino: u64) -> bool {
