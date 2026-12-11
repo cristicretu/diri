@@ -27,14 +27,15 @@ AB_SOCKET_TIMEOUT_MS :: 8000
 AB_DEFAULT_MAX_CHARS :: 6000
 
 Ab_Tab :: struct {
-	surface_id: string,
-	target_id:  string,
-	ws_url:     string,
-	conn:       Cdp_Conn,
-	last_snap:  string, // previous snapshot lines, for diffs
-	last_url:   string,
-	opened:     bool,   // opened by this process; closed at exit
-	ext:        bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
+	surface_id:   string,
+	target_id:    string,
+	ws_url:       string,
+	conn:         Cdp_Conn,
+	last_snap:    string, // previous snapshot lines, for diffs
+	last_url:     string,
+	profile_info: string, // e.g. "Research (Profile 1, Helium)" for extension tabs
+	opened:       bool,   // opened by this process; closed at exit
+	ext:          bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
 }
 
 Agent_Browser :: struct {
@@ -587,10 +588,14 @@ ab_filter_lines :: proc(lines, find: string, allocator := context.temp_allocator
 }
 
 // Header + (filtered, capped) lines. This is the only page text the model sees.
-ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator) -> string {
+ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator, profile_info := "") -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+	if len(profile_info) > 0 {
+		fmt.sbprintf(&sb, "[%s] %s | %s | profile: %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url, profile_info)
+	} else {
+		fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+	}
 
 	body, matched, total := ab_filter_lines(snap.lines, find)
 	if len(find) > 0 && matched == 0 {
@@ -661,10 +666,13 @@ ab_remember :: proc(t: ^Ab_Tab, snap: Ab_Snapshot) {
 ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: int, force_full: bool, allocator := context.allocator) -> string {
 	defer ab_remember(t, snap)
 	if force_full || len(t.last_snap) == 0 || t.last_url != snap.url {
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator, t.profile_info)
 	}
 	d, changes := ab_diff_lines(t.last_snap, snap.lines, context.temp_allocator)
 	if changes == 0 {
+		if len(t.profile_info) > 0 {
+			return fmt.aprintf("[%s] no changes | %s | profile: %s\n", t.surface_id, snap.url, t.profile_info, allocator = allocator)
+		}
 		return fmt.aprintf("[%s] no changes | %s\n", t.surface_id, snap.url, allocator = allocator)
 	}
 	if len(find) > 0 {
@@ -673,7 +681,10 @@ ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: 
 	}
 	if len(d) > (max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS) {
 		// A big rewrite reads better as the page itself.
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator, t.profile_info)
+	}
+	if len(t.profile_info) > 0 {
+		return fmt.aprintf("[%s] changed | %s | %s | profile: %s\n%s", t.surface_id, snap.title, snap.url, t.profile_info, d, allocator = allocator)
 	}
 	return fmt.aprintf("[%s] changed | %s | %s\n%s", t.surface_id, snap.title, snap.url, d, allocator = allocator)
 }
@@ -904,7 +915,8 @@ ab_key_info :: proc(name: string) -> Ab_Key {
 	if len(name) == 1 {
 		c := name[0]
 		up := c >= 'a' && c <= 'z' ? c - 32 : c
-		return {name, "", int(up), name}
+		code := (up >= 'A' && up <= 'Z') ? fmt.tprintf("Key%c", up) : ""
+		return {name, code, int(up), name}
 	}
 	return {name, name, 0, ""}
 }
@@ -980,11 +992,20 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Fill:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		mode_str := "replace"
+		switch a.mode {
+		case .Replace: mode_str = "replace"
+		case .Insert:  mode_str = "insert"
+		case .Start:   mode_str = "start"
+		case .End:     mode_str = "end"
+		}
 		if has_ref {
-			// Select the current contents so insertText replaces them; selects take a value directly.
 			_, _, _ = ab_locate(t, ref, .Fill) // moves the cursor to the field
-			focus := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); if (e.tagName === 'SELECT') {{ const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }})()`, ab_ref_js(ref), ab_json_quote(a.text))
-			v, ok := ab_eval(t, focus)
+			prep := fmt.tprintf(
+				`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); const md = %q; if (e.tagName === 'SELECT') {{ e.focus(); const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (document.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = document.activeElement === e || (document.activeElement && e.contains(document.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = window.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
+				ab_ref_js(ref), mode_str, ab_json_quote(a.text),
+			)
+			v, ok := ab_eval(t, prep)
 			if !ok do return "page is loading; try again"
 			if v == "missing" do return fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
 			if v == "no-option" do return fmt.tprintf("no option %q", a.text)
@@ -992,10 +1013,17 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
+		} else if a.mode == .Start || a.mode == .End {
+			_, _ = ab_eval(t, fmt.tprintf(
+				`(() => {{ const e = document.activeElement; if (!e) return ''; const md = %q; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const n = e.value.length; try {{ e.setSelectionRange(md === 'start' ? 0 : n, md === 'start' ? 0 : n); }} catch {{}} }} else if (e.isContentEditable) {{ const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return ''; }})()`,
+				mode_str,
+			))
 		}
 		if len(a.text) == 0 {
-			if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
-			_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+			if a.mode == .Replace {
+				if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
+				_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+			}
 		} else {
 			if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
 		}
@@ -1003,6 +1031,21 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		return ""
 
 	case Act_Key:
+		if strings.to_lower(a.key, context.temp_allocator) == "v" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 4) == 0 {
+			clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
+			plain_only := (a.mods & 1) != 0
+			if plain_only do clip_html = ""
+			if len(clip_text) > 0 || len(clip_html) > 0 {
+				res, _ := ab_eval(t, fmt.tprintf(
+					`(() => {{ const t = document.activeElement || document.body; const txt = %s; const html = %s; let prevented = false; try {{ const dt = new DataTransfer(); if (txt) dt.setData('text/plain', txt); if (html) dt.setData('text/html', html); prevented = !t.dispatchEvent(new ClipboardEvent('paste', {{bubbles:true,cancelable:true,composed:true,clipboardData:dt}})); }} catch {{}} if (prevented) return 'done'; if (t && t.isContentEditable && html && document.execCommand('insertHTML', false, html)) return 'done'; return 'insert'; }})()`,
+					ab_json_quote(clip_text), ab_json_quote(clip_html),
+				))
+				if res != "done" && len(clip_text) > 0 {
+					if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(clip_text))); !ok do return "paste failed"
+				}
+				return ""
+			}
+		}
 		return ab_press(t, a.key, a.mods)
 
 	case Act_Scroll:
@@ -1114,6 +1157,7 @@ ab_close :: proc(surface_id: string) -> (ok: bool, err: string) {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 		ordered_remove(&g_ab.tabs, i)
 		return true, ""
 	}
@@ -1135,6 +1179,7 @@ ab_shutdown :: proc() {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil

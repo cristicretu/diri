@@ -2192,3 +2192,42 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
+
+int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {
+    if (out_text) *out_text = NULL;
+    if (out_html) *out_html = NULL;
+    if (out_html_len) *out_html_len = 0;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return 0;
+        const size_t kMaxBytes = 4 * 1024 * 1024;
+        int32_t text_len = 0;
+        NSString *str = [pb stringForType:NSPasteboardTypeString];
+        if (str && out_text) {
+            NSData *d = [str dataUsingEncoding:NSUTF8StringEncoding];
+            if (d && d.length > 0 && d.length <= kMaxBytes) {
+                uint8_t *buf = (uint8_t *)malloc(d.length);
+                if (buf) {
+                    memcpy(buf, d.bytes, d.length);
+                    *out_text = buf;
+                    text_len = (int32_t)d.length;
+                }
+            }
+        }
+        if (out_html && out_html_len) {
+            NSString *html = [pb stringForType:NSPasteboardTypeHTML];
+            if (html) {
+                NSData *d = [html dataUsingEncoding:NSUTF8StringEncoding];
+                if (d && d.length > 0 && d.length <= kMaxBytes) {
+                    uint8_t *buf = (uint8_t *)malloc(d.length);
+                    if (buf) {
+                        memcpy(buf, d.bytes, d.length);
+                        *out_html = buf;
+                        *out_html_len = (int32_t)d.length;
+                    }
+                }
+            }
+        }
+        return text_len;
+    }
+}

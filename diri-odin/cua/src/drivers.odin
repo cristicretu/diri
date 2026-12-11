@@ -138,6 +138,7 @@ foreign cua_shims {
 	cua_hal_capture_window_ocr     :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
+	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
 
 	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
 	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
@@ -194,6 +195,29 @@ cstr_buf_to_string :: proc(buf: []u8) -> string {
 		if buf[i] == 0 do return string(buf[:i])
 	}
 	return string(buf)
+}
+
+// Test hook so unit tests can inject clipboard text/HTML without touching the real macOS pasteboard.
+g_cua_test_clipboard_set:  bool
+g_cua_test_clipboard_text: string
+g_cua_test_clipboard_html: string
+
+cua_clipboard_read :: proc(allocator := context.temp_allocator) -> (text: string, html: string) {
+	if g_cua_test_clipboard_set {
+		return strings.clone(g_cua_test_clipboard_text, allocator), strings.clone(g_cua_test_clipboard_html, allocator)
+	}
+	tptr, hptr: [^]u8
+	hlen: i32
+	tlen := cua_hal_clipboard_read(&tptr, &hptr, &hlen)
+	if tptr != nil {
+		if tlen > 0 do text = strings.clone(string(tptr[:tlen]), allocator)
+		cua_hal_free_bytes(tptr)
+	}
+	if hptr != nil {
+		if hlen > 0 do html = strings.clone(string(hptr[:hlen]), allocator)
+		cua_hal_free_bytes(hptr)
+	}
+	return text, html
 }
 
 @(private = "file")
@@ -870,6 +894,19 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		return false, "background click failed", "", false
 
 	case Act_Fill:
+		if a.mode != .Replace {
+			// Insert / Start / End: never overwrite AXValue or press Cmd+A+Backspace.
+			if target_node != nil {
+				_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+			}
+			if !phys_keys {
+				if a.mode == .Start do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
+				if a.mode == .End   do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowDown", 8, false, nil, 0)
+			}
+			ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+			if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
 			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
 			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
@@ -987,8 +1024,13 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 		if node == nil do return false, "fill requires valid ref"
 		for &mn in m.nodes {
 			if mn.native_id == node.native_id {
-				delete(mn.value)
-				mn.value = strings.clone(a.text)
+				old := mn.value
+				switch a.mode {
+				case .Replace: mn.value = strings.clone(a.text)
+				case .Start:   mn.value = strings.concatenate({a.text, old})
+				case .Insert, .End: mn.value = strings.concatenate({old, a.text})
+				}
+				delete(old)
 				mn.flags += {.Focused}
 				return true, ""
 			}

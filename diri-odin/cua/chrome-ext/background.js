@@ -342,9 +342,9 @@ function pageCursor(sel, nx, ny, tint, who, click, typing) {
     return null;
   };
   let x, y, w = 1, h = 1, rx = 0, ry = 0;
-  if (sel) {
-    const e = findEl(sel);
-    if (!e) return { missing: true };
+  const e = sel ? findEl(sel) : (typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement ? document.activeElement : null);
+  if (sel && !e) return { missing: true };
+  if (e) {
     let r = e.getBoundingClientRect();
     if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
       e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -353,7 +353,12 @@ function pageCursor(sel, nx, ny, tint, who, click, typing) {
     rx = r.left; ry = r.top; w = r.width; h = r.height;
     x = r.left + r.width / 2; y = r.top + r.height / 2;
   } else {
-    x = innerWidth * nx; y = innerHeight * ny;
+    const existing = document.getElementById('__diri_cursor');
+    if (typing && existing && existing.__pos) {
+      x = existing.__pos.x; y = existing.__pos.y;
+    } else {
+      x = innerWidth * nx; y = innerHeight * ny;
+    }
   }
   let host = document.getElementById('__diri_cursor');
   if (!host) {
@@ -471,23 +476,109 @@ function pageStep(step, sel) {
     const d = Object.getOwnPropertyDescriptor(proto, 'value');
     if (d && d.set) d.set.call(el, v); else el.value = v;
   };
-  const insert = (el, text) => {
-    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
-      const s = el.selectionStart ?? el.value.length, t = el.selectionEnd ?? el.value.length;
-      fire(el, 'beforeinput', { inputType: 'insertText', data: text }, InputEvent);
-      setValue(el, el.value.slice(0, s) + text + el.value.slice(t));
-      try { el.setSelectionRange(s + text.length, s + text.length); } catch {}
-      fire(el, 'input', { inputType: 'insertText', data: text }, InputEvent);
+  const fillMode = (st) => {
+    const m = String((st && st.mode) || '').trim().toLowerCase();
+    if (m === 'replace' || m === 'overwrite') return 'replace';
+    if (m === 'insert' || m === 'caret' || m === 'cursor') return 'insert';
+    if (m === 'start' || m === 'prepend' || m === 'beginning') return 'start';
+    if (m === 'end' || m === 'append') return 'end';
+    return st && st.op === 'type' ? 'insert' : 'replace';
+  };
+  const placeCaret = (el, mode) => {
+    if (!el) return;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      if (document.activeElement !== el) el.focus({ preventScroll: true });
+      const n = el.value.length;
+      if (mode === 'start') { try { el.setSelectionRange(0, 0); } catch {} }
+      else if (mode === 'end') { try { el.setSelectionRange(n, n); } catch {} }
       return;
     }
-    document.execCommand('insertText', false, text); // contenteditable: the editor sees a real edit
+    if (el.isContentEditable) {
+      const activeInside = document.activeElement === el || (document.activeElement && el.contains(document.activeElement));
+      if (!activeInside) el.focus({ preventScroll: true });
+      const s = window.getSelection();
+      if (!s) return;
+      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return;
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(mode === 'start');
+      s.removeAllRanges();
+      s.addRange(r);
+    }
   };
-  const press = (name, mods) => {
+  const insert = (el, text, inputType = 'insertText') => {
+    if (!text) return;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+      const s = el.selectionStart ?? el.value.length, en = el.selectionEnd ?? el.value.length;
+      fire(el, 'beforeinput', { inputType, data: text }, InputEvent);
+      setValue(el, el.value.slice(0, s) + text + el.value.slice(en));
+      try { el.setSelectionRange(s + text.length, s + text.length); } catch {}
+      fire(el, 'input', { inputType, data: text }, InputEvent);
+      return;
+    }
+    const ok = typeof document.execCommand === 'function' && document.execCommand('insertText', false, text);
+    if (!ok && el && el.isContentEditable) {
+      const s = window.getSelection();
+      if (s && s.rangeCount > 0) {
+        const r = s.getRangeAt(0);
+        r.deleteContents();
+        const tn = document.createTextNode(text);
+        r.insertNode(tn);
+        r.setStartAfter(tn);
+        r.collapse(true);
+        s.removeAllRanges();
+        s.addRange(r);
+        fire(el, 'input', { inputType, data: text }, InputEvent);
+      }
+    }
+  };
+  const doPaste = (t, clipText, clipHtml, plainOnly) => {
+    const text = clipText || '';
+    const html = plainOnly ? '' : (clipHtml || '');
+    if (!text && !html) return false;
+    let prevented = false;
+    try {
+      const dt = typeof DataTransfer === 'function' ? new DataTransfer() : null;
+      if (dt) {
+        if (text) dt.setData('text/plain', text);
+        if (html) dt.setData('text/html', html);
+      }
+      const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+      prevented = !t.dispatchEvent(ev);
+    } catch {}
+    if (prevented) return true;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+      insert(t, text, 'insertFromPaste');
+      fire(t, 'change', {}, Event);
+      return true;
+    }
+    if (t && t.isContentEditable) {
+      placeCaret(t, 'insert');
+      if (html && typeof document.execCommand === 'function' && document.execCommand('insertHTML', false, html)) {
+        return true;
+      }
+      insert(t, text, 'insertFromPaste');
+      return true;
+    }
+    return false;
+  };
+  const press = (name, mods, st) => {
     const k = keyInfo(name);
     const t = document.activeElement || document.body;
     const init = Object.assign({ key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode }, { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) });
     const go = fire(t, 'keydown', init, KeyboardEvent);
-    if (go && k.key.length === 1 && !(mods & 14)) { fire(t, 'keypress', init, KeyboardEvent); insert(t, k.key); }
+    const low = k.key.toLowerCase();
+    const isPaste = low === 'v' && ((mods & 8) || (mods & 2)) && !(mods & 4);
+    const isSelectAll = low === 'a' && ((mods & 8) || (mods & 2)) && !(mods & 5);
+    if (go && isPaste) {
+      doPaste(t, st && st.clipboard, st && st.clipboard_html, !!(mods & 1));
+    } else if (go && isSelectAll) {
+      if (t.select) t.select();
+      else if (t.isContentEditable && typeof document.execCommand === 'function') document.execCommand('selectAll');
+    } else if (go && k.key.length === 1 && !(mods & 14)) {
+      fire(t, 'keypress', init, KeyboardEvent);
+      insert(t, k.key);
+    }
     if (go && k.key === 'Enter') {
       fire(t, 'keypress', init, KeyboardEvent);
       if (t.tagName === 'TEXTAREA' || t.isContentEditable) insert(t, '\n');
@@ -522,31 +613,48 @@ function pageStep(step, sel) {
       if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
       return {};
     }
-    case 'fill': {
+    case 'fill':
+    case 'type': {
       const t = e || document.activeElement;
       if (!t) return { err: 'nothing is focused' };
-      t.focus({ preventScroll: true });
+      const mode = fillMode(step);
       if (t.tagName === 'SELECT') {
+        t.focus({ preventScroll: true });
         const o = [...t.options].find((o) => o.value === step.text || o.text.trim() === step.text);
         if (!o) return { err: 'no-option' };
         t.value = o.value;
         fire(t, 'input', {}, Event); fire(t, 'change', {}, Event);
       } else if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') {
-        if (t.type === 'checkbox' || t.type === 'radio') { t.click(); }
-        else {
+        if (t.type === 'checkbox' || t.type === 'radio') { t.focus({ preventScroll: true }); t.click(); }
+        else if (mode === 'replace') {
+          t.focus({ preventScroll: true });
           setValue(t, '');
-          insert(t, step.text || '');
+          if (step.text) insert(t, step.text);
+          else fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
           fire(t, 'change', {}, Event);
+        } else {
+          placeCaret(t, mode);
+          if (step.text) {
+            insert(t, step.text);
+            fire(t, 'change', {}, Event);
+          }
         }
       } else if (t.isContentEditable) {
-        document.execCommand('selectAll');
-        if (step.text) document.execCommand('insertText', false, step.text); else document.execCommand('delete');
+        if (mode === 'replace') {
+          t.focus({ preventScroll: true });
+          document.execCommand('selectAll');
+          if (step.text) insert(t, step.text); else document.execCommand('delete');
+        } else {
+          placeCaret(t, mode);
+          if (step.text) insert(t, step.text);
+        }
       } else return { err: 'not a text field' };
       if (step.submit) press('Enter', 0);
       return {};
     }
     case 'key':
-      press(step.key || 'Enter', step.mods || 0);
+    case 'press':
+      press(step.key || 'Enter', step.mods || 0, step);
       return {};
     case 'hover': {
       const t = e || document.elementFromPoint(step.x, step.y) || document.body;
@@ -743,10 +851,22 @@ const KEY_ALIASES = { enter: "Enter", return: "Enter", tab: "Tab", escape: "Esca
 async function cdpKey(tabId, name, mods) {
   const key = KEY_ALIASES[String(name).toLowerCase()] || name;
   const info = CDP_KEYS[key] || [key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0, key.length === 1 ? key : ""];
+  const code = CDP_KEYS[key] ? (key === " " ? "Space" : key) : (/^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : key);
   const m = (mods & 1 ? 8 : 0) | (mods & 2 ? 2 : 0) | (mods & 4 ? 1 : 0) | (mods & 8 ? 4 : 0);
   const text = (m | 8) === 8 ? info[1] : "";
-  await cdp(tabId, "Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: key, windowsVirtualKeyCode: info[0], modifiers: m, text });
-  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: info[0], modifiers: m });
+  const commands = [];
+  if ((mods & 8) && !(mods & 6)) {
+    const low = key.toLowerCase();
+    if (low === "a" && !(mods & 1)) commands.push("selectAll");
+    else if (low === "c" && !(mods & 1)) commands.push("copy");
+    else if (low === "x" && !(mods & 1)) commands.push("cut");
+    else if (low === "v") commands.push((mods & 1) ? "pasteAndMatchStyle" : "paste");
+    else if (low === "z") commands.push((mods & 1) ? "redo" : "undo");
+  }
+  const down = { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: info[0], modifiers: m, text };
+  if (commands.length) down.commands = commands;
+  await cdp(tabId, "Input.dispatchKeyEvent", down);
+  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: info[0], modifiers: m });
 }
 
 async function cdpClick(tabId, x, y, step) {
@@ -801,26 +921,101 @@ async function doStep(tab, msg, step, trusted) {
       return `"${step.text}" did not appear within ${limit} ms`;
     }
   }
-  const point = step.op === "click" || step.op === "fill" || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && sel);
-  const typing = step.op === "fill" || step.op === "clear";
+  const isFill = step.op === "fill" || step.op === "type";
+  const isKey = step.op === "key" || step.op === "press";
+  const point = step.op === "click" || isFill || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && sel);
+  const typing = isFill || step.op === "clear";
   let at = null;
   if (point) {
     at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", typing]);
     if (at && at.missing) return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
   }
-  if (trusted && (step.op === "click" || step.op === "fill" || step.op === "key" || step.op === "hover")) {
+  if (trusted && (step.op === "click" || isFill || isKey || step.op === "hover")) {
     await attach(tabId);
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
     } else if (step.op === "hover") {
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-    } else if (step.op === "fill") {
-      if (sel) await run(tabId, (s) => { const e = document.querySelector(s); e.focus(); if (e.select) e.select(); else document.execCommand('selectAll'); }, [sel]);
-      if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
-      else await cdpKey(tabId, "Backspace", 0);
+    } else if (isFill) {
+      const mRaw = String(step.mode || "").trim().toLowerCase();
+      const mode = (mRaw === "replace" || mRaw === "overwrite") ? "replace"
+        : (mRaw === "insert" || mRaw === "caret" || mRaw === "cursor") ? "insert"
+        : (mRaw === "start" || mRaw === "prepend" || mRaw === "beginning") ? "start"
+        : (mRaw === "end" || mRaw === "append") ? "end"
+        : (step.op === "type" ? "insert" : "replace");
+      const prep = await run(tabId, (s, md, txt) => {
+        const e = s ? document.querySelector(s) : document.activeElement;
+        if (!e) return { err: s ? "missing" : "nothing is focused" };
+        if (e.tagName === "SELECT") {
+          e.focus({ preventScroll: true });
+          const o = [...e.options].find((o) => o.value === txt || o.text.trim() === txt);
+          if (!o) return { err: "no-option" };
+          e.value = o.value;
+          e.dispatchEvent(new Event("input", { bubbles: true }));
+          e.dispatchEvent(new Event("change", { bubbles: true }));
+          return { select: true };
+        }
+        if (md === "replace") {
+          e.focus({ preventScroll: true });
+          if (e.select) e.select();
+          else document.execCommand("selectAll");
+          return {};
+        }
+        if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
+          if (document.activeElement !== e) e.focus({ preventScroll: true });
+          const n = e.value.length;
+          if (md === "start") { try { e.setSelectionRange(0, 0); } catch {} }
+          else if (md === "end") { try { e.setSelectionRange(n, n); } catch {} }
+        } else if (e.isContentEditable) {
+          const inside = document.activeElement === e || (document.activeElement && e.contains(document.activeElement));
+          if (!inside) e.focus({ preventScroll: true });
+          const sl = window.getSelection();
+          if (sl && !(md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {
+            const r = document.createRange();
+            r.selectNodeContents(e);
+            r.collapse(md === "start");
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+        }
+        return {};
+      }, [sel, mode, step.text || ""]);
+      if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
+      if (prep && prep.err === "no-option") return `no option "${step.text}"`;
+      if (prep && prep.err) return prep.err;
+      if (!prep || !prep.select) {
+        if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
+        else if (mode === "replace") await cdpKey(tabId, "Backspace", 0);
+      }
       if (step.submit) await cdpKey(tabId, "Enter", 0);
-    } else if (step.op === "key") {
-      await cdpKey(tabId, step.key || "Enter", step.mods || 0);
+    } else if (isKey) {
+      const kname = String(step.key || "Enter");
+      const kmods = step.mods || 0;
+      const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
+      if (isPaste && (step.clipboard || step.clipboard_html)) {
+        const plainOnly = !!(kmods & 1);
+        const res = await run(tabId, (clipText, clipHtml, plain) => {
+          const t = document.activeElement || document.body;
+          const html = plain ? "" : (clipHtml || "");
+          let prevented = false;
+          try {
+            const dt = new DataTransfer();
+            if (clipText) dt.setData("text/plain", clipText);
+            if (html) dt.setData("text/html", html);
+            prevented = !t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+          } catch {}
+          if (prevented) return { done: true };
+          if (t && t.isContentEditable && html && document.execCommand("insertHTML", false, html)) {
+            return { done: true };
+          }
+          return { done: false };
+        }, [step.clipboard || "", step.clipboard_html || "", plainOnly]);
+        if ((!res || !res.done) && step.clipboard) {
+          await cdp(tabId, "Input.insertText", { text: step.clipboard });
+        }
+      } else {
+        await cdpKey(tabId, kname, kmods);
+      }
     }
     return "";
   }
@@ -993,6 +1188,28 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 // Connects whenever the worker starts (browser start, install, or any listener above waking
 // it). An open native port keeps the worker alive with no timers; nothing reconnects on a
 // schedule after the host goes away.
+async function sendHello(p) {
+  const ua = navigator.userAgentData;
+  const brands = ua ? ua.brands.map((b) => b.brand).filter((b) => !/Not.?A.?Brand/i.test(b)) : [];
+  let profile_token = "";
+  let profile_label = "";
+  try {
+    const got = await chrome.storage.local.get(["diri_profile_token", "diri_profile_name"]);
+    profile_token = typeof got.diri_profile_token === "string" ? got.diri_profile_token : "";
+    profile_label = typeof got.diri_profile_name === "string" ? got.diri_profile_name : "";
+    if (!profile_token) {
+      const rand = (globalThis.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+      profile_token = `diri-prof-${rand}`;
+      await chrome.storage.local.set({ diri_profile_token: profile_token });
+    }
+  } catch {}
+  if (port === p) {
+    p.postMessage({ ev: "hello", version: VERSION, brands, profile_token, profile_label });
+  }
+}
+
 function connect() {
   if (port) return;
   try {
@@ -1001,16 +1218,15 @@ function connect() {
     port = null;
     return;
   }
-  port.onMessage.addListener((msg) => {
+  const p = port;
+  p.onMessage.addListener((msg) => {
     if (msg && typeof msg === "object" && msg.op) handle(msg);
   });
-  port.onDisconnect.addListener(() => {
+  p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
-    port = null;
+    if (port === p) port = null;
   });
-  const ua = navigator.userAgentData;
-  const brands = ua ? ua.brands.map((b) => b.brand).filter((b) => !/Not.?A.?Brand/i.test(b)) : [];
-  port.postMessage({ ev: "hello", version: VERSION, brands });
+  sendHello(p);
 }
 
 chrome.runtime.onStartup.addListener(connect);

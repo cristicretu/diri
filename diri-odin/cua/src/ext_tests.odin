@@ -214,3 +214,215 @@ test_ext_unreachable_falls_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.code, "unreachable")
 	testing.expect(t, strings.contains(EXT_LOGGED_OUT_NOTE, "signed in to nothing"))
 }
+
+@(private = "file")
+Fake_Profile_Browser :: struct {
+	in_fd:  posix.FD,
+	out_fd: posix.FD,
+	label:  string,
+	opens:  int,
+	snaps:  int,
+}
+
+@(private = "file")
+fake_profile_browser_run :: proc(fb: ^Fake_Profile_Browser) {
+	rx := make([dynamic]u8)
+	defer delete(rx)
+	tmp: [4096]u8
+	for {
+		pfd := posix.pollfd{fd = fb.in_fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 2000) <= 0 do break
+		n := posix.read(fb.in_fd, &tmp[0], len(tmp))
+		if n <= 0 do break
+		append(&rx, ..tmp[:n])
+		for {
+			payload, ok, bad := ext_frame_take(&rx)
+			if bad || !ok do break
+			v, perr := json.parse(transmute([]u8)payload, allocator = context.temp_allocator)
+			if perr != .None do continue
+			o, is_o := v.(json.Object)
+			if !is_o do continue
+			id := ext_obj_int(o, "id")
+			op := ext_obj_str(o, "op")
+			reply := ""
+			switch op {
+			case "open":
+				fb.opens += 1
+				url := ext_obj_str(o, "url")
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"tab":7,"text":"%s Page\n%s\n@e1 link \"Inbox\""}}`, id, fb.label, url)
+			case "snapshot":
+				fb.snaps += 1
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"text":"%s Page\nhttps://%s.example/\n@e1 link \"Inbox\""}}`, id, fb.label, strings.to_lower(fb.label, context.temp_allocator))
+			case "screenshot":
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"w":1280,"h":720,"data":"AAAA"}}`, id)
+			case "tabs":
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"tabs":[{{"tab":7,"title":"%s Inbox","url":"https://%s.example/","mine":true,"approved":false}}]}}`, id, fb.label, strings.to_lower(fb.label, context.temp_allocator))
+			case "close":
+				reply = fmt.tprintf(`{{"id":%d,"ok":true}}`, id)
+			case:
+				reply = fmt.tprintf(`{{"id":%d,"ok":false,"error":"unexpected op"}}`, id)
+			}
+			_ = ext_send_frame(fb.out_fd, reply)
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(test)
+test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dcp-%d", posix.getpid())
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	bdir := fmt.tprintf("%s/bridge", root)
+	helium := fmt.tprintf("%s/Library/Application Support/net.imput.helium", home)
+	_ = os.make_directory_all(fmt.tprintf("%s/Default/Local Extension Settings/%s", helium, EXT_ID))
+	_ = os.make_directory_all(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s", helium, EXT_ID))
+	_ = os.make_directory_all(bdir)
+
+	local_state := `{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"}}}}`
+	_ = os.write_entire_file(fmt.tprintf("%s/Local State", helium), transmute([]u8)string(local_state))
+	_ = os.write_entire_file(fmt.tprintf("%s/Default/Local Extension Settings/%s/000003.log", helium, EXT_ID), transmute([]u8)string("binary-header-diri-prof-personal-aaa-tail"))
+	_ = os.write_entire_file(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s/000003.log", helium, EXT_ID), transmute([]u8)string("binary-header-diri-prof-work-bbb-tail"))
+
+	os.set_env("DIRI_CUA_SETUP_HOME", home)
+	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
+	defer os.unset_env("DIRI_CUA_SETUP_HOME")
+	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
+	defer ext_disconnect()
+
+	// Spin up TWO simultaneous Helium native hosts (Personal + Work).
+	to_p, from_p, to_w, from_w: [2]posix.FD
+	testing.expect(t, posix.pipe(&to_p) == .OK && posix.pipe(&from_p) == .OK)
+	testing.expect(t, posix.pipe(&to_w) == .OK && posix.pipe(&from_w) == .OK)
+
+	fx_p := new(Relay_Fixture, context.temp_allocator)
+	fx_p.h = Ext_Host{in_fd = to_p[0], out_fd = from_p[1], app = "Helium"}
+	testing.expect(t, ext_host_listen(&fx_p.h, bdir))
+	// Give host 2 a distinct socket filename (same PID in-process test).
+	fx_w := new(Relay_Fixture, context.temp_allocator)
+	fx_w.h = Ext_Host{in_fd = to_w[0], out_fd = from_w[1], app = "Helium Work"}
+	testing.expect(t, ext_host_listen(&fx_w.h, bdir))
+	fx_w.h.app = "Helium"
+
+	th_p := thread.create_and_start_with_poly_data(fx_p, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
+	th_w := thread.create_and_start_with_poly_data(fx_w, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
+
+	// Send profile_token hellos from both extensions.
+	_ = ext_send_frame(to_p[1], `{"ev":"hello","version":"0.2.0","profile_token":"diri-prof-personal-aaa"}`)
+	_ = ext_send_frame(to_w[1], `{"ev":"hello","version":"0.2.0","profile_token":"diri-prof-work-bbb"}`)
+	time.sleep(40 * time.Millisecond)
+
+	fb_p := new(Fake_Profile_Browser, context.temp_allocator)
+	fb_p^ = Fake_Profile_Browser{in_fd = from_p[0], out_fd = to_p[1], label = "Personal"}
+	fb_w := new(Fake_Profile_Browser, context.temp_allocator)
+	fb_w^ = Fake_Profile_Browser{in_fd = from_w[0], out_fd = to_w[1], label = "Work"}
+	tb_p := thread.create_and_start_with_poly_data(fb_p, fake_profile_browser_run, context)
+	tb_w := thread.create_and_start_with_poly_data(fb_w, fake_profile_browser_run, context)
+
+	// 1. browser-status lists BOTH resolved profiles.
+	st := ext_status_json(context.temp_allocator)
+	testing.expect(t, strings.contains(st, `"profile":"Personal"`) && strings.contains(st, `"profile_dir":"Default"`), st)
+	testing.expect(t, strings.contains(st, `"profile":"Work"`) && strings.contains(st, `"profile_dir":"Profile 1"`), st)
+
+	// 2. cua_open targeting "Work" routes ONLY to Work and reports profile in surface info.
+	txt_w, sid_w, err_w, unr_w := ext_open("https://work.example/", "", 0, context.temp_allocator, "Work")
+	testing.expect(t, !unr_w && len(err_w) == 0, err_w)
+	testing.expect_value(t, sid_w, "tab:b-work:7")
+	testing.expect(t, strings.contains(txt_w, "profile: Work (Profile 1, Helium)"), txt_w)
+	testing.expect_value(t, fb_w.opens, 1)
+	testing.expect_value(t, fb_p.opens, 0)
+
+	// 3. cua_open targeting folder "Default" routes ONLY to Personal (same Chrome tabId=7, distinct surface ID!).
+	txt_p, sid_p, err_p, unr_p := ext_open("https://personal.example/", "", 0, context.temp_allocator, "Default")
+	testing.expect(t, !unr_p && len(err_p) == 0, err_p)
+	testing.expect_value(t, sid_p, "tab:b-personal:7")
+	testing.expect(t, strings.contains(txt_p, "profile: Personal (Default, Helium)"), txt_p)
+	testing.expect_value(t, fb_p.opens, 1)
+
+	// 4. cua_observe routes by surface tag AND includes profile in snapshot + screenshot headers.
+	obs_w, _, oerr_w := ext_observe(sid_w, "snapshot", "", 0, context.temp_allocator)
+	testing.expect(t, len(oerr_w) == 0, oerr_w)
+	testing.expect(t, strings.contains(obs_w, "profile: Work (Profile 1, Helium)"), obs_w)
+	testing.expect_value(t, fb_w.snaps, 1)
+	testing.expect_value(t, fb_p.snaps, 0)
+
+	shot_w, _, serr_w := ext_observe(sid_w, "screenshot", "", 0, context.temp_allocator)
+	testing.expect(t, len(serr_w) == 0, serr_w)
+	testing.expect(t, strings.contains(shot_w, "profile: Work (Profile 1, Helium)"), shot_w)
+
+	// 5. cua_list_surfaces returns tabs from BOTH profiles with profile metadata + profile filtering.
+	sb_all := strings.builder_make(context.temp_allocator)
+	n_all := ext_list_surfaces_json(&sb_all, "", true)
+	s_all := strings.to_string(sb_all)
+	testing.expect_value(t, n_all, 2)
+	testing.expect(t, strings.contains(s_all, `"profile":"Work"`) && strings.contains(s_all, `"profile":"Personal"`), s_all)
+
+	sb_work := strings.builder_make(context.temp_allocator)
+	n_work := ext_list_surfaces_json(&sb_work, "Work", true)
+	testing.expect_value(t, n_work, 1)
+
+	// 6. Unknown profile fails closed and lists available connected profiles (never falls back silently).
+	_, _, err_bad, unr_bad := ext_open("https://work.example/", "", 0, context.temp_allocator, "NonExistent")
+	testing.expect(t, !unr_bad, "unknown profile must fail closed instead of falling back to headless")
+	testing.expect(t, strings.contains(err_bad, "NonExistent") && strings.contains(err_bad, "Work") && strings.contains(err_bad, "Personal"), err_bad)
+
+	// Clean up.
+	ext_disconnect()
+	posix.close(to_p[1])
+	posix.close(to_w[1])
+	posix.close(from_p[1])
+	posix.close(from_w[1])
+	thread.join(th_p); thread.destroy(th_p)
+	thread.join(th_w); thread.destroy(th_w)
+	thread.join(tb_p); thread.destroy(tb_p)
+	thread.join(tb_w); thread.destroy(tb_w)
+	ext_host_close(&fx_p.h)
+	ext_host_close(&fx_w.h)
+	posix.close(to_p[0]); posix.close(from_p[0])
+	posix.close(to_w[0]); posix.close(from_w[0])
+	// Clean up tabs in g_ab
+	for &tb in g_ab.tabs {
+		delete(tb.surface_id); delete(tb.target_id); delete(tb.ws_url)
+		delete(tb.last_snap); delete(tb.last_url); delete(tb.profile_info)
+	}
+	delete(g_ab.tabs)
+	g_ab.tabs = nil
+}
+
+@(test)
+test_ext_enrich_paste_steps :: proc(t: ^testing.T) {
+	prev_set, prev_txt, prev_html := g_cua_test_clipboard_set, g_cua_test_clipboard_text, g_cua_test_clipboard_html
+	defer {
+		g_cua_test_clipboard_set = prev_set
+		g_cua_test_clipboard_text = prev_txt
+		g_cua_test_clipboard_html = prev_html
+	}
+	g_cua_test_clipboard_set = true
+	g_cua_test_clipboard_text = "Pasted line"
+	g_cua_test_clipboard_html = "<b>Pasted</b> line"
+
+	// Non-paste batches stay untouched.
+	nop := `[{"op":"fill","ref":"@e1","text":"hi","mode":"start"},{"op":"key","key":"c","mods":8}]`
+	out_nop := ext_enrich_paste_steps(nop, context.temp_allocator)
+	testing.expect_value(t, out_nop, nop)
+
+	// Cmd+V gets both plain text and HTML; Cmd+Shift+V gets plain text only; Ctrl+V gets both.
+	paste_batch := `[{"op":"key","key":"v","mods":8},{"op":"key","key":"V","mods":9},{"op":"press","key":"v","mods":2}]`
+	enriched := ext_enrich_paste_steps(paste_batch, context.temp_allocator)
+	v, perr := json.parse(transmute([]u8)enriched, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None, enriched)
+	arr := v.(json.Array)
+	testing.expect_value(t, len(arr), 3)
+
+	s0 := arr[0].(json.Object)
+	testing.expect_value(t, ext_obj_str(s0, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s0, "clipboard_html"), "<b>Pasted</b> line")
+
+	s1 := arr[1].(json.Object)
+	testing.expect_value(t, ext_obj_str(s1, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s1, "clipboard_html"), "")
+
+	s2 := arr[2].(json.Object)
+	testing.expect_value(t, ext_obj_str(s2, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s2, "clipboard_html"), "<b>Pasted</b> line")
+}

@@ -114,9 +114,10 @@ test_trace_extension_fixture_phases_and_redaction :: proc(t: ^testing.T) {
 	fx := new(Fake_Ext, context.temp_allocator)
 	fx.fd = fds[1]
 	fx.delay_ms = 40
+	os.set_env("DIRI_CUA_BRIDGE_DIR", dir)
+	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
 	th := thread.create_and_start_with_poly_data(fx, fake_ext_run)
-	g_ext.fd = fds[0]
-	g_ext.open = true
+	append(&g_ext_pool.conns, Ext_Conn{fd = fds[0], open = true, browser = strings.clone("Helium"), tag = strings.clone("helium")})
 
 	reg: Surface_Registry
 	sm: Session_Manager

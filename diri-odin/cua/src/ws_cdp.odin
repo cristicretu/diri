@@ -671,12 +671,21 @@ cdp_exec_action :: proc(
 		if node != nil && node.native_id > 0 {
 			if res_raw, rok := cdp_call(&conn, "DOM.resolveNode", fmt.tprintf(`{{"backendNodeId":%d}}`, node.native_id)); rok {
 				if oid, o_ok := cdp_extract_object_id(res_raw); o_ok {
+					mode_s := "replace"
+					switch a.mode {
+					case .Replace: mode_s = "replace"
+					case .Insert:  mode_s = "insert"
+					case .Start:   mode_s = "start"
+					case .End:     mode_s = "end"
+					}
 					sb: strings.Builder
 					strings.builder_init(&sb, context.temp_allocator)
 					strings.write_string(&sb, `{"objectId":`)
 					write_json_string(&sb, oid)
-					strings.write_string(&sb, `,"functionDeclaration":"function(val){ this.focus(); if ('value' in this) { const proto = Object.getPrototypeOf(this); const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(this, val); else this.value = val; } else { this.textContent = val; } this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }","arguments":[{"value":`)
+					strings.write_string(&sb, `,"functionDeclaration":"function(val, mode){ if (mode === 'replace') { this.focus(); if ('value' in this) { const proto = Object.getPrototypeOf(this); const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(this, val); else this.value = val; } else { this.textContent = val; } this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); return; } if ('value' in this) { if (document.activeElement !== this) this.focus(); const n = this.value.length; const s = mode === 'start' ? 0 : (mode === 'end' ? n : (this.selectionStart ?? n)); const e = mode === 'start' ? 0 : (mode === 'end' ? n : (this.selectionEnd ?? n)); const next = this.value.slice(0, s) + val + this.value.slice(e); const proto = Object.getPrototypeOf(this); const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(this, next); else this.value = next; try { this.setSelectionRange(s + val.length, s + val.length); } catch {} this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); return; } if (this.isContentEditable) { const inside = document.activeElement === this || (document.activeElement && this.contains(document.activeElement)); if (!inside) this.focus(); const sl = window.getSelection(); if (sl && !(mode === 'insert' && sl.rangeCount > 0 && sl.anchorNode && this.contains(sl.anchorNode))) { const r = document.createRange(); r.selectNodeContents(this); r.collapse(mode === 'start'); sl.removeAllRanges(); sl.addRange(r); } if (val) document.execCommand('insertText', false, val); } }","arguments":[{"value":`)
 					write_json_string(&sb, a.text)
+					strings.write_string(&sb, `},{"value":`)
+					write_json_string(&sb, mode_s)
 					strings.write_string(&sb, `}]}`)
 					_, _ = cdp_call(&conn, "Runtime.callFunctionOn", strings.to_string(sb))
 					if a.submit {
