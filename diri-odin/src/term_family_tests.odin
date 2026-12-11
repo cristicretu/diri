@@ -74,6 +74,9 @@ test_fam_prompt_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, prompt_of("❯ \x1b[7mT\x1b[0;2mry it\x1b[0m"), Fam_Prompt.Empty)
 	testing.expect_value(t, prompt_of("› \x1b[38;2;120;120;120mAsk Codex\x1b[0m"), Fam_Prompt.Empty)
 	testing.expect_value(t, prompt_of("› \x1b[38;2;120;120;120mAsk Codex\x1b[0m", 3), Fam_Prompt.Draft)
+	testing.expect_value(t, prompt_of("────\r\n❯\u00a0\r\n────"), Fam_Prompt.Empty) // Claude 2.1.345
+	testing.expect_value(t, prompt_of("❯\u00a0\x1b[2mTry \"fix it\"\x1b[0m"), Fam_Prompt.Empty)
+	testing.expect_value(t, prompt_of("❯\u00a0half a thought"), Fam_Prompt.Draft)
 	testing.expect_value(t, prompt_of("❯ half a thought"), Fam_Prompt.Draft)
 	testing.expect_value(t, prompt_of("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No"), Fam_Prompt.Menu)
 	testing.expect_value(t, prompt_of("❯ 2. No"), Fam_Prompt.Menu)

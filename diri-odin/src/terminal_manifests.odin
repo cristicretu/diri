@@ -495,6 +495,10 @@ term_evaluate_manifest :: proc(
 				}
 			}
 		}
+		// [975] folder question, its options unnumbered (term_trust.odin)
+		if strings.contains(whole_lower, "yes, i trust this folder") && term_claude_trust_key(lines) != .None {
+			return make_obs(.Blocked_Question, "folder-trust", 975, content_seq)
+		}
 		// [970] question-confirm-dialog -> blockedQuestion (whole_recent)
 		if strings.contains(whole_lower, "enter to confirm") || strings.contains(whole_lower, "enter to select") {
 			for ln in whole_lines {

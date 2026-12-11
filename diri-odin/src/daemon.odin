@@ -1410,7 +1410,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 		if fam_open_terminal_op(d, client_fd, obj) do return // term_family.odin
 		mid := json_obj_str(obj, "model_id", "")
-		gidx := json_obj_int(obj, "group_idx", 0)
+		gidx := session_op_project(d, obj, cwd) // session_project.odin
 		if len(parent_id) > 0 {
 			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				gidx = d.state.threads[pi].group_idx
@@ -1431,7 +1431,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 		d.next_seq += 1
 		new_id := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
-		if len(title) == 0 {
+		named := len(title) > 0 // a title it was given stays
+		if !named {
 			if len(prompt) > 0 {
 				title = clean_provisional_title(prompt, context.temp_allocator)
 			} else {
@@ -1444,6 +1445,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			kind       = strings.clone(kind),
 			group_idx  = gidx,
 			title      = strings.clone(title),
+			named      = named,
 			cwd        = strings.clone(cwd),
 			model_id   = strings.clone(spec.id),
 			updated_at = diri_now_unix(),

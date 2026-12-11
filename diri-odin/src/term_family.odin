@@ -6,6 +6,8 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 
 // ── Daemon (main thread) ─────────────────────────────────────────────────────
@@ -83,13 +85,7 @@ fam_inherit :: proc(d: ^Daemon, parent_id: string, gidx: ^int, cwd: ^string) {
 fam_group_for :: proc(st: ^Store_State, project, cwd: string) -> int {
 	p := strings.trim_right(project, "/")
 	for g, i in st.groups do if len(g.path) > 0 && strings.trim_right(g.path, "/") == p do return i
-	best, best_len := -1, 0
-	for g, i in st.groups {
-		gp := strings.trim_right(g.path, "/")
-		if len(gp) <= best_len do continue
-		if cwd == gp || strings.has_prefix(cwd, fmt.tprintf("%s/", gp)) do best, best_len = i, len(gp)
-	}
-	return best
+	return project_for_dir(st, cwd, os.get_env("HOME", context.temp_allocator)) // session_project.odin
 }
 
 // The agent a session kind runs in a terminal. False for chats and tool tabs.
@@ -118,13 +114,14 @@ fam_open_terminal_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bo
 	cwd := strings.trim_space(json_obj_str(obj, "cwd", ""))
 	title := strings.trim_space(json_obj_str(obj, "title", ""))
 	prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
-	gidx := json_obj_int(obj, "group_idx", 0)
+	gidx := -1
 	if pi := store_find_thread(&d.state, parent); pi >= 0 {
 		gidx = d.state.threads[pi].group_idx
 		if len(cwd) == 0 do cwd = d.state.threads[pi].cwd
-	} else {
+	} else if _, under := fam_row(parent); under {
 		fam_inherit(d, parent, &gidx, &cwd)
 	}
+	if gidx < 0 do gidx = session_op_project(d, obj, cwd)
 	project := gidx >= 0 && gidx < len(d.state.groups) ? d.state.groups[gidx].path : ""
 	if len(cwd) == 0 do cwd = project
 	if len(prompt) > 0 && len(parent) > 0 do prompt = fam_frame_message(.First, fam_session_title(d, parent), parent, prompt)
@@ -134,7 +131,7 @@ fam_open_terminal_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bo
 	json_write_str(&meta, project)
 	strings.write_string(&meta, `,"title":`)
 	json_write_str(&meta, title)
-	fmt.sbprintf(&meta, `,"ts":%d}`, diri_now_unix())
+	fmt.sbprintf(&meta, `,"named":%v,"ts":%d}`, len(title) > 0, diri_now_unix()) // the title it was given stays
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"term_open","agent":`)
 	json_write_str(&sb, fmt.tprint(agent))
@@ -449,7 +446,12 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 	case "diri_wait_for_session", "wait_for_agent":
 		timeout_s := clamp(json_obj_f32(args, "timeout_s", 300), 0.1, 1800)
 		waited: f32 = 0
+		scratch: virtual.Arena
+		defer virtual.arena_destroy(&scratch)
+		context.temp_allocator = virtual.arena_allocator(&scratch)
 		for {
+			virtual.arena_free_all(&scratch)
+			if mcp_wait_cancelled(srv) do return fail("Cancelled", allocator)
 			o, err := fam_mcp_ask(srv, "term_read", id, `,"max_chars":16000`)
 			if len(err) > 0 do return fail(err, allocator)
 			// A question needs a person: waiting longer wouldn't end it.
@@ -474,6 +476,10 @@ fam_mcp_read_json :: proc(o: json.Object, waiting: bool, allocator: mem.Allocato
 	for kv in ([][2]string{{"title", "title"}, {"cwd", "cwd"}, {"parent_session_id", "parent"}, {"status", "status"}}) {
 		fmt.sbprintf(&sb, `,"%s":`, kv[0])
 		json_write_str(&sb, json_obj_str(o, kv[1], ""))
+	}
+	if why := json_obj_str(o, "waiting_for", ""); len(why) > 0 { // what the first queued message waits for
+		strings.write_string(&sb, `,"waiting_for":`)
+		json_write_str(&sb, why)
 	}
 	fmt.sbprintf(&sb, `,"running":%v,"queued_messages":%d,"screen":`, json_obj_bool(o, "busy", false), json_obj_int(o, "queued", 0))
 	json_write_str(&sb, json_obj_str(o, "text", ""))

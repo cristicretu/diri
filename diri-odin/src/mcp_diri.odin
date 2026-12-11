@@ -3,6 +3,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -74,6 +75,7 @@ Mcp_Server :: struct {
 	mock_dispatch:     Mcp_Dispatch_Fn, // Nil in production; set in unit tests for deterministic dispatch
 	direct_daemon:     ^Daemon,         // Nil in production; allows in-process deterministic MCP tests!
 	user_data:         rawptr,
+	cancelled:         ^bool,           // a wait on its own thread (mcp_wait.odin): the caller gave up
 }
 
 Mcp_Session_Meta :: struct {
@@ -574,8 +576,9 @@ mcp_daemon_send_op_and_capture :: proc(
 			json.destroy_value(val)
 			return true, strings.clone(line, allocator), latest_state, got_state, ""
 		}
+		is_state := ev_name == "state" // ev_name goes with val
 		json.destroy_value(val)
-		if ev_name == "state" {
+		if is_state {
 			if mcp_parse_state_frame(line, &latest_state) {
 				got_state = true
 				if !has_result do break
@@ -634,19 +637,12 @@ mcp_resolve_group_idx :: proc(snap: ^Mcp_State_Snapshot, args: json.Object, cwd:
 	proj := strings.trim_space(json_obj_str(args, "project", ""))
 	if len(proj) > 0 {
 		for g, gi in snap.state.groups {
-			if strings.equal_fold(g.name, proj) || g.path == proj || contains_ci(g.name, proj) {
-				return gi
-			}
+			if strings.equal_fold(g.name, proj) || strings.trim_right(g.path, "/") == strings.trim_right(proj, "/") do return gi
 		}
+		for g, gi in snap.state.groups do if contains_ci(g.name, proj) do return gi
 	}
-	if len(cwd) > 0 {
-		for g, gi in snap.state.groups {
-			if len(g.path) > 0 && (cwd == g.path || strings.has_prefix(cwd, g.path)) {
-				return gi
-			}
-		}
-	}
-	return 0
+	// By its folder: the daemon finds that project, or adds it (session_project.odin).
+	return len(cwd) > 0 ? -1 : 0
 }
 
 @(private = "file")
@@ -717,7 +713,8 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		}
 	}
 
-	cwd := strings.trim_space(json_obj_str(args, "cwd", ""))
+	cwd := path_expand_home(strings.trim_space(json_obj_str(args, "cwd", "")))
+	if proj := path_expand_home(strings.trim_space(json_obj_str(args, "project", ""))); len(cwd) == 0 && strings.has_prefix(proj, "/") do cwd = proj
 	title := strings.trim_space(json_obj_str(args, "title", ""))
 	prompt := strings.trim_space(json_obj_str(args, "prompt", ""))
 	url := strings.trim_space(json_obj_str(args, "url", ""))
@@ -791,7 +788,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, kind)
 	strings.write_string(&op_sb, ",\"model_id\":")
 	json_write_str(&op_sb, spec.id)
-	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"cwd\":", gidx)
+	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"project_from_cwd\":%v,\"cwd\":", gidx, gidx < 0 && len(host) == 0)
 	json_write_str(&op_sb, cwd)
 	strings.write_string(&op_sb, ",\"title\":")
 	json_write_str(&op_sb, title)
@@ -1320,15 +1317,18 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 
 	elapsed_ms: i64 = 0
 	last_refresh_ms: i64 = 0
-	for elapsed_ms <= budget_ms {
+	scratch: virtual.Arena // each round's lines: a wait can last half an hour
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	for elapsed_ms <= budget_ms && !mcp_wait_cancelled(srv) {
+		virtual.arena_free_all(&scratch)
 		line, got := mcp_uds_read_line(fd, &rx, poll_ms, context.temp_allocator)
 		if got {
-			val, perr := json.parse(transmute([]u8)line)
+			val, perr := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 			if perr == .None {
 				root, is_obj := val.(json.Object)
 				ev_name := is_obj ? json_obj_str(root, "ev", "") : ""
 				ev_tid := is_obj ? json_obj_str(root, "thread_id", "") : ""
-				json.destroy_value(val)
 
 				if ev_name == "state" {
 					if mcp_parse_state_frame(line, &snap) {
@@ -2350,9 +2350,10 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 			// EOF on stdin -> process any trailing partial line and exit cleanly
 			if len(rx_buf) > 0 {
 				if reply, has_reply := mcp_handle_jsonrpc_line(&srv, string(rx_buf[:]), context.temp_allocator); has_reply {
-					_ = daemon_send_line(1, reply)
+					_ = mcp_write_reply(reply)
 				}
 			}
+			mcp_waits_drain()
 			break
 		}
 		if n == 0 do continue
@@ -2372,11 +2373,9 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 			if len(line) > 0 && line[len(line) - 1] == '\r' {
 				line = line[:len(line) - 1]
 			}
-			reply, has_reply := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
-			if has_reply {
-				if !daemon_send_line(1, reply) {
-					return 0
-				}
+			if !mcp_wait_take(&srv, line) { // mcp_wait.odin
+				reply, has_reply := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
+				if has_reply && !mcp_write_reply(reply) do return 0
 			}
 
 			if nl + 1 < len(rx_buf) {

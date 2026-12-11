@@ -1943,6 +1943,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		return dts
 	}
 	ts := term_session_create(96, 30, app.dark_mode)
+	term_inject_set_owner(ts, agent_id(a), app.client.sock_path) // its agent's Diri tools know this row
 	open_argv_attach(ts)
 	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
 	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)

@@ -59,6 +59,9 @@ Dterm_Fam :: struct {
 	sent_ms:   i64,  // last message delivered; cleared once the agent is seen working
 	verify_ms: i64,
 	step_ms:   i64,  // when the pasted message gets its Return
+	trust_ms:  i64,  // next key of the folder question's answer (term_trust.odin)
+	trust_keys: int,
+	keyed:     bool, // a person has typed here
 	inbox:     [dynamic]Dterm_Msg,
 }
 
@@ -266,6 +269,7 @@ fam_on_input :: proc(t: ^Dterm, payload: []u8) {
 	f := &t.fam
 	now := dterm_now_ms()
 	t.ts.inj.typed = true
+	f.keyed = true
 	f.typed_ms = now
 	term_reducer_on_user_input(t.ts)
 	if f.status == .Done do g_fam.dirty = true
@@ -347,6 +351,11 @@ fam_eval :: proc(t: ^Dterm, now: i64) {
 		ts.has_unread_notify = notified
 		f.status = ts.status
 		f.blocked = ts.status == .Needs_Attention
+		if fam_answer_trust(t, now) {
+			f.status, f.blocked = .Idle, false
+		} else if a := fam_agent(t); !f.blocked && len(f.inbox) > 0 && !f.inbox[0].pasted && (a == .Claude || a == .Codex) && fam_prompt_state(ts, f.draft) == .Menu {
+			f.status, f.blocked = .Needs_Attention, true // its message waits behind a question
+		}
 		if f.status == .Working {
 			f.sent_ms = 0
 			f.draft = prev == .Working ? f.draft : 0
@@ -411,7 +420,7 @@ fam_prompt_state :: proc(ts: ^Term_Session, draft: int) -> Fam_Prompt {
 		seen, solid, gray := 0, 0, 0
 		in_number := true
 		for c in row[x:] {
-			if c.ch == ' ' || c.ch == 0 || c.ch == '│' || c.ch == '┃' || c.wide_cont do continue
+			if c.ch == ' ' || c.ch == '\u00a0' || c.ch == 0 || c.ch == '│' || c.ch == '┃' || c.wide_cont do continue // Claude pads its empty prompt with U+00A0
 			seen += 1
 			if in_number {
 				if c.ch >= '0' && c.ch <= '9' {
@@ -471,7 +480,6 @@ fam_ready :: proc(t: ^Dterm, m: ^Dterm_Msg, now: i64) -> (ok: bool, why: string,
 	return true, "", 0
 }
 
-@(private = "file")
 fam_type :: proc(t: ^Dterm, s: string) {
 	append(&t.tin, ..transmute([]u8)s)
 	dterm_int_flush_input(t)
@@ -911,6 +919,11 @@ fam_request :: proc(o: json.Object) -> string {
 		strings.write_string(&sb, `,"cwd":`)
 		json_write_str(&sb, dterm_live_cwd(t))
 		fam_write_fields(&sb, t)
+		if len(t.fam.inbox) > 0 && !t.fam.inbox[0].pasted {
+			_, why, _ := fam_ready(t, &t.fam.inbox[0], dterm_now_ms())
+			strings.write_string(&sb, `,"waiting_for":`)
+			json_write_str(&sb, why)
+		}
 		strings.write_string(&sb, `,"text":`)
 		json_write_str(&sb, text)
 		strings.write_byte(&sb, '}')

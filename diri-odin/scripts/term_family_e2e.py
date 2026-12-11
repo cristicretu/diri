@@ -96,6 +96,21 @@ tty.setraw(0)
 w = lambda s: (sys.stdout.write(s), sys.stdout.flush())
 w("\x1b[?2004h\x1b[?1049l")
 box, log, mode, until = "", [], "idle", 0
+yes, drop = False, True
+if os.path.exists(os.path.join(D, "untrusted")):
+    # Claude 2.1.345's folder question: "No, exit" first and focused, no numbers; a key that arrives as it appears is lost.
+    w("\x1b[c"); time.sleep(0.2)  # its terminal answers this one: not a person typing
+    while True:
+        w("\x1b[2J\x1b[H" + "─" * 40 + "\r\n Accessing workspace:\r\n\r\n " + os.getcwd() + "\r\n\r\n Security guide\r\n\r\n"
+          + (" " if yes else "❯") + " No, exit\r\n" + ("❯" if yes else " ") + " Yes, I trust this folder\r\n\r\n enter to confirm · esc to cancel\r\n")
+        k = os.read(0, 64)
+        if drop: drop = False; continue
+        if k == b"\x1b[B": yes = True
+        elif k == b"\x1b[A": yes = False
+        elif k == b"\r":
+            if not yes: w("\x1b[2J\x1b[H"); sys.exit(1)
+            break
+        else: open(os.path.join(D, "trust-junk"), "a").write(repr(k) + "\n")
 def draw():
     w("\x1b[2J\x1b[H")
     for l in log[-14:]: w(l + "\r\n")
@@ -103,7 +118,7 @@ def draw():
         w("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel\r\n"); w("\x1b]0;✳ fake\x07"); return
     if mode == "work": w("✻ Thinking… (3s · esc to interrupt)\r\n")
     lines = box.split("\n")
-    w("─" * 40 + "\r\n❯ " + (lines[0] if box else "\x1b[2mTry \"fix it\"\x1b[0m") + "\r\n" + "".join("  " + x + "\r\n" for x in lines[1:]) + "─" * 40 + "\r\n")
+    w("─" * 40 + "\r\n❯\u00a0" + (lines[0] if box else "" if os.path.exists(os.path.join(D, "untrusted")) else "\x1b[2mTry \"fix it\"\x1b[0m") + "\r\n" + "".join("  " + x + "\r\n" for x in lines[1:]) + "─" * 40 + "\r\n")
 log.append("FAKE TUI READY " + sid); draw()
 def submit(t):
     global mode, until
@@ -585,7 +600,97 @@ def run_migrated(env):
     env.wait(lambda: "still-here" in env.text(c), "the shell works")
 
 
-SCENARIOS = {"migrated": run_migrated, "family": run_family, "origin": run_origin, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
+class Server:
+    """One MCP server, as an agent keeps it: several calls may be open at once."""
+    def __init__(self, env, session=""):
+        e = {k: v for k, v in env.env.items() if not k.startswith("DIRI")}
+        e["DIRI_SOCKET"] = env.sock
+        if session:
+            e["DIRI_SESSION_ID"] = session
+        self.p = subprocess.Popen([env.bins[1], "--mcp", "--sock", env.sock], env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        os.set_blocking(self.p.stdout.fileno(), False)
+        self.buf, self.replies, self.n = b"", {}, 0
+
+    def send(self, tool, args):
+        self.n += 1
+        self.raw({"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+        return self.n
+
+    def raw(self, o):
+        self.p.stdin.write(json.dumps(o).encode() + b"\n")
+        self.p.stdin.flush()
+
+    def poll(self, i):
+        self.buf += self.p.stdout.read() or b""
+        while b"\n" in self.buf:
+            l, self.buf = self.buf.split(b"\n", 1)
+            o = json.loads(l)
+            assert o["id"] not in self.replies, "two replies to %r" % o["id"]
+            self.replies[o["id"]] = o
+        return self.replies.get(i)
+
+    def result(self, i, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.poll(i):
+                return unwrap(self.replies[i], "call %d" % i, False)
+            time.sleep(0.02)
+        raise AssertionError("no reply to call %d in %ss" % (i, timeout))
+
+
+def run_trust(env):
+    """First run in a folder: an opened agent gets past the question to its message; one nobody gave a
+    message waits for the person, and says so."""
+    env.start(env.bins[1])
+    env.app()
+    open(os.path.join(env.fake, "untrusted"), "w").close()
+    s = Server(env)
+    t0 = time.time()
+    r = s.result(s.send("diri_open_session", {"kind": "claude", "cwd": env.work, "title": "pfa-dashboard", "prompt": "build it"}))
+    tid = r["session_id"]
+    env.wait(lambda: env.event_rows().get(tid, {}).get("title") == "pfa-dashboard", "the row, under the title it was given")
+    w = s.result(s.send("diri_wait_for_session", {"session_id": tid, "timeout_s": 3600}), 20)
+    assert w["settled"] and "build it" in w["screen"], w
+    assert env.got(tid) == ["build it"], env.got(tid)
+    assert not os.path.exists(os.path.join(env.fake, "trust-junk"))
+    assert env.event_rows()[tid]["title"] == "pfa-dashboard" and env.event_rows()[tid]["project"] == env.work, env.event_rows()[tid]
+    r = s.result(s.send("diri_open_session", {"kind": "claude", "cwd": env.work}))
+    w = s.result(s.send("diri_wait_for_session", {"session_id": r["session_id"], "timeout_s": 3600}), 15)
+    q = env.wait(lambda: env.event_rows().get(r["session_id"], {}).get("status") == "needs_input", "the row asks for the person")
+    time.sleep(1.5)
+    assert "❯ No, exit" in env.text(r["session_id"]), "nobody answered for the person"
+    assert env.term(r["session_id"])["running"]
+
+
+def run_waits(env):
+    """A waiting call doesn't hold up the others; a cancelled one ends."""
+    env.start(env.bins[1])
+    env.app()
+    s = Server(env)
+    tid = s.result(s.send("diri_open_session", {"kind": "claude", "cwd": env.work, "prompt": "WORK 600"}))["session_id"]
+    env.wait(lambda: env.term(tid)["status"] == "working", "it works")
+    cid = s.result(s.send("diri_open_session", {"prompt": "HOLD-x SAY-later", "cwd": env.work}))["session_id"]
+    w1 = s.send("diri_wait_for_session", {"session_id": tid, "timeout_s": 3600})
+    w2 = s.send("diri_wait_for_session", {"session_id": cid, "timeout_s": 3600})
+    w3 = s.send("diri_wait_for_session", {"session_id": tid, "timeout_s": 3600})
+    time.sleep(1)
+    for tool, a in (("diri_list_sessions", {"project": "w"}), ("diri_read_session", {"session_id": tid}), ("diri_whoami", {})):
+        t0 = time.time()
+        s.result(s.send(tool, a), 5)
+        assert time.time() - t0 < 2, "%s took %.1fs" % (tool, time.time() - t0)
+    s.raw({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": w3}})
+    open(os.path.join(env.fake, "go-x"), "w").close()
+    assert "chat says later" in json.dumps(s.result(w2, 15))
+    assert not s.poll(w1) and not s.poll(w3)
+    s.result(s.send("diri_close_session", {"session_id": tid, "force": True}), 5)
+    env.wait(lambda: s.poll(w1), "the wait on a closed session ends")
+    time.sleep(0.5)
+    assert not s.poll(w3), "a cancelled call gets no reply"
+    s.p.stdin.close()
+    s.p.wait(5)
+
+
+SCENARIOS = {"trust": run_trust, "waits": run_waits, "migrated": run_migrated, "family": run_family, "origin": run_origin, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
 
 
 def main():
