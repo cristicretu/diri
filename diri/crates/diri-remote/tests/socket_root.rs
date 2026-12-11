@@ -5,6 +5,9 @@
 //! SSH session must stay reachable, and must never be reset, from a later
 //! launch or kill that runs under a different runtime root.
 
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +22,7 @@ use diri_proto::remote_pty::{
 const BUILD_ID: &str = "socket-root-test";
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: reaper::TestDir,
     state: PathBuf,
     home: PathBuf,
     tmp: PathBuf,
@@ -29,10 +32,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         // Short root: Holder socket paths must fit sockaddr_un.
-        let root = tempfile::Builder::new()
-            .prefix("dsr")
-            .tempdir_in("/tmp")
-            .expect("temp");
+        let root = reaper::TestDir::from_tempdir(
+            tempfile::Builder::new()
+                .prefix("dsr")
+                .tempdir_in("/tmp")
+                .expect("temp"),
+        );
         let path = root.path();
         let home = path.join("h");
         let bin = home.join(format!(

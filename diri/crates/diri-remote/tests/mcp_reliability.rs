@@ -2,6 +2,9 @@
 //! The ordinary test runs real Holders through a disposable fake SSH executable.
 //! The ignored test uses a real, explicitly opted-in SSH account. Both exercise
 //! production Engine + MCP Bridge calls; the Agent is a deterministic shell fixture.
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use diri_engine::remote::{
     binding::RemoteBindingStore,
     executor::ProcessExecutor,
@@ -204,7 +207,7 @@ fn screen(bridge: &Bridge, id: &str, needle: &str) -> String {
     }
 }
 fn run(real: bool) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = reaper::TestDir::new().unwrap();
     let root = temp.path();
     let home = root.join("home");
     std::fs::create_dir(&home).unwrap();
