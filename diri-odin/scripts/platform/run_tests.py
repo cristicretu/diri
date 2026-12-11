@@ -40,14 +40,17 @@ def ok(code, out):
 
 
 import time
-for probe in (["-help"], ["-tests:test_agent_events_parse"]):  # how long the program takes to start, and to run one quick test
+for probe, how in ((["-help"], "file"), (["-help"], "inherit"), (["-help"], "pipe"), (["-tests:test_agent_events_parse"], "file")):  # how the program starts, and how long one quick test takes
     t0 = time.time()
-    with tempfile.TemporaryFile() as out:
-        p = subprocess.Popen([binary] + probe, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
-        try: code = p.wait(30)
-        except subprocess.TimeoutExpired: code = None; p.kill(); p.wait()
-        out.seek(0)
-        print("probe %s: exit %s after %.1f s; %s" % (probe[0], code, time.time() - t0, out.read().decode("utf-8", "replace")[-400:].replace("\n", " | ")), flush=True)
+    with tempfile.TemporaryFile() as f:
+        io = {"file": dict(stdout=f, stderr=f, stdin=subprocess.DEVNULL), "inherit": {}, "pipe": dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)}[how]
+        p = subprocess.Popen([binary] + probe, **io)
+        try: got, code = (p.communicate(timeout=15)[0] or b"") if how == "pipe" else b"", p.wait(15)
+        except subprocess.TimeoutExpired: got, code = b"", None; p.kill(); p.wait()
+        f.seek(0)
+        got += f.read()
+        print("probe %s via %s: exit %s after %.1f s; %s" % (probe[0], how, code, time.time() - t0, got.decode("utf-8", "replace")[-300:].replace("\n", " | ")), flush=True)
+if sys.argv[3:] == ["probe"]: sys.exit(0)
 passed, failed, stuck = 0, [], []
 for i in range(0, len(names), 60):
     group = names[i:i + 60]
