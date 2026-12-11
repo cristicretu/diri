@@ -331,7 +331,7 @@ remote_spawn_proc :: proc(argv: []string) -> (pid: posix.pid_t, io_fd: posix.FD,
 }
 
 remote_ssh_argv :: proc(target, script: string) -> []string {
-	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : "/usr/bin/ssh"
+	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : SSH_BIN
 	out := make([]string, 13, context.temp_allocator)
 	out[0] = ssh
 	out[1] = "-T"

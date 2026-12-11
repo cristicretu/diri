@@ -81,6 +81,17 @@ __attribute__((constructor)) static void win_setup(void) {
         SetEnvironmentVariableW(L"TMPDIR", w);
         _wputenv_s(L"TMPDIR", w);
     }
+    // Where agents install themselves, ahead of PATH: an app started from the Start menu has the
+    // PATH of the moment the person signed in.
+    static wchar_t path[32768];
+    ExpandEnvironmentStringsW(L"%USERPROFILE%\\.local\\bin;%APPDATA%\\npm;%USERPROFILE%\\.bun\\bin;%ProgramFiles%\\nodejs;", path, 1024);
+    size_t at = wcslen(path);
+    wchar_t first[1024];
+    wcscpy(first, path);
+    if (GetEnvironmentVariableW(L"PATH", path + at, (DWORD)(32768 - at)) && wcsncmp(path + at, first, at) != 0) {
+        SetEnvironmentVariableW(L"PATH", path);
+        _wputenv_s(L"PATH", path);
+    }
 }
 
 // ── Descriptors ──────────────────────────────────────────────────────────────
@@ -613,7 +624,6 @@ typedef struct { int32_t pid; HANDLE proc, job; } Child;
 static Child g_children[512];
 static int32_t g_child_n;
 static plat_mutex g_child_mu = PLAT_MUTEX_INIT;
-static plat_mutex g_spawn_mu = PLAT_MUTEX_INIT;
 
 static int env_order(const void *a, const void *b) {
     const wchar_t *x = *(const wchar_t *const *)a, *y = *(const wchar_t *const *)b;
@@ -784,7 +794,15 @@ int32_t win_proc_wait(int32_t pid, int32_t wait_ms, int32_t *code) {
     if (code) *code = (int32_t)c;
     plat_lock(&g_child_mu);
     Child *k = child_at(pid);
-    if (k) { CloseHandle(k->proc); if (k->job) CloseHandle(k->job); *k = (Child){0}; } // what it left running ends with it
+    if (k) {
+        if (k->job) { // a server it left running goes on, as it does elsewhere
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = {0};
+            SetInformationJobObject(k->job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
+            CloseHandle(k->job);
+        }
+        CloseHandle(k->proc);
+        *k = (Child){0};
+    }
     plat_unlock(&g_child_mu);
     return 1;
 }

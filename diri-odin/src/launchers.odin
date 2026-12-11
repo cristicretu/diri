@@ -68,16 +68,12 @@ launcher_mru_path :: proc(allocator := context.temp_allocator) -> string {
 launcher_bin_exists_cached :: proc(bin: string, std_dirs: []string, path_env: string) -> bool {
 	if len(bin) == 0 do return false
 	for d in std_dirs {
-		if len(d) == 0 do continue
-		p := fmt.tprintf("%s/%s", d, bin)
-		if os.exists(p) && !os.is_dir(p) do return true
+		if len(bin_in_dir(d, bin)) > 0 do return true
 	}
 	rem := path_env
 	if len(rem) > 0 {
-		for dir in strings.split_iterator(&rem, ":") {
-			if len(dir) == 0 do continue
-			p := fmt.tprintf("%s/%s", dir, bin)
-			if os.exists(p) && !os.is_dir(p) do return true
+		for dir in strings.split_iterator(&rem, PATH_SEP) {
+			if len(bin_in_dir(dir, bin)) > 0 do return true
 		}
 	}
 	return false

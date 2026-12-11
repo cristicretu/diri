@@ -95,7 +95,7 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 		if !strings.has_prefix(line, "gitdir:") do return "", "", false
 		gd := strings.trim_space(line[len("gitdir:"):])
 		if len(gd) == 0 do return "", "", false
-		if gd[0] != '/' {
+		if !path_abs(gd) {
 			gd = fmt.tprintf("%s/%s", clean, gd)
 		}
 		gd = strings.trim_right(gd, "/")
@@ -106,7 +106,7 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 		if craw, cerr := os.read_entire_file_from_path(cd_file, context.temp_allocator); cerr == nil && len(craw) > 0 {
 			rel := strings.trim_space(string(craw))
 			if len(rel) > 0 {
-				if rel[0] == '/' {
+				if path_abs(rel) {
 					cd = strings.trim_right(rel, "/")
 				} else {
 					// Normalize `<gd>/../..` relative paths

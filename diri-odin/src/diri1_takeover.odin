@@ -64,7 +64,7 @@ O_CLOEXEC_ :: 0x01000000
 foreign import d1_libc { SYSTEM_LIB }
 @(private = "file")
 foreign d1_libc {
-	@(link_name = "open")
+	@(link_name = "dpx_c_open" when ODIN_OS == .Windows else "open")
 	d1_c_open :: proc(path: cstring, flags: c.int, #c_vararg args: ..any) -> c.int ---
 }
 

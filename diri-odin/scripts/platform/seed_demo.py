@@ -88,6 +88,7 @@ chats = [
     (2, 40000, "Share sheet crash", [("The share sheet crashes.", "The crash came from a nil preview image.")]),
 ]
 model = "claude-opus-5-5"
+def folder(p): return os.path.join(home, "code", p).replace("\\", "/")
 def message(user, text):
     return {"from_user": user, "model_id": model, "text": text, "steps": [] if user else ["Read README.md", "Edited src/client.ts"]}
 state = {
@@ -95,9 +96,9 @@ state = {
     "prefs": {"onboarding_completed": True, "dark_mode": a.theme == "dark", "theme_preset": 0, "tint_surfaces": True, "full_width": False, "ui_zoom": 1.0,
         "sidebar_side": 1 if a.side == "right" else 0, "sidebar_width": 244.0, "size_tier": 0, "locale": 0, "alerts_on": False, "sounds_on": False, "auto_speak": False,
         "followup_mode": 0, "default_model": model, "last_active_thread_id": "t-demo-0"},
-    "groups": [{"name": p, "path": os.path.join(home, "code", p)} for p in projects],
+    "groups": [{"name": p, "path": folder(p)} for p in projects],
     "threads": [{
-        "id": "t-demo-%d" % i, "group_idx": g, "title": title, "cwd": os.path.join(home, "code", projects[g]), "model_id": model, "last_provider": "claude",
+        "id": "t-demo-%d" % i, "group_idx": g, "title": title, "cwd": folder(projects[g]), "model_id": model, "last_provider": "claude",
         "claude_sid": "", "codex_sid": "", "gemini_sid": "", "running": False, "pinned": False, "archived": False, "last_error": "", "updated_at": now - ago,
         "ctx_used": 0, "ctx_window": 0, "ctx_model": "", "messages": [m for q, r in msgs for m in (message(True, q), message(False, r))],
     } for i, (g, ago, title, msgs) in enumerate(chats)],

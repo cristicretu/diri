@@ -931,6 +931,20 @@ static uint8_t *file_read(const char *path, size_t *len) {
     return b;
 }
 
+uint8_t *plat_png(const uint8_t *rgba, int32_t w, int32_t h, int32_t *len) {
+    int n = 0;
+    uint8_t *p = stbi_write_png_to_mem(rgba, w * 4, w, h, 4, &n);
+    *len = n;
+    return p;
+}
+
+void plat_gfx_lost(void) {
+    atlas_reset();
+    g_img_shelf = (Shelf){1, 1, 0};
+    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
+    g_dirty = true;
+}
+
 static void image_decode(void *ctx) {
     ImageSlot *s = ctx;
     uint8_t *data = NULL;

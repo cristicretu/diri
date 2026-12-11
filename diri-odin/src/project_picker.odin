@@ -171,7 +171,7 @@ pp_build :: proc(app: ^App_State) -> bool {
 	pn := 0
 	for e in p.entries[1:p.entry_count] {
 		path := strings.trim_right(e.path, "/")
-		if len(path) == 0 || path[0] != '/' do continue
+		if len(path) == 0 || !path_abs(path) do continue
 		pinned[pn] = Folder_Pinned{path = path, tier = e.kind == .Existing_Group ? .Project : .Git}
 		pn += 1
 	}

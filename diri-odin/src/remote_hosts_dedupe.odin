@@ -101,7 +101,7 @@ remote_parse_ssh_g :: proc(out: string, allocator := context.temp_allocator) -> 
 // Runs `ssh -G -- name` (local: reads the ssh config, never connects). Worker threads only.
 remote_ssh_dest :: proc(name: string, allocator := context.temp_allocator) -> string {
 	if !remote_valid_target(name) do return ""
-	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : "/usr/bin/ssh"
+	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : SSH_BIN
 	pid, fd, efd, ok := remote_spawn_proc({ssh, "-G", "--", name})
 	if !ok do return ""
 	out := make([dynamic]u8, context.temp_allocator)

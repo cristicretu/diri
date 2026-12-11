@@ -1,0 +1,238 @@
+// Text on Windows: DirectWrite shapes, picks fallback fonts and draws coverage. It is part of the system.
+
+#include "win_io.h"
+#include "plat.h"
+#include "plat_thread.h"
+
+#include <dwrite_3.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_FACES 512
+
+struct Face { IDWriteFontFace *f; bool color; };
+struct Style { bool ready; IDWriteTextFormat *fmt; float line; }; // line: of the em
+
+static IDWriteFactory4 *g_dw;
+static IDWriteFontCollection *g_fonts;
+static Face g_faces[MAX_FACES];
+static int32_t g_face_n;
+static Style g_styles[8];
+static plat_mutex g_mu = PLAT_MUTEX_INIT;
+
+static bool start(void) {
+    if (g_dw) return true;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory4), (IUnknown **)&g_dw))) return false;
+    return SUCCEEDED(static_cast<IDWriteFactory *>(g_dw)->GetSystemFontCollection(&g_fonts, FALSE));
+}
+
+static const wchar_t *family(int32_t style) {
+    static const wchar_t *const ui[] = {L"Segoe UI Variable Text", L"Segoe UI", NULL}, *const mono[] = {L"Cascadia Mono", L"Consolas", NULL};
+    static const wchar_t *const math[] = {L"Cambria Math", L"Cambria", NULL}, *const serif[] = {L"Cambria", L"Georgia", NULL};
+    const wchar_t *const *l = style == 3 ? mono : style == 6 ? math : style == 7 ? serif : ui;
+    for (const wchar_t *const *p = l; *p; p++) {
+        UINT32 i;
+        BOOL have = FALSE;
+        if (SUCCEEDED(g_fonts->FindFamilyName(*p, &i, &have)) && have) return *p;
+    }
+    return L"Arial";
+}
+
+static Style *style_get(int32_t style) {
+    style &= 7;
+    Style *s = &g_styles[style];
+    if (s->ready || !start()) return s;
+    s->ready = true;
+    s->line = 1.33f;
+    const wchar_t *name = family(style);
+    DWRITE_FONT_WEIGHT w = style == 1 ? DWRITE_FONT_WEIGHT_MEDIUM : style == 2 || style == 5 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+    if (style == 1 && wcscmp(name, L"Segoe UI") == 0) w = DWRITE_FONT_WEIGHT_SEMI_BOLD; // it has no medium, and normal would lose the emphasis
+    DWRITE_FONT_STYLE it = style == 4 || style == 5 || style == 7 ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+    wchar_t locale[LOCALE_NAME_MAX_LENGTH];
+    if (!GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) wcscpy(locale, L"en-us");
+    if (SUCCEEDED(g_dw->CreateTextFormat(name, NULL, w, it, DWRITE_FONT_STRETCH_NORMAL, 16, locale, &s->fmt))) s->fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    UINT32 i;
+    BOOL have;
+    IDWriteFontFamily *fam = NULL;
+    IDWriteFont *font = NULL;
+    if (SUCCEEDED(g_fonts->FindFamilyName(name, &i, &have)) && have && SUCCEEDED(g_fonts->GetFontFamily(i, &fam)) && SUCCEEDED(fam->GetFirstMatchingFont(w, DWRITE_FONT_STRETCH_NORMAL, it, &font))) {
+        DWRITE_FONT_METRICS m;
+        font->GetMetrics(&m);
+        s->line = (float)(m.ascent + m.descent + m.lineGap) / (float)m.designUnitsPerEm;
+        if (style == 6) s->line = 1.2f; // a math font's own line leaves room for whole integrals
+        font->Release();
+    }
+    if (fam) fam->Release();
+    return s;
+}
+
+static bool same_face(IDWriteFontFace *a, IDWriteFontFace *b) {
+    if (a == b) return true;
+    if (a->GetIndex() != b->GetIndex() || a->GetSimulations() != b->GetSimulations() || a->GetGlyphCount() != b->GetGlyphCount()) return false;
+    IDWriteFontFace5 *a5 = NULL;
+    BOOL eq = FALSE;
+    if (SUCCEEDED(a->QueryInterface(__uuidof(IDWriteFontFace5), (void **)&a5))) { eq = a5->Equals(b); a5->Release(); }
+    return eq != FALSE;
+}
+
+static int32_t face_index(IDWriteFontFace *f) {
+    for (int32_t i = 0; i < g_face_n; i++) if (g_faces[i].f == f) return i;
+    for (int32_t i = 0; i < g_face_n; i++) if (same_face(g_faces[i].f, f)) return i;
+    if (g_face_n == MAX_FACES) return 0;
+    IDWriteFontFace2 *f2 = NULL;
+    bool color = false;
+    if (SUCCEEDED(f->QueryInterface(__uuidof(IDWriteFontFace2), (void **)&f2))) { color = f2->IsColorFont() != FALSE; f2->Release(); }
+    f->AddRef();
+    g_faces[g_face_n] = {f, color};
+    return g_face_n++;
+}
+
+// Collects the glyphs a layout would draw.
+struct Collect final : IDWriteTextRenderer {
+    PlatGlyph *out;
+    int32_t cap, n;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **p) override { *p = this; return S_OK; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void *, BOOL *off) override { *off = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void *, DWRITE_MATRIX *m) override { *m = {1, 0, 0, 1, 0, 0}; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void *, FLOAT *d) override { *d = 1; return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void *, FLOAT x, FLOAT, DWRITE_MEASURING_MODE, const DWRITE_GLYPH_RUN *r, const DWRITE_GLYPH_RUN_DESCRIPTION *, IUnknown *) override {
+        if (!out || !r->glyphCount) return S_OK;
+        uint32_t face = (uint32_t)face_index(r->fontFace);
+        bool rtl = (r->bidiLevel & 1) != 0;
+        for (UINT32 i = 0; i < r->glyphCount && n < cap; i++) {
+            float adv = r->glyphAdvances ? r->glyphAdvances[i] : 0, dx = r->glyphOffsets ? r->glyphOffsets[i].advanceOffset : 0, dy = r->glyphOffsets ? r->glyphOffsets[i].ascenderOffset : 0;
+            if (rtl) x -= adv;
+            out[n++] = {face, r->glyphIndices[i], x + (rtl ? -dx : dx), dy};
+            if (!rtl) x += adv;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void *, FLOAT, FLOAT, const DWRITE_UNDERLINE *, IUnknown *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void *, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH *, IUnknown *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) override { return S_OK; }
+};
+
+extern "C" int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width) {
+    wchar_t small[512], *w = small;
+    *width = 0;
+    if (len > 512) w = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)len);
+    int n = w ? MultiByteToWideChar(CP_UTF8, 0, s, len, w, len > 512 ? len : 512) : 0;
+    for (int i = 0; i < n; i++) if (w[i] < 0x20 || w[i] == 0x2028 || w[i] == 0x2029) w[i] = ' '; // one line
+    Collect c;
+    c.out = out;
+    c.cap = cap;
+    c.n = 0;
+    plat_lock(&g_mu);
+    Style *st = style_get(style);
+    IDWriteTextLayout *l = NULL;
+    if (n && st->fmt && SUCCEEDED(g_dw->CreateTextLayout(w, (UINT32)n, st->fmt, 1e6f, 1e4f, &l))) {
+        DWRITE_TEXT_RANGE all = {0, (UINT32)n};
+        l->SetFontSize(pt, all);
+        DWRITE_TEXT_METRICS m;
+        if (SUCCEEDED(l->GetMetrics(&m))) *width = m.widthIncludingTrailingWhitespace;
+        if (out) l->Draw(NULL, &c, 0, 0);
+        l->Release();
+    }
+    plat_unlock(&g_mu);
+    if (w != small) free(w);
+    return c.n;
+}
+
+// One run's coverage. The caller frees *px.
+static bool coverage(const DWRITE_GLYPH_RUN *r, float x, RECT *box, uint8_t **px) {
+    IDWriteGlyphRunAnalysis *a = NULL;
+    *px = NULL;
+    if (FAILED(g_dw->CreateGlyphRunAnalysis(r, NULL, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, x, 0, &a))) return false;
+    bool ok = SUCCEEDED(a->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, box)) && box->right > box->left && box->bottom > box->top && box->right - box->left < 1024 && box->bottom - box->top < 1024;
+    if (ok) {
+        UINT32 size = (UINT32)((box->right - box->left) * (box->bottom - box->top));
+        *px = (uint8_t *)malloc(size);
+        ok = *px && SUCCEEDED(a->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, box, *px, size));
+        if (!ok) { free(*px); *px = NULL; }
+    }
+    a->Release();
+    return ok;
+}
+
+// An emoji: its layers, one over the other.
+static bool raster_color(const DWRITE_GLYPH_RUN *r, float x, PlatBitmap *out) {
+    IDWriteColorGlyphRunEnumerator *e = NULL;
+    if (FAILED(static_cast<IDWriteFactory2 *>(g_dw)->TranslateColorGlyphRun(0, 0, r, NULL, DWRITE_MEASURING_MODE_NATURAL, NULL, 0, &e))) return false;
+    struct Layer { RECT b; uint8_t *px; DWRITE_COLOR_F c; } layers[128];
+    int n = 0;
+    RECT all = {LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
+    BOOL more = FALSE;
+    while (n < 128 && SUCCEEDED(e->MoveNext(&more)) && more) {
+        const DWRITE_COLOR_GLYPH_RUN *g;
+        if (FAILED(e->GetCurrentRun(&g))) break;
+        Layer *l = &layers[n];
+        if (!coverage(&g->glyphRun, x + g->baselineOriginX, &l->b, &l->px)) continue;
+        l->c = g->runColor;
+        if (g->paletteIndex == 0xFFFF) l->c = {0.5f, 0.5f, 0.5f, 1};
+        if (l->b.left < all.left) all.left = l->b.left;
+        if (l->b.top < all.top) all.top = l->b.top;
+        if (l->b.right > all.right) all.right = l->b.right;
+        if (l->b.bottom > all.bottom) all.bottom = l->b.bottom;
+        n++;
+    }
+    e->Release();
+    if (!n) return false;
+    int32_t w = all.right - all.left, h = all.bottom - all.top;
+    float *acc = (float *)calloc((size_t)(w * h), 16);
+    uint8_t *px = (uint8_t *)malloc((size_t)(w * h) * 4);
+    for (int i = 0; i < n; i++) {
+        Layer *l = &layers[i];
+        int32_t lw = l->b.right - l->b.left;
+        for (int32_t y = l->b.top; acc && y < l->b.bottom; y++) for (int32_t xx = l->b.left; xx < l->b.right; xx++) {
+            float a = (float)l->px[(y - l->b.top) * lw + xx - l->b.left] / 255.0f * l->c.a, *d = acc + ((y - all.top) * w + xx - all.left) * 4;
+            d[0] = l->c.r * a + d[0] * (1 - a);
+            d[1] = l->c.g * a + d[1] * (1 - a);
+            d[2] = l->c.b * a + d[2] * (1 - a);
+            d[3] = a + d[3] * (1 - a);
+        }
+        free(l->px);
+    }
+    for (int32_t i = 0; acc && px && i < w * h; i++) {
+        float a = acc[i * 4 + 3];
+        for (int k = 0; k < 3; k++) px[i * 4 + k] = a > 0 ? (uint8_t)lroundf(fminf(acc[i * 4 + k] / a, 1) * 255) : 0;
+        px[i * 4 + 3] = (uint8_t)lroundf(fminf(a, 1) * 255);
+    }
+    free(acc);
+    *out = {(int32_t)all.left, (int32_t)-all.top, w, h, true, px};
+    return px != NULL;
+}
+
+extern "C" bool txt_raster(uint32_t face, uint32_t id, float pt, float scale, int32_t phase, PlatBitmap *out) {
+    plat_lock(&g_mu);
+    bool ok = false;
+    if (g_dw && face < (uint32_t)g_face_n) {
+        UINT16 glyph = (UINT16)id;
+        FLOAT adv = 0;
+        DWRITE_GLYPH_RUN r = {};
+        r.fontFace = g_faces[face].f;
+        r.fontEmSize = pt * scale;
+        r.glyphCount = 1;
+        r.glyphIndices = &glyph;
+        r.glyphAdvances = &adv;
+        float x = (float)phase * 0.25f;
+        RECT b;
+        uint8_t *px;
+        if (g_faces[face].color && raster_color(&r, x, out)) ok = true;
+        else if (coverage(&r, x, &b, &px)) {
+            *out = {(int32_t)b.left, (int32_t)-b.top, (int32_t)(b.right - b.left), (int32_t)(b.bottom - b.top), false, px};
+            ok = true;
+        }
+    }
+    plat_unlock(&g_mu);
+    return ok;
+}
+
+extern "C" float txt_line_height(float pt, int32_t style) {
+    plat_lock(&g_mu);
+    float h = style_get(style)->line * pt;
+    plat_unlock(&g_mu);
+    return h > 0 ? h : pt * 1.33f;
+}

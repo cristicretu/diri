@@ -475,6 +475,11 @@ usage_prices_load_cache :: proc(t: ^Usage_Price_Table, path: string) -> i64 {
 	return mtime
 }
 
+@(private = "file")
+USAGE_CURL :: "curl.exe" when ODIN_OS == .Windows else "/usr/bin/curl"
+@(private = "file")
+USAGE_CURL_ZIP :: "-s" when ODIN_OS == .Windows else "--compressed" // Windows' curl can't unpack
+
 // Downloads the LiteLLM document to a nonce temp file, validates it, and
 // atomically replaces the cache. Background thread only.
 usage_prices_fetch :: proc(home: string) -> bool {
@@ -486,7 +491,7 @@ usage_prices_fetch :: proc(home: string) -> bool {
 
 	st, _, _, err := proc_exec(
 		os.Process_Desc{
-			command = {"/usr/bin/curl", "-fsSL", "--compressed", "--max-time", "90", "-o", tmp_path, USAGE_PRICES_URL},
+			command = {USAGE_CURL, "-fsSL", USAGE_CURL_ZIP, "--max-time", "90", "-o", tmp_path, USAGE_PRICES_URL},
 		},
 		context.temp_allocator,
 	)

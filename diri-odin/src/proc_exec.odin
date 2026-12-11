@@ -29,7 +29,7 @@ PROC_SPAWN_FLAGS :: c.short(0x4000 when ODIN_OS == .Darwin else 0) // POSIX_SPAW
 proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error) {
 	if len(desc.command) == 0 do return {}, .Invalid_Path
 	exe := desc.command[0]
-	if strings.index_byte(exe, '/') < 0 {
+	if ODIN_OS != .Windows && strings.index_byte(exe, '/') < 0 { // Windows' own posix_spawn looks on PATH
 		found := ""
 		path := os.get_env("PATH", context.temp_allocator)
 		for dir in strings.split_iterator(&path, ":") {

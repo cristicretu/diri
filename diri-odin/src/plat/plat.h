@@ -55,7 +55,7 @@ bool plat_render(int32_t pw, int32_t ph);  // draws a frame now; false when ther
 // Runs due timers, finished background work and the pumps; true when a frame is due. *wait_ms is
 // how long the loop may sleep (-1: until something happens).
 bool plat_tick(double *wait_ms);
-void plat_frame_drawn(void);
+void plat_gfx_lost(void);                  // the textures are gone: draw into new ones
 void plat_set_key(bool key);
 void plat_set_shown(bool shown);
 void plat_will_quit(void);
@@ -75,6 +75,7 @@ bool plat_take_drag(void);                 // the app asked to move the window w
 bool plat_windowed(void);
 int32_t plat_click_count(float x, float y, double double_ms, float slop); // of the press happening now
 uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, int32_t ph);
+uint8_t *plat_png(const uint8_t *rgba, int32_t w, int32_t h, int32_t *len); // malloc'd
 int32_t plat_http_get(const char *url, uint8_t **out); // plat_events.c: bytes, or -1
 void plat_drop_paths(char **paths, int32_t n); // takes the strings
 void plat_clip_private(bool on);

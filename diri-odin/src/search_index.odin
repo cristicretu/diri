@@ -25,7 +25,11 @@ import "core:unicode/utf8"
 // ever reads finished result structs on the main thread.
 // ═════════════════════════════════════════════════════════════════════════════
 
-foreign import sqlite3_lib "system:sqlite3"
+when ODIN_OS == .Windows {
+	foreign import sqlite3_lib "system:winsqlite3.lib" // part of Windows 10 and later
+} else {
+	foreign import sqlite3_lib "system:sqlite3"
+}
 
 Sqlite3      :: distinct rawptr
 Sqlite3_Stmt :: distinct rawptr

@@ -303,7 +303,7 @@ folder_recents_load :: proc(st: ^Folder_Palette_State) {
 	text := string(raw)
 	for line in strings.split_lines_iterator(&text) {
 		l := strings.trim_space(line)
-		if len(l) == 0 || l[0] != '/' do continue
+		if len(l) == 0 || !path_abs(l) do continue
 		if len(st.recents) >= FOLDER_MAX_RECENTS do break
 		dup := false
 		for r in st.recents do if r == l { dup = true; break }
@@ -742,7 +742,7 @@ folder_collect_pinned :: proc(app: ^App_State, out: []Folder_Pinned) -> int {
 		g := &app.groups[gi]
 		if g.path_len <= 0 || n >= len(out) do continue
 		p := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
-		if len(p) == 0 || p[0] != '/' do continue
+		if len(p) == 0 || !path_abs(p) do continue
 		dup := false
 		for k in 0 ..< n do if out[k].path == p { dup = true; break }
 		if dup do continue
