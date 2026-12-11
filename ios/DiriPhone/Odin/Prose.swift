@@ -138,16 +138,22 @@ enum Prose {
         guard !["", "text", "txt", "plain", "output", "log"].contains(language), source.utf16.count < 20_000 else { return result }
         let whole = NSRange(location: 0, length: result.length)
         let hash = ["sh", "bash", "zsh", "fish", "shell", "python", "py", "ruby", "rb", "yaml", "yml", "toml"].contains(language)
-        let comment = hash ? "#[^\\n]*" : "//[^\\n]*|/\\*[\\s\\S]*?\\*/"
-        let pattern = "(\(comment))|(\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`)|\\b(\(keywords))\\b|\\b(0x[0-9A-Fa-f_]+|\\d[\\d_]*(?:\\.\\d+)?)\\b"
         let colors = [Odin.Ink.muted, Odin.Ink.string, Odin.Ink.keyword, Odin.Ink.number]
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return result }
+        guard let expression = hash ? hashExpression : slashExpression else { return result }
         for match in expression.matches(in: source, range: whole) {
             for group in 1 ... 4 where match.range(at: group).location != NSNotFound {
                 result.addAttribute(.foregroundColor, value: colors[group - 1], range: match.range(at: group))
             }
         }
         return result
+    }
+
+    /// Compiled once: a long chat has many code blocks.
+    private static let hashExpression = expression(comment: "#[^\\n]*")
+    private static let slashExpression = expression(comment: "//[^\\n]*|/\\*[\\s\\S]*?\\*/")
+
+    private static func expression(comment: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: "(\(comment))|(\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`)|\\b(\(keywords))\\b|\\b(0x[0-9A-Fa-f_]+|\\d[\\d_]*(?:\\.\\d+)?)\\b")
     }
 
     private static let keywords = """
@@ -176,8 +182,105 @@ final class ProseText: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    func height(_ width: CGFloat) -> CGFloat { Measure.size(attributedText, width: width).height }
+}
+
+/// Text sizes from one TextKit stack set up like `ProseText`'s. Asking a
+/// UITextView instead lays its text out again and redraws it, every time.
+@MainActor
+enum Measure {
+    private static let storage = NSTextStorage()
+    private static let container: NSTextContainer = {
+        let container = NSTextContainer(size: .zero)
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        return container
+    }()
+
+    static func size(_ text: NSAttributedString, width: CGFloat) -> CGSize {
+        let container = container
+        guard let layout = container.layoutManager, text.length > 0 else { return .zero }
+        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        storage.setAttributedString(text)
+        layout.ensureLayout(for: container)
+        let used = layout.usedRect(for: container)
+        return CGSize(width: ceil(used.width), height: ceil(used.height))
+    }
+}
+
+/// A part of a reply, set in type once and measured once per width, shared by
+/// the chat's measuring and the views that show it.
+@MainActor
+final class SetPart {
+    let part: ProsePart
+    /// Text, quote and code.
+    let text: NSAttributedString
+    /// A table's cells, the width of each column and the height of each row.
+    let cells: [[NSAttributedString]]
+    let columns: [CGFloat], rows: [CGFloat]
+    /// A code block's size before any wrapping, which it never does.
+    let natural: CGSize
+    private var measured: (width: CGFloat, height: CGFloat)?
+
+    private init(_ part: ProsePart) {
+        self.part = part
+        var cells: [[NSAttributedString]] = [], columns: [CGFloat] = [], rows: [CGFloat] = [], natural = CGSize.zero
+        switch part {
+        case let .text(blocks): text = Prose.string(blocks)
+        case let .quote(value): text = Prose.inline(value, size: Odin.body, color: Odin.Ink.secondary)
+        case let .code(language, code):
+            text = Prose.code(code, language: language)
+            natural = Measure.size(text, width: 10_000)
+        case let .table(header, body):
+            text = NSAttributedString()
+            let count = header.count
+            cells = ([header] + body).enumerated().map { index, row in
+                (0 ..< count).map { column in
+                    Prose.inline(column < row.count ? row[column] : "", size: 13, weight: index == 0 ? .semibold : .regular)
+                }
+            }
+            columns = (0 ..< count).map { column in
+                min(Odin.pt(200), cells.map { Measure.size($0[column], width: 10_000).width + 2 }.max() ?? 0)
+            }
+            rows = cells.map { row in (zip(row, columns).map { Measure.size($0, width: $1).height }.max() ?? 0) + Odin.pt(14) }
+        case .rule: text = NSAttributedString()
+        }
+        self.cells = cells
+        self.columns = columns
+        self.rows = rows
+        self.natural = natural
+    }
+
     func height(_ width: CGFloat) -> CGFloat {
-        ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        if let measured, measured.width == width { return measured.height }
+        let height = switch part {
+        case .text: Measure.size(text, width: width).height
+        case .quote: Measure.size(text, width: width - Odin.pt(14)).height
+        case .code: Odin.pt(34) + natural.height + Odin.pt(26)
+        case .table: rows.reduce(0, +)
+        case .rule: Odin.pt(13)
+        }
+        measured = (width, height)
+        return height
+    }
+
+    private static var cache: [ProsePart: SetPart] = [:]
+    private static var scale: CGFloat = 0
+
+    /// The same part asked for again, as it is on every update of a chat,
+    /// comes back already set.
+    static func of(_ part: ProsePart) -> SetPart {
+        // A new text size sets everything again.
+        if scale != Odin.scale || cache.count > 4000 {
+            cache.removeAll()
+            scale = Odin.scale
+        }
+        if let known = cache[part] { return known }
+        let set = SetPart(part)
+        cache[part] = set
+        return set
     }
 }
 
@@ -217,6 +320,17 @@ private final class ChipLayout: NSLayoutManager {
     }
 }
 
+extension UIScrollView {
+    /// A scroller inside a turn (code, a table, the steps) has no bars over
+    /// it, so it needs no edge effects; leaving them on costs every frame a
+    /// long chat scrolls.
+    func withoutEdgeEffects() {
+        if #available(iOS 26.0, *) {
+            for effect in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { effect.isHidden = true }
+        }
+    }
+}
+
 /// Anything that can say how tall it is at a width.
 @MainActor
 protocol Sized: UIView {
@@ -238,8 +352,15 @@ final class QuoteView: UIView, Sized {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ value: AttributedString) { text.attributedText = Prose.inline(value, size: Odin.body, color: Odin.Ink.secondary) }
-    func height(_ width: CGFloat) -> CGFloat { text.height(width - Odin.pt(14)) }
+    private var shown: SetPart?
+
+    func set(_ part: SetPart) {
+        guard part !== shown else { return }
+        shown = part
+        text.attributedText = part.text
+    }
+
+    func height(_ width: CGFloat) -> CGFloat { shown?.height(width) ?? 0 }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -262,6 +383,7 @@ final class CodeView: UIView, Sized {
         line.backgroundColor = Odin.Ink.border
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
+        scroll.withoutEdgeEffects()
         copyButton.setTitle("Copy", for: .normal)
         copyButton.titleLabel?.font = Odin.font(12)
         copyButton.setTitleColor(Odin.Ink.secondary, for: .normal)
@@ -275,12 +397,13 @@ final class CodeView: UIView, Sized {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ code: String, language name: String?) {
-        guard code != source || name ?? "" != language.text else { return }
+    func set(_ part: SetPart) {
+        guard case let .code(name, code) = part.part, code != source || name ?? "" != language.text else { return }
+        if !source.isEmpty, !code.hasPrefix(source) { scroll.contentOffset = .zero }
         source = code
         language.text = name ?? ""
-        text.attributedText = Prose.code(code, language: name)
-        size = text.sizeThatFits(CGSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude))
+        text.attributedText = part.text
+        size = part.natural
         setNeedsLayout()
     }
 
@@ -326,6 +449,7 @@ final class TableView: UIView, Sized {
         head.backgroundColor = Odin.Ink.hover
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
+        scroll.withoutEdgeEffects()
         addSubview(box)
         box.addSubview(scroll)
         scroll.addSubview(head)
@@ -333,27 +457,32 @@ final class TableView: UIView, Sized {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func set(header: [AttributedString], rows body: [[AttributedString]]) {
-        (cells.flatMap { $0 } as [UIView] + lines).forEach { $0.removeFromSuperview() }
-        let count = header.count
-        cells = ([header] + body).enumerated().map { index, row in
-            (0 ..< count).map { column in
-                let cell = ProseText()
-                cell.attributedText = Prose.inline(column < row.count ? row[column] : "", size: 13, weight: index == 0 ? .semibold : .regular)
-                scroll.addSubview(cell)
+    private var shown: SetPart?
+
+    func set(_ part: SetPart) {
+        guard part !== shown else { return }
+        shown = part
+        // Cells and lines are kept for the next table this view shows.
+        var spare = cells.flatMap { $0 }
+        cells = part.cells.map { row in
+            row.map { string in
+                let cell = spare.popLast() ?? ProseText()
+                cell.attributedText = string
+                if cell.superview == nil { scroll.addSubview(cell) }
                 return cell
             }
         }
-        lines = body.map { _ in
+        spare.forEach { $0.removeFromSuperview() }
+        let count = max(0, part.cells.count - 1)
+        while lines.count < count {
             let line = UIView()
             line.backgroundColor = Odin.Ink.border
             scroll.addSubview(line)
-            return line
+            lines.append(line)
         }
-        columns = (0 ..< count).map { column in
-            min(Odin.pt(200), cells.map { ceil($0[column].sizeThatFits(CGSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)).width) + 2 }.max() ?? 0)
-        }
-        rows = cells.map { row in (zip(row, columns).map { $0.height($1) }.max() ?? 0) + Odin.pt(14) }
+        while lines.count > count { lines.removeLast().removeFromSuperview() }
+        columns = part.columns
+        rows = part.rows
         setNeedsLayout()
     }
 
