@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "node server.mjs",
-    "check": "node --check app.js && node --check ember.js && node --check downloads.js && node --check guides.js && node --check stats.js && node --check server.mjs && node --check scripts/build.mjs && node --check scripts/check-site.mjs && node --check docs.js && node --check docs-search.js && node --check functions/mcp.js && node --check scripts/docs.mjs && node --check scripts/render.mjs && node --check scripts/pages.mjs && node --check scripts/site.mjs && node --check scripts/og.mjs",
+    "check": "node --check nav.js && node --check scripts/inline-icons.mjs && node --check app.js && node --check downloads.js && node --check guides.js && node --check stats.js && node --check server.mjs && node --check scripts/build.mjs && node --check scripts/check-site.mjs && node --check docs.js && node --check docs-search.js && node --check functions/mcp.js && node --check scripts/docs.mjs && node --check scripts/render.mjs && node --check scripts/pages.mjs && node --check scripts/site.mjs && node --check scripts/og.mjs && node --check og/video/video.js && node --check og/video/build.mjs",
     "test": "node --test scripts/downloads.test.mjs scripts/stats.test.mjs scripts/docs.test.mjs",
     "build": "node scripts/build.mjs",
     "preview": "node server.mjs --production",
     "verify": "npm run check && node scripts/site.mjs --check && npm test && npm run build && node scripts/check-site.mjs",
     "docs": "node scripts/site.mjs",
-    "og": "node scripts/og.mjs"
+    "og": "node scripts/og.mjs",
+    "og:video": "node og/video/build.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -4,112 +4,140 @@
     "url": "/docs/",
     "eyebrow": "Documentation",
     "title": "Diri documentation",
-    "hash": "be1e095242f68165"
+    "hash": "3b6e321f38c8f1d4"
   },
   {
     "key": "docs-install",
     "url": "/docs/install/",
     "eyebrow": "Docs · Getting started",
-    "title": "Install",
-    "hash": "c6b135854353390e"
+    "title": "Install Diri",
+    "hash": "b6717a4893f9fa00"
   },
   {
     "key": "docs-quickstart",
     "url": "/docs/quickstart/",
     "eyebrow": "Docs · Getting started",
     "title": "Quickstart",
-    "hash": "64b7d6893a78f307"
+    "hash": "2931a3aa0f7c464d"
   },
   {
     "key": "docs-keyboard-shortcuts",
     "url": "/docs/keyboard-shortcuts/",
     "eyebrow": "Docs · Getting started",
     "title": "Keyboard shortcuts",
-    "hash": "fea5ec2b963abb88"
+    "hash": "8c33bced387b2c43"
+  },
+  {
+    "key": "docs-chats",
+    "url": "/docs/chats/",
+    "eyebrow": "Docs · Working with agents",
+    "title": "Chats",
+    "hash": "2774c82429dc2182"
+  },
+  {
+    "key": "docs-terminals",
+    "url": "/docs/terminals/",
+    "eyebrow": "Docs · Working with agents",
+    "title": "Terminals",
+    "hash": "a6323082f483a742"
   },
   {
     "key": "docs-sessions",
     "url": "/docs/sessions/",
     "eyebrow": "Docs · Working with agents",
     "title": "Sessions",
-    "hash": "7e5f5b6a99c7389e"
+    "hash": "0e2fdbc9872b0f92"
   },
   {
     "key": "docs-worktrees",
     "url": "/docs/worktrees/",
     "eyebrow": "Docs · Working with agents",
-    "title": "Worktrees and review",
-    "hash": "860fa738bc11fdd4"
+    "title": "Changes and branches",
+    "hash": "6d9de94eb067ca12"
   },
   {
     "key": "docs-notes",
     "url": "/docs/notes/",
     "eyebrow": "Docs · Working with agents",
     "title": "Notes",
-    "hash": "6cc93c02d762dee1"
+    "hash": "c87cf333c7ec583b"
   },
   {
     "key": "docs-scheduled-tasks",
     "url": "/docs/scheduled-tasks/",
     "eyebrow": "Docs · Working with agents",
-    "title": "Recipes and schedules",
-    "hash": "c5028ad823f86068"
+    "title": "Schedules and events",
+    "hash": "3c2c4fff020c0ec6"
   },
   {
-    "key": "docs-accounts",
-    "url": "/docs/accounts/",
-    "eyebrow": "Docs · Working with agents",
-    "title": "Accounts and usage",
-    "hash": "feb65177634161a7"
-  },
-  {
-    "key": "docs-mcp",
-    "url": "/docs/mcp/",
-    "eyebrow": "Docs · Automation",
-    "title": "MCP server",
-    "hash": "cfd28ec1a43e729f"
-  },
-  {
-    "key": "docs-mcp-tools",
-    "url": "/docs/mcp-tools/",
-    "eyebrow": "Docs · Automation",
-    "title": "MCP tool reference",
-    "hash": "a945c455f205621e"
-  },
-  {
-    "key": "docs-cli",
-    "url": "/docs/cli/",
-    "eyebrow": "Docs · Automation",
-    "title": "dirijor CLI",
-    "hash": "d1170751f500b75f"
-  },
-  {
-    "key": "docs-agents",
-    "url": "/docs/agents/",
-    "eyebrow": "Docs · Automation",
-    "title": "Supported agents",
-    "hash": "542b6960bd781ee9"
+    "key": "docs-iphone",
+    "url": "/docs/iphone/",
+    "eyebrow": "Docs · Beyond the window",
+    "title": "iPhone",
+    "hash": "047cbdf98d793e36"
   },
   {
     "key": "docs-remote-hosts",
     "url": "/docs/remote-hosts/",
-    "eyebrow": "Docs · Remote",
-    "title": "Remote hosts",
-    "hash": "41a51bf9e914938b"
+    "eyebrow": "Docs · Beyond the window",
+    "title": "Remote machines",
+    "hash": "bc891592811227ca"
+  },
+  {
+    "key": "docs-computer-use",
+    "url": "/docs/computer-use/",
+    "eyebrow": "Docs · Beyond the window",
+    "title": "Browser and computer use",
+    "hash": "889f96232e0d3266"
+  },
+  {
+    "key": "docs-agents",
+    "url": "/docs/agents/",
+    "eyebrow": "Docs · Reference",
+    "title": "Supported agents",
+    "hash": "0f75a44c07ac985a"
+  },
+  {
+    "key": "docs-mcp",
+    "url": "/docs/mcp/",
+    "eyebrow": "Docs · Reference",
+    "title": "MCP server",
+    "hash": "2f0f3ba6580e68de"
+  },
+  {
+    "key": "docs-mcp-tools",
+    "url": "/docs/mcp-tools/",
+    "eyebrow": "Docs · Reference",
+    "title": "MCP tools",
+    "hash": "4dd369a21b8ad013"
+  },
+  {
+    "key": "docs-accounts",
+    "url": "/docs/accounts/",
+    "eyebrow": "Docs · Reference",
+    "title": "Accounts and usage",
+    "hash": "e5994277b207a5af"
   },
   {
     "key": "docs-security",
     "url": "/docs/security/",
     "eyebrow": "Docs · Reference",
-    "title": "Security model",
-    "hash": "0fbc97039529700a"
+    "title": "Privacy and security",
+    "hash": "48c3c906cd0c060f"
   },
   {
     "key": "docs-troubleshooting",
     "url": "/docs/troubleshooting/",
     "eyebrow": "Docs · Reference",
     "title": "Troubleshooting",
-    "hash": "58ec3930e444289d"
+    "hash": "26d926a47eca3585"
+  },
+  {
+    "key": "docs-1-0",
+    "url": "/docs/1.0/",
+    "eyebrow": "Documentation",
+    "title": "Diri 1.0 documentation",
+    "hash": "a3c39e5eca785e7c"
   },
   {
     "key": "agents-claude-code",
@@ -117,7 +145,7 @@
     "eyebrow": "Agents",
     "title": "Run Claude Code in parallel",
     "logo": "claude",
-    "hash": "410ac244007ba5fe"
+    "hash": "2c9216fbab3c8af5"
   },
   {
     "key": "agents-codex",
@@ -125,15 +153,7 @@
     "eyebrow": "Agents",
     "title": "Run Codex in parallel",
     "logo": "codex",
-    "hash": "fdd8e053f82233b1"
-  },
-  {
-    "key": "agents-antigravity",
-    "url": "/agents/antigravity/",
-    "eyebrow": "Agents",
-    "title": "Run Antigravity in parallel",
-    "letter": "A",
-    "hash": "b44a8d4a0394bb9d"
+    "hash": "5d030192527ff30a"
   },
   {
     "key": "agents-cursor",
@@ -141,111 +161,23 @@
     "eyebrow": "Agents",
     "title": "Run Cursor in parallel",
     "logo": "cursor",
-    "hash": "c26e5cbf66d09f90"
+    "hash": "0e707fd7386f1972"
+  },
+  {
+    "key": "agents-antigravity",
+    "url": "/agents/antigravity/",
+    "eyebrow": "Agents",
+    "title": "Run Antigravity in parallel",
+    "letter": "A",
+    "hash": "3e3b0a4bab8bbf04"
   },
   {
     "key": "agents-gemini",
     "url": "/agents/gemini/",
     "eyebrow": "Agents",
-    "title": "Run Gemini in parallel",
+    "title": "Run Gemini CLI in parallel",
     "logo": "gemini",
-    "hash": "48cce755a10c75bf"
-  },
-  {
-    "key": "agents-aider",
-    "url": "/agents/aider/",
-    "eyebrow": "Agents",
-    "title": "Run Aider in parallel",
-    "letter": "A",
-    "hash": "bcaf9880dad8d641"
-  },
-  {
-    "key": "agents-amp",
-    "url": "/agents/amp/",
-    "eyebrow": "Agents",
-    "title": "Run Amp in parallel",
-    "letter": "A",
-    "hash": "5091190ee22d5164"
-  },
-  {
-    "key": "agents-cline",
-    "url": "/agents/cline/",
-    "eyebrow": "Agents",
-    "title": "Run Cline CLI in parallel",
-    "letter": "C",
-    "hash": "8980b072d1a744c0"
-  },
-  {
-    "key": "agents-copilot",
-    "url": "/agents/copilot/",
-    "eyebrow": "Agents",
-    "title": "Run Copilot CLI in parallel",
-    "logo": "copilot",
-    "hash": "fff4b075c5517087"
-  },
-  {
-    "key": "agents-devin",
-    "url": "/agents/devin/",
-    "eyebrow": "Agents",
-    "title": "Run Devin in parallel",
-    "letter": "D",
-    "hash": "cb09f2dbfd31dbd6"
-  },
-  {
-    "key": "agents-droid",
-    "url": "/agents/droid/",
-    "eyebrow": "Agents",
-    "title": "Run Droid in parallel",
-    "letter": "D",
-    "hash": "a3cf54e410666457"
-  },
-  {
-    "key": "agents-grok",
-    "url": "/agents/grok/",
-    "eyebrow": "Agents",
-    "title": "Run Grok in parallel",
-    "letter": "G",
-    "hash": "79b070ef1bdc323f"
-  },
-  {
-    "key": "agents-hermes",
-    "url": "/agents/hermes/",
-    "eyebrow": "Agents",
-    "title": "Run Hermes in parallel",
-    "letter": "H",
-    "hash": "7eee94461d2774c7"
-  },
-  {
-    "key": "agents-kilo",
-    "url": "/agents/kilo/",
-    "eyebrow": "Agents",
-    "title": "Run Kilo Code in parallel",
-    "letter": "K",
-    "hash": "f6adbeb5be405347"
-  },
-  {
-    "key": "agents-kimi",
-    "url": "/agents/kimi/",
-    "eyebrow": "Agents",
-    "title": "Run Kimi in parallel",
-    "logo": "kimi",
-    "hash": "b637ba06a0adf733"
-  },
-  {
-    "key": "agents-kiro",
-    "url": "/agents/kiro/",
-    "eyebrow": "Agents",
-    "title": "Run Kiro in parallel",
-    "letter": "K",
-    "hash": "774e7ab3d3cda128"
-  },
-  {
-    "key": "agents-maki",
-    "url": "/agents/maki/",
-    "eyebrow": "Agents",
-    "title": "Run Maki in parallel",
-    "letter": "M",
-    "hash": "7c9ec259b4ab3009"
+    "hash": "64d1eb2cad25286f"
   },
   {
     "key": "agents-opencode",
@@ -253,7 +185,15 @@
     "eyebrow": "Agents",
     "title": "Run OpenCode in parallel",
     "logo": "opencode",
-    "hash": "9c354db8caaacdb6"
+    "hash": "83163ce2762da45f"
+  },
+  {
+    "key": "agents-copilot",
+    "url": "/agents/copilot/",
+    "eyebrow": "Agents",
+    "title": "Run Copilot CLI in parallel",
+    "logo": "copilot",
+    "hash": "9aa7b1577cfe92fd"
   },
   {
     "key": "agents-pi",
@@ -261,7 +201,95 @@
     "eyebrow": "Agents",
     "title": "Run Pi in parallel",
     "logo": "pi",
-    "hash": "324cb2937560fb8e"
+    "hash": "0decaf205a49b548"
+  },
+  {
+    "key": "agents-amp",
+    "url": "/agents/amp/",
+    "eyebrow": "Agents",
+    "title": "Run Amp in parallel",
+    "letter": "A",
+    "hash": "f991f4cca55523eb"
+  },
+  {
+    "key": "agents-aider",
+    "url": "/agents/aider/",
+    "eyebrow": "Agents",
+    "title": "Run Aider in parallel",
+    "letter": "A",
+    "hash": "29486ada9a2a5757"
+  },
+  {
+    "key": "agents-cline",
+    "url": "/agents/cline/",
+    "eyebrow": "Agents",
+    "title": "Run Cline CLI in parallel",
+    "letter": "C",
+    "hash": "b61a8e1fb2ef66ed"
+  },
+  {
+    "key": "agents-devin",
+    "url": "/agents/devin/",
+    "eyebrow": "Agents",
+    "title": "Run Devin in parallel",
+    "letter": "D",
+    "hash": "5d5ff193d88dc78b"
+  },
+  {
+    "key": "agents-droid",
+    "url": "/agents/droid/",
+    "eyebrow": "Agents",
+    "title": "Run Droid in parallel",
+    "letter": "D",
+    "hash": "dcd1163106d574be"
+  },
+  {
+    "key": "agents-grok",
+    "url": "/agents/grok/",
+    "eyebrow": "Agents",
+    "title": "Run Grok in parallel",
+    "letter": "G",
+    "hash": "1fd11acba81591c3"
+  },
+  {
+    "key": "agents-hermes",
+    "url": "/agents/hermes/",
+    "eyebrow": "Agents",
+    "title": "Run Hermes in parallel",
+    "letter": "H",
+    "hash": "e04ecc3968f004a4"
+  },
+  {
+    "key": "agents-kilo",
+    "url": "/agents/kilo/",
+    "eyebrow": "Agents",
+    "title": "Run Kilo Code in parallel",
+    "letter": "K",
+    "hash": "28653e02afce66d5"
+  },
+  {
+    "key": "agents-kimi",
+    "url": "/agents/kimi/",
+    "eyebrow": "Agents",
+    "title": "Run Kimi in parallel",
+    "logo": "kimi",
+    "hash": "dad370b4a6f2f463"
+  },
+  {
+    "key": "agents-kiro",
+    "url": "/agents/kiro/",
+    "eyebrow": "Agents",
+    "title": "Run Kiro in parallel",
+    "letter": "K",
+    "hash": "1c183ecc5bf4bd66"
+  },
+  {
+    "key": "agents-maki",
+    "url": "/agents/maki/",
+    "eyebrow": "Agents",
+    "title": "Run Maki in parallel",
+    "letter": "M",
+    "hash": "5e31c77d149efcfc"
   },
   {
     "key": "agents-qoder",
@@ -269,7 +297,7 @@
     "eyebrow": "Agents",
     "title": "Run Qoder CLI in parallel",
     "letter": "Q",
-    "hash": "004e2685456699c1"
+    "hash": "df5b7db02203954e"
   },
   {
     "key": "agents-whipcode",
@@ -277,159 +305,174 @@
     "eyebrow": "Agents",
     "title": "Run WhipCode in parallel",
     "letter": "W",
-    "hash": "7bbc351ca6edce9b"
+    "hash": "ccf545b994d70bf5"
   },
   {
     "key": "agents",
     "url": "/agents/",
     "eyebrow": "Agents",
     "title": "21 coding agents, side by side",
-    "hash": "8888f8e348302aca"
+    "hash": "55e1f8cb9e5970d3"
   },
   {
     "key": "compare-cmux",
     "url": "/compare/cmux/",
     "eyebrow": "Compare",
-    "title": "diri vs cmux",
-    "hash": "541cfbcfb3317f40"
+    "title": "Diri vs cmux",
+    "hash": "951e100a7b8c72ac"
   },
   {
     "key": "compare-conductor",
     "url": "/compare/conductor/",
     "eyebrow": "Compare",
-    "title": "diri vs Conductor",
-    "hash": "9a00d40ac4d2d617"
+    "title": "Diri vs Conductor",
+    "hash": "85073323db28b54b"
   },
   {
     "key": "compare-herdr",
     "url": "/compare/herdr/",
     "eyebrow": "Compare",
-    "title": "diri vs herdr",
-    "hash": "c7084c9c90fa6353"
+    "title": "Diri vs herdr",
+    "hash": "73562e7aca96aae4"
   },
   {
     "key": "compare-superset",
     "url": "/compare/superset/",
     "eyebrow": "Compare",
-    "title": "diri vs Superset",
-    "hash": "76eab803f8cee285"
+    "title": "Diri vs Superset",
+    "hash": "e34d237b0bdd78d0"
   },
   {
     "key": "compare",
     "url": "/compare/",
     "eyebrow": "Compare",
-    "title": "diri compared",
-    "hash": "4c9bc17f79d23e17"
+    "title": "Diri compared",
+    "hash": "6137cf49cc0bae61"
+  },
+  {
+    "key": "whats-new-0-11-6",
+    "url": "/whats-new/0.11.6/",
+    "eyebrow": "Release · November 19, 2026",
+    "title": "Diri 0.11.6",
+    "subtitle": "Teach agents a task in a Mac app",
+    "hash": "7bb5417da4b29c47"
   },
   {
     "key": "whats-new-0-11-5",
     "url": "/whats-new/0.11.5/",
     "eyebrow": "Release · November 9, 2026",
-    "title": "diri 0.11.5",
+    "title": "Diri 0.11.5",
     "subtitle": "Mermaid diagrams in notes",
-    "hash": "1ddd2fbf0a559c6a"
+    "hash": "10d867c910db428f"
   },
   {
     "key": "whats-new-0-11-1",
     "url": "/whats-new/0.11.1/",
     "eyebrow": "Release · November 2, 2026",
-    "title": "diri 0.11.1",
+    "title": "Diri 0.11.1",
     "subtitle": "Hold ⌘T for anything new",
-    "hash": "18e1c09e359a0689"
+    "hash": "3d1796f08337436f"
   },
   {
     "key": "whats-new-0-11-0",
     "url": "/whats-new/0.11.0/",
     "eyebrow": "Release · October 30, 2026",
-    "title": "diri 0.11.0",
+    "title": "Diri 0.11.0",
     "subtitle": "Scripting, splits you can read, and nothing lost under load",
-    "hash": "3e924f9b439100fe"
+    "hash": "ee12f22f64aa9fbf"
   },
   {
     "key": "whats-new-0-10-0",
     "url": "/whats-new/0.10.0/",
     "eyebrow": "Release · October 18, 2026",
-    "title": "diri 0.10.0",
+    "title": "Diri 0.10.0",
     "subtitle": "Voice, Mac apps, and current model prices",
-    "hash": "4972837d05a5e8c6"
+    "hash": "7618fc34f3456a13"
   },
   {
     "key": "whats-new-0-9-0",
     "url": "/whats-new/0.9.0/",
     "eyebrow": "Release · October 1, 2026",
-    "title": "diri 0.9.0",
+    "title": "Diri 0.9.0",
     "subtitle": "Notes, and to-dos that start agents",
-    "hash": "045699cf8b129151"
+    "hash": "e2394887e14a87bd"
   },
   {
     "key": "whats-new",
     "url": "/whats-new/",
     "eyebrow": "What's new",
-    "title": "diri 0.11.5",
-    "subtitle": "Mermaid diagrams in notes",
-    "hash": "d9c946523f6a12c7"
+    "title": "Diri 2.0",
+    "subtitle": "Chats and terminals, on your Mac and iPhone",
+    "hash": "8693cc681b30667b"
   },
   {
     "key": "guides-agent-teams",
     "url": "/guides/agent-teams/",
     "eyebrow": "Guide",
     "title": "Let agents work as a team",
-    "hash": "e24c11af9cebe237"
+    "hash": "1f174c6c9f95e7a2"
   },
   {
     "key": "guides-first-agent",
     "url": "/guides/first-agent/",
     "eyebrow": "Guide",
     "title": "Your first agent",
-    "hash": "59919509147199f4"
+    "hash": "603272a1f053f5ea"
   },
   {
     "key": "guides",
     "url": "/guides/",
     "eyebrow": "Guides",
-    "title": "Learn diri in an afternoon",
-    "hash": "43b602a78dfd841f"
+    "title": "Guides",
+    "hash": "f827f10a6589507c"
+  },
+  {
+    "key": "guides-iphone",
+    "url": "/guides/iphone/",
+    "eyebrow": "Guide",
+    "title": "Answer from your iPhone",
+    "hash": "852479b5b7f99542"
   },
   {
     "key": "guides-never-lose-work",
     "url": "/guides/never-lose-work/",
     "eyebrow": "Guide",
     "title": "Never lose your work",
-    "hash": "bcba534e5fa0da5c"
+    "hash": "a4dd60b9f759cc82"
   },
   {
     "key": "guides-parallel-agents",
     "url": "/guides/parallel-agents/",
     "eyebrow": "Guide",
     "title": "Run several agents at once",
-    "hash": "060bb27c65637975"
+    "hash": "a9d193d064d0a949"
   },
   {
     "key": "guides-remote-sessions",
     "url": "/guides/remote-sessions/",
     "eyebrow": "Guide",
     "title": "Run agents on your own server",
-    "hash": "d9d16d06f9be8e9e"
+    "hash": "12dca6eb898c9f31"
   },
   {
     "key": "guides-review-changes",
     "url": "/guides/review-changes/",
     "eyebrow": "Guide",
     "title": "Review what changed",
-    "hash": "95d83fb2062b62b7"
+    "hash": "ac6c0738547eaa95"
   },
   {
     "key": "guides-scheduled-tasks",
     "url": "/guides/scheduled-tasks/",
     "eyebrow": "Guide",
     "title": "Run agents on a schedule",
-    "hash": "a8806532dd633c22"
+    "hash": "67ab5523b6393d6a"
   },
   {
     "key": "guides-shortcuts",
     "url": "/guides/shortcuts/",
     "eyebrow": "Guide",
     "title": "Shortcuts worth learning",
-    "hash": "57bdc8aba388050e"
+    "hash": "dd60204af1bec569"
   }
 ]

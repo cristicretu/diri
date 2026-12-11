@@ -1,54 +1,51 @@
-# diri vs herdr
+# Diri vs herdr
 
-> herdr is a cross-platform terminal multiplexer for agents with a socket API; diri is a native GUI with review, notes and MCP tasks, and sessions that survive Engine restarts.
+> herdr is a cross-platform terminal multiplexer for agents with a socket API. Diri is a native Mac app with chats, notes, schedules and agents that start other agents.
 
-herdr is an open-source terminal multiplexer for coding agents: one Rust binary with a TUI, a background server that keeps agent terminals alive when you detach, status detection for over 20 agent CLIs, SSH machines in the same window, plugins, and a socket API agents can drive. diri is an open-source native desktop app with the same core idea, agents that keep running and tell you when they need you, plus a Review panel, notes, account switching and an MCP server for agent-to-agent tasks. Both are open source (diri AGPL-3.0, herdr Apache-2.0) and written in Rust; the main split is TUI versus GUI.
+herdr is an open-source terminal multiplexer for coding agents: one Rust binary with a TUI, a background server that keeps agent terminals alive when you detach, status detection for over 20 agent CLIs, SSH machines in the same window, plugins, and a socket API agents can drive. Diri is an open-source native Mac app with the same core idea, agents that keep running and tell you when they need you, plus its own chats, notes, schedules, account switching and tools for agents to work together. Both are open source (Diri AGPL-3.0, herdr Apache-2.0). The main split is a terminal interface versus a Mac app.
 
 ## At a glance
-| | diri | herdr |
+| | Diri | herdr |
 | --- | --- | --- |
-| Interface | Native desktop app (GPUI) | TUI in any terminal, keyboard and mouse |
-| Platforms | macOS 15 or newer (universal), Linux beta on x86_64 Ubuntu, iPhone companion beta | macOS, Linux, Windows |
+| Interface | Native Mac app with chats and terminals | TUI in any terminal, keyboard and mouse |
+| Platforms | macOS 14 or newer; iPhone app in TestFlight beta. Linux uses Diri 1.0 | macOS, Linux, Windows |
 | License | AGPL-3.0 | Apache-2.0 |
-| Agents | 20 agents by manifest, plus custom manifests | Over 20 agent CLIs detected by screen manifests, plus agents that self-report their state |
-| Status | Hooks for Claude Code, turn notify for Codex, screen rules for the rest; working, needs you, done | Screen reading, replaced by integration reports where available; working, blocked, idle |
-| Isolation | Optional git worktree per agent | Worktree methods in the socket API open checkouts as workspaces |
-| Review | Review panel: diff, stage, discard, commit, PR checks and comments | Not documented |
-| Remote hosts | SSH; uploads a verified per-session helper, no service install | SSH; herdr package and background server on the remote, installable during setup |
-| Agents controlling agents | MCP server: spawn agents in worktrees, tracked tasks with results, wait_any, get_diff, integrate | CLI and socket API: start, prompt and wait on agents, split panes, subscribe to events; agent skill files |
-| Persistence | Holder per session; agents survive app quit and Engine restarts and updates | Processes survive detach; after a server restart, layout returns and supported agents resume, other processes do not |
-| Extensibility | Custom agent manifests | Agent manifests, plugins and a marketplace |
-| Notes and planning | Notes with to-dos that start agents and receive reports | Not documented |
+| Agents | Chats with Claude, Codex, Gemini, Cursor, Copilot, OpenCode and others; 20 agents recognised in terminals, plus any command | Over 20 agent CLIs detected by screen manifests, plus agents that self-report their state |
+| Status | Working, done and needs you, read from each chat or terminal | Screen reading, replaced by integration reports where available; working, blocked, idle |
+| Isolation | Optional git worktree per session | Worktree methods in the socket API open checkouts as workspaces |
+| Review | Changes beside the chat for the last turn, uncommitted work or the whole branch, with line comments that go to the agent; pull request and check status. No commit or merge buttons | Not documented |
+| Remote hosts | Any machine you reach over SSH, with no tmux or sudo | SSH; herdr package and background server on the remote, installable during setup |
+| Agents controlling agents | Built-in tools: open sessions, message them, wait for them, read their answers, split panes, write notes, set schedules | CLI and socket API: start, prompt and wait on agents, split panes, subscribe to events; agent skill files |
+| Persistence | Agents keep running when you quit the app | Processes survive detach; after a server restart, layout returns and supported agents resume, other processes do not |
+| Extensibility | Events from Slack, GitHub, Linear, Sentry, Vercel, webhooks, folders and commands can start agents; no plugins | Agent manifests, plugins and a marketplace |
+| Notes and planning | Notes and checklists that agents can read and edit | Not documented |
 
-## Where diri is different
+## Where Diri is different
 
-### The Engine can restart without killing agents
-diri splits the background Engine from the terminals. Each session has its own holder process, so when the Engine restarts or updates, every agent keeps running with its screen intact and the Engine picks it up again. herdr documents that when its server restarts, running pane processes are gone and come back as fresh shells or resumed agent conversations. Both lose processes on a machine reboot. See [Sessions](/docs/sessions/#persistence).
+### Chats as well as terminals
+herdr runs agents in terminal panes. Diri does that too, and also has its own chat for Claude, Codex, Gemini and others, where you pick the model, approve commands and tag a second agent. See [Chats](/docs/chats/).
 
-### Review and bring work back
-diri's Review panel shows each session's changes against the default branch or HEAD, with stage, discard, commit, and pull request checks and comments. A lead agent can merge a helper's branch into its own checkout with `integrate`, which leaves everything unchanged on conflict. See [Worktrees and review](/docs/worktrees/).
+### See what changed
+The diff opens beside the session, for the last turn, uncommitted work or the whole branch. A comment on a line goes back to the agent, and in a chat you can undo the files an agent changed after a message. See [Changes and branches](/docs/worktrees/).
 
-### Tasks, not just prompts
-herdr's API can prompt an agent and wait until it is blocked or idle. diri adds tracked tasks: a task completes only when the helper calls `report_task`, can be held to a JSON schema, and is delivered at most once even when the caller retries. Write permissions follow the session tree. See [MCP server](/docs/mcp/).
+### Agents that work together
+herdr's API can prompt an agent and wait until it is blocked or idle. Diri's tools open sessions, wait for them and return each one's final answer, and a helper can report back when it is done or stuck. See [MCP server](/docs/mcp/).
 
-### Remote without a remote server
-diri installs no service or shared background server on the host. Each remote session gets one small helper process that owns its terminal, uploaded and checked by length, SHA-256 and build ID. diri also tests whether the host keeps sessions alive after logout and reports native detach, user supervisor or non-persistent. See [Remote hosts](/docs/remote-hosts/).
-
-### A GUI for the rest of the work
-Notes whose to-dos start agents, a notification inbox with reply from the banner, Claude Code and Codex account switching across every open tab, and usage estimates. See [Notes](/docs/notes/) and [Accounts and usage](/docs/accounts/).
+### A Mac app for the rest of the work
+Diri has notes your agents can edit, a browser beside the chat, [schedules and events](/docs/scheduled-tasks/) that start agents, an iPhone app for answering them, several Claude Code and Codex accounts, and an estimate of what you spend. See [Accounts and usage](/docs/accounts/).
 
 ## Where herdr is a better fit
-- **Windows, and anywhere a terminal runs.** herdr runs on macOS, Linux and Windows and lives inside the terminal you already use. diri needs macOS, or the Linux beta on x86_64 Ubuntu, and a display.
+- **Windows, and anywhere a terminal runs.** herdr runs on macOS, Linux and Windows and lives inside the terminal you already use. Diri 2.0 needs a Mac.
 - **Multiplexer model.** If you think in tmux-style sessions, panes and tabs with detach and reattach, herdr gives you that model with agent awareness on top.
-- **Plugins.** herdr has executable workflow plugins with event hooks and a marketplace to share them. diri's extension point is the agent manifest.
-- **Broader agent detection.** herdr's list includes agents diri has no manifest for, such as Qwen Code and Letta Code, and supports agents that report their own state.
+- **Plugins.** herdr has executable workflow plugins with event hooks and a marketplace to share them. Diri has no plugins.
+- **Broader agent detection.** herdr's list includes agents Diri does not recognise in a terminal, such as Qwen Code and Letta Code, and supports agents that report their own state.
 
 ## Switching
-diri launches the same agent CLIs on the same logins, so the agents carry over unchanged. Your herdr worktrees are ordinary git checkouts you can open as folders in diri.
-- Install diri: [Quickstart](/docs/quickstart/).
-- Bring your herdr sessions over: open **Settings → General → Import** and click **Import…**, or use the import link on diri's welcome screen. Every pane herdr would restore becomes a diri session in the same folder. A pane whose agent reported its conversation id resumes that exact conversation, a pane that only knows its agent starts it fresh, and a plain pane becomes a terminal. diri only reads herdr's files and never changes them.
-- Add the SSH machines you use with herdr under **Settings → Remote**: [Remote hosts](/docs/remote-hosts/).
-- Scripts against herdr's socket map to the [dirijor CLI](/docs/cli/); agent-side automation maps to the [MCP tools](/docs/mcp-tools/).
+Diri runs the same agents on the same logins, so they carry over unchanged. Your herdr worktrees are ordinary git checkouts you can open as folders in Diri.
+- Install Diri: [Quickstart](/docs/quickstart/).
+- Bring your herdr sessions over: press <kbd>⌘</kbd><kbd>K</kbd>, choose **Import projects** and keep **herdr** selected. Diri adds the panes herdr saved as sessions in the same folders. It only reads herdr's files and never changes them.
+- Connect the SSH machines you use with herdr in **Settings › Hosts**: [Remote hosts](/docs/remote-hosts/).
+- Diri has no command-line tool. Automation that agents run maps to the [MCP tools](/docs/mcp-tools/).
 - Agent pages: [Claude Code](/agents/claude-code/), [Codex](/agents/codex/), [Cursor](/agents/cursor/), [OpenCode](/agents/opencode/), [Amp](/agents/amp/).
 
 ## Sources

@@ -111,6 +111,80 @@ fn save(db: &Connection, record: &ScheduleRecord) -> Result<(), ControlError> {
     Ok(())
 }
 
+/// The field Diri 2 leaves on each schedule it turned off here to run itself:
+/// when it did so, in Unix milliseconds.
+const SUCCESSOR_MARK: &str = "takenByDiriOdin";
+
+/// Turns back on exactly the schedules Diri 2 turned off, from their next
+/// occurrence after now: it ran the ones in between. `off` lists those the
+/// person turned off there, true for marks older than `off_at`. All or none.
+pub(crate) fn reclaim_from_successor(
+    path: &Path,
+    off: &[String],
+    off_at: f64,
+) -> Result<usize, ControlError> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    let mut db = database(path)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    let rows: Vec<(String, String)> = tx
+        .prepare("SELECT id, record FROM schedules_v1")
+        .map_err(storage_error)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(storage_error)?
+        .collect::<Result<_, _>>()
+        .map_err(storage_error)?;
+    let now = now_ms();
+    let mut reclaimed = 0;
+    for (id, raw) in rows {
+        // Read as plain JSON so a field this build does not know survives.
+        let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(mark) = object.remove(SUCCESSOR_MARK) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_value::<ScheduleRecord>(Value::Object(object.clone()))
+        else {
+            continue;
+        };
+        let left_off = off.contains(&id) && mark.as_f64().is_none_or(|mark| mark <= off_at);
+        let next = schedule::first_due(&record.spec.when, now).ok();
+        // A one-shot whose time passed ran there.
+        let over = match &record.spec.when {
+            ScheduleWhen::Once { at } => (at.0 as i64) < now,
+            _ => false,
+        };
+        if !record.spec.enabled
+            && !left_off
+            && !over
+            && let Some(next) = next
+        {
+            object.insert("enabled".into(), json!(true));
+            match next {
+                Some(due) => object.insert("nextDue".into(), json!(due as f64)),
+                None => object.remove("nextDue"),
+            };
+            // Files that arrived meanwhile were handled there. A folder that
+            // cannot be read now is reported when the trigger is armed.
+            if let Ok(Some(handled)) = files::baseline(&record.spec.when) {
+                files::save_handled(&tx, &id, &handled)?;
+            }
+            reclaimed += 1;
+        }
+        tx.execute(
+            "UPDATE schedules_v1 SET record=?2 WHERE id=?1",
+            params![id, Value::Object(object).to_string()],
+        )
+        .map_err(storage_error)?;
+    }
+    tx.commit().map_err(storage_error)?;
+    Ok(reclaimed)
+}
+
 fn validate(spec: &mut ScheduleSpec, now: i64) -> Result<Option<i64>, ControlError> {
     spec.title = spec.title.trim().to_string();
     if spec.title.is_empty() || spec.title.len() > MAX_TITLE_BYTES {

@@ -1,5 +1,5 @@
-//! The website's MCP reference (diri.sh/docs/mcp-tools/) is generated from
-//! `website/docs-src/mcp-tools.json`. This test keeps that file identical to
+//! The website's MCP reference (diri.sh/docs/1.0/mcp-tools/) is generated from
+//! `website/docs-src/1.0/mcp-tools.json`. This test keeps that file identical to
 //! the live tool catalog, so the published docs cannot drift from the server.
 //!
 //! Regenerate after changing a tool: `DIRI_UPDATE_DOCS=1 cargo test -p dirijor-mcp --test docs_catalog`.
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 fn website_mcp_reference_matches_the_tool_catalog() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifests = crate_dir.join("../diri-engine/manifests");
-    let reference = crate_dir.join("../../../website/docs-src/mcp-tools.json");
+    let reference = crate_dir.join("../../../website/docs-src/1.0/mcp-tools.json");
 
     // The same kinds the Bridge advertises: every non-terminal agent's short
     // label, sorted, then `shell`.
@@ -82,7 +82,7 @@ fn website_mcp_reference_matches_the_tool_catalog() {
             );
         }
         panic!(
-            "website/docs-src/mcp-tools.json is stale. Run: DIRI_UPDATE_DOCS=1 cargo test -p dirijor-mcp --test docs_catalog"
+            "website/docs-src/1.0/mcp-tools.json is stale. Run: DIRI_UPDATE_DOCS=1 cargo test -p dirijor-mcp --test docs_catalog"
         );
     }
 }

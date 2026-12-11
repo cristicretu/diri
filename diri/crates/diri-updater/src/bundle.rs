@@ -44,6 +44,50 @@ pub fn system_version() -> Version {
         .unwrap_or_default()
 }
 
+/// A CPU a macOS build can run on, named as the feed names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Architecture {
+    Arm64,
+    X86_64,
+}
+
+impl Architecture {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Arm64 => "arm64",
+            Self::X86_64 => "x86_64",
+        }
+    }
+
+    /// This machine's CPU, not the slice of diri that is running: on an Apple
+    /// silicon Mac `hw.optional.arm64` is 1 for a Rosetta process too, while
+    /// `uname -m` and the build target both say `x86_64` there. Intel Macs do
+    /// not have the key. A failed read counts as Intel, which withholds
+    /// arm64-only builds rather than offering one that cannot start.
+    pub fn of_this_machine() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            return Self::Arm64;
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(output) = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.optional.arm64"])
+            .output()
+        {
+            return Self::from_sysctl(output.status.success(), &output.stdout);
+        }
+        Self::X86_64
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn from_sysctl(succeeded: bool, value: &[u8]) -> Self {
+        if succeeded && value.trim_ascii() == b"1" {
+            Self::Arm64
+        } else {
+            Self::X86_64
+        }
+    }
+}
+
 /// The swap renames the bundle aside and unpacks its replacement next to it,
 /// so the permission that matters is write on the *containing directory*, not
 /// on the bundle. An app in `/Applications` on a machine where the user is not
@@ -118,6 +162,47 @@ mod tests {
         assert!(enclosing_bundle(Path::new("/usr/local/bin/diri")).is_none());
         // Right depth, wrong layout.
         assert!(enclosing_bundle(Path::new("/opt/diri/Contents/MacOS/diri")).is_none());
+    }
+
+    #[test]
+    fn only_a_clear_yes_counts_as_apple_silicon() {
+        assert_eq!(Architecture::from_sysctl(true, b"1\n"), Architecture::Arm64);
+        for (succeeded, value) in [
+            (true, &b"0\n"[..]),
+            (true, b""),
+            (false, b""),
+            (false, b"1"),
+        ] {
+            assert_eq!(
+                Architecture::from_sysctl(succeeded, value),
+                Architecture::X86_64
+            );
+        }
+    }
+
+    /// The key this relies on, read by an x86_64 process under Rosetta. Macs
+    /// without Rosetta cannot run the check and skip it.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_rosetta_process_still_reads_apple_silicon() {
+        let under_rosetta = |program: &str, arguments: &[&str]| {
+            Command::new("/usr/bin/arch")
+                .args(["-x86_64", program])
+                .args(arguments)
+                .output()
+                .expect("arch runs")
+        };
+        let machine = under_rosetta("/usr/bin/uname", &["-m"]);
+        if !machine.status.success() {
+            eprintln!("skipped: Rosetta is not installed");
+            return;
+        }
+        assert_eq!(machine.stdout.trim_ascii(), b"x86_64", "translated");
+        let output = under_rosetta("/usr/sbin/sysctl", &["-n", "hw.optional.arm64"]);
+        assert_eq!(
+            Architecture::from_sysctl(output.status.success(), &output.stdout),
+            Architecture::Arm64
+        );
     }
 
     #[cfg(target_os = "macos")]

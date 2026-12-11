@@ -1,79 +1,98 @@
 ---
-title: Worktrees and review
-description: Give each diri agent its own git worktree and branch, review its diff in the Review panel, commit, follow pull request checks, and clean up afterwards.
+title: Changes and branches
+description: See what an agent changed, comment on lines, take a turn back, give a session its own copy of the project, and follow its pull request.
+lead: Read what an agent changed next to the session, send it comments, and take a turn back.
 ---
-When several agents work in one repository, give each its own git worktree: a separate checkout on its own branch, so nothing one agent does touches another until you bring it back. diri then shows every change in one place to review.
+These features need a project folder that uses Git.
 
-## Give an agent its own worktree
-Worktrees need a git repository. There are three ways to get one.
-- **Ask the agent.** Agents in diri have tools to create worktrees and to start helpers in them. Say so in the task: "Use diri to do this in a new worktree so it does not touch my current files."
-- **From the launcher.** A [recipe](/docs/scheduled-tasks/) can use a fresh worktree. Each run creates a new branch from the recipe's branch prefix plus a unique suffix. Fresh worktrees are local only.
-- **From the command line.** `dirijor worktree list`, `create` and `remove` work from any shell.
+## See what changed
 
-Treat a worktree like any checkout. Its branch and commits belong to the repository, so commit or move changes before you delete one.
+Click the button at the top right of a session, then **Changes**. The button has a dot when there is something to look at. The Changes pane opens to the right of the session and refreshes when the agent finishes a run.
 
-> [!NOTE]
-> Worktrees separate files only. Agents still share your accounts, the network, and anything running on your machine.
+![The Changes pane with two files open, removed lines in red and added lines in green](shot:changes)
 
-## The Review panel
-Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to open the right panel and choose **Review**. It follows the selected session and lists every file changed in that session's checkout, with added and removed lines. A folder that is not a git repository shows "Not a Git repository".
+Pick what to compare at the top of the pane:
 
-### Choose what to compare
-| Compare against | Shows |
+| Choice | Shows |
 | --- | --- |
-| Default branch | Everything this session changed, committed or not |
-| HEAD | Only changes that are not committed yet |
+| **Last turn** | What changed since your last message. Chats only. |
+| **Uncommitted** | Everything not committed yet, including new files. |
+| **Branch** | Everything since the branch left `main`, committed or not. |
 
-Choose the working or staged layer to act on individual hunks.
+- **Split** puts old and new side by side. **Unified** shows one column.
+- Click a file's header to fold it.
+- Select lines and press <kbd>⌘</kbd><kbd>C</kbd> to copy them.
 
-### Stage, discard and commit
-| Action | What it does |
-| --- | --- |
-| Stage | Stage one file or hunk |
-| Stage all | Stage every current change |
-| Unstage | In the Staged layer, unstage a file or everything staged |
-| Discard | Throw a hunk or your working changes away. Asks you to confirm, because it cannot be undone |
-| Commit | Commit the staged changes with the message you type |
+Binary files and files over 1 MB are listed without their contents. Sessions on a remote host have no Changes pane.
 
-Changes on a remote host are view-only in the panel.
+## Comment on lines
 
-### Ask the agent to check itself
-**Ask active agent** sends a ready-made request to the session's agent:
+1. Click a line, or drag over several.
+2. Press <kbd>Return</kbd>, type your comment, and press <kbd>Return</kbd> again to save it.
+3. Repeat for other lines.
+4. Click the button that adds them to the prompt, such as **Add 2 comments to prompt**. They go into the session's message box with the file, line numbers and code.
+5. Add anything else you want to say, and send.
 
-| Button | Request |
-| --- | --- |
-| Review | Review this for correctness, regressions, and missing tests |
-| Find risks | Find the highest-risk behavior changes and explain why they matter |
-| Suggest tests | Identify missing tests and propose concrete cases for this context |
+## Undo a turn
 
-You can also type your own follow-up.
+Hover one of your messages in a chat and click **Revert to before this message**. Click it again within 3 seconds to confirm. The files and the conversation both go back to how they were just before you sent that message.
 
-## Pull requests and checks
-When a session has a pull request, the session header links to it with its check status: passed, failed or still running. The panel shows checks, review state and comments, with a link to the conversation on GitHub. For an open pull request, **Merge pull request** opens GitHub so you can review and confirm the merge there. Next to it, the panel says "Ready to merge" when nothing blocks it.
+Revert works when the agent is idle. It leaves commits and branches alone, and it can't restore files that Git ignores.
 
-To open file links in your editor, set **Settings → Appearance → Open file links in**.
+> [!WARNING]
+> Revert restores the whole project folder. Edits you or another session made there after that message are undone too.
 
-## Bring work back
-When helpers worked in separate worktrees, review each one in the Review panel and merge them one at a time. An agent that started helpers can do this itself with diri's `integrate` tool: it brings a helper's committed branch into the agent's own checkout as a merge, squash, or cherry-pick. Both checkouts must have no uncommitted tracked changes. On conflict nothing changes, and the conflicting paths are reported back. It works for local sessions in the same project only.
+Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>T</kbd> to bring the old conversation back as its own session. The files stay reverted.
 
-Try asking the lead agent: "Use diri to give each sub-task its own agent in a separate worktree, review their changes, and merge only the ones whose tests pass." See [Let agents work as a team](/guides/agent-teams/).
+To undo one file, ask the agent to restore it, or use Git:
 
-## Hand work to another session
-Select the source session and press <kbd>⌃</kbd><kbd>⌘</kbd><kbd>D</kbd>, select the target, and press it again.
+```sh
+git restore src/cart.ts
+```
 
-A handoff sheet opens with the generated context. You can edit it, remote targets carry a Remote badge, and nothing is sent until you click **Send handoff** or press Return. Esc cancels.
+This drops every uncommitted change in that file.
 
-## Clean up
-Open **Settings → Worktrees** to see the linked worktrees of your local projects, with their age and pull request state (Open, Merged or Closed). Filter by **All**, **Ready to clean** or **Older than 30 days**. Each worktree shows what keeps it from being cleaned up:
+**Edit** and **Retry** on a message rewind the conversation and leave the files as they are. **Fork from here** starts a new session with the conversation up to that point, in the same folder.
 
-| Label | Meaning |
-| --- | --- |
-| Main checkout | The repository's own checkout |
-| Default branch | It is on the repository's default branch |
-| Session in use or status unknown | A diri session still runs in it |
-| Local changes | It has uncommitted work |
-| Open pull request | Its pull request is still open |
-| Merge not verified | diri could not confirm its branch was merged |
-| Ready to clean | Nothing stands in the way |
+## Work on a separate copy
 
-**Clean up…** asks first, then **Remove worktree** deletes the checkout and its ignored files, including build output. The git branch and its commits are kept. **Measure cleanup size** shows how much space you would get back. <kbd>⌥</kbd><kbd>⌘</kbd><kbd>W</kbd> opens the worktrees overview.
+Two sessions in one folder can overwrite each other's edits. To keep them apart, give one its own copy, which Git calls a worktree.
+
+1. Press <kbd>⌘</kbd><kbd>T</kbd> and choose the project.
+2. Click the branch next to the project name.
+3. Choose **New worktree**, or a branch to start from.
+4. Write your message and send it.
+
+![The branch menu on the new session page, with Local, New worktree and the main branch](shot:new-branch)
+
+The session starts on a new branch named `diri/`, then the project name and a short tag. Your own folder stays on its branch.
+
+The copy starts from the last commit. Uncommitted changes don't come along, and neither do ignored files such as `.env` or installed packages. Ask the agent to install what it needs.
+
+You can choose **New worktree** only for sessions on this Mac. On a [remote host](/docs/remote-hosts/), a session uses the folder that is already there.
+
+### Remove a copy
+
+Closing the session keeps its folder and branch, so no work is lost. Once you have merged or no longer need it, list the copies from your project folder and remove the one you are done with:
+
+```sh
+git worktree list
+git worktree remove <path>
+git branch -d <branch>
+```
+
+Git refuses to remove a copy that has uncommitted changes, and to delete a branch that isn't merged.
+
+## Pull requests
+
+Diri finds the pull request for a session's branch on GitHub. It uses GitHub's `gh` command, so [install it](https://cli.github.com) and run `gh auth login` once.
+
+Click the button at the top right to see the pull request, its checks, its review state and whether it has conflicts. Click it to open it on GitHub. The button's dot turns red when a check fails.
+
+If a branch has commits and no pull request, the same menu offers **Create PR**. It opens GitHub's page for a new pull request, so push the branch first. You can also ask the agent:
+
+```text
+Commit this, push the branch and open a pull request.
+```
+
+For a walkthrough, read [Review what changed](/guides/review-changes/).

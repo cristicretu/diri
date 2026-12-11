@@ -45,6 +45,16 @@ pub const ENV_NOTES_DIR: &str = "DIRI_NOTES_DIR";
 /// client retires itself; without it, as under a service manager, it stays up.
 pub const EXIT_WHEN_ORPHANED_FLAG: &str = "--exit-when-orphaned";
 
+/// Whether `executable` sits in a cargo profile directory, which cargo marks
+/// with `.fingerprint`, rather than in an installed app or package.
+pub fn in_cargo_profile(executable: &Path) -> bool {
+    executable
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .any(|directory| directory.join(".fingerprint").is_dir())
+}
+
 pub struct DirijorPaths;
 
 impl DirijorPaths {

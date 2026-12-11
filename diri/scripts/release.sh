@@ -82,6 +82,10 @@ GH_REPO="${GH_REPO:-cristicretu/diri}"
 TAP_DIR="${TAP_DIR:-$ROOT/../homebrew-diri}"
 TAG="v$VERSION"
 FEED="$DIST/appcast.json"
+FEED_V2="$DIST/appcast-v2.json"
+# Rolling prerelease that holds appcast-v2.json, so the feed's URL does not
+# depend on which release GitHub calls latest.
+FEED_V2_TAG=updates
 CHECKSUMS="$DIST/SHA256SUMS"
 INVENTORY="$DIST/THIRD-PARTY-LICENSES.json"
 MINIMUM_SYSTEM="15.0"
@@ -589,6 +593,31 @@ feed["releases"] = releases[: int(os.environ["KEEP_RELEASES"])]
 feed_path.write_text(json.dumps(feed, indent=2) + "\n")
 print(f"    {len(feed['releases'])} release(s) in the feed, newest {feed['releases'][0]['version']}")
 PYFEED
+# Apps from before 0.12 read only this feed and ignore `architectures`.
+python3 "$WORKSPACE/scripts/appcast.py" check-v1 "$FEED" --zip "$ZIP"
+
+# The second feed has rows this script does not own (builds that only Apple
+# silicon runs), so it is always extended, never started over.
+echo "==> Writing $FEED_V2"
+rm -f "$FEED_V2"
+FEED_V2_STATUS=0
+git ls-remote --exit-code --tags "https://github.com/$GH_REPO" "refs/tags/$FEED_V2_TAG" >/dev/null || FEED_V2_STATUS=$?
+case "$FEED_V2_STATUS" in
+    0)
+        curl -fsSL --retry 4 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$FEED_V2" \
+            "https://github.com/$GH_REPO/releases/download/$FEED_V2_TAG/appcast-v2.json" || {
+            echo "error: the $FEED_V2_TAG release exists but its appcast-v2.json did not download." >&2
+            echo "       Refusing to start a new one, which would drop the rows only it has." >&2
+            exit 1
+        }
+        ;;
+    2) echo "    (no $FEED_V2_TAG release yet; starting the feed)" ;;
+    *)
+        echo "error: could not look up the $FEED_V2_TAG tag on $GH_REPO" >&2
+        exit 1
+        ;;
+esac
+python3 "$WORKSPACE/scripts/appcast.py" sync-v2 "$FEED_V2" "$FEED"
 
 if [ ! -f "$INVENTORY" ]; then
     echo "error: packaging did not produce $INVENTORY" >&2
@@ -648,6 +677,25 @@ GH_REPO="$GH_REPO" SOURCE_COMMIT="$SOURCE_COMMIT" \
     ${LINUX_ASSETS[@]+"${LINUX_ASSETS[@]}"} \
     "$FEED" "$CHECKSUMS" "$INVENTORY"
 
+# After the archives, so the feed never names a missing file. It is replaced
+# in place, which is why it is not one of the release's immutable assets.
+echo "==> Publishing the second feed"
+publish_feed_v2() {
+    if [ "$FEED_V2_STATUS" = 2 ]; then
+        gh release view "$FEED_V2_TAG" -R "$GH_REPO" >/dev/null 2>&1 \
+            || gh release create "$FEED_V2_TAG" -R "$GH_REPO" --prerelease --latest=false \
+                --target "$SOURCE_COMMIT" --title "Update feed" \
+                --notes "Holds \`appcast-v2.json\`, which diri reads to find updates. Not a build."
+    fi
+    gh release upload "$FEED_V2_TAG" -R "$GH_REPO" --clobber "$FEED_V2"
+}
+if ! publish_feed_v2; then
+    echo "error: $TAG is published, but $FEED_V2 is not, so 0.12 and later will not see it." >&2
+    echo "       Upload it by hand, then publish the cask (diri/UPDATING.md):" >&2
+    echo "       gh release upload $FEED_V2_TAG -R $GH_REPO --clobber $FEED_V2" >&2
+    exit 1
+fi
+
 # ----------------------------------------------------------------------------
 # 6. Bump the Homebrew cask
 # ----------------------------------------------------------------------------
@@ -682,6 +730,8 @@ else
         | shasum -a 256 | awk '{print $1}' || true)"
     if [ "$MIRROR_SHA" = "$SHA256" ] \
         && curl -fsS --connect-timeout 15 --max-time 60 "https://$UPDATE_MIRROR/appcast.json" \
+            | python3 -c 'import json, sys; json.load(sys.stdin)["releases"][0]' 2>/dev/null \
+        && curl -fsS --connect-timeout 15 --max-time 60 "https://$UPDATE_MIRROR/appcast-v2.json" \
             | python3 -c 'import json, sys; json.load(sys.stdin)["releases"][0]' 2>/dev/null; then
         echo "    mirror serves the release archive byte for byte"
     else
@@ -721,6 +771,7 @@ cat <<EOF
   Source      : $SOURCE_COMMIT
   Release    : https://github.com/$GH_REPO/releases/tag/$TAG
   Feed       : https://github.com/$GH_REPO/releases/latest/download/appcast.json
+  Second feed: https://github.com/$GH_REPO/releases/download/$FEED_V2_TAG/appcast-v2.json
 
   Next steps:
     1. Confirm an old build updates itself (diri/UPDATING.md → "Verifying a release")

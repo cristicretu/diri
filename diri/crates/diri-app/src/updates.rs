@@ -54,6 +54,12 @@ trait UpdateBackend: Send + Sync {
     fn take_source(&self) -> Option<SourceReport> {
         None
     }
+    /// The newest release, when this Mac's CPU is what keeps it out of reach.
+    fn needs_apple_silicon(&self) -> Option<String> {
+        None
+    }
+    /// Deletes the bundle the last update replaced.
+    fn discard_previous(&self) {}
     /// Points later checks at another channel's feed.
     fn set_channel(&self, _channel: UpdateChannel) {}
 }
@@ -91,6 +97,16 @@ impl UpdateBackend for Updater {
 
     fn take_source(&self) -> Option<SourceReport> {
         Updater::take_source(self)
+    }
+
+    fn needs_apple_silicon(&self) -> Option<String> {
+        Updater::needs_apple_silicon(self)
+    }
+
+    fn discard_previous(&self) {
+        // Windows installs side by side and leaves nothing to discard.
+        #[cfg(target_os = "macos")]
+        Updater::discard_previous(self);
     }
 
     fn set_channel(&self, channel: UpdateChannel) {
@@ -137,6 +153,8 @@ pub struct UpdateState {
     /// Releases the version picker can install, newest first. Empty until the
     /// picker asks; never drives the automatic offer.
     pub releases: Vec<Release>,
+    /// A newer release that only Apple silicon runs, on an Intel Mac.
+    pub needs_apple_silicon: Option<String>,
 }
 
 impl UpdateState {
@@ -244,6 +262,7 @@ pub struct UpdateHandle {
     #[cfg(any(target_os = "macos", windows, test))]
     ready_install: Arc<Mutex<Option<ReadyInstall>>>,
     automatic: Arc<AtomicBool>,
+    successor: Arc<AtomicBool>,
     // Preview mode keeps the watch open without spawning the updater service.
     _inert_state: Option<watch::Sender<UpdateState>>,
 }
@@ -268,6 +287,13 @@ impl UpdateHandle {
 
     pub fn check(&self, user_initiated: bool) {
         self.send(UpdateCommand::Check { user_initiated });
+    }
+
+    /// Whether this process handed its bundle to the app that replaces it. The
+    /// choice of channel that led there is spent: kept, it would send anyone
+    /// who comes back straight out again.
+    pub fn moved_to_successor(&self) -> bool {
+        self.successor.load(Ordering::SeqCst)
     }
 
     /// Launches the non-reopening swap helper when an automatic update is
@@ -297,9 +323,16 @@ impl UpdateHandle {
             started,
             false,
         );
-        if let Err(error) = installed {
-            eprintln!("diri updater: {error}");
-            *self.ready_install.lock().expect("ready update") = Some(ready);
+        match installed {
+            Ok(()) => {
+                if ready.staged.release.is_successor() {
+                    self.successor.store(true, Ordering::SeqCst);
+                }
+            }
+            Err(error) => {
+                eprintln!("diri updater: {error}");
+                *self.ready_install.lock().expect("ready update") = Some(ready);
+            }
         }
     }
 
@@ -391,6 +424,7 @@ pub fn spawn(
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let ready_install = Arc::new(Mutex::new(None));
         let automatic_flag = Arc::new(AtomicBool::new(automatic));
+        let successor = Arc::new(AtomicBool::new(false));
 
         let updater: Option<Arc<dyn UpdateBackend>> =
             match UpdaterConfig::for_running_app(CURRENT_VERSION) {
@@ -416,12 +450,14 @@ pub fn spawn(
             state_tx,
             command_rx,
             Arc::clone(&ready_install),
+            Arc::clone(&successor),
         ));
         UpdateHandle {
             state: state_rx,
             commands: command_tx,
             ready_install,
             automatic: automatic_flag,
+            successor,
             _inert_state: None,
         }
     }
@@ -442,6 +478,7 @@ fn unsupported(reason: impl Into<String>) -> UpdateHandle {
         #[cfg(any(target_os = "macos", windows, test))]
         ready_install: Arc::new(Mutex::new(None)),
         automatic: Arc::new(AtomicBool::new(false)),
+        successor: Arc::new(AtomicBool::new(false)),
         _inert_state: Some(state_tx),
     }
 }
@@ -461,6 +498,7 @@ pub fn inert() -> UpdateHandle {
         #[cfg(any(target_os = "macos", windows, test))]
         ready_install: Arc::new(Mutex::new(None)),
         automatic: Arc::new(AtomicBool::new(false)),
+        successor: Arc::new(AtomicBool::new(false)),
         _inert_state: Some(state_tx),
     }
 }
@@ -477,6 +515,9 @@ struct Service {
     skipped: Option<String>,
     /// The one record of a staged build, shared with the quit hook.
     ready_install: Arc<Mutex<Option<ReadyInstall>>>,
+    /// Set once the successor app is on its way in; see
+    /// [`UpdateHandle::moved_to_successor`].
+    successor: Arc<AtomicBool>,
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -487,6 +528,7 @@ async fn service(
     state: watch::Sender<UpdateState>,
     mut commands: mpsc::UnboundedReceiver<UpdateCommand>,
     ready_install: Arc<Mutex<Option<ReadyInstall>>>,
+    successor: Arc<AtomicBool>,
 ) {
     let Some(updater) = updater else {
         // Nothing to drive, but keep draining commands so a click in Settings
@@ -507,6 +549,7 @@ async fn service(
         // Persisted in Prefs, so a skip outlives the session that made it.
         skipped: skipped.filter(|version| !version.is_empty()),
         ready_install,
+        successor,
     };
 
     let mut ticker = tokio::time::interval_at(
@@ -514,6 +557,7 @@ async fn service(
         CHECK_INTERVAL,
     );
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut proven = false;
 
     loop {
         tokio::select! {
@@ -522,6 +566,12 @@ async fn service(
                 service.handle(command).await;
             }
             _ = ticker.tick() => {
+                // Up this long means this build runs, so the one it replaced
+                // is no longer needed to go back to.
+                if !std::mem::replace(&mut proven, true) {
+                    let updater = Arc::clone(&service.updater);
+                    let _ = tokio::task::spawn_blocking(move || updater.discard_previous()).await;
+                }
                 if service.automatic {
                     service.check(false).await;
                 }
@@ -802,6 +852,9 @@ impl Service {
             Ok(()) => {
                 // Taking the staged update (above) makes the app-quit hook
                 // idempotent after an explicit "Restart to update" click.
+                if ready.staged.release.is_successor() {
+                    self.successor.store(true, Ordering::SeqCst);
+                }
                 self.publish(UpdatePhase::Installing, true);
             }
             Err(error) => {
@@ -862,6 +915,7 @@ impl Service {
         let previous = self.state.borrow().clone();
         self.state.send_replace(UpdateState {
             last_checked_unix: now,
+            needs_apple_silicon: self.updater.needs_apple_silicon(),
             ..previous
         });
     }
@@ -949,7 +1003,69 @@ mod tests {
             last_checked_unix: None,
             user_initiated,
             releases: Vec::new(),
+            needs_apple_silicon: None,
         }
+    }
+
+    #[test]
+    fn the_replaced_bundle_is_kept_until_this_build_has_stayed_up() {
+        struct Previous(AtomicUsize);
+        impl UpdateBackend for Previous {
+            fn clean_cache(&self) {}
+            fn check(&self, _: Option<&str>) -> UpdateResult<Option<Release>> {
+                Ok(None)
+            }
+            fn available_releases(&self) -> UpdateResult<Vec<Release>> {
+                Ok(Vec::new())
+            }
+            fn release(&self, _: &str) -> UpdateResult<Option<Release>> {
+                Ok(None)
+            }
+            fn download_and_stage(
+                &self,
+                _: &Release,
+                _: &mut dyn FnMut(f32),
+            ) -> UpdateResult<StagedUpdate> {
+                unreachable!("nothing is offered")
+            }
+            fn install(&self, _: &StagedUpdate, _: bool) -> UpdateResult<()> {
+                unreachable!("nothing is staged")
+            }
+            fn needs_apple_silicon(&self) -> Option<String> {
+                Some("2.0.0".to_owned())
+            }
+            fn discard_previous(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let backend = Arc::new(Previous(AtomicUsize::new(0)));
+            let (state_tx, state) = watch::channel(UpdateState::default());
+            let (_commands, command_rx) = mpsc::unbounded_channel();
+            tokio::spawn(service(
+                Some(backend.clone()),
+                true,
+                None,
+                state_tx,
+                command_rx,
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+            ));
+            tokio::time::sleep(FIRST_CHECK_DELAY - Duration::from_secs(1)).await;
+            assert_eq!(backend.0.load(Ordering::SeqCst), 0, "not proven yet");
+            tokio::time::sleep(CHECK_INTERVAL * 2).await;
+            assert_eq!(backend.0.load(Ordering::SeqCst), 1, "discarded once");
+            // The same quiet check tells an Intel Mac what it lacks.
+            let state = state.borrow().clone();
+            assert_eq!(state.phase, UpdatePhase::UpToDate);
+            assert!(!state.is_noteworthy(), "nothing in the sidebar");
+            assert_eq!(state.needs_apple_silicon.as_deref(), Some("2.0.0"));
+        });
     }
 
     #[test]
@@ -1042,6 +1158,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 Arc::clone(&ready_install),
+                Arc::new(AtomicBool::new(false)),
             ));
 
             command_tx
@@ -1098,6 +1215,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
             ));
 
             command_tx
@@ -1159,6 +1277,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 ready_install,
+                Arc::new(AtomicBool::new(false)),
             ));
 
             command_tx
@@ -1211,6 +1330,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
             ));
 
             command_tx
@@ -1251,6 +1371,7 @@ mod tests {
                 state,
                 rx,
                 Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
             )
             .await;
             state_rx.borrow().phase.clone()
@@ -1378,6 +1499,7 @@ mod tests {
             state,
             commands,
             ready_install: Arc::clone(&ready_install),
+            successor: Arc::new(AtomicBool::new(false)),
             automatic: Arc::new(AtomicBool::new(false)),
             _inert_state: None,
         };
@@ -1413,6 +1535,7 @@ mod tests {
                 state: state_rx,
                 commands: command_tx,
                 ready_install: Arc::clone(&ready_install),
+                successor: Arc::new(AtomicBool::new(false)),
                 automatic: Arc::new(AtomicBool::new(true)),
                 _inert_state: None,
             };
@@ -1423,6 +1546,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 ready_install,
+                Arc::new(AtomicBool::new(false)),
             ));
 
             handle.check(false);
@@ -1474,6 +1598,7 @@ mod tests {
                 state_tx,
                 command_rx,
                 Arc::clone(&ready_install),
+                Arc::new(AtomicBool::new(false)),
             ));
 
             command_tx
@@ -1531,6 +1656,7 @@ mod tests {
             pending: None,
             skipped: None,
             ready_install: Arc::new(Mutex::new(None)),
+            successor: Arc::new(AtomicBool::new(false)),
         };
         (service, updater)
     }
@@ -1612,6 +1738,47 @@ mod tests {
             );
             assert!(updater.installs.lock().unwrap().is_empty());
         });
+    }
+
+    #[test]
+    fn only_installing_the_successor_spends_the_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("test runtime");
+        for (offered, failing_install, spent) in [
+            ("2.0.0", false, true),
+            ("0.12.1", false, false),
+            ("2.0.0", true, false),
+        ] {
+            runtime.block_on(async {
+                let (mut service, _) = test_service(
+                    FakeUpdater {
+                        failing_install,
+                        ..fake(offered)
+                    },
+                    true,
+                );
+                let (commands, _command_rx) = mpsc::unbounded_channel();
+                let handle = UpdateHandle {
+                    state: service.state.subscribe(),
+                    commands,
+                    ready_install: Arc::clone(&service.ready_install),
+                    automatic: Arc::new(AtomicBool::new(true)),
+                    successor: Arc::clone(&service.successor),
+                    _inert_state: None,
+                };
+                // "Restart to update", then a plain quit.
+                service.check(true).await;
+                assert!(!handle.moved_to_successor());
+                service.handle(UpdateCommand::Install).await;
+                assert_eq!(handle.moved_to_successor(), spent, "{offered}");
+                handle.successor.store(false, Ordering::SeqCst);
+                service.unstage();
+                service.check(true).await;
+                handle.install_on_quit();
+                assert_eq!(handle.moved_to_successor(), spent, "{offered} on quit");
+            });
+        }
     }
 
     #[test]

@@ -1,55 +1,65 @@
 # Run Antigravity in parallel
 
-> Run several Antigravity sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Antigravity sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `agy` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Antigravity sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
+You can use Antigravity in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `agy` you installed and the account you signed in to.
 
-## What diri adds for Antigravity
+Antigravity is Google's command-line agent. Diri uses it for Gemini chats, so it appears under the name Gemini in the app.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when Antigravity asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Yes, through the agent's own continue flag. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | Yes. Permission prompts get an Approve button on the notification. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start Antigravity sessions for you. |
+| Chat in Diri | Yes, as **Gemini** in the model picker |
+| Command Diri looks for | `agy` |
+| Status in a terminal | Working, done, and when it needs you |
+| Models | The ones your installed version offers, with a reasoning setting where the model has one |
+| Permission modes | Full access, Ask first and Plan. Auto works the same as Full access |
+| Can start other agents | Yes, from a chat |
+| Remote machines | Chats and terminals |
 
 ## Set up
 
-1. Install agy with Google's installer. See the [Antigravity install guide](https://antigravity.google/docs/cli/install/).
+1. Install Antigravity with the [official guide](https://antigravity.google/docs/cli/install/).
+2. Run `agy` and sign in with Google.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-2. Run agy and sign in with Google.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Antigravity**. If you installed Antigravity while diri was open, click **Refresh** in **Settings → Agents** first.
+Diri finds Antigravity by itself. There is nothing to turn on.
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+## Start Antigravity
 
-## Run several at once
+### In a chat
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start Antigravity sessions (kind `antigravity`). Ask one of them:
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Gemini** in the model picker. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
-> Start two Antigravity agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
+### In a terminal
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Gemini** under the message box. If you don’t see it, look under **More**.
+
+## Let it start others
+
+Gemini chats can open more sessions, wait for them and read their answers. Ask in plain words:
+
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
+
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
 
 ## Questions
 
-### Does diri need its own Antigravity account?
-No. diri starts the `agy` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Antigravity account?
 
-### Can I pick a Antigravity session up again later?
-Yes, through the agent's own continue flag. It reopens the most recent conversation in that folder, which can be a different one if you also ran the agent there outside diri. Quitting diri never ends a session in the first place.
+No. Antigravity uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Antigravity run on a server?
-Yes. Install and sign in to Antigravity on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Antigravity as you do today.
+Antigravity keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Antigravity run on another machine?
+
+Yes. Connect a machine you can reach over SSH and pick it when you start the session. Antigravity has to be installed and signed in there. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [Copilot CLI](/agents/copilot/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [Amp](/agents/amp/) · [All agents](/agents/)

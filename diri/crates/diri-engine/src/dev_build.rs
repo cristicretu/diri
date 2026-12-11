@@ -8,7 +8,7 @@
 //! build therefore retires once nothing needs it; an installed one keeps
 //! today's policy (its Holders must outlive Engine crashes and upgrades).
 
-use std::path::Path;
+use diri_proto::paths::in_cargo_profile;
 use std::sync::OnceLock;
 
 /// True when the running executable sits in a cargo profile directory
@@ -21,14 +21,6 @@ pub fn is_development_build() -> bool {
             .and_then(|exe| exe.canonicalize())
             .is_ok_and(|exe| in_cargo_profile(&exe))
     })
-}
-
-fn in_cargo_profile(executable: &Path) -> bool {
-    executable
-        .ancestors()
-        .skip(1)
-        .take(2)
-        .any(|directory| directory.join(".fingerprint").is_dir())
 }
 
 #[cfg(test)]

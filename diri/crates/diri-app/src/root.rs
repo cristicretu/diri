@@ -26,7 +26,8 @@ mod whats_new_clips;
 mod site_clips;
 #[cfg(test)]
 mod terminal_import_tests;
-#[cfg(test)]
+// The hint is about ⌘B and ⌃⌘S; with other keys for the sidebar it never shows.
+#[cfg(all(test, target_os = "macos"))]
 mod bold_hint_tests;
 #[cfg(test)]
 mod whats_new_tests;

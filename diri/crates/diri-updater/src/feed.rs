@@ -24,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateChannel;
+use crate::bundle::Architecture;
 use crate::net::MAX_ARCHIVE_BYTES;
 use crate::version::Version;
 
@@ -41,6 +42,14 @@ pub struct Release {
     pub sha256: Option<String>,
     #[serde(default)]
     pub minimum_system_version: Option<String>,
+    /// CPUs this build runs on (`"arm64"`, `"x86_64"`). Missing means any:
+    /// every build from before the field existed is universal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architectures: Option<Vec<String>>,
+    /// A build of the next major version, a different app, that everyone may
+    /// be offered. Without it only [`UpdateChannel::Diri2Beta`] ever is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone: bool,
     #[serde(default)]
     pub published: Option<String>,
     #[serde(default)]
@@ -57,11 +66,23 @@ impl Release {
         Version::parse(&self.version)
     }
 
+    /// Whether this row is the app that replaces this one, not an update of it.
+    pub fn is_successor(&self) -> bool {
+        self.parsed_version()
+            .is_some_and(|version| version.major >= crate::SUCCESSOR_MAJOR)
+    }
+
     /// `None` when the release omits a floor, which reads as "runs anywhere".
     fn minimum_system(&self) -> Option<Version> {
         self.minimum_system_version
             .as_deref()
             .and_then(Version::parse)
+    }
+
+    pub fn runs_on(&self, architecture: Architecture) -> bool {
+        self.architectures
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|name| name == architecture.as_str()))
     }
 
     fn has_bounded_integrity_metadata(&self) -> bool {
@@ -99,8 +120,14 @@ impl Feed {
     /// Keeps the rows a channel may offer. The stable channel never offers a
     /// nightly, even one that strayed into its feed: `0.9.4-nightly.N` outranks
     /// stable `0.9.3`, so the row would walk stable users onto an untested build.
+    ///
+    /// No channel takes the next major from these feeds unless its row is
+    /// marked for everyone, so one published too early, or by mistake, moves
+    /// nobody. The Diri 2 beta channel gets its rows from a feed of its own.
     pub fn for_channel(mut self, channel: UpdateChannel) -> Self {
-        if channel == UpdateChannel::Stable {
+        self.releases
+            .retain(|release| release.everyone || !release.is_successor());
+        if channel != UpdateChannel::Nightly {
             self.releases.retain(|release| {
                 !release
                     .parsed_version()
@@ -108,6 +135,22 @@ impl Feed {
             });
         }
         self
+    }
+
+    /// Drops the rows this Mac's CPU cannot run. Applied to every feed as it
+    /// is read, so neither the offer nor the version picker ever sees one.
+    pub fn for_architecture(mut self, architecture: Architecture) -> Self {
+        self.releases
+            .retain(|release| release.runs_on(architecture));
+        self
+    }
+
+    /// The newest release when only Apple silicon can run it: what an Intel
+    /// Mac is missing, for the one line that says so.
+    pub fn newest_needing_apple_silicon(&self, against: Eligibility<'_>) -> Option<&Release> {
+        self.newest_eligible(against).filter(|release| {
+            release.runs_on(Architecture::Arm64) && !release.runs_on(Architecture::X86_64)
+        })
     }
 
     /// The highest release worth offering, or `None` when the running build is
@@ -483,5 +526,82 @@ mod tests {
             feed.releases[0].commit.as_deref(),
             Some("0123456789abcdef0123456789abcdef01234567")
         );
+    }
+
+    fn built_for(version: &str, architectures: Option<&[&str]>) -> Release {
+        Release {
+            architectures: architectures
+                .map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            ..release(version)
+        }
+    }
+
+    #[test]
+    fn a_release_is_offered_only_to_the_cpus_it_lists() {
+        use Architecture::{Arm64, X86_64};
+        for (listed, arm64, x86_64) in [
+            (None, true, true),
+            (Some(&["arm64", "x86_64"][..]), true, true),
+            (Some(&["arm64"][..]), true, false),
+            (Some(&["x86_64"][..]), false, true),
+            (Some(&["riscv64"][..]), false, false),
+            (Some(&[][..]), false, false),
+        ] {
+            let feed = Feed {
+                feed_version: 1,
+                releases: vec![built_for("2.0.0", listed), release("0.4.3")],
+            };
+            for (cpu, offered) in [(Arm64, arm64), (X86_64, x86_64)] {
+                let feed = feed.clone().for_architecture(cpu);
+                let expected = if offered { "2.0.0" } else { "0.4.3" };
+                assert_eq!(
+                    feed.newest_eligible(eligibility()).unwrap().version,
+                    expected,
+                    "{listed:?} on {cpu:?}"
+                );
+                assert_eq!(
+                    feed.find(Version::new(2, 0, 0), SYSTEM).is_some(),
+                    offered,
+                    "the version picker follows the same rule: {listed:?} on {cpu:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn architectures_parse_from_the_feed_and_may_be_missing_or_null() {
+        let feed = Feed::parse(
+            r#"{"feed_version":1,"releases":[
+                {"version":"2.0.0","url":"https://example.test/a.zip","architectures":["arm64"]},
+                {"version":"0.12.0","url":"https://example.test/b.zip"},
+                {"version":"0.11.6","url":"https://example.test/c.zip","architectures":null}]}"#,
+        )
+        .expect("feed parses");
+        let intel: Vec<bool> = feed
+            .releases
+            .iter()
+            .map(|release| release.runs_on(Architecture::X86_64))
+            .collect();
+        assert_eq!(intel, [false, true, true]);
+    }
+
+    #[test]
+    fn only_a_newest_release_without_an_intel_build_needs_apple_silicon() {
+        let newest = |releases| {
+            Feed {
+                feed_version: 1,
+                releases,
+            }
+            .newest_needing_apple_silicon(eligibility())
+            .map(|release| release.version.clone())
+        };
+        let arm64 = Some(&["arm64"][..]);
+        assert_eq!(
+            newest(vec![built_for("2.0.0", arm64), release("0.4.3")]).as_deref(),
+            Some("2.0.0")
+        );
+        assert_eq!(newest(vec![release("0.4.3")]), None);
+        // Already newer than everything the feed has for Apple silicon.
+        assert_eq!(newest(vec![built_for("0.4.1", arm64)]), None);
     }
 }

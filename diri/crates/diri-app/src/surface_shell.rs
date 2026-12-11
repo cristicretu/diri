@@ -183,16 +183,19 @@ enum SettingsMenu {
     ComputerForeground,
 }
 
-/// Update channels, in menu order.
-const UPDATE_CHANNEL_OPTIONS: [diri_updater::UpdateChannel; 2] = [
+/// Update channels, in menu order. Diri 2 runs on macOS only.
+const UPDATE_CHANNEL_OPTIONS: &[diri_updater::UpdateChannel] = &[
     diri_updater::UpdateChannel::Stable,
     diri_updater::UpdateChannel::Nightly,
+    #[cfg(target_os = "macos")]
+    diri_updater::UpdateChannel::Diri2Beta,
 ];
 
 fn update_channel_label(channel: diri_updater::UpdateChannel) -> &'static str {
     match channel {
         diri_updater::UpdateChannel::Stable => crate::i18n::t("settings.updates.channel_stable"),
         diri_updater::UpdateChannel::Nightly => crate::i18n::t("settings.updates.channel_nightly"),
+        diri_updater::UpdateChannel::Diri2Beta => crate::i18n::t("settings.updates.channel_diri2"),
     }
 }
 
@@ -6501,7 +6504,7 @@ impl UtilitySurfaces {
     fn update_channel_options(&self, colors: SemanticColors, cx: &mut Context<Self>) -> AnyElement {
         let current = self.prefs.effective_update_channel();
         let mut options = div().p(px(4.0)).flex().flex_col();
-        for choice in UPDATE_CHANNEL_OPTIONS {
+        for &choice in UPDATE_CHANNEL_OPTIONS {
             options = options.child(settings_choice_row(
                 format!("update-channel-option-{}", choice.as_str()),
                 update_channel_label(choice),
@@ -6751,7 +6754,11 @@ impl UtilitySurfaces {
         if !unsupported {
             rows = rows.child(setting_divider(colors)).child(setting_row(
                 t("settings.updates.channel"),
-                t("settings.updates.channel_detail"),
+                if cfg!(target_os = "macos") {
+                    t("settings.updates.channel_detail_diri2")
+                } else {
+                    t("settings.updates.channel_detail")
+                },
                 self.update_channel_dropdown(cx),
                 colors,
             ));
@@ -10669,8 +10676,8 @@ fn folder_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// Second line under the update summary: why updates are off, or when the last
-/// check ran.
+/// Second line under the update summary: why updates are off, what this Mac
+/// cannot run, or when the last check ran.
 fn update_detail(state: &crate::updates::UpdateState, unsupported: bool) -> String {
     if unsupported {
         // Verbatim reason ("not running from an app bundle", "not signed with
@@ -10682,6 +10689,14 @@ fn update_detail(state: &crate::updates::UpdateState, unsupported: bool) -> Stri
             }
             _ => t("settings.updates.off").to_owned(),
         };
+    }
+    if let Some(version) = &state.needs_apple_silicon
+        && matches!(state.phase, UpdatePhase::Idle | UpdatePhase::UpToDate)
+    {
+        return tf(
+            "settings.updates.needs_apple_silicon",
+            &[("version", version)],
+        );
     }
     let Some(checked) = state.last_checked_unix else {
         return t("settings.updates.not_checked").to_owned();
@@ -10898,6 +10913,19 @@ mod tests {
                     if std::env::var_os("DIRI_VISUAL_USAGE_MENU").is_some() {
                         harness.surfaces.update(cx, |surfaces, cx| {
                             surfaces.settings_menu = Some(SettingsMenu::SidebarUsageIndicator);
+                            cx.notify();
+                        });
+                    }
+                    // `DIRI_VISUAL_UPDATE_CHANNEL=diri2` picks the Diri 2
+                    // beta channel; `menu` opens the channel menu.
+                    if let Ok(show) = std::env::var("DIRI_VISUAL_UPDATE_CHANNEL") {
+                        harness.surfaces.update(cx, |surfaces, cx| {
+                            if show == "menu" {
+                                surfaces.settings_menu = Some(SettingsMenu::UpdateChannel);
+                            } else {
+                                surfaces.prefs.update_channel =
+                                    Some(diri_updater::UpdateChannel::Diri2Beta);
+                            }
                             cx.notify();
                         });
                     }

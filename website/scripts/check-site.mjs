@@ -18,7 +18,7 @@ const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]
 assert.equal(data['@context'], 'https://schema.org');
 assert.ok(data['@graph'].some(item => item['@type'] === 'WebSite' && item.url === 'https://diri.sh/'));
 assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareApplication' && item.name === 'Diri'));
-assert.ok((html.match(/<dt>|<h3 id="feature-/g) || []).length >= 18, 'Feature copy must be in the initial HTML');
+assert.ok((html.match(/<dt>|<h[23] id="feature-/g) || []).length >= 14, 'Feature copy must be in the initial HTML');
 const robots = await read('robots.txt');
 assert.match(robots, /Allow: \//);
 assert.match(robots, /Sitemap: https:\/\/diri\.sh\/sitemap\.xml/);
@@ -31,7 +31,7 @@ assert.match(html, /<script type="module" src="downloads\.[a-f0-9]{12}\.js"><\/s
 assert.match(html, /id="download-primary"[^>]+href="https:\/\/github\.com\/cristicretu\/diri\/releases\/latest"/);
 assert.match(headers, /https:\/\/:project\.pages\.dev\/\*\n  X-Robots-Tag: noindex/);
 assert.match(headers, /https:\/\/:version\.:project\.pages\.dev\/\*\n  X-Robots-Tag: noindex/);
-const pagePaths = ['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'whats-new/index.html', ...await sitePages()];
+const pagePaths = ['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'guides/iphone/index.html', 'whats-new/index.html', ...await sitePages()];
 const sitemap = await read('sitemap.xml');
 const titles = new Set();
 for (const page of new Set(pagePaths)) {
@@ -70,7 +70,7 @@ for (const page of new Set(pagePaths)) {
 }
 const llms = await read('llms.txt');
 for (const page of pagePaths.filter(page => page.startsWith('docs/'))) {
-  const md = page === 'docs/index.html' ? 'docs/index.md' : page.replace(/\/index\.html$/, '.md');
+  const md = /^docs\/(1\.0\/)?index\.html$/.test(page) ? page.replace(/html$/, 'md') : page.replace(/\/index\.html$/, '.md');
   assert.match(await read(md), /^# .+\n\n> .+/, `${md}: Markdown twin`);
   assert.ok(llms.includes(`https://diri.sh/${md}`), `${md}: listed in llms.txt`);
 }
@@ -79,4 +79,14 @@ assert.ok(search.length > 50 && search.every(entry => entry.t && entry.u), 'docs
 await stat(resolve(root, 'docs-search.js'));
 for (const entry of await readdir(root)) assert.ok(!['README.md','CLOUDFLARE.md','package.json','server.mjs','scripts','.wrangler','node_modules'].includes(entry), `Source file leaked into build: ${entry}`);
 assert.ok((await stat(resolve(root, 'assets/social-card.jpg'))).size < 300_000);
+// The video apps play in place of the share card: the tags, the file itself, and nothing it is made from.
+const video = html.match(/property="og:video" content="https:\/\/diri\.sh\/([^"]+)"/)?.[1];
+assert.ok(video, 'index.html: share video');
+assert.ok(html.includes(`property="og:video:secure_url" content="https://diri.sh/${video}"`), 'index.html: the same secure video');
+assert.match(html, /property="og:video:type" content="video\/mp4"/);
+const film = await readFile(resolve(root, video));
+assert.equal(film.toString('latin1', 4, 8), 'ftyp', `${video}: an mp4`);
+assert.ok(film.length < 3_000_000, `${video}: under 3 MB`);
+assert.ok(film.indexOf('moov') < film.indexOf('mdat'), `${video}: starts before it has fully loaded`);
+assert.ok((await readdir(resolve(root, 'og'))).every(file => file.endsWith('.jpg')), 'og: only the cards are published');
 console.log('SEO/build checks passed: canonical metadata, schema, crawl files, preview exclusion, local assets, and public output.');

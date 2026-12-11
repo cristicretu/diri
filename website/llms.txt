@@ -1,81 +1,103 @@
 # Diri
 
-> Diri is a native desktop app for running many coding agents (Claude Code, Codex, Cursor, Gemini and 16 more) side by side, with live status, git worktrees, review, notes, remote SSH hosts, and an MCP server that lets agents start and coordinate other agents. Free and open source (AGPL-3.0).
+> Diri is a Mac app for working with coding agents (Claude Code, Codex, Gemini, Cursor and others) in chats and terminals, with an iPhone app to follow them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
 
 Each page is available as Markdown at the URL below. The docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp.
 
 
 ## Getting started
 
-- [Diri documentation](https://diri.sh/docs/index.md): How to install diri, run coding agents side by side, keep their work apart, review it, and let agents start and coordinate other agents over MCP.
-- [Install](https://diri.sh/docs/install.md): Install diri on macOS with the DMG or Homebrew, understand how updates arrive, try the Linux and iPhone betas, and remove every local file.
-- [Quickstart](https://diri.sh/docs/quickstart.md): Go from a fresh install to a running agent in diri: install an agent, pick a folder, start a session, read its status, and answer when it asks.
-- [Keyboard shortcuts](https://diri.sh/docs/keyboard-shortcuts.md): Every diri keyboard shortcut grouped by task, plus which surface wins a contested key, how to rebind, and the Linux equivalents.
+- [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
+- [Install Diri](https://diri.sh/docs/install.md): Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
+- [Quickstart](https://diri.sh/docs/quickstart.md): Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.
+- [Keyboard shortcuts](https://diri.sh/docs/keyboard-shortcuts.md): Every keyboard shortcut in Diri, grouped by what you are doing, from starting sessions, moving around, writing messages, terminals, notes and reviewing.
 
 ## Working with agents
 
-- [Sessions](https://diri.sh/docs/sessions.md): How diri sessions work: status colors, notifications, the sidebar, searching and resuming past chats, persistence across quits, hibernation and terminal features.
-- [Worktrees and review](https://diri.sh/docs/worktrees.md): Give each diri agent its own git worktree and branch, review its diff in the Review panel, commit, follow pull request checks, and clean up afterwards.
-- [Notes](https://diri.sh/docs/notes.md): Write plans and to-dos in diri Notes, hand any to-do to an agent with the note as context, follow its progress live, and let agents write back.
-- [Recipes and schedules](https://diri.sh/docs/scheduled-tasks.md): Start an agent at a set time with a schedule that catches up after sleep and can wake the Mac, or save a launch as a recipe and rerun it in one click.
-- [Accounts and usage](https://diri.sh/docs/accounts.md): Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.
+- [Chats](https://diri.sh/docs/chats.md): Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.
+- [Terminals](https://diri.sh/docs/terminals.md): Run Claude Code, Codex or any other program in a real terminal inside Diri, read its status in the sidebar, and know what survives a restart.
+- [Sessions](https://diri.sh/docs/sessions.md): How the sidebar groups your sessions, what the status marks mean, and how to snooze, settle, split, close, search and reopen them.
+- [Changes and branches](https://diri.sh/docs/worktrees.md): See what an agent changed, comment on lines, take a turn back, give a session its own copy of the project, and follow its pull request.
+- [Notes](https://diri.sh/docs/notes.md): Keep plans, checklists and tables beside your sessions. Agents can read your notes, tick off to-dos and write new notes for you.
+- [Schedules and events](https://diri.sh/docs/scheduled-tasks.md): Run an agent at a set time, or when something happens in Slack, GitHub, Linear, Sentry or Vercel. Covers missed runs, waking the Mac and replies.
 
-## Automation
+## Beyond the window
 
-- [MCP server](https://diri.sh/docs/mcp.md): diri's built-in MCP server lets agents start other agents, assign tracked tasks, wait for results, review diffs and merge branches. Set it up and use it well.
-- [MCP tool reference](https://diri.sh/docs/mcp-tools.md): Every tool the dirijor MCP server exposes, with its arguments, types and defaults. Generated from the server's own catalog, so it always matches the app.
-- [dirijor CLI](https://diri.sh/docs/cli.md): Reference for the dirijor command-line tool. List, read, start and drive diri sessions, manage worktrees, layouts and notes, and script diri from a shell.
-- [Supported agents](https://diri.sh/docs/agents.md): Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.
-
-## Remote
-
-- [Remote hosts](https://diri.sh/docs/remote-hosts.md): Run agents on your own servers over SSH. diri reuses your OpenSSH setup and needs no tmux, sudo or remote service. Learn what survives a dropped connection.
+- [iPhone](https://diri.sh/docs/iphone.md): Connect the Diri app on your iPhone to your Mac. Follow your sessions, answer agents, start work and read your notes while you are away.
+- [Remote machines](https://diri.sh/docs/remote-hosts.md): Run chats, terminals and agents on a machine you reach over SSH. Add it once, start sessions there, and come back after your Mac sleeps.
+- [Browser and computer use](https://diri.sh/docs/computer-use.md): Open web pages beside a session, let agents use your browser and Mac apps in the background, and see what they need your permission for.
 
 ## Reference
 
-- [Security model](https://diri.sh/docs/security.md): What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
-- [Troubleshooting](https://diri.sh/docs/troubleshooting.md): Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
+- [Supported agents](https://diri.sh/docs/agents.md): Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
+- [MCP server](https://diri.sh/docs/mcp.md): What agents can do in Diri with its built-in tools, which agents get them, how sessions they start are grouped, and the docs server.
+- [MCP tools](https://diri.sh/docs/mcp-tools.md): Every tool agents can use in Diri to open sessions, talk to each other, write notes, set schedules and react to events in other apps.
+- [Accounts and usage](https://diri.sh/docs/accounts.md): How agents sign in, how to keep several Claude Code or Codex accounts, what happens at a usage limit, and how Diri estimates what you spend.
+- [Privacy and security](https://diri.sh/docs/security.md): What Diri sends from your Mac and what stays there, how to turn off usage and crash reports, and how to control what agents can do.
+- [Troubleshooting](https://diri.sh/docs/troubleshooting.md): Find the message Diri shows you and what to do about it, for agents, terminals, remote machines, your iPhone, updates and more.
+
+## Diri 1.0
+
+For Intel Macs, Linux and Windows, which stay on 1.0.
+
+- [Diri 1.0 documentation](https://diri.sh/docs/1.0/index.md): How to install diri, run coding agents side by side, keep their work apart, review it, and let agents start and coordinate other agents over MCP.
+- [Install](https://diri.sh/docs/1.0/install.md): Install diri on macOS with the DMG or Homebrew, understand how updates arrive, try the Linux and iPhone betas, and remove every local file.
+- [Quickstart](https://diri.sh/docs/1.0/quickstart.md): Go from a fresh install to a running agent in diri: install an agent, pick a folder, start a session, read its status, and answer when it asks.
+- [Keyboard shortcuts](https://diri.sh/docs/1.0/keyboard-shortcuts.md): Every diri keyboard shortcut grouped by task, plus which surface wins a contested key, how to rebind, and the Linux equivalents.
+- [Sessions](https://diri.sh/docs/1.0/sessions.md): How diri sessions work: status colors, notifications, the sidebar, searching and resuming past chats, persistence across quits, hibernation and terminal features.
+- [Worktrees and review](https://diri.sh/docs/1.0/worktrees.md): Give each diri agent its own git worktree and branch, review its diff in the Review panel, commit, follow pull request checks, and clean up afterwards.
+- [Notes](https://diri.sh/docs/1.0/notes.md): Write plans and to-dos in diri Notes, hand any to-do to an agent with the note as context, follow its progress live, and let agents write back.
+- [Recipes and schedules](https://diri.sh/docs/1.0/scheduled-tasks.md): Start an agent at a set time with a schedule that catches up after sleep and can wake the Mac, or save a launch as a recipe and rerun it in one click.
+- [Accounts and usage](https://diri.sh/docs/1.0/accounts.md): Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.
+- [MCP server](https://diri.sh/docs/1.0/mcp.md): diri's built-in MCP server lets agents start other agents, assign tracked tasks, wait for results, review diffs and merge branches. Set it up and use it well.
+- [MCP tool reference](https://diri.sh/docs/1.0/mcp-tools.md): Every tool the dirijor MCP server exposes, with its arguments, types and defaults. Generated from the server's own catalog, so it always matches the app.
+- [dirijor CLI](https://diri.sh/docs/1.0/cli.md): Reference for the dirijor command-line tool. List, read, start and drive diri sessions, manage worktrees, layouts and notes, and script diri from a shell.
+- [Supported agents](https://diri.sh/docs/1.0/agents.md): Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.
+- [Remote hosts](https://diri.sh/docs/1.0/remote-hosts.md): Run agents on your own servers over SSH. diri reuses your OpenSSH setup and needs no tmux, sudo or remote service. Learn what survives a dropped connection.
+- [Security model](https://diri.sh/docs/1.0/security.md): What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
+- [Troubleshooting](https://diri.sh/docs/1.0/troubleshooting.md): Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
 
 ## Agents
 
-- [Run Claude Code in parallel](https://diri.sh/agents/claude-code.md): Run several Claude Code sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Codex in parallel](https://diri.sh/agents/codex.md): Run several Codex sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Antigravity in parallel](https://diri.sh/agents/antigravity.md): Run several Antigravity sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Cursor in parallel](https://diri.sh/agents/cursor.md): Run several Cursor sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Gemini in parallel](https://diri.sh/agents/gemini.md): Run several Gemini sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Aider in parallel](https://diri.sh/agents/aider.md): Run several Aider sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Amp in parallel](https://diri.sh/agents/amp.md): Run several Amp sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Cline CLI in parallel](https://diri.sh/agents/cline.md): Run several Cline CLI sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Copilot CLI in parallel](https://diri.sh/agents/copilot.md): Run several Copilot CLI sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Devin in parallel](https://diri.sh/agents/devin.md): Run several Devin sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Droid in parallel](https://diri.sh/agents/droid.md): Run several Droid sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Grok in parallel](https://diri.sh/agents/grok.md): Run several Grok sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Hermes in parallel](https://diri.sh/agents/hermes.md): Run several Hermes sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Kilo Code in parallel](https://diri.sh/agents/kilo.md): Run several Kilo Code sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Kimi in parallel](https://diri.sh/agents/kimi.md): Run several Kimi sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Kiro in parallel](https://diri.sh/agents/kiro.md): Run several Kiro sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Maki in parallel](https://diri.sh/agents/maki.md): Run several Maki sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run OpenCode in parallel](https://diri.sh/agents/opencode.md): Run several OpenCode sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Pi in parallel](https://diri.sh/agents/pi.md): Run several Pi sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run Qoder CLI in parallel](https://diri.sh/agents/qoder.md): Run several Qoder CLI sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
-- [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run several WhipCode sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+- [Run Claude Code in parallel](https://diri.sh/agents/claude-code.md): Run several Claude Code sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Codex in parallel](https://diri.sh/agents/codex.md): Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Cursor in parallel](https://diri.sh/agents/cursor.md): Run several Cursor sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Antigravity in parallel](https://diri.sh/agents/antigravity.md): Run several Antigravity sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Gemini CLI in parallel](https://diri.sh/agents/gemini.md): Run several Gemini CLI sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run OpenCode in parallel](https://diri.sh/agents/opencode.md): Run several OpenCode sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Copilot CLI in parallel](https://diri.sh/agents/copilot.md): Run several Copilot CLI sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Pi in parallel](https://diri.sh/agents/pi.md): Run several Pi sessions side by side in Diri, in terminals. How to install it, start it, and see when one is done.
+- [Run Amp in parallel](https://diri.sh/agents/amp.md): Run several Amp sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Aider in parallel](https://diri.sh/agents/aider.md): Run several Aider sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
+- [Run Cline CLI in parallel](https://diri.sh/agents/cline.md): Run several Cline CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
+- [Run Devin in parallel](https://diri.sh/agents/devin.md): Run several Devin sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Droid in parallel](https://diri.sh/agents/droid.md): Run several Droid sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Grok in parallel](https://diri.sh/agents/grok.md): Run several Grok sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Hermes in parallel](https://diri.sh/agents/hermes.md): Run several Hermes sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Kilo Code in parallel](https://diri.sh/agents/kilo.md): Run several Kilo Code sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Kimi in parallel](https://diri.sh/agents/kimi.md): Run several Kimi sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Kiro in parallel](https://diri.sh/agents/kiro.md): Run several Kiro sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Maki in parallel](https://diri.sh/agents/maki.md): Run several Maki sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
+- [Run Qoder CLI in parallel](https://diri.sh/agents/qoder.md): Run several Qoder CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
+- [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
 
 ## Compare
 
-- [diri vs cmux](https://diri.sh/compare/cmux.md): cmux is a free, scriptable Ghostty-based Mac terminal for agents; diri adds agent status, worktrees, review and agent-to-agent tasks, with sessions that outlive the app.
-- [diri vs Conductor](https://diri.sh/compare/conductor.md): Conductor runs four agents behind a Mac chat interface with a PR flow and paid cloud workspaces; diri runs 21 agent CLIs as real terminals, free and open source.
-- [diri vs herdr](https://diri.sh/compare/herdr.md): herdr is a cross-platform terminal multiplexer for agents with a socket API; diri is a native GUI with review, notes and MCP tasks, and sessions that survive Engine restarts.
-- [diri vs Superset](https://diri.sh/compare/superset.md): Both run many terminal agents in parallel; Superset adds an in-app browser, a hosted MCP and paid remote access, while diri is native, AGPL-3.0 and uses plain SSH.
+- [Diri vs cmux](https://diri.sh/compare/cmux.md): cmux is a free, scriptable Ghostty-based Mac terminal for agents. Diri adds chats, agent status, worktrees and agents that start other agents, and they outlive the app.
+- [Diri vs Conductor](https://diri.sh/compare/conductor.md): Conductor runs four agents behind a Mac chat interface with a PR flow and paid cloud workspaces. Diri has chats and terminals for many more, free and open source.
+- [Diri vs herdr](https://diri.sh/compare/herdr.md): herdr is a cross-platform terminal multiplexer for agents with a socket API. Diri is a native Mac app with chats, notes, schedules and agents that start other agents.
+- [Diri vs Superset](https://diri.sh/compare/superset.md): Both run many coding agents in parallel. Superset adds a hosted MCP, an SDK and paid remote access. Diri is a native Mac app, AGPL-3.0, and uses plain SSH.
 
 ## Releases
 
-- [diri 0.11.5: Mermaid diagrams in notes](https://diri.sh/whats-new/0.11.5/): diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.
-- [diri 0.11.1: Hold ⌘T for anything new](https://diri.sh/whats-new/0.11.1/): diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.
-- [diri 0.11.0: Scripting, splits you can read, and nothing lost under load](https://diri.sh/whats-new/0.11.0/): diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.
-- [diri 0.10.0: Voice, Mac apps, and current model prices](https://diri.sh/whats-new/0.10.0/): diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.
-- [diri 0.9.0: Notes, and to-dos that start agents](https://diri.sh/whats-new/0.9.0/): diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.
+- [Diri 0.11.6: Teach agents a task in a Mac app](https://diri.sh/whats-new/0.11.6/): Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.
+- [Diri 0.11.5: Mermaid diagrams in notes](https://diri.sh/whats-new/0.11.5/): Diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.
+- [Diri 0.11.1: Hold ⌘T for anything new](https://diri.sh/whats-new/0.11.1/): Diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.
+- [Diri 0.11.0: Scripting, splits you can read, and nothing lost under load](https://diri.sh/whats-new/0.11.0/): Diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.
+- [Diri 0.10.0: Voice, Mac apps, and current model prices](https://diri.sh/whats-new/0.10.0/): Diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.
+- [Diri 0.9.0: Notes, and to-dos that start agents](https://diri.sh/whats-new/0.9.0/): Diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.
 
 ## Optional
 
-- [Guides](https://diri.sh/guides/): Beginner walkthroughs with screenshots.
+- [Guides](https://diri.sh/guides/): Short walkthroughs with screenshots.
 - [Source code](https://github.com/cristicretu/diri): AGPL-3.0.

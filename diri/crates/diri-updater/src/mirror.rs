@@ -64,6 +64,10 @@ impl Mirror {
         format!("https://{}/appcast.json", self.host)
     }
 
+    pub fn feed_v2_url(&self) -> String {
+        format!("https://{}/appcast-v2.json", self.host)
+    }
+
     /// The mirror's copy of a release archive the feed names on GitHub.
     ///
     /// `None` unless `url` is exactly `https://<releases_host>/cristicretu/

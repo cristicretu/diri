@@ -1,9 +1,33 @@
 [
   {
+    "version": "0.11.6",
+    "date": "November 19, 2026",
+    "headline": "Teach agents a task in a Mac app",
+    "summary": "Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.",
+    "items": [
+      {
+        "title": "App Skills",
+        "text": "An agent does a task in a Mac app once and saves it. Later runs repeat it without a model, with new values or over a list."
+      },
+      {
+        "title": "Pinned projects stay put",
+        "text": "A pinned project keeps its place in the sidebar after its last session closes."
+      },
+      {
+        "title": "Fewer interruptions",
+        "text": "Closing a session no longer asks first, and messages that only confirmed what you just did are gone."
+      },
+      {
+        "title": "Skill usage",
+        "text": "Settings > Skills shows how often each skill runs, and which ones you never use."
+      }
+    ]
+  },
+  {
     "version": "0.11.5",
     "date": "November 9, 2026",
     "headline": "Mermaid diagrams in notes",
-    "summary": "diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.",
+    "summary": "Diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.",
     "items": [
       {
         "title": "Mermaid diagrams in notes",
@@ -35,7 +59,7 @@
     "version": "0.11.1",
     "date": "November 2, 2026",
     "headline": "Hold ⌘T for anything new",
-    "summary": "diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.",
+    "summary": "Diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.",
     "items": [
       {
         "title": "Hold ⌘T for anything new",
@@ -47,11 +71,11 @@
       },
       {
         "title": "Talk with your agent",
-        "text": "When an agent finishes, diri reads what matters aloud. Answer out loud and end with “send to agent”. Everything stays on this Mac.",
+        "text": "When an agent finishes, Diri reads what matters aloud. Answer out loud and end with “send to agent”. Everything stays on this Mac.",
         "clip": "/assets/features/voice.webp",
         "width": 1280,
         "height": 900,
-        "alt": "Claude Code finishes a fix, diri reads its question aloud, and the spoken answer lands in the prompt and is sent."
+        "alt": "Claude Code finishes a fix, Diri reads its question aloud, and the spoken answer lands in the prompt and is sent."
       },
       {
         "title": "Agents use your Mac, side by side",
@@ -75,10 +99,10 @@
     "version": "0.11.0",
     "date": "October 30, 2026",
     "headline": "Scripting, splits you can read, and nothing lost under load",
-    "summary": "diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.",
+    "summary": "Diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.",
     "items": [
       {
-        "title": "Script diri with Lua",
+        "title": "Script Diri with Lua",
         "text": "An init.lua in ~/.config/diri adds keys, key modes, palette commands and event handlers, and reloads when you save. dirijor script runs one-off scripts."
       },
       {
@@ -99,7 +123,7 @@
       },
       {
         "title": "A faster terminal core",
-        "text": "diri's terminal engine is rewritten and processes terminal text 3–4× faster."
+        "text": "Diri's terminal engine is rewritten and processes terminal text 3–4× faster."
       }
     ]
   },
@@ -107,11 +131,11 @@
     "version": "0.10.0",
     "date": "October 18, 2026",
     "headline": "Voice, Mac apps, and current model prices",
-    "summary": "diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.",
+    "summary": "Diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.",
     "items": [
       {
         "title": "Talk with your agent",
-        "text": "When an agent finishes, diri reads a short summary aloud. Answer by voice and end with \"send to agent\"."
+        "text": "When an agent finishes, Diri reads a short summary aloud. Answer by voice and end with \"send to agent\"."
       },
       {
         "title": "Agents can use your Mac's apps",
@@ -123,7 +147,7 @@
       },
       {
         "title": "AGPL-3.0",
-        "text": "diri stays free, including for commercial use. If you distribute a modified copy, or let people use one over a network, you must offer them its source under the same license."
+        "text": "Diri stays free, including for commercial use. If you distribute a modified copy, or let people use one over a network, you must offer them its source under the same license."
       }
     ]
   },
@@ -131,7 +155,7 @@
     "version": "0.9.0",
     "date": "October 1, 2026",
     "headline": "Notes, and to-dos that start agents",
-    "summary": "diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.",
+    "summary": "Diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.",
     "items": [
       {
         "title": "Notes",

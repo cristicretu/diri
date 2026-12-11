@@ -1,47 +1,46 @@
 # Diri documentation
 
-> How to install diri, run coding agents side by side, keep their work apart, review it, and let agents start and coordinate other agents over MCP.
+> How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
 
-diri runs Claude Code, Codex, Cursor, Gemini and 16 other terminal agents side by side in one native window. It tells you which agents are working, which ones need you, and which are done. Every agent can get its own git worktree, and every change lands in one place to review.
+Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. You can talk to them in a chat or use their own terminal programs. The sidebar shows who is working, who is done and who needs you.
 
 ## Start here
 
-| Page | What you get |
+| Page | What it covers |
 | --- | --- |
-| [Install](/docs/install/) | macOS and Linux packages, updates, and where diri keeps its data. |
-| [Quickstart](/docs/quickstart/) | Your first agent session, start to finish. |
-| [Keyboard shortcuts](/docs/keyboard-shortcuts/) | Every binding, grouped by task. |
+| [Install](/docs/install/) | What you need, updates, and moving from Diri 1.0. |
+| [Quickstart](/docs/quickstart/) | Your first session. |
+| [Keyboard shortcuts](/docs/keyboard-shortcuts/) | All of them, grouped by task. |
 
-## How diri fits together
+## Every day
 
-diri has three parts. You mostly see the first one.
+- [Chats](/docs/chats/): pick a model, answer questions, approve commands, tag another agent.
+- [Terminals](/docs/terminals/): run an agent’s own program, or a plain shell.
+- [Sessions](/docs/sessions/): the sidebar, splits, search and old conversations.
+- [Changes and branches](/docs/worktrees/): see what an agent changed and undo what you don’t want.
+- [Notes](/docs/notes/): plans and checklists your agents can read and edit.
+- [Schedules and events](/docs/scheduled-tasks/): start an agent at a set time, or when something happens in another app.
 
-| Part | What it does |
-| --- | --- |
-| The app | The window: sidebar, terminals, changes, notes, settings. Closing it never stops an agent. |
-| The Engine | A background process that owns every session, its status, worktrees and history. The app and the CLI both talk to it. |
-| Holders | One small process per session that owns the terminal. Agents keep running when the app or the Engine restarts. |
+## Away from the window
 
-Agents you start inside diri can reach the Engine too, through the built-in [MCP server](/docs/mcp/). That is how one agent starts helpers, hands them tasks, waits for results and merges their branches.
+- [iPhone](/docs/iphone/): read, answer and approve from your phone.
+- [Remote machines](/docs/remote-hosts/): run agents on any machine you reach over SSH.
+- [Browser and computer use](/docs/computer-use/): let agents open web pages and use Mac apps.
 
-## Work with many agents
+## Reference
 
-- [Sessions](/docs/sessions/): status, notifications, the sidebar, history, and what survives a restart.
-- [Worktrees and review](/docs/worktrees/): give each task its own checkout, then review and bring the changes back.
-- [Notes](/docs/notes/): plans and to-do lists you can hand to agents.
-- [Recipes and schedules](/docs/scheduled-tasks/): start an agent at a set time, or save a task and rerun it in one click.
-- [Accounts and usage](/docs/accounts/): switch accounts and see what you spend.
+- [Supported agents](/docs/agents/), [MCP server](/docs/mcp/) and [MCP tools](/docs/mcp-tools/)
+- [Accounts and usage](/docs/accounts/)
+- [Security and privacy](/docs/security/)
+- [Troubleshooting](/docs/troubleshooting/)
 
-## Automate
+## On Linux or Windows
 
-- [MCP server](/docs/mcp/): what agents can do with diri, and how to connect any agent.
-- [MCP tool reference](/docs/mcp-tools/): every tool and argument, generated from the server itself.
-- [dirijor CLI](/docs/cli/): script sessions, worktrees and notes from a terminal.
-- [Supported agents](/docs/agents/): what each agent supports, and how to add your own.
+Diri 2.0 is for the Mac. On Linux and Windows, use Diri 1.0, which has [its own docs](/docs/1.0/).
 
-## Use these docs from an agent
+## Read these docs from an agent
 
-Every page has a Markdown version: add `.md` to its path, for example [/docs/mcp.md](/docs/mcp.md). [llms.txt](/llms.txt) lists them all and [llms-full.txt](/llms-full.txt) has the whole set in one file. To let an agent search the docs itself, add the [docs MCP server](/docs/mcp/#docs-mcp):
+Add `.md` to any page’s address for its Markdown, for example [/docs/chats.md](/docs/chats.md). [llms.txt](/llms.txt) lists every page. To let an agent search the docs, add the [docs MCP server](/docs/mcp/#docs-mcp):
 
 ```sh
 claude mcp add --transport http diri-docs https://diri.sh/mcp

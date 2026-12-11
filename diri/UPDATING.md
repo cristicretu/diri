@@ -47,6 +47,82 @@ The feed lives at `releases/latest/download/appcast.json`. GitHub's `latest`
 alias always resolves to the newest release, and every release carries the
 feed as an asset, so one stable URL works with no server to run.
 
+## Two feeds
+
+From 0.12 on, a Mac reads `appcast-v2.json` first. Its rows can carry
+`architectures` (`["arm64"]`, `["arm64", "x86_64"]`; missing means any), and a
+row that does not list this Mac's CPU is never offered, downloaded or shown in
+the version picker. The CPU is the hardware's: diri running under Rosetta is on
+an Apple silicon Mac. On an Intel Mac, Settings → General → Updates says which
+newer release needs Apple silicon, and nothing else changes.
+
+| | `appcast.json` | `appcast-v2.json` |
+|---|---|---|
+| URL | `releases/latest/download/` | `releases/download/updates/` |
+| Read by | every Mac before 0.12; later ones only when v2 is a 404 | 0.12 and later |
+| May list | universal builds only | any build, with `architectures` |
+| Written by | `release.sh` | `release.sh` (copies the first feed's rows), and any release that is not universal |
+
+Apps from before 0.12 ignore `architectures` and install the newest row they
+see, so **`appcast.json` must never list a build Intel Macs cannot run**.
+`scripts/appcast.py check-v1` stops the release if a row or the new archive is
+not universal.
+
+The second feed sits on its own rolling prerelease, `updates`, because two
+release lines share this repository and either may publish last. GitHub never
+makes a prerelease `latest`, and nobody's release moves that URL. Everything
+else that reads `latest` (`appcast.json`, the Windows feed, the website's
+downloads, the Linux packages) still needs `latest` to be a 1.0 release:
+`release.sh` claims it explicitly with `--latest`.
+
+### Diri 2
+
+Diri 2 is another app, so reaching someone by mistake is worse than an
+ordinary bad update. From 0.12 on, every channel drops a row whose major
+version is 2 or higher, wherever it is listed, with two exceptions:
+
+| | Who is offered it | Where the row goes |
+|---|---|---|
+| **The beta** | people who picked **Diri 2 beta** | `appcast-diri2-beta.json`, on the `updates` prerelease |
+| **For everyone** | everyone on 0.12 or later whose CPU is listed | `appcast-v2.json`, marked `"everyone": true` |
+
+`appcast.json` never lists it: apps from before 0.12 know neither rule. The
+scripts refuse that.
+
+The Diri 2 beta channel is the stable one plus the beta feed. With no beta
+feed, or an empty one, it behaves exactly like Stable. The choice is spent when
+Diri 2 goes in: the channel is put back, so someone who returns to this app
+stays here until they pick the beta again.
+
+To offer a build to the pilot:
+
+1. Publish the archive on a prerelease: `gh release create odin-v2.0.0
+   --prerelease --latest=false <zip>`. Any tag works, since the mirror does not
+   serve this channel.
+2. `curl -fLO` the current `appcast-diri2-beta.json` from the `updates`
+   release; the first time there is none.
+3. `scripts/appcast.py add-beta appcast-diri2-beta.json --version 2.0.0 --zip
+   <zip> --url <asset URL> --architectures arm64,x86_64`
+4. `gh release upload updates --clobber appcast-diri2-beta.json`
+
+To stop offering it: `scripts/appcast.py withdraw-beta
+appcast-diri2-beta.json` (or `--version 2.0.0` for one build), then step 4
+again. It reaches no one new from then on. A Mac that already downloaded it
+still installs it when diri quits, unless its user changes the channel.
+
+To offer it to everyone later, tag `v<version>` (the mirror serves only those),
+archive `diri-<anything>.zip`, `--latest=false`, then `scripts/appcast.py
+add-v2 appcast-v2.json … --everyone` and `gh release upload updates --clobber
+appcast-v2.json`.
+
+The bundle must pass the checks in "Trust model" (same team, same bundle
+identifier, promised version), hold exactly one `.app`, and stay under 512 MB
+zipped and 1 GB unpacked. Links inside it are fine if they are relative and
+stay in the bundle. Releases before 0.12 refuse any archive with a link in it.
+
+Only a missing v2 feed falls back to the first one. Any other failure is
+reported as usual.
+
 ## What the user sees
 
 Checks, downloads, and verification are automatic (20 s after launch, then
@@ -76,6 +152,37 @@ for diri's pid to disappear, then renames the old bundle to
 relaunches it; a normal quit does not. If anything fails it restores the old
 bundle — an interrupted install leaves a working app, never a hole.
 
+### The previous bundle
+
+The replaced bundle stays at `<app path>.diri-previous` (for example
+`/Applications/diri.app.diri-previous`) until the new app has proved it runs.
+The new app may be another program, so this is a contract:
+
+- There is at most one. The swap deletes an older one before it renames.
+- The app at `<app path>` owns it, and deletes it once it has been up for 20
+  seconds (diri does so with its first update check). An app that crashes
+  before that leaves it in place.
+- To go back, quit, then rename `diri.app` away and `diri.app.diri-previous` to
+  `diri.app`. Use renames only; see below. diri then deletes whatever
+  is at `.diri-previous` 20 seconds after it starts.
+- The copy in the update cache is deleted by the swap itself, so the new app
+  does not need to know that directory.
+
+### Running agents
+
+Quitting for an update is an ordinary quit. The app asks the Engine to leave
+only if it is idle (`daemon.shutdown_if_idle`); it never sends
+`daemon.shutdown`. With a live session the Engine refuses and keeps running
+without the app, and the Holder manager and every Agent stay as they are. With
+no live session the Engine and its manager exit. An Engine left behind exits by
+itself after 10 minutes with no live session, no enabled schedule and no client.
+
+When 1.0 is the app that starts next, it compares Engine hashes and hands over
+to the new Engine. A successor has to decide for itself; holders do not depend
+on the Engine being there. The leftover Engine may still start a session, so it
+checks that the bundle's main executable is diri's before it starts an Agent
+through it, and starts the Agent directly otherwise.
+
 After diri exits, its path only ever changes by rename. At that moment macOS
 (loginwindow, asking Background Task Management) reads the bundle at diri's
 path to decide whether the processes diri started may outlive it. When the
@@ -90,6 +197,28 @@ one are swept at launch.
 
 If the app sits somewhere the user cannot write, the writability check fails
 *before* the download starts rather than after 50 MB.
+
+### Coming back from Diri 2
+
+Diri 2 never edits this app's state. It leaves `~/.diri-odin/hand-back.json`
+each time it stops: the sessions it started or carried on, and which of this
+app's schedules were turned off there. The Engine takes it in once, at boot,
+unless Diri 2 is still running (`diri_proto::hand_back`,
+`diri-engine/src/hand_back.rs`):
+
+- A session started there becomes a stopped record that resumes its
+  conversation. One that was carried on there keeps its record and gets the
+  newer conversation id. A running session is never touched, and nothing is
+  deleted.
+- A schedule Diri 2 turned off carries its mark, and only marked ones are
+  turned back on, from their next time onwards.
+- `diri2-hand-back.json` beside `state.json` records what was taken in. It is
+  written last, so an interrupted import is simply repeated. A handed-back
+  session that was deleted here stays deleted.
+
+The app restarts a running Engine for this, as it does after an update.
+Development builds, and Engines with `DIRIJOR_APP_SUPPORT` set, look only
+where `DIRI2_STATE_DIR` says.
 
 ## Nightly channel
 
@@ -116,6 +245,19 @@ is promoted, the next one is `0.9.5-nightly.*`, which already contains it.
 Switching to Stable offers `0.9.4`, because it outranks every `0.9.4-nightly.*`.
 Before a newer stable exists, you stay on your nightly unless you pick an older
 version in the version picker.
+
+**The next major version.** A nightly also looks at `appcast-v2.json`, but only
+for releases of a newer major version than its own that are marked for
+everyone, and only ones its CPU runs.
+That is how a nightly user on Apple silicon reaches the successor app; from
+there they follow that app's updates. An Intel nightly stays on nightlies.
+Before nightlies stop for good, put the newest stable row from `appcast.json`
+into the nightly feed above the nightlies: every nightly build, old or new,
+then moves to that stable release, and to the Stable channel unless the user
+picked Nightly by hand. For those, keep adding later stable rows there.
+Tags from `v2` on belong to the successor, so the nightly and promote scripts
+ignore them.
+
 The stable channel ignores nightly rows in any feed, and GitHub never treats
 a prerelease as `latest`. Stable users and the cask cannot see nightlies.
 Releases before the channel existed cannot see them either.
@@ -239,8 +381,9 @@ published DMG.
 
 Published asset bytes are immutable. If a rebuilt artifact differs from an
 asset already attached to that version, cut a new patch version instead; the
-script refuses to replace it under the old tag. If only the cask publish failed,
-recover without rebuilding the release:
+script refuses to replace it under the old tag. If only the second feed
+failed to upload, the script prints the one command that uploads it. If only
+the cask publish failed, recover without rebuilding the release:
 
 ```sh
 diri/scripts/publish-homebrew-cask.sh \
@@ -368,7 +511,7 @@ be a real notarized bundle.
   this machine's `sw_vers -productVersion`.
 - **An install went wrong.** `~/Library/Caches/diri/updates/<version>/install.log`
   holds the helper's output, and `diri.app.diri-previous` next to the app is
-  the pre-update bundle if the restore path also failed.
+  the pre-update bundle.
 - **Every session was lost across an update.** Check the unified log for
   `log show --predicate 'process == "loginwindow" AND category == "quitsupport"'`
   around the quit: `askBTM: Error -98` followed by "scheduling its

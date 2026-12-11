@@ -2215,7 +2215,9 @@ fn spawn_agent(
 ) -> std::io::Result<Pty> {
     #[cfg(target_os = "macos")]
     if let Some(launcher) = launcher.filter(|launcher| {
-        !super::launcher::launchd_unavailable(&launcher.rendezvous, &holder_executable())
+        // An update may have replaced the bundle with another program's.
+        launcher.helper.is_file()
+            && !super::launcher::launchd_unavailable(&launcher.rendezvous, &holder_executable())
     }) {
         let started = std::time::Instant::now();
         let timed_out_at = *DETACHED_TIMED_OUT_AT.lock().expect("detached timeout");

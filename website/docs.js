@@ -2,10 +2,19 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
-// Homebrew casks are macOS only, so install boxes show the brew line on Macs and leave it hidden elsewhere.
-// iPads can report a Mac platform in desktop mode, so touch screens are excluded.
-const onMac = /mac/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? '') && navigator.maxTouchPoints < 2;
-document.documentElement.classList.toggle('is-mac', onMac);
+// The sidebar stays where you left it. The page waits for this script before it draws, so nothing jumps.
+const sidebar = $('.docs-sidebar');
+if (sidebar) {
+  const key = `diri.sidebar${sidebar.querySelector('a[href="/docs/1.0/install/"]') ? '.1' : ''}`;
+  try { sidebar.scrollTop = Number(sessionStorage.getItem(key)) || 0; } catch {}
+  const current = $('[aria-current]', sidebar);
+  if (current) {
+    const row = current.getBoundingClientRect(), box = sidebar.getBoundingClientRect();
+    if (row.top < box.top || row.bottom > box.bottom) sidebar.scrollTop += row.top - box.top - box.height / 2;
+  }
+  let frame = 0;
+  sidebar.addEventListener('scroll', () => { frame ||= requestAnimationFrame(() => { frame = 0; try { sessionStorage.setItem(key, sidebar.scrollTop); } catch {} }); }, { passive: true });
+}
 
 const masthead = $('.site-header');
 if (masthead) {
@@ -81,7 +90,7 @@ if (dialog) {
 
   async function load() {
     if (index) return;
-    const [data, module] = await Promise.all([fetch('/docs/search.json').then(r => r.json()), import('/docs-search.js')]);
+    const [data, module] = await Promise.all([fetch($('[data-search]').dataset.search).then(r => r.json()), import('/docs-search.js')]);
     index = data;
     rank = module.rank;
   }
