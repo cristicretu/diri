@@ -79,4 +79,14 @@ final class SVGPathTests: XCTestCase {
             _ = SVGPath.cgPath(from: data, size: 24)
         }
     }
+
+    /// A quarter circle from twelve o'clock to three stays in its quadrant.
+    /// A start angle with the wrong sign sweeps it through the other ones.
+    func testArcStartsWhereThePenIs() {
+        let box = SVGPath.cgPath(from: "M12 2a10 10 0 0 1 10 10", size: 24).boundingBoxOfPath
+        XCTAssertEqual(box.minX, 12, accuracy: 0.01)
+        XCTAssertEqual(box.minY, 2, accuracy: 0.01)
+        XCTAssertEqual(box.maxX, 22, accuracy: 0.01)
+        XCTAssertEqual(box.maxY, 12, accuracy: 0.01)
+    }
 }

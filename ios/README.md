@@ -41,13 +41,13 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
 2. In Diri on the Mac, open **Settings → Phone access → Check this Mac**.
    Follow the install/sign-in/connect guidance, then check again. Diri only
    reads Tailscale's status; installation and VPN permissions stay in Tailscale.
-3. Follow the iPhone setup guide. It links directly to Tailscale in the App
-   Store: sign in with the same account, allow the VPN configuration, and return
-   to Diri. No exit node, Tailscale SSH, router changes or commands are needed.
+3. On the iPhone, Diri's first page links to Tailscale in the App Store: sign
+   in with the same account, allow the VPN configuration, and return to Diri.
+   No exit node, Tailscale SSH, router changes or commands are needed.
 4. On the Mac, **Enable phone access & show code**. On the phone, tap
-   **Scan pairing code**. Alternatively copy the
-   pairing link from the Mac and paste it on the phone. Connection is verified
-   before saving credentials in Keychain.
+   **Scan pairing code**. Or choose **Copy link** on the Mac and **Paste link**
+   on the phone. A Tailscale network with its own access policy has to let the
+   phone reach the Mac. Connection is verified before saving credentials in Keychain.
 5. Keep Diri open and the Mac plugged in with its lid open. Diri prevents idle
    sleep while access is enabled; closing the lid or explicitly sleeping still
    disconnects the phone. The display can turn off.
@@ -144,8 +144,8 @@ layout+draw time per frame and how many lines showed blank.
 
 ## Several computers
 
-Pair more than one gateway (your Mac, `forge`) with **connection menu → Add a
-computer…**. Gateways are kept in Keychain in priority order (older builds'
+Pair more than one gateway (your Mac, `forge`) with **the gear → Connect a
+Mac…**. Gateways are kept in Keychain in priority order (older builds'
 single pairing is migrated on first launch). On launch, on returning to the
 foreground, on every network change and every 15 s, all of them are probed
 (`/api/health`, 3 s timeout) at once. The highest-priority reachable one is
@@ -154,31 +154,27 @@ every reachable gateway are listed together, tagged with the gateway's name.
 Writes always go to the gateway that owns the session. **Prefer this
 computer** moves a gateway to the top.
 
-## Voice mode
+## Dictation
 
-The waveform button in a session's message field opens voice mode, a glass
-panel over the bottom of the terminal, for use with AirPods and the screen
-locked. When the agent finishes a turn (`turn_finished`
-on the event stream) it is read aloud — the agent's own `spoken` summary if
-there is one, otherwise the last agent turn from `/transcript`, with code and
-markup stripped and cut at a sentence near 600 characters. Then it listens
-(on-device: `SpeechAnalyzer` on iOS 26+, otherwise `SFSpeechRecognizer` with
-`requiresOnDeviceRecognition`) and sends after 1.5 s of silence. The **Talk**
-capsule (or a tap anywhere on the panel) interrupts speech, sends early, or
-starts talking; **Repeat** and **Mute** sit beside it. Mute stops reading aloud and the automatic listening
-after it. While voice mode is open the Mac's `readAloud` setting is on and is
-restored on close; the screen poll pauses. Sends are never retried — a failed
-one is shown and left to you.
+The microphone in any message field turns speech into text: the words appear
+in the field as they are recognised, ✓ keeps them and ✕ puts the message back
+as it was. Nothing is sent or read aloud. Recognition runs on the phone
+(`SpeechAnalyzer` on iOS 26+, otherwise `SFSpeechRecognizer` with
+`requiresOnDeviceRecognition`). It stops, keeping the words, when the message
+is sent, the screen closes, the app leaves the screen or a call comes in.
 
-The microphone stays open for as long as voice mode is: an iOS app with the
-`audio` background mode is suspended once its audio session goes idle, and
-voice mode must still hear the next turn with the screen locked.
+The simulator has no recogniser. DEBUG builds read `DIRI_VOICE_TEST_TRANSCRIPT`
+(hear this text) and `DIRI_VOICE_TEST_AUDIO` (transcribe this file) from the
+launch environment instead.
 
-DEBUG builds read two launch-environment hooks for UI tests:
-`DIRI_VOICE_TEST_AUDIO` (dictate this audio file instead of the microphone;
-speech is then synthesized at zero volume) and `DIRI_E2E_CWD` (prefill the new
-session folder). The opt-in end-to-end test is
-`DiriPhoneUITests/EndToEndTests.swift`; its header documents the variables.
+## Notes
+
+A note is written on the phone first (`Notes/NoteStore.swift`, one file each in
+Application Support) and matched with the Mac's whenever one answers: new notes
+and edits are sent, the Mac's edits are read, and a note changed on both sides
+asks which to keep. Notes open and save without a connection. Creating one on
+the Mac needs a Diri that lists `notes` in `/api/health`; until then it stays
+on the phone. Diri 1.0 makes its own empty notes, so there the Mac is needed.
 
 ## Developer CLI / standalone gateway
 

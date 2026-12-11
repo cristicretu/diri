@@ -50,7 +50,7 @@ extension DiriClient {
 
     /// Whether this gateway serves the terminal stream at all. An older
     /// `diri-web` answers 404, and the phone falls back to polling `/screen`.
-    enum StreamOutcome: Sendable { case ended, unsupported, unauthorized }
+    enum StreamOutcome: Sendable { case ended, unsupported, unauthorized, refused(String) }
 
     /// The live grid. The first event is a full snapshot; diffs follow. The
     /// stream ends when the connection drops — the caller reconnects and gets
@@ -69,7 +69,11 @@ extension DiriClient {
                 guard let http = response as? HTTPURLResponse else { return .ended }
                 if http.statusCode == 404 { return .unsupported }
                 if http.statusCode == 401 { return .unauthorized }
-                guard http.statusCode == 200 else { return .ended }
+                guard http.statusCode == 200 else {
+                    var body = Data()
+                    for try await byte in bytes.prefix(4096) { body.append(byte) }
+                    return Failure.sentence(in: body).map(StreamOutcome.refused) ?? .ended
+                }
                 var parser = SSEParser()
                 let decoder = JSONDecoder()
                 for try await line in bytes.lines {

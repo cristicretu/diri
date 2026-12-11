@@ -24,6 +24,25 @@ extension View {
     }
 }
 
+extension View {
+    /// A bar floating over the end of a scroll view. Content fades out under
+    /// it instead of showing through the glass.
+    @ViewBuilder
+    func floatingBottomBar(@ViewBuilder _ bar: () -> some View) -> some View {
+        if #available(iOS 26.0, *) {
+            safeAreaBar(edge: .bottom, spacing: 0, content: bar).scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            let content = bar()
+            safeAreaInset(edge: .bottom, spacing: 0) {
+                content.background {
+                    LinearGradient(colors: [Tokens.Ink.background.opacity(0), Tokens.Ink.background], startPoint: .top, endPoint: .center)
+                        .ignoresSafeArea()
+                }
+            }
+        }
+    }
+}
+
 /// `GlassEffectContainer` where available, so neighbouring capsules blend
 /// into one another instead of stacking two refractions.
 struct GlassGroup<Content: View>: View {

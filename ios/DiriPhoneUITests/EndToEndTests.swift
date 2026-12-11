@@ -6,18 +6,12 @@ import XCTest
 ///
 ///     TEST_RUNNER_DIRI_E2E_URL='http://mac:7380/?token=…' \
 ///     TEST_RUNNER_DIRI_E2E_CWD=/path/to/scratch/repo \
-///     TEST_RUNNER_DIRI_E2E_AUDIO=/path/to/reply.aiff \
 ///     xcodebuild … -only-testing:DiriPhoneUITests test
 ///
 /// - `DIRI_E2E_URL` (required): pairing link including the token.
 /// - `DIRI_E2E_CWD` (required): folder on "this Mac" for a new Claude session,
 ///   started in place (no worktree).
 /// - `DIRI_E2E_PROMPT` (optional): what to send from the composer.
-/// - `DIRI_E2E_AUDIO` (optional): audio file the app dictates instead of the
-///   microphone (`say -o reply.aiff "thanks"`), proving the listen → send leg.
-///   Needs a real device: no speech recogniser starts in the simulator.
-/// - `DIRI_E2E_TRANSCRIPT` (optional): text the app "hears" instead, for the
-///   simulator; proves everything after recognition (silence → send → reply).
 /// - `DIRI_E2E_SCROLL_SESSION` (optional): id of a session on the same gateway
 ///   with over a thousand lines of scrollback; the test switches to it through
 ///   the drawer, flings back through its history and switches back.
@@ -33,7 +27,7 @@ final class EndToEndTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testPairStartSendAndHearTheTurn() throws {
+    func testPairStartAndSend() throws {
         let env = ProcessInfo.processInfo.environment
         guard let link = env["DIRI_E2E_URL"], !link.isEmpty else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_E2E_URL to run the end-to-end test.")
@@ -41,51 +35,40 @@ final class EndToEndTests: XCTestCase {
         guard let cwd = env["DIRI_E2E_CWD"], !cwd.isEmpty else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_E2E_CWD to a folder on the Mac.")
         }
-        let prompt = env["DIRI_E2E_PROMPT"] ?? "Reply with one short sentence: voice check ok."
-        let audio = env["DIRI_E2E_AUDIO"].flatMap { $0.isEmpty ? nil : $0 }
+        let prompt = env["DIRI_E2E_PROMPT"] ?? "Reply with one short sentence: check ok."
 
         app = XCUIApplication()
         app.launchEnvironment["DIRI_E2E_CWD"] = cwd
-        if let audio { app.launchEnvironment["DIRI_VOICE_TEST_AUDIO"] = audio }
-        let transcript = env["DIRI_E2E_TRANSCRIPT"].flatMap { $0.isEmpty ? nil : $0 }
-        if let transcript { app.launchEnvironment["DIRI_VOICE_TEST_TRANSCRIPT"] = transcript }
+        app.launchArguments = ["-clipboard", link]
         app.launch()
 
         // Pair through the paste-link path, whether or not the simulator is
         // already paired with something.
-        if app.buttons["connection-menu"].waitForExistence(timeout: 5) {
-            app.buttons["connection-menu"].tap()
-            app.buttons["add-gateway"].tap()
-        } else if app.buttons["Already set up? Scan a code"].waitForExistence(timeout: 5) {
-            app.buttons["Already set up? Scan a code"].tap()
+        if app.buttons["settings"].waitForExistence(timeout: 5) {
+            app.buttons["settings"].tap()
+            app.buttons["Connect a Mac…"].tap()
         }
-        let paste = app.descendants(matching: .any).matching(identifier: "pairing-paste").firstMatch
-        XCTAssertTrue(paste.waitForExistence(timeout: 10))
-        paste.tap()
-        let field = app.textFields["pairing-link-field"].exists
-            ? app.textFields["pairing-link-field"] : app.textViews["pairing-link-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(link)
-        app.buttons["pairing-connect"].tap()
+        XCTAssertTrue(app.buttons["pairing-paste"].waitForExistence(timeout: 10))
+        app.buttons["pairing-paste"].tap()
 
-        // New Claude session on this Mac, in place.
-        let newSession = app.buttons["new-session"]
+        // A first message starts Claude on this Mac, in place.
+        let newSession = app.descendants(matching: .any)["new-session"].firstMatch
         XCTAssertTrue(newSession.waitForExistence(timeout: 30), "pairing did not reach the session list")
         newSession.tap()
-        let worktree = app.switches["new-session-worktree"]
-        XCTAssertTrue(worktree.waitForExistence(timeout: 10))
-        if (worktree.value as? String) == "1" { worktree.switches.firstMatch.tap() }
-        let start = app.buttons["new-session-start"]
-        XCTAssertTrue(waitUntil(timeout: 30) { start.isEnabled }, "Start never enabled — is Claude installed?")
-        start.tap()
+        let first = app.textViews["composer-field"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.tap()
+        Self.dismissKeyboardTips(app)
+        first.typeText("Reply with the word ready.")
+        app.buttons["composer-send"].firstMatch.tap()
 
-        // The session opens on its terminal, drawn as a TUI: Claude's welcome
-        // box and status line carry colour.
+        // Its terminal is drawn as a TUI: Claude's welcome box and status line
+        // carry colour.
+        let options = app.buttons["session-menu"]
+        XCTAssertTrue(options.waitForExistence(timeout: 120), "the new session never opened")
+        options.tap()
+        if app.buttons["Show terminal"].waitForExistence(timeout: 3) { app.buttons["Show terminal"].tap() }
         let terminal = app.descendants(matching: .any)["terminal-text"]
-        XCTAssertTrue(waitUntil(timeout: 120) {
-            terminal.exists && app.buttons["voice-mode-open"].isEnabled
-        }, "the new session never opened")
         XCTAssertTrue(waitUntil(timeout: 60) { Self.coloured(terminal) > 0 },
                       "no coloured cells: \(terminal.value as? String ?? "")")
         // Give the agent a moment to draw its prompt before typing into it.
@@ -121,42 +104,16 @@ final class EndToEndTests: XCTestCase {
             if let claudeID {
                 app.descendants(matching: .any)[claudeID].firstMatch.tap()
             }
-            XCTAssertTrue(app.buttons["voice-mode-open"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["dictate"].waitForExistence(timeout: 10))
         }
 
-        // Send from the composer, then open voice mode straight away: it
-        // reads turns that finish while it is open.
         let input = app.textViews["composer-field"].exists ? app.textViews["composer-field"] : app.textFields["composer-field"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
         Self.dismissKeyboardTips(app)
         input.typeText(prompt)
         app.buttons["composer-send"].tap()
-        XCTAssertTrue(app.buttons["voice-mode-open"].waitForExistence(timeout: 60), "the draft was not sent")
-
-        // Voice mode hears the turn finish and reads it aloud.
-        app.buttons["voice-mode-open"].tap()
-        let agentText = app.staticTexts["voice-agent-text"]
-        XCTAssertTrue(agentText.waitForExistence(timeout: 10))
-        let spoken = app.descendants(matching: .any)["voice-last-spoken"]
-        XCTAssertTrue(waitUntil(timeout: 240) { !spoken.label.isEmpty }, "no turn was read aloud")
-        XCTAssertFalse(agentText.label.isEmpty)
-        XCTAssertNotEqual(agentText.label, "Waiting for the agent…")
-        XCTAssertEqual(spoken.label, agentText.label)
-
-        if audio != nil || transcript != nil {
-            // The test audio is dictated after speech ends and sent on silence.
-            let sent = app.staticTexts["voice-last-sent"]
-            let failure = app.staticTexts["voice-error"]
-            XCTAssertTrue(waitUntil(timeout: 120) { sent.exists || failure.exists },
-                          "dictated reply was never sent; phase: \(app.descendants(matching: .any)["voice-phase"].label)")
-            XCTAssertFalse(failure.exists, "dictation failed: \(failure.label)")
-
-            // The agent answers what was said, and that answer is read too.
-            let firstReply = spoken.label
-            XCTAssertTrue(waitUntil(timeout: 240) { !spoken.label.isEmpty && spoken.label != firstReply },
-                          "the reply to the dictated message was never read aloud")
-        }
+        XCTAssertTrue(waitUntil(timeout: 60) { !app.buttons["composer-send"].exists }, "the draft was not sent")
     }
 
     /// A fresh simulator introduces its keyboard features (slide to type,

@@ -189,8 +189,8 @@ enum SVGPath {
         )
 
         let startAngle = angle(
-            ux: (x1p - cxp) / rx, uy: (y1p - cyp) / ry,
-            vx: 1, vy: 0
+            ux: 1, uy: 0,
+            vx: (x1p - cxp) / rx, vy: (y1p - cyp) / ry
         )
         var delta = angle(
             ux: (x1p - cxp) / rx, uy: (y1p - cyp) / ry,

@@ -73,7 +73,7 @@ groups, or submits a build for review.
 ## Privacy and review notes
 
 `PrivacyInfo.xcprivacy` describes the current iPhone binary: no tracking,
-developer-collected data, or required-reason API usage. Camera frames are
+or developer-collected data; UserDefaults holds the app's own preferences (CA92.1). Camera frames are
 processed on-device and are not retained or uploaded. Pairing credentials are
 stored in Keychain; session content goes to the user's chosen Diri gateway.
 There are no analytics, advertising, crash-reporting SDKs or third-party
