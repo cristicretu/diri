@@ -686,14 +686,16 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	port, perr := ab_ensure()
 	if len(perr) > 0 do return "", "", perr
 
-	// Target.createTarget background:true, shared with cua_open's Chrome path:
-	// the tab is never selected, so an attached headed browser stays put too.
+	// Target.createTarget: own invisible headless browser uses a headless window per tab
+	// so Input.dispatchMouseEvent never stalls 5 s waiting on a backgrounded compositor;
+	// an attached headed browser always keeps background:true so the user's tab stays put.
 	tprev := trace_switch_to(.Browser)
-	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator, g_ab.browser_ws)
+	headless_own := !g_ab.attached
+	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator, g_ab.browser_ws, headless_own)
 	if !ok && len(g_ab.browser_ws) > 0 {
 		delete(g_ab.browser_ws)
 		g_ab.browser_ws = ""
-		info, ok = cdp_spawn_background_tab("about:blank", port, context.temp_allocator)
+		info, ok = cdp_spawn_background_tab("about:blank", port, context.temp_allocator, "", headless_own)
 	}
 	trace_leave(tprev)
 	if !ok || len(info.ws_url) == 0 do return "", "", "the agent browser refused to open a tab"

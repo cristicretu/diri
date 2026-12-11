@@ -190,7 +190,11 @@ open_report_json :: proc(rep: Open_Report, allocator := context.allocator) -> st
 
 // Creates a Chrome tab without selecting it or raising Chrome (`Target.createTarget`
 // background:true over the browser endpoint). `/json/new` would open it as the active tab.
-cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.temp_allocator, cached_browser_ws := "") -> (Surface_Info, bool) {
+// When `headless_own` is true (Diri's own invisible `--headless=new` browser), give each tab
+// its own invisible headless window (`newWindow:true, background:false`) so Chromium's
+// InputRouter ticks compositor frames immediately instead of stalling 5 s on mouse events
+// while 10 parallel tabs stay active simultaneously with zero desktop focus impact.
+cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.temp_allocator, cached_browser_ws := "", headless_own := false) -> (Surface_Info, bool) {
 	p := port > 0 ? port : cdp_resolve_port()
 	browser_ws := cached_browser_ws
 	if len(browser_ws) == 0 {
@@ -212,7 +216,11 @@ cdp_spawn_background_tab :: proc(url: string, port := 0, allocator := context.te
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"url":`)
 	write_json_string(&sb, len(url) > 0 ? url : "about:blank")
-	strings.write_string(&sb, `,"background":true,"newWindow":false}`)
+	if headless_own {
+		strings.write_string(&sb, `,"background":true,"newWindow":true,"width":1280,"height":900}`)
+	} else {
+		strings.write_string(&sb, `,"background":true,"newWindow":false}`)
+	}
 	raw, rok := cdp_call(&conn, "Target.createTarget", strings.to_string(sb), context.temp_allocator)
 	if !rok do return {}, false
 	rv, rerr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)

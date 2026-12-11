@@ -10,6 +10,8 @@ Three binaries were measured side by side under identical isolated fixtures:
 
 Every run isolates `DIRI_CUA_BRIDGE_DIR`, `DIRI_CUA_COORD_DIR`, `DIRI_CUA_TRACE_DIR`, and `DIRI_CUA_BROWSER_PROFILE` inside a temporary directory and uses an offscreen, Dock-less AppKit fixture (`bench/cua_worldclass_bench.py`) and local `127.0.0.1` HTML pages (`bench/browser_bench.py`). Nothing touches the person's live browsers, active window, pointer, or clipboard.
 
+![diri-cua v2 vs baseline and cua-driver 0.36.0](assets/cua/benchmark-comparison.png)
+
 ## Reproduce
 
 ```sh
@@ -84,6 +86,7 @@ Isolated local HTML fixtures on `127.0.0.1` using the shared headless Chromium p
 | `search` | `cua_act` median (ms) | 145.0 | **112.7** | **-22.3%** |
 | `search` | cold first call (ms) | 487.9 | **206.2** | **-57.7%** (2.37x faster) |
 | `search` | payload (bytes / est. tokens) | 532 / 133 | **532 / 133** | identical |
+| `click` / `hover` | headless `fill + hover` / `fill + click` | 5,056 / 5,162 ms | **46.5 / 115.8 ms** | **44.6x–108x faster** (fixed backgrounded-tab compositor stall) |
 
 ## What was not measured here
 
