@@ -697,6 +697,16 @@ fn main() {
                 // the detached swap helper now; it waits for this process to
                 // exit and deliberately does not reopen an app the user quit.
                 quit_updates.install_on_quit();
+                if quit_updates.moved_to_successor()
+                    && let Err(error) = quit_services
+                        .store
+                        .store
+                        .write()
+                        .expect("session store lock poisoned")
+                        .update_preferences(|prefs| prefs.update_channel = None)
+                {
+                    eprintln!("diri: could not reset the update channel: {error}");
+                }
                 if release_owned_daemon
                     && !startup_owns_release
                     && let Err(error) = quit_services.store.client().shutdown_daemon_if_idle().await

@@ -46,6 +46,10 @@ pub struct Release {
     /// every build from before the field existed is universal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub architectures: Option<Vec<String>>,
+    /// A build of the next major version, a different app, that everyone may
+    /// be offered. Without it only [`UpdateChannel::Diri2Beta`] ever is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone: bool,
     #[serde(default)]
     pub published: Option<String>,
     #[serde(default)]
@@ -60,6 +64,12 @@ pub struct Release {
 impl Release {
     pub fn parsed_version(&self) -> Option<Version> {
         Version::parse(&self.version)
+    }
+
+    /// Whether this row is the app that replaces this one, not an update of it.
+    pub fn is_successor(&self) -> bool {
+        self.parsed_version()
+            .is_some_and(|version| version.major >= crate::SUCCESSOR_MAJOR)
     }
 
     /// `None` when the release omits a floor, which reads as "runs anywhere".
@@ -110,8 +120,14 @@ impl Feed {
     /// Keeps the rows a channel may offer. The stable channel never offers a
     /// nightly, even one that strayed into its feed: `0.9.4-nightly.N` outranks
     /// stable `0.9.3`, so the row would walk stable users onto an untested build.
+    ///
+    /// No channel takes the next major from these feeds unless its row is
+    /// marked for everyone, so one published too early, or by mistake, moves
+    /// nobody. The Diri 2 beta channel gets its rows from a feed of its own.
     pub fn for_channel(mut self, channel: UpdateChannel) -> Self {
-        if channel == UpdateChannel::Stable {
+        self.releases
+            .retain(|release| release.everyone || !release.is_successor());
+        if channel != UpdateChannel::Nightly {
             self.releases.retain(|release| {
                 !release
                     .parsed_version()

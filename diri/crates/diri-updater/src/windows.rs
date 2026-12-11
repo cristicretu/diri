@@ -129,6 +129,7 @@ pub fn running_config(current: &str) -> Result<UpdaterConfig> {
         nightly_feed_url: feed_url.clone(),
         feed_url,
         feed_v2_url: None,
+        diri2_beta_feed_url: None,
         architecture: crate::bundle::Architecture::of_this_machine(),
         releases_host: crate::RELEASES_HOST.to_owned(),
         mirror: None,

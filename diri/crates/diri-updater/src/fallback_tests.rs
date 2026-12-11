@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-const TAG: &str = "v9.9.9";
-const FILE: &str = "diri-9.9.9-universal.zip";
+const TAG: &str = "v1.9.9";
+const FILE: &str = "diri-1.9.9-universal.zip";
 const ARCHIVE: &[u8] = b"pretend this is a notarized diri.app, zipped";
 
 /// An HTTPS server for the files under its root.
@@ -141,7 +141,7 @@ fn feed_json(release_url: &str) -> String {
     serde_json::json!({
         "feed_version": 1,
         "releases": [{
-            "version": "9.9.9",
+            "version": "1.9.9",
             "url": release_url,
             "size": ARCHIVE.len(),
             "sha256": sha256(ARCHIVE),
@@ -186,6 +186,7 @@ fn fixture(github: &str, feed: &str, archive: &[u8]) -> Fixture {
         nightly_feed_url: format!(
             "https://{github}/cristicretu/diri/releases/download/nightly/appcast.json"
         ),
+        diri2_beta_feed_url: None,
         releases_host: github.to_owned(),
         mirror: Some(Mirror::new(&mirror.host).expect("mirror host")),
         current_version: Version::new(0, 1, 0),
@@ -222,8 +223,8 @@ fn check_from_mirror(github: &str, expected_github_error: &'static str) -> Fixtu
         .updater
         .check(None)
         .expect("the mirror answers the check")
-        .expect("9.9.9 is offered");
-    assert_eq!(release.version, "9.9.9");
+        .expect("1.9.9 is offered");
+    assert_eq!(release.version, "1.9.9");
     assert_eq!(
         fixture.updater.take_source(),
         Some(SourceReport {
@@ -372,6 +373,7 @@ fn a_mirror_feed_cannot_point_downloads_at_another_host() {
             feed_v2_url: None,
             architecture: bundle::Architecture::Arm64,
             nightly_feed_url: format!("https://{REFUSING_HOST}/nightly/appcast.json"),
+            diri2_beta_feed_url: None,
             releases_host: REFUSING_HOST.to_owned(),
             mirror: Some(Mirror::new(&mirror.host).expect("host")),
             current_version: Version::new(0, 1, 0),
@@ -446,6 +448,7 @@ const REPO: &str = "cristicretu/diri/releases";
 const V1: &str = "latest/download/appcast.json";
 const V2: &str = "download/updates/appcast-v2.json";
 const NIGHTLY: &str = "download/nightly/appcast.json";
+const BETA: &str = "download/updates/appcast-diri2-beta.json";
 
 struct GitHub {
     root: tempfile::TempDir,
@@ -457,7 +460,7 @@ impl GitHub {
         let root = tempfile::tempdir().expect("root");
         let server = TlsServer::start_as(root.path(), "-HTTP");
         let github = Self { root, server };
-        for feed in [V1, V2, NIGHTLY] {
+        for feed in [V1, V2, NIGHTLY, BETA] {
             github.serve(feed, 404, b"");
         }
         github
@@ -490,6 +493,11 @@ impl GitHub {
                     "size": 1,
                     "sha256": "0".repeat(64),
                 });
+                // A leading "+" marks the row as out for everyone.
+                if let Some(version) = version.strip_prefix('+') {
+                    row["version"] = serde_json::json!(version);
+                    row["everyone"] = serde_json::json!(true);
+                }
                 if let Some(architectures) = architectures {
                     row["architectures"] = serde_json::json!(architectures);
                 }
@@ -506,6 +514,7 @@ impl GitHub {
             feed_v2_url: Some(self.url(V2)),
             architecture,
             nightly_feed_url: self.url(NIGHTLY),
+            diri2_beta_feed_url: Some(self.url(BETA)),
             releases_host: self.server.host.clone(),
             mirror: None,
             current_version: Version::parse(current).expect("version"),
@@ -550,7 +559,7 @@ fn the_second_feed_offers_each_cpu_what_it_can_run() {
     use bundle::Architecture::{Arm64, X86_64};
     let github = GitHub::new();
     github.feed(V1, &[("0.12.0", None)]);
-    github.feed(V2, &[("2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
+    github.feed(V2, &[("+2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
     assert_eq!(github.offer(Arm64, "0.12.0", Stable), (some("2.0.0"), None));
     assert_eq!(
         github.offer(X86_64, "0.12.0", Stable),
@@ -631,7 +640,7 @@ fn a_mirror_without_the_second_feed_still_serves_the_first() {
         Duration::from_millis(500),
     );
     let release = updater.check(None).expect("check").expect("offer");
-    assert_eq!(release.version, "9.9.9");
+    assert_eq!(release.version, "1.9.9");
 }
 
 #[test]
@@ -645,7 +654,7 @@ fn a_nightly_moves_to_a_newer_major_only_on_a_cpu_that_runs_it() {
     // No second feed yet: nightlies go on as they always have.
     assert_eq!(github.offer(Arm64, OLD, Nightly), (some(NEW), None));
 
-    github.feed(V2, &[("2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
+    github.feed(V2, &[("+2.0.0", ARM_ONLY), ("0.12.1", UNIVERSAL)]);
     assert_eq!(github.offer(Arm64, OLD, Nightly), (some("2.0.0"), None));
     assert_eq!(
         github.offer(X86_64, OLD, Nightly),
@@ -659,6 +668,64 @@ fn a_nightly_moves_to_a_newer_major_only_on_a_cpu_that_runs_it() {
     // The last nightly feed ends in a stable build, so nobody is left behind.
     github.feed(NIGHTLY, &[("0.12.1", UNIVERSAL), (NEW, None)]);
     assert_eq!(github.offer(X86_64, NEW, Nightly).0, some("0.12.1"));
+}
+
+/// The promise of the Diri 2 beta: only people who picked it are offered it.
+#[test]
+fn diri_2_is_offered_to_its_own_channel_and_nobody_else() {
+    use UpdateChannel::{Diri2Beta, Nightly, Stable};
+    use bundle::Architecture::{Arm64, X86_64};
+    const NIGHT: &str = "0.12.1-nightly.202612110417";
+    let github = GitHub::new();
+    github.feed(V1, &[("0.12.0", None)]);
+    github.feed(V2, &[("0.12.0", UNIVERSAL)]);
+    github.feed(NIGHTLY, &[(NIGHT, None)]);
+    let offered = |cpu, current, channel| github.offer(cpu, current, channel).0;
+
+    // Nothing published yet: the channel is the stable one.
+    assert_eq!(offered(Arm64, "0.12.0", Diri2Beta), None);
+    assert_eq!(offered(Arm64, "0.11.6", Diri2Beta), some("0.12.0"));
+
+    github.feed(BETA, &[("2.0.1", UNIVERSAL), ("2.0.0", ARM_ONLY)]);
+    assert_eq!(offered(Arm64, "0.12.0", Diri2Beta), some("2.0.1"));
+    assert_eq!(offered(X86_64, "0.12.0", Diri2Beta), some("2.0.1"));
+    for cpu in [Arm64, X86_64] {
+        assert_eq!(offered(cpu, "0.12.0", Stable), None);
+        assert_eq!(offered(cpu, NIGHT, Nightly), None);
+        let stable = github.updater(cpu, "0.12.0", Path::new("/nonexistent"));
+        let listed = stable.available_releases().expect("the version picker");
+        assert!(listed.iter().all(|release| !release.is_successor()));
+        assert!(stable.release("2.0.1").expect("lookup").is_none());
+    }
+
+    // The same rows put in the wrong feeds still move nobody.
+    github.feed(V1, &[("2.0.1", UNIVERSAL), ("0.12.0", None)]);
+    github.feed(V2, &[("2.0.1", UNIVERSAL), ("0.12.0", UNIVERSAL)]);
+    github.feed(NIGHTLY, &[("2.0.1", UNIVERSAL), (NIGHT, None)]);
+    assert_eq!(offered(Arm64, "0.12.0", Stable), None);
+    assert_eq!(offered(Arm64, NIGHT, Nightly), None);
+    github.serve(V2, 404, b"");
+    assert_eq!(offered(Arm64, "0.12.0", Stable), None);
+    github.feed(V1, &[("0.12.0", None)]);
+
+    // Only its own app comes from its feed, never a nightly or a Diri 1 build.
+    github.feed(
+        BETA,
+        &[("2.1.0-nightly.202612110417", None), ("0.99.0", None)],
+    );
+    assert_eq!(offered(Arm64, "0.12.0", Diri2Beta), None);
+
+    // Withdrawn.
+    github.serve(BETA, 200, br#"{"feed_version":1,"releases":[]}"#);
+    assert_eq!(offered(Arm64, "0.12.0", Diri2Beta), None);
+    // Unreachable is not "up to date".
+    github.serve(BETA, 503, b"");
+    let updater = github.updater(Arm64, "0.12.0", Path::new("/nonexistent"));
+    updater.set_channel(Diri2Beta);
+    assert!(matches!(
+        updater.check(None),
+        Err(UpdateError::Network { .. })
+    ));
 }
 
 /// A `.app` whose executable is called `executable`, ad-hoc signed. Never run
@@ -721,12 +788,18 @@ fn a_release_becomes_its_arm64_only_successor_end_to_end() {
         "minimum_system_version": "15.0",
         "architectures": ["arm64"],
     }]});
-    github.serve(V2, 200, feed.to_string().as_bytes());
+    github.serve(BETA, 200, feed.to_string().as_bytes());
 
     let intel = github.updater(bundle::Architecture::X86_64, "0.12.0", home.path());
+    intel.set_channel(UpdateChannel::Diri2Beta);
     assert!(intel.check(None).expect("check").is_none());
 
     let updater = github.updater(bundle::Architecture::Arm64, "0.12.0", home.path());
+    assert!(
+        updater.check(None).expect("check").is_none(),
+        "not asked for"
+    );
+    updater.set_channel(UpdateChannel::Diri2Beta);
     let release = updater.check(None).expect("check").expect("2.0.0");
     let archive = updater.download(&release, |_| {}).expect("download");
     let staged = install::unpack(&archive, &home.path().join("staged")).expect("unpack");

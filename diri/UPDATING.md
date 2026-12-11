@@ -75,13 +75,45 @@ else that reads `latest` (`appcast.json`, the Windows feed, the website's
 downloads, the Linux packages) still needs `latest` to be a 1.0 release:
 `release.sh` claims it explicitly with `--latest`.
 
-**Publishing a build of the successor app** (Apple silicon only):
+### Diri 2
 
-1. Tag `v<version>`, archive `diri-<anything>.zip` (the mirror serves no other
-   names), created with `gh release create … --latest=false`.
-2. Download the current `appcast-v2.json`, then
-   `scripts/appcast.py add-v2 appcast-v2.json --version 2.0.0 --zip <zip> --url <asset URL> --architectures arm64`.
-3. `gh release upload updates --clobber appcast-v2.json`.
+Diri 2 is another app, so reaching someone by mistake is worse than an
+ordinary bad update. From 0.12 on, every channel drops a row whose major
+version is 2 or higher, wherever it is listed, with two exceptions:
+
+| | Who is offered it | Where the row goes |
+|---|---|---|
+| **The beta** | people who picked **Diri 2 beta** | `appcast-diri2-beta.json`, on the `updates` prerelease |
+| **For everyone** | everyone on 0.12 or later whose CPU is listed | `appcast-v2.json`, marked `"everyone": true` |
+
+`appcast.json` never lists it: apps from before 0.12 know neither rule. The
+scripts refuse that.
+
+The Diri 2 beta channel is the stable one plus the beta feed. With no beta
+feed, or an empty one, it behaves exactly like Stable. The choice is spent when
+Diri 2 goes in: the channel is put back, so someone who returns to this app
+stays here until they pick the beta again.
+
+To offer a build to the pilot:
+
+1. Publish the archive on a prerelease: `gh release create odin-v2.0.0
+   --prerelease --latest=false <zip>`. Any tag works, since the mirror does not
+   serve this channel.
+2. `curl -fLO` the current `appcast-diri2-beta.json` from the `updates`
+   release; the first time there is none.
+3. `scripts/appcast.py add-beta appcast-diri2-beta.json --version 2.0.0 --zip
+   <zip> --url <asset URL> --architectures arm64,x86_64`
+4. `gh release upload updates --clobber appcast-diri2-beta.json`
+
+To stop offering it: `scripts/appcast.py withdraw-beta
+appcast-diri2-beta.json` (or `--version 2.0.0` for one build), then step 4
+again. It reaches no one new from then on. A Mac that already downloaded it
+still installs it when diri quits, unless its user changes the channel.
+
+To offer it to everyone later, tag `v<version>` (the mirror serves only those),
+archive `diri-<anything>.zip`, `--latest=false`, then `scripts/appcast.py
+add-v2 appcast-v2.json … --everyone` and `gh release upload updates --clobber
+appcast-v2.json`.
 
 The bundle must pass the checks in "Trust model" (same team, same bundle
 identifier, promised version), hold exactly one `.app`, and stay under 512 MB
@@ -166,6 +198,28 @@ one are swept at launch.
 If the app sits somewhere the user cannot write, the writability check fails
 *before* the download starts rather than after 50 MB.
 
+### Coming back from Diri 2
+
+Diri 2 never edits this app's state. It leaves `~/.diri-odin/hand-back.json`
+each time it stops: the sessions it started or carried on, and which of this
+app's schedules were turned off there. The Engine takes it in once, at boot,
+unless Diri 2 is still running (`diri_proto::hand_back`,
+`diri-engine/src/hand_back.rs`):
+
+- A session started there becomes a stopped record that resumes its
+  conversation. One that was carried on there keeps its record and gets the
+  newer conversation id. A running session is never touched, and nothing is
+  deleted.
+- A schedule Diri 2 turned off carries its mark, and only marked ones are
+  turned back on, from their next time onwards.
+- `diri2-hand-back.json` beside `state.json` records what was taken in. It is
+  written last, so an interrupted import is simply repeated. A handed-back
+  session that was deleted here stays deleted.
+
+The app restarts a running Engine for this, as it does after an update.
+Development builds, and Engines with `DIRIJOR_APP_SUPPORT` set, look only
+where `DIRI2_STATE_DIR` says.
+
 ## Nightly channel
 
 Every stable release used to be whatever was on `main` that day. Bugs reached
@@ -191,8 +245,10 @@ is promoted, the next one is `0.9.5-nightly.*`, which already contains it.
 Switching to Stable offers `0.9.4`, because it outranks every `0.9.4-nightly.*`.
 Before a newer stable exists, you stay on your nightly unless you pick an older
 version in the version picker.
+
 **The next major version.** A nightly also looks at `appcast-v2.json`, but only
-for releases of a newer major version than its own, and only ones its CPU runs.
+for releases of a newer major version than its own that are marked for
+everyone, and only ones its CPU runs.
 That is how a nightly user on Apple silicon reaches the successor app; from
 there they follow that app's updates. An Intel nightly stays on nightlies.
 Before nightlies stop for good, put the newest stable row from `appcast.json`

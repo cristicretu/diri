@@ -71,6 +71,15 @@ pub const FEED_V2_URL: &str =
 /// builds that predate channels) cannot see it.
 pub const NIGHTLY_FEED_URL: &str =
     "https://github.com/cristicretu/diri/releases/download/nightly/appcast.json";
+/// The "Diri 2 beta" channel's feed: what people who picked that channel are
+/// offered on top of the stable feed. A file of its own, so a row in it cannot
+/// reach anyone who did not, whatever version they run. Never mirrored.
+pub const DIRI2_BETA_FEED_URL: &str =
+    "https://github.com/cristicretu/diri/releases/download/updates/appcast-diri2-beta.json";
+/// The first major version that is a different app, not an update of this one.
+/// Only [`UpdateChannel::Diri2Beta`] is offered it, until a row says it is for
+/// everyone ([`Release::everyone`]).
+pub const SUCCESSOR_MAJOR: u32 = 2;
 /// Canonical release metadata. The update feed deliberately stays small and
 /// archive-focused; GitHub owns the human-written release body shown by the
 /// app's What's New page.
@@ -93,6 +102,7 @@ pub const MIRROR_ENV: &str = "DIRI_UPDATE_MIRROR";
 /// Stable reads the release feed (with the mirror as a fallback route).
 /// Nightly reads the nightly feed, GitHub only: `main` built every night,
 /// versioned `X.Y.Z-nightly.N` so a promoted `X.Y.Z` still reads as newer.
+/// Diri 2 beta reads the release feed and one of its own beside it.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -101,6 +111,8 @@ pub enum UpdateChannel {
     #[default]
     Stable,
     Nightly,
+    /// The stable feed plus the Diri 2 builds that are still being tried out.
+    Diri2Beta,
 }
 
 impl UpdateChannel {
@@ -118,6 +130,7 @@ impl UpdateChannel {
         match self {
             Self::Stable => "stable",
             Self::Nightly => "nightly",
+            Self::Diri2Beta => "diri2_beta",
         }
     }
 }
@@ -168,6 +181,9 @@ pub struct UpdaterConfig {
     pub architecture: bundle::Architecture,
     /// The nightly channel's feed. Never mirrored.
     pub nightly_feed_url: String,
+    /// What the Diri 2 beta channel reads on top of the stable feed. `None`
+    /// where Diri 2 does not run, which leaves that channel the stable one.
+    pub diri2_beta_feed_url: Option<String>,
     /// Host every archive URL in the feed must name; [`RELEASES_HOST`] outside
     /// tests.
     pub releases_host: String,
@@ -231,6 +247,11 @@ impl UpdaterConfig {
             nightly_feed_url: feed_override
                 .clone()
                 .unwrap_or_else(|| NIGHTLY_FEED_URL.to_owned()),
+            diri2_beta_feed_url: Some(
+                feed_override
+                    .clone()
+                    .unwrap_or_else(|| DIRI2_BETA_FEED_URL.to_owned()),
+            ),
             feed_url: feed_override.unwrap_or_else(|| DEFAULT_FEED_URL.to_owned()),
             releases_host: RELEASES_HOST.to_owned(),
             mirror,
@@ -287,8 +308,8 @@ pub struct Updater {
     /// The last feed came from the mirror, so GitHub was just unreachable:
     /// try the mirror first for the archive too.
     prefer_mirror: AtomicBool,
-    /// Following [`UpdateChannel::Nightly`]; switchable while running.
-    nightly: AtomicBool,
+    /// Switchable while running.
+    channel: Mutex<UpdateChannel>,
     /// See [`Updater::needs_apple_silicon`].
     needs_apple_silicon: Mutex<Option<String>>,
 }
@@ -305,31 +326,34 @@ impl Updater {
             hedge_after,
             last_source: Mutex::new(None),
             prefer_mirror: AtomicBool::new(false),
-            nightly: AtomicBool::new(false),
+            channel: Mutex::new(UpdateChannel::Stable),
             needs_apple_silicon: Mutex::new(None),
         }
     }
 
     pub fn channel(&self) -> UpdateChannel {
-        if self.nightly.load(Ordering::Relaxed) {
-            UpdateChannel::Nightly
-        } else {
-            UpdateChannel::Stable
-        }
+        *self
+            .channel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Switches the feed later checks read. Anything already found or staged
     /// is the caller's to drop.
     pub fn set_channel(&self, channel: UpdateChannel) {
-        self.nightly
-            .store(channel == UpdateChannel::Nightly, Ordering::Relaxed);
+        *self
+            .channel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = channel;
         self.prefer_mirror.store(false, Ordering::Relaxed);
     }
 
     /// The feed URL and fallback mirror for the current channel.
     fn feed_route(&self) -> (&str, Option<&Mirror>) {
         match self.channel() {
-            UpdateChannel::Stable => (&self.config.feed_url, self.config.mirror.as_ref()),
+            UpdateChannel::Stable | UpdateChannel::Diri2Beta => {
+                (&self.config.feed_url, self.config.mirror.as_ref())
+            }
             UpdateChannel::Nightly => (&self.config.nightly_feed_url, None),
         }
     }
@@ -366,7 +390,7 @@ impl Updater {
         let (feed_url, feed_mirror) = self.feed_route();
         let v2 = self.config.feed_v2_url.as_deref();
         let feed = match (channel, v2) {
-            (UpdateChannel::Stable, Some(v2)) => {
+            (UpdateChannel::Stable | UpdateChannel::Diri2Beta, Some(v2)) => {
                 let (feed, report) = self.fetch_route(v2, feed_mirror.map(Mirror::feed_v2_url));
                 // "Not there" from either route: not published yet, or a
                 // mirror that does not serve it yet. The old feed answers
@@ -390,7 +414,8 @@ impl Updater {
             && let Some(v2) = v2
         {
             // Nightlies only lead up to releases of their own major version,
-            // so a newer major would otherwise never reach this channel. Best
+            // so a newer major would otherwise never reach this channel.
+            // `for_channel` leaves only one that is out for everyone. Best
             // effort: the nightly feed alone is still a good answer.
             let later = self.http.fetch_text_once(v2).ok();
             if let Some(later) = later.and_then(|body| Feed::parse(&body).ok()) {
@@ -406,6 +431,33 @@ impl Updater {
                                 .is_some_and(|version| version.major > major)
                         }),
                 );
+            }
+        }
+        if channel == UpdateChannel::Diri2Beta
+            && let Some(url) = self.config.diri2_beta_feed_url.as_deref()
+        {
+            // Nothing published, or withdrawn, leaves the stable feed. Any
+            // other failure is reported: "up to date" would not be true.
+            match self.http.fetch_text(url) {
+                Ok(body) => {
+                    let beta =
+                        Feed::parse(&body).map_err(|error| UpdateError::Feed(error.to_string()))?;
+                    feed.releases.extend(
+                        beta.releases
+                            .into_iter()
+                            .filter(Release::is_successor)
+                            .filter(|release| {
+                                !release
+                                    .parsed_version()
+                                    .is_some_and(|version| version.is_nightly())
+                            }),
+                    );
+                }
+                Err(UpdateError::Network {
+                    failure: NetworkFailure::NotFound,
+                    ..
+                }) => {}
+                Err(error) => return Err(error),
             }
         }
         let architecture = self.config.architecture;
@@ -706,6 +758,7 @@ mod tests {
             feed_v2_url: Some(FEED_V2_URL.to_owned()),
             architecture: bundle::Architecture::Arm64,
             nightly_feed_url: NIGHTLY_FEED_URL.to_owned(),
+            diri2_beta_feed_url: Some(DIRI2_BETA_FEED_URL.to_owned()),
             releases_host: RELEASES_HOST.to_owned(),
             mirror: Some(Mirror::default()),
             current_version: Version::new(0, 4, 2),
@@ -876,6 +929,8 @@ mod tests {
         assert!(DEFAULT_FEED_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
         assert!(NIGHTLY_FEED_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
         assert!(FEED_V2_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
+        assert!(DIRI2_BETA_FEED_URL.starts_with(&format!("https://{RELEASES_HOST}/")));
+        assert!(!DIRI2_BETA_FEED_URL.contains("/latest/"));
         // Two release lines publish here; `latest` follows whichever was last.
         assert!(!FEED_V2_URL.contains("/latest/"));
     }

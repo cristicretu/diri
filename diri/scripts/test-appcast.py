@@ -66,8 +66,11 @@ with tempfile.TemporaryDirectory() as directory:
         feed(first, row("0.12.0"), row("0.11.6", architectures=architectures))
         refused("0.11.6 is for", "check-v1", first, "--zip", universal)
     odin = {**row("2.0.0"), "url": f"{BASE}/v2.0.0/diri-2.0.0-arm64.zip"}
-    feed(first, odin, row("0.12.0"))
+    feed(first, {**odin, "version": "0.12.1"}, row("0.12.0"))
     refused("not a universal archive", "check-v1", first, "--zip", universal)
+    # Not even a universal one: those apps know no channel that would stop it.
+    feed(first, row("2.0.0"), row("0.12.0"))
+    refused("2.0.0 is Diri 2", "check-v1", first, "--zip", universal)
     feed(first, row("0.11.6"))
     refused("does not list", "check-v1", first, "--zip", universal)
     feed(first, row("0.12.0"))
@@ -86,9 +89,12 @@ with tempfile.TemporaryDirectory() as directory:
     assert all(r["architectures"] == ["arm64", "x86_64"] for r in json.loads(second.read_text())["releases"])
     arm = archive("diri-2.0.0-arm64.zip", **{"MacOS__diri-odin": macho(ARM64)})
     add = ["add-v2", second, "--version", "2.0.0", "--zip", arm, "--url", odin["url"], "--architectures"]
-    ok(*add, "arm64")
-    refused("no x86_64 code", *add, "arm64,x86_64")
-    refused("release asset", *add, "arm64", "--url", "https://example.test/diri-2.0.0.zip")
+    refused("use add-beta", *add, "arm64")
+    assert versions() == ["0.12.0", "0.11.6"]
+    ok(*add, "arm64", "--everyone")
+    assert json.loads(second.read_text())["releases"][0]["everyone"] is True
+    refused("no x86_64 code", *add, "arm64,x86_64", "--everyone")
+    refused("release asset", *add, "arm64", "--everyone", "--url", "https://example.test/diri-2.0.0.zip")
     assert json.loads(second.read_text())["releases"][0]["size"] == arm.stat().st_size
 
     # Later 1.0 releases neither drop the successor nor are dropped by it.
@@ -96,12 +102,37 @@ with tempfile.TemporaryDirectory() as directory:
     ok("sync-v2", second, first)
     assert versions() == ["2.0.0", "0.12.7", "0.12.6", "0.12.5", "0.12.4", "0.12.3"]
     for patch in range(1, 7):
-        ok(*add, "arm64", "--version", f"2.0.{patch}")
+        ok(*add, "arm64", "--everyone", "--version", f"2.0.{patch}")
     assert versions()[:5] == ["2.0.6", "2.0.5", "2.0.4", "2.0.3", "2.0.2"]
     assert "0.12.3" in versions()
     feed(first, row("2.0.6"))
     refused("both feeds", "sync-v2", second, first)
     second.write_text("{")
     refused("did not parse", "sync-v2", second, first)
+
+    # The beta feed starts from nothing, holds Diri 2 only, and can be emptied.
+    beta = root / "appcast-diri2-beta.json"
+    pilot = archive("diri-2.0.0-universal.zip", MacOS__diri=both)
+    url = f"{BASE}/odin-v2.0.0/diri-2.0.0-universal.zip"
+
+    def add_beta(version, *more):
+        return ["add-beta", beta, "--version", version, "--zip", pilot, "--url", url,
+                "--architectures", "arm64,x86_64", *more]
+
+    offered = lambda: [release["version"] for release in json.loads(beta.read_text())["releases"]]
+    refused("is not Diri 2", *add_beta("0.12.1"))
+    refused("release asset", *add_beta("2.0.0", "--url", "https://example.test/diri-2.0.0.zip"))
+    assert not beta.exists()
+    ok(*add_beta("2.0.0"))
+    ok(*add_beta("2.0.1"))
+    ok(*add_beta("2.0.1"))
+    assert offered() == ["2.0.1", "2.0.0"]
+    refused("does not offer", "withdraw-beta", beta, "--version", "2.0.9")
+    ok("withdraw-beta", beta, "--version", "2.0.1")
+    assert offered() == ["2.0.0"]
+    ok("withdraw-beta", beta)
+    assert offered() == []
+    ok(*add_beta("2.0.2"))
+    assert offered() == ["2.0.2"]
 
 print("appcast regression test passed")

@@ -130,6 +130,8 @@
   "settings.updates.automatic_detail": "Download verified GitHub releases and install when diri quits.",
   "settings.updates.channel": "Update channel",
   "settings.updates.channel_detail": "Nightly builds ship main every night and may be broken.",
+  "settings.updates.channel_detail_diri2": "Nightly builds may be broken. Diri 2 beta replaces diri with the new app; you can go back.",
+  "settings.updates.channel_diri2": "Diri 2 beta",
   "settings.updates.channel_nightly": "Nightly",
   "settings.updates.channel_stable": "Stable",
   "settings.updates.check_now": "Check Now",

@@ -9,7 +9,15 @@ appcast.py sync-v2 appcast-v2.json appcast.json
     second's own rows. Creates the second feed if it does not exist.
 appcast.py add-v2 appcast-v2.json --version X --zip FILE --url URL
            --architectures arm64 [--minimum-system 15.0] [--published DATE]
-    Adds one build to the second feed only.
+           [--everyone]
+    Adds one build to the second feed only. Diri 2 is another app: it needs
+    --everyone, which offers it to every Mac on the stable and nightly channels.
+appcast.py add-beta appcast-diri2-beta.json --version 2.Y.Z --zip FILE --url URL
+           --architectures arm64,x86_64 [--minimum-system 15.0] [--published DATE]
+    Offers a Diri 2 build to people who picked the "Diri 2 beta" channel, and
+    to nobody else. Creates the feed if it does not exist.
+appcast.py withdraw-beta appcast-diri2-beta.json [--version 2.Y.Z]
+    Stops offering that build, or all of them.
 """
 import argparse
 import datetime
@@ -27,6 +35,12 @@ CPU_NAMES = {0x0100000C: "arm64", 0x01000007: "x86_64"}
 # The shape the app's host pin and the update mirror both accept.
 ARCHIVE_URL = re.compile(
     r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/v\d+\.\d+\.\d+/diri-[\w.-]+\.zip"
+)
+
+
+SUCCESSOR_MAJOR = 2  # diri-updater's constant of the same name
+BETA_URL = re.compile(
+    r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/[\w.-]+/diri-[\w.-]+\.zip"
 )
 
 
@@ -99,6 +113,8 @@ def write_v2(path, rows):
 def check_v1(options):
     rows = load(options.feed)["releases"]
     for row in rows:
+        if version_key(row.get("version"))[0] >= SUCCESSOR_MAJOR:
+            fail(f"{options.feed}: {row.get('version')} is Diri 2; apps from before 0.12 would install it")
         listed = row.get("architectures")
         if listed is not None and not set(UNIVERSAL) <= set(listed):
             fail(f"{options.feed}: {row.get('version')} is for {listed} only; list it in appcast-v2.json")
@@ -126,15 +142,9 @@ def sync_v2(options):
     )
 
 
-def add_v2(options):
-    architectures = options.architectures.split(",")
-    if not set(architectures) <= set(UNIVERSAL):
-        fail(f"unknown architectures {options.architectures!r}")
-    if not ARCHIVE_URL.fullmatch(options.url):
-        fail(f"{options.url} is not a v<version>/diri-*.zip release asset; the app or the mirror would refuse it")
-    check_archive(options.zip, architectures)
+def make_row(options, architectures):
     data = options.zip.read_bytes()
-    row = {
+    return {
         "version": options.version,
         "url": options.url,
         "size": len(data),
@@ -143,6 +153,58 @@ def add_v2(options):
         "architectures": architectures,
         "published": options.published,
     }
+
+
+def load_beta(path):
+    """The beta feed's rows; a feed with none is one that was withdrawn."""
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text())["releases"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fail(f"{path} did not parse ({error})")
+
+
+def write_beta(path, rows):
+    rows.sort(key=lambda row: version_key(row.get("version")), reverse=True)
+    path.write_text(json.dumps({"feed_version": 1, "releases": rows[:KEEP]}, indent=2) + "\n")
+    print(f"    {path.name}: " + (", ".join(row["version"] for row in rows[:KEEP]) or "nothing is offered"))
+
+
+def add_beta(options):
+    architectures = options.architectures.split(",")
+    if not set(architectures) <= set(UNIVERSAL):
+        fail(f"unknown architectures {options.architectures!r}")
+    if version_key(options.version)[0] < SUCCESSOR_MAJOR:
+        fail(f"{options.version} is not Diri 2; 0.x builds reach this channel through the stable feed")
+    if not BETA_URL.fullmatch(options.url):
+        fail(f"{options.url} is not a diri-*.zip release asset")
+    check_archive(options.zip, architectures)
+    rows = [row for row in load_beta(options.feed) if row.get("version") != options.version]
+    write_beta(options.feed, rows + [make_row(options, architectures)])
+
+
+def withdraw_beta(options):
+    rows = load_beta(options.feed)
+    kept = [row for row in rows if options.version and row.get("version") != options.version]
+    if options.version and len(kept) == len(rows):
+        fail(f"{options.feed} does not offer {options.version}")
+    write_beta(options.feed, kept)
+
+
+def add_v2(options):
+    architectures = options.architectures.split(",")
+    if not set(architectures) <= set(UNIVERSAL):
+        fail(f"unknown architectures {options.architectures!r}")
+    if not ARCHIVE_URL.fullmatch(options.url):
+        fail(f"{options.url} is not a v<version>/diri-*.zip release asset; the app or the mirror would refuse it")
+    check_archive(options.zip, architectures)
+    successor = version_key(options.version)[0] >= SUCCESSOR_MAJOR
+    if successor and not options.everyone:
+        fail(f"{options.version} is Diri 2: use add-beta for the people trying it, or --everyone")
+    row = make_row(options, architectures)
+    if successor:
+        row["everyone"] = True
     rows = load(options.feed)["releases"]
     write_v2(options.feed, [r for r in rows if r.get("version") != options.version] + [row])
 
@@ -158,15 +220,22 @@ def main():
     sync.add_argument("feed", type=pathlib.Path)
     sync.add_argument("first", type=pathlib.Path)
     sync.set_defaults(run=sync_v2)
-    add = commands.add_parser("add-v2")
-    add.add_argument("feed", type=pathlib.Path)
-    add.add_argument("--version", required=True)
-    add.add_argument("--zip", type=pathlib.Path, required=True)
-    add.add_argument("--url", required=True)
-    add.add_argument("--architectures", required=True)
-    add.add_argument("--minimum-system", default="15.0")
-    add.add_argument("--published", default=datetime.date.today().isoformat())
-    add.set_defaults(run=add_v2)
+    for name, run in (("add-v2", add_v2), ("add-beta", add_beta)):
+        add = commands.add_parser(name)
+        add.add_argument("feed", type=pathlib.Path)
+        add.add_argument("--version", required=True)
+        add.add_argument("--zip", type=pathlib.Path, required=True)
+        add.add_argument("--url", required=True)
+        add.add_argument("--architectures", required=True)
+        add.add_argument("--minimum-system", default="15.0")
+        add.add_argument("--published", default=datetime.date.today().isoformat())
+        if run is add_v2:
+            add.add_argument("--everyone", action="store_true")
+        add.set_defaults(run=run)
+    withdraw = commands.add_parser("withdraw-beta")
+    withdraw.add_argument("feed", type=pathlib.Path)
+    withdraw.add_argument("--version")
+    withdraw.set_defaults(run=withdraw_beta)
     options = parser.parse_args()
     options.run(options)
 

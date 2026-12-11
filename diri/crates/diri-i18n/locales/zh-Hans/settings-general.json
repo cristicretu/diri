@@ -130,6 +130,8 @@
   "settings.updates.automatic_detail": "下载经过验证的 GitHub 版本，并在 diri 退出时安装。",
   "settings.updates.channel": "更新渠道",
   "settings.updates.channel_detail": "Nightly 版本每晚发布 main 分支的最新代码，可能不稳定。",
+  "settings.updates.channel_detail_diri2": "Nightly 版本可能不稳定。Diri 2 测试版会用新版应用替换 diri，你可以随时换回。",
+  "settings.updates.channel_diri2": "Diri 2 测试版",
   "settings.updates.channel_nightly": "Nightly",
   "settings.updates.channel_stable": "稳定版",
   "settings.updates.check_now": "立即检查",
