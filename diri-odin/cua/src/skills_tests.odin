@@ -17,7 +17,9 @@ skills_test_call :: proc(ctx: ^Mcp_Context, tool: string, raw_args: string) -> (
 	if perr != .None do return "bad test json", true
 	obj := val.(json.Object)
 	payload, is_err = mcp_dispatch_tool(ctx, tool, obj, context.temp_allocator)
-	skills_observe_tool_call(ctx, tool, obj, payload, is_err)
+	if hint := skills_observe_tool_call(ctx, tool, obj, payload, is_err); len(hint) > 0 && !is_err {
+		payload = fmt.tprintf("%s\n%s", payload, hint)
+	}
 	return
 }
 
@@ -282,4 +284,99 @@ test_mcp_last_surface_fallback :: proc(t: ^testing.T) {
 	p, err := skills_test_call(&ctx, "cua_act", `{"actions":[{"op":"fill","role":"input","name":"Customer","text":"AutoSurface"}]}`)
 	testing.expect(t, !err, p)
 	testing.expect_value(t, reg.mocks[0].nodes[0].value, "AutoSurface")
+}
+
+@(test)
+test_web_origin_key_normalization :: proc(t: ^testing.T) {
+	bid1, disp1, ok1 := skills_web_origin_key("http://127.0.0.1:54321/issues?tab=open", context.temp_allocator)
+	testing.expect(t, ok1, "localhost with port should normalize")
+	testing.expect_value(t, bid1, "web.127.0.0.1")
+	testing.expect_value(t, disp1, "127.0.0.1")
+
+	bid2, disp2, ok2 := skills_web_origin_key("https://Linear.App/team/ops#top", context.temp_allocator)
+	testing.expect(t, ok2, "https url should normalize")
+	testing.expect_value(t, bid2, "web.linear.app")
+	testing.expect_value(t, disp2, "linear.app")
+
+	_, _, ok3 := skills_web_origin_key("not-a-url", context.temp_allocator)
+	testing.expect(t, !ok3, "non-url should fail")
+}
+
+@(test)
+test_passive_repetition_auto_detect_and_save :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("autodetect", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	// Run the same 3-step workflow twice with different inputs (outside `learn` mode).
+	p1, e1 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:inv","actions":[{"op":"fill","role":"input","name":"Customer","text":"Acme"},{"op":"fill","role":"input","name":"Amount","text":"100"},{"op":"click","role":"button","name":"Save"}]}`)
+	testing.expect(t, !e1, p1)
+
+	p2, e2 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:inv","actions":[{"op":"fill","role":"input","name":"Customer","text":"Globex"},{"op":"fill","role":"input","name":"Amount","text":"250"},{"op":"click","role":"button","name":"Save"}]}`)
+	testing.expect(t, !e2, p2)
+	testing.expect(t, strings.contains(p2, "skill_detected"), p2)
+
+	det, derr := skills_test_call(&ctx, "cua_skills", `{"action":"detected"}`)
+	testing.expect(t, !derr, det)
+	testing.expect(t, strings.contains(det, `"detected":true`), det)
+	testing.expect(t, strings.contains(det, `"name":"customer"`), det)
+	testing.expect(t, strings.contains(det, `"name":"amount"`), det)
+
+	sv, serr := skills_test_call(&ctx, "cua_skills", `{"action":"save_detected","name":"quick_invoice","verify":"none"}`)
+	testing.expect(t, !serr, sv)
+	testing.expect(t, strings.contains(sv, `"saved":true`), sv)
+
+	// Saving clears the active draft so it does not leak across apps.
+	det2, _ := skills_test_call(&ctx, "cua_skills", `{"action":"detected"}`)
+	testing.expect(t, strings.contains(det2, `"detected":false`), det2)
+
+	// Replay 2 brand-new items via the auto-learned skill!
+	run_p, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"quick_invoice","args_list":[{"customer":"Initech","amount":"420"},{"customer":"Umbrella","amount":"999"}]}`)
+	testing.expect(t, !rerr, run_p)
+	testing.expect(t, strings.contains(run_p, `"ok":true`), run_p)
+	testing.expect_value(t, reg.mocks[0].nodes[0].value, "Umbrella")
+	testing.expect_value(t, reg.mocks[0].nodes[1].value, "999")
+}
+
+@(test)
+test_passive_diff_inline_ref_resolution :: proc(t: ^testing.T) {
+	eng: Skill_Engine
+	defer skills_auto_destroy(&eng)
+
+	// Full snapshot
+	skills_passive_ingest_rows(&eng, "@e1 button \"New Issue\"\n@e2 textbox \"Title\"\n", false)
+	r1, l1, n1, ok1 := skills_passive_resolve_ref(&eng, "e1")
+	testing.expect(t, ok1 && r1 == "button" && l1 == "New Issue" && n1 == 0, "e1 should resolve")
+
+	// Diff removes @e2 and adds @e7 + inline [Cancel](@e13) [Create Issue](@e14)
+	skills_passive_ingest_rows(&eng, "+ @e7 textbox \"Title\"\n+ [Cancel](@e13) [Create Issue](@e14)\n- @e2 textbox \"Title\"\n", true)
+	r7, l7, n7, ok7 := skills_passive_resolve_ref(&eng, "e7")
+	testing.expect(t, ok7 && r7 == "textbox" && l7 == "Title" && n7 == 0, "e7 should have nth=0 after e2 removed")
+
+	_, l14, n14, ok14 := skills_passive_resolve_ref(&eng, "e14")
+	testing.expect(t, ok14 && l14 == "Create Issue" && n14 == 0, "inline [Create Issue](@e14) should resolve")
+}
+
+@(test)
+test_self_healing_semantic_match :: proc(t: ^testing.T) {
+	nodes := [3]Ui_Node{
+		{ref = 1, role = .Text_Field, label = "Target Date"},
+		{ref = 2, role = .Button, label = "Submit Issue"},
+		{ref = 3, role = .Button, label = "Cancel"},
+	}
+	snap := Ui_Snapshot{nodes = nodes[:]}
+
+	n1, ok1 := snapshot_find_semantic(&snap, "input", "Due Date", 0)
+	testing.expect(t, ok1 && n1 != nil && n1.ref == 1, "Due Date should self-heal to Target Date")
+
+	n2, ok2 := snapshot_find_semantic(&snap, "button", "Create Issue", 0)
+	testing.expect(t, ok2 && n2 != nil && n2.ref == 2, "Create Issue should self-heal to Submit Issue")
 }

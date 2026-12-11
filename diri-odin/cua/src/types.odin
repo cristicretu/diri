@@ -239,6 +239,14 @@ Act_Drag :: struct {
 	x0, y0:      f32,
 	x1, y1:      f32,
 	duration_ms: u16,
+	from_ref:    u16,
+	from_sref:   string,
+	from_role:   string,
+	from_name:   string,
+	to_ref:      u16,
+	to_sref:     string,
+	to_role:     string,
+	to_name:     string,
 }
 
 Act_Hover :: struct {
@@ -260,6 +268,9 @@ Act_Select :: struct {
 	ref:  u16,
 	text: string,
 	sref: string,
+	role: string,
+	name: string,
+	nth:  int,
 }
 
 Act_Scroll_To :: struct {

@@ -20,7 +20,7 @@
 bool cua_window_bounds(uint32_t window_id, CGRect *out_rect); // macos_cua_shim.m
 
 #define CUA_LANES 16
-static const double kHideAfterDefault = 45.0; // stay steadily visible across multi-second LLM thinking gaps
+static const double kHideAfterDefault = 180.0; // stay steadily visible across multi-minute LLM thinking gaps
 static const double kFadeOut          = 0.22;
 
 static double overlay_hide_after_sec(void) {
@@ -100,13 +100,14 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @property (strong) CALayer      *cursor;   // pointer/caret + label; anchor (0,1) = hotspot
 @property (strong) CAShapeLayer *pointer;
 @property (strong) CAShapeLayer *caret;    // I-beam text caret (morphed in when typing/filling)
+@property (strong) CAShapeLayer *grab;     // Grabbing hand (morphed in when dragging/swiping)
 @property (strong) CALayer      *pill;
 @property (strong) CATextLayer  *pillText;
 @property (strong) CAShapeLayer *ripple;
 @property (strong) CAShapeLayer *outline;
 @property (assign) uint64_t      gen;
 @property (assign) BOOL          shown;
-@property (assign) BOOL          typingMode;
+@property (assign) int           cursorMode; // 0 = arrow, 1 = caret, 2 = grab
 @end
 @implementation CuaLane
 @end
@@ -158,6 +159,19 @@ static CGPathRef ibeam_path(void) {
     CGPathAddLineToPoint(p, NULL, -bw, cy + hh - sh);
     CGPathAddLineToPoint(p, NULL, -sw, cy + hh - sh);
     CGPathCloseSubpath(p);
+    return p;
+}
+
+// Compact grabbing-hand silhouette (16 x 16 pt) centered near hotspot in y-up space.
+static CGPathRef grab_path(void) {
+    const CGFloat ox = -6.0;
+    const CGFloat oy = CURSOR_BOX_H - 16.0;
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathAddRoundedRect(p, NULL, CGRectMake(ox + 2.5, oy + 1.0, 11.5, 9.5), 4.0, 4.0);
+    CGPathAddRoundedRect(p, NULL, CGRectMake(ox + 2.8, oy + 8.5, 2.5, 5.5), 1.2, 1.2);
+    CGPathAddRoundedRect(p, NULL, CGRectMake(ox + 5.7, oy + 9.2, 2.5, 6.2), 1.2, 1.2);
+    CGPathAddRoundedRect(p, NULL, CGRectMake(ox + 8.6, oy + 8.8, 2.5, 5.8), 1.2, 1.2);
+    CGPathAddRoundedRect(p, NULL, CGRectMake(ox + 11.4, oy + 7.6, 2.3, 4.8), 1.1, 1.1);
     return p;
 }
 
@@ -377,6 +391,24 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     caret.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
     [cursor addSublayer:caret];
 
+    CAShapeLayer *grab = [CAShapeLayer layer];
+    grab.bounds = CGRectMake(0, 0, 20, CURSOR_BOX_H);
+    grab.anchorPoint = CGPointMake(0, 1);
+    grab.position = CGPointMake(0, CURSOR_BOX_H);
+    CGPathRef gp = grab_path();
+    grab.path = gp;
+    CGPathRelease(gp);
+    grab.strokeColor = CGColorGetConstantColor(kCGColorWhite);
+    grab.lineWidth = 1.2;
+    grab.lineJoin = kCALineJoinRound;
+    grab.shadowColor = CGColorGetConstantColor(kCGColorBlack);
+    grab.shadowOpacity = 0.28f;
+    grab.shadowRadius = 1.8;
+    grab.shadowOffset = CGSizeMake(0, -1);
+    grab.opacity = 0;
+    grab.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
+    [cursor addSublayer:grab];
+
     CALayer *pill = [CALayer layer];
     pill.frame = CGRectMake(12, CURSOR_BOX_H - 34, 60, 16); // 18 pt below the hotspot
     pill.cornerRadius = 4.0;
@@ -399,6 +431,7 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     lane.cursor = cursor;
     lane.pointer = ptr;
     lane.caret = caret;
+    lane.grab = grab;
     lane.pill = pill;
     lane.pillText = txt;
     lane.ripple = ripple;
@@ -408,6 +441,7 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
 static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
     lane.pointer.fillColor = rgba_color(rgba, 1.0);
     lane.caret.fillColor = rgba_color(rgba, 1.0);
+    lane.grab.fillColor = rgba_color(rgba, 1.0);
     lane.trail.strokeColor = rgba_color(rgba, 0.36);
     lane.ripple.strokeColor = rgba_color(rgba, 1.0);
     lane.outline.strokeColor = rgba_color(rgba, 0.85);
@@ -501,82 +535,55 @@ static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
     });
 }
 
-// Smoothly morphs between pointer arrow and native-style I-beam text caret.
-static void lane_apply_morph(CuaLane *lane, bool want_typing, double delay, bool reduce_motion) {
+// Smoothly morphs between Arrow (0), I-beam Caret (1), and Grabbing Hand (2).
+static void lane_set_shape_vis(CAShapeLayer *layer, bool show, double t0, double dur, CAMediaTimingFunction *ease) {
+    CGFloat want_op = show ? 1.0f : 0.0f;
+    CGFloat from_sc = show ? 0.60f : 1.0f;
+    CGFloat to_sc   = show ? 1.0f  : 0.60f;
+    if ((show && layer.opacity > 0.9f) || (!show && layer.opacity < 0.05f)) return;
+    CABasicAnimation *ao = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    ao.fromValue = @(layer.opacity); ao.toValue = @(want_op);
+    ao.duration = dur; ao.beginTime = t0; ao.timingFunction = ease; ao.fillMode = kCAFillModeBackwards;
+    CABasicAnimation *as = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    as.fromValue = @(from_sc); as.toValue = @(to_sc);
+    as.duration = dur; as.beginTime = t0; as.timingFunction = ease; as.fillMode = kCAFillModeBackwards;
+    layer.opacity = want_op;
+    layer.transform = show ? CATransform3DIdentity : CATransform3DMakeScale(0.60, 0.60, 1.0);
+    [layer addAnimation:ao forKey:@"morphOp"];
+    [layer addAnimation:as forKey:@"morphSc"];
+}
+
+static void lane_apply_morph(CuaLane *lane, int want_mode, double delay, bool reduce_motion) {
     CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
-    double dur = reduce_motion ? 0.01 : 0.17;
+    double dur = reduce_motion ? 0.01 : 0.16;
     double t0 = CACurrentMediaTime() + delay;
 
-    if (want_typing) {
-        if (!lane.typingMode) {
-            lane.typingMode = YES;
-            // Arrow scales down and fades out as cursor settles into text input.
-            CABasicAnimation *po = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            po.fromValue = @(lane.pointer.opacity); po.toValue = @0;
-            po.duration = dur; po.beginTime = t0; po.timingFunction = ease; po.fillMode = kCAFillModeBackwards;
-            CABasicAnimation *ps = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            ps.fromValue = @1.0; ps.toValue = @0.55;
-            ps.duration = dur; ps.beginTime = t0; ps.timingFunction = ease; ps.fillMode = kCAFillModeBackwards;
-            lane.pointer.opacity = 0;
-            lane.pointer.transform = CATransform3DMakeScale(0.55, 0.55, 1.0);
-            [lane.pointer addAnimation:po forKey:@"morphOutOp"];
-            [lane.pointer addAnimation:ps forKey:@"morphOutSc"];
-
-            // I-beam caret scales up and fades in smoothly.
-            CABasicAnimation *co = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            co.fromValue = @0; co.toValue = @1;
-            co.duration = dur; co.beginTime = t0; co.timingFunction = ease; co.fillMode = kCAFillModeBackwards;
-            CABasicAnimation *cs = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            cs.fromValue = @0.65; cs.toValue = @1.0;
-            cs.duration = dur; cs.beginTime = t0; cs.timingFunction = ease; cs.fillMode = kCAFillModeBackwards;
-            lane.caret.opacity = 1;
-            lane.caret.transform = CATransform3DIdentity;
-            [lane.caret addAnimation:co forKey:@"morphInOp"];
-            [lane.caret addAnimation:cs forKey:@"morphInSc"];
-        }
-        // Subtle native-style text caret blink while typing/editing in the field.
-        if (!reduce_motion) {
-            [lane.caret removeAnimationForKey:@"blink"];
-            CABasicAnimation *bl = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            bl.fromValue = @1.0;
-            bl.toValue = @0.30;
-            bl.duration = 0.52;
-            bl.autoreverses = YES;
-            bl.repeatCount = HUGE_VALF;
-            bl.beginTime = t0 + dur + 0.08;
-            bl.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [lane.caret addAnimation:bl forKey:@"blink"];
-        }
-    } else if (lane.typingMode) {
-        lane.typingMode = NO;
+    if (want_mode != lane.cursorMode) {
+        lane.cursorMode = want_mode;
+        lane_set_shape_vis(lane.pointer, want_mode == 0, t0, dur, ease);
+        lane_set_shape_vis(lane.caret,   want_mode == 1, t0, dur, ease);
+        lane_set_shape_vis(lane.grab,    want_mode == 2, t0, dur, ease);
+    }
+    if (want_mode == 1 && !reduce_motion) {
         [lane.caret removeAnimationForKey:@"blink"];
-        CABasicAnimation *co = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        co.fromValue = @(lane.caret.opacity); co.toValue = @0;
-        co.duration = dur; co.timingFunction = ease;
-        CABasicAnimation *cs = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        cs.fromValue = @1.0; cs.toValue = @0.65;
-        cs.duration = dur; cs.timingFunction = ease;
-        lane.caret.opacity = 0;
-        lane.caret.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
-        [lane.caret addAnimation:co forKey:@"morphOutOp"];
-        [lane.caret addAnimation:cs forKey:@"morphOutSc"];
-
-        CABasicAnimation *po = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        po.fromValue = @0; po.toValue = @1;
-        po.duration = dur; po.timingFunction = ease;
-        CABasicAnimation *ps = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        ps.fromValue = @0.55; ps.toValue = @1.0;
-        ps.duration = dur; ps.timingFunction = ease;
-        lane.pointer.opacity = 1;
-        lane.pointer.transform = CATransform3DIdentity;
-        [lane.pointer addAnimation:po forKey:@"morphInOp"];
-        [lane.pointer addAnimation:ps forKey:@"morphInSc"];
+        CABasicAnimation *bl = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        bl.fromValue = @1.0;
+        bl.toValue = @0.30;
+        bl.duration = 0.52;
+        bl.autoreverses = YES;
+        bl.repeatCount = HUGE_VALF;
+        bl.beginTime = t0 + dur + 0.08;
+        bl.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [lane.caret addAnimation:bl forKey:@"blink"];
+    } else {
+        [lane.caret removeAnimationForKey:@"blink"];
     }
 }
 
 static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize size, bool fresh, bool reduce_motion) {
     CGPoint dst = flip_pt(CGPointMake(ev->norm_x * size.width, ev->norm_y * size.height), size.height);
-    bool is_typing = (ev->kind == CUA_MOTION_FILL);
+    int want_mode = (ev->kind == CUA_MOTION_FILL) ? 1 : ((ev->kind == CUA_MOTION_DRAG || ev->kind == CUA_MOTION_SWIPE) ? 2 : 0);
+    bool is_typing = (want_mode == 1);
     bool clicky = (ev->kind == CUA_MOTION_CLICK || ev->kind == CUA_MOTION_FILL);
     double impact_delay = 0.0;
 
@@ -624,8 +631,8 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
         }
     }
     lane.cursor.opacity = 1;
-    // Morph immediately back to arrow on lift-off for moves/clicks, or morph into I-beam caret on arrival for fill/key!
-    lane_apply_morph(lane, is_typing, is_typing ? impact_delay : 0.0, reduce_motion);
+    // Morph immediately back to arrow on lift-off for moves/clicks, I-beam on arrival for fill, Grabbing Hand for drag!
+    lane_apply_morph(lane, want_mode, is_typing ? impact_delay : 0.0, reduce_motion);
 
     if (clicky) {
         double t_hit = CACurrentMediaTime() + impact_delay;

@@ -264,7 +264,9 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 			if raw, dec_err := base64.decode(img_b64, allocator = context.temp_allocator); dec_err == nil && len(raw) > 0 {
 				sync.mutex_lock(&r.mu)
 				pts := recorder_video_pts_ms(r)
-				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, r.cursor_x, r.cursor_y, click_ring, poster_c) {
+				// Browser screenshots already render the live DOM cursor (MinJerk arc + morph + highlight);
+				// pass (-1, -1) so the video encoder does not stamp a duplicate static cursor on top.
+				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
 					r.frames += 1
 				}
 				sync.mutex_unlock(&r.mu)
