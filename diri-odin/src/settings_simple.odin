@@ -16,7 +16,10 @@ settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
 	return pane.y + 96 + settings_content_shift(app.settings_tab) - (app.settings_tab == 0 ? app.settings_scroll.offset : 0)
 }
 
-// The part of the pane General's rows scroll in: all of it under the title.
+// Pages with a list that can outgrow the dialog: General (always allowed), Computer use (learned tasks).
+settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA}
+
+// The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {
 	return Rect{pane.x, pane.y + 60, pane.w, max(0, pane.h - 60)}
 }

@@ -352,7 +352,7 @@ App_State :: struct {
 	new_chat_group:     int,
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
-	settings_scroll:    Scroll_Area, // General, which grows with what is always allowed (settings_simple.odin)
+	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
 	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About
 	settings_select:    Settings_Select_Kind,
 	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
@@ -4655,7 +4655,7 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
 			}
-			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 0 {
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
 				g_vp := settings_general_vp(set_g.pane_r)
 				if rect_contains(g_vp, ev.x, ev.y) {
 					scroll_area_wheel(&g_app.settings_scroll, ev.dy, g_vp.h)
@@ -5394,9 +5394,9 @@ app_frame :: proc "c" (
 				case ID_SETTINGS_DIALOG:
 					if rect_contains(set_g.close_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
-					} else if g_app.settings_tab == 0 && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+					} else if settings_tab_scrolls(g_app.settings_tab) && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
 						// The title: rows scrolled under it don't take the click.
-					} else if g_app.settings_tab == 0 && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+					} else if settings_tab_scrolls(g_app.settings_tab) && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
 						set_g = compute_settings_geom(&g_app, width, height)
 					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
 						update_row_press(&g_app) // update_row.odin
@@ -5451,6 +5451,7 @@ app_frame :: proc "c" (
 						if !clicked_sel {
 							for ni in 0 ..< SETTINGS_TAB_COUNT {
 								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
+									if ni != g_app.settings_tab do g_app.settings_scroll.offset = 0
 									g_app.settings_tab = ni
 									if ni == 3 && g_app.client.connected {
 										_ = daemon_client_events_fetch(&g_app.client)
@@ -7303,7 +7304,7 @@ app_frame :: proc "c" (
 				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
 				g_app.settings_update_btn_r = {}
-				cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // cua_settings.odin
+				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
 			} else if g_app.settings_tab == 4 {
 				g_app.settings_update_btn_r = {}
 				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin

@@ -171,6 +171,13 @@ wl_render_main :: proc(out: string) -> int {
 	g_bext.browser_len = copy(g_bext.browser_buf[:], "Helium")
 	wl_r_settle()
 	wl_r_shot("settings-computer-use-ready")
+	for sk, i in ([][3]string{{"Weather", "check_city", "verified"}, {"Weather", "set_units", "broken"}, {"Linear", "file_an_issue", "verified"}, {"Linear", "close_cycle", "unverified"}}) {
+		append(&g_cua_skills_ui.items, Cua_Skill_Item{bundle_id = strings.clone(sk[0]), app_name = strings.clone(sk[0]), name = strings.clone(sk[1]), goal = strings.clone("Look up a city"), status = strings.clone(sk[2]), version = i + 1})
+	}
+	g_cua_skills_ui.has_scanned = true
+	g_cua_skills_ui.last_scan = time.tick_now()
+	_ = wl_r_frame(nil, 1.0 / 60)
+	wl_r_shot("settings-computer-use-learned")
 	// Phone access: off, the app's code, then a made-up pairing code.
 	g_app.settings_tab = SETTINGS_TAB_PHONE
 	wl_r_phone(`{"enabled":false,"state":"off","link":""}`)

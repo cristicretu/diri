@@ -937,6 +937,7 @@ computer_use_codex_cli_flags :: proc(
 	sock_path := "",
 	title := "",
 	agent_name := "Codex",
+	fast_worker := false,
 ) -> ([dynamic]string, bool) {
 	trimmed := strings.trim_space(binary_path)
 	if len(trimmed) == 0 do return nil, false
@@ -952,11 +953,12 @@ computer_use_codex_cli_flags :: proc(
 	cua_write_json_escaped(&env_sb, CUA_HOST_BUNDLE_ID)
 	label := strings.trim_space(title)
 	if len(label) > 40 do label = fmt.tprintf("%s…", label[:39])
-	extra_env := [4][2]string{
+	extra_env := [5][2]string{
 		{"DIRI_SESSION_ID", session_id},
 		{"DIRI_SOCKET", sock_path},
 		{"DIRI_CUA_LABEL", label},
 		{"DIRI_CUA_AGENT", agent_name},
+		{"DIRI_CUA_FAST_WORKER", fast_worker ? "1" : ""},
 	}
 	for kv in extra_env {
 		if len(kv[1]) == 0 do continue

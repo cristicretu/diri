@@ -163,22 +163,28 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	gidx := json_obj_int(obj, "group_idx", 0)
 	split := json_obj_str(obj, "split", "none")
 
+	req_effort_s := strings.to_lower(strings.trim_space(json_obj_str(obj, "effort", "")), context.temp_allocator)
+	req_effort, has_req_effort := effort_parse(req_effort_s)
+
 	// Targets, deduplicated, in mention order.
 	specs := make([dynamic]Model_Spec, 0, 4, context.temp_allocator)
-	add_target :: proc(specs: ^[dynamic]Model_Spec, q: string) {
+	add_target :: proc(specs: ^[dynamic]Model_Spec, q: string, has_eff: bool, eff: Effort_Level) {
 		if len(q) == 0 do return
 		spec, ok := mention_resolve_model(q)
 		if !ok do spec = model_spec_by_id(q)
+		if has_eff {
+			spec.effort = effort_clamp(spec, eff)
+		}
 		for s in specs do if s.id == spec.id do return
 		append(specs, spec)
 	}
 	first := json_obj_str(obj, "model_id", "")
 	if len(first) == 0 do first = json_obj_str(obj, "agent", "")
 	if len(first) == 0 do first = json_obj_str(obj, "target_model_id", "") // diri_tag_agent (mcp_diri.odin)
-	add_target(&specs, first)
+	add_target(&specs, first, has_req_effort, req_effort)
 	if av, ok := obj["agents"]; ok {
 		if arr, is_arr := av.(json.Array); is_arr {
-			for v in arr do if sv, is_s := v.(json.String); is_s do add_target(&specs, string(sv))
+			for v in arr do if sv, is_s := v.(json.String); is_s do add_target(&specs, string(sv), has_req_effort, req_effort)
 		}
 	}
 	if len(specs) == 0 do return

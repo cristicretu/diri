@@ -164,19 +164,27 @@ row :: proc(dl: ^Draw_List, x, y, w: f32, title, line, value, button: string, li
 	return
 }
 
-cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool) {
+cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
 	v := &g_cua_set
 	loc := app.locale
+	sa := &app.settings_scroll
+	vp := settings_general_vp(pane)
+	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
-	y := pane.y + 72
+	y := pane.y + 72 - sa.offset
 	v.install_r, v.ax_r, v.sr_r, v.browser_r = {}, {}, {}, {}
 
 	if button := settings_cua_action(app); len(button) > 0 {
 		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
 		if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, rgba_hex(0xEF4444)
 		v.install_r = row(dl, x, y, w, cstr(loc, .Helper), line, "", button, col, th, mx, my, live)
+		cua_skills_settings_hide()
 		return
 	}
+
+	old_clip := dl.clip
+	_ = clip_push(dl, vp)
+	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
 
 	opened := v.last_draw == {} || time.duration_seconds(time.tick_since(v.last_draw)) > 2.5
 	v.last_draw = time.tick_now()
@@ -203,6 +211,17 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	bext_poll(opened)
 	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
 	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
+	y += CUA_SET_PITCH
+
+	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
+	dl.fade = old_fade
+	dl.clip = old_clip
+	sa.content_h = end - vp.y + sa.offset
+	if over := max(0, sa.content_h - vp.h); sa.offset > over { // a task was removed, or the window grew
+		sa.offset = over
+		anim = true
+	}
+	return draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt) || anim
 }
 
 cua_settings_click :: proc(x, y: f32) -> bool {
@@ -213,7 +232,7 @@ cua_settings_click :: proc(x, y: f32) -> bool {
 	case hit(v.ax_r, x, y):      diri_os_allow_computer_use(0)
 	case hit(v.sr_r, x, y):      diri_os_allow_computer_use(1)
 	case hit(v.browser_r, x, y): if !g_bext.setting_up do bext_trigger_setup()
-	case:                        return false
+	case:                        return cua_skills_settings_click(x, y)
 	}
 	return true
 }
