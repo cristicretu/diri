@@ -1,15 +1,43 @@
-name: Odin on Linux and Windows
+name: Odin
 
 on:
   push:
-    branches: [odin/windows-linux]
+    branches: [main, feat/diri-odin, "odin/**"]
+    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
+  pull_request:
     paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: odin-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-macos-arm64-dev-2026-11.tar.gz
+          echo "fa10eee280c8786758e3ff0b8fdd9355e1c9447b1f0b8c72764e25ee4ebc3e22  /tmp/odin.tgz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/odin" && tar xzf /tmp/odin.tgz -C "$RUNNER_TEMP/odin" --strip-components=1
+          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+      - name: Build
+        run: DIRI_ARCHS=arm64 ./build.sh --release
+      - name: Tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" \
+            "-extra-linker-flags:-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -framework CoreMedia -framework CoreVideo -framework AVKit -lsqlite3"
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -41,7 +69,6 @@ jobs:
             diri-odin/build/linux/diri-odin
       - name: Tests
         if: ${{ !cancelled() }}
-        continue-on-error: true
         run: mkdir -p build/shots/linux && ./build_linux.sh --test > build/shots/linux/tests.log 2>&1 || { tail -80 build/shots/linux/tests.log; exit 1; }
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
