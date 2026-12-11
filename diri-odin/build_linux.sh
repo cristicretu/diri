@@ -16,7 +16,7 @@ tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}
 { echo 'static const char *const k_quad_shader ='; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' src/plat/quad.shader; echo ';'; } > "$out/quad_shader_src.h"
 
 cflags=(-std=gnu11 -O2 -g1 -ffunction-sections -Wall -Wextra -Wno-unused-function -I"$out" -I"$(odin root)/vendor/stb/src"
-    -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""
+    -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD="\"$tag\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""
     $(pkg-config --cflags freetype2 harfbuzz fontconfig))
 objs=()
 for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs}.c src/{daemon_posix,phone_posix}.c; do
