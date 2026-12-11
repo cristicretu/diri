@@ -1,12 +1,15 @@
 # Authoring agent manifests
 
+This page describes Diri 1.0, whose source is at the `v0.12.0` tag. For Diri 2, see
+[diri.sh/docs](https://diri.sh/docs/) and `diri-odin/src/terminal_manifests.odin`.
+
 An agent manifest is the data contract for launching a coding agent and reading
 its terminal state. A basic screen-driven integration needs no Rust code:
 declare the executable, then add small rules for working, idle, and needs-input
 screens.
 
-Use [Maki](../diri/crates/diri-engine/manifests/maki.json) as a compact
-screen-driven example. [Claude Code](../diri/crates/diri-engine/manifests/claude-code.json)
+Use [Maki](https://github.com/cristicretu/diri/blob/v0.12.0/diri/crates/diri-engine/manifests/maki.json) as a compact
+screen-driven example. [Claude Code](https://github.com/cristicretu/diri/blob/v0.12.0/diri/crates/diri-engine/manifests/claude-code.json)
 shows the advanced hooks-driven shape.
 
 ## Minimal screen-driven manifest
@@ -316,7 +319,7 @@ Never publish a full terminal transcript just to demonstrate one status row.
 ## Bundled manifests and user overrides
 
 Built-in manifests live in the canonical catalog at
-[`diri/crates/diri-engine/manifests/`](../diri/crates/diri-engine/manifests/).
+[`diri/crates/diri-engine/manifests/`](https://github.com/cristicretu/diri/tree/v0.12.0/diri/crates/diri-engine/manifests).
 Add one JSON file whose filename, top-level `id`, and `agent.id` agree. Treat the
 nearest working manifest as the compatibility reference rather than guessing.
 

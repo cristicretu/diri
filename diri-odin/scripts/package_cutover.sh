@@ -14,7 +14,8 @@
 #                                                          "Diri 2 beta" in Diri 1.0 are offered it
 #        scripts/package_cutover.sh <version> --everyone   everyone on 1.0 from 0.12 on
 # env:   DIRI1_APP            the 1.0 app to take bin/ from (default: the installed diri.app).
-#                             Read only; its signature, id and team are checked.
+#                             Read only; its signature, id and team are checked. This repo no
+#                             longer builds 1.0: use a published release (tag v0.12.0 or later).
 #        DIRI_CUTOVER_OUT     output dir (default dist/cutover-<version>)
 #        DIRI_ARCHS           default "arm64 x86_64"; "arm64" alone leaves Intel Macs on 1.0
 #        DIRI_BUILD_NUMBER    CFBundleVersion (default YYYYMMDD01). Must be above 1.0's, or
@@ -22,7 +23,6 @@
 #        NOTARIZE=1           submit to Apple. Off by default: without it 1.0's updater refuses
 #                             the app (Gatekeeper), which is what a rehearsal expects.
 #        DIRI_FEED_BASE       feed to add the row to (default: the published one)
-#        DIRI_APPCAST_PY      1.0's feed tool (default ../diri/scripts/appcast.py, from 0.12 on)
 #        SKIP_BUILD=1         reuse build/Diri Odin.app from an earlier run of this script
 #        SKIP_CHANNEL_CHECK=1 offline rehearsal: don't look at the published feeds
 set -euo pipefail
@@ -85,8 +85,7 @@ check_channels() {
     python3 -I scripts/check_release_channels.py --tag "${TAG}" --asset "${BASE}.zip" --asset "${BASE}.dmg" "$@"
 }
 check_channels
-APPCAST_PY="${DIRI_APPCAST_PY:-../diri/scripts/appcast.py}"
-grep -q 'add-beta' "${APPCAST_PY}" 2>/dev/null || fail "no ${APPCAST_PY} with add-beta: it comes with 1.0's 0.12; or set DIRI_APPCAST_PY"
+APPCAST_PY=scripts/appcast.py
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
     DIRI_BUNDLE_ID="${BUNDLE_ID}" DIRI_VERSION="${VERSION}" DIRI_UPDATES=1 \
@@ -143,7 +142,8 @@ with zipfile.ZipFile(path) as archive:
 print(f"==> Zip passes 1.0's archive checks ({len(entries)} entries, {len(links)} links inside the bundle)")
 PY
 
-# 1.0's own tool writes the feed, so both release lines agree on it (diri/UPDATING.md, "Diri 2").
+# 1.0's own feed tool, moved here from 0.12, writes the feed, so both release lines agree on it
+# (docs/diri1-updater.md, "Diri 2").
 # It starts from the published one: earlier rows, and 1.0's own in appcast-v2.json, stay.
 URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip"
 if [[ -n "${DIRI_FEED_BASE:-}" ]]; then

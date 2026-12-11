@@ -34,8 +34,8 @@ mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" "${home}/tmp"
 odin build src -o:speed -define:DIRI_RELEASE=false -define:DIRI_WAVE_DEV=true -define:DIRI_BUILD_TAG=wavedev \
     -minimum-os-version:14.0 "-out:${bin}" \
     -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -lsqlite3"
-cp ../diri/assets/dev-Assets.car "${app}/Contents/Resources/Assets.car"
-cp ../diri/assets/dev-icon.icns "${app}/Contents/Resources/AppIcon.icns"
+cp assets/dev-Assets.car "${app}/Contents/Resources/Assets.car"
+cp assets/dev-icon.icns "${app}/Contents/Resources/AppIcon.icns"
 cat > "${app}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

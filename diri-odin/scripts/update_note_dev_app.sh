@@ -31,8 +31,8 @@ rm -rf "${home}" "${app}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${out}/diri-odin" "${app}/Contents/MacOS/diri-odin"
 cp -R build/host "${app}/Contents/Resources/host"
-cp ../diri/assets/dev-Assets.car "${app}/Contents/Resources/Assets.car"
-cp ../diri/assets/dev-icon.icns "${app}/Contents/Resources/AppIcon.icns"
+cp assets/dev-Assets.car "${app}/Contents/Resources/Assets.car"
+cp assets/dev-icon.icns "${app}/Contents/Resources/AppIcon.icns"
 cat > "${app}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

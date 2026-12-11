@@ -11,7 +11,8 @@ account or login is read. The feeds are local.
 usage: go_back_e2e.py DIRI1_APP PACKAGE [--only NAME] [--keep]
 DIRI1_APP  a signed Diri 1.0 (0.12 or later, the one that takes a hand-back). Copied, never run in place.
 PACKAGE    the output folder of scripts/package_cutover.sh, made with DIRI1_APP=<the same app>
-env: DIRI_UPDATER_SRC  checkout with that 1.0's updater (default: this one)
+env: DIRI_UPDATER_SRC  checkout with that 1.0's updater (default: tag v0.12.0, extracted by
+                       scripts/diri1_updater_src.sh; DIRI_UPDATER_REF picks another tag)
 """
 
 import hashlib
@@ -791,7 +792,7 @@ def main():
     if only:
         args.remove(only)
     one, package = (os.path.abspath(a) for a in args)
-    src = os.environ.get("DIRI_UPDATER_SRC", os.path.dirname(os.path.dirname(HERE)))
+    src = subprocess.check_output([HERE + "/diri1_updater_src.sh"], text=True).strip()
     build = "/private/tmp/gbk-harness"
     os.makedirs(build + "/src", exist_ok=True)
     shutil.copy(HERE + "/cutover_rehearsal/main.rs", build + "/src/main.rs")

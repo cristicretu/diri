@@ -1,6 +1,6 @@
 # Diri telemetry Worker
 
-Receives the batches Diri's Engine uploads (`diri/crates/diri-telemetry/src/upload.rs`), keeps them for 30 days, and answers the investigation queries `diri-debug` makes. The contract is `diri/TELEMETRY.md` (sections Record format, Upload, Worker).
+Receives the batches Diri uploads (Diri Odin: `diri-odin/src/analytics.odin`; Diri 1.0: `diri/crates/diri-telemetry/src/upload.rs` at the `v0.12.0` tag), keeps them for 30 days, and answers the investigation queries `diri-debug` makes. The contract is `telemetry/TELEMETRY.md` (sections Record format, Upload, Worker).
 
 It is a Cloudflare Worker with two storage bindings:
 
@@ -131,10 +131,9 @@ curl -s -H "Authorization: Bearer $DIRI_TELEMETRY_ADMIN_TOKEN" \
 
 ## Point the app at it
 
-The uploader resolves its endpoint in `diri/crates/diri-telemetry/src/upload.rs::endpoint()`:
+Diri Odin sends to `ANALYTICS_ENDPOINT` in `diri-odin/src/analytics.odin` (`https://telemetry.diri.sh`). Release builds send; dev builds only with `DIRI_TELEMETRY=1`. `DIRI_TELEMETRY_ENDPOINT` in the app's environment points any build elsewhere, and `DIRI_TELEMETRY=0` or `DO_NOT_TRACK=1` turns sending off.
 
-- **Release builds.** Either set `pub const DEFAULT_ENDPOINT: Option<&str> = Some("https://telemetry.diri.sh");` in `upload.rs`, or export `DIRI_TELEMETRY_ENDPOINT=https://telemetry.diri.sh` when building the release (`option_env!` reads it at compile time and it wins over the const).
-- **Run-time override.** Any build honours `DIRI_TELEMETRY_ENDPOINT` in the Engine's environment. `off` disables uploading. Debug builds upload only when this is set.
+Diri 1.0 resolved its endpoint in `diri/crates/diri-telemetry/src/upload.rs::endpoint()` (at the `v0.12.0` tag), with the same `DIRI_TELEMETRY_ENDPOINT` override.
 
 The endpoint is the origin only; the client appends `/v1/ingest`.
 

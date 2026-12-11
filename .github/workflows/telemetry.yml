@@ -1,8 +1,7 @@
 name: Telemetry
 
 # The ingest Worker, the diri-debug CLI and the update mirror Worker are
-# TypeScript and JavaScript beside the Rust workspace. Like the website they get their own
-# path-filtered workflow, so the Rust gate in ci.yml stays untouched.
+# TypeScript and JavaScript. Like the website they get their own path-filtered workflow.
 
 on:
   push:

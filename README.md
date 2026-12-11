@@ -18,7 +18,7 @@ the agents and accounts you already have.
 ## Install
 
 - **Diri 2.0 beta** (macOS 14 or newer): get the newest "Diri Odin" DMG from [Releases](https://github.com/cristicretu/diri/releases). It installs next to 1.0 and updates itself.
-- **Diri 1.0** (macOS 15 or newer): `brew install --cask diri`, or the [DMG](https://github.com/cristicretu/diri/releases/latest). On Ubuntu, see the [Linux guide](diri/LINUX.md).
+- **Diri 1.0** (macOS 15 or newer): `brew install --cask diri`, or the [DMG](https://github.com/cristicretu/diri/releases/latest). On Ubuntu, see the [Linux guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md).
 - **iPhone beta** (iOS 17 or newer): [TestFlight](https://testflight.apple.com/join/82BeaW5c)
 
 The pictures and the list below show 2.0. Version 1.0 has [its own docs](https://diri.sh/docs/1.0/).
@@ -58,8 +58,8 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 ## Build it
 
-- **Diri 2.0:** [`diri-odin/`](https://github.com/cristicretu/diri/tree/feat/diri-odin/diri-odin) on the `feat/diri-odin` branch, in Odin and Metal. Run `./build.sh` there.
-- **Diri 1.0:** [`diri/`](diri/), in Rust. Run `cargo run -p diri-app` there.
+- **Diri 2.0:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there (`./build_linux.sh` on Linux, `./build_windows.ps1` on Windows).
+- **Diri 1.0:** the Rust app was removed after 0.12.0. Its source is at the [`v0.12.0`](https://github.com/cristicretu/diri/tree/v0.12.0) tag.
 - **iPhone app:** [`ios/`](ios/), in Swift. See its [build steps](ios/README.md#build).
 - **Website:** [`website/`](website/). Run `npm run dev` there.
 

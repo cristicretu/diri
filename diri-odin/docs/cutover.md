@@ -95,7 +95,7 @@ The rules:
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
    there.
 4. For the general release only: Homebrew's `diri` cask takes any `vX.Y.Z` tag for a new 1.0 version, so it has to
-   stop doing that before the first `v2` tag exists (`diri/packaging/homebrew/README.md`, "When Odin
+   stop doing that before the first `v2` tag exists (`packaging/homebrew/README.md`, "When Odin
    takes over on Apple silicon", written when Odin was Apple silicon only: with one app for both, the
    cask needs no split by CPU).
 
@@ -218,7 +218,7 @@ What it does, in this order (`scripts/go-back-to-diri-1.sh`):
 
 **What 1.0 gets.** Odin never edits 1.0's state. It leaves `~/.diri-odin/hand-back.json`, also each time
 its daemon stops, and 1.0's Engine (0.12) takes it in once at its next start, before anything is
-shown (`src/hand_back.odin`, `diri-engine/src/hand_back.rs`, `diri/UPDATING.md`):
+shown (`src/hand_back.odin`, `diri-engine/src/hand_back.rs` at the `v0.12.0` tag, `docs/diri1-updater.md`):
 
 - A session started in Odin is listed in its folder, with its name, agent and conversation, and resumes
   there. Chats become terminal sessions with the same conversation.
@@ -283,8 +283,12 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 
 ### One command
 
-`scripts/rehearse_cutover.sh [<package folder>]` needs a checkout of 1.0 with the 0.12 updater
-(`DIRI_UPDATER_SRC`). It works on copies in scratch folders with a scratch home, opens no window
+`scripts/rehearse_cutover.sh [<package folder>]` builds 1.0's own updater (Rust, so it needs
+`cargo`) from the `v0.12.0` tag: `scripts/diri1_updater_src.sh` extracts that tag's `diri/` with
+`git archive` into a temp folder once (`git fetch --tags` first if the tag is missing).
+`DIRI_UPDATER_REF=<tag>` picks another 1.0 release, `DIRI_UPDATER_SRC=<checkout>` a checkout of
+your own. `go_back_e2e.py` does the same. Both also need a signed 1.0 app (0.12 or later) from a
+published release: this repository no longer builds 1.0. It works on copies in scratch folders with a scratch home, opens no window
 and registers nothing. It checks:
 
 - 1.0's real updater code, on a local feed: only the Diri 2 beta channel is offered Odin, only on the CPUs

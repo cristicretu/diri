@@ -80,6 +80,6 @@ For a Claude account, diri also asks Anthropic whose the token is. It shows the 
 These numbers come from the provider for each signed-in account. They are separate from the cost estimates above. **Sign in again** means the provider no longer accepts that account's saved login.
 
 ## Learn more
-- [Account profiles design](https://github.com/cristicretu/diri/blob/main/diri/ACCOUNTS.md)
+- [Account profiles design](https://github.com/cristicretu/diri/blob/v0.12.0/diri/ACCOUNTS.md)
 - [Supported agents](/docs/1.0/agents/)
 - [Remote hosts](/docs/1.0/remote-hosts/)

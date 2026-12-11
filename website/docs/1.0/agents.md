@@ -45,7 +45,7 @@ What the columns mean:
 | Hooks | diri installs the agent's hook or notify callback for more accurate status. |
 
 > [!NOTE]
-> The table reflects the manifests in [diri/crates/diri-engine/manifests](https://github.com/cristicretu/diri/tree/main/diri/crates/diri-engine/manifests). Agents change their screens often. If status looks wrong, see [Troubleshooting](/docs/1.0/troubleshooting/).
+> The table reflects the manifests in [diri/crates/diri-engine/manifests](https://github.com/cristicretu/diri/tree/v0.12.0/diri/crates/diri-engine/manifests). Agents change their screens often. If status looks wrong, see [Troubleshooting](/docs/1.0/troubleshooting/).
 
 ## Install and detect agents
 diri does not bundle any agent. It finds the CLIs already on your machine.

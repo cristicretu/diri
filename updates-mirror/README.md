@@ -24,7 +24,7 @@ respect less: release URLs in the feed must still name `github.com`, and the
 app derives the mirror's archive URL from them itself. Whatever the mirror
 serves is held to the feed's size and SHA-256 and then to the Developer ID +
 notarization pin and the promised version, exactly like a GitHub download
-(`diri/crates/diri-updater/src/mirror.rs`). A compromised mirror can withhold
+(`diri/crates/diri-updater/src/mirror.rs` at the `v0.12.0` tag). A compromised mirror can withhold
 updates, not ship one.
 
 ## The app side

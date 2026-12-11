@@ -1,42 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "project_license": "AGPL-3.0-only",
-  "rust_missing_metadata": [
-    {
-      "name": "gpui_shared_string",
-      "version": "0.1.0",
-      "source_contains": "zed-industries/zed.git?rev=dc2a339d5d043da448a3f7ddc7c0a85c63864aad",
-      "conservative_license": "GPL-3.0-or-later",
-      "reason": "The crate does not declare a license; Zed says repository code is primarily GPL-3.0-or-later unless an Apache-2.0 component is marked."
-    },
-    {
-      "name": "gpui_util",
-      "version": "0.1.0",
-      "source_contains": "zed-industries/zed.git?rev=dc2a339d5d043da448a3f7ddc7c0a85c63864aad",
-      "conservative_license": "GPL-3.0-or-later",
-      "reason": "The crate does not declare a license; Zed says repository code is primarily GPL-3.0-or-later unless an Apache-2.0 component is marked."
-    }
-  ],
-  "manually_reviewed_non_rust": [
-    {
-      "name": "playwright",
-      "ecosystem": "npm",
-      "version": "1.64.1",
-      "license": "Apache-2.0",
-      "source": "https://github.com/microsoft/playwright"
-    },
-    {
-      "name": "playwright-core",
-      "ecosystem": "npm",
-      "version": "1.64.1",
-      "license": "Apache-2.0",
-      "source": "https://github.com/microsoft/playwright"
-    }
-  ],
+  "reviewed_npm": [],
   "notes": [
     "Diri's original code is AGPL-3.0-only; distributed builds are also subject to dependency licenses.",
-    "The GPL-marked zlog/ztracing packages are replaced by the Apache-2.0 no-op compatibility crates under diri/vendor.",
-    "This inventory is an engineering control, not legal advice. Re-review it when the pinned Zed revision changes.",
-    "telemetry/worker and telemetry/cli have no runtime npm dependencies; their devDependencies are local build/test tooling (Worker bundle and CLI ship only first-party code). check-licenses.py fails if a runtime dependency is added."
+    "This inventory is an engineering control, not legal advice.",
+    "telemetry/worker, telemetry/cli and updates-mirror have no runtime npm dependencies; their devDependencies are local build/test tooling. check-licenses.py fails if a runtime dependency is added without a review entry here.",
+    "Diri 1.0's Rust dependency inventory (GPUI, vendored crates) is at tag v0.12.0."
   ]
 }

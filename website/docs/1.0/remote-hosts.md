@@ -120,8 +120,8 @@ Run `ssh <destination>` in a terminal first. If that fails, diri cannot connect 
 - Bind it only to loopback or a Tailscale address. Public TCP is unsupported.
 - Enrollment gives you a token. Store it in an owner-only file on your Mac.
 
-In **Settings → Remote**, edit the host and fill in the **First-party node (optional)** fields: **Node endpoint** (for example `tcp://100.64.0.2:7337`), **Local token file** and **Pinned node ID**. The token stays in that file. Setup steps are in [diri/NODE.md](https://github.com/cristicretu/diri/blob/main/diri/NODE.md).
+In **Settings → Remote**, edit the host and fill in the **First-party node (optional)** fields: **Node endpoint** (for example `tcp://100.64.0.2:7337`), **Local token file** and **Pinned node ID**. The token stays in that file. Setup steps are in [diri/NODE.md](https://github.com/cristicretu/diri/blob/v0.12.0/diri/NODE.md).
 
 ## Learn more
 - [Security model](/docs/1.0/security/)
-- [Remote architecture](https://github.com/cristicretu/diri/blob/main/diri/REMOTE_PORT.md)
+- [Remote architecture](https://github.com/cristicretu/diri/blob/v0.12.0/diri/REMOTE_PORT.md)
