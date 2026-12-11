@@ -99,7 +99,9 @@ enum SidebarOutline {
             if rows.count > threadsShown { items.append(.more(project: project, hidden: all ? 0 : rows.count - shown.count)) }
         }
 
-        let settled = visible.filter { $0.settled == true }
+        // Diri 1.0 archives without a `settled` flag: those rows are settled
+        // too, not hidden from both places.
+        let settled = visible.filter { $0.settled == true || $0.isArchived }
             .sorted { ($0.archivedAt ?? $0.updatedAt, $0.id) > ($1.archivedAt ?? $1.updatedAt, $1.id) }
         if !settled.isEmpty {
             items += [.gap, .settled(count: settled.count, open: state.settledOpen)]
