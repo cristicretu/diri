@@ -2077,17 +2077,17 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
-		term_poll_row(app, ai, ts)
+		_ = term_poll_row(app, ai, ts)
 		pending |= term_status_pending(ts)
 	}
 	return
 }
 
 // One terminal: its output, status and row facts.
-term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) {
+term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
 	a := &app.agents[ai]
 	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
-	_ = term_session_poll(ts, app.elapsed_sec)
+	got_output = term_session_poll(ts, app.elapsed_sec)
 
 	a.term_agent = ts.agent_kind
 	a.is_thinking = (ts.status == .Working)
@@ -2107,6 +2107,7 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) {
 	}
 	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
+	return
 }
 
 select_model_idx :: proc(app: ^App_State, idx: int) {

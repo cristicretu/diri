@@ -81,10 +81,11 @@ term_pump :: proc(app: ^App_State) -> bool {
 		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil || ts.master_fd < 0 || !(diri_os_fd_ready(ts.master_fd) || term_status_pending(ts)) do continue
-		held := ts.sync_output
 		before := term_look(a, ts)
-		term_poll_row(app, ai, ts)
-		if before != term_look(a, ts) || (held && !ts.sync_output && is_agent_visible(app, ai)) do draw = true
+		held := ts.sync_output
+		got := term_poll_row(app, ai, ts)
+		// An on-screen one can get output after the check above, while the others are read.
+		if before != term_look(a, ts) || (is_agent_visible(app, ai) && (got || (held && !ts.sync_output))) do draw = true
 		pending |= term_status_pending(ts)
 	}
 	if pending do diri_os_request_term_pump_after(TERM_POLL_MS)

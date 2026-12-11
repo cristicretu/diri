@@ -63,8 +63,9 @@ below changes to "proven".
 | Sidebar, palette, settings and split animations | 120 fps |
 | Resizing the window | about 1 ms of app work per frame |
 | At rest | 0 frames, 0.01-0.06 % of a core, 128-132 MB |
-| A chat waiting for its reply / 12 of them | 1 frame/s, 0.3 % / 0.4 % of a core |
-| The same 12 with the palette open | 0.6 % of a core (13 % when the marks were drawn by frames) |
+| Five chats streaming, one on screen | 17 frames/s (as often as text arrives), 4-5 % of a core, 350-360 MB |
+| A chat waiting for its reply / 12 of them | 1 frame/s, 0.2-0.3 % of a core |
+| The same 12 with the palette open | 0.2-0.6 % of a core (13 % when the marks were drawn by frames) |
 | A hidden terminal printing 50 lines a second | 2.5-5 frames/s (was 31) |
 
 What to know when reading them:
@@ -657,7 +658,7 @@ python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
 
 # On screen: builds a separate "Diri Bench.app" and drives its window without taking focus. The window
 # has to stay partly visible (macOS stops drawing covered ones); --front keeps it above the others.
-# Cases: start rest type first scroll long new resize views tour marks stream think term hidden shot
+# Cases: start rest type first scroll long new resize views tour marks stream think term hidden tag shot
 scripts/bench/window_app.sh /tmp/win
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front --cases tour --state /path/to/state.json

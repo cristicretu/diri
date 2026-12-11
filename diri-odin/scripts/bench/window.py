@@ -6,7 +6,7 @@ macOS stops drawing a covered window. Times are from the input to the display sh
 (CAMetalDrawable.presentedTime); macOS gives none for the
 first frame of a launch or after a long rest, nor for frames of a window being resized. Streaming runs use the real Claude CLI against a fake API here.
 
-usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize,views,tour,marks,think,term,hidden,first,shot] [--at X,Y] [--size 1600x1000] [--secs 20]
+usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize,views,tour,marks,think,term,hidden,tag,first,shot] [--at X,Y] [--size 1600x1000] [--secs 20]
 """
 import argparse, json, os, shutil, socket, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer
@@ -134,15 +134,17 @@ try:
             app.cpu(3, "terminal printing 50 lines/s, shown"); app.do("watch 3000")
             for i in range(3): app.do(f"shot {a.work}/term{i}.png", True); time.sleep(0.3)
             app.do("combo 19 8"); time.sleep(1); app.cpu(4, "the same terminal, hidden"); app.do(f"shot {a.work}/term-hidden.png", True)
+        elif c == "tag":  # a tagged agent's reply streams into the chat it was tagged from
+            app.do("combo 18 8", True); app.do("text @Sonnet say something", True); app.do("combo 53 0", True); app.do("combo 36", True); time.sleep(5)
+            app.do("watch 3000"); app.do(f"shot {a.work}/tag0.png", True); time.sleep(2); app.do(f"shot {a.work}/tag1.png", True)
         elif c == "hidden":  # a hidden tab's row follows its program: working, done, gone
             app.do("combo 38 8"); time.sleep(1.5); app.do("text printf '\\033]9;4;3\\a'; sleep 6; printf '\\033]9;4;0\\a'; sleep 5; exit", True); app.do("combo 36", True); time.sleep(1.5)
             app.do("combo 19 8")
             for i, wait in enumerate((1, 6, 5)): time.sleep(wait); app.do(f"shot {a.work}/hidden{i}.png", True)
         elif c == "stream":
             for i in range(5): send(f"replay stream {i}", f"t-1796700000-c{i}")
-            time.sleep(4); app.do("combo 18 8"); time.sleep(1)
-            app.do("watch 4000"); app.do("type 60 130"); app.do("clear", True); app.do(f"scroll {mid} 30 240"); app.do(f"scroll {mid} -60 240")
-            app.cpu(4, "five chats streaming")
+            time.sleep(4); app.do("combo 18 8"); time.sleep(1); app.cpu(4, "five chats streaming")
+            app.do("watch 4000"); app.do("type 60 130"); app.do("clear", True); app.do(f"scroll {mid} 30 240"); app.do(f"scroll {mid} -60 240"); app.cpu(8, "five chats streaming, later")
 finally:
     if app: app.quit()
     daemon.terminate()

@@ -3007,6 +3007,7 @@ static void wb_start(void);
     bool dark = false;
 
     double t_app0 = now_ms();
+    uint32_t atlas_gen = g_atlas_gen;
     g_frame_depth++;
     bool want_anim = g_frame_fn(
         _events, _ev_count,
@@ -3016,6 +3017,11 @@ static void wb_start(void);
     );
     g_frame_depth--;
     double t_app1 = now_ms();
+    // The glyph atlas filled up and started over mid-frame: what was drawn before that points at
+    // wiped glyphs. Draw once more; not again, in case one screen alone overfills it.
+    static bool s_atlas_redraw = false;
+    s_atlas_redraw = g_atlas_gen != atlas_gen && !s_atlas_redraw;
+    if (s_atlas_redraw) dispatch_async(dispatch_get_main_queue(), ^{ [self requestFrame]; });
     double t_drawable_wait = 0.0;
     _ev_count = 0;
 
@@ -3541,10 +3547,25 @@ static void layer_edge_mask(CALayer *box, CGRect r, const float clip[4], const f
     m.colors = @[(__bridge id)[NSColor colorWithWhite:0 alpha:a0].CGColor, (__bridge id)[NSColor colorWithWhite:0 alpha:a1].CGColor];
 }
 
+// True when the layers already show exactly this: a frame that changed something else (streaming
+// text, typing) then costs a compare instead of a Core Animation commit, which was over half of it.
+typedef struct { void *data; size_t size, cap; CGSize view; float zoom; uint32_t atlas, screen; } MarksSeen;
+static bool marks_unchanged(MarksSeen *p, const void *items, size_t size, NSView *v) {
+    uint32_t screen = [v.window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if (g_marks_host && g_marks_host.superlayer == v.layer && p->size == size && p->zoom == g_ui_zoom && p->atlas == g_atlas_gen && p->screen == screen &&
+        CGSizeEqualToSize(p->view, v.bounds.size) && (size == 0 || memcmp(p->data, items, size) == 0)) return true;
+    if (size > p->cap) { p->data = realloc(p->data, size); p->cap = size; }
+    if (size) memcpy(p->data, items, size);
+    p->size = size; p->zoom = g_ui_zoom; p->atlas = g_atlas_gen; p->screen = screen; p->view = v.bounds.size;
+    return false;
+}
+
 void diri_os_marks_set(const DiriMark *marks, int32_t n) {
     NSView *v = marks_view();
     if (!v || !v.layer) return;
     if (n <= 0 && g_mark_layers.count == 0) return;
+    static MarksSeen seen;
+    if (marks_unchanged(&seen, marks, sizeof(DiriMark) * (size_t)(n > 0 ? n : 0), v) && (int32_t)g_mark_layers.count == n) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     marks_host_ready(v);
@@ -3629,6 +3650,8 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
     NSView *v = marks_view();
     if (!v || !v.layer) return;
     if (n <= 0 && g_sprite_layers.count == 0) return;
+    static MarksSeen seen;
+    if (marks_unchanged(&seen, sprites, sizeof(DiriSprite) * (size_t)(n > 0 ? n : 0), v) && (int32_t)g_sprite_layers.count == n) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     marks_host_ready(v);
