@@ -67,6 +67,10 @@ if start linux-use left dark; then
     xdotool type --window "$win" --delay 12 "Shorten the pricing page intro"; sleep 0.5; shot linux-typed
     xdotool key --window "$win" Return; sleep 5; shot linux-reply
     check "the message and its answer are saved" 'grep -rqs "Shorten the pricing page intro" "$HOME/.diri-odin"'
+    xdotool key --window "$win" ctrl+r; sleep 0.5; xdotool type --window "$win" --delay 12 "Pricing intro"; shot linux-rename; xdotool key --window "$win" Return; sleep 1.5
+    check "Ctrl+R renames the session" 'grep -rqs "Pricing intro" "$HOME/.diri-odin"'
+    xdotool key --window "$win" ctrl+Down; sleep 1; at 100 220; xdotool click 2; sleep 1; park; shot linux-next-session # and the row below it, closed with the middle button
+    xdotool key --window "$win" ctrl+Up; sleep 1
     xdotool key --window "$win" ctrl+k; sleep 1; shot linux-palette; xdotool key --window "$win" Escape; sleep 0.5
     xdotool key --window "$win" ctrl+comma; sleep 1; shot linux-settings; xdotool key --window "$win" Escape; sleep 0.5
     xdotool key --window "$win" ctrl+j; sleep 3

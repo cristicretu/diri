@@ -92,7 +92,11 @@ static int32_t face_index(IDWriteFontFace *f) {
 struct Collect final : IDWriteTextRenderer {
     PlatGlyph *out;
     int32_t cap, n;
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **p) override { *p = this; return S_OK; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **p) override { // saying yes to a newer renderer would have its methods called
+        bool ok = id == __uuidof(IUnknown) || id == __uuidof(IDWritePixelSnapping) || id == __uuidof(IDWriteTextRenderer);
+        *p = ok ? this : NULL;
+        return ok ? S_OK : E_NOINTERFACE;
+    }
     ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
     HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void *, BOOL *off) override { *off = TRUE; return S_OK; }

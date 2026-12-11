@@ -26,7 +26,7 @@ class IU(ctypes.Union): _fields_ = [("mi", MI), ("ki", KI)]
 class INPUT(ctypes.Structure): _fields_ = [("type", w.DWORD), ("u", IU)]
 def send(*items): u.SendInput(len(items), (INPUT * len(items))(*items), ctypes.sizeof(INPUT))
 def keyi(vk=0, scan=0, flags=0): return INPUT(1, IU(ki=KI(vk, scan, flags, 0, 0)))
-VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "esc": 0x1B, ",": 0xBC, "space": 0x20}
+VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "esc": 0x1B, ",": 0xBC, "space": 0x20, "up": 0x26, "down": 0x28}
 def press(combo, pause=1.0):
     vks = [VK.get(p) or ord(p.upper()) for p in combo.split("+")]
     send(*[keyi(v, u.MapVirtualKeyW(v, 0)) for v in vks]); time.sleep(0.03)
@@ -35,7 +35,7 @@ def typed(text, pause=0.5):
     for c in text: send(keyi(0, ord(c), 4), keyi(0, ord(c), 6)); time.sleep(0.008)
     time.sleep(pause)
 def move(x, y, pause=0.4): u.SetCursorPos(int(x), int(y)); send(INPUT(0, IU(mi=MI(1, 0, 0, 1, 0, 0)))); time.sleep(pause)
-def button(down): send(INPUT(0, IU(mi=MI(0, 0, 0, 2 if down else 4, 0, 0)))); time.sleep(0.05)
+def button(down, flags=(4, 2)): send(INPUT(0, IU(mi=MI(0, 0, 0, flags[down], 0, 0)))); time.sleep(0.05)
 def click(n=1):
     for _ in range(n): button(True); button(False)
     time.sleep(0.8)
@@ -120,6 +120,10 @@ if start("windows-use", "left", "dark"):
     saved = any("Shorten the pricing page intro" in read(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(home, ".diri-odin")) for f in fs)
     check("the message is saved", saved)
     check("its answer is saved", any("goes to the back of it" in read(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(home, ".diri-odin")) for f in fs))
+    press("ctrl+r", 0.5); typed("Pricing intro"); shot("windows-rename"); press("enter", 1.5)
+    check("Ctrl+R renames the session", any("Pricing intro" in read(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(home, ".diri-odin")) for f in fs))
+    press("ctrl+down"); move(x + 100, y + 220); button(True, (64, 32)); button(False, (64, 32)); time.sleep(1); park(); shot("windows-next-session") # and the row below it, closed with the middle button
+    press("ctrl+up")
     press("ctrl+k"); shot("windows-palette"); press("esc", 0.5)
     press("ctrl+,"); shot("windows-settings"); press("esc", 0.5)
     press("ctrl+j", 6)
