@@ -56,7 +56,7 @@ nucleo-matcher = "0.3"
 # same interpreter. Only diri-script uses it; the Engine and the remote Helper
 # never link it.
 mlua = { version = "0.12", features = ["lua54", "vendored", "serialize"] }
-notify = "8.2"
+notify = "9.0"
 plist = "1"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 futures-core = "0.3"
@@ -66,7 +66,7 @@ serde_json = "1"
 schemars = "1.2"
 regex = "1"
 raw-window-handle = "0.6.2"
-rusqlite = { version = "0.41.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
