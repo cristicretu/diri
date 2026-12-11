@@ -933,6 +933,10 @@ computer_use_mcp_config_json :: proc(
 computer_use_codex_cli_flags :: proc(
 	binary_path: string,
 	allocator := context.allocator,
+	session_id := "",
+	sock_path := "",
+	title := "",
+	agent_name := "Codex",
 ) -> ([dynamic]string, bool) {
 	trimmed := strings.trim_space(binary_path)
 	if len(trimmed) == 0 do return nil, false
@@ -946,6 +950,21 @@ computer_use_codex_cli_flags :: proc(
 	strings.builder_init(&env_sb, context.temp_allocator)
 	strings.write_string(&env_sb, `mcp_servers.diri_computer_use.env={CUA_DRIVER_EMBEDDED="1",CUA_DRIVER_RS_TELEMETRY_ENABLED="0",CUA_DRIVER_HOST_BUNDLE_ID=`)
 	cua_write_json_escaped(&env_sb, CUA_HOST_BUNDLE_ID)
+	label := strings.trim_space(title)
+	if len(label) > 40 do label = fmt.tprintf("%s…", label[:39])
+	extra_env := [4][2]string{
+		{"DIRI_SESSION_ID", session_id},
+		{"DIRI_SOCKET", sock_path},
+		{"DIRI_CUA_LABEL", label},
+		{"DIRI_CUA_AGENT", agent_name},
+	}
+	for kv in extra_env {
+		if len(kv[1]) == 0 do continue
+		strings.write_byte(&env_sb, ',')
+		strings.write_string(&env_sb, kv[0])
+		strings.write_byte(&env_sb, '=')
+		cua_write_json_escaped(&env_sb, kv[1])
+	}
 	strings.write_byte(&env_sb, '}')
 
 	out := make([dynamic]string, 0, 6, allocator)
@@ -1061,8 +1080,8 @@ test_computer_use_mcp_config_all_agents :: proc(t: ^testing.T) {
 		delete(cfg_json)
 	}
 
-	// Verify Codex inline `-c` flags
-	flags, fok := computer_use_codex_cli_flags(bin_path)
+	// Verify Codex inline `-c` flags (including per-session lane env wiring)
+	flags, fok := computer_use_codex_cli_flags(bin_path, session_id = "thr_42", sock_path = "/tmp/diri.sock", title = "Check PR", agent_name = "Codex")
 	testing.expect(t, fok, "codex CLI flags must build")
 	defer {
 		for f in flags do delete(f)
@@ -1071,6 +1090,11 @@ test_computer_use_mcp_config_all_agents :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(flags), 6)
 	testing.expect_value(t, flags[0], "-c")
 	testing.expect(t, strings.contains(flags[1], bin_path), "codex flag must contain binary path")
+	joined_flags := strings.join(flags[:], " ", context.temp_allocator)
+	testing.expect(t, strings.contains(joined_flags, "DIRI_SESSION_ID=\"thr_42\""), joined_flags)
+	testing.expect(t, strings.contains(joined_flags, "DIRI_SOCKET=\"/tmp/diri.sock\""), joined_flags)
+	testing.expect(t, strings.contains(joined_flags, "DIRI_CUA_LABEL=\"Check PR\""), joined_flags)
+	testing.expect(t, strings.contains(joined_flags, "DIRI_CUA_AGENT=\"Codex\""), joined_flags)
 
 	// Agent string lookup
 	a1, aok1 := computer_use_agent_from_name("OpenCode")

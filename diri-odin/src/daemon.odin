@@ -765,7 +765,7 @@ daemon_launch_thread_turn :: proc(
 				}
 			}
 		case .Codex:
-			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok_c {
+			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator, th.id, d.sock_path, th.title, "Codex"); ok_c {
 				for ca in cua_args do append(&extra, ca)
 			}
 		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)

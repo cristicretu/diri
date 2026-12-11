@@ -284,6 +284,21 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
 		strings.write_string(&sb, "}")
+		agent_lbl := r.provider == .Gemini ? "Gemini" : "Agent"
+		cua_pairs := [4][2]string{
+			{"DIRI_SESSION_ID", thread_id},
+			{"DIRI_SOCKET", r.mcp_sock},
+			{"DIRI_CUA_AGENT", agent_lbl},
+			{"DIRI_CUA_LABEL", agent_lbl},
+		}
+		for cp in cua_pairs {
+			if len(cp[1]) == 0 do continue
+			strings.write_string(&sb, `,{"name":`)
+			json_write_str(&sb, cp[0])
+			strings.write_string(&sb, `,"value":`)
+			json_write_str(&sb, cp[1])
+			strings.write_string(&sb, "}")
+		}
 		if r.provider == .Gemini {
 			strings.write_string(&sb, `,{"name":"` + CUA_TINT_ENV + `","value":`)
 			json_write_str(&sb, cua_tint_for_agent(.Agy))
@@ -1288,6 +1303,16 @@ test_acp_mcp_servers_offer_computer_use :: proc(t: ^testing.T) {
 		cu := arr[1].(json.Object)
 		testing.expect_value(t, string(cu["name"].(json.String)), CUA_MCP_SERVER_NAME)
 		testing.expect_value(t, string(cu["command"].(json.String)), "/c/diri-cua")
-		testing.expect_value(t, len(cu["env"].(json.Array)), 3)
+		env_arr := cu["env"].(json.Array)
+		testing.expect_value(t, len(env_arr), 7)
+		has_sid, has_sock := false, false
+		for entry in env_arr {
+			eo := entry.(json.Object)
+			k := string(eo["name"].(json.String))
+			val := string(eo["value"].(json.String))
+			if k == "DIRI_SESSION_ID" && val == "t-1" do has_sid = true
+			if k == "DIRI_SOCKET" && val == "/s.sock" do has_sock = true
+		}
+		testing.expect(t, has_sid && has_sock, "ACP computer-use server must receive per-lane DIRI_SESSION_ID and DIRI_SOCKET")
 	}
 }

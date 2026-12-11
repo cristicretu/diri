@@ -73,12 +73,13 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 		#partial switch agent {
 		case .Claude:
 			if cua_json, ok := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok {
-				if written, wok := mcp_write_config_file_atomic(mcp_default_inject_dir(context.temp_allocator), "cua-mcp.json", cua_json, context.temp_allocator); wok {
+				cua_json = cua_mcp_config_for_thread(cua_json, id, ts.inj.sock, "Claude", context.temp_allocator, "Claude")
+				if written, wok := mcp_write_config_file_atomic(mcp_default_inject_dir(context.temp_allocator), cua_mcp_config_name(id), cua_json, context.temp_allocator); wok {
 					append(&out, cstring("--mcp-config"), strings.clone_to_cstring(written, context.temp_allocator))
 				}
 			}
 		case .Codex:
-			if cua_args, ok := computer_use_codex_cli_flags(bin_path, context.temp_allocator); ok {
+			if cua_args, ok := computer_use_codex_cli_flags(bin_path, context.temp_allocator, id, ts.inj.sock, "Codex", "Codex"); ok {
 				for a in cua_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
 			}
 		}

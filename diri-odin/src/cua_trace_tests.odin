@@ -196,3 +196,28 @@ test_cua_trace_append_rotates_and_is_owner_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, cua_trace_prune(dir, today, CUA_TRACE_KEEP_DAYS, 4, now), i64(0)) // today's file alone is over a 4-byte cap: kept, no room left
 	testing.expect(t, os.exists(path))
 }
+
+@(test)
+test_cua_report_tracks_apps_delivery_and_focus_steals :: proc(t: ^testing.T) {
+	testing.expect_value(t, cua_trace_tool_of("mcp__diri-computer-use__cua_find"), "cua_find")
+	testing.expect_value(t, cua_trace_tool_of("cua_close"), "cua_close")
+
+	fixture := `{"v":1,"k":"call","ts":1765000001000,"thread":"t-1","step":1,"tool":"cua_observe","backend":"ax","app":"Finder","delivery":"ax_tree","ms":4,"resp_b":400,"tok":100,"ok":true}
+{"v":1,"k":"call","ts":1765000002000,"thread":"t-1","step":2,"tool":"cua_act","backend":"ax","app":"Finder","delivery":"ax_press","verified":true,"ms":12,"resp_b":150,"tok":38,"ok":true}
+{"v":1,"k":"call","ts":1765000003000,"thread":"t-1","step":3,"tool":"cua_act","backend":"ax","app":"Notes","delivery":"skylight_pid","focus":"restored","ms":18,"resp_b":160,"tok":40,"ok":true}
+`
+	calls := make([dynamic]Cua_Rep_Call, context.temp_allocator)
+	turns := make([dynamic]Cua_Rep_Turn, context.temp_allocator)
+	cua_report_parse(fixture, 1_764_999_000_000, "", &calls, &turns)
+	testing.expect_value(t, len(calls), 3)
+	rep := cua_report_compute(calls[:], turns[:], "1d")
+	testing.expect_value(t, rep.focus_steals, 1)
+	testing.expect_value(t, rep.verified, 1)
+	testing.expect_value(t, len(rep.apps), 2)
+	testing.expect_value(t, rep.apps[0].key, "Finder")
+	testing.expect_value(t, rep.apps[0].count, 2)
+	text := cua_report_text(&rep)
+	testing.expect(t, strings.contains(text, "Apps          Finder 2, Notes 1"), text)
+	testing.expect(t, strings.contains(text, "Delivery      "), text)
+	testing.expect(t, strings.contains(text, "Focus steals  1"), text)
+}
