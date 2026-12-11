@@ -315,7 +315,7 @@ sched_rule_label :: proc(r: Sched_Rule, z: Sched_Zone, allocator := context.temp
 	switch r.kind {
 	case .Weekly:
 		t := sched_hhmm(tb[:], r.minute)
-		days := sched_days_words(r.days, false)
+		days := sched_days_words(r.days)
 		return fmt.aprintf("Every %s at %s", days, t, allocator = allocator)
 	case .Interval:
 		if r.mins != 0 do return fmt.aprintf("Every hour at %s%s", sched_mins_words(r.mins), sched_hours_words(r), allocator = allocator)
@@ -347,11 +347,11 @@ sched_rule_label :: proc(r: Sched_Rule, z: Sched_Zone, allocator := context.temp
 	return ""
 }
 
-// "day", "weekday", "weekend day", "Monday", "Mon, Wed and Fri". `phrase` = the parser's own words.
-sched_days_words :: proc(days: u8, phrase: bool) -> string {
+// "day", "weekday", "weekend day", "Monday", "Mon, Wed and Fri".
+sched_days_words :: proc(days: u8) -> string {
 	if days == SCHED_EVERY_DAY do return "day"
 	if days == SCHED_WEEKDAYS do return "weekday"
-	if days == SCHED_WEEKEND do return phrase ? "weekend" : "weekend day"
+	if days == SCHED_WEEKEND do return "weekend day"
 	n := 0
 	for i in 0 ..< 7 do if days & (1 << uint(i)) != 0 do n += 1
 	sb := strings.builder_make(context.temp_allocator)
@@ -361,11 +361,7 @@ sched_days_words :: proc(days: u8, phrase: bool) -> string {
 	for i in order {
 		if days & (1 << uint(i)) == 0 do continue
 		if k > 0 do strings.write_string(&sb, k == n - 1 ? " and " : ", ")
-		if n == 1 || phrase {
-			strings.write_string(&sb, phrase ? strings.to_lower(SCHED_DAY_NAMES[i], context.temp_allocator) : SCHED_DAY_NAMES[i])
-		} else {
-			strings.write_string(&sb, SCHED_DAY_SHORT[i])
-		}
+		strings.write_string(&sb, n == 1 ? SCHED_DAY_NAMES[i] : SCHED_DAY_SHORT[i])
 		k += 1
 	}
 	return strings.to_string(sb)
@@ -395,45 +391,6 @@ sched_when_label :: proc(buf: []u8, t, now: i64, z: Sched_Zone) -> string {
 	if lt.day > ln.day && lt.day - ln.day < 7 do return fmt.bprintf(buf, "%s %s", SCHED_DAY_SHORT[lt.wday], hm)
 	if lt.day < ln.day && ln.day - lt.day < 7 do return fmt.bprintf(buf, "%s %s", SCHED_DAY_SHORT[lt.wday], hm)
 	return fmt.bprintf(buf, "%s %d %s", SCHED_MONTH_SHORT[lt.month - 1], lt.mday, hm)
-}
-
-// The words that parse back into `r`, for putting a schedule back into the composer to edit it.
-sched_rule_phrase :: proc(r: Sched_Rule, now: i64, z: Sched_Zone, allocator := context.temp_allocator) -> string {
-	tb: [16]u8
-	switch r.kind {
-	case .Weekly:
-		return fmt.aprintf("every %s at %s", sched_days_words(r.days, true), sched_hhmm(tb[:], r.minute), allocator = allocator)
-	case .Interval:
-		if r.every_min == 60 && r.phase_min > 0 do return fmt.aprintf("every hour at :%02d", r.phase_min, allocator = allocator)
-		if r.every_min % 60 == 0 {
-			h := r.every_min / 60
-			return h == 1 ? strings.clone("every hour", allocator) : fmt.aprintf("every %d hours", h, allocator = allocator)
-		}
-		return fmt.aprintf("every %d minutes", r.every_min, allocator = allocator)
-	case .Once:
-		lt := sched_local(z, r.at)
-		ln := sched_local(z, now)
-		hm := sched_hhmm(tb[:], lt.hour * 60 + lt.minute)
-		switch lt.day - ln.day {
-		case 0: return fmt.aprintf("today at %s", hm, allocator = allocator)
-		case 1: return fmt.aprintf("tomorrow at %s", hm, allocator = allocator)
-		}
-		if lt.day > ln.day && lt.day - ln.day < 7 {
-			return fmt.aprintf("on %s at %s", strings.to_lower(SCHED_DAY_NAMES[lt.wday], context.temp_allocator), hm, allocator = allocator)
-		}
-		mins := max(1, int((r.at - now + 59) / 60))
-		if mins % 60 == 0 do return fmt.aprintf("in %d hours", mins / 60, allocator = allocator)
-		return fmt.aprintf("in %d minutes", mins, allocator = allocator)
-	}
-	return ""
-}
-
-// Whether the composer's words can say this rule exactly. When they can't (an hour window, cron's
-// exact minutes), editing keeps the rule as it is instead of simplifying it.
-sched_rule_phrasable :: proc(r: Sched_Rule, now: i64, z: Sched_Zone) -> bool {
-	toks := sched_tokenize(sched_rule_phrase(r, now, z))
-	p := sched_parse_phrase(toks, 0, now, z)
-	return p.ok && p.end == len(toks) && p.rule == r
 }
 
 // ── Cron (for agents that speak it: "M H * * DOW", "*/N * * * *", "M */N * * *") ──

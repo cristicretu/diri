@@ -74,8 +74,12 @@ pp_open :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
 
 // Once a frame while the menu is open, before events.
 pp_frame :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
-	if !pp_is_open(app) do return
+	if !pp_is_open(app) {
+		g_pp.vw, g_pp.vh = vw, vh
+		return
+	}
 	g_pp.trigger, g_pp.vw, g_pp.vh = trigger, vw, vh
+	if r, ok := sched_ed_project_trigger(app); ok do g_pp.trigger = r // the schedule editor's (sched_editor.odin)
 	pp_sync(app)
 }
 
@@ -248,7 +252,9 @@ pp_row_path :: proc(r: Pp_Row) -> string {
 pp_row_is_current :: proc(app: ^App_State, r: Pp_Row) -> bool {
 	if r.entry < 0 do return false
 	e := g_pp.entries[r.entry]
-	return (e.kind == .No_Project && app.new_chat_group < 0) || (e.kind == .Existing_Group && e.group_idx == app.new_chat_group)
+	cur, for_schedule := sched_ed_project_group()
+	if !for_schedule do cur = app.new_chat_group
+	return (e.kind == .No_Project && cur < 0) || (e.kind == .Existing_Group && e.group_idx == cur)
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────
@@ -354,12 +360,12 @@ pp_click :: proc(app: ^App_State, x, y: f32) {
 pp_confirm :: proc(app: ^App_State, i: int) {
 	if i < 0 || i > g_pp.row_count do return
 	if i == g_pp.row_count {
-		execute_project_target_entry(app, Project_Target_Entry{kind = .Choose_Folder, group_idx = -1})
+		pick_target(app, Project_Target_Entry{kind = .Choose_Folder, group_idx = -1})
 		return
 	}
 	r := g_pp.rows[i]
 	if r.entry >= 0 {
-		execute_project_target_entry(app, g_pp.entries[r.entry])
+		pick_target(app, g_pp.entries[r.entry])
 		return
 	}
 	path := folder_result_path(&g_pp.results[r.result])
@@ -367,9 +373,15 @@ pp_confirm :: proc(app: ^App_State, i: int) {
 		g_folders.index.built_unix = 0 // moved or deleted since it was indexed: look again next time
 		return
 	}
-	execute_project_target_entry(app, Project_Target_Entry{kind = .Discovered_Repo, group_idx = -1, path = path})
+	pick_target(app, Project_Target_Entry{kind = .Discovered_Repo, group_idx = -1, path = path})
 	folder_recents_push(&g_folders, path)
 	_ = folder_recents_save(&g_folders)
+}
+
+// The new chat's project, or the one of the schedule being edited.
+@(private = "file")
+pick_target :: proc(app: ^App_State, entry: Project_Target_Entry) {
+	if !sched_ed_project_pick(app, entry) do execute_project_target_entry(app, entry)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

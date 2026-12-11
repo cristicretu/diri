@@ -164,23 +164,22 @@ test_sched_parse_phrases :: proc(t: ^testing.T) {
 	b := sched_detect("every weekday at 9", now, UTC, true)
 	testing.expect(t, b.ok && b.repeat_this, "a bare phrase in a chat repeats it")
 
-	// The phrase the edit flow writes parses back to the same rule.
-	rules := [?]Sched_Rule{
-		{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540},
-		{kind = .Weekly, days = 0b0101010, minute = 510},
-		{kind = .Weekly, days = SCHED_WEEKEND, minute = 600},
-		{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 0},
-		{kind = .Interval, every_min = 60},
-		{kind = .Interval, every_min = 60, phase_min = 15},
-		{kind = .Interval, every_min = 45},
-		{kind = .Interval, every_min = 180},
-		{kind = .Once, at = utc(2026, 12, 9, 8, 0)},
-		{kind = .Once, at = utc(2026, 12, 11, 16, 0)},
+	// Every rule kind, said in words.
+	said := [?]struct {text: string, rule: Sched_Rule}{
+		{"every weekday at 9:00", {kind = .Weekly, days = SCHED_WEEKDAYS, minute = 540}},
+		{"every monday, wednesday and friday at 8:30", {kind = .Weekly, days = 0b0101010, minute = 510}},
+		{"every weekend at 10:00", {kind = .Weekly, days = SCHED_WEEKEND, minute = 600}},
+		{"every day at 0:00", {kind = .Weekly, days = SCHED_EVERY_DAY, minute = 0}},
+		{"every hour", {kind = .Interval, every_min = 60}},
+		{"every hour at :15", {kind = .Interval, every_min = 60, phase_min = 15}},
+		{"every 45 minutes", {kind = .Interval, every_min = 45}},
+		{"every 3 hours", {kind = .Interval, every_min = 180}},
+		{"tomorrow at 8:00", {kind = .Once, at = utc(2026, 12, 9, 8, 0)}},
+		{"on friday at 16:00", {kind = .Once, at = utc(2026, 12, 11, 16, 0)}},
 	}
-	for rr in rules {
-		phrase := sched_rule_phrase(rr, now, UTC)
-		got := sched_detect(fmt.tprintf("%s, do it", phrase), now, UTC, false)
-		testing.expectf(t, got.ok && got.rule == rr, "%q parses back (%v vs %v)", phrase, got.rule, rr)
+	for c in said {
+		got := sched_detect(fmt.tprintf("%s, do it", c.text), now, UTC, false)
+		testing.expectf(t, got.ok && got.rule == c.rule, "%q: %v, want %v", c.text, got.rule, c.rule)
 	}
 }
 

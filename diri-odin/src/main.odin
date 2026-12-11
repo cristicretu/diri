@@ -6211,7 +6211,8 @@ app_frame :: proc "c" (
 	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
 	g_app.tooltip.active = false
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
-	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0, blocked)
+	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
+	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
 	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
 
@@ -6275,6 +6276,8 @@ app_frame :: proc "c" (
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if msg_rail_hov {
 		cursor = .Pointer
+	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
+		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
@@ -6559,7 +6562,7 @@ app_frame :: proc "c" (
 				dl.clip = clip_old
 			}
 		}
-		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
+		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
 				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet.x + sheet.w - 14.0, hdr_cy, 0)
 			}
@@ -7026,7 +7029,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Sheet)
-	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, sb_toggle_r, &th, sm, mx, my, blocked) // schedules_ui.odin
+	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 

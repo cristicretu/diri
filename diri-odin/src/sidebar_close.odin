@@ -14,7 +14,7 @@ import "core:strings"
 // they are never opened by a close; the new-session view shows only when nothing else is left.
 
 SBC_HIST :: 32
-ID_CLOSE_CONFIRM :: Widget_Id(188)
+ID_CLOSE_CONFIRM :: Widget_Id(189)
 
 Sidebar_Close_State :: struct {
 	hist:    [SBC_HIST]Sbsel_Id, // sessions in the order they were last open, newest first

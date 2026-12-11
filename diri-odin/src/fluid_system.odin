@@ -572,6 +572,7 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 // ── Native Text Input Buffer (UTF-8 + macOS IME + Caret/Selection + Option/Cmd Editing) ──
 Text_Field :: struct {
 	buf:           [4096]u8,
+	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
 	len:           int,
 	cursor:        int,
 	sel_anchor:    int,
@@ -583,8 +584,12 @@ Text_Field :: struct {
 	stick_bottom:  bool,
 }
 
+field_bytes :: proc(f: ^Text_Field) -> []u8 {
+	return len(f.ext) > 0 ? f.ext : f.buf[:]
+}
+
 field_str :: proc(f: ^Text_Field) -> string {
-	return string(f.buf[:f.len])
+	return string(field_bytes(f)[:f.len])
 }
 
 field_marked :: proc(f: ^Text_Field) -> string {
@@ -610,7 +615,7 @@ field_sel_range :: proc(f: ^Text_Field) -> (lo, hi: int, has_sel: bool) {
 field_selected_text :: proc(f: ^Text_Field) -> string {
 	lo, hi, ok := field_sel_range(f)
 	if !ok do return ""
-	return string(f.buf[lo:hi])
+	return string(field_bytes(f)[lo:hi])
 }
 
 field_sync_cursor :: proc(f: ^Text_Field) {
@@ -735,7 +740,8 @@ field_delete_range :: proc(f: ^Text_Field, lo_in, hi_in: int) -> bool {
 	if hi <= lo do return false
 	tail := f.len - hi
 	if tail > 0 {
-		copy(f.buf[lo:lo + tail], f.buf[hi:f.len])
+		b := field_bytes(f)
+		copy(b[lo:lo + tail], b[hi:f.len])
 	}
 	f.len -= (hi - lo)
 	f.cursor = lo
@@ -773,7 +779,8 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 	f.marked_len = 0
 
 	// Normalize CRLF/LF into a stack buffer first so we can insert cleanly at cursor!
-	norm: [4096]u8
+	norm_buf: [4096]u8
+	norm := len(txt) <= len(norm_buf) ? norm_buf[:] : make([]u8, len(txt), context.temp_allocator)
 	nn := 0
 	i := 0
 	for i < len(txt) && nn < len(norm) {
@@ -796,7 +803,8 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 		}
 		i += 1
 	}
-	avail := len(f.buf) - f.len
+	buf := field_bytes(f)
+	avail := len(buf) - f.len
 	if avail <= 0 || nn <= 0 do return false
 	ins := min(nn, avail)
 	for ins > 0 && ins < nn && (norm[ins] & 0xC0) == 0x80 do ins -= 1
@@ -805,9 +813,9 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 	c := clamp(f.cursor, 0, f.len)
 	tail := f.len - c
 	if tail > 0 {
-		copy(f.buf[c + ins:c + ins + tail], f.buf[c:f.len])
+		copy(buf[c + ins:c + ins + tail], buf[c:f.len])
 	}
-	copy(f.buf[c:c + ins], norm[:ins])
+	copy(buf[c:c + ins], norm[:ins])
 	f.len += ins
 	f.cursor = c + ins
 	f.sel_anchor = -1
@@ -1038,6 +1046,8 @@ UI_Icon :: enum i32 {
 	Volume_Max                = 37,
 	Arrow_Down                = 38,
 	Bar_Chart_01              = 39,
+	Chevron_Left              = 40,
+	Calendar                  = 41,
 	// Sidebar triage (sidebar_g.odin)
 	Clock                     = 60,
 	Alarm_Clock               = 61,

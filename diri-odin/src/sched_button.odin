@@ -3,7 +3,7 @@ package diri
 import "core:strings"
 
 // The sidebar's way into scheduled tasks: one clock button on the New row, left of the project
-// filter, shown only while there are schedules. It opens the Scheduled page (sched_list.odin).
+// filter, shown while there are schedules or their page is up. It opens the Scheduled page (sched_list.odin).
 // It shows state only when it matters: the working mark in place of the clock while a run is
 // working, and a red dot while a failed run is still unread. Runs themselves are ordinary chat
 // rows in their project.
@@ -50,7 +50,7 @@ sched_button_current :: proc() -> Sched_Btn_Look {
 
 // The clock's rect: left of the filter button, same size, same row. Empty when hidden.
 sched_button_rect :: proc(scope_r: Rect) -> Rect {
-	return sched_button_rect_for(scope_r, sched_button_current().shown)
+	return sched_button_rect_for(scope_r, sched_button_current().shown || sched_page_active(&g_app))
 }
 
 sched_button_rect_for :: proc(scope_r: Rect, shown: bool) -> Rect {
@@ -61,7 +61,7 @@ sched_button_rect_for :: proc(scope_r: Rect, shown: bool) -> Rect {
 sched_button_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, hov_ok: bool) {
 	if r.w <= 0 do return
 	look := sched_button_current()
-	open := g_sched_ui.page != .None && app.active_agent == g_sched_ui.page_agent
+	open := sched_page_active(app)
 	if open do draw_rect(dl, r, th.hover_fill, 8.0)
 	h := open || (hov_ok && rect_contains(r, mx, my))
 	cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
@@ -81,16 +81,12 @@ sched_button_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, 
 		draw_rect(dl, Rect{dx - d * 0.5 - 1, dy - d * 0.5 - 1, d + 2, d + 2}, ring, (d + 2) * 0.5)
 		draw_rect(dl, Rect{dx - d * 0.5, dy - d * 0.5, d, d}, sbg_failed_color(th), d * 0.5)
 	}
-	tip(r, "Scheduled", "", 0, !hov_ok)
+	tip(r, sched_tr(app.locale, .Title), "", 0, !hov_ok)
 }
 
 sched_button_click :: proc(app: ^App_State, r: Rect, x, y: f32) -> bool {
 	if r.w <= 0 || !rect_contains(r, x, y) do return false
-	if g_sched_ui.page == .List && app.active_agent == g_sched_ui.page_agent {
-		sched_page_close()
-	} else {
-		sched_page_open(app, .List, "")
-	}
+	sched_page_open(app, .List, "")
 	diri_os_request_render()
 	return true
 }
