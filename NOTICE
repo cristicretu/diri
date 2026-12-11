@@ -151,3 +151,11 @@ docs/third-party/distortion-waves.txt.
 
 The wave at the end of Diri Odin's welcome is a port of version 0.1.0 to Odin
 and Metal: `diri-odin/src/wave.odin`, `wave.metal` and `wave_bridge.m`.
+
+Fluid Functionalism (https://github.com/mickadesign/fluid-functionalism)
+------------------------------------------------------------------------
+MIT License. Copyright (c) 2026 Micka Touillaud. The full text is in
+docs/third-party/fluid-functionalism.txt.
+
+Diri Odin redraws its card, checkbox, calendar and date picker natively in
+`diri-odin/src/fluid_form.odin`.

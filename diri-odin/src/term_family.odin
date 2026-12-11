@@ -308,7 +308,7 @@ Fam_Mcp_Term :: struct {
 	busy:              bool,
 }
 
-FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest an existing Diri session (chat or terminal) under another one in the sidebar, or move it back to the top level. Sessions you open are already nested under you.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Session to move (defaults to the calling session)."},"parent_session_id":{"type":"string","description":"The new parent. Empty string: top level."}},"required":["parent_session_id"]}}`
+FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest a session under another in the sidebar, or move it to the top level. Sessions you open are nested already.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Default: the calling session."},"parent_session_id":{"type":"string","description":"Empty string: top level."}},"required":["parent_session_id"]}}`
 
 // Adds the daemon's terminals to a state snapshot, so every tool that looks sessions up finds them.
 // A daemon without the terminal service simply has none.

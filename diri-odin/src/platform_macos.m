@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <sys/sysctl.h>
 #import <CoreText/CoreText.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
@@ -42,7 +43,8 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 #define ATLAS_SIZE 2048
 #define IMG_ATLAS_SIZE 2048
 #define MAX_CACHED_IMAGES 64
-#define GLYPH_TABLE_CAP 4096
+#define GLYPH_TABLE_BITS 14 // more than the atlas holds, so running out of space is what empties it
+#define GLYPH_TABLE_CAP (1 << GLYPH_TABLE_BITS)
 
 typedef struct {
     uint64_t key;
@@ -83,6 +85,8 @@ static DiriFrameFn g_frame_fn = NULL;
 // Applies daemon lines between frames; true when something on screen changed (client_pump.odin).
 static DiriPumpFn g_pump_fn = NULL;
 void diri_os_set_pump_fn(DiriPumpFn fn) { g_pump_fn = fn; }
+static DiriVoidFn g_will_quit_fn = NULL;
+void diri_os_set_will_quit_fn(DiriVoidFn fn) { g_will_quit_fn = fn; }
 // >0 while app_frame runs. A modal (NSOpenPanel runModal) inside app_frame spins the run loop,
 // and the display link would re-enter app_frame with the same unconsumed events, replaying the click.
 static int g_frame_depth = 0;
@@ -133,8 +137,6 @@ int32_t diri_os_anim_fps(void) { return g_anim_fps; }
 // (20 Hz for the working spinner), and the next scroll event waited for that slow vsync grid:
 // scroll ran at 8 ms / 25-50 ms alternating intervals while an agent was working.
 #define DIRI_INPUT_HOLD_MS 250.0
-// Streamed data renders at most this often (60 Hz) outside an input hold.
-#define DIRI_DATA_FRAME_MS (1000.0 / 60.0)
 
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input) {
     if (!needs_frame && !want_anim) return 0; // idle: the link pauses on its next tick
@@ -163,6 +165,15 @@ double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t d
     double vsync = 1000.0 / (double)(display_fps > 0 ? display_fps : 60);
     if (ms_since_frame >= vsync) return 0.0;
     return vsync - ms_since_frame;
+}
+
+bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain) {
+    // A frame that waited for a drawable found the queue full: an earlier frame ran late and every
+    // one since has been blocked here and shown a refresh later than it could be. That lasts until
+    // the motion stops. Sitting out one refresh empties the queue, and the frame already queued
+    // fills the gap on screen. When the work itself doesn't fit in a refresh the wait is real
+    // and skipping would only lower the rate.
+    return wait_ms > vsync_ms * 0.5 && work_ms < vsync_ms * 0.7 && ms_since_drain > 100.0;
 }
 
 __attribute__((constructor))
@@ -209,9 +220,14 @@ void *diri_vm_alloc(size_t size) {
 }
 void diri_vm_free(void *p, size_t size) { if (p) munmap(p, size); }
 
-void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) {
+static void dispatch_bg(qos_class_t qos, DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
+void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) { dispatch_bg(QOS_CLASS_USER_INITIATED, bg_fn, main_done_fn, ctx); }
+// Work nobody waits for: runs on the efficiency cores.
+void diri_os_dispatch_async_low(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) { dispatch_bg(QOS_CLASS_UTILITY, bg_fn, main_done_fn, ctx); }
+
+static void dispatch_bg(qos_class_t qos, DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx) {
     if (!bg_fn) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(dispatch_get_global_queue(qos, 0), ^{
         diri_bg_temp_prepare();
         bg_fn(ctx);
         void *held = diri_bg_temp_detach();
@@ -261,6 +277,18 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
     return out;
 }
 
+static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5; any thread
+    NSFont *nf = nil;
+    if (style == 4 || style == 5) {
+        NSFont *base = [NSFont systemFontOfSize:size_pt weight:(style == 5) ? NSFontWeightSemibold : NSFontWeightRegular];
+        nf = [NSFont fontWithDescriptor:[base.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic] size:size_pt];
+        if (!nf) nf = base;
+    } else {
+        nf = [NSFont systemFontOfSize:size_pt weight:style == 1 ? NSFontWeightMedium : style == 2 ? NSFontWeightSemibold : NSFontWeightRegular];
+    }
+    return (__bridge_retained CTFontRef)nf;
+}
+
 static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
     uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
@@ -285,22 +313,11 @@ static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
         if (style == 3) {
             nf = [NSFont monospacedSystemFontOfSize:size_pt weight:NSFontWeightRegular];
             if (!nf) nf = [NSFont fontWithName:@"Menlo" size:size_pt];
-        } else if (style == 4 || style == 5) {
-            NSFontWeight w = (style == 5) ? NSFontWeightSemibold : NSFontWeightRegular;
-            NSFont *base = [NSFont systemFontOfSize:size_pt weight:w];
-            NSFontDescriptor *desc = [base.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic];
-            nf = [NSFont fontWithDescriptor:desc size:size_pt];
-            if (!nf) nf = base;
         } else if (style == 6 || style == 7) {
             nf = [NSFont fontWithName:(style == 7 ? @"TimesNewRomanPS-ItalicMT" : @"TimesNewRomanPSMT") size:size_pt];
             if (!nf) nf = [NSFont systemFontOfSize:size_pt weight:NSFontWeightRegular];
-        } else {
-            NSFontWeight w = NSFontWeightRegular;
-            if (style == 1) w = NSFontWeightMedium;
-            else if (style == 2) w = NSFontWeightSemibold;
-            nf = [NSFont systemFontOfSize:size_pt weight:w];
         }
-        ref = (__bridge_retained CTFontRef)nf;
+        ref = nf ? (__bridge_retained CTFontRef)nf : make_ui_ct_font(size_pt, style);
     }
     if (g_font_cache_count < 64) {
         g_font_cache[g_font_cache_count++] = (FontCacheEntry){ .key = key, .font = ref };
@@ -365,7 +382,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
     uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
     uint64_t key = ((uint64_t)font_hash << 34) | ((uint64_t)glyph << 18) | ((uint64_t)sz_q << 4) | (uint64_t)phase;
-    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
 
     for (int i = 0; i < 64; i++) {
         uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
@@ -575,7 +592,7 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt) {
     return c;
 }
 
-#define SHAPE_CACHE_CAP 2048
+#define SHAPE_CACHE_CAP 1024 // 4 KB each; a word pushed out comes back from the run cache below in about 1 us
 #define SHAPE_CACHE_MAX_BYTES 128
 #define SHAPE_CACHE_MAX_GLYPHS 128
 
@@ -594,6 +611,150 @@ typedef struct {
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
 
+// Widths alone. Wrapping a chat measures thousands of different words but draws only the visible
+// few hundred, and measuring through the shaped-line cache made each chat push out the last one's:
+// reopening a chat shaped all its words again. Sixteen bytes a word holds every chat's.
+// Any thread may read and write it: the key is stored mixed with the value, so a half-written entry
+// matches nothing. Entries are matched by 64-bit hash (which covers size and style) and length.
+#define WIDTH_CACHE_CAP 65536 // 1 MB, only touched as it fills
+typedef struct { _Atomic uint64_t key; _Atomic uint64_t val; } WidthCacheEntry; // key = hash ^ val; val = len << 32 | width
+// Eight places a word can be, one cache line: with four, 24,000 words pushed 2 % of each other out.
+#define CACHE_WAYS 8u
+static WidthCacheEntry g_width_cache[WIDTH_CACHE_CAP] __attribute__((aligned(128)));
+static _Atomic uint32_t g_width_added = 0; // since the last save
+
+static bool width_cache_get(uint64_t h, int32_t len, float *out) {
+    uint32_t base = (uint32_t)(h >> 32) & (WIDTH_CACHE_CAP - CACHE_WAYS);
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) {
+        uint64_t v = atomic_load_explicit(&g_width_cache[base + i].val, memory_order_relaxed);
+        if ((atomic_load_explicit(&g_width_cache[base + i].key, memory_order_relaxed) ^ v) != h || (int32_t)(v >> 32) != len) continue;
+        uint32_t bits = (uint32_t)v;
+        if (out) memcpy(out, &bits, 4);
+        return true;
+    }
+    return false;
+}
+
+static void width_cache_put_raw(uint64_t h, uint64_t v) {
+    uint32_t base = (uint32_t)(h >> 32) & (WIDTH_CACHE_CAP - CACHE_WAYS);
+    uint32_t at = (uint32_t)(h >> 20) & (CACHE_WAYS - 1); // full: any of them
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) {
+        uint64_t hv = atomic_load_explicit(&g_width_cache[base + i].val, memory_order_relaxed);
+        if (hv == 0 || (atomic_load_explicit(&g_width_cache[base + i].key, memory_order_relaxed) ^ hv) == h) { at = i; break; }
+    }
+    atomic_store_explicit(&g_width_cache[base + at].val, v, memory_order_relaxed);
+    atomic_store_explicit(&g_width_cache[base + at].key, h ^ v, memory_order_relaxed);
+}
+
+static void width_cache_put(uint64_t h, int32_t len, float width) {
+    uint32_t bits; memcpy(&bits, &width, 4);
+    width_cache_put_raw(h, (uint64_t)(uint32_t)len << 32 | bits);
+    atomic_fetch_add_explicit(&g_width_added, 1, memory_order_relaxed);
+}
+
+// The glyphs of a word set in one font: ids and positions, so the first frame that shows it needs no
+// CoreText (20-30 us a word, hundreds of new words when a chat opens). Filled by the first draw and
+// by width_warm.odin's worker. Words that fall back to another font aren't kept. Positions are in
+// points, so a change of display or zoom doesn't matter. Same any-thread scheme as the widths.
+#define RUN_MAX_GLYPHS SHAPE_CACHE_MAX_GLYPHS
+#define RUN_CACHE_CAP 65536
+#define RUN_POOL_BYTES (4u << 20) // about 80,000 words; only touched as it fills, then it stays as it is
+typedef struct { _Atomic uint64_t key; _Atomic uint64_t val; } RunCacheEntry; // key = hash ^ val; val = (offset / 4 + 1) << 32 | len << 8 | glyphs
+static RunCacheEntry g_run_cache[RUN_CACHE_CAP] __attribute__((aligned(128)));
+static uint32_t g_run_pool[RUN_POOL_BYTES / 4];
+static _Atomic uint32_t g_run_pool_used = 0; // in 4-byte units
+
+static int32_t run_cache_get(uint64_t h, int32_t len, const float **x, const CGGlyph **g) {
+    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS);
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) {
+        uint64_t v = atomic_load_explicit(&g_run_cache[base + i].val, memory_order_acquire);
+        if ((atomic_load_explicit(&g_run_cache[base + i].key, memory_order_relaxed) ^ v) != h || (int32_t)((v >> 8) & 0xFFFF) != len) continue;
+        int32_t n = (int32_t)(v & 0xFF);
+        *x = (const float *)&g_run_pool[(v >> 32) - 1];
+        *g = (const CGGlyph *)(*x + n);
+        return n;
+    }
+    return -1;
+}
+
+static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
+    const float *x; const CGGlyph *g;
+    if (run_cache_get(h, len, &x, &g) >= 0) return;
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    if (CFArrayGetCount(runs) != 1) return;
+    CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, 0);
+    CFIndex n = CTRunGetGlyphCount(run);
+    if (n <= 0 || n > RUN_MAX_GLYPHS) return;
+    CTFontRef f = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+    if (f && f != font && !CFEqual(f, font)) return;
+    CGPoint pos[RUN_MAX_GLYPHS]; CGGlyph ids[RUN_MAX_GLYPHS];
+    CTRunGetPositions(run, CFRangeMake(0, n), pos);
+    CTRunGetGlyphs(run, CFRangeMake(0, n), ids);
+    for (CFIndex i = 0; i < n; i++) if (pos[i].y != 0) return;
+    uint32_t need = (uint32_t)n + ((uint32_t)n + 1) / 2;
+    if (atomic_load_explicit(&g_run_pool_used, memory_order_relaxed) + need > RUN_POOL_BYTES / 4) return;
+    uint32_t at = atomic_fetch_add_explicit(&g_run_pool_used, need, memory_order_relaxed);
+    if (at + need > RUN_POOL_BYTES / 4) return;
+    float *px = (float *)&g_run_pool[at];
+    for (CFIndex i = 0; i < n; i++) px[i] = (float)pos[i].x;
+    memcpy(px + n, ids, sizeof(CGGlyph) * (size_t)n);
+    uint64_t v = (uint64_t)(at + 1) << 32 | (uint64_t)(uint32_t)len << 8 | (uint64_t)n;
+    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS), slot = (uint32_t)(h >> 20) & (CACHE_WAYS - 1);
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
+    atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
+    atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+}
+
+// Glyphs the worker's words need (shape, size and quarter-pixel step), drawn into the atlas between
+// frames: a chat's first frame otherwise draws up to 150 of them at 40 us each.
+#define GLYPHS_AHEAD_CAP 4096
+typedef struct { CGGlyph id; uint8_t phase, style; float size_pt; } GlyphAhead;
+static GlyphAhead g_ahead[GLYPHS_AHEAD_CAP];
+static _Atomic int32_t g_ahead_n = 0;
+static int32_t g_ahead_drawn = 0; // main thread
+static bool g_ahead_running = false;
+static double g_last_frame_s = 0;
+
+// Worker only, one at a time (width_warm.odin runs one job).
+static void glyphs_ahead_add(const float *x, const CGGlyph *ids, int32_t n, float size_pt, int32_t style) {
+    static uint64_t seen[GLYPHS_AHEAD_CAP * 2];
+    float sc = g_backing_scale;
+    for (int32_t i = 0; i < n; i++) {
+        float px = x[i] * sc;
+        uint32_t phase = (uint32_t)floorf((px - floorf(px)) * 4.0f + 0.5f) & 3u;
+        uint64_t k = (uint64_t)ids[i] << 32 | (uint64_t)(uint32_t)(size_pt * 8.0f + 0.5f) << 8 | (uint64_t)(uint32_t)style << 4 | phase << 1 | 1u;
+        uint32_t at = (uint32_t)((k * 11400714819323198485ull) >> 40) & (GLYPHS_AHEAD_CAP * 2 - 1);
+        int32_t have = atomic_load_explicit(&g_ahead_n, memory_order_relaxed);
+        if (have >= GLYPHS_AHEAD_CAP) return;
+        while (seen[at] && seen[at] != k) at = (at + 1) & (GLYPHS_AHEAD_CAP * 2 - 1);
+        if (seen[at]) continue;
+        seen[at] = k;
+        g_ahead[have] = (GlyphAhead){ ids[i], (uint8_t)phase, (uint8_t)style, size_pt };
+        atomic_store_explicit(&g_ahead_n, have + 1, memory_order_release);
+    }
+}
+
+static void glyphs_ahead_slice(void) {
+    double now = CACurrentMediaTime();
+    bool busy = now - g_last_frame_s < 0.05;
+    if (!busy && g_atlas_tex) {
+        int32_t n = atomic_load_explicit(&g_ahead_n, memory_order_acquire);
+        // Half of the atlas stays free for what people open next.
+        while (g_ahead_drawn < n && g_atlas_y < ATLAS_SIZE / 2 && CACurrentMediaTime() - now < 0.0005) {
+            GlyphAhead a = g_ahead[g_ahead_drawn++];
+            (void)rasterize_glyph(get_cached_ct_font(a.size_pt, a.style), a.id, a.size_pt, a.phase);
+        }
+        if (g_ahead_drawn >= n || g_atlas_y >= ATLAS_SIZE / 2) { g_ahead_running = false; return; }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, busy ? 100 * NSEC_PER_MSEC : 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ glyphs_ahead_slice(); });
+}
+
+void diri_os_glyphs_ahead(void) {
+    if (g_ahead_running || !g_atlas_tex || g_ahead_drawn >= atomic_load_explicit(&g_ahead_n, memory_order_acquire)) return;
+    g_ahead_running = true;
+    dispatch_async(dispatch_get_main_queue(), ^{ glyphs_ahead_slice(); });
+}
+
 static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style) {
     uint64_t h = 14695981039346656037ULL;
     h ^= (uint64_t)size_q; h *= 1099511628211ULL;
@@ -603,6 +764,31 @@ static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, i
         h *= 1099511628211ULL;
     }
     return h ? h : 1ULL;
+}
+
+// One shaped glyph at x, y (points from the line's start): rasterized if it is new.
+static inline bool shaped_glyph(CTFontRef font, CGGlyph id, float x, float y, float size_pt, DiriShapedGlyph *out) {
+    // 4-phase horizontal subpixel positioning (0.00, 0.25, 0.50, 0.75 device px)
+    // preserves exact Apple SF Pro kerning with 1:1 Retina crispness!
+    float sc = g_backing_scale, gx_px = x * sc, ix = floorf(gx_px);
+    int32_t phase = (int32_t)floorf((gx_px - ix) * 4.0f + 0.5f);
+    if (phase >= 4) { phase = 0; ix += 1.0f; }
+    DiriGlyph dg = rasterize_glyph(font, id, size_pt, phase);
+    if (!(dg.w > 0 && dg.h > 0)) return false;
+    *out = (DiriShapedGlyph){
+        .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
+        .x = (ix / sc) + dg.bearing_x, .y = -y - dg.bearing_y, .w = dg.w, .h = dg.h,
+    };
+    return true;
+}
+
+static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_len, uint64_t sh, uint32_t sz_q, int32_t style, float width, const DiriShapedGlyph *glyphs, int32_t count) {
+    e->hash = sh; e->size_q = sz_q; e->font_style = style; e->utf8_len = utf8_len; e->width = width;
+    memcpy(e->utf8, utf8, (size_t)utf8_len);
+    e->has_glyphs = count >= 0;
+    e->glyph_count = count >= 0 ? count : 0;
+    e->atlas_gen = count >= 0 ? g_atlas_gen : 0;
+    if (count > 0) memcpy(e->glyphs, glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
 }
 
 int32_t diri_os_shape_text(
@@ -657,14 +843,14 @@ int32_t diri_os_shape_text(
         }
     }
 
-    // 2048-entry Shaped-Line Cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
+    // Shaped-line cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
     bool can_cache = (utf8_len <= SHAPE_CACHE_MAX_BYTES) && (g_atlas_tex != nil || !out_glyphs);
     uint32_t sz_q = (uint32_t)(size_pt * 8.0f + 0.5f);
     uint64_t sh = 0;
     ShapeCacheEntry *slot_e = NULL;
-    bool same_entry = false;
     if (can_cache) {
         sh = shape_hash_key(utf8, utf8_len, sz_q, font_style);
+        if ((!out_glyphs || max_glyphs <= 0) && width_cache_get(sh, utf8_len, out_width)) return 0;
         uint32_t base = (uint32_t)sh & (SHAPE_CACHE_CAP - 1);
         ShapeCacheEntry *empty_slot = NULL;
         ShapeCacheEntry *width_only_slot = NULL;
@@ -683,7 +869,6 @@ int32_t diri_os_shape_text(
                     return n;
                 }
                 slot_e = e;
-                same_entry = true;
                 break;
             }
             if (!empty_slot && e->hash == 0) empty_slot = e;
@@ -693,6 +878,20 @@ int32_t diri_os_shape_text(
             if (empty_slot) slot_e = empty_slot;
             else if (width_only_slot) slot_e = width_only_slot;
             else slot_e = &g_shape_cache[(base + (g_frame_serial & 7U)) & (SHAPE_CACHE_CAP - 1)];
+        }
+    }
+
+    if (can_cache && slot_e && out_glyphs && max_glyphs > 0) {
+        const float *rx; const CGGlyph *rg; float w;
+        int32_t n = run_cache_get(sh, utf8_len, &rx, &rg);
+        if (n >= 0 && n <= max_glyphs && width_cache_get(sh, utf8_len, &w)) {
+            CTFontRef f = get_cached_ct_font(size_pt, font_style);
+            uint32_t gen = g_atlas_gen;
+            int32_t count = 0;
+            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f, rg[i], rx[i], 0, size_pt, &out_glyphs[count])) count++;
+            if (out_width) *out_width = w;
+            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, w, out_glyphs, g_atlas_gen == gen ? count : -1);
+            return count;
         }
     }
 
@@ -708,12 +907,13 @@ int32_t diri_os_shape_text(
 
         double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
         if (out_width) *out_width = (float)line_w;
+        if (can_cache) { width_cache_put(sh, utf8_len, (float)line_w); run_cache_put(sh, utf8_len, line, base_font); }
+        if (can_cache && (!out_glyphs || max_glyphs <= 0)) { CFRelease(line); return 0; }
 
         uint32_t gen_before = g_atlas_gen;
         int32_t count = 0;
         bool truncated = false;
         if (out_glyphs && max_glyphs > 0) {
-            float sc = g_backing_scale;
             CFArrayRef runs = CTLineGetGlyphRuns(line);
             CFIndex run_count = CFArrayGetCount(runs);
             for (CFIndex ri = 0; ri < run_count; ri++) {
@@ -736,25 +936,7 @@ int32_t diri_os_shape_text(
                         truncated = true;
                         break;
                     }
-                    // 4-phase horizontal subpixel positioning (0.00, 0.25, 0.50, 0.75 device px)
-                    // preserves exact Apple SF Pro kerning with 1:1 Retina crispness!
-                    float gx_px = (float)p_ptr[gi].x * sc;
-                    float ix = floorf(gx_px);
-                    float frac = gx_px - ix;
-                    int32_t phase = (int32_t)floorf(frac * 4.0f + 0.5f);
-                    if (phase >= 4) {
-                        phase = 0;
-                        ix += 1.0f;
-                    }
-                    DiriGlyph dg = rasterize_glyph(run_font, g_ptr[gi], size_pt, phase);
-                    if (dg.w > 0 && dg.h > 0) {
-                        out_glyphs[count++] = (DiriShapedGlyph){
-                            .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
-                            .x = (ix / sc) + dg.bearing_x,
-                            .y = -(float)p_ptr[gi].y - dg.bearing_y,
-                            .w = dg.w, .h = dg.h,
-                        };
-                    }
+                    if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
                 }
                 if (g_count > 128) {
                     free(g_ptr);
@@ -765,35 +947,102 @@ int32_t diri_os_shape_text(
         CFRelease(line);
 
         if (can_cache && slot_e) {
-            if (!same_entry) {
-                // Evicting a different string: invalidate any previously cached glyphs immediately!
-                slot_e->has_glyphs = false;
-                slot_e->glyph_count = 0;
-                slot_e->atlas_gen = 0;
-            }
-            slot_e->hash = sh;
-            slot_e->size_q = sz_q;
-            slot_e->font_style = font_style;
-            slot_e->utf8_len = utf8_len;
-            slot_e->width = (float)line_w;
-            memcpy(slot_e->utf8, utf8, (size_t)utf8_len);
-            if (out_glyphs && max_glyphs > 0 && g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before) {
-                slot_e->atlas_gen = g_atlas_gen;
-                slot_e->glyph_count = count;
-                slot_e->has_glyphs = true;
-                if (count > 0) memcpy(slot_e->glyphs, out_glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
-            } else if (!(out_glyphs && max_glyphs > 0)) {
-                if (!same_entry || slot_e->atlas_gen != g_atlas_gen) {
-                    slot_e->has_glyphs = false;
-                    slot_e->glyph_count = 0;
-                }
-            } else {
-                slot_e->has_glyphs = false;
-                slot_e->glyph_count = 0;
-            }
+            bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
+            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
         }
         return count;
     }
+}
+
+// Measures one word into the width cache from a background thread (width_warm.odin). UI styles only.
+// With glyphs, its glyphs too. Returns false when it was there already.
+bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style, bool glyphs) {
+    if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 5 || style == 3) return false;
+    uint64_t h = shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style);
+    const float *rx; const CGGlyph *rg;
+    bool measured = width_cache_get(h, len, NULL);
+    if (measured && (!glyphs || run_cache_get(h, len, &rx, &rg) >= 0)) return false;
+    static _Thread_local struct { float size; int32_t style; CTFontRef font; } fonts[8];
+    static _Thread_local int next = 0;
+    CTFontRef font = NULL;
+    for (int i = 0; i < 8 && !font; i++) if (fonts[i].font && fonts[i].size == size_pt && fonts[i].style == style) font = fonts[i].font;
+    if (!font) {
+        // The same quarter-point size the cached fonts use is not needed: a key is an exact size.
+        font = make_ui_ct_font(size_pt, style);
+        if (fonts[next].font) CFRelease(fonts[next].font);
+        fonts[next].size = size_pt; fonts[next].style = style; fonts[next].font = font;
+        next = (next + 1) & 7;
+    }
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!str || str.length == 0) return false;
+        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:@{ NSFontAttributeName: (__bridge NSFont *)font }];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
+        if (!line) return false;
+        if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
+        if (glyphs) {
+            run_cache_put(h, len, line, font);
+            int32_t n = run_cache_get(h, len, &rx, &rg);
+            if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
+        }
+        CFRelease(line);
+    }
+    return true;
+}
+
+// The width cache on disk, so the first look at a chat after a restart doesn't measure it again.
+// Hashes and widths only, no text. Good for one macOS build: its system font decides the widths.
+typedef struct { char magic[8]; char os[48]; uint64_t count; } WidthFileHead;
+#define WIDTH_FILE_MAGIC "DIRIWID1"
+
+static void width_file_head(WidthFileHead *hd) {
+    memset(hd, 0, sizeof *hd);
+    memcpy(hd->magic, WIDTH_FILE_MAGIC, 8);
+    size_t n = sizeof hd->os - 1;
+    sysctlbyname("kern.osversion", hd->os, &n, NULL, 0);
+}
+
+int32_t diri_os_widths_load(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    WidthFileHead want, hd;
+    width_file_head(&want);
+    int32_t n = 0;
+    if (fread(&hd, sizeof hd, 1, f) == 1 && memcmp(hd.magic, want.magic, 8) == 0 && memcmp(hd.os, want.os, sizeof hd.os) == 0 && hd.count <= WIDTH_CACHE_CAP) {
+        uint64_t (*rows)[2] = malloc((size_t)hd.count * 16 + 1);
+        if (rows && fread(rows, 16, (size_t)hd.count, f) == (size_t)hd.count) {
+            for (uint64_t i = 0; i < hd.count; i++) width_cache_put_raw(rows[i][0], rows[i][1]);
+            n = (int32_t)hd.count;
+        }
+        free(rows);
+    }
+    fclose(f);
+    return n;
+}
+
+// Writes it when at least `min_new` words were added since the last save. Any thread.
+bool diri_os_widths_save(const char *path, int32_t min_new) {
+    if (atomic_load(&g_width_added) < (uint32_t)(min_new > 0 ? min_new : 1)) return false;
+    atomic_store(&g_width_added, 0);
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.%d", path, getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f) { if (fd >= 0) close(fd); return false; }
+    WidthFileHead hd;
+    width_file_head(&hd);
+    bool ok = fwrite(&hd, sizeof hd, 1, f) == 1;
+    for (int i = 0; ok && i < WIDTH_CACHE_CAP; i++) {
+        uint64_t v = atomic_load_explicit(&g_width_cache[i].val, memory_order_relaxed), k = atomic_load_explicit(&g_width_cache[i].key, memory_order_relaxed);
+        if (v == 0) continue;
+        uint64_t row[2] = { k ^ v, v };
+        ok = fwrite(row, 16, 1, f) == 1;
+        hd.count++;
+    }
+    ok = ok && fseek(f, 0, SEEK_SET) == 0 && fwrite(&hd, sizeof hd, 1, f) == 1;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, path) != 0) { unlink(tmp); return false; }
+    return true;
 }
 
 float diri_os_line_height(float size_pt, int32_t font_style) {
@@ -1404,6 +1653,18 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
             break;
         }
+        case 41: { // Calendar (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M21 10H3m13-8v4M8 2v4m-.2 16h8.4c1.68 0 2.52 0 3.162-.327a3 3 0 0 0 1.311-1.311C21 19.72 21 18.88 21 17.2V8.8c0-1.68 0-2.52-.327-3.162a3 3 0 0 0-1.311-1.311C18.72 4 17.88 4 16.2 4H7.8c-1.68 0-2.52 0-3.162.327a3 3 0 0 0-1.311 1.311C3 6.28 3 7.12 3 8.8v8.4c0 1.68 0 2.52.327 3.162a3 3 0 0 0 1.311 1.311C5.28 22 6.12 22 7.8 22Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 40: { // ChevronLeft (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "m15 18-6-6 6-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
         case 33: { // Edit03 (@untitledui/icons@0.0.23)
             static const char *const p[] = {
                 "M12 20h9M3 20h1.675c.489 0 .733 0 .964-.055.204-.05.399-.13.578-.24.201-.123.374-.296.72-.642L19.5 6.5a2.121 2.121 0 0 0-3-3L3.937 16.063c-.346.346-.519.519-.642.72a2 2 0 0 0-.24.578c-.055.23-.055.475-.055.965V20Z"
@@ -1681,7 +1942,7 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
     // Special reserved high-bit namespace so logo keys never collide with font glyphs
     uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(logo_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 3ULL;
-    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
 
     for (int i = 0; i < 64; i++) {
         uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
@@ -1765,7 +2026,7 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
     // Distinct namespace (tag = 5) so Untitled UI icons never collide with fonts or brand logos
     uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(icon_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 5ULL;
-    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> 52) & (GLYPH_TABLE_CAP - 1);
+    uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
 
     for (int i = 0; i < 64; i++) {
         uint32_t idx = (slot + i) & (GLYPH_TABLE_CAP - 1);
@@ -1866,6 +2127,8 @@ static int32_t translate_key(unsigned short kc) {
         case 125: return DIRI_KEY_DOWN;
         case 115: return DIRI_KEY_HOME;
         case 119: return DIRI_KEY_END;
+        case 116: return DIRI_KEY_PAGE_UP;
+        case 121: return DIRI_KEY_PAGE_DOWN;
         case 49: return DIRI_KEY_SPACE;
         case 0: return DIRI_KEY_A;
         case 40: return DIRI_KEY_K;
@@ -2094,7 +2357,8 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
     BOOL _anim_on;             // last frame asked for more animation frames
     BOOL _needs_frame;         // input/data arrived; render on the next vsync
     int32_t _trigger;          // what drove the frame being rendered (DIRI_TRIGGER_*)
-    BOOL _coalesce_pending;
+    BOOL _drain;               // sit out the next link tick: the drawable queue is full
+    double _last_drain_ms;
     double _last_frame_ms;
     NSString *_marked_text;
     BOOL _handled_ime_text;
@@ -2102,7 +2366,7 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
     double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
     BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
-    BOOL _data_frame;          // the pending frame is for streamed data only: at most 60 Hz
+    BOOL _data_frame;          // the pending frame is for streamed data or a timer, not for input
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
@@ -2123,6 +2387,9 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
         _layer.opaque = NO; // Premultiplied transparency over macOS NSVisualEffectView glass!
         _layer.framebufferOnly = YES;
         _layer.maximumDrawableCount = 2; // Double-buffered: cuts 4K Retina IOSurface footprint ~35-45 MB!
+#ifdef DIRI_WINDOW_BENCH
+        if (getenv("WB_DRAWABLES")) _layer.maximumDrawableCount = (NSUInteger)atoi(getenv("WB_DRAWABLES"));
+#endif
         _layer.displaySyncEnabled = YES;
         self.layer = _layer;
         _last_frame_ms = now_ms();
@@ -2328,6 +2595,7 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
 }
 
 - (void)onLink:(CADisplayLink *)l {
+    if (_drain) { _drain = NO; return; }
     double t = now_ms();
     int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
     if (tick == DIRI_TICK_PAUSE) {
@@ -2341,7 +2609,7 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
         if (fps > 0) [self applyLinkRate:fps];
         return;
     }
-    _trigger = tick == DIRI_TICK_INPUT ? DIRI_TRIGGER_INPUT : DIRI_TRIGGER_ANIM;
+    _trigger = tick != DIRI_TICK_INPUT ? DIRI_TRIGGER_ANIM : _data_frame ? DIRI_TRIGGER_DATA : DIRI_TRIGGER_INPUT;
     _needs_frame = NO;
     _data_frame = NO;
     [self renderNow:t];
@@ -2351,52 +2619,19 @@ void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
     _anim_on = want_more;
     if (want_more) {
         [self ensureLink];
-        int32_t fps = diri_pacing_link_fps(_needs_frame && !_data_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
-        if (_needs_frame && _data_frame && fps < 60) fps = [self displayFps] > 60 ? 60 : [self displayFps];
+        int32_t fps = diri_pacing_link_fps(_needs_frame, YES, g_anim_fps, [self displayFps], now_ms() - _last_input_ms);
         [self applyLinkRate:fps];
         _link.paused = NO;
     }
     // Not animating: onLink pauses the link on its next tick unless new input arrived.
 }
 
-// Coalesce high-frequency PTY/daemon FD wakeups to <= ~66 Hz so rapid output never floods CPU,
-// then present on a vsync like every other non-click frame.
-- (void)requestCoalescedRender {
-    double now = now_ms();
-    double elapsed = now - _last_frame_ms;
-    if (elapsed >= DIRI_DATA_FRAME_MS) {
-        _coalesce_pending = NO;
-        [self requestDataFrame];
-        return;
-    }
-    if (_coalesce_pending) return;
-    _coalesce_pending = YES;
-    double delay_ms = DIRI_DATA_FRAME_MS - elapsed;
-    if (delay_ms < 2.0) delay_ms = 2.0;
-    __weak DiriMetalView *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
-        DiriMetalView *s = weakSelf;
-        if (!s || !s->_coalesce_pending) return;
-        s->_coalesce_pending = NO;
-        [s requestDataFrame];
-    });
-}
-
-// Streamed data (daemon lines, PTY output): render on a vsync, but don't raise the link to the
-// display's full rate for it. A 120 Hz link while text streams cost a wake every 8 ms and a frame
-// whenever anything else asked; 60 Hz is the rate streamed text can be read at.
+// Streamed data (daemon lines, PTY output) or a timer: the next vsync takes it, so a burst of them
+// is one frame and the rate tops out at the display's. The link pauses again on the tick after.
 - (void)requestDataFrame {
-    if ([self isOffScreen] || (_needs_frame && !_data_frame) || now_ms() - _last_input_ms < DIRI_INPUT_HOLD_MS) {
-        [self requestFrame];
-        return;
-    }
-    [self ensureLink];
-    _needs_frame = YES;
-    _data_frame = YES;
-    int32_t disp = [self displayFps];
-    int32_t fps = disp > 60 ? 60 : disp;
-    if (_link.paused || _link_fps < fps) [self applyLinkRate:fps];
-    _link.paused = NO;
+    BOOL input_pending = _needs_frame && !_data_frame;
+    [self requestFrame];
+    if (_needs_frame && !input_pending) _data_frame = YES;
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -2642,7 +2877,8 @@ static NSPoint g_middle_down;
         key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
         key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
         key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
-        key == DIRI_KEY_HOME || key == DIRI_KEY_END;
+        key == DIRI_KEY_HOME || key == DIRI_KEY_END ||
+        key == DIRI_KEY_PAGE_UP || key == DIRI_KEY_PAGE_DOWN;
 
     // When IME composition is active (e.g. Chinese Pinyin candidate bar), let IME handle non-Cmd keys first.
     // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing
@@ -2734,6 +2970,13 @@ static NSPoint g_middle_down;
     return [self.window convertRectToScreen:winRect];
 }
 
+#ifdef DIRI_WINDOW_BENCH
+static int wb_frame_begin(void);
+static void wb_frame_present(id<CAMetalDrawable> d, int i);
+static void wb_frame_cost(int i, double cpu_ms);
+static void wb_start(void);
+#endif
+
 - (void)renderNow:(double)input_start_ms {
     @autoreleasepool {
     if (!g_frame_fn || !self.window) return;
@@ -2743,6 +2986,9 @@ static NSPoint g_middle_down;
         if (self.window) position_traffic_lights(self.window);
     }
     double t_start = now_ms();
+#ifdef DIRI_WINDOW_BENCH
+    int wb_i = wb_frame_begin();
+#endif
     float dt = (float)((t_start - _last_frame_ms) / 1000.0);
     if (dt < 0.0f || dt > 0.25f) {
         dt = 1.0f / 60.0f;
@@ -2776,6 +3022,7 @@ static NSPoint g_middle_down;
     bool dark = false;
 
     double t_app0 = now_ms();
+    uint32_t atlas_gen = g_atlas_gen;
     g_frame_depth++;
     bool want_anim = g_frame_fn(
         _events, _ev_count,
@@ -2785,6 +3032,11 @@ static NSPoint g_middle_down;
     );
     g_frame_depth--;
     double t_app1 = now_ms();
+    // The glyph atlas filled up and started over mid-frame: what was drawn before that points at
+    // wiped glyphs. Draw once more; not again, in case one screen alone overfills it.
+    static bool s_atlas_redraw = false;
+    s_atlas_redraw = g_atlas_gen != atlas_gen && !s_atlas_redraw;
+    if (s_atlas_redraw) dispatch_async(dispatch_get_main_queue(), ^{ [self requestFrame]; });
     double t_drawable_wait = 0.0;
     _ev_count = 0;
 
@@ -2805,6 +3057,9 @@ static NSPoint g_middle_down;
             MTLClearColor clear = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
             id<MTLCommandBuffer> cb = [g_queue commandBuffer];
             encode_frame(cb, drawable.texture, clear, quad_count, logical_w, logical_h, sc);
+#ifdef DIRI_WINDOW_BENCH
+            wb_frame_present(drawable, wb_i);
+#endif
             [cb presentDrawable:drawable];
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
@@ -2835,6 +3090,9 @@ static NSPoint g_middle_down;
     }
 
     double t_end = now_ms();
+#ifdef DIRI_WINDOW_BENCH
+    wb_frame_cost(wb_i, t_end - t_start);
+#endif
     {
         // Frame pacing facts for the Odin perf recorder (read at the start of the next frame).
         NSInteger hz = self.window.screen.maximumFramesPerSecond;
@@ -2877,11 +3135,16 @@ static NSPoint g_middle_down;
         _trigger = DIRI_TRIGGER_DIRECT;
     }
     g_metrics.frame_ms = (float)(t_end - t_start);
+    g_last_frame_s = t_end / 1000.0;
     g_metrics.input_to_submit_ms = (float)(t_end - input_start_ms);
     g_metrics.quad_count = (uint32_t)quad_count;
     g_metrics.atlas_glyphs = g_atlas_count;
     if ((g_frame_serial & 31) == 1) {
         g_metrics.rss_mb = current_rss_mb();
+    }
+    if (diri_pacing_drain(t_drawable_wait, fmax(t_app1 - t_app0, g_last_gpu_ms), 1000.0 / (double)[self displayFps], t_end - _last_drain_ms)) {
+        _drain = YES;
+        _last_drain_ms = t_end;
     }
     [self scheduleAnimIfNeeded:want_anim];
     }
@@ -2902,6 +3165,9 @@ bool diri_os_headless_init(float backing_scale, float ui_zoom) {
     set_backing_scale((backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom);
     return g_device != nil && g_pipeline != nil;
 }
+
+// As the app does it: images load in the background and draw a placeholder until then.
+void diri_os_headless_images_async(void) { g_headless_images_inline = false; }
 
 DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
     if (out_cap) *out_cap = MAX_QUADS;
@@ -3254,18 +3520,16 @@ static void mark_build(CALayer *box, const DiriMark *m, float z) {
     CGColorRelease(col);
 }
 
-void diri_os_marks_set(const DiriMark *marks, int32_t n) {
-    NSView *v = marks_view();
-    if (!v || !v.layer) return;
-    if (n <= 0 && g_mark_layers.count == 0) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+static NSMutableDictionary<NSNumber *, CALayer *> *g_sprite_layers = nil; // key -> container
+
+static void marks_host_ready(NSView *v) {
     if (!g_marks_host || g_marks_host.superlayer != v.layer) {
         [g_marks_host removeFromSuperlayer];
         g_marks_host = [CALayer layer];
         g_marks_host.anchorPoint = CGPointMake(0, 0);
         g_marks_host.zPosition = 1;
         g_mark_layers = [NSMutableDictionary dictionary];
+        g_sprite_layers = [NSMutableDictionary dictionary];
         [v.layer addSublayer:g_marks_host];
     }
     // The view's layer space is the view's space (top-left for a flipped view). Flip the host only
@@ -3273,6 +3537,53 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
     g_marks_host.geometryFlipped = !v.isFlipped;
     g_marks_host.bounds = CGRectMake(0, 0, v.bounds.size.width, v.bounds.size.height);
     g_marks_host.position = CGPointMake(0, 0);
+}
+
+// scroll_fade_alpha_at (scroll_fade.odin)
+static float fade_alpha(float y, const float f[4]) {
+    if (f[2] <= 0) return 1;
+    uint32_t ab = (uint32_t)f[3];
+    float kt = (float)(ab >> 8) / 255.0f, kb = (float)(ab & 0xFF) / 255.0f;
+    float t0 = fminf(fmaxf((y - f[0]) / f[2], 0), 1), t1 = fminf(fmaxf((f[1] - y) / f[2], 0), 1);
+    return (1 - kt * (1 - t0)) * (1 - kb * (1 - t1));
+}
+
+// Cuts and fades a container the way the shader does its quads: half scrolled under a header, or
+// in a list's dissolving edge. r = the container in Odin's points.
+static void layer_edge_mask(CALayer *box, CGRect r, const float clip[4], const float fade[4], float z) {
+    CGRect vis = clip[2] > 0 && clip[3] > 0 ? CGRectIntersection(r, CGRectMake(clip[0], clip[1], clip[2], clip[3])) : r;
+    if (CGRectIsNull(vis)) vis = CGRectMake(r.origin.x, r.origin.y, 0, 0);
+    float a0 = fade_alpha((float)CGRectGetMinY(vis), fade), a1 = fade_alpha((float)CGRectGetMaxY(vis), fade);
+    if (CGRectEqualToRect(vis, r) && a0 > 0.999f && a1 > 0.999f) { if (box.mask) box.mask = nil; return; }
+    CAGradientLayer *m = [box.mask isKindOfClass:[CAGradientLayer class]] ? (CAGradientLayer *)box.mask : nil;
+    if (!m) { m = [CAGradientLayer layer]; box.mask = m; }
+    m.frame = CGRectMake((vis.origin.x - r.origin.x) * z, (vis.origin.y - r.origin.y) * z, vis.size.width * z, vis.size.height * z);
+    m.startPoint = CGPointMake(0.5, 0); m.endPoint = CGPointMake(0.5, 1);
+    m.colors = @[(__bridge id)[NSColor colorWithWhite:0 alpha:a0].CGColor, (__bridge id)[NSColor colorWithWhite:0 alpha:a1].CGColor];
+}
+
+// True when the layers already show exactly this: a frame that changed something else (streaming
+// text, typing) then costs a compare instead of a Core Animation commit, which was over half of it.
+typedef struct { void *data; size_t size, cap; CGSize view; float zoom; uint32_t atlas, screen; } MarksSeen;
+static bool marks_unchanged(MarksSeen *p, const void *items, size_t size, NSView *v) {
+    uint32_t screen = [v.window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if (g_marks_host && g_marks_host.superlayer == v.layer && p->size == size && p->zoom == g_ui_zoom && p->atlas == g_atlas_gen && p->screen == screen &&
+        CGSizeEqualToSize(p->view, v.bounds.size) && (size == 0 || memcmp(p->data, items, size) == 0)) return true;
+    if (size > p->cap) { p->data = realloc(p->data, size); p->cap = size; }
+    if (size) memcpy(p->data, items, size);
+    p->size = size; p->zoom = g_ui_zoom; p->atlas = g_atlas_gen; p->screen = screen; p->view = v.bounds.size;
+    return false;
+}
+
+void diri_os_marks_set(const DiriMark *marks, int32_t n) {
+    NSView *v = marks_view();
+    if (!v || !v.layer) return;
+    if (n <= 0 && g_mark_layers.count == 0) return;
+    static MarksSeen seen;
+    if (marks_unchanged(&seen, marks, sizeof(DiriMark) * (size_t)(n > 0 ? n : 0), v) && (int32_t)g_mark_layers.count == n) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    marks_host_ready(v);
     float z = g_ui_zoom;
     NSMutableDictionary<NSNumber *, CALayer *> *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)(n > 0 ? n : 1)];
     for (int32_t i = 0; i < n; i++) {
@@ -3299,6 +3610,8 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
         box.bounds = CGRectMake(0, 0, total, total);
         box.position = CGPointMake(m->cx * z - total * 0.5f, m->cy * z - total * 0.5f);
         box.hidden = NO;
+        float side = total / z;
+        layer_edge_mask(box, CGRectMake(m->cx - side * 0.5f, m->cy - side * 0.5f, side, side), m->clip, m->fade, z);
     }
     // Marks not drawn this frame go: a hidden layer keeps its animation running in the window server.
     for (CALayer *box in g_mark_layers.allValues) [box removeFromSuperlayer];
@@ -3306,12 +3619,122 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
     [CATransaction commit];
 }
 
+// The Metal layer's values go to the screen unconverted (it has no colour space), so a layer's
+// colour has to be given in the screen's own space to look the same.
+static CGColorSpaceRef marks_color_space(NSView *v) {
+    CGColorSpaceRef cs = v.window.screen.colorSpace.CGColorSpace;
+    return cs ? CGColorSpaceRetain(cs) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+}
+
+// A glyph atlas region tinted the way the shader tints it.
+static CGImageRef sprite_glyph_image(const DiriSprite *s, CGColorSpaceRef cs) {
+    NSUInteger x = (NSUInteger)lroundf(s->u0 * ATLAS_SIZE), y = (NSUInteger)lroundf(s->v0 * ATLAS_SIZE);
+    NSUInteger w = (NSUInteger)lroundf((s->u1 - s->u0) * ATLAS_SIZE), h = (NSUInteger)lroundf((s->v1 - s->v0) * ATLAS_SIZE);
+    if (!g_atlas_tex || w < 1 || h < 1 || w > 512 || h > 512 || x + w > ATLAS_SIZE || y + h > ATLAS_SIZE) return NULL;
+    uint8_t *cov = malloc(w * h), *px = malloc(w * h * 4);
+    [g_atlas_tex getBytes:cov bytesPerRow:w fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
+    float lum = s->r * 0.2126f + s->g * 0.7152f + s->b * 0.0722f;
+    float t = fminf(fmaxf((lum - 0.20f) / 0.62f, 0), 1); t = t * t * (3 - 2 * t);
+    float gamma = 1.0f - 0.20f * t;
+    for (NSUInteger i = 0; i < w * h; i++) {
+        float a = powf(cov[i] / 255.0f, gamma) * 255.0f;
+        px[i * 4] = (uint8_t)(s->r * a + 0.5f); px[i * 4 + 1] = (uint8_t)(s->g * a + 0.5f); px[i * 4 + 2] = (uint8_t)(s->b * a + 0.5f); px[i * 4 + 3] = (uint8_t)(a + 0.5f);
+    }
+    free(cov);
+    CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGImageRef im = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+    if (ctx) CGContextRelease(ctx);
+    free(px);
+    return im;
+}
+
+static CAKeyframeAnimation *sprite_anim(NSString *path, const float *v, int32_t steps, float scale, double period, double begin) {
+    bool moves = false;
+    for (int32_t i = 1; i <= steps; i++) if (fabsf(v[i] - v[0]) > 0.0005f) { moves = true; break; }
+    if (!moves) return nil;
+    NSMutableArray *vals = [NSMutableArray arrayWithCapacity:(NSUInteger)steps + 1];
+    for (int32_t i = 0; i <= steps; i++) [vals addObject:@(v[i] * scale)];
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:path];
+    a.values = vals; a.duration = period; a.repeatCount = HUGE_VALF; a.beginTime = begin; a.removedOnCompletion = NO;
+    return a;
+}
+
+// Looping quads (the logo that breathes while a reply starts, typing dots, a progress sweep), run
+// by the window server at the display's rate. Same life cycle as the marks above.
+void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
+    NSView *v = marks_view();
+    if (!v || !v.layer) return;
+    if (n <= 0 && g_sprite_layers.count == 0) return;
+    static MarksSeen seen;
+    if (marks_unchanged(&seen, sprites, sizeof(DiriSprite) * (size_t)(n > 0 ? n : 0), v) && (int32_t)g_sprite_layers.count == n) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    marks_host_ready(v);
+    float z = g_ui_zoom;
+    CGColorSpaceRef cs = marks_color_space(v);
+    unsigned long long screen = [v.window.screen.deviceDescription[@"NSScreenNumber"] unsignedLongLongValue];
+    NSMutableDictionary<NSNumber *, CALayer *> *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)(n > 0 ? n : 1)];
+    for (int32_t i = 0; i < n; i++) {
+        const DiriSprite *s = &sprites[i];
+        uint64_t k = s->key;
+        while (next[@(k)]) k = k * 1099511628211ull + 1;
+        CALayer *box = g_sprite_layers[@(k)];
+        if (box) [g_sprite_layers removeObjectForKey:@(k)];
+        else { box = [CALayer layer]; box.anchorPoint = CGPointMake(0, 0); [g_marks_host addSublayer:box]; }
+        next[@(k)] = box;
+        uint64_t curve = 1469598103934665603ull;
+        for (int32_t j = 0; j <= s->steps; j++) {
+            uint32_t b[3]; memcpy(&b[0], &s->opacity[j], 4); memcpy(&b[1], &s->dx[j], 4); memcpy(&b[2], &s->dy[j], 4);
+            for (int q = 0; q < 3; q++) curve = (curve ^ b[q]) * 1099511628211ull;
+        }
+        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %d %.5f %.5f %u %.3f %.2f %llu %llx", s->w, s->h, s->r, s->g, s->b, s->a, s->radius, s->glyph, s->u0, s->v0, s->glyph ? g_atlas_gen : 0, s->period, z, screen, curve];
+        if (![box.name isEqualToString:look]) {
+            box.name = look;
+            for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
+            CALayer *l = [CALayer layer];
+            if (s->glyph) {
+                CGImageRef im = sprite_glyph_image(s, cs);
+                l.contents = (__bridge_transfer id)im;
+            } else {
+                CGFloat c[4] = { s->r, s->g, s->b, 1 };
+                CGColorRef col = CGColorCreate(cs, c);
+                l.backgroundColor = col;
+                CGColorRelease(col);
+                l.cornerRadius = s->radius * z;
+            }
+            l.opacity = s->opacity[0] * s->a;
+            double now = CACurrentMediaTime(), begin = now - fmod(now, s->period);
+            CAKeyframeAnimation *o = sprite_anim(@"opacity", s->opacity, s->steps, s->a, s->period, begin);
+            CAKeyframeAnimation *x = sprite_anim(@"transform.translation.x", s->dx, s->steps, z, s->period, begin);
+            CAKeyframeAnimation *y = sprite_anim(@"transform.translation.y", s->dy, s->steps, z, s->period, begin);
+            if (o) [l addAnimation:o forKey:@"o"];
+            if (x) [l addAnimation:x forKey:@"x"];
+            if (y) [l addAnimation:y forKey:@"y"];
+            [box addSublayer:l];
+            g_marks_builds++;
+        }
+        box.bounds = CGRectMake(0, 0, s->tw * z, s->th * z);
+        box.position = CGPointMake(s->tx * z, s->ty * z);
+        CALayer *l = box.sublayers.firstObject;
+        l.bounds = CGRectMake(0, 0, s->w * z, s->h * z);
+        l.position = CGPointMake((s->x - s->tx + s->w * 0.5f) * z, (s->y - s->ty + s->h * 0.5f) * z);
+        layer_edge_mask(box, CGRectMake(s->tx, s->ty, s->tw, s->th), s->clip, s->fade, z);
+    }
+    CGColorSpaceRelease(cs);
+    for (CALayer *box in g_sprite_layers.allValues) [box removeFromSuperlayer];
+    g_sprite_layers = next;
+    [CATransaction commit];
+}
+
+int32_t diri_os_sprites_count(void) { return (int32_t)g_sprite_layers.count; }
+
 // Tests: host marks on a real (flipped) DiriMetalView of w x h points that is in no window, or
 // drop it (w <= 0) together with every mark layer.
 void diri_os_marks_test_attach(float w, float h) {
     [g_marks_host removeFromSuperlayer];
     g_marks_host = nil;
     g_mark_layers = nil;
+    g_sprite_layers = nil;
     g_marks_test_view = w > 0 ? [[DiriMetalView alloc] initWithFrame:NSMakeRect(0, 0, w, h)] : nil;
 }
 
@@ -3350,7 +3773,7 @@ void diri_os_request_render(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_req_queued, false);
         DiriMetalView *v = g_active_view;
-        if (v) [v requestCoalescedRender];
+        if (v) [v requestDataFrame];
         else if (g_hl_live) hl_wake(0);
     });
 }
@@ -3372,7 +3795,7 @@ void diri_os_request_render_after(double delay_ms) {
         if (g_render_after_deadline_ms != at) return; // superseded by an earlier wake
         g_render_after_deadline_ms = 0;
         DiriMetalView *v = g_active_view;
-        if (v && ![v isOffScreen]) [v requestFrame];
+        if (v && ![v isOffScreen]) [v requestDataFrame];
         else if (!v && g_hl_live && !g_hl_occluded) hl_wake(1);
     });
 }
@@ -3489,7 +3912,7 @@ static void attach_fd_watch_if_ready(void) {
         // Apply the lines now; draw only if something on screen changed (it re-arms the source).
         if (g_pump_fn && g_frame_depth == 0 && !g_pump_fn()) return;
         if (!v) { hl_wake(2); return; }
-        [v requestCoalescedRender];
+        [v requestDataFrame];
     });
     g_fd_source = src;
     g_fd_source_suspended = NO;
@@ -3612,6 +4035,7 @@ static void extra_set_nonblock(int fd, BOOL on) {
 }
 
 static void extra_notify_main(void);
+static void term_pump_run(void);
 
 int32_t diri_fd_write_all(int32_t fd, const uint8_t *buf, int32_t len); // daemon_posix.c
 
@@ -3736,10 +4160,45 @@ static void extra_notify_main(void) {
     if (atomic_exchange(&g_pty_notify_pending, true)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_pty_notify_pending, false);
-        DiriMetalView *v = g_active_view;
-        if (v) [v requestCoalescedRender];
-        else if (g_hl_live) hl_wake(3);
+        term_pump_run();
     });
+}
+
+// Hidden terminals' output is parsed here, between frames; a frame only follows when something on
+// screen changed (term_pump.odin).
+static DiriPumpFn g_term_pump_fn = NULL;
+void diri_os_set_term_pump_fn(DiriPumpFn fn) { g_term_pump_fn = fn; }
+
+static void term_pump_run(void) {
+    DiriMetalView *v = g_active_view;
+    if (g_term_pump_fn && v && g_frame_depth == 0 && !g_term_pump_fn()) return;
+    if (v) [v requestDataFrame];
+    else if (g_hl_live) hl_wake(3);
+}
+
+// One-shot; keeps the earliest deadline, like diri_os_request_render_after. Main thread only.
+// Runs for a covered window too: statuses drive alerts and the dock badge.
+static double g_term_pump_at_ms = 0;
+void diri_os_request_term_pump_after(double delay_ms) {
+    if (wake_foreign() || !g_active_view) return;
+    if (delay_ms < 1.0) delay_ms = 1.0;
+    double now = now_ms(), at = now + delay_ms;
+    if (g_term_pump_at_ms > now && g_term_pump_at_ms <= at + 0.5) return;
+    g_term_pump_at_ms = at;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * 1000000.0)), dispatch_get_main_queue(), ^{
+        if (g_term_pump_at_ms != at) return;
+        g_term_pump_at_ms = 0;
+        term_pump_run();
+    });
+}
+
+bool diri_os_fd_ready(int32_t fd) {
+    DiriFdWatch *w = extra_find(fd);
+    if (!w) return false;
+    os_unfair_lock_lock(&w->lock);
+    bool ready = w->len > w->head || w->eof;
+    os_unfair_lock_unlock(&w->lock);
+    return ready;
 }
 
 void diri_os_watch_extra_fd(int32_t fd) {
@@ -3903,6 +4362,14 @@ void diri_os_clipboard_set(const char *utf8, int32_t len) {
             [pb clearContents];
             [pb setString:s forType:NSPasteboardTypeString];
         }
+    }
+}
+
+int32_t diri_os_clipboard_text_len(void) {
+    @autoreleasepool {
+        NSString *s = [diri_pb() stringForType:NSPasteboardTypeString];
+        NSUInteger n = s ? [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+        return n > INT32_MAX ? INT32_MAX : (int32_t)n;
     }
 }
 
@@ -4252,22 +4719,19 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     return true;
 }
 
-static void upload_decoded_image_to_slot(int slot_idx, NSData *data) {
-    ensure_img_atlas();
-    if (!data || data.length == 0 || !g_img_tex) {
-        g_img_cache[slot_idx].state = -1;
-        return;
-    }
-    // Handle SVG responses (e.g. placehold.co, shields.io, brand badges) natively!
+typedef struct { uint8_t *rgba; int32_t pw, ph; float nat_w, nat_h; } DecodedImage;
+
+static bool data_is_svg(NSData *data) {
     const uint8_t *b = (const uint8_t *)data.bytes;
-    if (data.length > 8 && (b[0] == '<' || (b[0] == ' ' && b[1] == '<'))) {
-        if (try_upload_svg_to_slot(slot_idx, data)) return;
-    }
+    return data.length > 8 && (b[0] == '<' || (b[0] == ' ' && b[1] == '<'));
+}
+
+// Any thread: a screenshot takes 10 to 170 ms to decode and scale, which must not hold up a frame.
+static DecodedImage decode_image(NSData *data) {
+    DecodedImage out = {0};
+    if (!data || data.length == 0) return out;
     NSImage *img = [[NSImage alloc] initWithData:data];
-    if (!img || img.size.width <= 0 || img.size.height <= 0) {
-        g_img_cache[slot_idx].state = -1;
-        return;
-    }
+    if (!img || img.size.width <= 0 || img.size.height <= 0) return out;
     CGFloat nat_w = img.size.width;
     CGFloat nat_h = img.size.height;
     CGFloat max_w = 512.0, max_h = 384.0;
@@ -4277,23 +4741,8 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *data) {
     int32_t pw = (int32_t)fmax(16.0, round(nat_w * sc));
     int32_t ph = (int32_t)fmax(16.0, round(nat_h * sc));
 
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
-    }
-    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
-        // Simple atlas wrap reset if completely full
-        g_img_atlas_x = 1;
-        g_img_atlas_y = 1;
-        g_img_atlas_row_h = 0;
-    }
-
     uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
-    if (!rgba) {
-        g_img_cache[slot_idx].state = -1;
-        return;
-    }
+    if (!rgba) return out;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(
         rgba, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4),
@@ -4308,6 +4757,33 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *data) {
             CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
         }
         CGContextRelease(ctx);
+    }
+    return (DecodedImage){ rgba, pw, ph, (float)nat_w, (float)nat_h };
+}
+
+// Main thread: puts a decoded image (or an SVG's data) in the atlas and takes its pixels.
+static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage im) {
+    ensure_img_atlas();
+    if (svg && g_img_tex && try_upload_svg_to_slot(slot_idx, svg)) { free(im.rgba); return; }
+    if (!im.rgba && svg) im = decode_image(svg);
+    if (!im.rgba || !g_img_tex) {
+        free(im.rgba);
+        g_img_cache[slot_idx].state = -1;
+        return;
+    }
+    int32_t pw = im.pw, ph = im.ph;
+    float nat_w = im.nat_w, nat_h = im.nat_h;
+    uint8_t *rgba = im.rgba;
+    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y += g_img_atlas_row_h + 2;
+        g_img_atlas_row_h = 0;
+    }
+    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
+        // Simple atlas wrap reset if completely full
+        g_img_atlas_x = 1;
+        g_img_atlas_y = 1;
+        g_img_atlas_row_h = 0;
     }
 
     [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
@@ -4374,14 +4850,12 @@ int32_t diri_os_image_slot(
         [req setValue:@"image/png,image/jpeg,image/webp,image/gif,image/svg+xml,*/*;q=0.8" forHTTPHeaderField:@"Accept"];
         NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             (void)resp;
+            bool svg = !err && data_is_svg(data);
+            DecodedImage im = svg || err ? (DecodedImage){0} : decode_image(data);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!err && data && data.length > 0) {
-                    upload_decoded_image_to_slot(slot, data);
-                } else {
-                    g_img_cache[slot].state = -1;
-                }
+                upload_decoded_image_to_slot(slot, svg ? data : nil, im);
                 DiriMetalView *v = g_active_view;
-                if (v) [v renderNow:now_ms()];
+                if (v) [v requestDataFrame]; // several images finish together: one frame
             });
         }];
         [task resume];
@@ -4391,19 +4865,18 @@ int32_t diri_os_image_slot(
         if (g_headless_images_inline) {
             // Headless renders have no main run loop to finish an async load: decode inline.
             NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
-            if (data && data.length > 0) upload_decoded_image_to_slot(slot, data); else g_img_cache[slot].state = -1;
+            bool svg = data_is_svg(data);
+            upload_decoded_image_to_slot(slot, svg ? data : nil, svg ? (DecodedImage){0} : decode_image(data));
             return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
+            bool svg = data_is_svg(data);
+            DecodedImage im = svg ? (DecodedImage){0} : decode_image(data);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (data && data.length > 0) {
-                    upload_decoded_image_to_slot(slot, data);
-                } else {
-                    g_img_cache[slot].state = -1;
-                }
+                upload_decoded_image_to_slot(slot, svg ? data : nil, im);
                 DiriMetalView *v = g_active_view;
-                if (v) [v renderNow:now_ms()];
+                if (v) [v requestDataFrame]; // several images finish together: one frame
             });
         });
         return 0;
@@ -4742,6 +5215,7 @@ static void show_and_focus_main_window(void) {
     if (g_main_window) {
         save_window_frame_now(g_main_window);
     }
+    if (g_will_quit_fn) g_will_quit_fn(NULL);
 }
 
 - (void)menuDispatchKey:(NSMenuItem *)sender {
@@ -5240,10 +5714,18 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
 
         g_dark_chrome = true;
         win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+#ifdef DIRI_WINDOW_BENCH
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]; // no Dock icon, no focus
+        [win orderBack:nil];
+        position_traffic_lights(win);
+        [win makeFirstResponder:view];
+        wb_start();
+#else
         [win makeKeyAndOrderFront:nil];
         position_traffic_lights(win);
         [win makeFirstResponder:view];
         [NSApp activateIgnoringOtherApps:YES];
+#endif
         g_t_window_ms = elapsed_since_start_ms();
 
         g_metrics.rss_mb = current_rss_mb();
@@ -5647,3 +6129,7 @@ void diri_os_end_watch_stop(int64_t watch) {
     if (w.file) dispatch_source_cancel(w.file);
     dispatch_sync(end_watch_queue(), ^{}); // a handler already running is done with `fired`
 }
+
+#ifdef DIRI_WINDOW_BENCH
+#include "window_bench.inc.m"
+#endif

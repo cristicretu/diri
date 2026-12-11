@@ -80,6 +80,8 @@ Key_Code :: enum i32 {
 	Num_0     = 41,
 	P         = 42,
 	D         = 43,
+	Page_Up   = 45,
+	Page_Down = 46,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 
@@ -199,7 +201,13 @@ when ODIN_OS == .Darwin {
 		diri_os_first_frame_ms         :: proc() -> f32 ---
 		diri_os_begin_titlebar_drag    :: proc() ---
 		diri_os_set_after_first_frame_cb :: proc(cb: Void_Fn, ctx: rawptr) ---
+		diri_os_set_will_quit_fn :: proc(cb: Void_Fn) ---
+		diri_os_glyphs_ahead :: proc() --- // draws the glyphs width_warm found, between frames
+		diri_os_width_warm  :: proc(utf8: [^]u8, len: i32, size_pt: f32, style: i32, glyphs: bool) -> bool --- // width_warm.odin
+		diri_os_widths_load :: proc(path: cstring) -> i32 ---
+		diri_os_widths_save :: proc(path: cstring, min_new: i32) -> bool ---
 		diri_os_dispatch_async_bg      :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---
+		diri_os_dispatch_async_low     :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---
 		diri_os_request_render         :: proc() ---
 		diri_os_request_render_after   :: proc(delay_ms: f64) ---
 		diri_os_window_is_key          :: proc() -> bool ---
@@ -213,11 +221,14 @@ when ODIN_OS == .Darwin {
 		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
 		diri_os_fd_pending       :: proc(fd: i32) -> i32 ---
+		diri_os_fd_ready         :: proc(fd: i32) -> bool --- // buffered output or EOF
+		diri_os_request_term_pump_after :: proc(delay_ms: f64) --- // term_pump.odin
 		diri_os_fd_write         :: proc(fd: i32, buf: [^]u8, n: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_anim_fps         :: proc() -> i32 ---
 		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
+		diri_os_set_term_pump_fn      :: proc(fn: proc "c" () -> bool) ---
 		// The welcome's closing wave (wave.odin, wave_bridge.m)
 		diri_os_wave_prepare     :: proc() ---
 		diri_os_wave_frame       :: proc(f: ^Wave_Frame) ---
@@ -231,12 +242,16 @@ when ODIN_OS == .Darwin {
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
+		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
+		diri_os_sprites_set :: proc(sprites: [^]Ca_Sprite_Out, n: i32) --- // ca_sprites.odin
+		diri_os_sprites_count :: proc() -> i32 ---
 		diri_os_marks_test_attach :: proc(w, h: f32) ---
 		diri_os_marks_frames     :: proc(out_xywh: [^]f32, out_keys: [^]u64, cap: i32, out_builds: ^i32) -> i32 ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
+		diri_pacing_drain          :: proc(wait_ms, work_ms, vsync_ms, ms_since_drain: f64) -> bool ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_os_open_url         :: proc(url: cstring) ---
 		diri_os_clipboard_use_private :: proc(on: bool) ---
@@ -244,6 +259,7 @@ when ODIN_OS == .Darwin {
 		diri_os_popup_edit_menu  :: proc(x, y: f32, flags: i32) ---
 		diri_key_equivalent_route :: proc(key: i32, mods: u32, ch: u32, web_focused: bool) -> i32 ---
 		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
+		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
@@ -576,7 +592,9 @@ draw_text :: proc(
 	style: Font_Style = .Regular,
 ) -> f32 {
 	if len(text) == 0 do return 0
-	glyphs: [256]Shaped_Glyph
+	// Outside the clip nothing of it shows: only the width matters, which needs no glyphs.
+	if c := dl.clip; c.w < 0 || c.h < 0 || (c.w > 0 && c.h > 0 && (baseline_y - size_pt * 2 > c.y + c.h || baseline_y + size_pt < c.y)) do return measure_text(text, size_pt, style)
+	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
 	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)
 	for i in 0 ..< n {
@@ -744,67 +762,34 @@ wrap_text_lines_uncached :: proc(
 			seg_end += 1
 		}
 
-		// 1-call fast path: if the whole remaining segment fits on one line, emit immediately!
-		seg_w := measure_text(text[pos:seg_end], size_pt, style)
-		if seg_w <= max_w + 0.01 {
-			out_lines[line_count] = Wrapped_Line{pos, seg_end, seg_w}
+		// Longest run of bytes that fits; the line ends at the last word inside it (text_wrap_fit.odin).
+		seg := text[pos:seg_end]
+		fit, fit_w := text_fit_prefix(seg, max_w + 0.01, size_pt, style)
+		if fit >= len(seg) {
+			out_lines[line_count] = Wrapped_Line{pos, seg_end, fit_w}
 			line_count += 1
 			pos = (seg_end < n && text[seg_end] == '\n') ? seg_end + 1 : seg_end
 			continue
 		}
-
-		// Word-by-word scan (fast O(words) instead of O(chars) CoreText calls!)
 		line_start := pos
-		best_word_end := -1
-		best_word_w: f32 = 0
-		cur := pos
-		for cur < seg_end {
-			for cur < seg_end && text[cur] == ' ' {
-				cur += 1
-			}
-			word_end := cur
-			for word_end < seg_end && text[word_end] != ' ' {
-				word_end += 1
-			}
-			if word_end <= cur do break
-			w := measure_text(text[line_start:word_end], size_pt, style)
-			if w <= max_w + 0.01 {
-				best_word_end = word_end
-				best_word_w = w
-				cur = word_end
-			} else {
-				break
-			}
-		}
-
-		if best_word_end > line_start {
-			out_lines[line_count] = Wrapped_Line{line_start, best_word_end, best_word_w}
+		word := fit
+		if seg[fit] != ' ' do for word > 0 && seg[word - 1] != ' ' do word -= 1
+		for word > 0 && seg[word - 1] == ' ' do word -= 1
+		if word > 0 {
+			out_lines[line_count] = Wrapped_Line{line_start, line_start + word, word == fit ? fit_w : measure_text(seg[:word], size_pt, style)}
 			line_count += 1
-			pos = best_word_end
+			pos = line_start + word
 			for pos < seg_end && text[pos] == ' ' {
 				pos += 1
 			}
 			continue
 		}
 
-		// Unbroken token / CJK text exceeds max_w: find tightest fitting rune prefix!
-		last_fit_end := line_start
-		last_fit_w: f32 = 0
-		i := line_start
-		for i < seg_end {
-			_, sz := utf8.decode_rune_in_string(text[i:seg_end])
-			if sz <= 0 do sz = 1
-			next_i := i + sz
-			w := measure_text(text[line_start:next_i], size_pt, style)
-			if w > max_w + 0.01 && next_i > line_start + sz {
-				break
-			}
-			last_fit_end = next_i
-			last_fit_w = w
-			i = next_i
-		}
-		if last_fit_end <= line_start {
-			_, sz := utf8.decode_rune_in_string(text[line_start:seg_end])
+		// Unbroken token / CJK text wider than the line: as many runes as fit, at least one.
+		last_fit_end := line_start + fit
+		last_fit_w := fit_w
+		if fit <= 0 {
+			_, sz := utf8.decode_rune_in_string(seg)
 			if sz <= 0 do sz = 1
 			last_fit_end = min(seg_end, line_start + sz)
 			last_fit_w = measure_text(text[line_start:last_fit_end], size_pt, style)

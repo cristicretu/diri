@@ -233,6 +233,7 @@ Store_Thread :: struct {
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
+	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default

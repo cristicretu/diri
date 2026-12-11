@@ -133,11 +133,9 @@ draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f
 	cx := col_x - REPLY_GUTTER_DX
 	cy := top + REPLY_LINE_CY
 	col := agent_logo_tint(spec.logo_id, th)
-	if pulse {
-		w := 0.5 + 0.5 * math.sin(elapsed * 3.2)
-		col[3] *= 0.42 + 0.58 * w
-	}
+	q0 := dl.count
 	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col)
+	if pulse do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_BREATH_S, ca_curve_breathe) // ca_sprites.odin
 	if g_reply_logo_n < len(g_reply_logos) {
 		g_reply_logos[g_reply_logo_n] = {cx, cy}
 		g_reply_logo_n += 1

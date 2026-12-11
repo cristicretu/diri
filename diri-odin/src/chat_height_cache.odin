@@ -43,9 +43,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 		x := h ~ v
 		return x * 0x100000001b3
 	}
-	for i in 0 ..< len(m.text) {
-		h = (h ~ u64(m.text[i])) * 0x100000001b3
-	}
+	h = mix(h, text_hash(m.text)) // every message, every frame: a long chat's text by the byte took longer than drawing it
 	h = mix(h, u64(len(m.text)))
 	h = mix(h, u64(transmute(u32)col_w))
 	h = mix(h, u64(transmute(u32)body_pt))

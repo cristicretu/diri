@@ -49,12 +49,10 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	)
 }
 
-MCP_INSTRUCTIONS :: "Computer use runs in the background while the person keeps working on this Mac. " +
-	"For web pages use cua_open with a URL: it opens a background tab (in the person's own browser when connected to Diri, else in Diri's headless browser) and returns the page as text with @eN refs, " +
-	"then cua_act batches clicks, typing, Enter, and waits in one call. " +
-	"For desktop apps and iPhone Mirroring, cua_observe reads the accessibility tree (or vision/screenshot with optional annotate:true for icon/canvas UIs) and cua_act targets @refs or semantic {role,name} without stealing focus. " +
-	"Never bring an app to the front: open files and apps with cua_open too, never with a shell `open` command, `osascript ... activate`, or keyboard shortcuts that switch apps. " +
-	"Only pass foreground:true to cua_open when the person asked to see the app. Close temporary tabs with cua_close when finished."
+// Sent in `initialize`: clients put it in the model's context next to the tool list.
+MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses this Mac. Open web pages, apps and files with cua_open, then batch steps with cua_act (close temp tabs with cua_close). " +
+	"Never bring an app to the front: never with a shell `open` command, `osascript ... activate` or app-switching shortcuts. " +
+	"Pass foreground:true only when the person asked to see the app. If a result has a `foreground` message, tell them which app came to the front."
 
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
