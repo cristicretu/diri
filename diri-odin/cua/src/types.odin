@@ -190,10 +190,28 @@ Act_Click :: struct {
 	nth:    int,    // 0-based match index for semantic fallback
 }
 
+Fill_Mode :: enum u8 {
+	Replace = 0, // clear / select-all then insert (default for "fill")
+	Insert  = 1, // insert at current caret without replacing existing content (default for "type")
+	Start   = 2, // move caret to start of field, then insert
+	End     = 3, // move caret to end of field, then insert
+}
+
+parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "replace", "overwrite":          return .Replace
+	case "insert", "caret", "cursor":     return .Insert
+	case "start", "prepend", "beginning": return .Start
+	case "end", "append":                 return .End
+	}
+	return default_insert ? .Insert : .Replace
+}
+
 Act_Fill :: struct {
 	ref:    u16,
 	text:   string,
 	submit: bool,
+	mode:   Fill_Mode,
 	sref:   string,
 	role:   string,
 	name:   string,
@@ -262,6 +280,19 @@ Act_Goto :: struct {
 	url: string,
 }
 
+Act_Upload :: struct {
+	ref:   u16,
+	sref:  string,
+	role:  string,
+	name:  string,
+	paths: []string,
+}
+
+Act_Dialog :: struct {
+	accept: bool,
+	text:   string, // optional prompt text
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -276,6 +307,8 @@ Action :: union {
 	Act_Menu,
 	Act_Wait_Idle,
 	Act_Goto,
+	Act_Upload,
+	Act_Dialog,
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

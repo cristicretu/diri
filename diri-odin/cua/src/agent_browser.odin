@@ -27,14 +27,15 @@ AB_SOCKET_TIMEOUT_MS :: 8000
 AB_DEFAULT_MAX_CHARS :: 6000
 
 Ab_Tab :: struct {
-	surface_id: string,
-	target_id:  string,
-	ws_url:     string,
-	conn:       Cdp_Conn,
-	last_snap:  string, // previous snapshot lines, for diffs
-	last_url:   string,
-	opened:     bool,   // opened by this process; closed at exit
-	ext:        bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
+	surface_id:   string,
+	target_id:    string,
+	ws_url:       string,
+	conn:         Cdp_Conn,
+	last_snap:    string, // previous snapshot lines, for diffs
+	last_url:     string,
+	profile_info: string, // e.g. "Research (Profile 1, Helium)" for extension tabs
+	opened:       bool,   // opened by this process; closed at exit
+	ext:          bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
 }
 
 Agent_Browser :: struct {
@@ -381,7 +382,19 @@ AB_SETTLE_JS :: `new Promise((res) => {
 // tell "still rendering" from "done" without a fixed sleep.
 AB_PENDING_JS :: `(() => {
   if (window.__diriPend) return;
-  const P = window.__diriPend = { f: 0, loaded: 0 };
+  const P = window.__diriPend = { f: 0, loaded: 0, logs: [] };
+  const push = (kind, msg) => {
+    const s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!s) return;
+    P.logs.push({ kind, msg: s, ms: Math.round(performance.now()) });
+    if (P.logs.length > 30) P.logs.shift();
+  };
+  const fmtA = (a) => [...a].map((x) => x instanceof Error ? x.message : (typeof x === 'object' && x ? (() => { try { return JSON.stringify(x).slice(0, 120); } catch { return String(x); } })() : String(x))).join(' ');
+  const ce = console.error, cw = console.warn;
+  if (typeof ce === 'function') console.error = function (...a) { push('error', fmtA(a)); return ce.apply(this, a); };
+  if (typeof cw === 'function') console.warn = function (...a) { push('warn', fmtA(a)); return cw.apply(this, a); };
+  addEventListener('error', (ev) => push('error', (ev && ev.message) || 'uncaught error'));
+  addEventListener('unhandledrejection', (ev) => { const r = ev && ev.reason; push('error', 'unhandledrejection: ' + (r && r.message ? r.message : String(r || 'unknown'))); });
   const st = window.setTimeout, ct = window.clearTimeout, live = new Set();
   P.st = st;
   P.timers = () => live.size;
@@ -394,9 +407,22 @@ AB_PENDING_JS :: `(() => {
   };
   window.clearTimeout = function (id) { live.delete(id); return ct.call(window, id); };
   const of = window.fetch;
-  if (of) window.fetch = function () { P.f++; const p = of.apply(this, arguments); p.then(() => P.f--, () => P.f--); return p; };
+  if (of) window.fetch = function (input, init) {
+    P.f++;
+    const m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    const u = (typeof input === 'string' ? input : (input && input.url) || '').split('?')[0].slice(0, 120);
+    const p = of.apply(this, arguments);
+    p.then((r) => { P.f--; if (r && !r.ok) push('net', m + ' ' + u + ' -> ' + r.status); }, (e) => { P.f--; push('net', m + ' ' + u + ' -> ' + ((e && e.message) || 'failed')); });
+    return p;
+  };
+  const oo = XMLHttpRequest.prototype.open;
   const os = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function () { P.f++; this.addEventListener('loadend', () => P.f--, { once: true }); return os.apply(this, arguments); };
+  XMLHttpRequest.prototype.open = function (m, u) { this.__dm = m; this.__du = String(u || '').split('?')[0].slice(0, 120); return oo.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () {
+    P.f++;
+    this.addEventListener('loadend', () => { P.f--; if (this.status >= 400 || this.status === 0) push('net', String(this.__dm || 'GET').toUpperCase() + ' ' + (this.__du || '') + ' -> ' + (this.status || 'failed')); }, { once: true });
+    return os.apply(this, arguments);
+  };
   addEventListener('load', () => { P.loaded = performance.now(); });
 })()`
 
@@ -492,10 +518,10 @@ AB_SNAPSHOT_JS :: `(() => {
     }
     if (e.matches(INTER)) { out.push(control(e)); return; }
     const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.querySelector(FIELD + ',iframe,canvas')) return;
+    if (!rawTxt && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
     const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
+    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
       const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
       const line = cut(clean(inline(e)), 400);
       if (line && line !== out[out.length - 1]) out.push(pre + line);
@@ -512,6 +538,7 @@ AB_SNAPSHOT_JS :: `(() => {
   };
   if (document.body) walk(document.body);
   window.__diriRefN = n;
+  if (document.contentType === 'application/pdf' || (out.length === 0 && document.querySelector('embed[type="application/pdf"]'))) out.push('__DIRI_PDF__');
   return document.title + '\n' + location.href + '\n' + out.join('\n');
 })()`
 
@@ -586,26 +613,67 @@ ab_filter_lines :: proc(lines, find: string, allocator := context.temp_allocator
 	return strings.to_string(sb), matched, total
 }
 
-// Header + (filtered, capped) lines. This is the only page text the model sees.
-ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator) -> string {
+ab_maybe_extract_pdf :: proc(snap: ^Ab_Snapshot) {
+	if snap == nil do return
+	trimmed := strings.trim_space(snap.lines)
+	if trimmed != "__DIRI_PDF__" && !(len(trimmed) == 0 && strings.contains(strings.to_lower(snap.url, context.temp_allocator), ".pdf")) {
+		return
+	}
+	if txt := cua_extract_pdf_text(snap.url, 32000, context.temp_allocator); len(txt) > 0 {
+		snap.lines = txt
+	} else {
+		snap.lines = "[PDF viewer — take a screenshot with mode:\"screenshot\" or download the file to inspect]"
+	}
+}
+
+// Header + (filtered, paginated, capped) lines. This is the only page text the model sees.
+ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator, profile_info := "", offset := 0) -> string {
+	s := snap
+	ab_maybe_extract_pdf(&s)
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+	if len(profile_info) > 0 {
+		fmt.sbprintf(&sb, "[%s] %s | %s | profile: %s\n", surface_id, len(s.title) > 0 ? s.title : "(untitled)", s.url, profile_info)
+	} else {
+		fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(s.title) > 0 ? s.title : "(untitled)", s.url)
+	}
 
-	body, matched, total := ab_filter_lines(snap.lines, find)
+	body, matched, total := ab_filter_lines(s.lines, find)
 	if len(find) > 0 && matched == 0 {
 		fmt.sbprintf(&sb, "no line matches %q; whole page follows\n", find)
-		body, matched, total = ab_filter_lines(snap.lines, "")
+		body, matched, total = ab_filter_lines(s.lines, "")
+	}
+	start_line := max(0, offset)
+	if start_line > 0 {
+		skipped := 0
+		idx := 0
+		for idx < len(body) && skipped < start_line {
+			if body[idx] == '\n' do skipped += 1
+			idx += 1
+		}
+		if idx >= len(body) {
+			fmt.sbprintf(&sb, "(offset %d is past end; %d total lines)\n", start_line, matched)
+			return strings.to_string(sb)
+		}
+		body = body[idx:]
 	}
 	limit := max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS
 	if len(body) > limit {
 		cut := limit
 		for cut > 0 && body[cut - 1] != '\n' do cut -= 1
+		if cut == 0 do cut = limit
 		shown := strings.count(body[:cut], "\n")
 		strings.write_string(&sb, body[:cut])
-		fmt.sbprintf(&sb, "(%d more lines; pass find, or scroll)\n", matched - shown)
+		if start_line > 0 {
+			fmt.sbprintf(&sb, "(lines %d-%d of %d; pass offset:%d for next page, or find)\n", start_line + 1, start_line + shown, matched, start_line + shown)
+		} else {
+			fmt.sbprintf(&sb, "(%d more lines; pass find, or scroll, or offset:%d)\n", matched - shown, shown)
+		}
 	} else {
 		strings.write_string(&sb, body)
+		if start_line > 0 {
+			fmt.sbprintf(&sb, "(lines %d-%d of %d)\n", start_line + 1, matched, matched)
+		}
 	}
 	if len(find) > 0 && matched < total && matched > 0 {
 		fmt.sbprintf(&sb, "(%d of %d lines match %q)\n", matched, total, find)
@@ -657,15 +725,20 @@ ab_remember :: proc(t: ^Ab_Tab, snap: Ab_Snapshot) {
 	t.last_url = strings.clone(snap.url)
 }
 
-// Full snapshot when the document changed (or nothing to compare); otherwise a diff.
-ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: int, force_full: bool, allocator := context.allocator) -> string {
-	defer ab_remember(t, snap)
-	if force_full || len(t.last_snap) == 0 || t.last_url != snap.url {
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+// Full snapshot when the document changed (or nothing to compare, or offset > 0); otherwise a diff.
+ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: int, force_full: bool, allocator := context.allocator, offset := 0) -> string {
+	s := snap
+	ab_maybe_extract_pdf(&s)
+	defer ab_remember(t, s)
+	if force_full || offset > 0 || len(t.last_snap) == 0 || t.last_url != s.url {
+		return ab_format_snapshot(t.surface_id, s, find, max_chars, allocator, t.profile_info, offset)
 	}
-	d, changes := ab_diff_lines(t.last_snap, snap.lines, context.temp_allocator)
+	d, changes := ab_diff_lines(t.last_snap, s.lines, context.temp_allocator)
 	if changes == 0 {
-		return fmt.aprintf("[%s] no changes | %s\n", t.surface_id, snap.url, allocator = allocator)
+		if len(t.profile_info) > 0 {
+			return fmt.aprintf("[%s] no changes | %s | profile: %s\n", t.surface_id, s.url, t.profile_info, allocator = allocator)
+		}
+		return fmt.aprintf("[%s] no changes | %s\n", t.surface_id, s.url, allocator = allocator)
 	}
 	if len(find) > 0 {
 		fd, matched, _ := ab_filter_lines(d, find)
@@ -673,9 +746,12 @@ ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: 
 	}
 	if len(d) > (max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS) {
 		// A big rewrite reads better as the page itself.
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+		return ab_format_snapshot(t.surface_id, s, find, max_chars, allocator, t.profile_info, offset)
 	}
-	return fmt.aprintf("[%s] changed | %s | %s\n%s", t.surface_id, snap.title, snap.url, d, allocator = allocator)
+	if len(t.profile_info) > 0 {
+		return fmt.aprintf("[%s] changed | %s | %s | profile: %s\n%s", t.surface_id, s.title, s.url, t.profile_info, d, allocator = allocator)
+	}
+	return fmt.aprintf("[%s] changed | %s | %s\n%s", t.surface_id, s.title, s.url, d, allocator = allocator)
 }
 
 // ── Tool entry points ────────────────────────────────────────────────────────
@@ -751,11 +827,23 @@ ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
 	return ""
 }
 
-ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, image_b64: string, err: string) {
+ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: int, allocator := context.allocator, annotate := false, offset := 0) -> (text: string, image_b64: string, err: string) {
 	t := ab_tab_for_surface(surface_id)
 	if t == nil do return "", "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 
+	if mode == "console" {
+		raw, ok := ab_eval(t, `JSON.stringify((window.__diriPend && window.__diriPend.logs) || [])`)
+		if !ok do return "", "", "could not read console logs"
+		return ab_format_console_logs(surface_id, raw, "", allocator), "", ""
+	}
+
 	if mode == "screenshot" || mode == "vision" {
+		if annotate {
+			_, _ = ab_eval(t, AB_ANNOTATE_ON_JS)
+		}
+		defer if annotate {
+			_, _ = ab_eval(t, `(() => { const h = document.getElementById('__diri_som'); if (h) h.remove(); return ''; })()`)
+		}
 		dims, dok := ab_eval(t, `innerWidth + 'x' + innerHeight`)
 		w, h := 1280, 900
 		if dok {
@@ -775,13 +863,84 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 		root, _ := v.(json.Object)
 		res, _ := root["result"].(json.Object)
 		data := cdp_json_str(res, "data")
-		return fmt.aprintf("[%s] screenshot %dx%d jpeg", surface_id, int(f64(w) * scale), int(f64(h) * scale), allocator = allocator),
+		note := annotate ? " annotated" : ""
+		return fmt.aprintf("[%s] screenshot %dx%d jpeg%s", surface_id, int(f64(w) * scale), int(f64(h) * scale), note, allocator = allocator),
 			strings.clone(data, allocator), ""
 	}
 
 	snap, ok := ab_snapshot(t)
 	if !ok do return "", "", "could not read the page"
-	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator), "", ""
+	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator, offset), "", ""
+}
+
+AB_ANNOTATE_ON_JS :: `(() => {
+  const prev = document.getElementById('__diri_som'); if (prev) prev.remove();
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  let n = window.__diriRefN || 0, cnt = 0;
+  const host = document.createElement('div'); host.id = '__diri_som'; host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
+  const sh = host.attachShadow({mode:'closed'});
+  const st = document.createElement('style'); st.textContent = '.b{position:fixed;border:1.5px solid #e11d48;border-radius:3px;box-sizing:border-box}.t{position:fixed;background:#e11d48;color:#fff;font:700 10px/1.2 monospace;padding:1px 4px;border-radius:3px}'; sh.appendChild(st);
+  for (const el of document.querySelectorAll(INTER)) {
+    if (cnt >= 120) break;
+    const r = el.getBoundingClientRect(); if (r.width < 6 || r.height < 6 || r.bottom < 0 || r.top > innerHeight) continue;
+    let id = el.getAttribute('data-diri-ref'); if (!id) { id = 'e' + (++n); el.setAttribute('data-diri-ref', id); }
+    const b = document.createElement('div'); b.className = 'b'; b.style.cssText = 'left:'+Math.round(r.left)+'px;top:'+Math.round(r.top)+'px;width:'+Math.round(r.width)+'px;height:'+Math.round(r.height)+'px;';
+    const t = document.createElement('div'); t.className = 't'; t.textContent = '@'+id; t.style.cssText = 'left:'+Math.max(0,Math.round(r.left))+'px;top:'+Math.max(0,Math.round(r.top-14))+'px;';
+    sh.appendChild(b); sh.appendChild(t); cnt++;
+  }
+  window.__diriRefN = n; document.documentElement.appendChild(host); return String(cnt);
+})()`
+
+ab_format_console_logs :: proc(surface_id: string, logs_json: string, profile_info: string, allocator := context.allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	v, perr := json.parse(transmute([]u8)logs_json, allocator = context.temp_allocator)
+	arr: json.Array
+	if perr == .None {
+		if a, ok := v.(json.Array); ok do arr = a
+	}
+	if len(profile_info) > 0 {
+		fmt.sbprintf(&sb, "[%s] console (%d events) | profile: %s\n", surface_id, len(arr), profile_info)
+	} else {
+		fmt.sbprintf(&sb, "[%s] console (%d events)\n", surface_id, len(arr))
+	}
+	if len(arr) == 0 {
+		strings.write_string(&sb, "(no console errors, warnings, or failed network requests recorded)\n")
+		return strings.to_string(sb)
+	}
+	for item in arr {
+		o := item.(json.Object) or_continue
+		fmt.sbprintf(&sb, "[%s] %s\n", ext_obj_str(o, "kind"), ext_obj_str(o, "msg"))
+	}
+	return strings.to_string(sb)
+}
+
+ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
+	lim := max_chars > 0 ? max_chars : 16000
+	expr := fmt.tprintf(
+		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ try {{ const r = d.createRange(); r.selectNodeContents(e); r.setEnd(s.anchorNode, s.anchorOffset); s0 = r.toString().length; s1 = s0 + s.toString().length; }} catch {{}} }} }} return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
+		ab_ref_js(ref), lim, lim,
+	)
+	raw, ok := ab_eval(t, expr)
+	if !ok do return "", "could not read element"
+	if raw == "MISSING" do return "", fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+	v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if perr != .None do return "", "could not parse element state"
+	o, is_o := v.(json.Object)
+	if !is_o do return "", "could not parse element state"
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, "[%s] @%s %s", surface_id, strings.trim_prefix(ref, "@"), ext_obj_str(o, "role"))
+	if lbl := ext_obj_str(o, "label"); len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
+	fmt.sbprintf(&sb, " | len=%d", ext_obj_int(o, "len"))
+	if s0 := ext_obj_int(o, "s0"); s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, ext_obj_int(o, "s1"))
+	if ce, _ := o["ce"].(json.Boolean); ce do strings.write_string(&sb, " | contenteditable")
+	if tr, _ := o["tr"].(json.Boolean); tr do strings.write_string(&sb, " | truncated")
+	strings.write_byte(&sb, '\n')
+	strings.write_string(&sb, ext_obj_str(o, "val"))
+	return strings.to_string(sb), ""
 }
 
 Ab_Act_Report :: struct {
@@ -818,6 +977,14 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	executed := 0
 	step_err := ""
 	url_before := t.last_url
+	watch_dl := false
+	for act in actions {
+		#partial switch _ in act {
+		case Act_Click, Act_Key, Act_Goto: watch_dl = true
+		}
+	}
+	dl_before: map[string]i64
+	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 	for act in actions {
 		if e := ab_exec(t, act); len(e) > 0 {
 			step_err = e
@@ -834,6 +1001,11 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))))
 	if len(step_err) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", step_err)
+	if watch_dl {
+		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
+			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+		}
+	}
 	strings.write_string(&sb, body)
 	return strings.to_string(sb), ""
 }
@@ -844,7 +1016,7 @@ ab_ref_js :: proc(ref: string) -> string {
 	if strings.has_prefix(r, "@") do r = r[1:]
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
-	strings.write_string(&sb, `document.querySelector('[data-diri-ref=' + JSON.stringify(`)
+	strings.write_string(&sb, `((sel) => { const f = (root) => { if (!root) return null; const h = root.querySelector && root.querySelector(sel); if (h) return h; for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) { const r = f(el.shadowRoot); if (r) return r; } if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const r = f(el.contentDocument); if (r) return r; } } catch {} } } return null; }; return f(document); })('[data-diri-ref=' + JSON.stringify(`)
 	write_json_string(&sb, r)
 	strings.write_string(&sb, `) + ']')`)
 	return strings.to_string(sb)
@@ -857,24 +1029,39 @@ ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
 	return "", false
 }
 
-// Scrolls the element into view and returns its centre in CSS pixels.
 @(private = "file")
-ab_locate :: proc(t: ^Ab_Tab, ref: string, kind := Motion_Kind.Click) -> (x, y: f64, err: string) {
-	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight; }})()`, ab_ref_js(ref))
+ab_semantic_js :: proc(role, name: string, nth := 0) -> string {
+	return fmt.tprintf(
+		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r; const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? e.innerText : '') || e.getAttribute('placeholder') || e.getAttribute('title') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || (rl === 'btn' && k === 'button'); let seen = 0; const scan = (root) => {{ if (!root) return null; for (const el of root.querySelectorAll(INTER)) {{ if (rm(kind(el)) && (!nl || lbl(el).includes(nl))) {{ if (seen === nth) return el; seen++; }} }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) {{ const h = scan(el.shadowRoot); if (h) return h; }} if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) {{ const h = scan(el.contentDocument); if (h) return h; }} }} catch {{}} }} }} return null; }}; return scan(document); }})(%s, %s, %d)`,
+		ab_json_quote(strings.to_lower(strings.trim_space(role), context.temp_allocator)),
+		ab_json_quote(strings.to_lower(strings.trim_space(name), context.temp_allocator)),
+		nth,
+	)
+}
+
+@(private = "file")
+ab_locate_expr :: proc(t: ^Ab_Tab, target_js: string, label: string, kind := Motion_Kind.Click) -> (x, y: f64, err: string) {
+	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); return (r.left + r.width / 2) + ',' + (r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight; }})()`, target_js)
 	v, ok := ab_eval(t, expr)
 	if !ok do return 0, 0, "page is loading; try again"
-	if v == "missing" do return 0, 0, fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+	if v == "missing" do return 0, 0, fmt.tprintf("%s is not on the page any more; observe again", label)
 	parts := strings.split(v, ",", context.temp_allocator)
 	if len(parts) < 6 do return 0, 0, "could not locate element"
 	x = strconv.parse_f64(parts[0]) or_else 0
 	y = strconv.parse_f64(parts[1]) or_else 0
 	vw := strconv.parse_f64(parts[4]) or_else 1280
 	vh := strconv.parse_f64(parts[5]) or_else 900
-	ab_cursor(t, kind, x / max(vw, 1), y / max(vh, 1), strings.trim_prefix(ref, "@"))
+	ab_cursor(t, kind, x / max(vw, 1), y / max(vh, 1), label)
 	w := strconv.parse_f64(parts[2]) or_else 0
 	h := strconv.parse_f64(parts[3]) or_else 0
 	if w <= 0 || h <= 0 do return 0, 0, "zero-size"
 	return x, y, ""
+}
+
+// Scrolls the element into view and returns its centre in CSS pixels.
+@(private = "file")
+ab_locate :: proc(t: ^Ab_Tab, ref: string, kind := Motion_Kind.Click) -> (x, y: f64, err: string) {
+	return ab_locate_expr(t, ab_ref_js(ref), fmt.tprintf("@%s", strings.trim_prefix(ref, "@")), kind)
 }
 
 Ab_Key :: struct {
@@ -904,7 +1091,8 @@ ab_key_info :: proc(name: string) -> Ab_Key {
 	if len(name) == 1 {
 		c := name[0]
 		up := c >= 'a' && c <= 'z' ? c - 32 : c
-		return {name, "", int(up), name}
+		code := (up >= 'A' && up <= 'Z') ? fmt.tprintf("Key%c", up) : ""
+		return {name, code, int(up), name}
 	}
 	return {name, name, 0, ""}
 }
@@ -961,16 +1149,19 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 	switch a in act {
 	case Act_Click:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
-		if !has_ref {
+		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
+		if !has_ref && !has_sem {
 			dims, _ := ab_eval(t, `innerWidth + ',' + innerHeight`)
 			parts := strings.split(dims, ",", context.temp_allocator)
 			w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
 			h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
 			return ab_click_at(t, f64(a.x) * w, f64(a.y) * h, a.right, a.double)
 		}
-		x, y, lerr := ab_locate(t, ref)
+		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
+		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
+		x, y, lerr := ab_locate_expr(t, target_js, lbl)
 		if lerr == "zero-size" {
-			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, ab_ref_js(ref)))
+			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, target_js))
 			return ""
 		}
 		if len(lerr) > 0 do return lerr
@@ -980,22 +1171,41 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Fill:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
-		if has_ref {
-			// Select the current contents so insertText replaces them; selects take a value directly.
-			_, _, _ = ab_locate(t, ref, .Fill) // moves the cursor to the field
-			focus := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); if (e.tagName === 'SELECT') {{ const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }})()`, ab_ref_js(ref), ab_json_quote(a.text))
-			v, ok := ab_eval(t, focus)
+		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
+		mode_str := "replace"
+		switch a.mode {
+		case .Replace: mode_str = "replace"
+		case .Insert:  mode_str = "insert"
+		case .Start:   mode_str = "start"
+		case .End:     mode_str = "end"
+		}
+		if has_ref || has_sem {
+			target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
+			lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
+			_, _, _ = ab_locate_expr(t, target_js, lbl, .Fill) // moves the cursor to the field
+			prep := fmt.tprintf(
+				`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); const md = %q; if (e.tagName === 'SELECT') {{ e.focus(); const v = %s; const o = [...e.options].find(o => o.value === v || o.text.trim() === v); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'select'; }} return 'no-option'; }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else document.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (document.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = document.activeElement === e || (document.activeElement && e.contains(document.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = window.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
+				target_js, mode_str, ab_json_quote(a.text),
+			)
+			v, ok := ab_eval(t, prep)
 			if !ok do return "page is loading; try again"
-			if v == "missing" do return fmt.tprintf("@%s is not on the page any more; observe again", strings.trim_prefix(ref, "@"))
+			if v == "missing" do return fmt.tprintf("%s is not on the page any more; observe again", lbl)
 			if v == "no-option" do return fmt.tprintf("no option %q", a.text)
 			if v == "select" {
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
+		} else if a.mode == .Start || a.mode == .End {
+			_, _ = ab_eval(t, fmt.tprintf(
+				`(() => {{ const e = document.activeElement; if (!e) return ''; const md = %q; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const n = e.value.length; try {{ e.setSelectionRange(md === 'start' ? 0 : n, md === 'start' ? 0 : n); }} catch {{}} }} else if (e.isContentEditable) {{ const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return ''; }})()`,
+				mode_str,
+			))
 		}
 		if len(a.text) == 0 {
-			if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
-			_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+			if a.mode == .Replace {
+				if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
+				_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+			}
 		} else {
 			if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
 		}
@@ -1003,13 +1213,31 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		return ""
 
 	case Act_Key:
+		if strings.to_lower(a.key, context.temp_allocator) == "v" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 4) == 0 {
+			clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
+			plain_only := (a.mods & 1) != 0
+			if plain_only do clip_html = ""
+			if len(clip_text) > 0 || len(clip_html) > 0 {
+				res, _ := ab_eval(t, fmt.tprintf(
+					`(() => {{ const t = document.activeElement || document.body; const txt = %s; const html = %s; let prevented = false; try {{ const dt = new DataTransfer(); if (txt) dt.setData('text/plain', txt); if (html) dt.setData('text/html', html); prevented = !t.dispatchEvent(new ClipboardEvent('paste', {{bubbles:true,cancelable:true,composed:true,clipboardData:dt}})); }} catch {{}} if (prevented) return 'done'; if (t && t.isContentEditable && html && document.execCommand('insertHTML', false, html)) return 'done'; return 'insert'; }})()`,
+					ab_json_quote(clip_text), ab_json_quote(clip_html),
+				))
+				if res != "done" && len(clip_text) > 0 {
+					if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(clip_text))); !ok do return "paste failed"
+				}
+				return ""
+			}
+		}
 		return ab_press(t, a.key, a.mods)
 
 	case Act_Scroll:
-		dy := a.dy != 0 ? a.dy : 600
+		dy := a.dy != 0 ? a.dy : (a.dx == 0 ? f32(600) : f32(0))
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		target := has_ref ? ab_ref_js(ref) : "null"
-		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; (e || window).scrollBy(%.0f, %.0f); return ''; }})()`, target, a.dx, dy))
+		_, _ = ab_eval(t, fmt.tprintf(
+			`(() => {{ const dx = %.0f, dy = %.0f; const start = %s; const canS = (el) => {{ if (!el || el === document.body || el === document.documentElement) return false; const cs = getComputedStyle(el); return (dy !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) || (dx !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 2); }}; if (start) {{ let c = start; for (let g = 0; g < 32 && c; g++) {{ if (canS(c)) {{ c.scrollBy(dx, dy); return ''; }} c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null; }} start.scrollBy(dx, dy); return ''; }} const se = document.scrollingElement || document.documentElement; if (se && ((dy > 0 && se.scrollTop + se.clientHeight < se.scrollHeight - 1) || (dy < 0 && se.scrollTop > 1))) {{ window.scrollBy(dx, dy); return ''; }} let best = null, bs = 0; for (const el of document.querySelectorAll('*')) {{ if (canS(el)) {{ const r = el.getBoundingClientRect(); const ar = r.width * r.height; if (ar > 4000 && ar > bs) {{ bs = ar; best = el; }} }} }} (best || window).scrollBy(dx, dy); return ''; }})()`,
+			a.dx, dy, target,
+		))
 		return ""
 
 	case Act_Swipe:
@@ -1089,6 +1317,63 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			return ""
 		}
 		return ab_navigate(t, a.url)
+
+	case Act_Upload:
+		if len(a.paths) == 0 do return "upload requires paths"
+		_, _ = ab_call(t, "DOM.getDocument", `{"depth":0}`)
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		sel_expr := has_ref ? ab_ref_js(ref) : "null"
+		expr := fmt.tprintf(
+			`(() => {{ const toFi = (el) => {{ if (!el) return null; if (el.tagName === 'INPUT' && el.type === 'file') return el; if (el.tagName === 'LABEL' && el.htmlFor) {{ const l = document.getElementById(el.htmlFor); if (l && l.type === 'file') return l; }} return (el.querySelector && el.querySelector('input[type="file"]')) || (el.parentElement && el.parentElement.querySelector('input[type="file"]')) || null; }}; const hit = %s; return toFi(hit) || document.querySelector('input[type="file"]'); }})()`,
+			sel_expr,
+		)
+		raw, ok := ab_call(t, "Runtime.evaluate", fmt.tprintf(`{{"expression":%s,"returnByValue":false}}`, ab_json_quote(expr)))
+		if !ok do return "upload failed"
+		oid := ""
+		if v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); perr == .None {
+			if root, ok_r := v.(json.Object); ok_r {
+				if res, ok_rs := root["result"].(json.Object); ok_rs {
+					if r2, ok_r2 := res["result"].(json.Object); ok_r2 {
+						oid = cdp_json_str(r2, "objectId")
+					}
+				}
+			}
+		}
+		if len(oid) == 0 do return `no <input type="file"> found on the page`
+		nraw, nok := ab_call(t, "DOM.requestNode", fmt.tprintf(`{{"objectId":%s}}`, ab_json_quote(oid)))
+		if !nok do return "could not resolve file input"
+		nid := 0
+		if v, perr := json.parse(transmute([]u8)nraw, allocator = context.temp_allocator); perr == .None {
+			if root, ok_r := v.(json.Object); ok_r {
+				if res, ok_rs := root["result"].(json.Object); ok_rs {
+					nid = ext_obj_int(res, "nodeId")
+				}
+			}
+		}
+		if nid <= 0 do return "could not resolve file input node"
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"nodeId":%d,"files":[`, nid)
+		for p, i in a.paths {
+			if i > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, p)
+		}
+		strings.write_string(&sb, `]}`)
+		if _, sok := ab_call(t, "DOM.setFileInputFiles", strings.to_string(sb)); !sok do return "setFileInputFiles failed"
+		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ this.dispatchEvent(new Event('input', {{bubbles:true}})); this.dispatchEvent(new Event('change', {{bubbles:true}})); }}"}}`, ab_json_quote(oid)))
+		return ""
+
+	case Act_Dialog:
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"accept":%s`, a.accept ? "true" : "false")
+		if len(a.text) > 0 {
+			strings.write_string(&sb, `,"promptText":`)
+			write_json_string(&sb, a.text)
+		}
+		strings.write_byte(&sb, '}')
+		if _, ok := ab_call(t, "Page.handleJavaScriptDialog", strings.to_string(sb)); !ok do return "no JavaScript dialog to handle"
+		return ""
 	}
 	return "unsupported step"
 }
@@ -1114,6 +1399,7 @@ ab_close :: proc(surface_id: string) -> (ok: bool, err: string) {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 		ordered_remove(&g_ab.tabs, i)
 		return true, ""
 	}
@@ -1135,6 +1421,7 @@ ab_shutdown :: proc() {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil

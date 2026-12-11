@@ -96,9 +96,126 @@ test_ab_keys_and_modifiers :: proc(t: ^testing.T) {
 	testing.expect_value(t, enter.text, "\r") // keyDown text is what submits a form
 	testing.expect_value(t, ab_key_info("pagedown").key, "PageDown")
 	testing.expect_value(t, ab_key_info("a").vk, int('A'))
+	testing.expect_value(t, ab_key_info("v").code, "KeyV")
 	testing.expect_value(t, ab_cdp_modifiers(1), 8) // shift
 	testing.expect_value(t, ab_cdp_modifiers(8), 4) // cmd -> meta
 	testing.expect_value(t, ab_cdp_modifiers(2 | 4), 2 | 1)
+}
+
+@(test)
+test_fill_modes_and_type_op :: proc(t: ^testing.T) {
+	raw := `[{"op":"fill","ref":"e1","text":"A"},{"op":"fill","ref":"e1","text":"B","mode":"start"},{"op":"fill","ref":"e1","text":"C","mode":"end"},{"op":"fill","ref":"e1","text":"D","mode":"insert"},{"op":"type","ref":"e1","text":"E"},{"op":"type","ref":"e1","text":"F","mode":"start"},{"op":"type","ref":"e1","text":"G","mode":"replace"}]`
+	v, err := json.parse(transmute([]u8)string(raw), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 7)
+	testing.expect_value(t, acts[0].(Act_Fill).mode, Fill_Mode.Replace)
+	testing.expect_value(t, acts[1].(Act_Fill).mode, Fill_Mode.Start)
+	testing.expect_value(t, acts[2].(Act_Fill).mode, Fill_Mode.End)
+	testing.expect_value(t, acts[3].(Act_Fill).mode, Fill_Mode.Insert)
+	testing.expect_value(t, acts[4].(Act_Fill).mode, Fill_Mode.Insert)
+	testing.expect_value(t, acts[5].(Act_Fill).mode, Fill_Mode.Start)
+	testing.expect_value(t, acts[6].(Act_Fill).mode, Fill_Mode.Replace)
+
+	// Verify mock surface preserves existing content in start/end/insert modes and replaces in replace mode.
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	nodes := [1]Ui_Node{
+		{role = .Text_Field, flags = {.Enabled, .Editable}, bounds = {0.1, 0.1, 0.8, 0.5}, label = "Body", value = "\n-- Alice", native_id = 42},
+	}
+	registry_add_mock(&reg, "mock:mail", .Mock_Surface, "Compose", "Mail", nodes[:])
+	t0, _ := registry_observe(&reg, &sm, "mock:mail", "agent", .Tree, 50)
+	delete(t0)
+	m := registry_find_mock(&reg, "mock:mail")
+
+	b1 := [1]Action{Act_Fill{ref = 1, text = "Hi Bob,", mode = .Start}}
+	rep1 := session_act_batch(&reg, &sm, "mock:mail", "agent", b1[:], false, context.temp_allocator)
+	testing.expect_value(t, rep1.executed, 1)
+	testing.expect_value(t, m.nodes[0].value, "Hi Bob,\n-- Alice")
+
+	b2 := [1]Action{Act_Fill{ref = 1, text = "\nP.S. see attached", mode = .End}}
+	rep2 := session_act_batch(&reg, &sm, "mock:mail", "agent", b2[:], false, context.temp_allocator)
+	testing.expect_value(t, rep2.executed, 1)
+	testing.expect_value(t, m.nodes[0].value, "Hi Bob,\n-- Alice\nP.S. see attached")
+
+	b3 := [1]Action{Act_Fill{ref = 1, text = "Fresh", mode = .Replace}}
+	rep3 := session_act_batch(&reg, &sm, "mock:mail", "agent", b3[:], false, context.temp_allocator)
+	testing.expect_value(t, rep3.executed, 1)
+	testing.expect_value(t, m.nodes[0].value, "Fresh")
+}
+
+@(test)
+test_mcp_upload_dialog_and_observe_ref :: proc(t: ^testing.T) {
+	raw := `[{"op":"upload","ref":"@e9","paths":["/tmp/a.pdf","/tmp/b.png"]},{"op":"dialog","accept":false,"text":"confirm"}]`
+	v, err := json.parse(transmute([]u8)string(raw), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 2)
+	up := acts[0].(Act_Upload)
+	testing.expect_value(t, up.sref, "e9")
+	testing.expect_value(t, len(up.paths), 2)
+	testing.expect_value(t, up.paths[0], "/tmp/a.pdf")
+	dlg := acts[1].(Act_Dialog)
+	testing.expect(t, !dlg.accept)
+	testing.expect_value(t, dlg.text, "confirm")
+
+	// Targeted cua_observe(ref) returns full untruncated value on desktop/mock surfaces.
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	long_val := "Line 1 of a very long draft email body that exceeds eighty characters easily and ends with -- Signature Alice"
+	nodes := [1]Ui_Node{
+		{role = .Text_Field, flags = {.Enabled, .Editable}, bounds = {0.1, 0.1, 0.8, 0.5}, label = "Body", value = long_val, native_id = 77},
+	}
+	registry_add_mock(&reg, "mock:draft", .Mock_Surface, "Draft", "Mail", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	resp, ok := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:draft","ref":"@1"}}}`)
+	defer delete(resp)
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(resp, "-- Signature Alice"), resp)
+}
+
+@(test)
+test_snapshot_pagination_pdf_and_console :: proc(t: ^testing.T) {
+	// 1. Long-page pagination via offset
+	snap := Ab_Snapshot{
+		title = "Long Table",
+		url   = "https://example.com/table",
+		lines = "Row 1 alpha\nRow 2 beta\nRow 3 gamma\nRow 4 delta\nRow 5 epsilon\nRow 6 zeta\n",
+	}
+	p1 := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 0)
+	testing.expect(t, strings.contains(p1, "Row 1 alpha"), p1)
+	testing.expect(t, strings.contains(p1, "offset:2"), p1)
+
+	p2 := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 2)
+	testing.expect(t, !strings.contains(p2, "Row 1 alpha"), p2)
+	testing.expect(t, strings.contains(p2, "Row 3 gamma"), p2)
+	testing.expect(t, strings.contains(p2, "lines 3-4 of 6"), p2)
+
+	p_end := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 99)
+	testing.expect(t, strings.contains(p_end, "past end"), p_end)
+
+	// 2. PDF viewer marker auto-extracts text
+	prev_pdf_set, prev_pdf_txt := g_cua_test_pdf_set, g_cua_test_pdf_text
+	defer { g_cua_test_pdf_set = prev_pdf_set; g_cua_test_pdf_text = prev_pdf_txt }
+	g_cua_test_pdf_set = true
+	g_cua_test_pdf_text = "--- Page 1/1 ---\nInvoice #9042 Total $120.00\n"
+	pdf_snap := Ab_Snapshot{title = "invoice.pdf", url = "https://example.com/invoice.pdf", lines = "__DIRI_PDF__"}
+	pdf_out := ab_format_snapshot("tab:b2", pdf_snap, "", 0, context.temp_allocator)
+	testing.expect(t, strings.contains(pdf_out, "Invoice #9042 Total $120.00"), pdf_out)
+
+	// 3. Console + failed network log formatter
+	clog := ab_format_console_logs("tab:b2", `[{"kind":"error","msg":"TypeError: x is null"},{"kind":"net","msg":"POST /api/save -> 500"}]`, "Work (Profile 1, Helium)", context.temp_allocator)
+	testing.expect(t, strings.contains(clog, "console (2 events) | profile: Work (Profile 1, Helium)"), clog)
+	testing.expect(t, strings.contains(clog, "[error] TypeError: x is null"), clog)
+	testing.expect(t, strings.contains(clog, "[net] POST /api/save -> 500"), clog)
 }
 
 @(test)

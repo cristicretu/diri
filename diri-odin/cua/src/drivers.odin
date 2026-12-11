@@ -129,6 +129,7 @@ foreign cua_shims {
 	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
 	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_set_value_verified  :: proc(pid: i32, window_id: u32, native_id: u64, value: cstring, clear_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_insert_text         :: proc(pid: i32, window_id: u32, native_id: u64, text: cstring, mode: i32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
 	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
@@ -138,6 +139,9 @@ foreign cua_shims {
 	cua_hal_capture_window_ocr     :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
+	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
+	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
+	cua_hal_extract_pdf_text       :: proc(path_or_url: cstring, out_text: ^[^]u8, max_chars: i32) -> i32 ---
 
 	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
 	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
@@ -194,6 +198,53 @@ cstr_buf_to_string :: proc(buf: []u8) -> string {
 		if buf[i] == 0 do return string(buf[:i])
 	}
 	return string(buf)
+}
+
+// Test hook so unit tests can inject clipboard text/HTML without touching the real macOS pasteboard.
+g_cua_test_clipboard_set:  bool
+g_cua_test_clipboard_text: string
+g_cua_test_clipboard_html: string
+
+cua_clipboard_read :: proc(allocator := context.temp_allocator) -> (text: string, html: string) {
+	if g_cua_test_clipboard_set {
+		return strings.clone(g_cua_test_clipboard_text, allocator), strings.clone(g_cua_test_clipboard_html, allocator)
+	}
+	tptr, hptr: [^]u8
+	hlen: i32
+	tlen := cua_hal_clipboard_read(&tptr, &hptr, &hlen)
+	if tptr != nil {
+		if tlen > 0 do text = strings.clone(string(tptr[:tlen]), allocator)
+		cua_hal_free_bytes(tptr)
+	}
+	if hptr != nil {
+		if hlen > 0 do html = strings.clone(string(hptr[:hlen]), allocator)
+		cua_hal_free_bytes(hptr)
+	}
+	return text, html
+}
+
+cua_clipboard_write :: proc(text: string) -> bool {
+	if g_cua_test_clipboard_set {
+		g_cua_test_clipboard_text = text
+		g_cua_test_clipboard_html = ""
+		return true
+	}
+	return cua_hal_clipboard_write(strings.clone_to_cstring(text, context.temp_allocator))
+}
+
+// Test hook so PDF extraction tests don't require external PDFs.
+g_cua_test_pdf_set:  bool
+g_cua_test_pdf_text: string
+
+cua_extract_pdf_text :: proc(path_or_url: string, max_chars := 32000, allocator := context.temp_allocator) -> string {
+	if g_cua_test_pdf_set do return strings.clone(g_cua_test_pdf_text, allocator)
+	if len(path_or_url) == 0 do return ""
+	ptr: [^]u8
+	n := cua_hal_extract_pdf_text(strings.clone_to_cstring(path_or_url, context.temp_allocator), &ptr, i32(max_chars))
+	if ptr == nil do return ""
+	defer cua_hal_free_bytes(ptr)
+	if n <= 0 do return ""
+	return strings.clone(string(ptr[:n]), allocator)
 }
 
 @(private = "file")
@@ -781,6 +832,10 @@ registry_exec_action :: proc(
 		return true, ""
 	case Act_Goto:
 		if info.kind != .Browser_Tab do return false, "goto works in browser tabs; open one with cua_open"
+	case Act_Upload:
+		if info.kind != .Browser_Tab && info.kind != .Desktop_Window && info.kind != .Mock_Surface do return false, "upload applies to browser tabs and desktop file dialogs"
+	case Act_Dialog:
+		if info.kind != .Browser_Tab && info.kind != .Mock_Surface do return false, "dialog applies to browser tabs"
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -838,7 +893,7 @@ registry_exec_action :: proc(
 			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
 		case Act_Key:
 			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 			return true, ""
 		}
 
@@ -870,6 +925,39 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		return false, "background click failed", "", false
 
 	case Act_Fill:
+		if a.mode != .Replace {
+			// Insert / Start / End: try Accessibility AXSelectedText / AXSelectedTextRange first
+			// (zero clicking, exact caret preserved, no AXValue overwrite).
+			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+				ax_mode: i32 = 1
+				if a.mode == .Start do ax_mode = 2
+				else if a.mode == .End do ax_mode = 3
+				rc := cua_hal_ax_insert_text(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), ax_mode, &mbuf[0], i32(len(mbuf)))
+				m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+				switch rc {
+				case CUA_ACT_OK_VERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, true
+				case CUA_ACT_OK_UNVERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, false
+				case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed or disappeared; observe again", "stale_ref", false
+				case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected (security prompt or filename)", m, false
+				}
+			}
+			// Fallback: never click center for .Insert when AX already focused the field;
+			// for .Start/.End move caret with Cmd+Up/Down before typing.
+			if target_node != nil && a.mode != .Insert {
+				_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+			}
+			if !phys_keys {
+				if a.mode == .Start do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
+				if a.mode == .End   do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowDown", 8, false, nil, 0)
+			}
+			ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+			if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
 			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
 			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
@@ -951,7 +1039,20 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		}
 		return false, strings.clone(cstr_buf_to_string(ebuf[:]), context.temp_allocator), "ax_menu", false
 
-	case Act_Wait_Idle, Act_Goto:
+	case Act_Upload:
+		if len(a.paths) == 0 do return false, "upload requires paths", "", false
+		// 1-step macOS NSOpenPanel / NSSavePanel sheet handler: Cmd+Shift+G -> path -> Return -> Return.
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "g", 9, phys_keys, nil, 0)
+		time.sleep(120 * time.Millisecond)
+		ok_p := cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.paths[0], context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		if !ok_p do return false, "could not type path into file sheet", "macos_file_sheet", false
+		time.sleep(80 * time.Millisecond)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		time.sleep(150 * time.Millisecond)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		return true, "", "macos_file_sheet", false
+
+	case Act_Wait_Idle, Act_Goto, Act_Dialog:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
@@ -972,6 +1073,8 @@ action_name :: proc(act: Action) -> string {
 	case Act_Menu:      return "menu"
 	case Act_Wait_Idle: return "wait"
 	case Act_Goto:      return "goto"
+	case Act_Upload:    return "upload"
+	case Act_Dialog:    return "dialog"
 	}
 	return "action"
 }
@@ -987,8 +1090,13 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 		if node == nil do return false, "fill requires valid ref"
 		for &mn in m.nodes {
 			if mn.native_id == node.native_id {
-				delete(mn.value)
-				mn.value = strings.clone(a.text)
+				old := mn.value
+				switch a.mode {
+				case .Replace: mn.value = strings.clone(a.text)
+				case .Start:   mn.value = strings.concatenate({a.text, old})
+				case .Insert, .End: mn.value = strings.concatenate({old, a.text})
+				}
+				delete(old)
 				mn.flags += {.Focused}
 				return true, ""
 			}
@@ -1029,7 +1137,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 		return true, ""
 	}
 	return true, ""

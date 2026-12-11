@@ -230,14 +230,39 @@ ext_run :: proc(argv: []string) -> bool {
 	return st.exited && st.exit_code == 0
 }
 
-// Status for Settings: {"connected":bool,"browser":...,"set_up":bool}.
+// Status for Settings & diagnostics: {"connected":bool,"browser":...,"profile":...,"profiles":[...],"set_up":bool}.
 ext_status_json :: proc(allocator := context.temp_allocator) -> string {
 	connected := ext_connect()
+	prof, prof_dir := ext_connected_profile()
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, `{{"connected":%s,"set_up":%s,"browser":`, connected ? "true" : "false", ext_setup_done() ? "true" : "false")
-	write_json_string(&sb, connected ? g_ext.browser : "")
-	strings.write_byte(&sb, '}')
+	write_json_string(&sb, connected ? ext_connected_browser() : "")
+	strings.write_string(&sb, `,"profile":`)
+	write_json_string(&sb, prof)
+	strings.write_string(&sb, `,"profile_dir":`)
+	write_json_string(&sb, prof_dir)
+	strings.write_string(&sb, `,"profiles":[`)
+	emitted := 0
+	for &c in g_ext_pool.conns {
+		if !c.open do continue
+		if emitted > 0 do strings.write_byte(&sb, ',')
+		emitted += 1
+		strings.write_string(&sb, `{"browser":`)
+		write_json_string(&sb, c.browser)
+		strings.write_string(&sb, `,"profile":`)
+		write_json_string(&sb, c.profile)
+		strings.write_string(&sb, `,"profile_dir":`)
+		write_json_string(&sb, c.profile_dir)
+		strings.write_string(&sb, `,"version":`)
+		write_json_string(&sb, c.version)
+		strings.write_string(&sb, `,"outdated":`)
+		strings.write_string(&sb, c.outdated ? "true" : "false")
+		strings.write_string(&sb, `,"host_stale":`)
+		strings.write_string(&sb, c.host_stale ? "true" : "false")
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_string(&sb, `],"expected_ext_version":"` + EXT_EXPECTED_VERSION + `"}`)
 	return strings.to_string(sb)
 }
 

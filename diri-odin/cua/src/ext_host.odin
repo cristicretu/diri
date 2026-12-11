@@ -30,11 +30,12 @@ import "core:sys/posix"
 // Chrome spawns the host on demand.
 // ═════════════════════════════════════════════════════════════════════════════
 
-EXT_HOST_NAME   :: "dev.diri.odin"
-EXT_ID          :: "fndhaeiakdmekljjlcpiphapgffeieha"
-EXT_ORIGIN      :: "chrome-extension://" + EXT_ID + "/"
-EXT_MAX_FRAME   :: 64 * 1024 * 1024 // Chrome's own limit for messages to a host
-EXT_MAX_TO_EXT  :: 1024 * 1024      // and for messages from the host to the extension
+EXT_HOST_NAME        :: "dev.diri.odin"
+EXT_ID               :: "fndhaeiakdmekljjlcpiphapgffeieha"
+EXT_ORIGIN           :: "chrome-extension://" + EXT_ID + "/"
+EXT_EXPECTED_VERSION :: "1.2.0"
+EXT_MAX_FRAME        :: 64 * 1024 * 1024 // Chrome's own limit for messages to a host
+EXT_MAX_TO_EXT       :: 1024 * 1024      // and for messages from the host to the extension
 
 // ── Framing ──────────────────────────────────────────────────────────────────
 
@@ -163,7 +164,6 @@ ext_parent_app :: proc() -> string {
 
 // ── Host ─────────────────────────────────────────────────────────────────────
 
-@(private = "file")
 Host_Client :: struct {
 	fd:  posix.FD,
 	rx:  [dynamic]u8,
@@ -177,16 +177,47 @@ Host_Pending :: struct {
 }
 
 Ext_Host :: struct {
-	in_fd:     posix.FD, // from the extension (stdin)
-	out_fd:    posix.FD, // to the extension (stdout)
-	listen_fd: posix.FD,
-	sock_path: string,
-	app:       string, // the browser app that started us
-	hello:     string, // the extension's hello, verbatim
-	next_id:   i64,
-	clients:   [dynamic]Host_Client,
-	pending:   [dynamic]Host_Pending,
-	in_rx:     [dynamic]u8,
+	in_fd:        posix.FD, // from the extension (stdin)
+	out_fd:       posix.FD, // to the extension (stdout)
+	listen_fd:    posix.FD,
+	sock_path:    string,
+	app:          string, // the browser app that started us
+	hello:        string, // the extension's hello, verbatim
+	profile:      string, // resolved human profile name (e.g. "Research", "Work", "You")
+	profile_dir:  string, // resolved profile folder (e.g. "Profile 1", "Default")
+	exe_path:     string, // executable path recorded at launch (for stale-binary detection)
+	exe_ino:      u64,
+	exe_mtime:    i64,
+	should_exit:  bool, // set by reload_host so browser respawns fresh diri-cua binary
+	next_id:      i64,
+	clients:      [dynamic]Host_Client,
+	pending:      [dynamic]Host_Pending,
+	in_rx:        [dynamic]u8,
+}
+
+ext_host_record_binary :: proc(h: ^Ext_Host, path := "") {
+	p := path
+	if len(p) == 0 {
+		if ep, err := os.get_executable_path(context.temp_allocator); err == nil do p = ep
+	}
+	if len(p) == 0 do return
+	delete(h.exe_path)
+	h.exe_path = strings.clone(p)
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(p, context.temp_allocator), &st) == .OK {
+		h.exe_ino = u64(st.st_ino)
+		h.exe_mtime = i64(st.st_mtim.tv_sec)
+	}
+}
+
+ext_host_is_stale :: proc(h: ^Ext_Host) -> bool {
+	if len(h.exe_path) == 0 do return false
+	if strings.contains(h.exe_path, ".replaced.app") do return true
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(h.exe_path, context.temp_allocator), &st) != .OK do return true
+	if h.exe_ino != 0 && u64(st.st_ino) != h.exe_ino do return true
+	if h.exe_mtime != 0 && i64(st.st_mtim.tv_sec) != h.exe_mtime do return true
+	return false
 }
 
 ext_host_listen :: proc(h: ^Ext_Host, dir: string) -> bool {
@@ -222,11 +253,157 @@ ext_host_close :: proc(h: ^Ext_Host) {
 	if len(h.sock_path) > 0 do _ = posix.unlink(strings.clone_to_cstring(h.sock_path, context.temp_allocator))
 	delete(h.sock_path)
 	delete(h.hello)
+	delete(h.profile)
+	delete(h.profile_dir)
+	delete(h.exe_path)
 	h^ = {}
+}
+
+// ── Profile discovery (Chromium/Helium Local State + per-profile storage token) ─
+
+ext_browser_user_data_dir :: proc(app: string, allocator := context.temp_allocator) -> string {
+	if len(app) == 0 do return ""
+	low := strings.to_lower(app, context.temp_allocator)
+	for b in EXT_BROWSERS {
+		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) {
+			return fmt.aprintf("%s/Library/Application Support/%s", ext_setup_home(), b.support, allocator = allocator)
+		}
+		if strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
+			return fmt.aprintf("%s/Library/Application Support/%s", ext_setup_home(), b.support, allocator = allocator)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+ext_dir_contains_token :: proc(dir, token: string) -> bool {
+	if len(dir) == 0 || len(token) == 0 do return false
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return false
+	for fi in entries {
+		if fi.type == .Directory do continue
+		// LevelDB stores chrome.storage.local values in *.log (WAL) and *.ldb/*.sst files.
+		if !strings.has_suffix(fi.name, ".log") && !strings.has_suffix(fi.name, ".ldb") && !strings.has_suffix(fi.name, ".sst") {
+			continue
+		}
+		if bytes, rerr := os.read_entire_file(fi.fullpath, context.temp_allocator); rerr == nil {
+			if strings.contains(string(bytes), token) do return true
+		}
+	}
+	return false
+}
+
+// Resolves which browser profile folder + display name owns this native host connection.
+// Matches `profile_token` from hello against `<UserDataDir>/<ProfileDir>/Local Extension Settings/<EXT_ID>/`,
+// reading human names from `<UserDataDir>/Local State` (`profile.info_cache`).
+ext_host_resolve_profile :: proc(h: ^Ext_Host) {
+	if len(h.hello) == 0 do return
+	val, perr := json.parse(transmute([]u8)h.hello, allocator = context.temp_allocator)
+	if perr != .None do return
+	ho, is_o := val.(json.Object)
+	if !is_o do return
+
+	explicit_name := ext_obj_str(ho, "profile")
+	if len(explicit_name) == 0 do explicit_name = ext_obj_str(ho, "profile_label")
+	explicit_dir := ext_obj_str(ho, "profile_dir")
+	token := ext_obj_str(ho, "profile_token")
+
+	if len(explicit_dir) > 0 {
+		delete(h.profile_dir)
+		h.profile_dir = strings.clone(explicit_dir)
+	}
+	if len(explicit_name) > 0 {
+		delete(h.profile)
+		h.profile = strings.clone(explicit_name)
+	}
+	if len(h.profile) > 0 && len(h.profile_dir) > 0 do return
+
+	user_dir := ext_browser_user_data_dir(h.app, context.temp_allocator)
+	if len(user_dir) == 0 do return
+
+	// Parse Local State -> profile.info_cache
+	Prof_Info :: struct {
+		dir:  string,
+		name: string,
+	}
+	profs := make([dynamic]Prof_Info, 0, 8, context.temp_allocator)
+	if ls_bytes, lerr := os.read_entire_file(fmt.tprintf("%s/Local State", user_dir), context.temp_allocator); lerr == nil {
+		if lsv, lperr := json.parse(ls_bytes, allocator = context.temp_allocator); lperr == .None {
+			if lso, ok_ls := lsv.(json.Object); ok_ls {
+				if pv, has_p := lso["profile"]; has_p {
+					if po, ok_p := pv.(json.Object); ok_p {
+						if icv, has_ic := po["info_cache"]; has_ic {
+							if ico, ok_ic := icv.(json.Object); ok_ic {
+								for dir_k, info_v in ico {
+									pname := dir_k
+									if io, ok_i := info_v.(json.Object); ok_i {
+										if n := ext_obj_str(io, "name"); len(n) > 0 {
+											pname = n
+										} else if n2 := ext_obj_str(io, "gaia_name"); len(n2) > 0 {
+											pname = n2
+										} else if n3 := ext_obj_str(io, "user_name"); len(n3) > 0 {
+											pname = n3
+										}
+									}
+									append(&profs, Prof_Info{dir = dir_k, name = pname})
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 1. Exact token match in <ProfileDir>/Local Extension Settings/<EXT_ID>/.
+	if len(token) > 0 {
+		for p in profs {
+			settings_dir := fmt.tprintf("%s/%s/Local Extension Settings/%s", user_dir, p.dir, EXT_ID)
+			if ext_dir_contains_token(settings_dir, token) {
+				if len(h.profile_dir) == 0 do h.profile_dir = strings.clone(p.dir)
+				if len(h.profile) == 0 do h.profile = strings.clone(p.name)
+				return
+			}
+		}
+		// Fallback scan: in case Local State wasn't present, check Default / Profile * directly.
+		if entries, eerr := os.read_all_directory_by_path(user_dir, context.temp_allocator); eerr == nil {
+			for fi in entries {
+				if fi.type != .Directory do continue
+				settings_dir := fmt.tprintf("%s/Local Extension Settings/%s", fi.fullpath, EXT_ID)
+				if ext_dir_contains_token(settings_dir, token) {
+					if len(h.profile_dir) == 0 do h.profile_dir = strings.clone(fi.name)
+					if len(h.profile) == 0 do h.profile = strings.clone(fi.name)
+					return
+				}
+			}
+		}
+	}
+
+	// 2. If only one profile has Local Extension Settings/<EXT_ID>, or only one profile exists in Local State.
+	ext_match_idx := -1
+	ext_match_cnt := 0
+	for p, i in profs {
+		if os.exists(fmt.tprintf("%s/%s/Local Extension Settings/%s", user_dir, p.dir, EXT_ID)) {
+			ext_match_idx = i
+			ext_match_cnt += 1
+		}
+	}
+	if ext_match_cnt == 1 {
+		if len(h.profile_dir) == 0 do h.profile_dir = strings.clone(profs[ext_match_idx].dir)
+		if len(h.profile) == 0 do h.profile = strings.clone(profs[ext_match_idx].name)
+		return
+	}
+	if len(profs) == 1 {
+		if len(h.profile_dir) == 0 do h.profile_dir = strings.clone(profs[0].dir)
+		if len(h.profile) == 0 do h.profile = strings.clone(profs[0].name)
+	}
 }
 
 // Status as the host knows it, for `{"op":"status"}`.
 ext_host_status_json :: proc(h: ^Ext_Host, allocator := context.temp_allocator) -> string {
+	if len(h.hello) > 0 && (len(h.profile) == 0 || len(h.profile_dir) == 0) {
+		ext_host_resolve_profile(h)
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, `{"ok":`)
@@ -243,6 +420,14 @@ ext_host_status_json :: proc(h: ^Ext_Host, allocator := context.temp_allocator) 
 	}
 	strings.write_string(&sb, `,"version":`)
 	write_json_string(&sb, version)
+	strings.write_string(&sb, `,"profile":`)
+	write_json_string(&sb, h.profile)
+	strings.write_string(&sb, `,"profile_dir":`)
+	write_json_string(&sb, h.profile_dir)
+	strings.write_string(&sb, `,"host_version":"` + DIRI_CUA_VERSION + `"`)
+	strings.write_string(&sb, `,"expected_ext_version":"` + EXT_EXPECTED_VERSION + `"`)
+	strings.write_string(&sb, `,"host_stale":`)
+	strings.write_string(&sb, ext_host_is_stale(h) ? "true" : "false")
 	if len(h.hello) == 0 do strings.write_string(&sb, `,"error":"the extension has not said hello yet"`)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -253,6 +438,11 @@ ext_host_from_ext :: proc(h: ^Ext_Host, payload: string) {
 	if strings.has_prefix(payload, `{"ev":"hello"`) {
 		delete(h.hello)
 		h.hello = strings.clone(payload)
+		delete(h.profile)
+		delete(h.profile_dir)
+		h.profile = ""
+		h.profile_dir = ""
+		ext_host_resolve_profile(h)
 		return
 	}
 	id := ext_reply_id(payload)
@@ -278,6 +468,11 @@ ext_host_from_client :: proc(h: ^Ext_Host, c: ^Host_Client, payload: string) -> 
 	}
 	if op == "status" {
 		return ext_send_frame(c.fd, ext_host_status_json(h))
+	}
+	if op == "reload_host" {
+		_ = ext_send_frame(c.fd, `{"ok":true,"reloading":true}`)
+		h.should_exit = true
+		return true
 	}
 	if len(payload) > EXT_MAX_TO_EXT {
 		return ext_send_frame(c.fd, `{"ok":false,"code":"too_big","error":"request too large"}`)
@@ -341,6 +536,7 @@ ext_host_run :: proc(h: ^Ext_Host) -> int {
 				}
 				if !ok do break
 				if !ext_host_from_client(h, c, payload) do return 1 // stdout to the browser broke
+				if h.should_exit do return 0
 			}
 		}
 		// Drop closed clients and their pending replies
@@ -371,6 +567,7 @@ ext_host_main :: proc(origin: string) -> int {
 		return 1
 	}
 	h := Ext_Host{in_fd = 0, out_fd = 1, app = ext_parent_app()}
+	ext_host_record_binary(&h)
 	if !ext_host_listen(&h, ext_bridge_dir()) {
 		fmt.eprintln("diri-cua: could not open the bridge socket")
 		return 1

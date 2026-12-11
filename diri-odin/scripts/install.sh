@@ -62,6 +62,11 @@ rm -rf "${old}"
 "${dest}/Contents/MacOS/diri-odin" --daemon-upgrade --force "${daemon_args[@]+"${daemon_args[@]}"}" >/dev/null || \
     echo "The daemon runs the new build; it will move to the installed path on the next upgrade."
 
+# 5. Keep the installed unpacked browser extension in sync when browser setup has already run.
+if [[ "${dest}" == "/Applications/Diri Odin.app" && -d "${HOME}/Library/Application Support/Diri Odin/browser-extension" && -d "${dest}/Contents/Resources/cua/browser-extension" ]]; then
+    ditto "${dest}/Contents/Resources/cua/browser-extension" "${HOME}/Library/Application Support/Diri Odin/browser-extension"
+fi
+
 if [[ -z "${no_gui}" ]]; then
     open "${dest}"
 fi

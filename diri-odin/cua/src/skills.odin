@@ -1792,6 +1792,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 		return Act_Fill{
 			text   = strings.clone(txt, allocator),
 			submit = jbool(src, "submit", false),
+			mode   = parse_fill_mode(jstr(src, "mode"), op == "type"),
 			role   = strings.clone(role, allocator),
 			name   = strings.clone(name, allocator),
 			nth    = nth,
