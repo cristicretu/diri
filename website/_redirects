@@ -1,2 +1,5 @@
 # Cloudflare Pages handles HTTPS and .html normalization.
 /index.html / 301
+# The dirijor command only exists in Diri 1.0.
+/docs/cli/ /docs/1.0/cli/ 301
+/docs/cli.md /docs/1.0/cli.md 301

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const site = 'https://diri.sh';
 export const repo = 'https://github.com/cristicretu/diri';
-export const today = '2026-10-18';
+export const today = '2026-12-11';
 
 export const esc = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export const slugify = text => text.toLowerCase().replace(/<[^>]+>/g, '').replace(/[`*]/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -61,6 +61,15 @@ async function imageSize(src) {
   return null;
 }
 
+// A piece of the app in both themes: `![alt](shot:name)` in Markdown, or `<!-- shot:name | alt -->` in a guide.
+export async function shot(name, alt) {
+  const src = (theme, scale) => `/assets/docs/${name}-${theme}-${scale}x.webp`;
+  const size = await imageSize(src('dark', 1));
+  if (!size || !alt) throw new Error(`Picture "${name}" is missing its file or its description.`);
+  const set = theme => [1, 2, 3].map(scale => `${src(theme, scale)} ${scale}x`).join(', ');
+  return `<picture><source srcset="${set('light')}" media="(prefers-color-scheme: light)"><img src="${src('dark', 2)}" srcset="${set('dark')}" width="${size[0]}" height="${size[1]}" loading="lazy" decoding="async" alt="${esc(alt)}"></picture>`;
+}
+
 // ── Blocks ──────────────────────────────────────────────────────────────────
 export async function render(md) {
   const lines = md.replace(/\r/g, '').split('\n');
@@ -89,7 +98,7 @@ export async function render(md) {
       while (i < lines.length && !lines[i].startsWith('```')) body.push(lines[i++]);
       i++;
       const code = body.join('\n');
-      const label = title || { sh: 'Terminal', fish: 'Terminal', bash: 'Terminal', json: 'JSON', toml: 'TOML', text: '', jsonc: 'JSON' }[lang] || lang;
+      const label = title || ({ sh: 'Terminal', fish: 'Terminal', bash: 'Terminal', json: 'JSON', toml: 'TOML', text: '', jsonc: 'JSON' }[lang] ?? lang);
       out.push(`<div class="code-block"${lang ? ` data-lang="${esc(lang)}"` : ''}>${label ? `<div class="code-head"><span>${esc(label)}</span></div>` : ''}<button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>${highlight(code, lang)}</code></pre></div>`);
       continue;
     }
@@ -107,6 +116,10 @@ export async function render(md) {
       while (i < lines.length && lines[i].startsWith('>')) body.push(lines[i++].replace(/^>\s?/, ''));
       out.push(`<blockquote>${(await render(body.join('\n'))).html}</blockquote>`);
       continue;
+    }
+    if ((m = line.match(/^!\[([^\]]*)\]\(shot:([a-z0-9-]+)\)\s*$/))) {
+      out.push(`<figure class="doc-shot">${await shot(m[2], m[1])}</figure>`);
+      i++; continue;
     }
     if ((m = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/))) {
       const size = await imageSize(m[2]);
@@ -159,15 +172,13 @@ export function frontmatter(text, file) {
 
 // ── Page chrome ─────────────────────────────────────────────────────────────
 export const header = (active = '') => `<header class="site-header">
-      <a class="wordmark" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-      <nav class="site-nav" aria-label="Main">${[['/#features', 'Features'], ['/guides/', 'Guides'], ['/docs/', 'Docs']].map(([href, label]) => `<a href="${href}"${label === active ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub" title="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases/latest">Download</a></div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main">${[['/guides/', 'Guides'], ['/docs/', 'Docs'], ['/whats-new/', 'What’s new']].map(([href, label]) => `<a href="${href}"${label === active ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases/latest">Download</a></div>
     </header>`;
 export const footer = `<footer class="site-footer">
-      <div class="footer-main">
-        <a class="footer-brand" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-        <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases/latest">Download</a><a href="/whats-new/">What's new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">AGPL-3.0</a></nav>
-      </div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">License</a></nav>
     </footer>`;
 
 
@@ -176,8 +187,8 @@ export const ogKey = url => url.replace(/^\/|\/$/g, '').replace(/[^a-z0-9.]+/gi,
 export const ogPath = url => `/og/${ogKey(url)}.jpg`;
 
 // The install box at the end of agent, comparison and release pages.
-export const installBox = (heading = 'Try diri') => `<aside class="install-box">
-          <div class="install-copy"><strong>${esc(heading)}</strong><span>Free and open source. macOS 15 or newer, Linux in beta. Bring the agent CLIs and accounts you already have.</span></div>
+export const installBox = (heading = 'Try Diri') => `<aside class="install-box">
+          <div class="install-copy"><strong>${esc(heading)}</strong><span>Free and open source. Needs a Mac with Apple silicon and macOS 14 or newer. Use the agents and accounts you already have.</span></div>
           <div class="install-actions"><a class="button primary" href="${repo}/releases/latest"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
         </aside>`;
 
@@ -189,7 +200,9 @@ export function article({ url, title, docTitle, description, eyebrow, eyebrowHre
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191724">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>${esc(docTitle || `${title} · Diri`)}</title>
   <meta name="description" content="${esc(description)}">
   <meta name="robots" content="index, follow, max-image-preview:large">
@@ -205,6 +218,7 @@ export function article({ url, title, docTitle, description, eyebrow, eyebrowHre
   <meta property="og:image:alt" content="${esc(title)}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">

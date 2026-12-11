@@ -1,118 +1,113 @@
 // Pages outside the docs, generated from data the repository already has:
-// one page per agent (from the Engine's manifests), comparisons (compare-src/*.md),
+// one page per agent (docs-src/agents.json), comparisons (compare-src/*.md),
 // and one page per release (whats-new-src/releases.json).
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { root, site, repo, today, esc, render, frontmatter, article, ogPath, footer } from './render.mjs';
 
-const manifests = resolve(root, '../diri/crates/diri-engine/manifests');
 const LOGOS = { 'claude-code': 'claude', codex: 'codex', copilot: 'copilot', cursor: 'cursor', gemini: 'gemini', kimi: 'kimi', opencode: 'opencode', pi: 'pi' };
-const ORCHESTRATORS = 'Claude Code, Codex and Cursor';
 
 const publisher = { '@type': 'Organization', name: 'Diri', url: `${site}/` };
 
 // ── Agents ──────────────────────────────────────────────────────────────────
+// docs-src/agents.json holds what Diri 2.0 does with each agent, checked against the app.
 export async function loadAgents() {
-  const agents = [];
-  for (const file of (await readdir(manifests)).filter(f => f.endsWith('.json')).sort()) {
-    const manifest = JSON.parse(await readFile(resolve(manifests, file), 'utf8'));
-    const a = manifest.agent;
-    if (!a?.binary || ['shell', 'generic'].includes(manifest.id)) continue;
-    const injection = a.injection || {};
-    const conversation = a.conversation || {};
-    const resume = conversation.resume?.exactArgs ? 'exact'
-      : (conversation.freshArgs || []).some(arg => arg.includes('{sessionDir}')) ? 'session'
-      : a.resume ? 'latest' : 'none';
-    agents.push({
-      id: manifest.id,
-      name: a.displayName,
-      short: a.shortLabel,
-      binary: a.binary,
-      order: a.catalogOrder ?? 1000,
-      hooks: a.statusAuthority === 'hooks',
-      turnNotify: !!injection.codexNotify,
-      lifecycleHooks: !!(injection.claudeHooks || injection.cursorHooks),
-      resume,
-      fork: !!conversation.fork,
-      approve: !!a.approve,
-      mcp: !!(injection.claudeMCP || injection.codexMCP || injection.cursorMCP),
-      setup: a.setup || {},
-      logo: LOGOS[manifest.id],
-    });
+  const { agents, chatOnly } = JSON.parse(await readFile(resolve(root, 'docs-src/agents.json'), 'utf8'));
+  for (const a of agents) {
+    if (!['main', 'other', 'none'].includes(a.chat) || !['full', 'partial', 'none'].includes(a.status)) throw new Error(`docs-src/agents.json: ${a.id} has an unknown chat or status`);
+    a.logo = LOGOS[a.id];
+    a.chatName ??= a.name;
   }
-  return agents.sort((x, y) => x.order - y.order || x.name.localeCompare(y.name));
+  agents.chatOnly = chatOnly;
+  return agents;
 }
 
-const RESUME = {
-  exact: 'Yes, the exact conversation. diri records its id at launch and reopens that one.',
-  session: 'Yes. diri gives each session its own storage folder, so continuing picks the right conversation.',
-  latest: "Yes, through the agent's own continue flag. It reopens the most recent conversation in that folder, which can be a different one if you also ran the agent there outside diri.",
-  none: 'Not automatically. The terminal and its history survive restarts, but a session that exits starts a fresh conversation.',
+const CHAT = { main: 'Yes', other: 'Yes, on this Mac', none: 'No' };
+const STATUS = {
+  full: 'Working, done, and when it needs you',
+  partial: 'Working and done. Diri can’t tell when it is waiting for you',
+  none: 'Not shown',
 };
 
 function agentMarkdown(agent, agents) {
   const n = agent.name;
-  const statusRow = agent.hooks ? 'From its own lifecycle hooks, so working, waiting and done are exact.'
-    : agent.turnNotify ? 'Read from the screen, plus a callback when each turn finishes.'
-    : agent.lifecycleHooks ? 'Read from the screen, plus a hook when it stops.'
-    : 'Read from the screen with rules written for its interface.';
+  const chats = agent.chat !== 'none';
   const rows = [
-    ['Live status', statusRow],
-    ['Needs-you alerts', `A notification and an amber mark when ${n} asks a question or wants permission.`],
-    ['Own worktree', 'Optional per session, so parallel runs never edit the same checkout.'],
-    ['Review', 'Diffs, staging, commits and pull request checks beside the session.'],
-    ['Survives restarts', 'Yes. Each session is owned by its own process, so quitting diri never stops it.'],
-    ['Resume after exit', RESUME[agent.resume].split('.')[0] + '.'],
-    ['Fork a conversation', agent.fork ? 'Yes. Branch a conversation to try another approach.' : 'Not supported.'],
-    ['Approve from a notification', agent.approve ? 'Yes. Permission prompts get an Approve button on the notification.' : 'No. Answer permission prompts in the terminal.'],
-    ['Starts other agents', agent.mcp ? "Yes. diri's MCP server is added at launch." : `No built-in connection. ${ORCHESTRATORS} can start ${n} sessions for you.`],
+    ['Chat in Diri', chats ? `Yes, as **${agent.chatName}** in the model picker` : 'No. Run it in a terminal'],
+    [agent.status === 'none' ? 'Command' : 'Command Diri looks for', [`\`${agent.command}\``, agent.chatCommand && `\`${agent.chatCommand}\` for chats`].filter(Boolean).join(', ')],
+    ['Status in a terminal', STATUS[agent.status]],
   ];
-  const install = agent.setup.installCommand
-    ? `Install ${n} with its official installer${agent.setup.installRequirement ? ` (needs ${agent.setup.installRequirement})` : ''}. diri can also run this for you: **Settings → Agents → Install** shows the command and runs it only after you confirm.\n\n\`\`\`sh\n${agent.setup.installCommand}\n\`\`\``
-    : `${agent.setup.installHint || `Install ${n}.`}${agent.setup.url ? ` See the [${n} install guide](${agent.setup.url}).` : ''}`;
+  if (agent.chat === 'main') rows.push(
+    ['Models', 'The ones your installed version offers, with a reasoning setting where the model has one'],
+    ['Permission modes', agent.id === 'claude-code' ? 'Full access, Auto, Ask first and Plan' : 'Full access, Ask first and Plan. Auto works the same as Full access'],
+  );
+  if (agent.chat === 'other') rows.push(
+    ['Models', `The one set in ${n} itself`],
+    ['Permission modes', 'Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan'],
+  );
+  rows.push(
+    ['Can start other agents', agent.tools ? 'Yes, from chats and terminals' : chats ? 'Yes, from a chat' : 'No. Another agent can start a terminal for you and run it there'],
+    ['Remote machines', agent.chat === 'main' ? 'Chats and terminals' : 'Terminals only'],
+  );
+  if (agent.id === 'pi') rows.find(r => r[0] === 'Can start other agents')[1] = 'No. Chats with other agents can start Pi for you';
+
+  const intro = agent.status === 'none'
+    ? `Diri 2.0 has no built-in support for ${n}. You can run it in a plain terminal, where it works as it does anywhere else, but the sidebar doesn’t show when it needs you. If you want its status in the sidebar, use [Diri 1.0](/docs/1.0/agents/).`
+    : chats
+      ? `You can use ${n} in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the ${agent.chatCommand ? `${n} programs` : `\`${agent.command}\``} you installed and the account you signed in to.`
+      : `${n} runs in a terminal in Diri, with its own interface. Diri starts the \`${agent.command}\` you installed and uses the account you signed in to.`;
+
+  const install = agent.install
+    ? `1. Install ${n}${agent.installRequirement ? ` (it needs ${agent.installRequirement})` : ''}:\n\n\`\`\`sh\n${agent.install}\n\`\`\`\n\n`
+    : `1. Install ${n} with the [official guide](${agent.url}).\n`;
+  const steps = [agent.signIn, '[Install Diri](/docs/install/) if you haven’t.'].filter(Boolean).map((s, i) => `${i + 2}. ${s}`).join('\n');
+
+  const startChat = `### In a chat
+
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **${agent.chatName}** in the model picker${agent.chat === 'other' ? ', under the **⋯** at the end of the list' : ''}. ${agent.chat === 'other' ? `It appears there once \`${agent.chatCommand || agent.command}\` is installed. ` : ''}Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.`;
+  const button = agent.startName || agent.name;
+  const startTerminal = `### In a terminal
+
+${agent.startNote || (agent.start
+    ? `Press <kbd>⌘</kbd><kbd>N</kbd> and click **${button}** under the message box. If you don’t see it, look under **More**.`
+    : `Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type \`${agent.command}\`.${agent.status === 'none' ? '' : ` Diri recognises ${n} and shows its status in the sidebar.`}`)}`;
+
   const others = agents.filter(o => o.id !== agent.id).slice(0, 8).map(o => `[${o.name}](/agents/${o.id}/)`).join(' · ');
-  const spawnPrompt = agent.mcp
-    ? `Split this into three parts and start a ${n} agent for each, in its own worktree. Wait for them, review each diff, and merge the ones that pass the tests.`
-    : `Start two ${n} agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.`;
-  return `diri runs \`${agent.binary}\` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several ${n} sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
+  const questions = [
+    [`Does Diri need its own ${n} account?`, `No. ${n} uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.`],
+    ['What happens when I quit Diri?', `${n} keeps working. Open Diri again and the session is where you left it.${agent.id === 'claude-code' || agent.id === 'codex' ? ` Press <kbd>⌘</kbd><kbd>Y</kbd> for older ${n} conversations, including ones you had outside Diri.` : ''}`],
+    ['Can I run several at once?', `Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).`],
+    [`Can ${n} run on another machine?`, agent.chat === 'main'
+      ? `Yes. Connect a machine you can reach over SSH and pick it when you start the session. ${n} has to be installed and signed in there. See [Remote hosts](/docs/remote-hosts/).`
+      : `In a terminal, yes, on any machine you can reach over SSH with ${n} installed.${chats ? ` Chats with ${n} run on your Mac only.` : ''} See [Remote hosts](/docs/remote-hosts/).`],
+  ];
 
-## What diri adds for ${n}
-
+  return `${intro}
+${agent.note ? `\n${agent.note}\n` : ''}
 | | |
 | --- | --- |
 ${rows.map(([k, v]) => `| ${k} | ${v} |`).join('\n')}
 
 ## Set up
 
-1. ${install.split('\n')[0]}
-${install.includes('```') ? '\n' + install.split('\n').slice(2).join('\n') + '\n' : ''}
-2. ${agent.setup.signInHint || `Start \`${agent.binary}\` once and sign in.`}
-3. Install diri with \`brew install --cask diri\`, or [download it](${repo}/releases/latest).
-4. Open **New Agent** in the sidebar and choose **${n}**. If you installed ${n} while diri was open, click **Refresh** in **Settings → Agents** first.
+${install}${steps}
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+${agent.status === 'none' ? '' : `Diri finds ${n} by itself. There is nothing to turn on.\n`}
+## Start ${n}
 
-## Run several at once
+${chats ? `${startChat}\n\n` : ''}${startTerminal}
+${agent.tools || chats ? `
+## Let it start others
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. ${agent.mcp ? `${n} gets diri's [MCP server](/docs/mcp/) automatically, so you can ask it in plain words:` : `${ORCHESTRATORS} get diri's [MCP server](/docs/mcp/) automatically and can start ${n} sessions (kind \`${agent.short}\`). Ask one of them:`}
+${agent.chatName} chats can open more sessions, wait for them and read their answers. Ask in plain words:
 
-> ${spawnPrompt}
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
-
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
+` : ''}
 ## Questions
 
-### Does diri need its own ${n} account?
-No. diri starts the \`${agent.binary}\` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
-
-### Can I pick a ${n} session up again later?
-${RESUME[agent.resume]} Quitting diri never ends a session in the first place.
-
-### Can ${n} run on a server?
-Yes. Install and sign in to ${n} on any machine you reach with \`ssh\`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
-
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for ${n} as you do today.
+${questions.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
 
 ## Other agents
 
@@ -128,40 +123,48 @@ async function buildAgents(outputs, cards, entries) {
   const agents = await loadAgents();
   for (const agent of agents) {
     const url = `/agents/${agent.id}/`;
+    const n = agent.name;
     const md = agentMarkdown(agent, agents);
     const { html, toc } = await render(md);
-    const title = `Run ${agent.name} in parallel`;
-    const description = `Run several ${agent.name} sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.`;
+    const title = `Run ${n} in parallel`;
+    const how = agent.status === 'none' ? 'in a plain terminal' : agent.chat === 'none' ? 'in terminals' : 'as chats or in terminals';
+    const description = agent.status === 'none'
+      ? `Run ${n} in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.`
+      : `Run several ${n} sessions side by side in Diri, ${how}. How to install it, start it, and see when one ${agent.status === 'partial' ? 'is done' : 'needs you'}.`;
+    const lead = agent.status === 'none'
+      ? `${n} runs in a plain terminal in Diri.`
+      : `Use ${n} ${how}, as many at once as you need. The sidebar shows which are working${agent.status === 'partial' ? ' and which are done' : ' and which need you'}.`;
+    const chips = ['Free and open source', agent.chat === 'none' ? 'Terminal' : 'Chat and terminal'];
     outputs.set(`agents/${agent.id}/index.html`, article({
-      url, title, docTitle: `${agent.name} in parallel, with worktrees and live status · Diri`, description, eyebrow: 'Agents', eyebrowHref: '/agents/',
-      lead: `Run as many ${agent.name} sessions as you like, each on its own branch, and step in only when one needs you.`,
-      chips: ['Free and open source', agent.hooks ? 'Exact status' : 'Live status', ...(agent.mcp ? ['Starts other agents'] : [])],
-      html, toc, raw: `/agents/${agent.id}.md`, cta: `Run ${agent.name} in diri`, heroIcon: agentLogo(agent),
-      ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description, url: site + url, inLanguage: 'en', dateModified: today, publisher, about: { '@type': 'SoftwareApplication', name: agent.name } },
+      url, title, docTitle: `${n} on your Mac, several at once · Diri`, description, eyebrow: 'Agents', eyebrowHref: '/agents/',
+      lead, chips,
+      html, toc, raw: `/agents/${agent.id}.md`, cta: `Run ${n} in Diri`, heroIcon: agentLogo(agent),
+      ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description, url: site + url, inLanguage: 'en', dateModified: today, publisher, about: { '@type': 'SoftwareApplication', name: n } },
     }));
     outputs.set(`agents/${agent.id}.md`, `# ${title}\n\n> ${description}\n\n${md}`);
-    cards.push({ url, eyebrow: 'Agents', title: `Run ${agent.name} in parallel`, logo: agent.logo, letter: agent.logo ? undefined : agent.name[0] });
+    cards.push({ url, eyebrow: 'Agents', title, logo: agent.logo, letter: agent.logo ? undefined : n[0] });
     entries.push({ group: 'Agents', url, md: `/agents/${agent.id}.md`, title, description });
   }
 
   // Index: every agent with the facts that differ between them.
-  const yes = v => v ? 'Yes' : '—';
-  const resumeLabel = { exact: 'Exact', session: 'Per session', latest: 'Latest', none: '—' };
-  const md = `diri runs ${agents.length} terminal coding agents out of the box, plus any other command you point it at. Every one gets live status, notifications, its own worktree and the review panel. The table shows where they differ. [Supported agents](/docs/agents/) in the docs explains each column.
+  const statusLabel = { full: 'Yes', partial: 'Working and done', none: 'No' };
+  const md = `Some agents work as chats in Diri. All of them run in a terminal, with the interface you know. Diri uses the programs you installed and the accounts you signed in to.
 
-| Agent | Status | Resume | Fork | Starts other agents |
-| --- | --- | --- | --- | --- |
-${agents.map(a => `| [${a.name}](/agents/${a.id}/) | ${a.hooks ? 'Hooks' : 'Screen'} | ${resumeLabel[a.resume]} | ${yes(a.fork)} | ${a.mcp ? 'Yes' : '—'} |`).join('\n')}
+| Agent | Chat | Status in a terminal | Command |
+| --- | --- | --- | --- |
+${agents.map(a => `| [${a.name}](/agents/${a.id}/) | ${CHAT[a.chat]} | ${statusLabel[a.status]} | \`${a.command}\` |`).join('\n')}
 
-Missing yours? Any terminal agent runs in diri as a plain session, and a short JSON manifest teaches diri its status and resume rules. See [Add your own agent](/docs/agents/#add-your-own-agent).
+Chats marked “on this Mac” can’t run on a remote machine. Diri also chats with ${agents.chatOnly.slice(0, -1).map(a => a.name).join(', ')} and ${agents.chatOnly.at(-1).name} when they are installed.
+
+If yours isn’t here, open a terminal in Diri and run it there. [Supported agents](/docs/agents/) has install commands and what each one supports.
 `;
   const { html } = await render(md);
   const grid = `<ul class="agent-grid">${agents.map(a => `<li><a href="/agents/${a.id}/">${agentLogo(a, 'sm')}<span>${esc(a.name)}</span></a></li>`).join('')}</ul>`;
-  const description = `Every coding agent diri runs out of the box, from Claude Code and Codex to Gemini, Copilot and OpenCode, and what diri adds to each.`;
+  const description = 'The coding agents you can run in Diri, from Claude Code and Codex to Gemini, Copilot and OpenCode, and which work as chats or in a terminal.';
   outputs.set('agents/index.html', article({
     url: '/agents/', title: 'Every agent, side by side', docTitle: 'Supported coding agents · Diri', description, eyebrow: 'Agents',
-    lead: `Claude Code, Codex, Cursor, Gemini and ${agents.length - 4} more, with the CLIs and accounts you already have.`,
-    html: grid + '\n' + html, cta: 'Run them all in diri',
+    lead: `Claude Code, Codex, Cursor, Gemini and ${agents.length - 4} more, with the programs and accounts you already have.`,
+    html: grid + '\n' + html, cta: 'Run them all in Diri',
     ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'Supported coding agents', description, url: `${site}/agents/`, inLanguage: 'en', publisher },
   }));
   cards.push({ url: '/agents/', eyebrow: 'Agents', title: `${agents.length} coding agents, side by side` });
@@ -180,7 +183,7 @@ async function buildCompare(outputs, cards, entries) {
     const { html, toc } = await render(body);
     outputs.set(`compare/${slug}/index.html`, article({
       url, title: meta.title, docTitle: `${meta.title}: ${meta.competitor} alternative · Diri`, description: meta.description, eyebrow: 'Compare', eyebrowHref: '/compare/',
-      lead: meta.lead || meta.description, chips: [`Checked ${meta.checked}`, 'Sources linked'], html, toc, raw: `/compare/${slug}.md`, cta: 'Try diri side by side',
+      lead: meta.lead || meta.description, chips: [`Checked ${meta.checked}`, 'Sources linked'], html, toc, raw: `/compare/${slug}.md`, cta: 'Try Diri side by side',
       ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: meta.title, description: meta.description, url: site + url, inLanguage: 'en', dateModified: meta.checked, publisher },
     }));
     outputs.set(`compare/${slug}.md`, `# ${meta.title}\n\n> ${meta.description}\n\n${body}`);
@@ -189,14 +192,14 @@ async function buildCompare(outputs, cards, entries) {
     list.push({ url, meta });
   }
   if (!list.length) return [];
-  const md = `Honest notes on how diri differs from other tools for running coding agents, and when the other tool is the better fit. Each page lists the sources it was checked against and the date.\n\n${list.map(({ url, meta }) => `### [${meta.title}](${url})\n\n${meta.description}`).join('\n\n')}\n`;
+  const md = `Honest notes on how Diri differs from other tools for running coding agents, and when the other tool is the better fit. Each page lists the sources it was checked against and the date.\n\n${list.map(({ url, meta }) => `### [${meta.title}](${url})\n\n${meta.description}`).join('\n\n')}\n`;
   const { html } = await render(md);
-  const description = 'How diri compares with other apps for running coding agents in parallel: what is different, where the alternative fits better, with sources.';
+  const description = 'How Diri compares with other apps for running coding agents in parallel: what is different, where the alternative fits better, with sources.';
   outputs.set('compare/index.html', article({
-    url: '/compare/', title: 'diri compared', docTitle: 'diri compared with other agent tools · Diri', description, eyebrow: 'Compare', html, cta: 'Try diri',
-    ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'diri compared', description, url: `${site}/compare/`, inLanguage: 'en', publisher },
+    url: '/compare/', title: 'Diri compared', docTitle: 'Diri compared with other agent tools · Diri', description, eyebrow: 'Compare', html, cta: 'Try Diri',
+    ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'Diri compared', description, url: `${site}/compare/`, inLanguage: 'en', publisher },
   }));
-  cards.push({ url: '/compare/', eyebrow: 'Compare', title: 'diri compared' });
+  cards.push({ url: '/compare/', eyebrow: 'Compare', title: 'Diri compared' });
   return ['/compare/', ...list.map(({ url }) => url)];
 }
 

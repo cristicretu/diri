@@ -3,14 +3,15 @@ import { createHash } from 'node:crypto';
 import { dirname, resolve, extname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sitePages } from './site.mjs';
+import { ASSET_CACHE, PAGE_CACHE, SPECULATION, inlineIcons } from './inline-icons.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(root, 'dist');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-const pages = new Map(await Promise.all(['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'whats-new/index.html', ...await sitePages()].map(async file => [file, await readFile(resolve(root, file), 'utf8')])));
+const pages = new Map(await Promise.all(['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'guides/iphone/index.html', 'whats-new/index.html', ...await sitePages()].map(async file => [file, await inlineIcons(await readFile(resolve(root, file), 'utf8'))])));
 const hashed = [];
-for (const file of ['style.css', 'guides.css', 'app.js', 'downloads.js', 'guides.js', 'stats.js', 'docs.css', 'docs.js', 'ember.js']) {
-  const content = await readFile(resolve(root, file));
+for (const file of ['nav.js', 'style.css', 'guides.css', 'app.js', 'downloads.js', 'guides.js', 'stats.js', 'scene.js', 'home.js', 'docs.css', 'docs.js']) {
+  const content = inlineIcons(await readFile(resolve(root, file), 'utf8'));
   const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
   const ext = extname(file);
   const name = `${basename(file, ext)}.${hash}${ext}`;
@@ -38,7 +39,9 @@ const jsonHashes = [...new Set([...pages.values()].flatMap(html =>
   [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
     .map(match => `'sha256-${createHash('sha256').update(match[1]).digest('base64')}'`)
 ))].join(' ');
+await writeFile(resolve(output, 'speculation.json'), JSON.stringify(SPECULATION));
 const headers = `/*
+  Speculation-Rules: "/speculation.json"
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Content-Security-Policy: default-src 'self'; script-src 'self' ${jsonHashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
@@ -48,6 +51,15 @@ https://:project.pages.dev/*
 
 https://:version.:project.pages.dev/*
   X-Robots-Tag: noindex
+
+/speculation.json
+  Content-Type: application/speculationrules+json
+  Cache-Control: ${ASSET_CACHE}
+
+${['/', '/docs/*', '/guides/*', '/agents/*', '/compare/*', '/whats-new/*'].map(path => `${path}\n  Cache-Control: ${PAGE_CACHE}`).join('\n\n')}
+
+/assets/*
+  Cache-Control: ${ASSET_CACHE}
 
 ${hashed.map(file => `/${file}\n  Cache-Control: public, max-age=31536000, immutable`).join('\n\n')}
 `;

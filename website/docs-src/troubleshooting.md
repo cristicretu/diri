@@ -1,98 +1,83 @@
 ---
 title: Troubleshooting
-description: Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
+description: Find the message Diri shows you and what to do about it, for agents, terminals, remote machines, your iPhone, updates and more.
+lead: Find the message you see, then try the fix next to it.
 ---
-Start with `dirijor doctor`, then check the problem list below. If you still need help, file a bug with the diagnostics report from Settings.
 
-## Run dirijor doctor
-`dirijor doctor` checks the parts of diri that run without the window:
+## Agents and chats
 
-```sh
-/Applications/diri.app/Contents/Resources/bin/dirijor doctor
-```
-
-On Linux, run `dirijor doctor`. The output looks like this:
-
-```text
-✓ Rust Engine reachable (build ..., pid 4242, proto 1)
-✓ Claude Code (claude) found at /Users/you/.local/bin/claude
-✗ Aider (aider) not found on PATH
-✓ state file present at /Users/you/Library/Application Support/Dirijor/state.json
-```
-
-| Line | Meaning |
+| Message | What to do |
 | --- | --- |
-| Engine reachable | The background Engine answers on its socket. If it is unreachable, doctor exits with code `4`. |
-| Agent found or not found | Whether each known agent's command is on the `PATH` of the shell you ran doctor from. |
-| State file | Whether the Engine's saved session state exists. |
+| **claude not installed**, **codex not installed** or **agy not installed** | Install that agent, check that it runs in a terminal, then open the model list again. |
+| **Sign in to Codex in its own CLI first** | Run `codex login` in a terminal, then send the message again. Other agents show the same message with their name. |
+| **Failed to launch** an agent | Run the agent once in a terminal. It usually explains what is wrong there. |
+| **This reply was interrupted. Send a message to continue.** | The agent stopped partway, for example because the Mac restarted. Send any message and it carries on. |
+| **Usage limit · resumes at** a time | Wait, and the chat continues by itself. With a second account for that agent, click **Switch to** it. |
+| **Running in another app. When it ends there, it continues here.** | The same conversation is open somewhere else. Close it there. |
+| **Couldn't find this conversation's history** | The agent's own file for this conversation was moved or deleted. Start a new session. |
 
-Agent checks use your terminal's `PATH`. **Settings → Agents** shows what diri itself detected, which is the result that counts. See the [CLI reference](/docs/cli/) for every command.
+### An agent changes files without asking
 
-## Logs and state
+**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
-| Platform | What | Path |
-| --- | --- | --- |
-| macOS | Engine state, sockets, host config, manifest overrides | `~/Library/Application Support/Dirijor` |
-| macOS | Engine log | `~/Library/Application Support/Dirijor/logs/dirijord.log` |
-| macOS | Diagnostics log | `~/Library/Application Support/Dirijor/telemetry/spool` |
-| macOS | App preferences and caches | `~/Library/Application Support/diri` |
-| macOS | Downloaded updates | `~/Library/Caches/diri/updates` |
-| Linux | Session state and logs | `~/.local/state/diri` |
-| Linux | Engine log | `~/.local/state/diri/logs/dirijord.log` |
-| Linux | Host config, preferences, manifest overrides | `~/.config/diri` |
-| Linux | Data | `~/.local/share/diri` |
-| Linux | Cache | `~/.cache/diri` |
+## Terminals
 
-On Linux the `XDG_*` variables override these roots. On a remote host, each session's files are under `~/.local/state/diri/sessions/` and helpers under `~/.cache/diri/bin/`.
-
-> [!WARNING]
-> Logs and terminal replay files can contain prompts, command output, personal paths and credentials. Share only the lines that matter and redact the rest.
-
-## Common problems
-
-### An agent is not detected
-1. Open **Settings → Agents** and click **Refresh**.
-2. Check that the agent runs in a new terminal window. diri reads the `PATH` from your login shell, then looks in common user install folders such as pnpm, Bun, Cargo, mise and Volta.
-3. If it is installed somewhere unusual, click **Add…** next to the agent and choose its executable.
-
-For a remote host, pick the host under **Execution target** first. The agent has to be installed on the server and on the `PATH` of your login shell there.
-
-### A tab shows a shell instead of the agent
-Most agents return to your login shell when they exit, so the tab stays useful. Scroll up to see why the agent stopped. To start it again, type its command or use the exit card's **Resume Conversation** where offered.
-
-If a custom agent opens a bare shell from the start, its manifest may have failed to load. A malformed manifest file is skipped without an error dialog. Check the file name, `id` and JSON against [Add your own agent](/docs/agents/).
-
-### A session shows as exited
-The agent's process ended. The pane shows why, with **Resume Conversation** for agents that can resume, or **Restart Terminal** for shells. Agents that resume only the "latest in folder" conversation can reopen a different one if you used them elsewhere in the same folder. See the resume column in [Supported agents](/docs/agents/).
-
-### Status looks wrong
-Open **Session Inspector → Info → Why Diri thinks this** and click **Copy status debug info**. It shows which detection rule matched and its timing, without a screenshot or your prompt. Paste it into a bug report.
-
-### Agent output has no colour
-diri sets `TERM=xterm-256color` and `COLORTERM=truecolor` for every agent it starts and removes inherited `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`. If an agent is still monochrome, check whether your own shell startup files or the agent's settings turn colour off.
-
-### Remote errors
-
-| Error | What to do |
+| Message | What to do |
 | --- | --- |
-| `remote_transport_unavailable` | This build cannot run remote sessions. Install an official release. |
-| `unsupported remote platform` | Use a Linux x86_64, Linux aarch64 or Apple silicon macOS server. |
-| **No detach** on a remote session | The host may stop sessions when SSH disconnects. Stay connected or use another host. |
-| **Connection lost · Last received screen** | diri is reconnecting. Click **Reconnect** to retry now. |
-| Prompt for password never appears (Linux) | Install `zenity` or `kdialog`, or use key-based login. |
+| **The shell closed as soon as it opened** | Something in your shell's startup file ends it. Undo your last change there, then click **Restart**. |
+| **The shell exited with an error** | Read the last lines above the message, then click **Restart**. |
 
-More in [Remote hosts](/docs/remote-hosts/).
+## Browser
 
-## Report a bug
-1. Check for an existing issue and try the latest release.
-2. Open **Settings → General → Support** and click **Copy diagnostics**. Review the preview, then paste it into the issue. It includes app, platform and Engine details, agent availability, remote host reachability and storage reachability. It does not include raw logs.
-3. Or choose **Help → Report a Problem…**. It marks the moment in the diagnostics log, sends it, copies your Support ID and opens a GitHub issue with the ID filled in.
+| Message | What to do |
+| --- | --- |
+| **Nothing is running on localhost:3000** | Start your development server, then try again. The number is the port in the address. |
+| **You're offline** | Check your network. |
+| **Can't make a secure connection to** a site | The site's certificate has a problem. For a local server, try `http://` instead of `https://`. |
 
-File it with the [bug report form](https://github.com/cristicretu/diri/issues/new?template=bug_report.yml). Include:
+## Remote machines
 
-- Steps to reproduce, what you expected and what happened.
-- diri version, OS version and how you installed diri.
-- The agent CLI's version, and whether the session was local or on an SSH host.
-- On macOS, your chip. For Linux display problems, the display server, desktop environment, GPU and driver.
+| Message | What to do |
+| --- | --- |
+| **Can't reach devbox** | Hold the pointer over it to see the reason from SSH. Then run `ssh devbox` in a terminal. It has to connect without asking you anything. |
+| **devbox is offline · Reconnecting…** | Wait. Your session keeps running there. Check that the machine is on and your network works. |
+| **This session ended on devbox** | The program ended or the machine restarted. Click **Start again**. |
+| **Not on devbox** | Diri found no copy of this repository there. Clone it in your home folder on that machine. |
+| An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Gemini. Run the other agent in a terminal there. |
+| A system **is not supported** | Use Linux on x86_64 or arm64, or a Mac with Apple silicon. |
 
-Questions about setup and workflows go to [Discussions](https://github.com/cristicretu/diri/discussions). Report security problems privately, as described in the [security model](/docs/security/).
+## iPhone
+
+| Message | What to do |
+| --- | --- |
+| **Tailscale isn't connected on this Mac** | Open Tailscale on the Mac and sign in. |
+| **Diri 1.0 is still answering your iPhone** | Quit Diri 1.0. The new one takes over. |
+| **Couldn't reach your Mac** | Wake the Mac, open Diri, and check that Tailscale is connected on both. |
+| **That code no longer works** | Scan the code that **Phone access** shows on the Mac now. |
+| **This iPhone uses another Tailscale account** | Sign in to Tailscale with the same account as on the Mac. |
+| **Diri on your Mac and on this iPhone don't match** | Update both, then scan the code again. |
+| **Diri can't use the camera** | Allow the camera in the iPhone's Settings, or paste the link. |
+
+## Notifications
+
+If Settings says **Notifications for Diri are off in System Settings**, click **Open System Settings** and allow them.
+
+If they are on but you see none, look at **Only when Diri is in the background**. With that on, Diri stays quiet while you are using it.
+
+## Computer use
+
+| Message | What to do |
+| --- | --- |
+| **Couldn't download. Check your connection and try again.** | Check your network, then click **Try again**. |
+| **The download didn't match** or **isn't signed** | Diri refused a damaged download. Click **Try again**. |
+| **Load the Diri extension in** your browser | Finish adding the extension there, or click **Open again** for the steps. |
+
+## Updates
+
+**Diri didn't restart** means something kept the app open. Quit Diri yourself, and the update installs as it quits. Your sessions keep running.
+
+**Check failed** in Settings, under **About**, shows the reason. Check your network, then click **Check for updates**.
+
+## Still stuck?
+
+Search or open an [issue on GitHub](https://github.com/cristicretu/diri/issues). Say what you did, what you saw and your version, which is in Settings under **About**. Remove private names and code from any screenshot.

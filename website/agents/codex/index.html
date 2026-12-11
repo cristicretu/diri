@@ -3,16 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191724">
-  <title>Codex in parallel, with worktrees and live status · Diri</title>
-  <meta name="description" content="Run several Codex sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Codex on your Mac, several at once · Diri</title>
+  <meta name="description" content="Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/agents/codex/">
   <link rel="alternate" type="text/markdown" href="/agents/codex.md">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Run Codex in parallel">
-  <meta property="og:description" content="Run several Codex sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.">
+  <meta property="og:description" content="Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.">
   <meta property="og:url" content="https://diri.sh/agents/codex/">
   <meta property="og:image" content="https://diri.sh/og/agents-codex.jpg">
   <meta property="og:image:width" content="1200">
@@ -20,51 +22,56 @@
   <meta property="og:image:alt" content="Run Codex in parallel">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
   <script src="/docs.js" defer></script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Run Codex in parallel","description":"Run several Codex sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.","url":"https://diri.sh/agents/codex/","inLanguage":"en","dateModified":"2026-10-18","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Codex"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Run Codex in parallel","description":"Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.","url":"https://diri.sh/agents/codex/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Codex"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page article-page">
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="site-wrap">
     <header class="site-header">
-      <a class="wordmark" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-      <nav class="site-nav" aria-label="Main"><a href="/#features">Features</a><a href="/guides/">Guides</a><a href="/docs/">Docs</a></nav>
-      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub" title="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><span class="agent-tile lg"><span class="icon" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span></span><a class="eyebrow" href="/agents/">Agents</a><h1>Run Codex in parallel</h1><p>Run as many Codex sessions as you like, each on its own branch, and step in only when one needs you.</p>
-        <div class="guide-meta"><span>Free and open source</span><span>Live status</span><span>Starts other agents</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#what-diri-adds-for-codex">What diri adds for Codex</a><a href="#set-up">Set up</a><a href="#run-several-at-once">Run several at once</a><a href="#questions">Questions</a><a href="#other-agents">Other agents</a></nav>
+      <header class="guide-heading"><span class="agent-tile lg"><span class="icon" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span></span><a class="eyebrow" href="/agents/">Agents</a><h1>Run Codex in parallel</h1><p>Use Codex as chats or in terminals, as many at once as you need. The sidebar shows which are working and which need you.</p>
+        <div class="guide-meta"><span>Free and open source</span><span>Chat and terminal</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#set-up">Set up</a><a href="#start-codex">Start Codex</a><a href="#let-it-start-others">Let it start others</a><a href="#questions">Questions</a><a href="#other-agents">Other agents</a></nav>
         <article class="docs-content article-content">
-<p>diri runs <code>codex</code> exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Codex sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.</p>
-<h2 id="what-diri-adds-for-codex"><a class="anchor" href="#what-diri-adds-for-codex" aria-hidden="true" tabindex="-1">#</a>What diri adds for Codex</h2>
-<div class="table-wrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Live status</td><td>Read from the screen, plus a callback when each turn finishes.</td></tr><tr><td>Needs-you alerts</td><td>A notification and an amber mark when Codex asks a question or wants permission.</td></tr><tr><td>Own worktree</td><td>Optional per session, so parallel runs never edit the same checkout.</td></tr><tr><td>Review</td><td>Diffs, staging, commits and pull request checks beside the session.</td></tr><tr><td>Survives restarts</td><td>Yes. Each session is owned by its own process, so quitting diri never stops it.</td></tr><tr><td>Resume after exit</td><td>Yes, the exact conversation.</td></tr><tr><td>Fork a conversation</td><td>Yes. Branch a conversation to try another approach.</td></tr><tr><td>Approve from a notification</td><td>Yes. Permission prompts get an Approve button on the notification.</td></tr><tr><td>Starts other agents</td><td>Yes. diri's MCP server is added at launch.</td></tr></tbody></table></div>
+<p>You can use Codex in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the <code>codex</code> you installed and the account you signed in to.</p>
+<div class="table-wrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Chat in Diri</td><td>Yes, as <strong>Codex</strong> in the model picker</td></tr><tr><td>Command Diri looks for</td><td><code>codex</code></td></tr><tr><td>Status in a terminal</td><td>Working, done, and when it needs you</td></tr><tr><td>Models</td><td>The ones your installed version offers, with a reasoning setting where the model has one</td></tr><tr><td>Permission modes</td><td>Full access, Ask first and Plan. Auto works the same as Full access</td></tr><tr><td>Can start other agents</td><td>Yes, from chats and terminals</td></tr><tr><td>Remote machines</td><td>Chats and terminals</td></tr></tbody></table></div>
 <h2 id="set-up"><a class="anchor" href="#set-up" aria-hidden="true" tabindex="-1">#</a>Set up</h2>
-<ol><li>Install Codex with its official installer. diri can also run this for you: <strong>Settings → Agents → Install</strong> shows the command and runs it only after you confirm.</li></ol>
+<ol><li>Install Codex:</li></ol>
 <div class="code-block" data-lang="sh"><div class="code-head"><span>Terminal</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">curl</span> <span class="tk-flag">-fsSL</span> https://chatgpt.com/codex/install.sh | sh</code></pre></div>
-<ol start="2"><li>Run codex and choose Sign in with ChatGPT or another offered method.</li><li>Install diri with <code>brew install --cask diri</code>, or <a href="https://github.com/cristicretu/diri/releases/latest" rel="noopener">download it</a>.</li><li>Open <strong>New Agent</strong> in the sidebar and choose <strong>Codex</strong>. If you installed Codex while diri was open, click <strong>Refresh</strong> in <strong>Settings → Agents</strong> first.</li></ol>
-<p>The <a href="/docs/quickstart/">quickstart</a> covers the rest: picking a folder, giving a task and answering questions.</p>
-<h2 id="run-several-at-once"><a class="anchor" href="#run-several-at-once" aria-hidden="true" tabindex="-1">#</a>Run several at once</h2>
-<p>Start more sessions from <strong>New Agent</strong> with a fresh worktree each, or let an agent do it. Codex gets diri's <a href="/docs/mcp/">MCP server</a> automatically, so you can ask it in plain words:</p>
-<blockquote><p>Split this into three parts and start a Codex agent for each, in its own worktree. Wait for them, review each diff, and merge the ones that pass the tests.</p></blockquote>
-<p>Each session shows up in the sidebar under the agent that started it. <a href="/docs/worktrees/">Worktrees and review</a> explains how to bring the work back.</p>
+<ol start="2"><li>Run <code>codex</code> and sign in with ChatGPT or another method it offers.</li><li><a href="/docs/install/">Install Diri</a> if you haven’t.</li></ol>
+<p>Diri finds Codex by itself. There is nothing to turn on.</p>
+<h2 id="start-codex"><a class="anchor" href="#start-codex" aria-hidden="true" tabindex="-1">#</a>Start Codex</h2>
+<h3 id="in-a-chat"><a class="anchor" href="#in-a-chat" aria-hidden="true" tabindex="-1">#</a>In a chat</h3>
+<p>Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose <strong>Codex</strong> in the model picker. Type what you want done and press <kbd>↩</kbd>. Choose <strong>New worktree</strong> first if it should work on its own copy of the project.</p>
+<h3 id="in-a-terminal"><a class="anchor" href="#in-a-terminal" aria-hidden="true" tabindex="-1">#</a>In a terminal</h3>
+<p>Press <kbd>⌘</kbd><kbd>N</kbd> and click <strong>Codex</strong> under the message box. If you don’t see it, look under <strong>More</strong>.</p>
+<h2 id="let-it-start-others"><a class="anchor" href="#let-it-start-others" aria-hidden="true" tabindex="-1">#</a>Let it start others</h2>
+<p>Codex chats can open more sessions, wait for them and read their answers. Ask in plain words:</p>
+<blockquote><p>Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.</p></blockquote>
+<p>The new sessions sit under the one that started them in the sidebar. <a href="/docs/mcp/">MCP server</a> lists what else agents can do.</p>
 <h2 id="questions"><a class="anchor" href="#questions" aria-hidden="true" tabindex="-1">#</a>Questions</h2>
-<h3 id="does-diri-need-its-own-codex-account"><a class="anchor" href="#does-diri-need-its-own-codex-account" aria-hidden="true" tabindex="-1">#</a>Does diri need its own Codex account?</h3>
-<p>No. diri starts the <code>codex</code> you installed, which uses its own sign-in. diri has no account of its own and never sees your password.</p>
-<h3 id="can-i-pick-a-codex-session-up-again-later"><a class="anchor" href="#can-i-pick-a-codex-session-up-again-later" aria-hidden="true" tabindex="-1">#</a>Can I pick a Codex session up again later?</h3>
-<p>Yes, the exact conversation. diri records its id at launch and reopens that one. Quitting diri never ends a session in the first place.</p>
-<h3 id="can-codex-run-on-a-server"><a class="anchor" href="#can-codex-run-on-a-server" aria-hidden="true" tabindex="-1">#</a>Can Codex run on a server?</h3>
-<p>Yes. Install and sign in to Codex on any machine you reach with <code>ssh</code>, then pick it as the machine in <strong>New Agent</strong>. diri needs no tmux, sudo or service there. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
-<h3 id="what-does-diri-cost"><a class="anchor" href="#what-does-diri-cost" aria-hidden="true" tabindex="-1">#</a>What does diri cost?</h3>
-<p>Nothing. diri is free and open source under AGPL-3.0. You pay for Codex as you do today.</p>
+<h3 id="does-diri-need-its-own-codex-account"><a class="anchor" href="#does-diri-need-its-own-codex-account" aria-hidden="true" tabindex="-1">#</a>Does Diri need its own Codex account?</h3>
+<p>No. Codex uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.</p>
+<h3 id="what-happens-when-i-quit-diri"><a class="anchor" href="#what-happens-when-i-quit-diri" aria-hidden="true" tabindex="-1">#</a>What happens when I quit Diri?</h3>
+<p>Codex keeps working. Open Diri again and the session is where you left it. Press <kbd>⌘</kbd><kbd>Y</kbd> for older Codex conversations, including ones you had outside Diri.</p>
+<h3 id="can-i-run-several-at-once"><a class="anchor" href="#can-i-run-several-at-once" aria-hidden="true" tabindex="-1">#</a>Can I run several at once?</h3>
+<p>Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See <a href="/docs/worktrees/">Changes and branches</a>.</p>
+<h3 id="can-codex-run-on-another-machine"><a class="anchor" href="#can-codex-run-on-another-machine" aria-hidden="true" tabindex="-1">#</a>Can Codex run on another machine?</h3>
+<p>Yes. Connect a machine you can reach over SSH and pick it when you start the session. Codex has to be installed and signed in there. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
 <h2 id="other-agents"><a class="anchor" href="#other-agents" aria-hidden="true" tabindex="-1">#</a>Other agents</h2>
-<p><a href="/agents/claude-code/">Claude Code</a> · <a href="/agents/antigravity/">Antigravity</a> · <a href="/agents/cursor/">Cursor</a> · <a href="/agents/gemini/">Gemini</a> · <a href="/agents/aider/">Aider</a> · <a href="/agents/amp/">Amp</a> · <a href="/agents/cline/">Cline CLI</a> · <a href="/agents/copilot/">Copilot CLI</a> · <a href="/agents/">All agents</a></p>
+<p><a href="/agents/claude-code/">Claude Code</a> · <a href="/agents/cursor/">Cursor</a> · <a href="/agents/antigravity/">Antigravity</a> · <a href="/agents/gemini/">Gemini CLI</a> · <a href="/agents/opencode/">OpenCode</a> · <a href="/agents/copilot/">Copilot CLI</a> · <a href="/agents/pi/">Pi</a> · <a href="/agents/amp/">Amp</a> · <a href="/agents/">All agents</a></p>
         <aside class="install-box">
-          <div class="install-copy"><strong>Run Codex in diri</strong><span>Free and open source. macOS 15 or newer, Linux in beta. Bring the agent CLIs and accounts you already have.</span></div>
+          <div class="install-copy"><strong>Run Codex in Diri</strong><span>Free and open source. Needs a Mac with Apple silicon and macOS 14 or newer. Use the agents and accounts you already have.</span></div>
           <div class="install-actions"><a class="button primary" href="https://github.com/cristicretu/diri/releases/latest"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
         </aside>
         
@@ -72,10 +79,8 @@
       </div>
     </main>
     <footer class="site-footer">
-      <div class="footer-main">
-        <a class="footer-brand" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-        <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="/whats-new/">What's new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">AGPL-3.0</a></nav>
-      </div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
     </footer>
   </div>
 </body>

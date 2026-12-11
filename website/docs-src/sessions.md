@@ -1,94 +1,71 @@
 ---
 title: Sessions
-description: How diri sessions work: status colors, notifications, the sidebar, searching and resuming past chats, persistence across quits, hibernation and terminal features.
+description: How the sidebar groups your sessions, what the status marks mean, and how to snooze, settle, split, close, search and reopen them.
 ---
-A session is one agent, terminal or note running in diri. Each gets a row in the sidebar and its own terminal. Sessions run in background processes, so they keep going when you close the window or quit the app.
+Every chat and terminal is a session with its own row in the sidebar. Rows are grouped by project, with the one you last wrote to at the top.
 
-## Status
-The mark on the left of a row shows what the session is doing; the agent's logo is on the right.
+![The sidebar with sessions from three projects. Some are working, two need you](shot:sidebar)
+
+## Status marks
 
 | Mark | Meaning |
 | --- | --- |
-| Spinner | Working |
-| Amber warning sign | Needs you: a question or a permission prompt. It turns red when the prompt looks destructive |
-| Green check | Done, and you have not looked yet |
-| No mark | Idle, or done and already seen |
-| Moon | Hibernated to save memory; opening it wakes it |
+| Moving | The agent is working |
+| Amber dot | It needs an approval or an answer |
+| Green dot | It finished and you haven't looked yet |
+| Red | It failed |
+| Nothing | Nothing new since you last looked |
 
-Claude Code reports its status through hooks, which is the most reliable signal. Codex also reports each finished turn. For every other agent, diri reads the status from its screen. Every agent still runs as a normal terminal.
-
-Any program can also report its own status with [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), in an agent tab or a plain terminal tab. While it reports, diri shows what it says instead of what it reads from the screen: working (with progress), waiting on you, or done. This works in remote tabs too, and an agent that reports this way is believed over its own hooks. Its reports end when it exits or its shell returns to the prompt.
-
-Right-click a row to **Mark as Read** or **Mark as Unread**.
+A folded project still shows a dot when a session inside it needs you. Hover a row for details.
 
 ## Notifications
-When a session needs you or finishes, diri sends a macOS notification.
-- **Reply.** For a plain question, answer straight from the notification banner.
-- **Inbox.** <kbd>⇧</kbd><kbd>⌘</kbd><kbd>I</kbd> opens the bell, which collects every "needs you" and "finished" moment. The Dock icon shows the unread count.
-- **Jump.** <kbd>⇧</kbd><kbd>⌘</kbd><kbd>J</kbd> selects the next session that needs you.
-- **Sounds.** **Settings → General → Gentle status chimes** plays quiet cues for input, completion and memory pauses.
 
-## The sidebar
-Sessions are grouped by project folder. Sessions started by another agent nest under it; selecting a session highlights its parent and children (turn off **Highlight parent and children** in Settings → General).
+Diri notifies you when a session finishes, fails or needs your input, unless you are looking at it. Click the notification to open the session. The number on the Dock icon is how many sessions are waiting for you.
 
-| Task | How |
-| --- | --- |
-| Rename | Double-click the row, <kbd>⌘</kbd><kbd>R</kbd>, or **Rename…** |
-| Pin | **Pin Session** in the row's menu |
-| Reorder | Drag the row up or down, or <kbd>⌃</kbd><kbd>⌘</kbd><kbd>↑</kbd> / <kbd>↓</kbd> |
-| Reorder projects | Drag the project header |
-| Move to another project | Drop the session on that project's header or beside one of its rows |
-| Move to the home folder | Drag the session out to the zone below the last project |
-| Archive | **Archive Session**, or <kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>W</kbd> |
-| Remove | **Remove from Sidebar**, or <kbd>⌘</kbd><kbd>W</kbd> |
-| Close a project | **Close All Sessions** on the project |
+Settings › Notifications has the sounds, and **Only when Diri is in the background** for fewer interruptions.
 
-Escape cancels a drag. Select several rows to act on them together. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>S</kbd> moves tabs from the sidebar to the top of the window and back.
+## Put sessions away
 
-### Archive, remove and reopen
-- **Archive Session** stops the agent and keeps the session in an **Archived** group under its project. Right-click it and choose **Revive** to continue the conversation. For an agent that cannot resume, the menu item reads **Archive (won't be resumable)**.
-- **Remove from Sidebar** stops the agent and removes the session and its screen history. With **Confirm before closing a session** on, diri asks first if a process is still running.
-- <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> reopens the most recently closed session.
+- **Snooze** hides a session until a time you pick. It comes back early if the agent needs approval, asks something new or fails.
+- **Settle** files a finished session at the bottom of the sidebar. A new message or run brings it back.
+- **Pin session** keeps it at the top.
+- **Close session** removes it from the sidebar. Press <kbd>⌘</kbd><kbd>W</kbd> for the one you are in.
 
-Neither touches your files.
+Hover a row for the snooze and settle buttons, or right-click it for the whole list. Snoozed and settled sessions wait under **Snoozed** and **Settled**.
 
-## Search past chats
-Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>H</kbd> for **Search chats**. It lists Claude Code and Codex conversations on this machine, including ones started outside diri. Type to filter and press Return to continue that conversation in a new session.
+If you close a chat while its agent is working, the agent finishes what it was doing and the result is in your history. Closing a terminal ends what runs in it. To be asked first, turn on **Ask before closing a session** in Settings › General.
 
-## Resume and fork
-After your Mac restarts, sessions whose agent stopped offer **Resume**. Resuming continues the same conversation for agents that support it. A local terminal shows **Restart** instead and starts a fresh shell in the same folder. Both are also in the row's menu.
+## Reopen a closed session
 
-Forking copies a conversation into a new session so you can try another approach. It works for Claude Code and Codex, from an agent's `fork_agent` tool or the CLI:
+Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> to bring back the last one, and again for the one before. Chats stay in history for good. Closed terminals can be reopened until you quit Diri.
 
-```sh
-dirijor session fork <session>
-```
+## Find an old conversation
 
-## Persistence
-Each session is owned by its own holder process, not by the window. The background Engine keeps the record of every session.
+- <kbd>⌘</kbd><kbd>K</kbd> searches sessions, messages and commands. It also finds conversations you had in Claude Code or Codex outside Diri.
+- <kbd>⌘</kbd><kbd>Y</kbd> opens **Session history**, with every past session by date. <kbd>Return</kbd> opens one the way you last used it, as a chat or a terminal. <kbd>⌥</kbd><kbd>Return</kbd> opens it the other way.
 
-| Event | What happens |
-| --- | --- |
-| Close the window or quit diri | Agents keep running with their full screen history |
-| diri updates its Engine | Sessions are picked up again where they were |
-| Mac restarts | Agents stop; sessions offer **Resume** |
+## Several at once
 
-## Hibernation
-Idle agents still use memory. In **Settings → Resources**, **Hibernate idle sessions** freezes a session after it has had no output or CPU activity for a set time (1 hour by default, or off), and **Memory limit** freezes an idle session that grows past a size you choose. Frozen sessions show a moon and are never killed; opening one wakes it exactly where it was.
+Hold <kbd>⌘</kbd> and click rows to select them, or hold <kbd>⇧</kbd> for a range. Right-click the selection to snooze, settle or close them all, or to choose **Open in split**.
 
-## Terminal features
-| Feature | How |
-| --- | --- |
-| Find, including scrollback | <kbd>⌘</kbd><kbd>F</kbd>, then <kbd>⌘</kbd><kbd>G</kbd> / <kbd>⇧</kbd><kbd>⌘</kbd><kbd>G</kbd> |
-| Insert a file path | <kbd>⌘</kbd><kbd>E</kbd> opens a picker under the session's folder |
-| Drop files | Drop files from Finder on the terminal to paste their escaped paths |
-| Paste images | <kbd>⌘</kbd><kbd>V</kbd> |
-| Quote a selection into your reply | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>C</kbd> |
-| Open scrollback in your editor | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>E</kbd> |
-| Jump between shell prompts | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>↑</kbd> / <kbd>↓</kbd> |
-| Terminal pane | <kbd>⌘</kbd><kbd>J</kbd> shows or hides a shell below the focused pane |
-| Split panes | <kbd>⌘</kbd><kbd>D</kbd> splits right, <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> splits down; the tab stays one sidebar row |
+## Splits
 
-Links in the output open with a click, and `file:line` links open in your editor at that line (set it in **Settings → Appearance → Open file links in**). Clipboard writes from programs over OSC 52, such as Codex copying text, reach your clipboard. Themes, terminal font and line height are in **Settings → Appearance**.
+Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to split below. You can also drag a row onto the left or right half of the window. A split holds up to six sessions: chats, terminals, notes and browser pages in any mix.
 
-See [Keyboard shortcuts](/docs/keyboard-shortcuts/) for every binding and [Never lose your work](/guides/never-lose-work/) for a beginner's view of persistence.
+Drag a divider to resize, and double-click it to make the sizes equal. <kbd>⌘</kbd><kbd>[</kbd> and <kbd>⌘</kbd><kbd>]</kbd> move between the parts.
+
+## Sessions started by an agent
+
+When an agent starts other sessions, or you tag an agent in a chat, they sit under the session they came from. Click the arrow on the parent to fold them away.
+
+## Projects
+
+A project is a folder. Press <kbd>⌘</kbd><kbd>P</kbd> to find any folder on your Mac and start a session there, which also adds it to the sidebar. Click a project's icon to change it.
+
+Drag projects or sessions to put them in your own order. To go back, right-click the project and choose **Sort by latest message**. **Remove project** takes it out of the sidebar.
+
+The filter button beside **New** shows one project at a time.
+
+## Usage
+
+The bottom of the sidebar shows what today's work would cost at API prices. This is an estimate, and it isn't what your plan charges. Click it for your Claude and Codex limits. Settings › Usage has the last 7 and 30 days.

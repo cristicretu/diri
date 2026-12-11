@@ -1,0 +1,83 @@
+# Chats
+
+> Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.
+
+## Model and effort
+
+Click the model button in the message box. Pick an agent, then a model, then how hard it should think. The levels depend on the model, and **Default** uses the agent's own setting. Only models from agents installed on your Mac can be used.
+
+The small meter beside the button shows how full the conversation's context is.
+
+## Permissions
+
+| Mode | What it does |
+| --- | --- |
+| **Full access** | Runs everything without asking |
+| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
+| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
+| **Plan** | Reads and plans, changes nothing |
+
+New chats start in **Auto**. To change that for one project, open the permissions menu and choose **Use for new chats in** your project. To change it everywhere, use **New chats start in** in Settings › General.
+
+## Approvals
+
+An agent that needs permission shows a card above the message box.
+
+![A card asking to run pnpm db:migrate on staging, with Deny, Always allow and Allow once](shot:approval)
+
+- **Allow once** lets this one action run. <kbd>Return</kbd> does the same when the box is empty.
+- **Always allow** lets the same kind of action run in this project from now on. Diri doesn't offer it for destructive commands.
+- **Deny** refuses it. So does <kbd>Esc</kbd>. To say why, type a note and send it instead.
+
+A request nobody answers within an hour is denied. To take back an **Always allow**, go to **Always allowed** in Settings › General.
+
+## Questions
+
+When an agent asks you to choose, press the number of an option, or use <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Return</kbd>. You can also type your own answer in the box. <kbd>Esc</kbd> dismisses the question.
+
+## Send while it works
+
+You can keep writing during a run. By default your message waits in a list above the box and goes out when the agent finishes. Each waiting message has **Steer**, **Edit** and **Remove**.
+
+- <kbd>⌘</kbd><kbd>Return</kbd> sends this message straight into the run.
+- <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.
+- <kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.
+
+To always send straight away, set **Follow-up messages** to **Steer** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits.
+
+**Stop** ends the run, including any agents you tagged.
+
+## Tag another agent
+
+Type `@` and a name, such as `@Codex` or `@Opus`. The agent you tag reads the recent messages and replies in the same chat. The chat's own agent stays quiet unless you tag it too.
+
+```text
+@Codex review the change above. Look for cases where the discount is applied twice.
+```
+
+You can tag several at once. The `@` menu also lists files in the project, so you can point at one by name.
+
+## Attach files and dictate
+
+Drag files onto the chat, paste them with <kbd>⌘</kbd><kbd>V</kbd>, or use **Attach files**. A pasted screenshot works too. A message can carry up to eight.
+
+Click the microphone to dictate. Words appear as you speak. The tick keeps them, and the cross or <kbd>Esc</kbd> puts the box back as it was.
+
+## Edit, retry, fork and revert
+
+Hover a message, or right-click it, once the agent has stopped.
+
+- **Edit** puts your message back in the box. Sending it continues from that point.
+- **Retry** asks for the reply again.
+- **Fork from here** starts a new session from that point and leaves this one alone.
+- **Reply** quotes one answer, so the agent knows which you mean.
+- **Revert to before this message** restores the project's files as well as the conversation. It needs a git repository, and asks you to click again before it does anything.
+
+> [!WARNING]
+> Reverting puts files back to how they were before that message. Commit anything you want to keep first.
+
+To quote part of a reply, select the text and choose **Quote**.
+
+## Usage limits
+
+When an agent reaches its plan's limit, the chat shows the time it resumes and continues by itself then. If you have another account with room left, you can switch to it there. See [Accounts](/docs/accounts/).

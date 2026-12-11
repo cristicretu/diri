@@ -1,55 +1,65 @@
 # Run Amp in parallel
 
-> Run several Amp sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Amp sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `amp` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Amp sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
+You can use Amp in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the Amp programs you installed and the account you signed in to.
 
-## What diri adds for Amp
+Chats with Amp need a second program, `amp-acp`, which is listed in the ACP registry. Terminals need only `amp`.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when Amp asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Not automatically. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | No. Answer permission prompts in the terminal. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start Amp sessions for you. |
+| Chat in Diri | Yes, as **Amp** in the model picker |
+| Command Diri looks for | `amp`, `amp-acp` for chats |
+| Status in a terminal | Working, done, and when it needs you |
+| Models | The one set in Amp itself |
+| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Can start other agents | Yes, from a chat |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Install Amp with its official installer or Homebrew. See the [Amp install guide](https://ampcode.com/manual).
+1. Install Amp with the [official guide](https://ampcode.com/manual).
+2. Sign in at ampcode.com, then run `amp`.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-2. Sign in at ampcode.com, then run amp.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Amp**. If you installed Amp while diri was open, click **Refresh** in **Settings → Agents** first.
+Diri finds Amp by itself. There is nothing to turn on.
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+## Start Amp
 
-## Run several at once
+### In a chat
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start Amp sessions (kind `amp`). Ask one of them:
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Amp** in the model picker, under the **⋯** at the end of the list. It appears there once `amp-acp` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
-> Start two Amp agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
+### In a terminal
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Amp** under the message box. If you don’t see it, look under **More**.
+
+## Let it start others
+
+Amp chats can open more sessions, wait for them and read their answers. Ask in plain words:
+
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
+
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
 
 ## Questions
 
-### Does diri need its own Amp account?
-No. diri starts the `amp` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Amp account?
 
-### Can I pick a Amp session up again later?
-Not automatically. The terminal and its history survive restarts, but a session that exits starts a fresh conversation. Quitting diri never ends a session in the first place.
+No. Amp uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Amp run on a server?
-Yes. Install and sign in to Amp on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Amp as you do today.
+Amp keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Amp run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with Amp installed. Chats with Amp run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Cline CLI](/agents/cline/) · [Copilot CLI](/agents/copilot/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [All agents](/agents/)
