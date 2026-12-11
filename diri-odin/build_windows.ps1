@@ -34,7 +34,7 @@ foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", 
 }
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
-$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /OPT:REF /OPT:ICF"
+$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
 if ($Test) {
     $define = if ($Names) { @("-define:ODIN_TEST_NAMES=$Names") } else { @() }
     Run odin test src -o:minimal "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs" @define
