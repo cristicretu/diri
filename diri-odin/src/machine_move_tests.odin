@@ -237,7 +237,7 @@ mt_host :: proc(t: ^testing.T, m: ^Mt) -> bool {
 	// a real agent.
 	bin := fmt.tprintf("%s/bin", m.root)
 	_ = os.make_directory_all(bin)
-	for name in ([]string{"claude", "codex"}) {
+	for name in ([]string{"claude", "codex", "aider"}) {
 		_ = os.write_entire_file(fmt.tprintf("%s/%s", bin, name), transmute([]u8)fmt.tprintf("#!/bin/sh\necho \"%s $*\"\necho \"in $PWD\"\nexec cat\n", name))
 		posix.chmod(fmt.ctprintf("%s/%s", bin, name), posix.S_IRWXU)
 	}
@@ -521,6 +521,24 @@ test_move_session_frames :: proc(t: ^testing.T) {
 	defer g_move_no_spawn = false
 	clear(&g_move_left)
 	g_move_left_loaded = true
+
+	// 0. A chat's menu offers the same.
+	{
+		cx, cy := sc_at("s-a")
+		sc_frame(Event{kind = .Right_Mouse_Down, x = cx, y = cy})
+		sc_settle(3)
+		citems: [CTX_MENU_MAX]Ctx_Menu_Item
+		cn := build_ctx_menu_items(&g_app, &citems)
+		cat := -1
+		for it, i in citems[:cn] do if it.action == .Move_Session do cat = i
+		if !testing.expect(t, cat >= 0, "Move to forge is in a chat's menu") do return
+		testing.expect_value(t, citems[cat].label, "Move to forge")
+		sc_frame(Event{kind = .Mouse_Move, x = cx + 30, y = cy + 6 + f32(cat) * 30 + 14})
+		sc_settle(2)
+		sc_shot("00-chat-menu")
+		sc_key(.Escape)
+		sc_settle(2)
+	}
 	idx := alloc_agent_at_front(&g_app)
 	if !testing.expect(t, idx >= 0) do return
 	a := &g_app.agents[idx]
@@ -596,4 +614,235 @@ test_move_session_frames :: proc(t: ^testing.T) {
 	sc_shot("04-refused")
 	delete(g_move_notice.text)
 	g_move_notice = {}
+}
+
+// g_remote with one host, "forge", for a test (restored by mt_remote_end).
+@(private = "file")
+mt_remote :: proc() -> Remote_Registry {
+	saved := g_remote
+	g_remote = {booted = true, no_persist = true}
+	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"})
+	append(&g_remote.conns, remote_conn_start("forge"))
+	append(&g_remote.list_seen, 0)
+	clear(&g_move_left)
+	g_move_left_loaded = true
+	g_move_no_spawn = true
+	return saved
+}
+
+@(private = "file")
+mt_remote_end :: proc(saved: Remote_Registry) {
+	remote_conn_stop(g_remote.conns[0])
+	delete(g_remote.hosts); delete(g_remote.conns); delete(g_remote.list_seen); delete(g_remote.records)
+	delete(g_remote.links); delete(g_remote.closed)
+	g_remote = saved
+	g_move_no_spawn = false
+}
+
+// The holder's meta for remote session `sid` on the fixture host, once it is written.
+@(private = "file")
+mt_holder_meta :: proc(m: ^Mt, sid: string) -> string {
+	for _ in 0 ..< 250 {
+		if meta := mt_read(fmt.tprintf("%s/.diri-odin-host/s/%s.meta", m.host_home, sid)); len(meta) > 0 do return meta
+		time.sleep(20 * time.Millisecond)
+	}
+	return ""
+}
+
+// One line the app wrote to its daemon.
+@(private = "file")
+mt_daemon_line :: proc(fd: posix.FD) -> string {
+	buf: [16 * 1024]u8
+	pfd := posix.pollfd{fd = fd, events = {.IN}}
+	if posix.poll(&pfd, 1, 2000) <= 0 do return ""
+	n := posix.read(fd, &buf[0], len(buf))
+	if n <= 0 do return ""
+	return strings.trim_space(strings.clone(string(buf[:n]), context.temp_allocator))
+}
+
+// A chat thread: the same row and thread; its turns run on forge in the moved folder, with its
+// Claude conversation and checkpoint refs; and back.
+@(test)
+test_move_chat_thread_to_host_and_back :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mt_mu)
+	defer sync.mutex_unlock(&g_mt_mu)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_fixture_mu)
+	defer sync.mutex_unlock(&g_fixture_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	m := mt_make(t)
+	defer mt_destroy(&m)
+	if !mt_host(t, &m) do return
+	defer mt_host_end(&m)
+	saved_home := test_home_save()
+	defer test_home_restore(saved_home)
+	os.set_env("HOME", m.mac_home)
+	saved := mt_remote()
+	defer mt_remote_end(saved)
+
+	TID :: "t-1765500000-7"
+	// The chat runs at the project's top: its conversation is filed under that folder.
+	tx_dir := fmt.tprintf("%s/.claude/projects/%s", m.mac_home, mv.claude_project_dir(m.repo))
+	_ = os.make_directory_all(tx_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s.jsonl", tx_dir, MT_CONV), transmute([]u8)string("{\"type\":\"user\",\"chat\":1}\n"))
+	cp := mt_sh(t, m.repo, fmt.tprintf("c=$(git commit-tree 'HEAD^{{tree}}' -p HEAD -m cp) && git update-ref refs/diri/checkpoints/%s/turn/1 $c && echo $c", TID))
+
+	app := new(App_State)
+	defer free(app)
+	app.group_count = 1
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], m.repo)
+	a := &app.agents[0]
+	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1, group = 0, sort_ts = 1000}
+	a.id_len = copy(a.id_buf[:], TID)
+	app.agent_count = 1
+	mk :: proc(m: ^Mt) -> Store_Thread {
+		return Store_Thread{id = strings.clone(TID), title = strings.clone("Tidy the lexer"), model_id = strings.clone("claude-opus-5-5"), claude_sid = strings.clone(MT_CONV), cwd = strings.clone(m.repo)}
+	}
+	app.client.has_state = true
+	append(&app.client.state.threads, mk(&m))
+	defer {
+		store_state_destroy(&app.client.state)
+		app.client.state = {}
+	}
+	sv: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
+	defer {posix.close(sv[0]); posix.close(sv[1])}
+	app.client.fd = i32(sv[0])
+	app.client.connected = true
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, mk(&m))
+	dth :: proc(d: ^Daemon) -> ^Store_Thread {return &d.state.threads[store_find_thread(&d.state, TID)]}
+
+	testing.expect(t, move_source_machine(app, a) == 0, "a chat on this Mac can move")
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
+	n := 0
+	move_ctx_items(app, 0, items[:], &n)
+	testing.expect(t, n == 1 && items[0].label == "Move to forge", "the menu offers forge")
+
+	// 1. This Mac -> forge.
+	if !mt_run(t, app, 0, 1) do return
+	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
+	testing.expect_value(t, agent_id(&app.agents[0]), TID) // the same row
+	testing.expect(t, app.agents[0].kind == .Chat, "still a chat")
+	line := mt_daemon_line(sv[1])
+	testing.expectf(t, strings.contains(line, `"op":"thread_move"`) && strings.contains(line, `"host":"forge"`), "line: %q", line)
+	daemon_handle_client_line(&d, -1, line)
+	th := dth(&d)
+	host_top := fmt.tprintf("%s/parser", m.host_home)
+	testing.expect_value(t, th.host, "forge")
+	testing.expect_value(t, th.remote_cwd, host_top)
+	testing.expect_value(t, th.origin, rp.origin_key("https://example.com/acme/parser.git", context.temp_allocator))
+	testing.expect_value(t, th.claude_sid, MT_CONV)
+	testing.expect_value(t, len(th.messages), 0) // history untouched
+	testing.expect_value(t, mt_sh(t, host_top, "git diff --cached --name-only"), "a.txt")
+	host_tx := fmt.tprintf("%s/.claude/projects/%s/%s.jsonl", m.host_home, mv.claude_project_dir(host_top), MT_CONV)
+	testing.expect_value(t, mt_read(host_tx), "{\"type\":\"user\",\"chat\":1}\n")
+	testing.expect_value(t, mt_sh(t, host_top, fmt.tprintf("git rev-parse refs/diri/checkpoints/%s/turn/1", TID)), cp)
+
+	// The app hears where it runs now; a turn there commits and talks.
+	st := &app.client.state.threads[0]
+	st.host = strings.clone("forge")
+	st.remote_cwd = strings.clone(th.remote_cwd)
+	st.origin = strings.clone(th.origin)
+	testing.expect(t, move_source_machine(app, a) == 1, "now on forge")
+	mt_sh(t, host_top, "echo host > c.txt && git add c.txt && git commit -qm three")
+	_ = os.write_entire_file(host_tx, transmute([]u8)string("{\"type\":\"user\",\"chat\":1}\n{\"type\":\"assistant\",\"chat\":2}\n"))
+	host_head := mt_sh(t, host_top, "git rev-parse HEAD")
+
+	// 2. forge -> this Mac: into the project's checkout it left.
+	if !mt_run(t, app, 0, 0) do return
+	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
+	line = mt_daemon_line(sv[1])
+	testing.expectf(t, strings.contains(line, `"host":""`), "line: %q", line)
+	daemon_handle_client_line(&d, -1, line)
+	th = dth(&d)
+	testing.expect_value(t, th.host, "")
+	testing.expect_value(t, th.cwd, m.repo)
+	testing.expect(t, th.cwd_fixed, "the moved folder stays the chat's")
+	testing.expect_value(t, daemon_thread_cwd(&d, th, "/somewhere/else"), m.repo)
+	testing.expect_value(t, th.claude_sid, MT_CONV)
+	testing.expect_value(t, mt_sh(t, m.repo, "git rev-parse HEAD"), host_head)
+	mac_tx := fmt.tprintf("%s/%s.jsonl", tx_dir, MT_CONV)
+	testing.expect(t, strings.contains(mt_read(mac_tx), `"chat":2`), "the conversation came back")
+}
+
+// Any other catalog agent moves its code and starts a new conversation there; a shell opens in
+// the matching folder.
+@(test)
+test_move_other_agent_and_shell :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mt_mu)
+	defer sync.mutex_unlock(&g_mt_mu)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_fixture_mu)
+	defer sync.mutex_unlock(&g_fixture_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	m := mt_make(t)
+	defer mt_destroy(&m)
+	if !mt_host(t, &m) do return
+	defer mt_host_end(&m)
+	saved_home := test_home_save()
+	defer test_home_restore(saved_home)
+	os.set_env("HOME", m.mac_home)
+	saved := mt_remote()
+	defer mt_remote_end(saved)
+
+	// A conversation ../move doesn't know where to find stays behind.
+	gp, gerr := mv.pack(m.cwd, "Gemini", "0b5e7c2a-0000-4c8e-9f60-2d7a1b3c4e5f", m.mac_home)
+	testing.expect_value(t, gerr, "")
+	testing.expect_value(t, gp.meta.conv, "")
+
+	app := new(App_State)
+	defer free(app)
+	app.group_count = 1
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], m.repo)
+	row :: proc(app: ^App_State, i: int, id: string, agent: Tui_Agent_Kind, cwd: string) {
+		a := &app.agents[i]
+		a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = agent, group = 0, sort_ts = 1000}
+		a.id_len = copy(a.id_buf[:], id)
+		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+	}
+	row(app, 0, "dt00000000000000d4", .Aider, m.cwd)
+	row(app, 1, "dt00000000000000e5", .Shell, m.cwd)
+	app.agent_count = 2
+	host_top := fmt.tprintf("%s/parser", m.host_home)
+
+	// 1. Aider (no conversation to resume): this Mac -> forge, started bare in the moved folder.
+	if !mt_run(t, app, 0, 1) do return
+	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
+	if !testing.expect(t, remote_agent_is(&app.agents[0]), "the row is Aider on forge") do return
+	rec := g_remote.records[remote_record_index(remote_agent_sid(&app.agents[0]))]
+	testing.expect(t, rec.agent == .Aider && rec.conv == "", "Aider, no conversation")
+	testing.expect_value(t, rec.cwd, fmt.tprintf("%s/src", host_top))
+	argv := move_resume_argv(.Aider, rec.conv)
+	testing.expect(t, len(argv) == 1 && argv[0] == "aider", "started bare")
+	meta := mt_holder_meta(&m, rec.sid)
+	testing.expectf(t, strings.contains(meta, "agent=Aider\n") && strings.contains(meta, fmt.tprintf("cwd=%s/src\n", host_top)), "holder meta: %q", meta)
+	testing.expect_value(t, mt_read(fmt.tprintf("%s/new.txt", host_top)), "new\n")
+
+	// ... and back.
+	mt_sh(t, host_top, "echo aider >> new.txt")
+	if !mt_run(t, app, 0, 0) do return
+	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
+	testing.expect(t, !remote_agent_is(&app.agents[0]) && app.agents[0].term_agent == .Aider, "Aider here again")
+	testing.expect_value(t, app.agents[0].term_resume_len, 0)
+	testing.expect_value(t, mt_read(fmt.tprintf("%s/new.txt", m.repo)), "new\naider\n")
+
+	// 2. A shell: a shell opens in the matching folder on forge.
+	if !mt_run(t, app, 1, 1) do return
+	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
+	if !testing.expect(t, remote_agent_is(&app.agents[1]), "the row is a shell on forge") do return
+	rec = g_remote.records[remote_record_index(remote_agent_sid(&app.agents[1]))]
+	testing.expect(t, rec.agent == .Shell, "a shell")
+	testing.expect_value(t, rec.cwd, fmt.tprintf("%s/src", host_top))
+	testing.expect_value(t, len(move_resume_argv(.Shell, "")), 0) // the login shell
+	meta = mt_holder_meta(&m, rec.sid)
+	testing.expectf(t, strings.contains(meta, fmt.tprintf("cwd=%s/src\n", host_top)), "holder meta: %q", meta)
+	testing.expect_value(t, mt_read(fmt.tprintf("%s/new.txt", host_top)), "new\naider\n")
 }

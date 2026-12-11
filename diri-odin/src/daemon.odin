@@ -687,7 +687,7 @@ build_mention_context_prompt :: proc(
 daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
-	if len(req_cwd) > 0 && th.cwd != req_cwd {
+	if len(req_cwd) > 0 && th.cwd != req_cwd && !th.cwd_fixed {
 		delete(th.cwd)
 		th.cwd = strings.clone(req_cwd)
 	}
@@ -730,6 +730,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 
 // Explicit cwd -> the thread's saved one -> its project -> none.
 daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> string {
+	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd // moved here (machine_move.odin)
 	if len(req_cwd) > 0 do return req_cwd
 	if len(th.cwd) > 0 do return th.cwd
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do return d.state.groups[th.group_idx].path
@@ -1023,6 +1024,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
 		daemon_stop_thread(d, tid)
+
+	case "thread_move": // machine_move.odin
+		move_daemon_thread(d, obj)
 
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)

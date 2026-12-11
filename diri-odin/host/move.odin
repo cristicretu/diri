@@ -5,7 +5,7 @@ package main
 // never held up by a repository's worth of bytes.
 //   move-in   stdin: a request + a pack. Applies it under $HOME; prints one line:
 //             "DIRI-MOVED {cwd, fp}" or "DIRI-MOVE-ERR <sentence>"
-//   move-out  stdin: a request (cwd, agent, conversation, pid). Prints "DIRI-PACK" and the pack,
+//   move-out  stdin: a request (cwd or origin, agent, conversation, pid, checkpoint refs). Prints "DIRI-PACK" and the pack,
 //             or "DIRI-MOVE-ERR <sentence>". With wait_pid it first waits for the agent to exit.
 
 import "core:encoding/json"
@@ -57,11 +57,19 @@ move_in_main :: proc() -> int {
 move_out_main :: proc() -> int {
 	data := read_stdin()
 	req, has_req, _, _, ok := mv.decode(data)
-	if !ok || !has_req || len(req.cwd) == 0 {
+	if !ok || !has_req || (len(req.cwd) == 0 && len(req.origin) == 0) {
 		say("DIRI-MOVE-ERR The request didn't arrive whole")
 		return 0
 	}
 	home := home_dir()
+	cwd := req.cwd
+	if len(cwd) == 0 { // a chat whose folder this host picks: its checkout of the repository
+		cwd = find_repo(req.origin)
+		if len(cwd) == 0 {
+			say("DIRI-MOVE-ERR There's no copy of this repository there")
+			return 0
+		}
+	}
 	conv := req.conv
 	if req.wait_pid && req.pid > 1 {
 		for _ in 0 ..< 100 { // up to 10 s for the agent to write its last line and exit
@@ -71,7 +79,7 @@ move_out_main :: proc() -> int {
 	} else if live := live_conv(req.agent, req.pid, home); len(live) > 0 {
 		conv = live // Claude starts another conversation on /clear; Codex names its own
 	}
-	p, err := mv.pack(req.cwd, req.agent, conv, home)
+	p, err := mv.pack(cwd, req.agent, conv, home, req.checkpoints)
 	if len(err) > 0 {
 		say(strings.concatenate({"DIRI-MOVE-ERR ", err}, context.temp_allocator))
 		return 0

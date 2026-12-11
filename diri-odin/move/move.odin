@@ -14,6 +14,11 @@ package move
 //               ~/.codex/sessions/<y>/<m>/<d>/rollout-…-<id>.jsonl), placed where the agent on the
 //               target looks for it: Claude names its folder after the cwd, so it moves with the cwd
 //   meta        what the target needs to put it all back (and the source tree's fingerprint)
+//   checkpoints a chat's per-turn snapshots (refs/diri/checkpoints/<thread>/…), in the same bundle,
+//               when there are any; best effort: a move never fails over them
+//
+// Only Claude's and Codex's conversations are carried: they are files whose place is known. Any
+// other agent moves its code and starts a new conversation on the target.
 //
 // Applying never overwrites someone's work: a target checkout is used only when it is clean, or when
 // its fingerprint is one the app recorded when a session last left that tree (the edits there are
@@ -48,6 +53,7 @@ Meta :: struct {
 	conv:       string, // conversation id ("" = none to carry)
 	codex_rel:  string, // Codex: the transcript's path under sessions/
 	bundle:     bool,
+	checkpoints: string, // a chat's checkpoint refs (refs/diri/checkpoints/<thread>) carried in the bundle
 }
 
 Request :: struct {
@@ -56,7 +62,9 @@ Request :: struct {
 	allow:    []string, // fingerprints of trees a session left behind on the target: safe to replace
 	wt_root:  string,   // where new worktrees go
 	// move-out
-	cwd:      string,
+	cwd:      string,   // "" = this host's checkout of `origin`
+	origin:   string,   // origin key (a chat on a host whose folder the host picks)
+	checkpoints: string, // refs to carry along (a chat's checkpoints), "" = none
 	agent:    string,
 	conv:     string,
 	pid:      i32,      // the agent's process (finds its conversation; with wait_pid, waited for)
@@ -442,7 +450,7 @@ safe_name :: proc(s: string) -> string {
 }
 
 // Everything a session at `cwd` needs on another machine. `conv` is carried when its file is found.
-pack :: proc(cwd, agent, conv, home: string) -> (p: Pack, err: string) {
+pack :: proc(cwd, agent, conv, home: string, checkpoints := "") -> (p: Pack, err: string) {
 	t, terr := collect(cwd)
 	if len(terr) > 0 do return p, terr
 	m := &p.meta
@@ -460,18 +468,37 @@ pack :: proc(cwd, agent, conv, home: string) -> (p: Pack, err: string) {
 	p.unstaged = t.unstaged
 	p.files = t.files
 	count, _ := git_line(t.top, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	if count != "0" {
+	cps := make([dynamic]string, context.temp_allocator)
+	if checkpoints_ok(checkpoints) {
+		out, ok, _ := git(t.top, "for-each-ref", "--format=%(refname)", strings.concatenate({checkpoints, "/"}, context.temp_allocator))
+		rest := out
+		if ok do for line in strings.split_lines_iterator(&rest) do if len(line) > 0 do append(&cps, line)
+	}
+	if count != "0" || len(cps) > 0 {
 		f, ferr := os.create_temp_file("", "diri-move-*.bundle")
 		if ferr != nil do return p, "Couldn't make a temporary file"
 		bpath := strings.clone(os.name(f), context.temp_allocator)
 		os.close(f)
 		defer _ = os.remove(bpath)
-		_, bok, berr := git(t.top, "bundle", "create", "-q", bpath, "HEAD", "--not", "--remotes")
-		if !bok do return p, fmt.tprintf("Couldn't pack the commits: %s", first_line(berr))
-		data, rerr := os.read_entire_file_from_path(bpath, context.temp_allocator)
-		if rerr != nil do return p, "Couldn't pack the commits"
-		p.bundle = data
-		m.bundle = true
+		make_bundle :: proc(top, bpath: string, head: bool, refs: []string) -> (bool, string) {
+			args := make([dynamic]string, context.temp_allocator)
+			append(&args, "bundle", "create", "-q", bpath)
+			if head do append(&args, "HEAD")
+			append(&args, ..refs)
+			append(&args, "--not", "--remotes")
+			_, ok, e := git(top, ..args[:])
+			return ok, e
+		}
+		bok, berr := make_bundle(t.top, bpath, count != "0", cps[:])
+		if bok && len(cps) > 0 do m.checkpoints = checkpoints
+		if !bok && len(cps) > 0 && count != "0" do bok, berr = make_bundle(t.top, bpath, true, nil) // without the snapshots
+		if !bok && count != "0" do return p, fmt.tprintf("Couldn't pack the commits: %s", first_line(berr))
+		if bok {
+			data, rerr := os.read_entire_file_from_path(bpath, context.temp_allocator)
+			if rerr != nil do return p, "Couldn't pack the commits"
+			p.bundle = data
+			m.bundle = true
+		}
 	}
 	if len(conv) > 0 {
 		path, rel := find_transcript(agent, conv, cwd, home)
@@ -485,6 +512,18 @@ pack :: proc(cwd, agent, conv, home: string) -> (p: Pack, err: string) {
 		}
 	}
 	return p, ""
+}
+
+// "refs/diri/checkpoints/<one safe component>".
+checkpoints_ok :: proc(prefix: string) -> bool {
+	PFX :: "refs/diri/checkpoints/"
+	if !strings.has_prefix(prefix, PFX) do return false
+	c := prefix[len(PFX):]
+	if len(c) == 0 || len(c) > 128 || c[0] == '.' || strings.contains(c, "..") || strings.has_suffix(c, ".lock") do return false
+	for b in transmute([]u8)c {
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.') do return false
+	}
+	return true
 }
 
 // ── Apply ────────────────────────────────────────────────────────────────────
@@ -589,20 +628,23 @@ unpack :: proc(p: ^Pack, req: ^Request, home: string, find_clone: proc(key: stri
 
 	// The commits.
 	short := m.head[:7]
+	bpath := ""
+	if len(p.bundle) > 0 {
+		ok: bool
+		bpath, ok = write_temp(p.bundle, "diri-move-*.bundle")
+		if !ok do return res, "Couldn't save the commits there"
+	}
+	defer if len(bpath) > 0 do _ = os.remove(bpath)
 	if !has_commit(top, m.head) {
-		bpath := ""
-		if len(p.bundle) > 0 {
-			ok: bool
-			bpath, ok = write_temp(p.bundle, "diri-move-*.bundle")
-			if !ok do return res, "Couldn't save the commits there"
-			_, _, _ = git(top, "fetch", "-q", "--no-tags", bpath, "HEAD")
-		}
+		if len(bpath) > 0 do _, _, _ = git(top, "fetch", "-q", "--no-tags", bpath, "HEAD")
 		if !has_commit(top, m.head) {
 			_, _, _ = git(top, "fetch", "-q", "--no-tags", "origin")
 			if len(bpath) > 0 do _, _, _ = git(top, "fetch", "-q", "--no-tags", bpath, "HEAD")
 		}
-		if len(bpath) > 0 do _ = os.remove(bpath)
 		if !has_commit(top, m.head) do return res, fmt.tprintf("Commit %s isn't on origin", short)
+	}
+	if len(bpath) > 0 && checkpoints_ok(m.checkpoints) { // best effort: the chat's snapshots
+		_, _, _ = git(top, "fetch", "-q", "--no-tags", bpath, fmt.tprintf("+%s/*:%s/*", m.checkpoints, m.checkpoints))
 	}
 
 	// The checkout: the one on this branch, the fresh clone, or a new worktree.

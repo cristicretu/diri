@@ -1,20 +1,30 @@
 package diri
 
-// Move a live agent session to another machine: "Move to forge" on a session's menu or in ⌘K.
-// The session keeps its conversation, branch, unpushed commits, staged / unstaged / untracked
-// changes, its name and its place in the sidebar; the tab becomes the session on the other machine,
-// still a terminal. "Move to this Mac" brings it back the same way.
+// Move a live session to another machine: "Move to forge" on a session's menu or in ⌘K.
+// The session keeps its branch, unpushed commits, staged / unstaged / untracked changes, its name
+// and its place in the sidebar. "Move to this Mac" brings it back the same way. By kind:
+//   terminal agent  the tab becomes the agent on the other machine, still a terminal. Claude and
+//                   Codex carry their conversation and resume it; any other agent in the catalog
+//                   starts a new one in the moved folder (its conversation file stays behind).
+//   shell           a shell opens in the matching folder there.
+//   chat            the same thread, row and history (the daemon on this Mac keeps those wherever
+//                   turns run); its next turns run on the other machine (remote_chat.odin) in the
+//                   moved folder. Claude / Codex conversations go along, with the chat's checkpoint
+//                   refs; a conversation that can't (another account's, another model's) starts
+//                   again there from the chat's history (build_effective_prompt). ACP agents run on
+//                   this Mac only, so their chats don't offer it.
 //
 // How (../move does the packing and applying on both ends):
 //   1. Prepare  (worker)  pack the source (here, or `move-out` on its host over a one-off ssh) and
 //                         apply it on the target (here, or `move-in` on the target host). The target
 //                         checks its tree first: a checkout with someone's changes is never touched.
 //   2. Stop     (main)    only now the source agent is stopped (its terminal closed here, or Kill on
-//                         its host).
+//                         its host; a chat's running turn is stopped).
 //   3. Finish   (worker)  after the agent has exited, pack again (the turns and edits since step 1)
 //                         and apply on the target, which accepts its own step-1 tree.
 //   4. Switch   (main)    the row becomes the target session, started with the agent's resume
-//                         arguments (d1_resume_args) in the target's cwd.
+//                         arguments (d1_resume_args) in the target's cwd. A chat's thread is
+//                         pointed at the target instead (`thread_move`, below).
 // A failure in step 1 leaves the source running untouched and says why in one line. A failure in
 // step 3 (rare: step 1 proved the way) starts the source again on its conversation.
 //
@@ -57,8 +67,15 @@ Move_Job :: struct {
 	dst_label: string,
 	src_label: string,
 	agent:     Tui_Agent_Kind,
+	agent_name: string, // what ../move knows it by: "Claude", "Codex", "Shell", …
 	cwd:       string,
-	conv:      string,
+	conv:      string, // the source's conversation (restarting the source uses it)
+	dst_conv:  string, // the one that arrived on the target ("" = start a new one there)
+	origin:    string, // a chat on a host with no folder of its own: the host's checkout of this
+	chat:      bool,   // a GUI chat thread (row id = thread id)
+	chat_live: bool,   // its agent process was running: stopped at step 2
+	checkpoints: string,
+	origin_key: string, // the repository, for a chat's thread on a host
 	pid:       i32,
 	hint:      string,
 	allow:     [dynamic]string,
@@ -92,9 +109,38 @@ Move_Left :: struct {
 
 MOVE_LEFT_MAX :: 64
 
-// Agents whose conversation a move carries (their transcript's place is known to ../move).
+// Terminal sessions a move can start again on the other side: every catalog agent and the shell.
+// (A custom command isn't known well enough to start it there.)
 move_agent_ok :: proc(k: Tui_Agent_Kind) -> bool {
-	return k == .Claude || k == .Codex
+	return k != .Generic
+}
+
+// The chat thread behind row `a` (nil = not a chat, or no state yet).
+move_chat_thread :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Store_Thread {
+	if a.kind != .Chat || !app.client.has_state do return nil
+	ti := store_find_thread(&app.client.state, agent_id(a))
+	return ti >= 0 ? &app.client.state.threads[ti] : nil
+}
+
+// The folder of a chat's project on this Mac.
+@(private = "file")
+move_chat_mac_cwd :: proc(app: ^App_State, a: ^Agent_Thread, st: ^Store_Thread) -> string {
+	if len(st.host) == 0 && len(st.cwd) > 0 do return st.cwd
+	if a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
+		return strings.trim_right(string(app.groups[a.group].path_buf[:app.groups[a.group].path_len]), "/")
+	}
+	return st.cwd
+}
+
+// What ../move calls a chat's agent ("Claude" / "Codex" have conversations it can carry).
+@(private = "file")
+move_provider_agent :: proc(p: Agent_Provider) -> string {
+	#partial switch p {
+	case .Claude: return "Claude"
+	case .Codex:  return "Codex"
+	case .Gemini: return "Gemini"
+	}
+	return "Chat"
 }
 
 move_busy :: proc() -> bool {
@@ -102,8 +148,16 @@ move_busy :: proc() -> bool {
 }
 
 // The session's machine: 0 = this Mac, i+1 = hosts[i]; -1 = can't be moved.
-move_source_machine :: proc(a: ^Agent_Thread) -> int {
-	if a.kind != .Terminal || a.archived || a.wt_pending || !move_agent_ok(a.term_agent) || a.d1_sid_len > 0 do return -1
+move_source_machine :: proc(app: ^App_State, a: ^Agent_Thread) -> int {
+	if a.archived || a.wt_pending do return -1
+	if a.kind == .Chat {
+		st := move_chat_thread(app, a)
+		if st == nil || model_spec_by_id(st.model_id).provider == .Acp do return -1 // ACP runs on this Mac only
+		if len(st.host) == 0 do return len(move_chat_mac_cwd(app, a, st)) > 0 ? 0 : -1
+		hi := remote_host_index(st.host)
+		return hi >= 0 ? hi + 1 : -1
+	}
+	if a.kind != .Terminal || !move_agent_ok(a.term_agent) || a.d1_sid_len > 0 do return -1
 	if !remote_agent_is(a) do return 0
 	ri := remote_record_index(remote_agent_sid(a))
 	if ri < 0 || len(g_remote.records[ri].d1) > 0 || g_remote.records[ri].end_kind != .None do return -1
@@ -157,7 +211,7 @@ MOVE_STRINGS := [Locale][Move_Str]string {
 // Context menu: one "Move to <machine>" per other machine.
 move_ctx_items :: proc(app: ^App_State, idx: int, out: []Ctx_Menu_Item, n: ^int) {
 	if idx < 0 || idx >= app.agent_count || move_busy() do return
-	src := move_source_machine(&app.agents[idx])
+	src := move_source_machine(app, &app.agents[idx])
 	if src < 0 do return
 	for m in 0 ..= len(g_remote.hosts) {
 		if m == src || n^ >= len(out) do continue
@@ -171,7 +225,7 @@ move_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n: 
 	n := n
 	idx := app.active_agent
 	if idx < 0 || idx >= app.agent_count || move_busy() do return n
-	src := move_source_machine(&app.agents[idx])
+	src := move_source_machine(app, &app.agents[idx])
 	if src < 0 do return n
 	for m in 0 ..= len(g_remote.hosts) {
 		if m == src || n >= len(out) do continue
@@ -187,13 +241,14 @@ move_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n: 
 move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 	if idx < 0 || idx >= app.agent_count || move_busy() do return false
 	a := &app.agents[idx]
-	src := move_source_machine(a)
+	src := move_source_machine(app, a)
 	if src < 0 || dst == src || dst < 0 || dst > len(g_remote.hosts) do return false
 	move_left_load()
 	job := &g_move
 	job^ = {}
 	job.row_id = strings.clone(agent_id(a))
 	job.agent = a.term_agent
+	job.agent_name = fmt.aprint(a.term_agent)
 	job.home = strings.clone(os.get_env("HOME", context.temp_allocator))
 	job.dst_label = strings.clone(move_machine_label(app.locale, dst))
 	job.src_label = strings.clone(move_machine_label(app.locale, src))
@@ -205,7 +260,25 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 	}
 	for l in g_move_left do if l.machine == job.dst_host do append(&job.allow, strings.clone(l.fp))
 
-	if src == 0 {
+	if a.kind == .Chat {
+		st := move_chat_thread(app, a)
+		prov := model_spec_by_id(st.model_id).provider
+		job.chat = true
+		delete(job.agent_name)
+		job.agent_name = strings.clone(move_provider_agent(prov))
+		job.conv = strings.clone(thread_provider_sid(st, prov))
+		job.chat_live = st.running || st.live_ok
+		job.checkpoints = fmt.aprintf("%s/%s", CHECKPOINT_REF_PREFIX, checkpoint_ref_component(st.id))
+		if src == 0 {
+			job.cwd = strings.clone(move_chat_mac_cwd(app, a, st))
+		} else {
+			job.src_host = strings.clone(st.host)
+			job.src_conn = remote_host_conn(st.host)
+			job.cwd = strings.clone(st.remote_cwd)
+			job.origin = strings.clone(st.origin)
+			if dst == 0 do job.hint = strings.clone(move_chat_mac_cwd(app, a, st))
+		}
+	} else if src == 0 {
 		cwd, pid, conv := move_local_facts(app, a)
 		job.cwd = strings.clone(cwd)
 		job.pid = pid
@@ -233,7 +306,7 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 		}
 		if dst == 0 do job.hint = strings.clone(rec.project) // this Mac's checkout of the project
 	}
-	if len(job.cwd) == 0 {
+	if len(job.cwd) == 0 && len(job.origin) == 0 {
 		move_fail_now(app, "Open the session once first, so its folder is known")
 		return true
 	}
@@ -319,6 +392,7 @@ move_worker :: proc(job: ^Move_Job, final: bool) {
 
 	// The source's pack.
 	p: mv.Pack
+	if final && job.chat_live do time.sleep(1500 * time.Millisecond) // the stopped turn's last lines
 	if len(job.src_host) == 0 {
 		if final && job.pid > 1 {
 			for _ in 0 ..< 50 { // up to 5 s for the agent to write its last line and exit
@@ -327,13 +401,13 @@ move_worker :: proc(job: ^Move_Job, final: bool) {
 			}
 		}
 		perr: string
-		p, perr = mv.pack(job.cwd, fmt.tprint(job.agent), job.conv, job.home)
+		p, perr = mv.pack(job.cwd, job.agent_name, job.conv, job.home, job.checkpoints)
 		if len(perr) > 0 {
 			move_worker_end(job, final, perr)
 			return
 		}
 	} else {
-		req := mv.Request{cwd = job.cwd, agent = fmt.tprint(job.agent), conv = job.conv, pid = job.pid, wait_pid = final}
+		req := mv.Request{cwd = job.cwd, origin = job.origin, checkpoints = job.checkpoints, agent = job.agent_name, conv = job.conv, pid = job.pid, wait_pid = final}
 		input := make([dynamic]u8)
 		mv.encode(&input, &req, nil)
 		out, err := move_ssh(job.src_host, "move-out", input[:])
@@ -358,6 +432,11 @@ move_worker :: proc(job: ^Move_Job, final: bool) {
 		delete(job.conv, runtime.heap_allocator())
 		job.conv = conv
 	}
+	// The target resumes only a conversation that arrived; any other agent starts a new one there.
+	delete(job.dst_conv, runtime.heap_allocator())
+	job.dst_conv = strings.clone(p.meta.conv, runtime.heap_allocator())
+	delete(job.origin_key, runtime.heap_allocator())
+	job.origin_key = strings.clone(p.meta.origin_key, runtime.heap_allocator())
 
 	// The target.
 	// The final pass goes to the tree the first one made, and may replace exactly that.
@@ -519,20 +598,26 @@ move_tick :: proc(app: ^App_State) {
 			move_fail_now(app, MOVE_STRINGS[app.locale][.Closed])
 			return
 		}
-		move_stop_source(app, idx)
+		if job.chat {
+			if job.chat_live do daemon_client_stop_thread(&app.client, job.row_id)
+		} else {
+			move_stop_source(app, idx)
+		}
 		sync.atomic_store(&job.stage, Move_Stage.Finishing)
 		job.th = thread.create_and_start_with_poly_data(job, move_worker_finish, g_move_ctx)
 	case .Done:
 		move_join()
 		move_left_note(job.src_host, job.left_fp)
-		if idx := find_agent_idx_by_id(app, job.row_id); idx >= 0 {
+		if job.chat {
+			move_chat_switch(app, job)
+		} else if idx := find_agent_idx_by_id(app, job.row_id); idx >= 0 {
 			if len(job.dst_host) > 0 {
-				move_to_remote_row(app, idx, job.dst_host, job.res_cwd, job.agent, job.conv)
+				move_to_remote_row(app, idx, job.dst_host, job.res_cwd, job.agent, job.dst_conv)
 			} else {
-				move_to_local_row(app, idx, job.res_cwd, job.agent, job.conv)
+				move_to_local_row(app, idx, job.res_cwd, job.agent, job.dst_conv)
 			}
 		}
-		if len(job.src_host) > 0 do move_forget_remote(job.src_sid)
+		if len(job.src_host) > 0 && !job.chat do move_forget_remote(job.src_sid)
 		delete(g_move_notice.text)
 		g_move_notice = {}
 		move_job_free()
@@ -542,7 +627,9 @@ move_tick :: proc(app: ^App_State) {
 		move_fail_now(app, job.err)
 	case .Failed_Stopped:
 		move_join()
-		if idx := find_agent_idx_by_id(app, job.row_id); idx >= 0 {
+		if job.chat {
+			// Nothing to start again: the chat stays where it was; its next message runs there.
+		} else if idx := find_agent_idx_by_id(app, job.row_id); idx >= 0 {
 			a := &app.agents[idx]
 			if len(job.src_host) == 0 {
 				a.term_resume_len = copy(a.term_resume_buf[:], job.conv)
@@ -571,6 +658,7 @@ move_job_free :: proc() {
 	move_join()
 	delete(job.row_id); delete(job.src_host); delete(job.src_sid); delete(job.dst_host)
 	delete(job.dst_label); delete(job.src_label); delete(job.cwd); delete(job.conv); delete(job.hint)
+	delete(job.agent_name); delete(job.dst_conv); delete(job.origin); delete(job.checkpoints); delete(job.origin_key)
 	for s in job.allow do delete(s)
 	delete(job.allow)
 	delete(job.wt_root); delete(job.home); delete(job.err); delete(job.res_cwd); delete(job.res_fp); delete(job.left_fp)
@@ -696,6 +784,70 @@ move_to_local_row :: proc(app: ^App_State, idx: int, cwd: string, agent: Tui_Age
 	}
 	move_row_renamed(app, old_id, new_id)
 	if !g_move_no_spawn do _ = ensure_terminal_spawned(app, idx)
+}
+
+// A chat's thread now runs on the target: one line to the daemon, which keeps its history and row.
+@(private = "file")
+move_chat_switch :: proc(app: ^App_State, job: ^Move_Job) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"thread_move","thread_id":`)
+	json_write_str(&sb, job.row_id)
+	strings.write_string(&sb, `,"host":`)
+	json_write_str(&sb, job.dst_host)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, job.res_cwd)
+	strings.write_string(&sb, `,"origin":`)
+	json_write_str(&sb, job.origin_key)
+	strings.write_string(&sb, `,"agent":`)
+	json_write_str(&sb, job.agent_name)
+	strings.write_string(&sb, `,"conv":`)
+	json_write_str(&sb, job.dst_conv)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+// Daemon: `thread_move` {thread_id, host ("" = this Mac), cwd, origin, agent, conv}. The thread's
+// turns run from now on in `cwd` on `host`; conversations that didn't come along are dropped, so the
+// next turn there starts one from the chat's history (build_effective_prompt). An agent process
+// still alive for the thread (between turns) ends: it runs on the machine the chat left.
+move_daemon_thread :: proc(d: ^Daemon, obj: json.Object) {
+	ti := store_find_thread(&d.state, json_obj_str(obj, "thread_id", ""))
+	host := strings.trim_space(json_obj_str(obj, "host", ""))
+	cwd := json_obj_str(obj, "cwd", "")
+	if ti < 0 || len(cwd) == 0 || cwd[0] != '/' do return
+	if len(host) > 0 && !remote_valid_target(host) do return
+	th := &d.state.threads[ti]
+	tid := strings.clone(th.id, context.temp_allocator)
+	if daemon_find_job(d, tid) >= 0 {
+		_ = daemon_supersede_active_job(d, tid)
+		ti = store_find_thread(&d.state, tid)
+		if ti < 0 do return
+		th = &d.state.threads[ti]
+		th.running = false
+	}
+	delete(th.host); delete(th.remote_cwd); delete(th.origin)
+	th.host, th.remote_cwd, th.origin = "", "", ""
+	if len(host) > 0 {
+		th.host = strings.clone(host)
+		th.remote_cwd = strings.clone(cwd)
+		th.origin = strings.clone(json_obj_str(obj, "origin", ""))
+		th.cwd_fixed = false
+	} else {
+		delete(th.cwd)
+		th.cwd = strings.clone(cwd)
+		th.cwd_fixed = true // the app sends the project's folder with each message; this one stays
+	}
+	delete(th.claude_sid); delete(th.codex_sid); delete(th.gemini_sid)
+	th.claude_sid, th.codex_sid, th.gemini_sid = "", "", ""
+	conv := json_obj_str(obj, "conv", "")
+	if mv.conv_id_ok(conv) {
+		switch json_obj_str(obj, "agent", "") {
+		case "Claude": thread_set_provider_sid(th, .Claude, conv)
+		case "Codex":  thread_set_provider_sid(th, .Codex, conv)
+		}
+	}
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
 }
 
 // What the sidebar keeps under a row's id (visits, settled, snoozed) follows it to its new id.
