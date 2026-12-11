@@ -63,11 +63,14 @@ Events_View_State :: struct {
 	log_rows:        [EVENTS_MAX_UI_ROWS]Events_Log_Row_Hit,
 	log_row_count:   int,
 	// Thread-level UI state (taint pill + inline approval editor)
-	taint_hit:       Thread_Taint_Hit,
-	approval_hit:    Composer_Approval_Hit,
-	editing_appr_id: [64]u8,
-	editing_appr_n:  int,
-	edit_field:      Text_Field,
+	taint_hit:         Thread_Taint_Hit,
+	approval_hit:      Composer_Approval_Hit,
+	approval_anim:     FF_Ask_Anim,
+	approval_bound_id: [64]u8,
+	approval_bound_n:  int,
+	editing_appr_id:   [64]u8,
+	editing_appr_n:    int,
+	edit_field:        Text_Field,
 	// Settings > Events (events_settings.odin)
 	add_src_r:       Rect,
 	expanded:        int, // 1 + index of the source showing its detail, 0 = none
@@ -175,10 +178,40 @@ events_find_active_approval_for_thread :: proc(approvals: []Pending_Approval, th
 	return first_idx, total_pending
 }
 
-composer_approval_card_height :: proc(approvals: []Pending_Approval, thread_id: string, is_editing: bool) -> f32 {
+@(private = "file")
+events_approval_bind :: proc(ev_ui: ^Events_View_State, pa: ^Pending_Approval) {
+	if pa == nil do return
+	if ev_ui.approval_bound_n == len(pa.id) && string(ev_ui.approval_bound_id[:ev_ui.approval_bound_n]) == pa.id do return
+	ff_ask_anim_reset(&ev_ui.approval_anim)
+	ev_ui.approval_bound_n = copy(ev_ui.approval_bound_id[:], pa.id)
+}
+
+@(private = "file")
+events_approval_build_spec :: proc(pa: ^Pending_Approval, cnt: int, compact: bool, opts_buf: ^[3]FF_Ask_Option) -> FF_Ask_Spec {
+	opts_buf[0] = FF_Ask_Option{title = (pa.status == .Failed) ? "Try again" : "Approve and send"}
+	opts_buf[1] = FF_Ask_Option{title = "Edit reply"}
+	opts_buf[2] = FF_Ask_Option{title = "Dismiss"}
+	hdr := len(pa.target_label) > 0 ? pa.target_label : fmt.tprintf("External %s", pa.action_kind)
+	counter := cnt > 1 ? fmt.tprintf("1 of %d", cnt) : ""
+	return FF_Ask_Spec{
+		header     = hdr,
+		counter    = counter,
+		title      = (pa.status == .Failed) ? "Reply didn't send" : "Send this reply?",
+		error_line = (pa.status == .Failed) ? pa.error_msg : "",
+		detail     = pa.draft_text,
+		detail_max = 4,
+		options    = opts_buf[:3],
+		compact    = compact,
+	}
+}
+
+composer_approval_card_height :: proc(approvals: []Pending_Approval, thread_id: string, is_editing: bool, comp_w: f32 = 520.0, compact: bool = false) -> f32 {
 	idx, cnt := events_find_active_approval_for_thread(approvals, thread_id)
 	if idx < 0 || cnt <= 0 do return 0.0
-	return is_editing ? 114.0 : 88.0
+	if is_editing do return compact ? 156.0 : 168.0
+	opts: [3]FF_Ask_Option
+	spec := events_approval_build_spec(&approvals[idx], cnt, compact, &opts)
+	return ff_ask_card_height(&spec, max(160.0, comp_w))
 }
 
 draw_composer_approval_card :: proc(
@@ -192,89 +225,176 @@ draw_composer_approval_card :: proc(
 	mx, my: f32,
 	blocked: bool,
 	out_ime_rect: ^[4]f32,
-) {
+	dt: f32 = 0.016,
+	compact: bool = false,
+	hide_keys: bool = false, // another card owns the keys, or the composer has text (ask_keys_owner)
+) -> (anim: bool) {
 	ev_ui.approval_hit = {approval_idx = -1}
 	idx, cnt := events_find_active_approval_for_thread(approvals, thread_id)
-	if idx < 0 || cnt <= 0 do return
+	if idx < 0 || cnt <= 0 do return false
 
 	pa := &approvals[idx]
+	events_approval_bind(ev_ui, pa)
 	is_editing := (events_view_editing_id(ev_ui) == pa.id)
-	card_h := composer_approval_card_height(approvals, thread_id, is_editing)
-	gap_above := (queue_tray_h > 0) ? (queue_tray_h + 12.0) : 6.0
-	card_r := Rect{comp_r.x + 6.0, comp_r.y - card_h - gap_above, max(160.0, comp_r.w - 12.0), card_h}
+	w := max(160.0, comp_r.w)
+	card_h := composer_approval_card_height(approvals, thread_id, is_editing, comp_r.w, compact)
+	gap_above := (queue_tray_h > 0) ? (queue_tray_h + 14.0) : 8.0
+	card_r := Rect{comp_r.x, comp_r.y - card_h - gap_above, w, card_h}
 
+	if !is_editing {
+		opts: [3]FF_Ask_Option
+		spec := events_approval_build_spec(pa, cnt, compact, &opts)
+		spec.hide_keys = hide_keys
+		ff_hit, card_anim := draw_ff_ask_card(dl, card_r, &spec, &ev_ui.approval_anim, th, mx, my, blocked, dt, 90)
+		ev_ui.approval_hit.card_r = ff_hit.card_r
+		ev_ui.approval_hit.approval_idx = idx
+		ev_ui.approval_hit.approve_r = ff_hit.opt_r[0]
+		ev_ui.approval_hit.edit_r = ff_hit.opt_r[1]
+		ev_ui.approval_hit.dismiss_r = ff_hit.opt_r[2]
+		return card_anim
+	}
+
+	// Inline editing mode: same qa9aa 24pt pill card surface with rounded editor + pill footer.
 	ev_ui.approval_hit.card_r = card_r
 	ev_ui.approval_hit.approval_idx = idx
+	ff_ask_draw_surface(dl, card_r, th)
+	old := clip_push(dl, card_r)
+	defer dl.clip = old
 
-	amber := th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)
-	err_col := rgba_hex(0xEF4444)
-	accent := (pa.status == .Failed) ? err_col : amber
-	s_base := th.surfaces[2]
-	bg := Color{s_base[0], s_base[1], s_base[2], 0.99}
-	bdr := (pa.status == .Failed) ? Color{0.94, 0.27, 0.27, 0.36} : Color{0.96, 0.62, 0.04, 0.34}
-	draw_rect(dl, card_r, bg, 12.0, bdr, 1.0)
+	pad: f32 = compact ? 16.0 : 20.0
+	x := card_r.x + pad
+	iw := max(40.0, card_r.w - pad * 2.0)
+	y := card_r.y + (compact ? 12.0 : 14.0)
 
-	// Top header row: dot + target_label + status chip on left; action buttons on right
-	hdr_y := card_r.y + 8.0
-	hdr_h: f32 = 24.0
-	draw_rect(dl, Rect{card_r.x + 12.0, hdr_y + 9.0, 6.0, 6.0}, accent, 3.0)
+	hdr := len(pa.target_label) > 0 ? pa.target_label : fmt.tprintf("External %s", pa.action_kind)
+	right := card_r.x + card_r.w - pad
+	if cnt > 1 {
+		cs := fmt.tprintf("1 of %d", cnt)
+		cw := measure_text(cs, 12.0, .Regular)
+		draw_text_ellipsized(dl, cs, right - cw, Rect{right - cw, y, cw + 2.0, 18.0}, cw + 2.0, 12.0, th.text_muted, .Regular)
+		right -= cw + 10.0
+	}
+	draw_text_ellipsized(dl, hdr, x, Rect{x, y, max(0, right - x), 18.0}, max(0, right - x), 12.0, th.text_muted, .Regular)
+	y += 22.0
 
-	// Right-side compact buttons: [Approve & Send] [Edit/Cancel] [Dismiss]
+	draw_text_ellipsized(dl, "Edit reply", x, Rect{x, y, iw, 22.0}, iw, compact ? 14.5 : 15.5, th.text, .Medium)
+	y += 26.0
+
+	bh: f32 = 30.0
+	fy := card_r.y + card_r.h - (compact ? 10.0 : 12.0) - bh
+	body_r := Rect{x, y, iw, max(36.0, fy - y - 10.0)}
+	ev_ui.approval_hit.input_r = body_r
+	draw_rect(dl, body_r, th.surfaces[0], 14.0, th.border_strong, 1.0)
+	cur_txt := field_str(&ev_ui.edit_field)
+	pad_r := Rect{body_r.x + 12.0, body_r.y + 8.0, max(20.0, body_r.w - 24.0), max(16.0, body_r.h - 16.0)}
+	pold := clip_push(dl, pad_r)
+	if len(cur_txt) == 0 {
+		draw_text_ellipsized(dl, "Edit reply…", pad_r.x, Rect{pad_r.x, pad_r.y, pad_r.w, 18.0}, pad_r.w, 13.0, th.text_muted, .Regular)
+	} else {
+		_ = draw_text_wrapped(dl, cur_txt, pad_r.x, pad_r.y, pad_r.w, 13.0, 18.0, th.text, .Regular)
+	}
+	dl.clip = pold
+	if out_ime_rect != nil {
+		out_ime_rect^ = {pad_r.x, pad_r.y, 2.0, 16.0}
+	}
+
+	// Footer pill buttons: Dismiss on left, Cancel + Approve and send on right.
 	dis_lbl :: "Dismiss"
-	ed_lbl := is_editing ? "Cancel" : "Edit"
+	ed_lbl :: "Cancel"
 	app_lbl := (pa.status == .Failed) ? "Try again" : "Approve and send"
 
-	dis_w := measure_text(dis_lbl, 11.0, .Regular) + 16.0
-	ed_w := measure_text(ed_lbl, 11.0, .Regular) + 16.0
-	app_w := measure_text(app_lbl, 11.0, .Medium) + 20.0
+	dis_w := max(64.0, measure_text(dis_lbl, 12.5, .Regular) + 24.0)
+	ed_w := max(64.0, measure_text(ed_lbl, 12.5, .Regular) + 24.0)
+	app_w := max(88.0, measure_text(app_lbl, 12.5, .Regular) + 28.0)
 
-	dis_r := Rect{card_r.x + card_r.w - 10.0 - dis_w, hdr_y, dis_w, hdr_h}
-	ed_r := Rect{dis_r.x - 6.0 - ed_w, hdr_y, ed_w, hdr_h}
-	app_r := Rect{ed_r.x - 6.0 - app_w, hdr_y, app_w, hdr_h}
+	dis_r := Rect{x, fy, dis_w, bh}
+	app_r := Rect{card_r.x + card_r.w - pad - app_w, fy, app_w, bh}
+	ed_r := Rect{app_r.x - 6.0 - ed_w, fy, ed_w, bh}
 	ev_ui.approval_hit.dismiss_r = dis_r
 	ev_ui.approval_hit.edit_r = ed_r
 	ev_ui.approval_hit.approve_r = app_r
 
-	title_s := len(pa.target_label) > 0 ? pa.target_label : fmt.tprintf("External %s", pa.action_kind)
-	if cnt > 1 {
-		title_s = fmt.tprintf("%s  (%d more)", title_s, cnt - 1)
+	draw_ff_button(dl, dis_r, dis_lbl, .Ghost, th, .Compact, !blocked && rect_contains(dis_r, mx, my), false, false)
+	draw_ff_button(dl, ed_r, ed_lbl, .Ghost, th, .Compact, !blocked && rect_contains(ed_r, mx, my), false, false)
+	draw_ff_button(dl, app_r, app_lbl, .Primary, th, .Compact, !blocked && rect_contains(app_r, mx, my), false, false)
+	return false
+}
+
+@(private = "file")
+events_approval_pick :: proc(ev_ui: ^Events_View_State, daemon: ^Daemon_Client, pa: ^Pending_Approval, idx: int) -> bool {
+	if pa == nil do return false
+	switch idx {
+	case 0:
+		_ = daemon_client_events_approve_action(daemon, pa.id)
+		ff_ask_anim_reset(&ev_ui.approval_anim)
+		return true
+	case 1:
+		events_view_begin_edit_approval(ev_ui, pa)
+		ff_ask_anim_reset(&ev_ui.approval_anim)
+		return true
+	case 2:
+		_ = daemon_client_events_dismiss_action(daemon, pa.id)
+		ff_ask_anim_reset(&ev_ui.approval_anim)
+		return true
 	}
-	title_max := max(40.0, app_r.x - (card_r.x + 24.0) - 8.0)
-	draw_text_ellipsized(dl, title_s, card_r.x + 24.0, Rect{card_r.x + 24.0, hdr_y, title_max, hdr_h}, title_max, 12.0, th.text, .Medium)
+	return false
+}
 
-	// Render buttons
-	app_hov := !blocked && rect_contains(app_r, mx, my)
-	ed_hov := !blocked && rect_contains(ed_r, mx, my)
-	dis_hov := !blocked && rect_contains(dis_r, mx, my)
-
-	draw_ff_button(dl, app_r, app_lbl, .Primary, th, .Compact, app_hov, false, false)
-	draw_ff_button(dl, ed_r, ed_lbl, .Outline, th, .Compact, ed_hov, false, false)
-	draw_ff_button(dl, dis_r, dis_lbl, .Ghost, th, .Compact, dis_hov, false, false)
-
-	// Body: either live inline Text_Field (when editing) OR crisp wrapped draft preview
-	body_r := Rect{card_r.x + 12.0, hdr_y + hdr_h + 8.0, max(60.0, card_r.w - 24.0), card_r.h - (hdr_h + 24.0)}
-	if is_editing {
-		ev_ui.approval_hit.input_r = body_r
-		draw_rect(dl, body_r, th.surfaces[0], 9.0, th.focus_ring, 1.5)
-		cur_txt := field_str(&ev_ui.edit_field)
-		pad_r := Rect{body_r.x + 10.0, body_r.y + 6.0, max(20.0, body_r.w - 20.0), max(16.0, body_r.h - 12.0)}
-		if len(cur_txt) == 0 {
-			draw_text_ellipsized(dl, "Edit reply…", pad_r.x, pad_r, pad_r.w, 12.0, th.text_muted, .Regular)
-		} else {
-			draw_text_wrapped(dl, cur_txt, pad_r.x, pad_r.y, pad_r.w, 12.0, 17.0, th.text, .Regular)
+events_approval_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
+	if app.beh.overlay_count > 0 do return false
+	live := app_active_store_thread(app)
+	if live == nil do return false
+	ev_ui := &app.events_view
+	idx, cnt := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id)
+	if idx < 0 || cnt <= 0 do return false
+	pa := &app.client.state.pending_approvals[idx]
+	events_approval_bind(ev_ui, pa)
+	if events_view_editing_id(ev_ui) == pa.id {
+		if ev.key == .Enter && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
+			draft := field_str(&ev_ui.edit_field)
+			_ = daemon_client_events_approve_action(&app.client, pa.id, draft, true)
+			events_view_cancel_edit_approval(ev_ui)
+			return true
 		}
-		// Simple caret at end of text
-		if out_ime_rect != nil {
-			out_ime_rect^ = {pad_r.x, pad_r.y, 2.0, 16.0}
-		}
-	} else {
-		if pa.status == .Failed && len(pa.error_msg) > 0 {
-			draw_text_ellipsized(dl, pa.error_msg, body_r.x, Rect{body_r.x, body_r.y, body_r.w, 16.0}, body_r.w, 11.0, err_col, .Regular)
-			draw_text_ellipsized(dl, pa.draft_text, body_r.x, Rect{body_r.x, body_r.y + 18.0, body_r.w, 18.0}, body_r.w, 12.0, th.text_secondary, .Regular)
-		} else {
-			_ = draw_text_wrapped(dl, pa.draft_text, body_r.x, body_r.y, body_r.w, 12.0, 17.0, th.text_secondary, .Regular)
-		}
+		return false
 	}
+	if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+	empty := app.composer_field.len == 0
+	#partial switch ev.key {
+	case .Escape:
+		return events_approval_pick(ev_ui, &app.client, pa, 2)
+	case .Up, .Down:
+		if !empty do return false
+		ff_ask_move_highlight(&ev_ui.approval_anim, 3, ev.key == .Down)
+		return true
+	case .Enter:
+		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
+		pick_i := (ev_ui.approval_anim.highlight >= 0 && ev_ui.approval_anim.highlight < 3) ? ev_ui.approval_anim.highlight : 0
+		return events_approval_pick(ev_ui, &app.client, pa, pick_i)
+	}
+	return false
+}
+
+// The outbound card has a waiting request for the active chat and is not being edited: its digits
+// work (ask_keys_owner, ask_ui.odin).
+events_approval_keys_live :: proc(app: ^App_State) -> bool {
+	if app.events_view.editing_appr_n > 0 do return false
+	live := app_active_store_thread(app)
+	if live == nil do return false
+	idx, cnt := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id)
+	return idx >= 0 && cnt > 0
+}
+
+events_approval_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	ev_ui := &app.events_view
+	if app.beh.overlay_count > 0 || app.composer_field.len > 0 || ev_ui.editing_appr_n > 0 do return false
+	live := app_active_store_thread(app)
+	if live == nil do return false
+	idx, cnt := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id)
+	if idx < 0 || cnt <= 0 do return false
+	oi, ok := ff_ask_digit_from_text(ev)
+	if !ok || oi >= 3 do return false
+	return events_approval_pick(ev_ui, &app.client, &app.client.state.pending_approvals[idx], oi)
 }
 
 events_approval_handle_click :: proc(

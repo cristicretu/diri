@@ -378,3 +378,24 @@ test_codex_server_policy_and_commands :: proc(t: ^testing.T) {
 	none := codex_server_argv(nil, .Ask)
 	testing.expect_value(t, len(none), 3) // codex app-server, nil: no MCP flags without the servers
 }
+
+// A message starting with "/tidy" goes out with Codex's skill item for it; skills/list is the
+// folder's "/" list (agent_commands.odin).
+@(test)
+test_codex_server_skill_command :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("skill")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	cxt_turn(t, &d, dir, "/tidy src")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.messages[1].text, "Got: /tidy src +skill:tidy")
+	wire := cxt_read(log)
+	testing.expect(t, strings.contains(wire, fmt.tprintf(`{{"type":"skill","name":"tidy","path":"%s/.codex/skills/tidy/SKILL.md"}}`, dir)), wire)
+	cxt_turn(t, &d, dir, "/nope src")
+	testing.expect(t, cxt_pump(&d, nil), "second turn ends")
+	testing.expect_value(t, d.state.threads[0].messages[3].text, "Got: /nope src") // not a skill: plain text
+}

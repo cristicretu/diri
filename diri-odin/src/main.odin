@@ -3836,7 +3836,8 @@ app_frame :: proc "c" (
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
 	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
-	if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion()
+	// Tests set it themselves: the Mac running them may have Reduce Motion on (CI's do).
+	when !ODIN_TEST { if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion() }
 	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
@@ -4140,8 +4141,8 @@ app_frame :: proc "c" (
 	chat_above_pad: f32 = 0.0
 	if !is_home && active_live != nil {
 		qt_h := composer_queue_tray_height(len(active_live.queued))
-		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
-		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 6.0 : 0.0)
+		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
+		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 	}
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
@@ -4200,17 +4201,17 @@ app_frame :: proc "c" (
 						aq_r := Rect{col_x, cy, col_w, aq_h}
 						if !g_app.ask_q.submitted {
 							for oi in 0 ..< 3 {
-								ask_hit.option_rects[oi] = Rect{aq_r.x + 14, aq_r.y + 60 + f32(oi) * 32, aq_r.w - 28, 30}
+								ask_hit.option_rects[oi] = Rect{aq_r.x + 8, aq_r.y + 66 + f32(oi) * 38, aq_r.w - 16, 36}
 							}
-							fy := aq_r.y + aq_r.h - 40
-							ask_hit.skip_rect = Rect{aq_r.x + 14, fy, 58, 28}
+							fy := aq_r.y + aq_r.h - 42
+							ask_hit.skip_rect = Rect{aq_r.x + 8, fy, 58, 30}
 							p_lbl := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q_Next) : tr(g_app.locale, .Q_Submit)
-							nw := max(72.0, measure_text(p_lbl, 12.0, .Regular) + 28.0)
-							ask_hit.next_rect = Rect{aq_r.x + aq_r.w - 14 - nw, fy, nw, 28}
+							nw := max(72.0, measure_text(p_lbl, 12.5, .Regular) + 28.0)
+							ask_hit.next_rect = Rect{aq_r.x + aq_r.w - 8 - nw, fy, nw, 30}
 							if g_app.ask_q.step > 0 {
-								ask_hit.back_rect = Rect{ask_hit.next_rect.x - 70, fy, 64, 28}
+								ask_hit.back_rect = Rect{ask_hit.next_rect.x - 70, fy, 64, 30}
 							}
-							ask_hit.other_rect = Rect{aq_r.x + 80, fy, max(40, (g_app.ask_q.step > 0 ? ask_hit.back_rect.x : ask_hit.next_rect.x) - (aq_r.x + 88)), 28}
+							ask_hit.other_rect = Rect{aq_r.x + 74, fy, max(40, (g_app.ask_q.step > 0 ? ask_hit.back_rect.x : ask_hit.next_rect.x) - (aq_r.x + 82)), 30}
 						}
 						cy += aq_h + 16.0
 					}
@@ -5325,7 +5326,7 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
 				continue
 			}
-			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -6244,8 +6245,8 @@ app_frame :: proc "c" (
 		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 	} else {
 		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
-		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
-		if ap_card_pad > 0 do ap_card_pad += 6.0
+		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
+		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -6880,8 +6881,8 @@ app_frame :: proc "c" (
 			} else {
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
-				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
+				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
 				mx, my := chat_float_mouse(chat_vp, mx, my)
@@ -7192,13 +7193,14 @@ app_frame :: proc "c" (
 			}
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
-				draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect)
-				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
-				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 6.0 : 0.0)
-				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked) do ambient_anim = true // ask_ui.odin
+				if draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
+				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
+				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
+				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
-				g_ask_ui.card_r = {}
+				g_ask_ui.hit = {}
+				g_perm_ui.card_hit = {}
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button

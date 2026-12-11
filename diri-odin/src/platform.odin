@@ -100,6 +100,8 @@ Font_Style :: enum i32 {
 	Bold_Italic = 5,
 	Math_Roman  = 6,
 	Math_Italic = 7,
+	Bold        = 8,
+	Tabular     = 9,
 }
 
 Cursor_Kind :: enum i32 {

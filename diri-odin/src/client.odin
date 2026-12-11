@@ -199,6 +199,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "history": // state_tail.odin
 		return client_history_apply(c, obj)
 
+	case "commands": // agent_commands.odin
+		cmd_client_apply(obj)
+		slash_on_commands()
+		return true
+
 	case "daemon_upgraded": // the new one doesn't know yet that newest messages are enough
 		c.history_busy = false
 		_ = daemon_client_write_line(c, STATE_GET_LINE)

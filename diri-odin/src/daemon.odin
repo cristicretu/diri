@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -875,6 +876,7 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt, turn_key)
+		if spec.provider == .Claude do _ = live_claude_ask_commands(&d.jobs[len(d.jobs) - 1]) // the "/" menu (agent_commands.odin)
 	}
 }
 
@@ -1749,6 +1751,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
 		phone_daemon_op(d, client_fd, op, obj)
 
+	case "commands_get": // agent_commands.odin
+		cmd_daemon_get(d, client_fd, obj)
+
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
 	}
@@ -2549,6 +2554,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		remote_chat_shutdown()
 	}
 
+	is_owner_daemon := dlife_is_owner_path(sock_path)
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
@@ -2558,8 +2564,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
-		when !ODIN_TEST do hand_back_return(&d, diri_data_dir(context.temp_allocator), d1m_dir()) // hand_back.odin: before anything runs
-		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
+		if is_owner_daemon {
+			when !ODIN_TEST do hand_back_return(&d, diri_data_dir(context.temp_allocator), d1m_dir()) // hand_back.odin: before anything runs
+			when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
+		}
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
@@ -2578,15 +2586,18 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		return 1
 	}
 	d.listen_fd = lfd
+	watched_fd := lfd
+	sock_ino := daemon_sock_inode(sock_path)
+	last_sock_check := time.tick_now()
 	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
 	defer dlife_end(&d)
 	when !ODIN_TEST do crash_test_from_env("daemon") // crash_reports.odin: end-to-end test only
 	if !dterm_service_start(sock_path, state_path) do dlog("terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
 	defer {
 		dterm_service_stop(false)
-		hand_back_daemon(&d) // hand_back.odin
+		if is_owner_daemon do hand_back_daemon(&d) // hand_back.odin
 	}
-	phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
+	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
@@ -2821,7 +2832,21 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		out_pending = daemon_out_flush(&d)
 		daemon_out_reap(&d)
 
-		if daemon_rest_tick(&d, time.tick_now()) {
+		now_tick := time.tick_now()
+		if d.listen_fd != watched_fd {
+			watched_fd = d.listen_fd
+			sock_ino = d.listen_fd >= 0 ? daemon_sock_inode(sock_path) : 0
+		}
+		if sock_ino != 0 && d.listen_fd >= 0 && !d.quit_requested && time.tick_diff(last_sock_check, now_tick) >= 5 * time.Second {
+			last_sock_check = now_tick
+			if !daemon_sock_matches(sock_path, sock_ino) && len(d.clients) == 0 && len(d.jobs) == 0 && len(d.title_jobs) == 0 && dterm_running_count() == 0 {
+				daemon_save_state(&d)
+				g_dlife_exit_reason = "socket removed or replaced"
+				break
+			}
+		}
+
+		if daemon_rest_tick(&d, now_tick) {
 			fds, ready := [1]i32{d.listen_fd}, [1]u8{}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 0, raw_data(ready[:]))
 			if ready[0] == 0 { // nobody is connecting right now
@@ -2835,8 +2860,25 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 
-	diri_unlink_file(csock)
+	if sock_ino == 0 || daemon_sock_matches(sock_path, sock_ino) {
+		diri_unlink_file(csock)
+	}
 	return 0
+}
+
+daemon_sock_inode :: proc(path: string) -> u64 {
+	if len(path) == 0 do return 0
+	when ODIN_OS == .Windows {
+		return 0 // no inode to compare: the socket is always removed on the way out
+	} else {
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return 0
+		return u64(st.st_ino)
+	}
+}
+
+daemon_sock_matches :: proc(path: string, expected_ino: u64) -> bool {
+	return expected_ino != 0 && daemon_sock_inode(path) == expected_ino
 }
 
 @(test)

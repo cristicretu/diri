@@ -5,11 +5,14 @@ package diri
 // for anything that has to go on without the app: a running agent or terminal, an ended tab whose
 // text only it has, a schedule, an event route, the iPhone app, a session waiting for its usage limit, a takeover from Diri 1.0.
 
+import "core:fmt"
+import "core:os"
 import "core:testing"
 import "core:time"
 
-DAEMON_REST_AFTER      :: 20 * time.Second // quitting and reopening the app keeps the daemon
-DAEMON_REST_AFTER_UNDO :: 10 * time.Minute // sessions closed just now can still be reopened with undo
+DAEMON_REST_AFTER              :: 20 * time.Second // quitting and reopening the app keeps the daemon
+DAEMON_REST_AFTER_UNDO         :: 10 * time.Minute // sessions closed just now can still be reopened with undo
+DAEMON_REST_SCRATCH_NO_CLIENT  :: 60 * time.Second // scratch/dev daemons outside ~/.diri-odin don't linger forever even if no client ever connected
 
 Daemon_Rest :: struct {
 	seen_client: bool, // started by hand or by a bench with no app yet: stays
@@ -34,7 +37,8 @@ daemon_rest_tick :: proc(d: ^Daemon, now: time.Tick) -> bool {
 		r.seen_client, r.alone = true, false
 		return false
 	}
-	if !r.seen_client || daemon_rest_busy(d) {
+	is_scratch := len(d.sock_path) > 0 && !dlife_is_owner_path(d.sock_path) && !dlife_homed() && os.get_env("DIRI_DAEMON_NO_IDLE_EXIT", context.temp_allocator) != "1"
+	if (!r.seen_client && !is_scratch) || daemon_rest_busy(d) {
 		r.alone = false
 		return false
 	}
@@ -42,8 +46,13 @@ daemon_rest_tick :: proc(d: ^Daemon, now: time.Tick) -> bool {
 		r.alone, r.alone_since = true, now
 		return false
 	}
-	undo := len(d.closed_undo) > 0 || len(d.closed_redo) > 0
-	return time.tick_diff(r.alone_since, now) >= (undo ? DAEMON_REST_AFTER_UNDO : DAEMON_REST_AFTER)
+	wait := DAEMON_REST_AFTER
+	if !r.seen_client {
+		wait = DAEMON_REST_SCRATCH_NO_CLIENT
+	} else if len(d.closed_undo) > 0 || len(d.closed_redo) > 0 {
+		wait = DAEMON_REST_AFTER_UNDO
+	}
+	return time.tick_diff(r.alone_since, now) >= wait
 }
 
 @(test)
@@ -76,4 +85,31 @@ test_an_ended_tab_keeps_its_text :: proc(t: ^testing.T) {
 	testing.expect(t, dterm_ended_tab(&Dterm{exited = true}), "ended, still open in the app")
 	testing.expect(t, !dterm_ended_tab(&Dterm{exited = true, closed = true}), "closed by the person")
 	testing.expect(t, !dterm_ended_tab(&Dterm{running = true}), "running is counted on its own")
+}
+
+@(test)
+test_scratch_daemon_rests_and_socket_loss_detected :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// A scratch daemon in /tmp with no client ever connecting still rests after DAEMON_REST_SCRATCH_NO_CLIENT.
+	d: Daemon
+	d.sock_path = "/tmp/diri-scratch-rest/daemon.sock"
+	t0 := time.tick_now()
+	testing.expect(t, !daemon_rest_tick(&d, t0))
+	testing.expect(t, !daemon_rest_tick(&d, time.tick_add(t0, DAEMON_REST_AFTER)), "waits 60s before resting without a client")
+	testing.expect(t, daemon_rest_tick(&d, time.tick_add(t0, DAEMON_REST_SCRATCH_NO_CLIENT)), "scratch daemon exits instead of lingering forever")
+
+	// Socket inode check catches deleted or replaced sockets.
+	p := fmt.tprintf("/tmp/diri-sock-ino-%d", diri_getpid())
+	_ = os.write_entire_file(p, transmute([]u8)string("a"))
+	defer os.remove(p)
+	ino := daemon_sock_inode(p)
+	testing.expect(t, ino != 0 && daemon_sock_matches(p, ino))
+	// Replaced: the new file is made while the old one still exists, so it can't share its inode.
+	p2 := fmt.tprintf("%s.new", p)
+	_ = os.write_entire_file(p2, transmute([]u8)string("b"))
+	defer os.remove(p2)
+	_ = os.rename(p2, p)
+	testing.expect(t, daemon_sock_inode(p) != 0 && !daemon_sock_matches(p, ino), "replaced socket inode mismatch detected")
+	_ = os.remove(p)
+	testing.expect(t, !daemon_sock_matches(p, ino), "deleted socket detected")
 }

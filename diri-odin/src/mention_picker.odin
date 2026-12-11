@@ -65,7 +65,7 @@ draw_mention_autocomplete_popup :: proc(
 	st.open_sp.target = (st.open && st.candidate_count > 0) ? 1.0 : 0.0
 	anim = spring_step(&st.open_sp, dt, 0.14)
 	alpha := clamp(st.open_sp.value, 0.0, 1.0)
-	for i in 0 ..< MAX_MENTION_CANDIDATES do st.item_rects[i] = {}
+	for i in 0 ..< MENTION_POPUP_MAX do st.item_rects[i] = {}
 	if alpha < 0.02 || st.candidate_count <= 0 {
 		st.popup_rect = {}
 		return -1, anim
@@ -86,6 +86,7 @@ draw_mention_autocomplete_popup :: proc(
 		content_h += row_h
 	}
 	pop_w := clamp(anchor_r.w * 0.6, 260.0, 380.0)
+	if st.candidates[0].is_command do pop_w = clamp(anchor_r.w * 0.8, 300.0, 560.0) // room for the descriptions
 	pop_h := content_h + pad * 2.0
 	pop_r := Rect{anchor_r.x + 8.0, anchor_r.y - pop_h - 8.0, pop_w, pop_h}
 	sr := rect_scale_center(pop_r, 0.96 + 0.04 * alpha)
@@ -148,6 +149,16 @@ draw_mention_autocomplete_popup :: proc(
 			if len(dir) > 0 && ir.x + ir.w - 8.0 - dx > 24.0 {
 				draw_text_ellipsized(dl, dir, dx, ir, ir.x + ir.w - 8.0 - dx, 11.5, scol, .Regular)
 			}
+			continue
+		}
+		if c.is_command { // slash_menu.odin: "/name" and its one-line description
+			name := mention_candidate_handle(c)
+			nw := min(measure_text(name, 12.5, .Medium), ir.w * 0.6)
+			draw_text_ellipsized(dl, name, ir.x + 10.0, ir, nw + 1.0, 12.5, tcol, .Medium)
+			sub := mention_candidate_subtitle(c)
+			sx := ir.x + 10.0 + nw + 10.0
+			smax := max(0, (ir.x + ir.w - 10.0) - sx)
+			if smax > 20.0 && len(sub) > 0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
 			continue
 		}
 		lcol := agent_logo_tint(c.model.logo_id, th); lcol[3] *= alpha

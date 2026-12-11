@@ -1,0 +1,598 @@
+package diri
+
+// Shared Fluid Functionalism `AskUserQuestions` card (`preset=qa9aa`: pill shape, inline options
+// with automatic stacking when descriptions wrap, right-aligned numbered chips that morph into a
+// circular submit arrow on hover/keyboard focus, gliding Fluid_Hover pill, and minimal chrome).
+//
+// Used by every approval and question card above the composer:
+// - Tool approvals & computer-use browser approvals (approvals_ui.odin)
+// - Agent AskUserQuestion flows (ask_ui.odin)
+// - Outbound event reply approvals (events_view.odin)
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+FF_ASK_MAX_OPTS :: 9
+
+FF_Ask_Option :: struct {
+	title:       string,
+	description: string,
+	selected:    bool,
+}
+
+FF_Ask_Spec :: struct {
+	header:      string,          // quiet caption above the title (e.g. "Run a command", "Gmail read")
+	counter:     string,          // optional right-side progress/queue label ("1 of 3")
+	title:       string,          // primary prompt / question
+	detail:      string,          // optional body preview (Bash command, diff summary, reply draft)
+	detail_mono: bool,            // monospace detail (Bash commands)
+	detail_max:  int,             // max wrapped lines for detail (0 = default 5)
+	note:        string,          // optional secondary line under detail (agent reason)
+	note_max:    int,             // max wrapped lines for note (0 = default 2)
+	error_line:  string,          // optional error line (only for failed states, e.g. failed send)
+	options:     []FF_Ask_Option,
+	multi:       bool,            // multi-select: bordered/filled number pills, no hover arrow
+	can_dismiss: bool,            // top-right quiet × button
+	dismiss_tip: string,          // tooltip for × ("Dismiss" / "Deny")
+	show_back:   bool,
+	back_label:  string,
+	show_submit: bool,
+	submit_label: string,
+	submit_ready: bool,
+	submit_key:  string,          // e.g. "⌘↵"
+	compact:     bool,            // follows Size_Tier.Compact when true
+	hide_keys:   bool,            // digits would not pick here (composer has text, another card has the keys): no numbers
+}
+
+FF_Ask_Anim :: struct {
+	hover:     Fluid_Hover,
+	arrow_t:   [FF_ASK_MAX_OPTS]Spring, // 0 = digit, 1 = solid circular submit arrow
+	highlight: int,                      // keyboard-highlighted option index, -1 = none
+	last_hov:  int,                      // last pointer-hovered row (-1 = none)
+}
+
+FF_Ask_Hit :: struct {
+	card_r:    Rect,
+	opt_r:     [FF_ASK_MAX_OPTS]Rect,
+	opt_n:     int,
+	dismiss_r: Rect,
+	back_r:    Rect,
+	submit_r:  Rect,
+}
+
+ff_ask_anim_reset :: proc(a: ^FF_Ask_Anim) {
+	a.hover = {}
+	a.arrow_t = {}
+	a.highlight = -1
+	a.last_hov = -1
+}
+
+// ── Layout metrics (exact qa9aa pill geometry) ───────────────────────────────
+
+FF_ASK_CARD_RADIUS    :: f32(22.0) // matches composer pill card (draw_ff_input_message)
+FF_ASK_ROW_RADIUS     :: f32(18.0) // concentric with card radius + 8px inset
+FF_ASK_ROW_BLEED      :: f32(12.0) // -mx-3 inside px-5 -> 8px inset from card edge
+
+@(private = "file")
+ff_ask_pad_x :: proc(compact: bool) -> f32 {
+	return compact ? 16.0 : 20.0
+}
+
+@(private = "file")
+ff_ask_row_inset :: proc(compact: bool) -> f32 {
+	return compact ? 6.0 : 8.0
+}
+
+@(private = "file")
+ff_ask_title_pt :: proc(compact: bool) -> (pt, lh: f32) {
+	return compact ? 14.5 : 15.5, compact ? 20.0 : 22.0
+}
+
+@(private = "file")
+ff_ask_body_pt :: proc(compact: bool) -> f32 {
+	return compact ? 12.5 : 13.5
+}
+
+@(private = "file")
+ff_ask_cap_pt :: proc(compact: bool) -> f32 {
+	return compact ? 11.5 : 12.0
+}
+
+@(private = "file")
+ff_ask_chip_slot :: proc(compact: bool) -> f32 {
+	return compact ? 24.0 : 28.0
+}
+
+// Decides whether option rows stack (title above description) or stay inline (title + description
+// on one line, qa9aa default). If any option has a description that would not fit comfortably
+// alongside its title on one line, every row in the card switches to stacked for rhythm.
+@(private = "file")
+ff_ask_use_stacked :: proc(spec: ^FF_Ask_Spec, w: f32) -> bool {
+	px := ff_ask_pad_x(spec.compact)
+	slot := ff_ask_chip_slot(spec.compact)
+	avail := max(40.0, w - px * 2.0 - slot - 16.0)
+	bpt := ff_ask_body_pt(spec.compact)
+	for o in spec.options {
+		if len(o.description) == 0 do continue
+		tw := measure_text(o.title, bpt, .Regular)
+		dw := measure_text(o.description, bpt - 0.5, .Regular)
+		if tw + 8.0 + dw > avail do return true
+	}
+	return false
+}
+
+@(private = "file")
+ff_ask_opt_h :: proc(o: FF_Ask_Option, stacked, compact: bool, desc_w: f32) -> f32 {
+	if !stacked || len(o.description) == 0 {
+		return compact ? 34.0 : 40.0
+	}
+	n, _ := measure_text_wrapped(o.description, max(40.0, desc_w), compact ? 11.5 : 12.0, 16.0, .Regular)
+	lines := clamp(n, 1, 2)
+	return (compact ? 32.0 : 38.0) + f32(lines) * 16.0
+}
+
+@(private = "file")
+ff_ask_detail_h :: proc(spec: ^FF_Ask_Spec, iw: f32) -> f32 {
+	if len(spec.detail) == 0 do return 0
+	max_lines := spec.detail_max > 0 ? spec.detail_max : 5
+	style: Font_Style = spec.detail_mono ? .Mono : .Regular
+	pt: f32 = spec.detail_mono ? 12.5 : (spec.compact ? 12.5 : 13.0)
+	lh: f32 = spec.detail_mono ? 18.0 : 18.5
+	n, _ := measure_text_wrapped(spec.detail, max(40.0, iw), pt, lh, style)
+	return f32(clamp(n, 1, max_lines)) * lh
+}
+
+@(private = "file")
+ff_ask_note_h :: proc(spec: ^FF_Ask_Spec, iw: f32) -> f32 {
+	if len(spec.note) == 0 do return 0
+	max_lines := spec.note_max > 0 ? spec.note_max : 2
+	n, _ := measure_text_wrapped(spec.note, max(40.0, iw), 12.0, 17.0, .Regular)
+	return f32(clamp(n, 1, max_lines)) * 17.0
+}
+
+@(private = "file")
+ff_ask_has_header :: proc(spec: ^FF_Ask_Spec) -> bool {
+	return len(spec.header) > 0 || len(spec.counter) > 0 || spec.can_dismiss
+}
+
+@(private = "file")
+ff_ask_has_footer :: proc(spec: ^FF_Ask_Spec) -> bool {
+	return spec.show_back || spec.show_submit
+}
+
+ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
+	if spec == nil do return 0
+	px := ff_ask_pad_x(spec.compact)
+	iw := max(40.0, w - px * 2.0)
+	h: f32 = spec.compact ? 12.0 : 14.0
+
+	if ff_ask_has_header(spec) {
+		h += 18.0 + (spec.compact ? 4.0 : 6.0)
+	}
+	if len(spec.title) > 0 {
+		tpt, tlh := ff_ask_title_pt(spec.compact)
+		_, th := measure_text_wrapped(spec.title, iw, tpt, tlh, .Medium)
+		h += th
+	}
+	if len(spec.error_line) > 0 {
+		h += 4.0 + 17.0
+	}
+	if dh := ff_ask_detail_h(spec, iw); dh > 0 {
+		h += (len(spec.title) > 0 ? 6.0 : 0.0) + dh
+	}
+	if nh := ff_ask_note_h(spec, iw); nh > 0 {
+		h += 4.0 + nh
+	}
+
+	n := min(len(spec.options), FF_ASK_MAX_OPTS)
+	if n > 0 {
+		h += spec.compact ? 8.0 : 10.0
+		stacked := ff_ask_use_stacked(spec, w)
+		desc_w := max(40.0, iw - ff_ask_chip_slot(spec.compact) - 12.0)
+		for i in 0 ..< n {
+			h += ff_ask_opt_h(spec.options[i], stacked, spec.compact, desc_w)
+			if i + 1 < n do h += 2.0
+		}
+	}
+
+	if ff_ask_has_footer(spec) {
+		h += (spec.compact ? 8.0 : 10.0) + 32.0 + (spec.compact ? 10.0 : 12.0)
+	} else {
+		h += spec.compact ? 10.0 : 12.0
+	}
+	return h
+}
+
+// Draws the card surface (opaque elevated pill card matching composer) and returns the inner card rect.
+ff_ask_draw_surface :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
+	level := th.dark ? 2 : 3
+	s := surface_color(th, level)
+	bg := Color{s[0], s[1], s[2], 0.99}
+	if th.dark {
+		draw_shadow(dl, r, FF_ASK_CARD_RADIUS, 10.0, 2.0, Color{0, 0, 0, 0.12})
+	} else {
+		draw_shadow(dl, r, FF_ASK_CARD_RADIUS, 14.0, 3.0, Color{0, 0, 0, 0.045})
+		draw_shadow(dl, r, FF_ASK_CARD_RADIUS, 3.0, 1.0, Color{0, 0, 0, 0.025})
+	}
+	draw_rect(dl, r, bg, FF_ASK_CARD_RADIUS, th.border, 1.0)
+}
+
+// Draws a Fluid Functionalism AskUserQuestions (`qa9aa`) card at `r`.
+// Returns hit rects and whether any spring animation needs another frame.
+draw_ff_ask_card :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	spec: ^FF_Ask_Spec,
+	anim_st: ^FF_Ask_Anim,
+	th: ^Theme,
+	mx, my: f32,
+	blocked: bool,
+	dt: f32,
+	tip_base: int = 0,
+) -> (hit: FF_Ask_Hit, animating: bool) {
+	hit.card_r = r
+	ff_ask_draw_surface(dl, r, th)
+	old := clip_push(dl, r)
+	defer dl.clip = old
+
+	px := ff_ask_pad_x(spec.compact)
+	rin := ff_ask_row_inset(spec.compact)
+	x := r.x + px
+	iw := max(40.0, r.w - px * 2.0)
+	y := r.y + (spec.compact ? 12.0 : 14.0)
+	cap_pt := ff_ask_cap_pt(spec.compact)
+
+	// ── Header row: quiet caption · counter · dismiss × ──────────────────────
+	if ff_ask_has_header(spec) {
+		right := r.x + r.w - px
+		if spec.can_dismiss {
+			hit.dismiss_r = Rect{r.x + r.w - rin - 24.0, y - 3.0, 24.0, 24.0}
+			d_hov := !blocked && rect_contains(hit.dismiss_r, mx, my)
+			if d_hov do draw_rect(dl, hit.dismiss_r, th.hover_fill, 12.0)
+			draw_ui_icon(dl, .X_Close, hit.dismiss_r.x + 12.0, hit.dismiss_r.y + 12.0, 11.5, d_hov ? th.text : th.text_muted)
+			if len(spec.dismiss_tip) > 0 {
+				tip(hit.dismiss_r, spec.dismiss_tip, "Esc", tip_base + 19, blocked)
+			}
+			right = hit.dismiss_r.x - 8.0
+		}
+		if len(spec.counter) > 0 {
+			cw := measure_text(spec.counter, cap_pt, .Regular)
+			draw_text_ellipsized(dl, spec.counter, right - cw, Rect{right - cw, y, cw + 2.0, 18.0}, cw + 2.0, cap_pt, th.text_muted, .Regular)
+			right -= cw + 10.0
+		}
+		if len(spec.header) > 0 {
+			draw_text_ellipsized(dl, spec.header, x, Rect{x, y, max(0, right - x), 18.0}, max(0, right - x), cap_pt, th.text_muted, .Regular)
+		}
+		y += 18.0 + (spec.compact ? 4.0 : 6.0)
+	}
+
+	// ── Title (question / prompt) ────────────────────────────────────────────
+	if len(spec.title) > 0 {
+		tpt, tlh := ff_ask_title_pt(spec.compact)
+		th_h := draw_text_wrapped(dl, spec.title, x, y, iw, tpt, tlh, th.text, .Medium)
+		y += th_h
+	}
+
+	// ── Optional error line (only for exceptional failure states) ────────────
+	if len(spec.error_line) > 0 {
+		y += 4.0
+		err_col := rgba_hex(0xEF4444)
+		draw_text_ellipsized(dl, spec.error_line, x, Rect{x, y, iw, 17.0}, iw, 12.0, err_col, .Regular)
+		y += 17.0
+	}
+
+	// ── Optional detail block (command / file diff / draft preview) ──────────
+	if dh := ff_ask_detail_h(spec, iw); dh > 0 {
+		if len(spec.title) > 0 do y += 6.0
+		style: Font_Style = spec.detail_mono ? .Mono : .Regular
+		pt: f32 = spec.detail_mono ? 12.5 : (spec.compact ? 12.5 : 13.0)
+		lh: f32 = spec.detail_mono ? 18.0 : 18.5
+		dold := clip_push(dl, Rect{x, y, iw, dh})
+		dcol := spec.detail_mono ? th.text : th.text_secondary
+		_ = draw_text_wrapped(dl, spec.detail, x, y, iw, pt, lh, dcol, style)
+		dl.clip = dold
+		y += dh
+	}
+
+	// ── Optional secondary note (agent's own reason) ─────────────────────────
+	if nh := ff_ask_note_h(spec, iw); nh > 0 {
+		y += 4.0
+		nold := clip_push(dl, Rect{x, y, iw, nh})
+		_ = draw_text_wrapped(dl, spec.note, x, y, iw, 12.0, 17.0, th.text_muted, .Regular)
+		dl.clip = nold
+		y += nh
+	}
+
+	// ── Option rows with Fluid_Hover + right-side chip/arrow morph ───────────
+	n := min(len(spec.options), FF_ASK_MAX_OPTS)
+	hit.opt_n = n
+	if n > 0 {
+		y += spec.compact ? 8.0 : 10.0
+		stacked := ff_ask_use_stacked(spec, r.w)
+		slot := ff_ask_chip_slot(spec.compact)
+		bpt := ff_ask_body_pt(spec.compact)
+		desc_w := max(40.0, iw - slot - 12.0)
+
+		// Precompute row rects so Fluid_Hover targets the active row before rows draw.
+		hov_idx := -1
+		ry := y
+		for i in 0 ..< n {
+			rh := ff_ask_opt_h(spec.options[i], stacked, spec.compact, desc_w)
+			row := Rect{r.x + rin, ry, max(40.0, r.w - rin * 2.0), rh}
+			hit.opt_r[i] = row
+			if !blocked && rect_contains(row, mx, my) do hov_idx = i
+			ry += rh + 2.0
+		}
+
+		// Unified active index: mouse hover takes precedence while pointer is on a row,
+		// otherwise keyboard highlight drives the exact same gliding pill and arrow.
+		active_idx := hov_idx
+		if anim_st != nil {
+			if hov_idx >= 0 {
+				if hov_idx != anim_st.last_hov do anim_st.highlight = -1 // pointer moved to a row
+			} else if anim_st.highlight >= 0 && anim_st.highlight < n {
+				active_idx = anim_st.highlight
+			}
+			anim_st.last_hov = hov_idx
+
+			if active_idx >= 0 {
+				fluid_hover_target(&anim_st.hover, hit.opt_r[active_idx], true)
+			} else {
+				fluid_hover_target(&anim_st.hover, {}, false)
+			}
+			step_dt := clamp(dt, 0.001, 0.05)
+			animating |= fluid_hover_step(&anim_st.hover, step_dt)
+			// Draw single gliding hover pill under selected pills and row content.
+			rad := min(FF_ASK_ROW_RADIUS, anim_st.hover.h.value * 0.5)
+			draw_fluid_hover(dl, &anim_st.hover, th.hover_fill, rad)
+		} else if active_idx >= 0 {
+			row := hit.opt_r[active_idx]
+			draw_rect(dl, row, th.hover_fill, min(FF_ASK_ROW_RADIUS, row.h * 0.5))
+		}
+
+		// Draw each option row.
+		text_pad_l := px - rin // keeps option text optically flush with card title!
+		for i in 0 ..< n {
+			o := spec.options[i]
+			row := hit.opt_r[i]
+			is_active := active_idx == i
+			rad := min(FF_ASK_ROW_RADIUS, row.h * 0.5)
+
+			if o.selected {
+				draw_rect(dl, row, th.active_fill, rad)
+			}
+
+			// Single-select hover/focus arrow spring (0 = digit, 1 = solid circular arrow).
+			arrow_v: f32 = 0.0
+			if !spec.multi {
+				target: f32 = is_active ? 1.0 : 0.0
+				if anim_st != nil {
+					anim_st.arrow_t[i].target = target
+					animating |= spring_step(&anim_st.arrow_t[i], clamp(dt, 0.001, 0.05), 0.14)
+					arrow_v = clamp(anim_st.arrow_t[i].value, 0.0, 1.0)
+				} else {
+					arrow_v = target
+				}
+			}
+
+			// Right-side chip slot (28x28 default, 24x24 compact).
+			// Centered cleanly inside single-line and 2-line stacked pills so concentric spacing
+			// matches top, bottom, and right edges evenly.
+			chip_pad_r: f32 = (stacked && len(o.description) > 0) ? 10.0 : 6.0
+			chip_x := row.x + row.w - chip_pad_r - slot
+			chip_cy := row.y + row.h * 0.5
+			chip_r := Rect{chip_x, chip_cy - slot * 0.5, slot, slot}
+
+			// Option text body.
+			tx := row.x + text_pad_l
+			max_tw := max(20.0, chip_r.x - 10.0 - tx)
+			fg := (o.selected || is_active) ? th.text : th.text_secondary
+
+			if stacked && len(o.description) > 0 {
+				line1 := Rect{tx, row.y + (spec.compact ? 7.0 : 9.0), max_tw, 20.0}
+				draw_text_ellipsized(dl, o.title, tx, line1, max_tw, bpt, fg, .Regular)
+				dy := line1.y + 19.0
+				dh := max(16.0, row.y + row.h - dy - 6.0)
+				dold := clip_push(dl, Rect{tx, dy, max_tw, dh})
+				_ = draw_text_wrapped(dl, o.description, tx, dy, max_tw, spec.compact ? 11.5 : 12.0, 16.0, th.text_muted, .Regular)
+				dl.clip = dold
+			} else {
+				tw := measure_text(o.title, bpt, .Regular)
+				if len(o.description) > 0 && tw + 16.0 < max_tw {
+					draw_text_ellipsized(dl, o.title, tx, row, min(tw + 2.0, max_tw), bpt, fg, .Regular)
+					dx := tx + tw + 8.0
+					rem := max(0.0, tx + max_tw - dx)
+					if rem > 16.0 {
+						draw_text_ellipsized(dl, o.description, dx, row, rem, bpt - 0.5, th.text_muted, .Regular)
+					}
+				} else {
+					draw_text_ellipsized(dl, o.title, tx, row, max_tw, bpt, fg, .Regular)
+				}
+			}
+
+			// Right-side numbered chip (1..9) + single-select circular submit arrow overlay.
+			num_s := fmt.tprintf("%d", i + 1)
+			if spec.multi {
+				bsz: f32 = spec.compact ? 18.0 : 20.0
+				br := Rect{chip_r.x + (slot - bsz) * 0.5, chip_r.y + (slot - bsz) * 0.5, bsz, bsz}
+				if o.selected {
+					draw_rect(dl, br, th.primary_bg, bsz * 0.5)
+					if spec.hide_keys do draw_ui_icon(dl, .Check, br.x + br.w * 0.5, br.y + br.h * 0.5, 11.0, th.primary_fg)
+					else do draw_text_center(dl, num_s, br, 11.0, th.primary_fg, .Regular)
+				} else {
+					draw_rect(dl, br, Color{0, 0, 0, 0}, bsz * 0.5, th.border_strong, 1.0)
+					if !spec.hide_keys do draw_text_center(dl, num_s, br, 11.0, th.text_muted, .Regular)
+				}
+			} else {
+				// Quiet muted number at rest (no heavy outline box), fading out as arrow scales in.
+				num_alpha := 1.0 - arrow_v
+				if num_alpha > 0.02 && !spec.hide_keys {
+					ncol := o.selected ? th.text : th.text_muted
+					ncol[3] *= num_alpha
+					draw_text_center(dl, num_s, chip_r, 11.5, ncol, .Regular)
+				}
+				if arrow_v > 0.02 {
+					sc := 0.6 + 0.4 * arrow_v
+					ar := rect_scale_center(chip_r, sc)
+					abg := Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], th.primary_bg[3] * arrow_v}
+					afg := Color{th.primary_fg[0], th.primary_fg[1], th.primary_fg[2], th.primary_fg[3] * arrow_v}
+					draw_rect(dl, ar, abg, ar.h * 0.5)
+					draw_ui_icon(dl, .Arrow_Right, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5, (spec.compact ? 11.5 : 13.0) * sc, afg)
+				}
+			}
+		}
+		y = ry - 2.0
+	}
+
+	// ── Footer (only when Back or multi-select Continue/Finish is needed) ────
+	if ff_ask_has_footer(spec) {
+		fy := y + (spec.compact ? 8.0 : 10.0)
+		bh: f32 = 30.0
+		if spec.show_back {
+			blbl := len(spec.back_label) > 0 ? spec.back_label : "Back"
+			bw := max(68.0, measure_text(blbl, 12.5, .Regular) + 32.0)
+			hit.back_r = Rect{r.x + rin, fy, bw, bh}
+			bhov := !blocked && rect_contains(hit.back_r, mx, my)
+			if bhov do draw_rect(dl, hit.back_r, th.hover_fill, bh * 0.5)
+			col := bhov ? th.text : th.text_secondary
+			draw_ui_icon(dl, .Arrow_Left, hit.back_r.x + 14.0, hit.back_r.y + bh * 0.5, 11.5, col)
+			draw_text_centered_y(dl, blbl, hit.back_r.x + 24.0, hit.back_r, 12.5, col, .Regular)
+		}
+		if spec.show_submit {
+			slbl := len(spec.submit_label) > 0 ? spec.submit_label : "Continue"
+			key_w: f32 = len(spec.submit_key) > 0 ? (measure_text(spec.submit_key, 10.5, .Regular) + 14.0) : 0.0
+			sw := max(82.0, measure_text(slbl, 12.5, .Regular) + 28.0 + key_w)
+			hit.submit_r = Rect{r.x + r.w - rin - sw, fy, sw, bh}
+			shov := spec.submit_ready && !blocked && rect_contains(hit.submit_r, mx, my)
+			if spec.submit_ready {
+				fill := th.primary_bg
+				if shov do fill[3] *= 0.90
+				draw_rect(dl, hit.submit_r, fill, bh * 0.5)
+				fg := th.primary_fg
+				tx := hit.submit_r.x + 14.0
+				draw_text_centered_y(dl, slbl, tx, hit.submit_r, 12.5, fg, .Regular)
+				if len(spec.submit_key) > 0 {
+					kr := Rect{hit.submit_r.x + hit.submit_r.w - key_w - 6.0, hit.submit_r.y + (bh - 18.0) * 0.5, key_w, 18.0}
+					kbg := Color{fg[0], fg[1], fg[2], 0.16}
+					draw_rect(dl, kr, kbg, 5.0)
+					draw_text_center(dl, spec.submit_key, kr, 10.5, fg, .Regular)
+				}
+			} else {
+				draw_rect(dl, hit.submit_r, th.hover_fill, bh * 0.5, th.border, 1.0)
+				tx := hit.submit_r.x + 14.0
+				draw_text_centered_y(dl, slbl, tx, hit.submit_r, 12.5, th.text_muted, .Regular)
+				if len(spec.submit_key) > 0 {
+					kr := Rect{hit.submit_r.x + hit.submit_r.w - key_w - 6.0, hit.submit_r.y + (bh - 18.0) * 0.5, key_w, 18.0}
+					draw_rect(dl, kr, Color{0, 0, 0, 0}, 5.0, th.border, 1.0)
+					draw_text_center(dl, spec.submit_key, kr, 10.5, th.text_muted, .Regular)
+				}
+			}
+		}
+	}
+	return
+}
+
+// Moves keyboard highlight up/down across `n` options.
+ff_ask_move_highlight :: proc(a: ^FF_Ask_Anim, n: int, down: bool) {
+	if n <= 0 do return
+	if a.highlight < 0 {
+		a.highlight = down ? 0 : n - 1
+	} else {
+		a.highlight = (a.highlight + (down ? 1 : n - 1)) % n
+	}
+}
+
+// Extracts a 0-based option index from a single-character digit Text event ('1'..'9').
+ff_ask_digit_from_text :: proc(ev: Event) -> (idx: int, ok: bool) {
+	if ev.kind != .Text || ev.text_len != 1 do return -1, false
+	c := ev.text[0]
+	if c < '1' || c > '9' do return -1, false
+	return int(c - '1'), true
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	opts := [3]FF_Ask_Option{
+		{title = "Allow once"},
+		{title = "Always allow git status …"},
+		{title = "Deny"},
+	}
+	spec := FF_Ask_Spec{
+		header  = "Run a command",
+		title   = "git status --short",
+		options = opts[:],
+	}
+	h := ff_ask_card_height(&spec, 520)
+	testing.expect(t, h > 160 && h < 260, fmt.tprintf("unexpected height %f", h))
+
+	// Adding a footer grows the card by the footer height + gap.
+	spec_f := spec
+	spec_f.show_submit = true
+	hf := ff_ask_card_height(&spec_f, 520)
+	testing.expect(t, hf > h + 30.0)
+
+	// Long descriptions switch from inline to stacked layout automatically.
+	long_opts := [2]FF_Ask_Option{
+		{title = "Allow all reads (Recommended)", description = "ALLOW_ONCE for the search plus reading the oldest unread Olivia thread"},
+		{title = "Deny", description = "Don't read Gmail"},
+	}
+	spec_l := FF_Ask_Spec{header = "Gmail read", title = "Allow these reads?", options = long_opts[:]}
+	testing.expect(t, ff_ask_use_stacked(&spec_l, 520))
+	testing.expect(t, !ff_ask_use_stacked(&spec, 520))
+
+	// Keyboard highlight wraps cleanly up and down.
+	anim: FF_Ask_Anim
+	ff_ask_anim_reset(&anim)
+	ff_ask_move_highlight(&anim, 3, true)
+	testing.expect_value(t, anim.highlight, 0)
+	ff_ask_move_highlight(&anim, 3, true)
+	testing.expect_value(t, anim.highlight, 1)
+	ff_ask_move_highlight(&anim, 3, false)
+	testing.expect_value(t, anim.highlight, 0)
+	ff_ask_move_highlight(&anim, 3, false)
+	testing.expect_value(t, anim.highlight, 2)
+
+	// Digit extraction from Text events (macOS IME sends Text, not Key_Down, for '1'..'9').
+	ev := Event{kind = .Text, text_len = 1}
+	ev.text[0] = '2'
+	idx, ok := ff_ask_digit_from_text(ev)
+	testing.expect(t, ok && idx == 1)
+	ev.text[0] = 'a'
+	_, ok2 := ff_ask_digit_from_text(ev)
+	testing.expect(t, !ok2)
+
+	// Tool approval card keyboard navigation: Up/Down highlight and macOS Text digit pick.
+	app := new(App_State)
+	defer free(app)
+	app.client.has_state = true
+	app.active_agent = 0
+	peer := ac_connect(&app.client) // answer_cards_tests.odin: the card hides once its answer is sent
+	defer ac_disconnect(&app.client, peer)
+	th := Store_Thread{id = strings.clone("t-appr")}
+	defer store_thread_destroy(&th)
+	append(&th.tool_approvals, Tool_Approval{
+		id = strings.clone("ta-1"), tool = strings.clone("Bash"),
+		title = strings.clone("Run a command"), detail = strings.clone("git status"),
+		rule_label = strings.clone("Always allow git status …"),
+	})
+	append(&app.client.state.threads, th)
+	defer delete(app.client.state.threads)
+	g_perm_ui.sent_len = 0
+	g_perm_ui.bound_len = 0
+	testing.expect(t, approval_ui_handle_key(app, Event{kind = .Key_Down, key = .Down}))
+	testing.expect_value(t, g_perm_ui.card_anim.highlight, 0)
+	testing.expect(t, approval_ui_handle_key(app, Event{kind = .Key_Down, key = .Down}))
+	testing.expect_value(t, g_perm_ui.card_anim.highlight, 1)
+	// Digit '2' via .Text picks "Always allow..." and records sent id.
+	ev.text[0] = '2'
+	testing.expect(t, ask_ui_handle_text(app, ev)) // the approval owns the keys (ask_keys_owner)
+	testing.expect_value(t, string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]), "ta-1")
+	testing.expect(t, strings.contains(ac_drain(peer), `"decision":"always"`))
+	g_perm_ui.sent_len = 0
+	g_perm_ui.bound_len = 0
+	ff_ask_anim_reset(&g_perm_ui.card_anim)
+}

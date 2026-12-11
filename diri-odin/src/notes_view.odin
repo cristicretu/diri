@@ -5,24 +5,92 @@ import "core:math"
 import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// NATIVE METAL BLOCK NOTES EDITOR UI (1-to-1 Notion Editorial Canvas)
+// NATIVE METAL BLOCK NOTES EDITOR UI (Fluid Functionalism Typography)
 //
 // Pure Odin + Direct Metal (0 WebView, 0 per-frame heap allocations, 120fps):
-//   - Centered 720pt Notion editorial column + subtle Fluid Functionalism toolbar
-//   - Live editable 30pt Page Title + emoji icon
-//   - All 14 Notion block types with rich inline Markdown, 2D LaTeX, syntax code,
+//   - Centered editorial column following fluidfunctionalism.com/docs/typography:
+//     5 roles (Display 28/34, Title 16/22, Subtitle 14/20, Body 13/20, Caption 12/16),
+//     compact step (24/30, 15/20, 13/18, 12/18, 11/14), 3 weights (Regular/Semibold/Bold),
+//     2 solid text colors (foreground & muted), space only above blocks, tabular tables
+//   - All 14 block types with inline Markdown, 2D LaTeX, syntax code,
 //     interactive Todo checkboxes, collapsible Toggles, Callouts, and Pipe Tables
-//   - Left-margin hover handles (`+` insert/slash & `⋮⋮` drag-to-reorder)
-//   - Filterable `/` Slash Command Menu (Basic blocks, Lists & Tasks, Media & Advanced)
+//   - Left-margin hover drag grip, block selection, and `/` Slash Command Menu
 //   - Live Markdown shortcuts (`# `, `- `, `[] `, `> `, ```, `---`, `$$`, `/callout `)
-//   - Debounced atomic auto-save (0.6s) + live external reload on Agent MCP edits
+//   - Debounced atomic auto-save + live external reload on Agent MCP edits
 // ═════════════════════════════════════════════════════════════════════════════
 
 MAX_NOTE_SESSIONS :: 16
 
 NOTE_UNTITLED :: "Untitled note"
-NOTE_TITLE_PT :: f32(24.0)
-NOTE_TITLE_LH :: f32(32.0)
+
+// Fluid Functionalism .typeset / .typeset-compact metrics (fluidfunctionalism.com/docs/typography).
+// Every size, leading, and vertical gap is a whole pixel; space only goes above blocks.
+Note_Typeset :: struct {
+	display_pt,  display_lh:  f32, // Page title & H1 (Bold)
+	title_pt,    title_lh:    f32, // H2 (Semibold)
+	subtitle_pt, subtitle_lh: f32, // H3 (Semibold)
+	body_pt,     body_lh:     f32, // Paragraphs, lists, to-dos, quotes, tables (Regular)
+	caption_pt,  caption_lh:  f32, // Code blocks, inline code, kbd, captions (Regular / Mono)
+
+	space_section:    f32, // Above H1 / H2
+	space_subsection: f32, // Above H3
+	space_heading:    f32, // Below Display / Title / Subtitle (and above caption)
+	space_block:      f32, // Between body blocks
+	space_item:       f32, // Between list / to-do items
+	space_rule:       f32, // Above and below a Divider (hr)
+
+	indent:       f32, // First-level list / to-do text inset
+	sub_indent:   f32, // Additional inset per nested list level
+	check_sz:     f32, // To-do checkbox box size
+	check_radius: f32, // To-do checkbox corner radius
+	check_gap:    f32, // Gap between checkbox and text
+}
+
+note_is_compact :: proc(sm: Size_Metrics) -> bool {
+	return sm.control_h <= 30.0
+}
+
+note_typeset :: proc(compact: bool) -> Note_Typeset {
+	if compact {
+		return Note_Typeset{
+			display_pt = 24.0, display_lh = 30.0,
+			title_pt = 15.0, title_lh = 20.0,
+			subtitle_pt = 13.0, subtitle_lh = 18.0,
+			body_pt = 12.0, body_lh = 18.0,
+			caption_pt = 11.0, caption_lh = 14.0,
+			space_section = 16.0, space_subsection = 12.0, space_heading = 4.0,
+			space_block = 8.0, space_item = 4.0, space_rule = 16.0,
+			indent = 18.0, sub_indent = 16.0,
+			check_sz = 14.0, check_radius = 4.0, check_gap = 4.0,
+		}
+	}
+	return Note_Typeset{
+		display_pt = 28.0, display_lh = 34.0,
+		title_pt = 16.0, title_lh = 22.0,
+		subtitle_pt = 14.0, subtitle_lh = 20.0,
+		body_pt = 13.0, body_lh = 20.0,
+		caption_pt = 12.0, caption_lh = 16.0,
+		space_section = 24.0, space_subsection = 20.0, space_heading = 8.0,
+		space_block = 12.0, space_item = 4.0, space_rule = 24.0,
+		indent = 24.0, sub_indent = 20.0,
+		check_sz = 16.0, check_radius = 5.0, check_gap = 8.0,
+	}
+}
+
+note_typeset_from_sm :: proc(sm: Size_Metrics) -> Note_Typeset {
+	return note_typeset(note_is_compact(sm))
+}
+
+// The second of the two text colors (foreground = th.text, muted = 65% foreground over canvas).
+// Solid opaque color (never a translucent text opacity step), calibrated to work on every theme.
+note_muted_color :: proc(th: ^Theme) -> Color {
+	return mix_rgb(th.text, surface_color(th, 1), 0.35, 1.0)
+}
+
+// Fluid Functionalism .typeset border token: color-mix(in oklab, foreground 14%, transparent).
+note_border_color :: proc(th: ^Theme) -> Color {
+	return Color{th.text[0], th.text[1], th.text[2], 0.14}
+}
 
 // True for an empty title or any spelling of the placeholder ("Untitled Note", "Untitled").
 note_title_is_default :: proc(t: string) -> bool {
@@ -126,6 +194,7 @@ Note_Editor_State :: struct {
 	export_flash:         f32,
 	content_x:            f32,
 	content_w:            f32,
+	last_compact:         bool,
 	disk_stamp:           u64, // note_doc_stamp at the last external-change check
 	blk:                  Note_Block_Ui, // block selection, marquee, group drag, undo (notes_blocks.odin)
 }
@@ -450,7 +519,7 @@ note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> b
 			item.kind,
 			text = starter_text,
 			lang = (item.kind == .Code_Block) ? "text" : "",
-			icon = (item.kind == .Callout) ? "💡" : "",
+			icon = "",
 		)
 		if item.kind == .Toggle {
 			ed.doc.blocks[target_idx].collapsed = false
@@ -461,10 +530,6 @@ note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> b
 		if item.kind == .Code_Block && len(b.lang) == 0 {
 			delete(b.lang)
 			b.lang = strings.clone("text")
-		}
-		if item.kind == .Callout && len(b.icon) == 0 {
-			delete(b.icon)
-			b.icon = strings.clone("💡")
 		}
 		if item.kind == .Toggle {
 			b.collapsed = false
@@ -608,18 +673,19 @@ note_wrap_lines_with_trailing :: proc(text: string, max_w, size_pt: f32, style: 
 }
 
 note_block_typography :: proc(kind: Note_Block_Kind, sm: Size_Metrics) -> (size_pt, line_h: f32, style: Font_Style) {
+	ts := note_typeset_from_sm(sm)
 	switch kind {
-	case .Heading_1:     return 24.0, 32.0, .Semibold
-	case .Heading_2:     return 19.5, 27.0, .Semibold
-	case .Heading_3:     return 16.0, 23.0, .Medium
-	case .Code_Block:    return 12.5, 19.0, .Mono
-	case .Table:         return 12.5, 19.0, .Mono
-	case .Math_Equation: return 12.5, 19.0, .Mono
-	case .Quote:         return sm.body_pt + 1.0, 22.5, .Italic
-	case .Paragraph, .Bulleted_List, .Numbered_List, .Todo_Item, .Toggle, .Callout, .Divider:
-		return sm.body_pt + 1.0, 22.5, .Regular
+	case .Heading_1:     return ts.display_pt, ts.display_lh, .Bold
+	case .Heading_2:     return ts.title_pt, ts.title_lh, .Semibold
+	case .Heading_3:     return ts.subtitle_pt, ts.subtitle_lh, .Semibold
+	case .Code_Block:    return ts.caption_pt, ts.caption_lh, .Mono
+	case .Table:         return ts.caption_pt, ts.caption_lh, .Mono
+	case .Math_Equation: return ts.caption_pt, ts.caption_lh, .Mono
+	case .Toggle:        return ts.body_pt, ts.body_lh, .Semibold
+	case .Quote, .Paragraph, .Bulleted_List, .Numbered_List, .Todo_Item, .Callout, .Divider:
+		return ts.body_pt, ts.body_lh, .Regular
 	}
-	return sm.body_pt + 1.0, 22.5, .Regular
+	return ts.body_pt, ts.body_lh, .Regular
 }
 
 @(private = "file")
@@ -764,7 +830,8 @@ note_editor_handle_event :: proc(
 			// Place caret at clicked X position
 			rel_x := ev.x - ed.title_r.x
 			if rel_x >= 0 {
-				pos := words_byte_for_x(field_str(&ed.title_field), rel_x, NOTE_TITLE_PT, .Semibold)
+				ts := note_typeset(ed.last_compact)
+				pos := words_byte_for_x(field_str(&ed.title_field), rel_x, ts.display_pt, .Bold)
 				field_move_cursor(&ed.title_field, pos, false)
 			}
 			return true, false
@@ -855,16 +922,20 @@ note_editor_handle_event :: proc(
 				note_focus_block(ed, i, false, -1)
 				// Approximate horizontal caret placement for single-line text blocks
 				if b.kind != .Code_Block && b.kind != .Table && b.kind != .Math_Equation && b.kind != .Divider {
-					sm_def := size_metrics(.Default)
-					pt, _, st := note_block_typography(b.kind, sm_def)
-					indent_px := f32(clamp(b.indent, 0, 4)) * 22.0
-					left_pad: f32 = 4.0
-					if b.kind == .Bulleted_List || b.kind == .Numbered_List || b.kind == .Todo_Item || b.kind == .Toggle {
-						left_pad = 24.0 + indent_px
+					sm_cur := size_metrics(ed.last_compact ? .Compact : .Default)
+					ts := note_typeset(ed.last_compact)
+					pt, _, st := note_block_typography(b.kind, sm_cur)
+					indent_px := f32(clamp(b.indent, 0, 4)) * ts.sub_indent
+					left_pad: f32 = 0.0
+					if b.kind == .Bulleted_List || b.kind == .Numbered_List || b.kind == .Todo_Item {
+						left_pad = ts.indent + indent_px
+					} else if b.kind == .Toggle {
+						left_pad = ts.indent
 					} else if b.kind == .Quote {
-						left_pad = 16.0
+						left_pad = ts.body_pt
 					} else if b.kind == .Callout {
-						left_pad = 40.0
+						has_icon := len(b.icon) > 0 && b.icon != "💡"
+						left_pad = has_icon ? 36.0 : 12.0
 					}
 					rel_x := ev.x - (ed.geom[i].block.x + left_pad)
 					if rel_x >= 0 && strings.index_byte(b.text, '\n') < 0 {
@@ -979,10 +1050,6 @@ note_editor_handle_event :: proc(
 							if len(lang) > 0 {
 								delete(b.lang)
 								b.lang = strings.clone(lang)
-							}
-							if k == .Callout && len(b.icon) == 0 {
-								delete(b.icon)
-								b.icon = strings.clone("💡")
 							}
 							note_set_field_text(&ed.active_field, rest, true)
 							note_commit_active_field(ed)
@@ -1371,10 +1438,6 @@ note_editor_handle_event :: proc(
 						delete(cur_b.lang)
 						cur_b.lang = strings.clone(lang)
 					}
-					if k == .Callout && len(cur_b.icon) == 0 {
-						delete(cur_b.icon)
-						cur_b.icon = strings.clone("💡")
-					}
 					if k == .Toggle {
 						cur_b.collapsed = false
 					}
@@ -1435,7 +1498,7 @@ draw_note_editable_field :: proc(
 	}
 
 	if len(txt) == 0 && len(marked) == 0 && len(placeholder) > 0 {
-		draw_text_ellipsized(dl, placeholder, x, Rect{x, y, max_w, line_h}, max_w, size_pt, th.text_muted, style)
+		draw_text_ellipsized(dl, placeholder, x, Rect{x, y, max_w, line_h}, max_w, size_pt, note_muted_color(th), style)
 	}
 
 	for i in 0 ..< n {
@@ -1495,6 +1558,7 @@ draw_note_rich_text :: proc(
 	col: Color,
 	th: ^Theme,
 	strike: bool = false,
+	caption_pt: f32 = 12.0,
 ) -> f32 {
 	if len(text) == 0 do return line_h
 	wdoc: Words_Doc
@@ -1502,30 +1566,68 @@ draw_note_rich_text :: proc(
 	base_flags: Words_Inline_Flags = strike ? {.Strike} : {}
 	words_parse_inline_into(&wdoc, text, base_flags)
 	if len(wdoc.spans) == 0 do return line_h
-	return words_layout_or_draw_spans(dl, wdoc.spans[:], x, y, max_w, size_pt, line_h, style, col, th)
+	return words_layout_or_draw_spans(
+		dl, wdoc.spans[:], x, y, max_w, size_pt, line_h, style, col, th,
+		typeset = true, caption_pt = caption_pt,
+	)
 }
 
-// ── Block Renderer (All 14 Notion Block Types) ───────────────────────────────
-
-note_block_top_gap :: proc(k: Note_Block_Kind, idx: int) -> f32 {
-	if idx == 0 do return 0
-	#partial switch k {
-	case .Heading_1: return 14.0
-	case .Heading_2: return 10.0
-	case .Heading_3: return 6.0
-	case .Code_Block, .Table, .Math_Equation, .Callout: return 6.0
-	case .Divider: return 4.0
+// Ordered list marker matching Fluid Functionalism .typeset ol nesting:
+// level 0 = decimal (1.), level 1 = lower-alpha (a.), level 2 = lower-roman (i.), cycling.
+note_ordered_marker :: proc(buf: []u8, num, indent: int) -> string {
+	n := max(1, num)
+	switch clamp(indent, 0, 4) % 3 {
+	case 0:
+		return fmt.bprintf(buf, "%d.", n)
+	case 1:
+		v := n - 1
+		if v < 26 {
+			return fmt.bprintf(buf, "%c.", u8('a' + v))
+		}
+		hi := (v / 26) - 1
+		lo := v % 26
+		if hi < 26 {
+			return fmt.bprintf(buf, "%c%c.", u8('a' + hi), u8('a' + lo))
+		}
+		return fmt.bprintf(buf, "%d.", n)
+	case 2:
+		if n <= 39 {
+			rom_tens := [4]string{"", "x", "xx", "xxx"}
+			rom_ones := [10]string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}
+			return fmt.bprintf(buf, "%s%s.", rom_tens[n / 10], rom_ones[n % 10])
+		}
+		return fmt.bprintf(buf, "%d.", n)
 	}
-	return 2.0
+	return fmt.bprintf(buf, "%d.", n)
 }
 
-note_block_bottom_gap :: proc(k: Note_Block_Kind) -> f32 {
-	#partial switch k {
-	case .Heading_1, .Heading_2: return 4.0
-	case .Code_Block, .Table, .Math_Equation, .Callout: return 6.0
-	case .Divider: return 4.0
+// ── Block Renderer (All 14 Block Types, Fluid Functionalism .typeset) ────────
+
+// Space only goes above a block (zero bottom margin), matching .typeset CSS cascade 1-to-1.
+note_is_list_kind :: proc(k: Note_Block_Kind) -> bool {
+	return k == .Bulleted_List || k == .Numbered_List || k == .Todo_Item
+}
+
+note_block_gap_before :: proc(
+	prev_kind: Note_Block_Kind,
+	has_prev: bool,
+	kind: Note_Block_Kind,
+	ts: Note_Typeset,
+	prev_indent: int = 0,
+	indent: int = 0,
+) -> f32 {
+	if kind == .Divider do return ts.space_rule
+	if !has_prev do return ts.space_heading // immediately below the Display page title (h1)
+	if prev_kind == .Divider do return ts.space_rule
+	if prev_kind == .Heading_1 || prev_kind == .Heading_2 || prev_kind == .Heading_3 {
+		return ts.space_heading
 	}
-	return 3.0
+	if note_is_list_kind(kind) && note_is_list_kind(prev_kind) && (prev_kind == kind || indent > 0 || prev_indent > 0) {
+		return ts.space_item
+	}
+	if kind == .Heading_1 || kind == .Heading_2 do return ts.space_section
+	if kind == .Heading_3 do return ts.space_subsection
+	return ts.space_block
 }
 
 // Measures or draws a single block at `(col_x, y)` with width `col_w`, returning rendered height.
@@ -1544,279 +1646,293 @@ draw_or_measure_note_block :: proc(
 	out_ime_rect: ^[4]f32,
 ) -> f32 {
 	b := &ed.doc.blocks[idx]
+	ts := note_typeset_from_sm(sm)
+	fg := th.text
+	muted := note_muted_color(th)
+	bdr_col := note_border_color(th)
+	tint_bg := Color{fg[0], fg[1], fg[2], 0.07}
 	is_active := focused && !ed.editing_title && ed.active_block_idx == idx
 	is_active_main := is_active && !ed.editing_detail
 	is_active_detail := is_active && ed.editing_detail
 	pt, lh, fstyle := note_block_typography(b.kind, sm)
-	indent_px := f32(clamp(b.indent, 0, 4)) * 22.0
+	indent_lvl := clamp(b.indent, 0, 4)
+	indent_px := f32(indent_lvl) * ts.sub_indent
 	dim_drag := ed.drag_active && idx >= ed.blk.drag_lo && idx <= ed.blk.drag_hi
-	txt_col := dim_drag ? th.text_muted : th.text
+	heading_col := dim_drag ? muted : fg
+	body_col := muted
 
 	switch b.kind {
 	case .Paragraph, .Heading_1, .Heading_2, .Heading_3:
+		is_heading := b.kind != .Paragraph
+		txt_col := is_heading ? heading_col : body_col
 		ph := ""
 		if b.kind == .Paragraph && is_active_main && len(ed.doc.blocks) == 1 do ph = "Type / for blocks"
 		else if b.kind == .Heading_1 do ph = "Heading 1"
 		else if b.kind == .Heading_2 do ph = "Heading 2"
 		else if b.kind == .Heading_3 do ph = "Heading 3"
 
+		tw := max(40.0, col_w)
 		if is_active_main {
-			return draw_note_editable_field(dl, &ed.active_field, col_x + 4.0, y, max(40.0, col_w - 8.0), pt, lh, fstyle, txt_col, ph, th, true, out_ime_rect)
+			return draw_note_editable_field(dl, &ed.active_field, col_x, y, tw, pt, lh, fstyle, txt_col, ph, th, true, out_ime_rect)
 		}
 		if len(b.text) == 0 {
 			if dl != nil && len(ph) > 0 {
-				draw_text_ellipsized(dl, ph, col_x + 4.0, Rect{col_x + 4.0, y, max(40.0, col_w - 8.0), lh}, max(40.0, col_w - 8.0), pt, th.text_muted, fstyle)
+				draw_text_ellipsized(dl, ph, col_x, Rect{col_x, y, tw, lh}, tw, pt, muted, fstyle)
 			}
 			return lh
 		}
-		return draw_note_rich_text(dl, b.text, col_x + 4.0, y, max(40.0, col_w - 8.0), pt, lh, fstyle, txt_col, th)
+		return draw_note_rich_text(dl, b.text, col_x, y, tw, pt, lh, fstyle, txt_col, th, caption_pt = ts.caption_pt)
 
 	case .Bulleted_List:
-		bx := col_x + 4.0 + indent_px
-		tx := bx + 20.0
-		tw := max(40.0, col_x + col_w - tx - 4.0)
+		tx := col_x + ts.indent + indent_px
+		tw := max(40.0, col_x + col_w - tx)
 		if dl != nil {
 			cy := y + lh * 0.5
-			if b.indent == 0 {
-				draw_rect(dl, Rect{bx + 6.0, cy - 2.6, 5.2, 5.2}, th.text_secondary, 2.6)
-			} else if b.indent == 1 {
-				draw_rect(dl, Rect{bx + 6.0, cy - 2.6, 5.2, 5.2}, Color{0, 0, 0, 0}, 2.6, th.text_secondary, 1.2)
+			dot: f32 = 4.5
+			// Marker sits cleanly inside the indent, 4px before the text.
+			dx := tx - 4.0 - dot - 4.0
+			if indent_lvl == 0 {
+				draw_rect(dl, Rect{dx, cy - dot * 0.5, dot, dot}, muted, dot * 0.5)
 			} else {
-				draw_rect(dl, Rect{bx + 6.2, cy - 2.3, 4.6, 4.6}, th.text_muted, 1.0)
+				draw_rect(dl, Rect{dx, cy - dot * 0.5, dot, dot}, Color{0, 0, 0, 0}, dot * 0.5, muted, 1.1)
 			}
 		}
 		if is_active_main {
-			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, txt_col, "List item", th, true, out_ime_rect)
+			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "List item", th, true, out_ime_rect)
 		}
-		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, txt_col, th)
+		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 
 	case .Numbered_List:
-		bx := col_x + 4.0 + indent_px
-		tx := bx + 24.0
-		tw := max(40.0, col_x + col_w - tx - 4.0)
+		tx := col_x + ts.indent + indent_px
+		tw := max(40.0, col_x + col_w - tx)
 		if dl != nil {
 			nbuf: [16]u8
-			nlbl := fmt.bprintf(nbuf[:], "%d.", max(1, num_label))
-			draw_text_centered_y(dl, nlbl, bx + 2.0, Rect{bx, y, 22.0, lh}, pt - 0.5, th.text_muted, .Regular)
+			nlbl := note_ordered_marker(nbuf[:], num_label, indent_lvl)
+			nw := measure_text(nlbl, pt, .Tabular)
+			nx := max(col_x + indent_px, tx - 4.0 - nw)
+			draw_text_centered_y(dl, nlbl, nx, Rect{nx, y, nw + 2.0, lh}, pt, muted, .Tabular)
 		}
 		if is_active_main {
-			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, txt_col, "List item", th, true, out_ime_rect)
+			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "List item", th, true, out_ime_rect)
 		}
-		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, txt_col, th)
+		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 
 	case .Todo_Item:
-		bx := col_x + 4.0 + indent_px
-		tx := bx + 24.0
-		tw := max(40.0, col_x + col_w - tx - 4.0)
-		chk_r := Rect{bx + 2.0, y + (lh - 16.0) * 0.5, 16.0, 16.0}
+		bx := col_x + indent_px
+		tx := bx + ts.check_sz + ts.check_gap
+		tw := max(40.0, col_x + col_w - tx)
+		chk_r := Rect{bx, y + math.round((lh - ts.check_sz) * 0.5), ts.check_sz, ts.check_sz}
 		if dl != nil {
 			if idx < len(ed.geom) do ed.geom[idx].check = chk_r
 			chk_hov := !blocked && rect_contains(chk_r, mx, my)
+			hov_bdr := Color{fg[0], fg[1], fg[2], 0.40}
+			// Fluid Functionalism CheckboxItem: outline steps aside for the tick alone when checked,
+			// never a filled box; on hover, the outline darkens (and returns around a checked tick).
 			if b.checked {
-				draw_rect(dl, chk_r, th.primary_bg, 4.5)
-				draw_ui_icon(dl, .Check, chk_r.x + 8.0, chk_r.y + 8.0, 11.5, th.primary_fg)
+				if chk_hov {
+					draw_rect(dl, chk_r, Color{0, 0, 0, 0}, ts.check_radius, hov_bdr, 1.5)
+				}
+				draw_ui_icon(dl, .Check, chk_r.x + chk_r.w * 0.5, chk_r.y + chk_r.h * 0.5, ts.check_sz - 2.0, fg)
 			} else {
-				fill := chk_hov ? th.hover_fill : Color{0, 0, 0, 0}
-				bdr := chk_hov ? th.text_secondary : th.border_strong
-				draw_rect(dl, chk_r, fill, 4.5, bdr, 1.25)
+				bdr := chk_hov ? hov_bdr : bdr_col
+				draw_rect(dl, chk_r, Color{0, 0, 0, 0}, ts.check_radius, bdr, 1.5)
 			}
 		}
-		item_col := b.checked ? th.text_muted : txt_col
 		if is_active_main {
-			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, item_col, "To-do", th, true, out_ime_rect)
+			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "To-do", th, true, out_ime_rect)
 		}
-		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, item_col, th, strike = b.checked)
+		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, strike = b.checked, caption_pt = ts.caption_pt)
 
 	case .Toggle:
-		chev_r := Rect{col_x + 2.0, y + (lh - 20.0) * 0.5, 20.0, 20.0}
-		tx := col_x + 26.0
-		tw := max(40.0, col_w - 30.0)
+		chev_sz := ts.check_sz
+		chev_r := Rect{col_x, y + math.round((lh - chev_sz) * 0.5), chev_sz, chev_sz}
+		tx := col_x + ts.indent
+		tw := max(40.0, col_w - ts.indent)
 		if dl != nil {
 			if idx < len(ed.geom) do ed.geom[idx].check = chev_r
 			chev_hov := !blocked && rect_contains(chev_r, mx, my)
-			if chev_hov do draw_rect(dl, chev_r, th.hover_fill, 5.0)
+			if chev_hov do draw_rect(dl, chev_r, th.hover_fill, 4.0)
 			ic: UI_Icon = b.collapsed ? .Chevron_Right : .Chevron_Down
-			draw_ui_icon(dl, ic, chev_r.x + 10.0, chev_r.y + 10.0, 13.0, chev_hov ? th.text : th.text_secondary)
+			draw_ui_icon(dl, ic, chev_r.x + chev_r.w * 0.5, chev_r.y + chev_r.h * 0.5, chev_sz - 3.0, chev_hov ? fg : muted)
 		}
 		hdr_h: f32
 		if is_active_main {
-			hdr_h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Medium, txt_col, "Toggle", th, true, out_ime_rect)
+			hdr_h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Semibold, heading_col, "Toggle", th, true, out_ime_rect)
 		} else if len(b.text) == 0 {
-			if dl != nil do draw_text_ellipsized(dl, "Toggle", tx, Rect{tx, y, tw, lh}, tw, pt, th.text_muted, .Medium)
+			if dl != nil do draw_text_ellipsized(dl, "Toggle", tx, Rect{tx, y, tw, lh}, tw, pt, muted, .Semibold)
 			hdr_h = lh
 		} else {
-			hdr_h = draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Medium, txt_col, th)
+			hdr_h = draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Semibold, heading_col, th, caption_pt = ts.caption_pt)
 		}
 
 		if b.collapsed do return hdr_h
 
 		// Expanded collapsible body
-		det_y := y + hdr_h + 4.0
-		det_x := tx + 4.0
-		det_w := max(40.0, tw - 8.0)
+		det_gap := ts.space_item
+		det_y := y + hdr_h + det_gap
+		det_x := tx
+		det_w := tw
 		det_h: f32
 		if is_active_detail {
-			det_h = draw_note_editable_field(dl, &ed.active_field, det_x, det_y, det_w, sm.body_pt + 0.5, 21.0, .Regular, th.text_secondary, "Details", th, true, out_ime_rect)
+			det_h = draw_note_editable_field(dl, &ed.active_field, det_x, det_y, det_w, ts.body_pt, ts.body_lh, .Regular, body_col, "Details", th, true, out_ime_rect)
 		} else if len(b.detail) == 0 {
 			// Empty body: a quiet placeholder only while the pointer is on this toggle.
 			if dl != nil && ed.hovered_block_idx == idx {
-				draw_text_ellipsized(dl, "Details", det_x, Rect{det_x, det_y, det_w, 21.0}, det_w, sm.body_pt, th.text_muted, .Regular)
+				draw_text_ellipsized(dl, "Details", det_x, Rect{det_x, det_y, det_w, ts.body_lh}, det_w, ts.body_pt, muted, .Regular)
 			}
-			det_h = 21.0
+			det_h = ts.body_lh
 		} else {
-			det_h = draw_note_rich_text(dl, b.detail, det_x, det_y, det_w, sm.body_pt + 0.5, 21.0, .Regular, th.text_secondary, th)
+			det_h = draw_note_rich_text(dl, b.detail, det_x, det_y, det_w, ts.body_pt, ts.body_lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 		}
 		if dl != nil {
-			draw_rect(dl, Rect{col_x + 11.5, det_y + 2.0, 1.5, max(12.0, det_h - 4.0)}, th.border_strong, 0.75)
+			draw_rect(dl, Rect{col_x + math.round(chev_sz * 0.5) - 1.0, det_y + 2.0, 2.0, max(12.0, det_h - 4.0)}, bdr_col, 1.0)
 			if idx < len(ed.geom) {
 				ed.geom[idx].detail = Rect{det_x - 4.0, det_y - 2.0, det_w + 8.0, det_h + 4.0}
 			}
 		}
-		return hdr_h + 4.0 + det_h + 4.0
+		return hdr_h + det_gap + det_h
 
 	case .Quote:
-		tx := col_x + 18.0
-		tw := max(40.0, col_w - 22.0)
+		// .typeset blockquote: 1em left padding, 2px solid border, muted Regular body.
+		tx := col_x + ts.body_pt
+		tw := max(40.0, col_w - ts.body_pt)
 		h: f32
 		if is_active_main {
-			h = draw_note_editable_field(dl, &ed.active_field, tx, y + 2.0, tw, pt, lh, .Italic, th.text_secondary, "Quote", th, true, out_ime_rect)
+			h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "Quote", th, true, out_ime_rect)
 		} else if len(b.text) == 0 {
-			if dl != nil do draw_text_ellipsized(dl, "Quote", tx, Rect{tx, y + 2.0, tw, lh}, tw, pt, th.text_muted, .Italic)
+			if dl != nil do draw_text_ellipsized(dl, "Quote", tx, Rect{tx, y, tw, lh}, tw, pt, muted, .Regular)
 			h = lh
 		} else {
-			h = draw_note_rich_text(dl, b.text, tx, y + 2.0, tw, pt, lh, .Italic, th.text_secondary, th)
+			h = draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 		}
-		total_h := h + 4.0
 		if dl != nil {
-			draw_rect(dl, Rect{col_x + 4.0, y + 2.0, 3.0, max(16.0, total_h - 4.0)}, th.border_strong, 1.5)
+			draw_rect(dl, Rect{col_x, y + 1.0, 2.0, max(14.0, h - 2.0)}, bdr_col)
 		}
-		return total_h
+		return h
 
 	case .Callout:
-		pad_y: f32 = 12.0
-		has_icon := len(b.icon) > 0 && b.icon != "💡" // the old default mark is decoration, not content
-		tx := col_x + (has_icon ? 42.0 : 16.0)
-		tw := max(40.0, col_x + col_w - 14.0 - tx)
-		// Measure text height first so we can draw the card background behind it
+		pad_y: f32 = note_is_compact(sm) ? 8.0 : 10.0
+		pad_x: f32 = note_is_compact(sm) ? 10.0 : 12.0
+		has_icon := len(b.icon) > 0 && b.icon != "💡" // default mark is decoration, not content
+		tx := col_x + (has_icon ? 36.0 : pad_x)
+		tw := max(40.0, col_x + col_w - pad_x - tx)
 		body_h: f32
 		if is_active_main {
-			body_h = draw_note_editable_field(nil, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout", th, false, nil)
+			body_h = draw_note_editable_field(nil, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, body_col, "Callout", th, false, nil)
 		} else if len(b.text) == 0 {
 			body_h = lh
 		} else {
-			body_h = draw_note_rich_text(nil, b.text, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, th)
+			body_h = draw_note_rich_text(nil, b.text, tx, y + pad_y, tw, pt, lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 		}
-		card_h := max(46.0, body_h + pad_y * 2.0)
+		card_h := body_h + pad_y * 2.0
 		if dl != nil {
 			cr := Rect{col_x, y, col_w, card_h}
-			draw_rect(dl, cr, th.hover_fill, 8.0)
-			if has_icon do draw_text_centered_y(dl, b.icon, col_x + 14.0, Rect{col_x + 10.0, y + pad_y, 24.0, lh}, 16.5, th.text, .Regular)
+			draw_rect(dl, cr, tint_bg, 8.0)
+			if has_icon do draw_text_centered_y(dl, b.icon, col_x + pad_x, Rect{col_x + pad_x, y + pad_y, 20.0, lh}, ts.subtitle_pt, fg, .Regular)
 			if is_active_main {
-				_ = draw_note_editable_field(dl, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, "Callout", th, true, out_ime_rect)
+				_ = draw_note_editable_field(dl, &ed.active_field, tx, y + pad_y, tw, pt, lh, .Regular, body_col, "Callout", th, true, out_ime_rect)
 			} else if len(b.text) == 0 {
-				draw_text_ellipsized(dl, "Callout", tx, Rect{tx, y + pad_y, tw, lh}, tw, pt, th.text_muted, .Regular)
+				draw_text_ellipsized(dl, "Callout", tx, Rect{tx, y + pad_y, tw, lh}, tw, pt, muted, .Regular)
 			} else {
-				_ = draw_note_rich_text(dl, b.text, tx, y + pad_y, tw, pt, lh, .Regular, txt_col, th)
+				_ = draw_note_rich_text(dl, b.text, tx, y + pad_y, tw, pt, lh, .Regular, body_col, th, caption_pt = ts.caption_pt)
 			}
 		}
 		return card_h
 
 	case .Code_Block:
-		hdr_h: f32 = (len(b.lang) > 0 && b.lang != "text") ? 22.0 : 4.0
-		pad_y: f32 = 8.0
-		code_x := col_x + 14.0
-		code_w := max(40.0, col_w - 28.0)
+		// .typeset pre: caption size/leading (12/16, compact 11/14), 7% tint, 8px radius, 0.75em 1em pad.
+		pad_y: f32 = math.round(pt * 0.75)
+		pad_x: f32 = pt
+		code_x := col_x + pad_x
+		code_w := max(40.0, col_w - pad_x * 2.0)
 		body_h: f32
 		if is_active_main {
-			body_h = draw_note_editable_field(nil, &ed.active_field, code_x, y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "Code", th, false, nil)
+			body_h = draw_note_editable_field(nil, &ed.active_field, code_x, y + pad_y, code_w, pt, lh, .Mono, fg, "Code", th, false, nil)
 		} else {
 			clines := strings.split_lines(b.text, context.temp_allocator)
 			body_h = f32(max(1, len(clines))) * lh
 		}
-		card_h := hdr_h + pad_y * 2.0 + max(lh, body_h)
+		card_h := pad_y * 2.0 + max(lh, body_h)
 		if dl != nil {
 			cr := Rect{col_x, y, col_w, card_h}
-			draw_surface(dl, cr, 2, 10.0, th, 0)
+			draw_rect(dl, cr, tint_bg, 8.0)
 			if is_active_main {
-				draw_rect(dl, cr, Color{0, 0, 0, 0}, 10.0, th.focus_ring, 1.0)
+				draw_rect(dl, cr, Color{0, 0, 0, 0}, 8.0, th.focus_ring, 1.0)
 			}
 			old := clip_push(dl, cr)
 			defer dl.clip = old
 
-			// Header line: the language when one is set, and Copy only while the pointer is on the block.
-			lang_lbl := (len(b.lang) > 0 && b.lang != "text") ? b.lang : ""
-			if len(lang_lbl) > 0 {
-				draw_text_ellipsized(dl, lang_lbl, cr.x + 14.0, Rect{cr.x + 14.0, cr.y + 2.0, max(40.0, cr.w - 110.0), hdr_h}, max(40.0, cr.w - 110.0), 11.0, th.text_muted, .Mono)
+			body_y := cr.y + pad_y
+			if is_active_main {
+				_ = draw_note_editable_field(dl, &ed.active_field, code_x, body_y, code_w, pt, lh, .Mono, fg, "Code", th, true, out_ime_rect)
+			} else if len(b.text) == 0 {
+				draw_text_ellipsized(dl, "Code", code_x, Rect{code_x, body_y, code_w, lh}, code_w, pt, muted, .Mono)
+			} else {
+				clines := strings.split_lines(b.text, context.temp_allocator)
+				cy := body_y
+				for cl in clines {
+					if len(cl) > 0 {
+						draw_text_ellipsized(dl, cl, code_x, Rect{code_x, cy, code_w, lh}, code_w, pt, fg, .Mono)
+					}
+					cy += lh
+				}
 			}
+
 			is_copied := ed.copied_code_idx == idx && ed.copied_code_flash > 0
 			if is_copied || ed.hovered_block_idx == idx {
 				clbl := is_copied ? "Copied" : "Copy"
-				bw := measure_text(clbl, 11.0, .Regular) + 18.0
-				cbtn := Rect{cr.x + cr.w - bw - 6.0, cr.y + 5.0, bw, 22.0}
+				bw := measure_text(clbl, ts.caption_pt, .Regular) + 16.0
+				cbtn := Rect{cr.x + cr.w - bw - 6.0, cr.y + 5.0, bw, ts.caption_lh + 6.0}
 				if idx < len(ed.geom) do ed.geom[idx].copy_code = cbtn
 				chov := !blocked && rect_contains(cbtn, mx, my)
-				if chov do draw_rect(dl, cbtn, th.hover_fill, 6.0)
-				draw_text_centered_y(dl, clbl, cbtn.x + 9.0, cbtn, 11.0, chov ? th.text : th.text_secondary, .Regular)
-			}
-
-			// Body
-			if is_active_main {
-				_ = draw_note_editable_field(dl, &ed.active_field, code_x, cr.y + hdr_h + pad_y, code_w, pt, lh, .Mono, txt_col, "Code", th, true, out_ime_rect)
-			} else if len(b.text) == 0 {
-				draw_text_ellipsized(dl, "Code", code_x, Rect{code_x, cr.y + hdr_h + pad_y, code_w, lh}, code_w, pt, th.text_muted, .Mono)
-			} else {
-				clines := strings.split_lines(b.text, context.temp_allocator)
-				cy := cr.y + hdr_h + pad_y
-				for cl in clines {
-					draw_syntax_code_line(dl, cl, code_x, cy, code_w, th)
-					cy += lh
-				}
+				draw_rect(dl, cbtn, chov ? th.active_fill : surface_color(th, 2), 5.0)
+				draw_text_centered_y(dl, clbl, cbtn.x + 8.0, cbtn, ts.caption_pt, chov ? fg : muted, .Regular)
 			}
 		}
 		return card_h
 
 	case .Divider:
-		div_h: f32 = 20.0
+		// .typeset hr: 1px solid border; 24px (16px compact) rhythm comes from note_block_gap_before.
 		if dl != nil {
-			line_col := (is_active || ed.hovered_block_idx == idx) ? th.border_strong : th.border
-			draw_rect(dl, Rect{col_x, y + div_h * 0.5, col_w, 1.0}, line_col)
+			line_col := (is_active || ed.hovered_block_idx == idx) ? th.border_strong : bdr_col
+			draw_rect(dl, Rect{col_x, y, col_w, 1.0}, line_col)
 		}
-		return div_h
+		return 1.0
 
 	case .Table:
 		return draw_note_table(dl, ed, idx, col_x, y, col_w, th, sm, mx, my, blocked, is_active_main, out_ime_rect)
 
 	case .Math_Equation:
 		tex := is_active_main ? field_str(&ed.active_field) : b.text
-		mpt: f32 = 19.0
+		mpt: f32 = note_is_compact(sm) ? 16.0 : 18.0
 		mw, masc, mdesc, mroot := words_math_measure(len(tex) > 0 ? tex : " ", mpt)
-		preview_h := max(58.0, masc + mdesc + 30.0)
+		preview_h := max(52.0, masc + mdesc + 24.0)
 		edit_h: f32 = 0.0
 		if is_active_main {
-			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 12.0, y + preview_h + 8.0, max(40.0, col_w - 24.0), pt, lh, .Mono, th.text, "LaTeX", th, false, nil) + 18.0
+			edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 12.0, y + preview_h + 8.0, max(40.0, col_w - 24.0), pt, lh, .Mono, fg, "LaTeX", th, false, nil) + 18.0
 		}
 		total_h := preview_h + edit_h
 
 		if dl != nil {
 			mr := Rect{col_x, y, col_w, preview_h}
-			draw_surface(dl, mr, 2, 10.0, th, 0)
+			draw_rect(dl, mr, tint_bg, 8.0)
 			if is_active_main {
-				draw_rect(dl, mr, Color{0, 0, 0, 0}, 10.0, th.focus_ring, 1.0)
+				draw_rect(dl, mr, Color{0, 0, 0, 0}, 8.0, th.focus_ring, 1.0)
 			}
 			old := clip_push(dl, mr)
 			mx_draw := mr.x + max(16.0, (mr.w - mw) * 0.5)
 			base_y := mr.y + (mr.h - (masc + mdesc)) * 0.5 + masc
 			if len(tex) > 0 {
-				math_draw_node(dl, mroot, mx_draw, base_y, mpt, th.text)
+				math_draw_node(dl, mroot, mx_draw, base_y, mpt, fg)
 			} else {
-				draw_text_center(dl, "Equation", mr, sm.body_pt, th.text_muted, .Regular)
+				draw_text_center(dl, "Equation", mr, ts.body_pt, muted, .Regular)
 			}
 			dl.clip = old
 
 			if is_active_main {
 				er := Rect{col_x, y + preview_h + 4.0, col_w, edit_h - 4.0}
-				draw_surface(dl, er, 2, 8.0, th, 0)
-				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 12.0, er.y + 7.0, max(40.0, er.w - 24.0), pt, lh, .Mono, th.text, "LaTeX", th, true, out_ime_rect)
+				draw_rect(dl, er, tint_bg, 8.0)
+				_ = draw_note_editable_field(dl, &ed.active_field, er.x + 12.0, er.y + 7.0, max(40.0, er.w - 24.0), pt, lh, .Mono, fg, "LaTeX", th, true, out_ime_rect)
 			}
 		}
 		return total_h
@@ -1867,12 +1983,14 @@ draw_note_slash_menu :: proc(
 ) -> (over_item: bool) {
 	if !ed.slash.open do return false
 
+	ts := note_typeset_from_sm(sm)
+	muted := note_muted_color(th)
 	pop_w: f32 = min(220.0, max(180.0, vp.w - 32.0))
 	q := note_slash_query_str(&ed.slash)
 	show_hdr := (ed.slash.slash_byte_pos < 0 && len(q) > 0)
 	hdr_h: f32 = show_hdr ? 28.0 : 0.0
-	item_h: f32 = 28.0
-	pad: f32 = 5.0
+	item_h: f32 = note_is_compact(sm) ? 28.0 : 32.0
+	pad: f32 = 4.0
 
 	// Content height & per-item top Y (for keyboard scroll-into-view).
 	item_tops: [16]f32
@@ -1923,7 +2041,7 @@ draw_note_slash_menu :: proc(
 		draw_rect(dl, Rect{pr.x, pr.y + hdr_h, pr.w, 1.0}, th.border)
 		qbuf: [80]u8
 		hdr_txt := fmt.bprintf(qbuf[:], "/%s", q)
-		draw_text_ellipsized(dl, hdr_txt, pr.x + 12.0, hdr_r, max(40.0, pr.w - 24.0), 12.0, th.text, .Regular)
+		draw_text_ellipsized(dl, hdr_txt, pr.x + 12.0, hdr_r, max(40.0, pr.w - 24.0), ts.caption_pt, th.text, .Regular)
 	}
 
 	list_clip := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
@@ -1932,13 +2050,13 @@ draw_note_slash_menu :: proc(
 
 	cy := list_clip.y + pad - ed.slash.scroll_y
 	if ed.slash.filtered_count == 0 {
-		draw_text_center(dl, "No matches", Rect{pr.x, cy, pr.w, 34.0}, 12.0, th.text_muted, .Regular)
+		draw_text_center(dl, "No matches", Rect{pr.x, cy, pr.w, 34.0}, ts.caption_pt, muted, .Regular)
 		return false
 	}
 
 	for i in 0 ..< ed.slash.filtered_count {
 		item := NOTE_SLASH_ITEMS[ed.slash.filtered[i]]
-		ir := Rect{pr.x + 5.0, cy, pr.w - 10.0, item_h}
+		ir := Rect{pr.x + 4.0, cy, pr.w - 8.0, item_h}
 		if i < len(ed.slash_item_rects) {
 			// Only expose hit rect while visible inside the scroll clip!
 			ed.slash_item_rects[i] = (ir.y + ir.h >= list_clip.y && ir.y <= list_clip.y + list_clip.h) ? ir : Rect{}
@@ -1948,19 +2066,19 @@ draw_note_slash_menu :: proc(
 		if hov do over_item = true
 		is_sel := (i == ed.slash.selected)
 		if is_sel {
-			draw_rect(dl, ir, th.active_fill, 7.0)
+			draw_rect(dl, ir, th.active_fill, 8.0)
 		} else if hov {
-			draw_rect(dl, ir, th.hover_fill, 7.0)
+			draw_rect(dl, ir, th.hover_fill, 8.0)
 		}
 
-		tx := ir.x + 10.0
-		sc_w := len(item.shortcut) > 0 ? (measure_text(item.shortcut, 10.5, .Mono) + 8.0) : 0.0
+		tx := ir.x + 8.0
+		sc_w := len(item.shortcut) > 0 ? (measure_text(item.shortcut, ts.caption_pt, .Mono) + 8.0) : 0.0
 		avail_w := max(40.0, (ir.x + ir.w - sc_w - 6.0) - tx)
-		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, 12.5, th.text, .Regular)
+		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, ts.body_pt, th.text, is_sel ? .Semibold : .Regular)
 
 		if len(item.shortcut) > 0 {
 			sr := Rect{ir.x + ir.w - sc_w - 4.0, ir.y, sc_w, ir.h}
-			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, 10.5, th.text_muted, .Mono)
+			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, ts.caption_pt, muted, .Mono)
 		}
 
 		cy += item_h
@@ -2012,9 +2130,14 @@ draw_note_editor :: proc(
 	draw_rect(dl, vp, surface_color(th, 1), 0)
 
 	if !ed.loaded {
-		draw_text_center(dl, "No note open", vp, sm.body_pt, th.text_muted, .Regular)
+		ts0 := note_typeset_from_sm(sm)
+		draw_text_center(dl, "No note open", vp, ts0.body_pt, note_muted_color(th), .Regular)
 		return anim, .Arrow
 	}
+
+	ts := note_typeset_from_sm(sm)
+	muted := note_muted_color(th)
+	ed.last_compact = note_is_compact(sm)
 
 	// ── 1. Clean Minimal Editorial Column (zero toolbar bloat, silent auto-save!) ─
 	ed.toolbar_save_r = {}
@@ -2024,7 +2147,7 @@ draw_note_editor :: proc(
 	if body_vp.h <= 1 do return anim, cursor
 
 	gutter_w: f32 = 48.0
-	col_w := min(700.0, max(220.0, body_vp.w - gutter_w * 2.0 - 24.0))
+	col_w := min(672.0, max(220.0, body_vp.w - gutter_w * 2.0 - 24.0))
 	col_x := math.floor(body_vp.x + (body_vp.w - col_w) * 0.5)
 	if col_x < body_vp.x + gutter_w + 6.0 {
 		col_x = body_vp.x + gutter_w + 6.0
@@ -2067,39 +2190,44 @@ draw_note_editor :: proc(
 	start_y := body_vp.y + 44.0 - ed.scroll.offset
 	y := start_y
 
-	// ── 2. Serene Page Title (pure typography, no emoji/divider clutter!) ────
+	// ── 2. Display Page Title (28/34 Bold, compact 24/30 Bold) ──────────────
 	title_x := col_x
 	title_w := max(80.0, col_w)
 	title_h: f32
 	if ed.editing_title && focused {
-		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, NOTE_TITLE_PT, NOTE_TITLE_LH, .Semibold, th.text, NOTE_UNTITLED, th, true, out_ime_rect)
+		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, ts.display_pt, ts.display_lh, .Bold, th.text, NOTE_UNTITLED, th, true, out_ime_rect)
 	} else {
 		untitled := note_title_is_default(ed.doc.title)
 		disp_title := untitled ? NOTE_UNTITLED : ed.doc.title
-		title_h = max(NOTE_TITLE_LH, draw_text_wrapped(dl, disp_title, title_x, y, title_w, NOTE_TITLE_PT, NOTE_TITLE_LH, untitled ? th.text_muted : th.text, .Semibold))
+		title_h = max(ts.display_lh, draw_text_wrapped(dl, disp_title, title_x, y, title_w, ts.display_pt, ts.display_lh, untitled ? muted : th.text, .Bold))
 	}
 
-	ed.title_r = Rect{col_x, y, col_w, max(NOTE_TITLE_LH, title_h)}
+	ed.title_r = Rect{col_x, y, col_w, max(ts.display_lh, title_h)}
 	if !blocked && rect_contains(body_vp, mx, my) && rect_contains(ed.title_r, mx, my) && !ed.slash.open {
 		cursor = .IBeam
 	}
 
-	y += ed.title_r.h + 14.0
+	y += ed.title_r.h
 
-	// ── 4. Render All Blocks + Left-Margin Notion Hover Handles ──────────────
+	// ── 4. Render All Blocks + Left-Margin Hover Drag Grip ──────────────────
 	new_hovered := -1
 	num_counters: [5]int
 	max_draw_blocks := len(ed.doc.blocks)
 	ed.block_rect_count = max_draw_blocks
-	width_bits := u64(transmute(u32)col_w) | u64(transmute(u32)sm.body_pt) << 32
+	compact_bit: u64 = ed.last_compact ? 1 : 0
+	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
 	// Blocks outside this band are laid out from their cached height and never drawn, so a long
 	// note costs the same per frame as a short one (the active block is always measured live).
 	vis_top := body_vp.y - 40.0
 	vis_bot := body_vp.y + body_vp.h + 40.0
 
+	prev_kind: Note_Block_Kind
+	prev_indent := 0
 	for i in 0 ..< max_draw_blocks {
 		b := &ed.doc.blocks[i]
-		y += note_block_top_gap(b.kind, i)
+		y += note_block_gap_before(prev_kind, i > 0, b.kind, ts, prev_indent, b.indent)
+		prev_kind = b.kind
+		prev_indent = b.indent
 
 		if b.kind == .Numbered_List {
 			ind := clamp(b.indent, 0, 4)
@@ -2127,11 +2255,12 @@ draw_note_editor :: proc(
 				g.h, g.key = blk_h, note_block_layout_key(b, width_bits)
 			}
 		}
-		br := Rect{col_x, y, col_w, max(20.0, blk_h)}
+		br := Rect{col_x, y, col_w, b.kind == .Divider ? 1.0 : max(ts.body_lh, blk_h)}
 		ed.geom[i].block = br
 
-		// Hover row band includes left-margin handle gutter so moving mouse onto `+` / `⋮⋮` never flickers!
-		hover_band := Rect{col_x - gutter_w, y - 2.0, col_w + gutter_w + (b.kind == .Table ? 24.0 : 0.0), br.h + 4.0}
+		// Hover row band includes left-margin handle gutter so moving mouse onto grip never flickers.
+		band_pad: f32 = b.kind == .Divider ? 8.0 : 2.0
+		hover_band := Rect{col_x - gutter_w, y - band_pad, col_w + gutter_w + (b.kind == .Table ? 24.0 : 0.0), br.h + band_pad * 2.0}
 		if !blocked && !ed.slash.open && rect_contains(body_vp, mx, my) && rect_contains(hover_band, mx, my) {
 			new_hovered = i
 		}
@@ -2140,9 +2269,8 @@ draw_note_editor :: proc(
 		// is `/` or Enter, so there is no separate `+` button.
 		show_handles := (new_hovered == i && !ed.blk.marquee) || (ed.drag_active && ed.drag_src_idx == i)
 		if show_handles && br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
-			pt0, lh0, _ := note_block_typography(b.kind, sm)
-			_ = pt0
-			hy := br.y + min(lh0, br.h) * 0.5 - 10.0
+			_, lh0, _ := note_block_typography(b.kind, sm)
+			hy := b.kind == .Divider ? (br.y - 9.5) : (br.y + min(lh0, br.h) * 0.5 - 10.0)
 			if b.kind == .Callout || b.kind == .Code_Block || b.kind == .Math_Equation do hy = br.y + 4.0
 			hand_r := Rect{col_x - 24.0, hy, 18.0, 20.0}
 			ed.geom[i].handle = hand_r
@@ -2151,7 +2279,7 @@ draw_note_editor :: proc(
 				draw_rect(dl, hand_r, th.hover_fill, 4.0)
 				cursor = .Pointer
 			}
-			draw_note_grip(dl, hand_r.x + hand_r.w * 0.5, hand_r.y + hand_r.h * 0.5, h_hov ? th.text_secondary : th.text_muted)
+			draw_note_grip(dl, hand_r.x + hand_r.w * 0.5, hand_r.y + hand_r.h * 0.5, h_hov ? th.text : muted)
 		}
 
 		// Cursor feedback for interactive targets inside block
@@ -2171,7 +2299,7 @@ draw_note_editor :: proc(
 			}
 		}
 
-		y += br.h + note_block_bottom_gap(b.kind)
+		y += br.h
 	}
 	ed.hovered_block_idx = new_hovered
 
