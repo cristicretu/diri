@@ -24,6 +24,8 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     var canStop = false { didSet { refresh() } }
     var canSteer = false
     var canAttach = false { didSet { refresh() } }
+    /// A chat's model can be changed only on a Mac that offers it.
+    var canPickModel = false { didSet { setModel(lastSession) } }
     var busy = false { didSet { refresh() } }
     var placeholder = "" { didSet { hint.text = placeholder; field.accessibilityLabel = placeholder } }
     var text: String {
@@ -104,11 +106,26 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
 
     @objc func focus() { field.becomeFirstResponder() }
 
+    private var lastSession: SessionRecord?
+    private var picked: DiriClient.Model?
+
+    /// Shows a model chosen here until the Mac's list catches up, or `nil` when the change failed.
+    func show(picked model: DiriClient.Model?) {
+        picked = model
+        setModel(lastSession)
+    }
+
     func setModel(_ session: SessionRecord?) {
+        guard kind == .chat else { return }
+        lastSession = session
         guard let session else { modelButton.isHidden = true; return }
         modelButton.isHidden = false
+        modelButton.isUserInteractionEnabled = canPickModel
+        if let picked, session.model?.id == picked.id { self.picked = nil }
         let mark = session.mark(14)
-        modelButton.set(session.model?.label ?? session.effectiveKind.displayName.capitalized, image: mark.image, tint: mark.tint, chevron: false)
+        let label = picked?.label ?? session.model?.label ?? session.effectiveKind.displayName.capitalized
+        modelButton.set(label, image: mark.image, tint: mark.tint, chevron: canPickModel)
+        modelButton.accessibilityIdentifier = "chat-model"
         setNeedsLayout()
     }
 

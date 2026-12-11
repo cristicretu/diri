@@ -350,6 +350,24 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(mine.count, 1)
     }
 
+    func testChangingTheModel() throws {
+        let app = try launch(["-session", "s_receipts"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(button.label.contains("Opus 5.5"))
+        button.tap()
+        let sonnet = app.buttons["Sonnet 5.5"].firstMatch
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+        keep(app)
+        sonnet.tap()
+        let picked = NSPredicate(format: "label CONTAINS 'Sonnet 5.5'")
+        expectation(for: picked, evaluatedWith: button)
+        waitForExpectations(timeout: 5)
+        // The Mac's list follows, so it stays after the chat reloads.
+        sleep(2)
+        XCTAssertTrue(button.label.contains("Sonnet 5.5"))
+    }
+
     func testQuestionIsAnswered() throws {
         let app = try launch(["-session", "s_palette"])
         let option = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Only bright ones'")).firstMatch
