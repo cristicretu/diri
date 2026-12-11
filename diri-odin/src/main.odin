@@ -4195,6 +4195,7 @@ app_frame :: proc "c" (
 	pre_ev_agent := g_app.active_agent
 
 	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
+	go_back_tick() // go_back.odin
 
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {

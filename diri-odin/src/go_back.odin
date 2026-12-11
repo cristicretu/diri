@@ -1,9 +1,11 @@
 package diri
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 // Settings › About, under the update row: back to Diri 1.0, in the build that replaced it. The work
@@ -11,7 +13,6 @@ import "core:time"
 // first gets a Diri 1.0 ready while this app stays open, then says "ready" in
 // ~/.diri-odin/go-back/status; this app quits, and the script swaps the two.
 
-GO_BACK_POLL :: f32(0.2)
 GO_BACK_LINE :: f32(18)
 
 Go_Back_Phase :: enum u8 {
@@ -25,12 +26,11 @@ Go_Back_Phase :: enum u8 {
 
 Go_Back :: struct {
 	checked, on: bool,
-	phase:       Go_Back_Phase,
+	hook_read:   bool,
+	phase:       Go_Back_Phase, // atomic while the script runs: its thread sets it
 	bundle:      string, // heap
 	dir:         string, // heap: where the script keeps its status
 	pid:         i32,
-	next_s:      f32,
-	quit_s:      f32,
 	main_r, cancel_r: Rect,
 }
 
@@ -53,7 +53,7 @@ go_back_available :: proc() -> bool {
 go_back_init :: proc(app, dir: string) {
 	delete(g_go_back.bundle)
 	delete(g_go_back.dir)
-	g_go_back = {checked = true, on = true, bundle = strings.clone(app), dir = strings.clone(dir)}
+	g_go_back = {checked = true, on = true, hook_read = true, bundle = strings.clone(app), dir = strings.clone(dir)}
 }
 
 @(private = "file")
@@ -77,36 +77,56 @@ go_back_start :: proc(g: ^Go_Back) {
 	out_fd, err_fd: i32 = -1, -1
 	g.pid = -1
 	g.phase = .Getting
-	g.next_s = 0
 	if diri_proc_spawn_argv(raw_data(argv), "", &g.pid, &out_fd, &err_fd) != 0 do g.phase = .Failed
 	if out_fd >= 0 do diri_fd_close(out_fd)
 	if err_fd >= 0 do diri_fd_close(err_fd)
+	// A thread, not the frames: macOS stops those while the window is covered, and the script is
+	// waiting for this app to quit.
+	if g.phase == .Getting do thread.run(proc() {
+		for go_back_step(&g_go_back) {
+			free_all(context.temp_allocator)
+			time.sleep(200 * time.Millisecond)
+		}
+		diri_os_request_render()
+	})
 }
 
-go_back_step :: proc(g: ^Go_Back, now: f32) {
-	if g.phase != .Getting && g.phase != .Quitting do return
-	if now < g.next_s do return
-	g.next_s = now + GO_BACK_POLL
+// Looks at how far the script is. False once there is nothing left to wait for.
+go_back_step :: proc(g: ^Go_Back) -> bool {
+	phase := intrinsics.atomic_load(&g.phase)
+	if phase != .Getting && phase != .Quitting do return false
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/status", g.dir), context.temp_allocator)
 	s := err == nil ? strings.trim_space(string(data)) : ""
 	ec: i32
 	ended := diri_proc_wait_nonblock(g.pid, &ec) != 0
 	switch {
 	case s == "failed offline":
-		g.phase = .Offline
+		intrinsics.atomic_store(&g.phase, .Offline)
+		return false
 	case strings.has_prefix(s, "failed") || ended:
-		g.phase = .Failed
-	case s == "ready" && g.phase == .Getting:
-		g.phase = .Quitting
+		intrinsics.atomic_store(&g.phase, .Failed)
+		return false
+	case s == "ready" && phase == .Getting:
+		intrinsics.atomic_store(&g.phase, .Quitting)
+		diri_os_request_render()
 		if !g_go_back_no_quit do diri_os_quit()
 	}
+	return true
+}
+
+// The first frame. scripts/go_back_e2e.py goes back without a click, in an app nobody sees.
+go_back_tick :: proc() {
+	g := &g_go_back
+	if g.hook_read do return
+	g.hook_read = true
+	on := os.get_env("DIRI_OFFSCREEN", context.temp_allocator) == "1" && os.get_env("DIRI_GO_BACK", context.temp_allocator) == "1"
+	if on && go_back_available() do go_back_start(g)
 }
 
 // Draws the row and returns its height.
 go_back_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, live: bool) -> f32 {
 	g := &g_go_back
 	g.main_r, g.cancel_r = {}, {}
-	go_back_step(g, app.elapsed_sec)
 	loc := app.locale
 	btn :: proc(dl: ^Draw_List, right, y: f32, label: string, v: Button_Variant, th: ^Theme, mx, my: f32, live: bool) -> Rect {
 		w := measure_text(label, size_metrics(.Compact).body_pt - 0.5)
@@ -121,7 +141,6 @@ go_back_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, m
 		g.main_r = btn(dl, right, r.y, tr(loc, .Back_Button), .Ghost, th, mx, my, live)
 		return r.h
 	case .Getting, .Quitting:
-		diri_os_request_render_after(f64(GO_BACK_POLL) * 1000 + 4)
 		label := tr(loc, g.phase == .Getting ? .Back_Getting : .Back_Closing)
 		pt := size_metrics(.Compact).body_pt - 0.5
 		draw_text_right(dl, label, r, 0, pt, th.text_muted)
@@ -179,12 +198,13 @@ test_going_back_waits_for_the_script :: proc(t: ^testing.T) {
 		_ = os.write_entire_file(go_back_script(app), transmute([]u8)body)
 		go_back_init(app, fmt.tprintf("%s/work", dir))
 		go_back_start(&g_go_back)
-		for k in 0 ..< 300 {
-			go_back_step(&g_go_back, f32(k) * GO_BACK_POLL * 1.01)
-			if g_go_back.phase != .Getting do break
+		for _ in 0 ..< 500 {
+			if intrinsics.atomic_load(&g_go_back.phase) != .Getting do break
 			time.sleep(10 * time.Millisecond)
 		}
-		return g_go_back.phase
+		phase := intrinsics.atomic_load(&g_go_back.phase)
+		time.sleep(600 * time.Millisecond) // the script ends, and its thread
+		return phase
 	}
 	// Told which app and which process, then "ready".
 	testing.expect_value(t, run(app, dir, fmt.tprintf(`[ "$1 $3 $4" = "--app --for %d" ] && echo ready >"%s/work/status"; sleep 0.3`, os.get_pid(), dir)), Go_Back_Phase.Quitting)

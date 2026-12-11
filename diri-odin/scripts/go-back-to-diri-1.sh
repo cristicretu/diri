@@ -78,13 +78,15 @@ is_one() { [ "$(key "$1" CFBundleIdentifier)" = "${ID}" ] && [ "$(key "$1" CFBun
 is_two() { [ "$(key "$1" CFBundleExecutable)" = diri-odin ]; }
 genuine() {
     /usr/bin/codesign --verify --deep --strict \
-        -R="=identifier \"${ID}\" and anchor apple generic and certificate leaf[subject.OU] = ${TEAM}" "$1" 2>/dev/null
+        -R="identifier \"${ID}\" and anchor apple generic and certificate leaf[subject.OU] = ${TEAM}" "$1" 2>/dev/null
 }
 
 # One at a time. A lock left by a run that died is taken over.
+# This person's processes with exactly this command line.
+running() { /usr/bin/pgrep -a -x -f -U "$(id -u)" "$(printf '%s' "$1" | sed 's/[][\\.*^$(){}?+|]/\\&/g')"; }
 if ! mkdir "${WORK}/lock" 2>/dev/null; then
     other="$(cat "${WORK}/lock/pid" 2>/dev/null)"
-    if [ -n "${other}" ] && kill -0 "${other}" 2>/dev/null && ps -o command= -p "${other}" | grep -q run.sh; then
+    if [ -n "${other}" ] && kill -0 "${other}" 2>/dev/null && /usr/bin/pgrep -a -f 'run\.sh' | grep -qx "${other}"; then
         echo "Already going back." >&2
         exit 1
     fi
@@ -158,7 +160,7 @@ drop_update() {
     return 0
 }
 # The windows of the app at ${app}: its executable without arguments.
-windows() { ps -axo pid=,command= -U "$(id -u)" | while read -r p c; do [ "${c}" = "${app}/Contents/MacOS/diri-odin" ] && echo "${p}"; done; }
+windows() { running "${app}/Contents/MacOS/diri-odin"; }
 gone() { # pid, tenths of a second
     i=0
     while kill -0 "$1" 2>/dev/null; do
@@ -199,10 +201,11 @@ two() {
 }
 : >"${WORK}/two.log"
 two 10 --daemon-stop --force
-# Still there (it hangs, or the app is too broken to ask it): whoever holds its socket.
+# Still there (it hangs, or the app is too broken to ask it): the one holding this very socket.
+# -a matters: without it lsof lists every process with any socket, other people's daemons included.
 if [ -S "${sock}" ]; then
-    for p in $(/usr/sbin/lsof -t -U "${sock}" 2>/dev/null); do
-        case "$(ps -o command= -p "${p}")" in *diri-odin*--daemon*) ;; *) continue ;; esac
+    for p in $(/usr/sbin/lsof -t -a -U "${sock}" 2>/dev/null); do
+        /usr/bin/pgrep -a -f 'diri-odin.* --daemon( |$)' | grep -qx "${p}" || continue
         kill "${p}" 2>/dev/null
         gone "${p}" 100 || kill -9 "${p}" 2>/dev/null
     done
@@ -248,5 +251,5 @@ fi
 
 state "done"
 echo "Diri $(key "${app}" CFBundleShortVersionString) is back."
-if ps -axo command= -U "$(id -u)" | grep -qxF "${app}/Contents/MacOS/diri"; then echo "Quit Diri and open it again to see the sessions from Diri 2."; else reopen; fi
+if [ -n "$(running "${app}/Contents/MacOS/diri")" ]; then echo "Quit Diri and open it again to see the sessions from Diri 2."; else reopen; fi
 exit 0

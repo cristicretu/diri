@@ -124,6 +124,12 @@ test_hand_back_row_is_not_imported_twice :: proc(t: ^testing.T) {
 		_ = apply_diri1_migration_scan(app, &s)
 	}
 	term := rec("odin-dt00000000000000aa", HBC1, ran)
+	// Before the daemon has said what is here, nothing is decided about them.
+	app.d1_rows.path = "/nowhere"
+	scan_of(app, dir, term)
+	testing.expect_value(t, len(app.d1_rows.rows), 0)
+	testing.expect(t, app.d1_rows.back_waits)
+	app.d1_rows.path = ""
 	scan_of(app, dir, term, rec("odin-th1", HBC2, waiting))
 	testing.expect_value(t, app.agent_count, 1) // both are here already
 	// The chat was then continued in 1.0: its terminal takes its place, once.

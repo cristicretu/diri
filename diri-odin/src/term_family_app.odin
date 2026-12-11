@@ -86,6 +86,11 @@ fam_client_take :: proc(c: ^Daemon_Client, line: string) {
 	c.terms_version += 1
 }
 
+// The rows of the daemon's terminals are here.
+fam_app_heard :: proc(app: ^App_State) -> bool {
+	return app.client.terms_version > 0 && app.client.terms_version == g_fam_app.applied
+}
+
 fam_app_tick :: proc(app: ^App_State) {
 	if app.client.terms_version == g_fam_app.applied || !app.layout_store.restored || app.sb_drag.active do return
 	g_fam_app.applied = app.client.terms_version
