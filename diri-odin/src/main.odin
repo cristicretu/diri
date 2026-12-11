@@ -256,12 +256,16 @@ Ctx_Action :: enum {
 	Open_In_Split,      // sidebar_select.odin: bulk menu only
 	Rename_Session,     // session_rename.odin
 	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
+	Move_Session,       // machine_move.odin: arg = the machine
 }
+
+CTX_MENU_MAX :: 12
 
 Ctx_Menu_Item :: struct {
 	action:      Ctx_Action,
 	label:       string,
 	destructive: bool,
+	arg:         int, // Move_Session: the machine
 }
 
 Ctx_Menu_State :: struct {
@@ -325,6 +329,7 @@ Cmd_Item_Kind :: enum {
 	Rename_Session,   // session_rename.odin
 	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
 	Agent_Item,       // a row on that page
+	Move_Session,     // machine_move.odin: search_idx = the machine
 }
 
 Cmd_Entry :: struct {
@@ -2815,7 +2820,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	app.group_count -= 1
 }
 
-build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
+build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
 	n := 0
 	switch app.ctx_menu.target_kind {
 	case .None:
@@ -2828,42 +2833,43 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 		if sbsel_ctx_items(app, out, &n) do return n // sidebar_select.odin: a row inside a multi-selection
 		a := &app.agents[idx]
 		if a.is_thinking {
-			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false}
+			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false, 0}
 			n += 1
 		}
 		if status_can_mark_unread(app, idx) {
-			out[n] = Ctx_Menu_Item{.Mark_Unread, tr(app.locale, .Ctx_Mark_Unread), false}
+			out[n] = Ctx_Menu_Item{.Mark_Unread, tr(app.locale, .Ctx_Mark_Unread), false, 0}
 			n += 1
 		}
 		if !a.archived {
-			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false}
+			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false, 0}
 			n += 1
 		}
 		if len(agent_id(a)) > 0 {
-			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false}
+			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false, 0}
 			n += 1
 		}
 		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
 		sbg_ctx_items(app, idx, out, &n)
+		move_ctx_items(app, idx, out[:], &n) // machine_move.odin
 		if si, _ := find_split_for_agent(app, idx); si >= 0 {
-			out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false}
+			out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false, 0}
 			n += 1
 		}
-		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, .Ctx_Close_Session), true}
+		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, .Ctx_Close_Session), true, 0}
 		n += 1
 	case .Group:
 		gidx := app.ctx_menu.target_idx
 		if gidx < 0 || gidx >= app.group_count do return 0
-		out[n] = Ctx_Menu_Item{.New_Session, tr(app.locale, .Ctx_New_Session), false}
+		out[n] = Ctx_Menu_Item{.New_Session, tr(app.locale, .Ctx_New_Session), false, 0}
 		n += 1
-		out[n] = Ctx_Menu_Item{.New_Terminal, tr(app.locale, .Ctx_New_Terminal), false}
+		out[n] = Ctx_Menu_Item{.New_Terminal, tr(app.locale, .Ctx_New_Terminal), false, 0}
 		n += 1
 		if gidx > 0 {
-			out[n] = Ctx_Menu_Item{.Move_Up, tr(app.locale, .Ctx_Move_Up), false}
+			out[n] = Ctx_Menu_Item{.Move_Up, tr(app.locale, .Ctx_Move_Up), false, 0}
 			n += 1
 		}
 		if gidx < app.group_count - 1 {
-			out[n] = Ctx_Menu_Item{.Move_Down, tr(app.locale, .Ctx_Move_Down), false}
+			out[n] = Ctx_Menu_Item{.Move_Down, tr(app.locale, .Ctx_Move_Down), false, 0}
 			n += 1
 		}
 		has_sessions := false
@@ -2874,22 +2880,22 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 			}
 		}
 		if has_sessions {
-			out[n] = Ctx_Menu_Item{.Close_All_Sessions, tr(app.locale, .Ctx_Close_All_Sessions), true}
+			out[n] = Ctx_Menu_Item{.Close_All_Sessions, tr(app.locale, .Ctx_Close_All_Sessions), true, 0}
 			n += 1
 		}
 		if sbo_group_is_ordered(app, gidx) {
-			out[n] = Ctx_Menu_Item{.Sort_By_Latest, SBO_RESET_LABEL[app.locale], false}
+			out[n] = Ctx_Menu_Item{.Sort_By_Latest, SBO_RESET_LABEL[app.locale], false, 0}
 			n += 1
 		}
 		if app.group_count > 1 {
-			out[n] = Ctx_Menu_Item{.Remove_Project, tr(app.locale, .Ctx_Remove_Project), true}
+			out[n] = Ctx_Menu_Item{.Remove_Project, tr(app.locale, .Ctx_Remove_Project), true, 0}
 			n += 1
 		}
 	}
 	return n
 }
 
-execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
+execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	if app.ctx_menu.target_kind == .Agent && sbsel_ctx_run(app, act) { // sidebar_select.odin: bulk menu
 		app.ctx_menu.target_kind = .None
 		return
@@ -2938,6 +2944,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
 	case .Sort_By_Latest:
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
+	case .Move_Session:
+		if app.ctx_menu.target_kind == .Agent do _ = move_start(app, app.ctx_menu.target_idx, arg)
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -3003,6 +3011,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		n += 1
 	}
 	n = remote_cmd_append(app, query, out, n)
+	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
@@ -3105,6 +3114,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		agents_page_enter(app)
 	case .Agent_Item:
 		agents_page_execute(app, entry)
+	case .Move_Session:
+		_ = move_start(app, entry.agent_idx, entry.search_idx)
 	case .Open_Closed_Note:
 		notes_reopen_closed(app, entry.search_idx)
 	case .Schedule:
@@ -4096,7 +4107,7 @@ app_frame :: proc "c" (
 	sel_opt_count, sel_cur_idx := settings_select_options(g_app.settings_select, g_app.locale, &sel_opts)
 	set_sel_popup_r := anchor_popup(g_app.settings_select_r, max(152.0, g_app.settings_select_r.w), f32(max(1, sel_opt_count)) * 32 + 12, width, height)
 
-	ctx_items: [8]Ctx_Menu_Item
+	ctx_items: [CTX_MENU_MAX]Ctx_Menu_Item
 	ctx_count := build_ctx_menu_items(&g_app, &ctx_items)
 	ctx_w: f32 = 192.0
 	ctx_h := f32(max(1, ctx_count)) * 30.0 + 12.0
@@ -5193,7 +5204,7 @@ app_frame :: proc "c" (
 				} else if oid == ID_SETTINGS_SELECT_MENU && idx >= 0 && int(idx) < sel_opt_count {
 					apply_settings_select(&g_app, g_app.settings_select, int(idx))
 				} else if oid == ID_CONTEXT_MENU && idx >= 0 && int(idx) < ctx_count {
-					execute_ctx_action(&g_app, ctx_items[idx].action)
+					execute_ctx_action(&g_app, ctx_items[idx].action, ctx_items[idx].arg)
 				} else if oid == ID_SBG_MENU {
 					sbg_menu_confirm(&g_app, int(idx), false)
 				} else if oid == ID_BC_MENU {
@@ -5428,9 +5439,9 @@ app_frame :: proc "c" (
 					for i in 0 ..< ctx_count {
 						ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
 						if rect_contains(ir, ev.x, ev.y) {
-							act := ctx_items[i].action
+							act, arg := ctx_items[i].action, ctx_items[i].arg
 							behavior_dismiss_top(&g_app.beh)
-							execute_ctx_action(&g_app, act)
+							execute_ctx_action(&g_app, act, arg)
 							break
 						}
 					}
@@ -7694,6 +7705,7 @@ app_frame :: proc "c" (
 	draw_tip(&dl, width, height, &th)
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
+	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
@@ -8459,7 +8471,7 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	//    is time-sorted (sidebar_g.odin), so Move up/down are gone; Snooze/Settle need a thread id (none here).
 	//    Archive is folded into Settle.
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = 0}
-	items: [8]Ctx_Menu_Item
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
 	cnt := build_ctx_menu_items(app, &items)
 	testing.expect_value(t, cnt, 3)
 	testing.expect_value(t, items[0].action, Ctx_Action.Stop_Run)
@@ -8871,7 +8883,7 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 
 	// 3. Project context menu includes Close all sessions when project has active sessions!
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Group, target_idx = 0}
-	items: [8]Ctx_Menu_Item
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
 	ic := build_ctx_menu_items(app, &items)
 	has_close_all := false
 	for i in 0 ..< ic {

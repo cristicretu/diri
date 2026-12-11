@@ -46,6 +46,7 @@ Remote_Record :: struct {
 	end_kind:  Term_End_Kind, // runtime: why the session is over (None = live)
 	end_code:  i32,
 	d1:        string,        // diri1_remote.odin: how to resume a session that came from Diri 1.0
+	conv:      string,        // machine_move.odin: the conversation a moved session resumed
 }
 
 Remote_Term_Link :: struct {
@@ -210,6 +211,10 @@ remote_sessions_json :: proc(recs: []Remote_Record, allocator := context.temp_al
 			strings.write_string(&sb, `,"d1":`)
 			json_write_str(&sb, r.d1)
 		}
+		if len(r.conv) > 0 {
+			strings.write_string(&sb, `,"conv":`)
+			json_write_str(&sb, r.conv)
+		}
 		if r.touched do strings.write_string(&sb, `,"touched":true`)
 		fmt.sbprintf(&sb, `,"ts":%d}}`, r.ts)
 	}
@@ -295,6 +300,7 @@ remote_tick :: proc(app: ^App_State) {
 		remote_reconcile(app, hi)
 	}
 	remote_stats_tick() // remote_stats.odin: remember when each host was last seen
+	move_tick(app)      // machine_move.odin: a session moving between machines
 }
 
 // Sessions a host lists that this app has no row for (spawned by another client or an agent, or

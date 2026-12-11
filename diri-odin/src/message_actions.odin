@@ -656,7 +656,7 @@ msg_actions_ctx_entries :: proc(app: ^App_State, mi: int, out: ^[8]Msg_Action) -
 	return n
 }
 
-msg_actions_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
+msg_actions_ctx_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
 	acts: [8]Msg_Action
 	mi := app.ctx_menu.target_idx
 	n := min(msg_actions_ctx_entries(app, mi, &acts), 6)
@@ -664,7 +664,7 @@ msg_actions_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 	for i in 0 ..< n {
 		lbl := msg_action_label(acts[i], cvoice_reading(tid, mi))
 		if acts[i] == .Revert do lbl = "Revert to here"
-		out[i] = Ctx_Menu_Item{Ctx_Action(int(Ctx_Action.Msg_Action_0) + i), lbl, acts[i] == .Revert}
+		out[i] = Ctx_Menu_Item{Ctx_Action(int(Ctx_Action.Msg_Action_0) + i), lbl, acts[i] == .Revert, 0}
 	}
 	return n
 }
