@@ -16,6 +16,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 0.12's source, for the updater the test drives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v0.12.0
+          path: one-src
       - name: Published builds
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,5 +46,5 @@ jobs:
           ls -la "$RUNNER_TEMP/pkg"
       - name: There and back
         env:
-          DIRI_UPDATER_SRC: ${{ github.workspace }}
+          DIRI_UPDATER_SRC: ${{ github.workspace }}/one-src
         run: python3 diri-odin/scripts/go_back_e2e.py "$RUNNER_TEMP/one/diri.app" "$RUNNER_TEMP/pkg"
