@@ -155,7 +155,7 @@ test_layout_encode_decode_round_trip :: proc(t: ^testing.T) {
 	split_resize_divider(sp, Rect{0, 0, 1000, 800}, 1, 0, 300)
 	focus_split_pane(a, si, 2) // the remaining draft is focused (⌘T state in the pane)
 	a.agents[3].saved_scroll_offset = 240
-	a.agents[3].has_saved_scroll = true
+	a.agents[3].has_saved_scroll = true // read earlier messages before quitting
 	a.sidebar_open = false
 
 	sb := strings.builder_make(context.temp_allocator)
@@ -181,7 +181,7 @@ test_layout_encode_decode_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, split_is_draft(bp, 2) && bp.draft_group[2] == 0, "draft keeps its project")
 	testing.expect_value(t, bp.focused, 2)
 	testing.expect_value(t, b.active_agent, -1)
-	testing.expect_value(t, b.agents[3].saved_scroll_offset, f32(240))
+	testing.expect(t, !b.agents[3].has_saved_scroll, "after a relaunch a chat opens at its end")
 	testing.expect(t, !b.sidebar_open, "collapsed sidebar restored")
 
 	// Encoding the restored state gives the same bytes (stable format).

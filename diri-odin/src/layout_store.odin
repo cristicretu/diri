@@ -1,18 +1,17 @@
 package diri
 
 // Window layout across quit / relaunch, app-side in ~/.diri-odin/layout.json (never state.json):
-// every split tree (directions + ratios), what each pane holds, the focused pane, chat pane scroll
-// offsets, the shown split / session / home, and whether the sidebar is collapsed.
+// every split tree (directions + ratios), what each pane holds, the focused pane, the shown split / session / home, and whether the sidebar is collapsed.
 //
 //   {"version":1,"sidebar_open":true,
 //    "splits":[{"focused":1,"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"d":"col","r":0.5,"a":{"p":1},"b":{"p":2}}},
-//               "panes":[{"k":"chat","id":"t-1","scroll":120},{"k":"draft","project":"/repo"},{"k":"term",...}]}],
+//               "panes":[{"k":"chat","id":"t-1"},{"k":"draft","project":"/repo"},{"k":"term",...}]}],
 //    "active":{"split":0}}            (or {"pane":{...}} for a single session, {"home":"/repo"} for ⌘T)
 //
 // Pane kinds: chat (daemon thread id), note (note agent id), term (agent, cwd, project, title,
 // resume, ts: restored as a lazy terminal that spawns when shown), browser (url), diff (cwd, src
 // thread, scope), draft (new-session pane: project path). Panes whose session is gone are dropped;
-// a split left with < 2 panes dissolves.
+// a split left with < 2 panes dissolves. Chat scroll positions are not kept: after a relaunch every chat opens at its end.
 //
 // Cost: one ~200 byte signature hash per frame; on change the file is serialized (< 2 KB) and
 // written off the main thread (tmp + rename), at most every LAYOUT_SAVE_INTERVAL seconds.
@@ -71,8 +70,6 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 		fnv_mix(&h, u64(si + 1) << 32 | u64(sp.pane_count) << 8 | u64(sp.focused))
 		for pi in 0 ..< sp.pane_count {
 			fnv_mix(&h, u64(sp.panes[pi] + 1) << 32 | u64(sp.draft_serial[pi]))
-			ai := sp.panes[pi]
-			if ai >= 0 && ai < app.agent_count do fnv_mix(&h, u64(i64(app.agents[ai].saved_scroll_offset / 32.0)))
 		}
 		for ni in 0 ..< sp.node_count {
 			nd := sp.nodes[ni]
@@ -140,7 +137,6 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		}
 		strings.write_string(sb, `{"k":"chat"`)
 		write_kv(sb, "id", id)
-		if a.has_saved_scroll && a.saved_scroll_offset > 0 do fmt.sbprintf(sb, `,"scroll":%d`, int(a.saved_scroll_offset))
 	case .Note:
 		strings.write_string(sb, `{"k":"note"`)
 		write_kv(sb, "id", id)
@@ -322,7 +318,6 @@ Layout_Pending :: struct {
 	ids:      [MAX_SPLIT_PANES]string,
 	draft:    [MAX_SPLIT_PANES]bool,
 	group:    [MAX_SPLIT_PANES]int,
-	scroll:   [MAX_SPLIT_PANES]f32,
 	nodes:    [MAX_SPLIT_NODES]Split_Node,
 	node_cnt: int,
 	tree_ok:  bool,
@@ -434,13 +429,12 @@ layout_make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 // Resolves one pane record to a session id, creating terminal / browser / diff sessions as needed.
 // Empty = the session no longer exists.
 @(private = "file")
-resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string, scroll: f32) {
+resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 	o, ok := v.(json.Object)
-	if !ok do return "", 0
+	if !ok do return ""
 	switch json_obj_str(o, "k", "") {
 	case "chat", "note", "remote":
 		id = json_obj_str(o, "id", "")
-		scroll = json_obj_f32(o, "scroll", 0)
 		if find_agent_idx_by_id(app, id) < 0 do id = ""
 	case "term":
 		if h, ours := d1_hash_of_term(json_obj_str(o, "dt", json_obj_str(o, "row", ""))); ours { // closed on the phone since
@@ -497,7 +491,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 					p.draft[pi] = true
 					p.group[pi] = layout_group_by_path(app, json_obj_str(po, "project", ""))
 				} else {
-					p.ids[pi], p.scroll[pi] = resolve_pane(app, pv)
+					p.ids[pi] = resolve_pane(app, pv)
 				}
 			}
 			if tv, has_t := so["tree"]; has_t {
@@ -530,10 +524,6 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 			} else if idx := find_agent_idx_by_id(app, p.ids[pi]); len(p.ids[pi]) > 0 && idx >= 0 {
 				sp.panes[pi] = idx
 				split_set_pane_id(sp, pi, p.ids[pi])
-				if p.scroll[pi] > 0 && app.agents[idx].kind == .Chat {
-					app.agents[idx].saved_scroll_offset = p.scroll[pi]
-					app.agents[idx].has_saved_scroll = true
-				}
 			}
 		}
 		if p.tree_ok {
@@ -558,6 +548,8 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 
 	// 3. What was on screen.
 	if app.onboarding.active do return
+	// The split on screen may hold the chat that was already active, so selecting it is no switch.
+	defer if si := split_active_index(app); si >= 0 do restore_split_scroll_positions(app, si)
 	if active_si >= 0 {
 		sp := &app.splits[active_si]
 		app.split_vis.pane_scrolls = {}
@@ -571,12 +563,8 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 		return
 	}
 	if po, has_pane := ao["pane"]; has_pane {
-		if id, scroll := resolve_pane(app, po); len(id) > 0 {
+		if id := resolve_pane(app, po); len(id) > 0 {
 			if idx := find_agent_idx_by_id(app, id); idx >= 0 {
-				if scroll > 0 && app.agents[idx].kind == .Chat {
-					app.agents[idx].saved_scroll_offset = scroll
-					app.agents[idx].has_saved_scroll = true
-				}
 				select_agent(app, idx)
 				return
 			}

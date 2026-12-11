@@ -795,6 +795,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_a_sp: [MAX_AGENTS]Spring
 	old_a_scroll: [MAX_AGENTS]f32
 	old_a_has_scroll: [MAX_AGENTS]bool
+	old_a_follow: [MAX_AGENTS]bool
 	old_a_seen: [MAX_AGENTS]int
 	save_current_scroll_positions(app)
 	for ai in 0 ..< old_a_cnt {
@@ -802,6 +803,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		old_a_sp[ai] = app.agents[ai].y_off_sp
 		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
 		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
+		old_a_follow[ai] = app.agents[ai].saved_follow
 		old_a_seen[ai] = app.agents[ai].seen_msg_count
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
@@ -933,6 +935,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 					a.y_off_sp = old_a_sp[oa]
 					a.saved_scroll_offset = old_a_scroll[oa]
 					a.has_saved_scroll = old_a_has_scroll[oa]
+					a.saved_follow = old_a_follow[oa]
 					a.seen_msg_count = old_a_seen[oa]
 					break
 				}
@@ -1074,20 +1077,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	}
 }
 
+// Only chats that have been laid out have a position: at launch, while a split is being restored, the
+// offsets are still 0 and saving them would open every chat at its top.
 save_current_scroll_positions :: proc(app: ^App_State) {
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	if si, _ := find_split_for_agent(app, app.active_agent); si >= 0 {
 		sp := &app.splits[si]
 		for pi in 0 ..< sp.pane_count {
 			pai := sp.panes[pi]
-			if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
+			if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
 				app.agents[pai].saved_scroll_offset = app.split_vis.pane_scrolls[pi].offset
 				app.agents[pai].has_saved_scroll = true
+				if app.split_vis.pane_auto_scroll[pi] do app.agents[pai].saved_follow = true // sent to the end, not drawn yet
 			}
 		}
-	} else if app.agents[app.active_agent].kind == .Chat {
+	} else if app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
 		app.agents[app.active_agent].saved_scroll_offset = app.chat_scroll.offset
 		app.agents[app.active_agent].has_saved_scroll = true
+		app.agents[app.active_agent].saved_follow = app.follow_chat_bottom || app.auto_scroll_chat
 	}
 }
 
@@ -1099,7 +1106,7 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 		if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
 			if app.agents[pai].has_saved_scroll {
 				app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
-				app.split_vis.pane_auto_scroll[pi] = false
+				app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
 			} else {
 				app.split_vis.pane_scrolls[pi].offset = 0
 				app.split_vis.pane_auto_scroll[pi] = true
@@ -4212,6 +4219,7 @@ app_frame :: proc "c" (
 				for pi in 0 ..< g_app.splits[active_si].pane_count {
 					if scroll_area_pointer_move(&g_app.split_vis.pane_scrolls[pi], g_app.split_vis.pane_vp_rects[pi], ev.y) {
 						dragged_pane_sb = true
+						chat_follow_pane_moved(&g_app, active_si, pi, 0)
 						break
 					}
 				}
@@ -4704,10 +4712,7 @@ app_frame :: proc "c" (
 							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
 							scroll_area_wheel(&g_app.split_vis.pane_scrolls[pi], ev.dy, g_app.split_vis.pane_vp_rects[pi].h)
-							if ai >= 0 && ai < g_app.agent_count {
-								g_app.agents[ai].saved_scroll_offset = g_app.split_vis.pane_scrolls[pi].offset
-								g_app.agents[ai].has_saved_scroll = true
-							}
+							chat_follow_pane_moved(&g_app, active_si, pi, ev.dy)
 							break
 						}
 					}
@@ -6085,9 +6090,10 @@ app_frame :: proc "c" (
 				p_scroll.content_h = measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[pi].w, sm, &th, true, code_lines[:])
 			}
 			max_off := max(0.0, p_scroll.content_h - p_vp.h)
-			if g_app.split_vis.pane_auto_scroll[pi] {
+			if g_app.split_vis.pane_auto_scroll[pi] do pa.saved_follow = true
+			g_app.split_vis.pane_auto_scroll[pi] = false
+			if pa.saved_follow && !p_scroll.dragging {
 				p_scroll.offset = max_off
-				g_app.split_vis.pane_auto_scroll[pi] = false
 			} else {
 				p_scroll.offset = clamp(p_scroll.offset, 0.0, max_off)
 			}
@@ -6537,9 +6543,13 @@ app_frame :: proc "c" (
 					}
 				}
 				p_scroll.content_h = (cy + p_scroll.offset) - p_vp.y + 12.0
-				if g_app.split_vis.pane_auto_scroll[pi] {
-					p_scroll.offset = max(0.0, p_scroll.content_h - p_vp.h)
-					g_app.split_vis.pane_auto_scroll[pi] = false
+				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
+					p_end := max(0.0, p_scroll.content_h - p_vp.h)
+					if abs(p_scroll.offset - p_end) > 0.25 {
+						p_scroll.offset = p_end
+						pa.saved_scroll_offset = p_end
+						anim = true
+					}
 				}
 				dl.fade = fade_old
 				dl.clip = vp_old
@@ -8425,7 +8435,9 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	// 1. Open Chat 0 and scroll to 342.5pt
 	select_agent(app, 0)
 	app.chat_scroll.offset = 342.5
+	app.chat_scroll.content_h = 2000
 	app.auto_scroll_chat = false
+	app.follow_chat_bottom = false
 
 	// 2. Switch to Chat 1 (first visit -> auto_scroll_chat = true), then scroll Chat 1 to 128.0pt
 	select_agent(app, 1)
@@ -8433,7 +8445,9 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	testing.expect(t, app.agents[0].has_saved_scroll, "Chat 0 scroll must be saved on switch")
 	testing.expect(t, app.auto_scroll_chat, "first visit to Chat 1 starts at bottom")
 	app.chat_scroll.offset = 128.0
+	app.chat_scroll.content_h = 2000
 	app.auto_scroll_chat = false
+	app.follow_chat_bottom = false
 
 	// 3. Switch to Home, then back to Chat 0 -> exact 342.5pt restored, auto_scroll_chat = false!
 	start_new_chat_home(app)
