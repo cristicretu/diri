@@ -3836,7 +3836,8 @@ app_frame :: proc "c" (
 	}
 	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
 	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
-	if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion()
+	// Tests set it themselves: the Mac running them may have Reduce Motion on (CI's do).
+	when !ODIN_TEST { if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion() }
 	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes

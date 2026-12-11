@@ -164,7 +164,7 @@ test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
 	sh, so, se: i32
 	testing.expect(t, diri_proc_spawn_argv(raw_data(argv), nil, &sh, &so, &se) == 0)
 	daemon, agent: i32
-	for _ in 0 ..< 400 {
+	for _ in 0 ..< 4000 { // 20 s: copying and signing bash is slow on CI's Macs
 		if data, err := os.read_entire_file_from_path(pidf, context.temp_allocator); err == nil && strings.has_suffix(string(data), "\n") {
 			parts := strings.fields(string(data), context.temp_allocator)
 			if len(parts) == 2 {
