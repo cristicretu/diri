@@ -1,0 +1,1074 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+
+Agent_Provider :: enum {
+	Claude,
+	Codex,
+	Gemini,
+	Acp, // any Agent Client Protocol agent (acp_driver.odin); the agent is in the model ID
+}
+
+Model_Spec :: struct {
+	id:       string,
+	label:    string,
+	short:    string,
+	provider: Agent_Provider,
+	logo_id:  i32, // 0=Claude, 1=Codex, 3=Gemini
+	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
+	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
+	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
+}
+
+MAX_MODELS :: 32 // 4 providers * MODEL_LISTED_PER_PROVIDER
+
+Model_Str_Storage :: struct {
+	id:    [64]u8,
+	label: [64]u8,
+	short: [48]u8,
+}
+
+DEFAULT_MODEL_ID :: "claude-haiku-4-5"
+
+// The model catalog (real models reported by the installed CLIs) lives in model_catalog.odin.
+
+provider_name :: proc(p: Agent_Provider) -> string {
+	switch p {
+	case .Claude: return "claude"
+	case .Codex:  return "codex"
+	case .Gemini: return "gemini"
+	case .Acp:    return "acp"
+	}
+	return "claude"
+}
+
+Followup_Mode :: enum {
+	Queue, // Default (matches T3 Code): Enter queues while running, ⌘Enter steers!
+	Steer, // Enter steers immediately while running, ⌘Enter queues!
+}
+
+Store_Prefs :: struct {
+	onboarding_completed:  bool,
+	start_in_terminal:     bool, // ⌘N opens a terminal (Settings › General › Start in)
+	confirm_close:         bool, // Settings › General › Ask before closing a session
+	dark_mode:             bool,
+	theme_preset:          int,
+	tint_surfaces:         bool,
+	full_width:            bool,
+	ui_zoom:               f32,
+	sidebar_side:          int,
+	sidebar_width:         f32,
+	size_tier:             int,
+	locale:                int,
+	alerts_on:             bool,
+	sounds_on:             bool,
+	followup_mode:         int, // 0 = Queue (T3 Code default), 1 = Steer
+	default_model:         string,
+	last_active_thread_id: string,
+	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
+	theme_id:              string, // selected custom theme id; empty = built-in preset
+	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
+	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
+	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
+	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+}
+
+Store_Group :: struct {
+	name: string,
+	path: string,
+	perm_mode: Perm_Mode, // default for new chats in this project (approvals.odin)
+}
+
+Store_Message :: struct {
+	from_user:          bool,
+	model_id:           string,
+	text:               string,
+	steps:              [dynamic]string,
+	attachments:        [dynamic]string,
+	started_at:         i64,
+	worked_secs:        int,
+	mention:            Message_Mention_Info,
+	// Runtime-only UI state (not serialized to disk; finished chats default collapsed!)
+	steps_user_toggled: bool,
+	steps_expanded:     bool,
+	steps_scroll_y:     f32,
+	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
+	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
+}
+
+Queued_Message :: struct {
+	id:          string,
+	prompt:      string,
+	model_id:    string,
+	cwd:         string,
+	attachments: [dynamic]string,
+	queued_at:   i64,
+	effort:      Effort_Level,
+	jid:         string, // journal id of the prompt (thread_journal.odin)
+	by:          string, // session that queued it; "" = the person (term_family.odin)
+}
+
+queued_message_destroy :: proc(q: ^Queued_Message) {
+	delete(q.jid)
+	delete(q.by)
+	delete(q.id)
+	delete(q.prompt)
+	delete(q.model_id)
+	delete(q.cwd)
+	for a in q.attachments do delete(a)
+	delete(q.attachments)
+	q^ = {}
+}
+
+Approval_Status :: enum {
+	Pending,
+	Approved,
+	Dismissed,
+	Failed,
+}
+
+approval_status_str :: proc(st: Approval_Status) -> string {
+	switch st {
+	case .Pending:   return "pending"
+	case .Approved:  return "approved"
+	case .Dismissed: return "dismissed"
+	case .Failed:    return "failed"
+	}
+	return "pending"
+}
+
+approval_status_from_str :: proc(s: string) -> Approval_Status {
+	switch s {
+	case "approved":  return .Approved
+	case "dismissed": return .Dismissed
+	case "failed":    return .Failed
+	}
+	return .Pending
+}
+
+Pending_Approval :: struct {
+	id:               string,
+	thread_id:        string,
+	source_name:      string,
+	action_kind:      string, // "slack_reply", "github_comment", "linear_comment", "webhook_post"
+	target_label:     string,
+	channel_or_url:   string,
+	thread_ts_or_ref: string,
+	draft_text:       string,
+	status:           Approval_Status,
+	error_msg:        string,
+	created_ms:       i64,
+}
+
+pending_approval_destroy :: proc(a: ^Pending_Approval) {
+	delete(a.id)
+	delete(a.thread_id)
+	delete(a.source_name)
+	delete(a.action_kind)
+	delete(a.target_label)
+	delete(a.channel_or_url)
+	delete(a.thread_ts_or_ref)
+	delete(a.draft_text)
+	delete(a.error_msg)
+	a^ = {}
+}
+
+pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.allocator) -> Pending_Approval {
+	return Pending_Approval{
+		id               = strings.clone(a.id, allocator),
+		thread_id        = strings.clone(a.thread_id, allocator),
+		source_name      = strings.clone(a.source_name, allocator),
+		action_kind      = strings.clone(a.action_kind, allocator),
+		target_label     = strings.clone(a.target_label, allocator),
+		channel_or_url   = strings.clone(a.channel_or_url, allocator),
+		thread_ts_or_ref = strings.clone(a.thread_ts_or_ref, allocator),
+		draft_text       = strings.clone(a.draft_text, allocator),
+		status           = a.status,
+		error_msg        = strings.clone(a.error_msg, allocator),
+		created_ms       = a.created_ms,
+	}
+}
+
+Store_Thread :: struct {
+	id:                      string,
+	parent_id:               string,
+	kind:                    string,
+	group_idx:               int,
+	title:                   string,
+	cwd:                     string,
+	model_id:                string,
+	last_provider:           string,
+	claude_sid:              string,
+	codex_sid:               string,
+	gemini_sid:              string,
+	running:                 bool,
+	pinned:                  bool,
+	archived:                bool,
+	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
+	last_error:              string,
+	updated_at:              i64,
+	parent_synced_msg_count: int,
+	// Reactive Event Engine routing & provenance taint state
+	event_route_id:          string,
+	event_thread_key:        string,
+	tainted:                 bool,
+	taint_source:            string,
+	taint_since_ms:          i64,
+	messages:                [dynamic]Store_Message,
+	queued:                  [dynamic]Queued_Message,
+	// Context window usage reported by the agent CLI (limits.odin); 0 = unknown
+	ctx_used_tokens:         i64,
+	ctx_window_tokens:       i64,
+	ctx_model:               string,
+	// Chat on a host (remote_chat.odin): ssh target, host-side checkout ("" = the host finds
+	// the clone of `origin` under $HOME)
+	host:                    string,
+	remote_cwd:              string,
+	origin:                  string,
+	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
+	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
+	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
+	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
+	acp_sid:                 string, // that agent's ACP sessionId, for session/load
+	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
+	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
+	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
+	background:              bool, // ... it is not, but subagents or commands it started are
+	live_ok:                 bool, // a message goes into the running process
+	steer_ok:                bool, // a steer would not have to wait
+	live_from:               int,  // first message of the running process, -1 = none
+	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	// In the app only: what of `messages` has arrived (state_tail.odin)
+	wire:                    Thread_Wire,
+	load_from:               int, // messages below this are still to be fetched
+	load_hash:               u64,
+	blank:                   int, // messages below this have nothing to show yet
+}
+
+Store_State :: struct {
+	version:           int,
+	prefs:             Store_Prefs,
+	groups:            [dynamic]Store_Group,
+	threads:           [dynamic]Store_Thread,
+	pending_approvals: [dynamic]Pending_Approval,
+	approval_rules:    [dynamic]Approval_Rule, // "Allow always" per project (approvals.odin)
+	perm_default:      Perm_Mode,              // Settings > New chats start in; Unset = PERM_MODE_DEFAULT (approvals.odin)
+}
+
+store_prefs_default :: proc() -> Store_Prefs {
+	return Store_Prefs{
+		onboarding_completed = false,
+		dark_mode            = true,
+		theme_preset         = 0,
+		tint_surfaces        = false,
+		full_width           = false,
+		ui_zoom              = 1.0,
+		sidebar_side         = 0,
+		sidebar_width        = 244.0,
+		size_tier            = 0,
+		locale               = 0,
+		alerts_on            = true,
+		sounds_on            = true,
+		default_model        = strings.clone(DEFAULT_MODEL_ID),
+	}
+}
+
+store_prefs_destroy :: proc(p: ^Store_Prefs) {
+	delete(p.default_model)
+	p.default_model = ""
+	delete(p.last_active_thread_id)
+	p.last_active_thread_id = ""
+	delete(p.theme_id)
+	p.theme_id = ""
+	delete(p.notify_sounds)
+	p.notify_sounds = ""
+}
+
+store_message_destroy :: proc(m: ^Store_Message) {
+	delete(m.model_id)
+	delete(m.text)
+	for s in m.steps do delete(s)
+	delete(m.steps)
+	for a in m.attachments do delete(a)
+	delete(m.attachments)
+	message_mention_info_destroy(&m.mention)
+	ask_message_destroy(m)
+	delete(m.jid)
+	m^ = {}
+}
+
+store_thread_destroy :: proc(t: ^Store_Thread) {
+	delete(t.id)
+	delete(t.parent_id)
+	delete(t.kind)
+	delete(t.title)
+	delete(t.cwd)
+	delete(t.model_id)
+	delete(t.last_provider)
+	delete(t.claude_sid)
+	delete(t.codex_sid)
+	delete(t.gemini_sid)
+	delete(t.last_error)
+	delete(t.event_route_id)
+	delete(t.event_thread_key)
+	delete(t.taint_source)
+	delete(t.ctx_model)
+	delete(t.host)
+	delete(t.remote_cwd)
+	delete(t.origin)
+	delete(t.acp_agent)
+	delete(t.acp_sid)
+	delete(t.turn_by)
+	pending_ask_destroy(&t.pending_ask)
+	approvals_thread_destroy(t)
+	for &m in t.messages do store_message_destroy(&m)
+	delete(t.messages)
+	for &q in t.queued do queued_message_destroy(&q)
+	delete(t.queued)
+	t^ = {}
+}
+
+store_state_init :: proc(s: ^Store_State) {
+	s^ = Store_State{
+		version = 1,
+		prefs   = store_prefs_default(),
+	}
+}
+
+store_state_destroy :: proc(s: ^Store_State) {
+	store_prefs_destroy(&s.prefs)
+	for &g in s.groups {
+		delete(g.name)
+		delete(g.path)
+	}
+	delete(s.groups)
+	for &t in s.threads {
+		store_thread_destroy(&t)
+	}
+	delete(s.threads)
+	for &pa in s.pending_approvals {
+		pending_approval_destroy(&pa)
+	}
+	delete(s.pending_approvals)
+	approvals_state_destroy(s)
+	s^ = {}
+}
+
+store_find_pending_approval :: proc(s: ^Store_State, approval_id: string) -> int {
+	for &pa, idx in s.pending_approvals {
+		if pa.id == approval_id do return idx
+	}
+	return -1
+}
+
+store_thread_has_pending_approval :: proc(s: ^Store_State, thread_id: string) -> bool {
+	if len(thread_id) == 0 do return false
+	for &pa in s.pending_approvals {
+		if pa.thread_id == thread_id && pa.status == .Pending do return true
+	}
+	return false
+}
+
+store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
+	for &t, idx in s.threads {
+		if t.id == thread_id do return idx
+	}
+	return -1
+}
+
+// ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
+
+@(thread_local)
+g_test_data_dir: string // one test's own ~/.diri-odin; only read in tests
+
+diri_data_dir :: proc(allocator := context.allocator) -> string {
+	when ODIN_TEST { // tests never touch the person's ~/.diri-odin (MCP configs, journal, state)
+		if len(g_test_data_dir) > 0 do return strings.clone(g_test_data_dir, allocator)
+		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+		return fmt.aprintf("%s/diri-odin-test-data", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do return strings.clone("/tmp/.diri-odin", allocator)
+	return fmt.aprintf("%s/.diri-odin", home, allocator = allocator)
+}
+
+diri_ensure_data_dir :: proc() -> string {
+	dir := diri_data_dir(context.temp_allocator)
+	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
+	diri_posix_mkdir_0700(cdir)
+	return dir
+}
+
+diri_default_sock_path :: proc(allocator := context.allocator) -> string {
+	return fmt.aprintf("%s/daemon.sock", diri_ensure_data_dir(), allocator = allocator)
+}
+
+diri_default_state_path :: proc(allocator := context.allocator) -> string {
+	return fmt.aprintf("%s/state.json", diri_ensure_data_dir(), allocator = allocator)
+}
+
+diri_default_log_path :: proc(allocator := context.allocator) -> string {
+	return fmt.aprintf("%s/daemon.log", diri_ensure_data_dir(), allocator = allocator)
+}
+
+// ── Clean JSON Encoder Helpers ───────────────────────────────────────────────
+
+json_write_str :: proc(sb: ^strings.Builder, s: string) {
+	strings.write_byte(sb, '"')
+	run := 0
+	for i := 0; i < len(s); i += 1 {
+		b := s[i]
+		if b >= 0x20 && b != '"' && b != '\\' do continue
+		strings.write_string(sb, s[run:i])
+		run = i + 1
+		switch b {
+		case '"':  strings.write_string(sb, "\\\"")
+		case '\\': strings.write_string(sb, "\\\\")
+		case '\n': strings.write_string(sb, "\\n")
+		case '\r': strings.write_string(sb, "\\r")
+		case '\t': strings.write_string(sb, "\\t")
+		case '\b': strings.write_string(sb, "\\b")
+		case '\f': strings.write_string(sb, "\\f")
+		case:      fmt.sbprintf(sb, "\\u%04x", int(b))
+		}
+	}
+	strings.write_string(sb, s[run:])
+	strings.write_byte(sb, '"')
+}
+
+json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
+	strings.write_string(sb, "{\"onboarding_completed\":")
+	strings.write_string(sb, p.onboarding_completed ? "true" : "false")
+	strings.write_string(sb, ",\"dark_mode\":")
+	strings.write_string(sb, p.dark_mode ? "true" : "false")
+	fmt.sbprintf(sb, ",\"theme_preset\":%d", p.theme_preset)
+	strings.write_string(sb, ",\"tint_surfaces\":")
+	strings.write_string(sb, p.tint_surfaces ? "true" : "false")
+	strings.write_string(sb, ",\"full_width\":")
+	strings.write_string(sb, p.full_width ? "true" : "false")
+	uz := (p.ui_zoom >= 0.70 && p.ui_zoom <= 1.60) ? p.ui_zoom : f32(1.0)
+	fmt.sbprintf(sb, ",\"ui_zoom\":%.2f", uz)
+	fmt.sbprintf(sb, ",\"sidebar_side\":%d", p.sidebar_side)
+	fmt.sbprintf(sb, ",\"sidebar_width\":%.1f", p.sidebar_width)
+	fmt.sbprintf(sb, ",\"size_tier\":%d", p.size_tier)
+	fmt.sbprintf(sb, ",\"locale\":%d", p.locale)
+	strings.write_string(sb, ",\"alerts_on\":")
+	strings.write_string(sb, p.alerts_on ? "true" : "false")
+	strings.write_string(sb, ",\"sounds_on\":")
+	strings.write_string(sb, p.sounds_on ? "true" : "false")
+	strings.write_string(sb, ",\"auto_speak\":")
+	strings.write_string(sb, p.auto_speak ? "true" : "false")
+	fmt.sbprintf(sb, ",\"followup_mode\":%d", clamp(p.followup_mode, 0, 1))
+	strings.write_string(sb, ",\"default_model\":")
+	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : DEFAULT_MODEL_ID)
+	if len(p.last_active_thread_id) > 0 {
+		strings.write_string(sb, ",\"last_active_thread_id\":")
+		json_write_str(sb, p.last_active_thread_id)
+	}
+	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
+	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
+	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
+	if len(p.theme_id) > 0 {
+		strings.write_string(sb, ",\"theme_id\":")
+		json_write_str(sb, p.theme_id)
+	}
+	if p.notify_bg_only do strings.write_string(sb, ",\"notify_bg_only\":true")
+	if len(p.notify_sounds) > 0 {
+		strings.write_string(sb, ",\"notify_sounds\":")
+		json_write_str(sb, p.notify_sounds)
+	}
+	if p.working_mark != .Wave do fmt.sbprintf(sb, ",\"working_mark\":\"%s\"", MARK_ID[p.working_mark])
+	if p.term_font_pt > 0 do fmt.sbprintf(sb, ",\"term_font_pt\":%.1f", p.term_font_pt)
+	strings.write_byte(sb, '}')
+}
+
+message_has_mention :: #force_inline proc(m: ^Store_Message) -> bool {
+	return m.mention.is_cross_agent || len(m.mention.child_thread_id) > 0 || len(m.mention.reply_to_sender) > 0
+}
+
+store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
+	strings.write_string(sb, "{\"from_user\":")
+	strings.write_string(sb, m.from_user ? "true" : "false")
+	strings.write_string(sb, ",\"model_id\":")
+	json_write_str(sb, m.model_id)
+	strings.write_string(sb, ",\"text\":")
+	json_write_str(sb, m.text)
+	strings.write_string(sb, ",\"steps\":[")
+	for st, si in m.steps {
+		if si > 0 do strings.write_byte(sb, ',')
+		json_write_str(sb, st)
+	}
+	strings.write_byte(sb, ']')
+	if len(m.attachments) > 0 {
+		strings.write_string(sb, ",\"attachments\":[")
+		for att, ai in m.attachments {
+			if ai > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, att)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if m.started_at > 0 {
+		fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
+	}
+	if m.worked_secs > 0 {
+		fmt.sbprintf(sb, ",\"worked_secs\":%d", m.worked_secs)
+	}
+	if message_has_mention(m) {
+		strings.write_string(sb, ",\"mention\":")
+		message_mention_info_write_json(sb, &m.mention)
+	}
+	ask_write_message_json(sb, m)
+	if len(m.jid) > 0 {
+		strings.write_string(sb, ",\"jid\":")
+		json_write_str(sb, m.jid)
+	}
+	strings.write_byte(sb, '}')
+}
+
+store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false, tail: ^State_Tail = nil) {
+	strings.write_string(sb, "{\"version\":")
+	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
+	json_write_prefs(sb, &s.prefs)
+
+	strings.write_string(sb, ",\"groups\":[")
+	for &g, gi in s.groups {
+		if gi > 0 do strings.write_byte(sb, ',')
+		strings.write_string(sb, "{\"name\":")
+		json_write_str(sb, g.name)
+		strings.write_string(sb, ",\"path\":")
+		json_write_str(sb, g.path)
+		approvals_write_group_json(sb, &g)
+		strings.write_byte(sb, '}')
+	}
+
+	strings.write_string(sb, "],\"threads\":[")
+	n_written := 0
+	for &t in s.threads {
+		if for_clients && t.closed_bg do continue // closed: the apps no longer list it
+		if n_written > 0 do strings.write_byte(sb, ',')
+		n_written += 1
+		strings.write_string(sb, t.closed_bg ? "{\"closed_bg\":true,\"id\":" : "{\"id\":")
+		json_write_str(sb, t.id)
+		if len(t.parent_id) > 0 {
+			strings.write_string(sb, ",\"parent_id\":")
+			json_write_str(sb, t.parent_id)
+		}
+		if len(t.kind) > 0 {
+			strings.write_string(sb, ",\"kind\":")
+			json_write_str(sb, t.kind)
+		}
+		fmt.sbprintf(sb, ",\"group_idx\":%d", t.group_idx)
+		strings.write_string(sb, ",\"title\":")
+		json_write_str(sb, t.title)
+		strings.write_string(sb, ",\"cwd\":")
+		json_write_str(sb, t.cwd)
+		strings.write_string(sb, ",\"model_id\":")
+		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		strings.write_string(sb, ",\"last_provider\":")
+		json_write_str(sb, t.last_provider)
+		strings.write_string(sb, ",\"claude_sid\":")
+		json_write_str(sb, t.claude_sid)
+		strings.write_string(sb, ",\"codex_sid\":")
+		json_write_str(sb, t.codex_sid)
+		strings.write_string(sb, ",\"gemini_sid\":")
+		json_write_str(sb, t.gemini_sid)
+		strings.write_string(sb, ",\"running\":")
+		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
+		if include_running && thread_working(&t) {
+			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d", t.background, t.live_ok, t.steer_ok, t.live_from)
+		}
+		strings.write_string(sb, ",\"pinned\":")
+		strings.write_string(sb, t.pinned ? "true" : "false")
+		strings.write_string(sb, ",\"archived\":")
+		strings.write_string(sb, t.archived ? "true" : "false")
+		if t.named do strings.write_string(sb, ",\"named\":true")
+		strings.write_string(sb, ",\"last_error\":")
+		json_write_str(sb, t.last_error)
+		fmt.sbprintf(sb, ",\"updated_at\":%d", t.updated_at)
+		if t.parent_synced_msg_count > 0 {
+			fmt.sbprintf(sb, ",\"parent_synced_msg_count\":%d", t.parent_synced_msg_count)
+		}
+		if len(t.event_route_id) > 0 {
+			strings.write_string(sb, ",\"event_route_id\":")
+			json_write_str(sb, t.event_route_id)
+		}
+		if len(t.event_thread_key) > 0 {
+			strings.write_string(sb, ",\"event_thread_key\":")
+			json_write_str(sb, t.event_thread_key)
+		}
+		if t.tainted {
+			strings.write_string(sb, ",\"tainted\":true")
+		}
+		if len(t.taint_source) > 0 {
+			strings.write_string(sb, ",\"taint_source\":")
+			json_write_str(sb, t.taint_source)
+		}
+		if t.taint_since_ms > 0 {
+			fmt.sbprintf(sb, ",\"taint_since_ms\":%d", t.taint_since_ms)
+		}
+		if t.ctx_used_tokens > 0 {
+			fmt.sbprintf(sb, ",\"ctx_used\":%d,\"ctx_window\":%d", t.ctx_used_tokens, t.ctx_window_tokens)
+			strings.write_string(sb, ",\"ctx_model\":")
+			json_write_str(sb, t.ctx_model)
+		}
+		if len(t.host) > 0 {
+			strings.write_string(sb, ",\"host\":")
+			json_write_str(sb, t.host)
+			strings.write_string(sb, ",\"remote_cwd\":")
+			json_write_str(sb, t.remote_cwd)
+			strings.write_string(sb, ",\"origin\":")
+			json_write_str(sb, t.origin)
+		}
+		if len(t.turn_by) > 0 {
+			strings.write_string(sb, ",\"turn_by\":")
+			json_write_str(sb, t.turn_by)
+		}
+		ask_write_thread_json(sb, &t)
+		limit_write_thread_json(sb, &t) // usage_limit.odin
+		acp_write_thread_json(sb, &t) // acp_driver.odin
+		approvals_write_thread_json(sb, &t, for_clients)
+		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
+		strings.write_string(sb, ",\"messages\":[")
+		for &m, mi in t.messages[msg_from:] {
+			if mi > 0 do strings.write_byte(sb, ',')
+			store_message_write_json(sb, &m)
+		}
+		strings.write_byte(sb, ']')
+		if len(t.queued) > 0 {
+			strings.write_string(sb, ",\"queued\":[")
+			for &q, qi in t.queued {
+				if qi > 0 do strings.write_byte(sb, ',')
+				strings.write_string(sb, "{\"id\":")
+				json_write_str(sb, q.id)
+				strings.write_string(sb, ",\"prompt\":")
+				json_write_str(sb, q.prompt)
+				strings.write_string(sb, ",\"model_id\":")
+				json_write_str(sb, q.model_id)
+				if len(q.cwd) > 0 {
+					strings.write_string(sb, ",\"cwd\":")
+					json_write_str(sb, q.cwd)
+				}
+				if len(q.attachments) > 0 {
+					strings.write_string(sb, ",\"attachments\":[")
+					for att, ai in q.attachments {
+						if ai > 0 do strings.write_byte(sb, ',')
+						json_write_str(sb, att)
+					}
+					strings.write_byte(sb, ']')
+				}
+				if q.effort != .Default {
+					strings.write_string(sb, ",\"effort\":")
+					json_write_str(sb, effort_wire(q.effort))
+				}
+				if q.queued_at > 0 {
+					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
+				}
+				if len(q.jid) > 0 {
+					strings.write_string(sb, ",\"jid\":")
+					json_write_str(sb, q.jid)
+				}
+				if len(q.by) > 0 {
+					strings.write_string(sb, ",\"by\":")
+					json_write_str(sb, q.by)
+				}
+				strings.write_byte(sb, '}')
+			}
+			strings.write_byte(sb, ']')
+		}
+		strings.write_byte(sb, '}')
+	}
+	strings.write_string(sb, "]")
+	if len(s.pending_approvals) > 0 {
+		strings.write_string(sb, ",\"pending_approvals\":[")
+		for &pa, pi in s.pending_approvals {
+			if pi > 0 do strings.write_byte(sb, ',')
+			strings.write_string(sb, "{\"id\":")
+			json_write_str(sb, pa.id)
+			strings.write_string(sb, ",\"thread_id\":")
+			json_write_str(sb, pa.thread_id)
+			strings.write_string(sb, ",\"source_name\":")
+			json_write_str(sb, pa.source_name)
+			strings.write_string(sb, ",\"action_kind\":")
+			json_write_str(sb, pa.action_kind)
+			strings.write_string(sb, ",\"target_label\":")
+			json_write_str(sb, pa.target_label)
+			strings.write_string(sb, ",\"channel_or_url\":")
+			json_write_str(sb, pa.channel_or_url)
+			strings.write_string(sb, ",\"thread_ts_or_ref\":")
+			json_write_str(sb, pa.thread_ts_or_ref)
+			strings.write_string(sb, ",\"draft_text\":")
+			json_write_str(sb, pa.draft_text)
+			strings.write_string(sb, ",\"status\":")
+			json_write_str(sb, approval_status_str(pa.status))
+			if len(pa.error_msg) > 0 {
+				strings.write_string(sb, ",\"error_msg\":")
+				json_write_str(sb, pa.error_msg)
+			}
+			fmt.sbprintf(sb, ",\"created_ms\":%d}", pa.created_ms)
+		}
+		strings.write_byte(sb, ']')
+	}
+	approvals_write_state_json(sb, s)
+	strings.write_byte(sb, '}')
+}
+
+// ── Clean JSON Decoder Helpers ───────────────────────────────────────────────
+
+json_obj_str :: proc(obj: json.Object, key: string, fallback: string = "") -> string {
+	v, ok := obj[key]
+	if !ok do return fallback
+	if s, is_s := v.(json.String); is_s do return s
+	return fallback
+}
+
+json_obj_bool :: proc(obj: json.Object, key: string, fallback: bool = false) -> bool {
+	v, ok := obj[key]
+	if !ok do return fallback
+	if b, is_b := v.(json.Boolean); is_b do return b
+	return fallback
+}
+
+json_obj_int :: proc(obj: json.Object, key: string, fallback: int = 0) -> int {
+	v, ok := obj[key]
+	if !ok do return fallback
+	if n, is_i := v.(json.Integer); is_i do return int(n)
+	if f, is_f := v.(json.Float); is_f do return int(f)
+	return fallback
+}
+
+json_obj_i64 :: proc(obj: json.Object, key: string, fallback: i64 = 0) -> i64 {
+	v, ok := obj[key]
+	if !ok do return fallback
+	if n, is_i := v.(json.Integer); is_i do return i64(n)
+	if f, is_f := v.(json.Float); is_f do return i64(f)
+	return fallback
+}
+
+json_obj_f32 :: proc(obj: json.Object, key: string, fallback: f32 = 0) -> f32 {
+	v, ok := obj[key]
+	if !ok do return fallback
+	if f, is_f := v.(json.Float); is_f do return f32(f)
+	if n, is_i := v.(json.Integer); is_i do return f32(n)
+	return fallback
+}
+
+store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
+	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
+	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
+	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
+	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
+	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
+	p.full_width = json_obj_bool(obj, "full_width", p.full_width)
+	uz := json_obj_f32(obj, "ui_zoom", p.ui_zoom > 0 ? p.ui_zoom : 1.0)
+	p.ui_zoom = clamp(uz, 0.70, 1.60)
+	p.sidebar_side = clamp(json_obj_int(obj, "sidebar_side", p.sidebar_side), 0, 1)
+	p.sidebar_width = clamp(json_obj_f32(obj, "sidebar_width", p.sidebar_width), 192.0, 360.0)
+	p.size_tier = clamp(json_obj_int(obj, "size_tier", p.size_tier), 0, 1)
+	p.locale = clamp(json_obj_int(obj, "locale", p.locale), 0, 2)
+	p.alerts_on = json_obj_bool(obj, "alerts_on", p.alerts_on)
+	p.sounds_on = json_obj_bool(obj, "sounds_on", p.sounds_on)
+	p.auto_speak = json_obj_bool(obj, "auto_speak", p.auto_speak)
+	p.followup_mode = clamp(json_obj_int(obj, "followup_mode", p.followup_mode), 0, 1)
+	dm := json_obj_str(obj, "default_model", "")
+	if len(dm) > 0 {
+		delete(p.default_model)
+		p.default_model = strings.clone(dm)
+	}
+	if _, has_lat := obj["last_active_thread_id"]; has_lat {
+		lat := json_obj_str(obj, "last_active_thread_id", "")
+		delete(p.last_active_thread_id)
+		p.last_active_thread_id = strings.clone(lat)
+	}
+	p.theme_auto = json_obj_bool(obj, "theme_auto", false)
+	tid := json_obj_str(obj, "theme_id", "")
+	if tid != p.theme_id {
+		delete(p.theme_id)
+		p.theme_id = strings.clone(tid)
+	}
+	p.notify_bg_only = json_obj_bool(obj, "notify_bg_only", false)
+	ns := json_obj_str(obj, "notify_sounds", "")
+	if ns != p.notify_sounds {
+		delete(p.notify_sounds)
+		p.notify_sounds = strings.clone(ns)
+	}
+	p.working_mark = mark_pattern_from_id(json_obj_str(obj, "working_mark", ""))
+	p.term_font_pt = term_font_clamp(json_obj_f32(obj, "term_font_pt", 0))
+}
+
+store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
+	msg := Store_Message{
+		from_user   = json_obj_bool(mobj, "from_user", false),
+		model_id    = strings.clone(json_obj_str(mobj, "model_id", "")),
+		text        = strings.clone(json_obj_str(mobj, "text", "")),
+		started_at  = json_obj_i64(mobj, "started_at", 0),
+		worked_secs = json_obj_int(mobj, "worked_secs", 0),
+		jid         = strings.clone(json_obj_str(mobj, "jid", "")),
+	}
+	if sv, sok := mobj["steps"]; sok {
+		if sarr, is_sa := sv.(json.Array); is_sa {
+			for sitem in sarr {
+				if ss, is_ss := sitem.(json.String); is_ss {
+					append(&msg.steps, strings.clone(ss))
+				}
+			}
+		}
+	}
+	if av, aok := mobj["attachments"]; aok {
+		if aarr, is_aa := av.(json.Array); is_aa {
+			for aitem in aarr {
+				if sa, is_sa := aitem.(json.String); is_sa && len(sa) > 0 {
+					append(&msg.attachments, strings.clone(sa))
+				}
+			}
+		}
+	}
+	if mnv, mnok := mobj["mention"]; mnok {
+		if mnobj, is_mno := mnv.(json.Object); is_mno {
+			msg.mention = message_mention_info_from_json(mnobj)
+		}
+	}
+	ask_parse_message_json(mobj, &msg)
+	return msg
+}
+
+store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
+	store_state_destroy(out)
+	store_state_init(out)
+	out.version = json_obj_int(root, "version", 1)
+
+	if pv, ok := root["prefs"]; ok {
+		if pobj, is_o := pv.(json.Object); is_o {
+			store_prefs_from_json(pobj, &out.prefs)
+		}
+	}
+
+	if gv, ok := root["groups"]; ok {
+		if garr, is_a := gv.(json.Array); is_a {
+			for item in garr {
+				if gobj, is_o := item.(json.Object); is_o {
+					append(&out.groups, Store_Group{
+						name = strings.clone(json_obj_str(gobj, "name", "")),
+						path = strings.clone(json_obj_str(gobj, "path", "")),
+					})
+				}
+			}
+		}
+	}
+
+	if tv, ok := root["threads"]; ok {
+		if tarr, is_a := tv.(json.Array); is_a {
+			for item in tarr {
+				if tobj, is_o := item.(json.Object); is_o {
+					th := Store_Thread{
+						id            = strings.clone(json_obj_str(tobj, "id", "")),
+						parent_id     = strings.clone(json_obj_str(tobj, "parent_id", "")),
+						kind          = strings.clone(json_obj_str(tobj, "kind", "")),
+						group_idx     = json_obj_int(tobj, "group_idx", 0),
+						title         = strings.clone(json_obj_str(tobj, "title", "")),
+						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
+						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
+						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
+						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
+						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
+						running       = json_obj_bool(tobj, "running", false),
+						background    = json_obj_bool(tobj, "background", false),
+						live_ok       = json_obj_bool(tobj, "live_ok", false),
+						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
+						live_from     = json_obj_int(tobj, "live_from", -1),
+						pinned        = json_obj_bool(tobj, "pinned", false),
+						archived      = json_obj_bool(tobj, "archived", false),
+						named         = json_obj_bool(tobj, "named", false),
+						last_error              = strings.clone(json_obj_str(tobj, "last_error", "")),
+						updated_at              = json_obj_i64(tobj, "updated_at", 0),
+						parent_synced_msg_count = json_obj_int(tobj, "parent_synced_msg_count", 0),
+						event_route_id          = strings.clone(json_obj_str(tobj, "event_route_id", "")),
+						event_thread_key        = strings.clone(json_obj_str(tobj, "event_thread_key", "")),
+						tainted                 = json_obj_bool(tobj, "tainted", false),
+						taint_source            = strings.clone(json_obj_str(tobj, "taint_source", "")),
+						taint_since_ms          = json_obj_i64(tobj, "taint_since_ms", 0),
+						ctx_used_tokens         = json_obj_i64(tobj, "ctx_used", 0),
+						ctx_window_tokens       = json_obj_i64(tobj, "ctx_window", 0),
+						ctx_model               = strings.clone(json_obj_str(tobj, "ctx_model", "")),
+						host                    = strings.clone(json_obj_str(tobj, "host", "")),
+						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
+						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
+						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
+						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
+					}
+					ask_parse_thread_json(tobj, &th)
+					limit_parse_thread_json(tobj, &th) // usage_limit.odin
+					acp_parse_thread_json(tobj, &th) // acp_driver.odin
+					approvals_parse_thread_json(tobj, &th)
+					state_tail_parse_thread(tobj, &th) // state_tail.odin
+					if mv, mok := tobj["messages"]; mok {
+						if marr, is_ma := mv.(json.Array); is_ma {
+							for mitem in marr {
+								if mobj, is_mo := mitem.(json.Object); is_mo {
+									append(&th.messages, store_message_from_json(mobj))
+								}
+							}
+						}
+					}
+					if qv, qok := tobj["queued"]; qok {
+						if qarr, is_qa := qv.(json.Array); is_qa {
+							for qitem in qarr {
+								if qobj, is_qo := qitem.(json.Object); is_qo {
+									qm := Queued_Message{
+										id        = strings.clone(json_obj_str(qobj, "id", "")),
+										prompt    = strings.clone(json_obj_str(qobj, "prompt", "")),
+										model_id  = strings.clone(json_obj_str(qobj, "model_id", "")),
+										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
+										queued_at = json_obj_i64(qobj, "queued_at", 0),
+										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
+										by        = strings.clone(json_obj_str(qobj, "by", "")),
+									}
+									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
+									if av, aok := qobj["attachments"]; aok {
+										if aarr, is_aa := av.(json.Array); is_aa {
+											for aitem in aarr {
+												if sa, is_sa := aitem.(json.String); is_sa && len(sa) > 0 {
+													append(&qm.attachments, strings.clone(sa))
+												}
+											}
+										}
+									}
+									if len(qm.prompt) > 0 || len(qm.attachments) > 0 {
+										append(&th.queued, qm)
+									} else {
+										queued_message_destroy(&qm)
+									}
+								}
+							}
+						}
+					}
+					append(&out.threads, th)
+				}
+			}
+		}
+	}
+
+	if pav, ok := root["pending_approvals"]; ok {
+		if paarr, is_a := pav.(json.Array); is_a {
+			for item in paarr {
+				if pao, is_o := item.(json.Object); is_o {
+					append(&out.pending_approvals, Pending_Approval{
+						id               = strings.clone(json_obj_str(pao, "id", "")),
+						thread_id        = strings.clone(json_obj_str(pao, "thread_id", "")),
+						source_name      = strings.clone(json_obj_str(pao, "source_name", "")),
+						action_kind      = strings.clone(json_obj_str(pao, "action_kind", "")),
+						target_label     = strings.clone(json_obj_str(pao, "target_label", "")),
+						channel_or_url   = strings.clone(json_obj_str(pao, "channel_or_url", "")),
+						thread_ts_or_ref = strings.clone(json_obj_str(pao, "thread_ts_or_ref", "")),
+						draft_text       = strings.clone(json_obj_str(pao, "draft_text", "")),
+						status           = approval_status_from_str(json_obj_str(pao, "status", "pending")),
+						error_msg        = strings.clone(json_obj_str(pao, "error_msg", "")),
+						created_ms       = json_obj_i64(pao, "created_ms", 0),
+					})
+				}
+			}
+		}
+	}
+	approvals_parse_state_json(root, out)
+	return true
+}
+
+store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
+	val, err := json.parse(data)
+	if err != .None do return false
+	defer json.destroy_value(val)
+	root, is_obj := val.(json.Object)
+	if !is_obj do return false
+	return store_state_parse_obj(root, out)
+}
+
+store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
+	store_state_write_json(&sb, s, include_running)
+	bytes := transmute([]u8)strings.to_string(sb)
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
+}
+
+store_state_load :: proc(path: string, out: ^Store_State) -> bool {
+	data, err := os.read_entire_file_from_path(path, context.allocator)
+	if err != nil do return false
+	defer delete(data)
+	return store_state_parse_json(data, out)
+}
+
+// ── Unit Tests ───────────────────────────────────────────────────────────────
+
+@(test)
+test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
+	s: Store_State
+	store_state_init(&s)
+	defer store_state_destroy(&s)
+
+	s.prefs.onboarding_completed = true
+	s.prefs.theme_preset = 1 // Rosé Pine
+	s.prefs.tint_surfaces = true
+	s.prefs.sidebar_width = 272.0
+	delete(s.prefs.default_model)
+	s.prefs.default_model = strings.clone("gemini-2.5-flash")
+
+	append(&s.groups, Store_Group{name = strings.clone("diri"), path = strings.clone("/tmp/diri")})
+
+	th := Store_Thread{
+		id            = strings.clone("t-100"),
+		group_idx     = 0,
+		title         = strings.clone("Refactor \"quote\"\nnewline"),
+		model_id      = strings.clone("claude-haiku-4-5"),
+		last_provider = strings.clone("claude"),
+		claude_sid    = strings.clone("sid-claude-abc"),
+		gemini_sid    = strings.clone("sid-gem-xyz"),
+		running       = true,
+		updated_at    = 1796218000,
+	}
+	msg := Store_Message{
+		from_user = false,
+		model_id  = strings.clone("claude-haiku-4-5"),
+		text      = strings.clone("Line 1\n```odin\nfmt.println(\"hi\")\n```"),
+	}
+	append(&msg.steps, strings.clone("Read src/main.odin"))
+	append(&th.messages, msg)
+	append(&s.threads, th)
+
+	tmp_path := "/tmp/diri_odin_test_state.json"
+	defer {
+		cpath := strings.clone_to_cstring(tmp_path, context.temp_allocator)
+		diri_unlink_file(cpath)
+	}
+
+	ok := store_state_save_atomic(tmp_path, &s)
+	testing.expect(t, ok, "atomic save must succeed")
+
+	loaded: Store_State
+	defer store_state_destroy(&loaded)
+	ok2 := store_state_load(tmp_path, &loaded)
+	testing.expect(t, ok2, "load must succeed")
+	if !ok2 do return
+	testing.expect_value(t, loaded.prefs.onboarding_completed, true)
+	testing.expect_value(t, loaded.prefs.theme_preset, 1)
+	testing.expect_value(t, loaded.prefs.default_model, "gemini-2.5-flash")
+	testing.expect_value(t, len(loaded.groups), 1)
+	testing.expect_value(t, loaded.groups[0].name, "diri")
+	testing.expect_value(t, len(loaded.threads), 1)
+	testing.expect_value(t, loaded.threads[0].claude_sid, "sid-claude-abc")
+	testing.expect_value(t, loaded.threads[0].gemini_sid, "sid-gem-xyz")
+	testing.expect_value(t, loaded.threads[0].running, false) // reboot safety!
+	testing.expect_value(t, len(loaded.threads[0].messages), 1)
+	testing.expect_value(t, len(loaded.threads[0].messages[0].steps), 1)
+	testing.expect_value(t, loaded.threads[0].messages[0].steps[0], "Read src/main.odin")
+}

@@ -1,0 +1,131 @@
+package diri
+
+// What a terminal's agent gets from Diri when it starts, new or resumed: the Diri tools and, when
+// its driver is installed, computer use. The terminal's id goes along, so the tools know who is
+// calling (diri_whoami, sessions it opens nest under its row).
+//
+// Arguments are appended to the agent's argv; environment variables go through `/usr/bin/env K=V`
+// in front of it, so nothing is ever built as a shell string and the daemon's own environment is
+// untouched. Nothing is written to the agent's own settings (~/.claude, ~/.codex).
+//
+// An agent that exits with an error within TERM_INJECT_QUICK_S, before anyone typed into it, is
+// started once more without any of this: an older version may not know the flags, and a resume must
+// never fail because of them.
+
+import "core:fmt"
+import "core:strings"
+
+TERM_INJECT_QUICK_S :: f64(5)
+
+// Set by whoever owns the terminal before it spawns. Without an id (a terminal the app runs itself,
+// no daemon) the tools work but the caller is unknown.
+Term_Inject_State :: struct {
+	id_buf:   [64]u8,
+	id_len:   int,
+	sock:     string, // the daemon's main socket, owned by the daemon; "" = the default one
+	injected: bool,   // the running process was started with the extra arguments
+	plain:    bool,   // start the next one without them
+	typed:    bool,   // input reached the running process
+	resume:   [256]u8, // resume id of the running process (terminals the app runs itself)
+	resume_len: int,
+}
+
+term_inject_id :: proc(ts: ^Term_Session) -> string {return string(ts.inj.id_buf[:ts.inj.id_len])}
+
+term_inject_set_owner :: proc(ts: ^Term_Session, id, daemon_sock: string) {
+	ts.inj.id_len = copy(ts.inj.id_buf[:], id)
+	ts.inj.sock = daemon_sock
+}
+
+// The one call site of each spawn path. `argv` has no trailing nil yet; the result has one.
+term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstring) -> []cstring {
+	out := make([dynamic]cstring, 0, len(argv) + 24, context.temp_allocator)
+	plain := ts.inj.plain
+	ts.inj.plain = false
+	ts.inj.injected = false
+	ts.inj.typed = false
+	is_shell := agent == .Shell || agent == .Generic
+	id := term_inject_id(ts)
+
+	if is_shell || plain {
+		if len(id) > 0 { // a program started by hand can still tell which terminal it is in
+			append(&out, cstring("/usr/bin/env"))
+			append(&out, fmt.ctprintf("DIRI_SESSION_ID=%s", id), fmt.ctprintf("DIRIJOR_SESSION_ID=%s", id))
+			if len(ts.inj.sock) > 0 do append(&out, fmt.ctprintf("DIRI_SOCKET=%s", ts.inj.sock), fmt.ctprintf("DIRIJOR_SOCKET=%s", ts.inj.sock))
+		}
+		for a in argv do if a != nil do append(&out, a)
+		append(&out, nil)
+		return out[:]
+	}
+
+	inj := mcp_inject_env_and_args(
+		mcp_target_from_tui_kind(agent),
+		Mcp_Inject_Spec{session_id = id, sock_path = ts.inj.sock},
+		true,
+		context.temp_allocator,
+	)
+	append(&out, cstring("/usr/bin/env"))
+	for e in inj.env_vars do append(&out, fmt.ctprintf("%s=%s", e.key, e.value))
+	for a in argv do if a != nil do append(&out, a)
+	for a in inj.extra_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
+
+	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+		#partial switch agent {
+		case .Claude:
+			if cua_json, ok := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok {
+				cua_json = cua_mcp_config_for_thread(cua_json, id, ts.inj.sock, "Claude", context.temp_allocator, "Claude")
+				if written, wok := mcp_write_config_file_atomic(mcp_default_inject_dir(context.temp_allocator), cua_mcp_config_name(id), cua_json, context.temp_allocator); wok {
+					append(&out, cstring("--mcp-config"), strings.clone_to_cstring(written, context.temp_allocator))
+				}
+			}
+		case .Codex:
+			if cua_args, ok := computer_use_codex_cli_flags(bin_path, context.temp_allocator, id, ts.inj.sock, "Codex", "Codex"); ok {
+				for a in cua_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
+			}
+		}
+	}
+	ts.inj.injected = len(inj.extra_args) > 0
+	append(&out, nil)
+	return out[:]
+}
+
+// The agent that just ended was started with our arguments and failed at once. True: the terminal
+// is ready for the caller to start it again, this time without them.
+term_inject_retry_prepare :: proc(ts: ^Term_Session) -> bool {
+	if !term_inject_should_retry(ts.inj, ts.exit_code, term_end_now() - ts.end.spawn_s) do return false
+	if ts.master_fd >= 0 {
+		if !ts.headless do diri_os_unwatch_extra_fd(ts.master_fd)
+		diri_fd_close(ts.master_fd)
+		ts.master_fd = -1
+	}
+	ts.pid = -1
+	term_reset_for_new_process(ts)
+	ts.inj.plain = true
+	return true
+}
+
+// The same for a terminal the app runs itself (the daemon has its own in dterm_family.odin).
+term_inject_retry_in_app :: proc(ts: ^Term_Session) -> bool {
+	resume := strings.clone(string(ts.inj.resume[:ts.inj.resume_len]), context.temp_allocator)
+	cwd := strings.clone(string(ts.launch_cwd_buf[:ts.launch_cwd_len]), context.temp_allocator)
+	agent := ts.launch_agent
+	if !term_inject_retry_prepare(ts) do return false
+	if len(resume) > 0 do return term_session_spawn_with_resume(ts, agent, cwd, resume)
+	return term_session_spawn(ts, agent, cwd)
+}
+
+// Pure. ^C, SIGTERM and a missing program (127) are not about the arguments.
+term_inject_should_retry :: proc(s: Term_Inject_State, code: i32, lived_s: f64) -> bool {
+	if !s.injected || s.typed || lived_s > TERM_INJECT_QUICK_S do return false
+	return code > 0 && code < 126
+}
+
+// Removes the files written for a terminal that is gone.
+term_inject_forget :: proc(id: string) {
+	if len(id) == 0 do return
+	dir := mcp_default_inject_dir(context.temp_allocator)
+	sfx := mcp_safe_filename_suffix(id)
+	for p in ([]string{"claude-mcp", "agy-mcp", "pi-mcp", "diri-mcp"}) {
+		diri_unlink_file(fmt.ctprintf("%s/%s-%s.json", dir, p, sfx))
+	}
+}

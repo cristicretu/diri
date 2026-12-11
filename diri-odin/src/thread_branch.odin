@@ -1,0 +1,280 @@
+package diri
+
+// Message actions that change history: edit / retry (rewind in place and resend), fork (new
+// thread with the history up to a message) and revert (rewind + restore the work tree from the
+// per-turn checkpoint, checkpoints.odin).
+//
+// Agent CLIs cannot resume a native session at an earlier message, so a rewound or forked thread
+// drops its native session ids: its next turn starts a fresh CLI session that receives the kept
+// history as a handoff transcript (build_effective_prompt, last 8 turns). Before an in-place
+// rewind the full thread is pushed onto the closed-thread undo stack, so ⌘⇧T brings the old
+// branch back as its own thread.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+Branch_Mode :: enum u8 {
+	Fork,   // copy messages[:keep] into a new thread
+	Rewind, // truncate this thread to messages[:keep]
+}
+
+store_message_clone :: proc(m: ^Store_Message) -> Store_Message {
+	c := Store_Message{
+		from_user   = m.from_user,
+		model_id    = strings.clone(m.model_id),
+		text        = strings.clone(m.text),
+		started_at  = m.started_at,
+		worked_secs = m.worked_secs,
+		mention     = Message_Mention_Info{
+			sender_model_id  = strings.clone(m.mention.sender_model_id),
+			target_model_id  = strings.clone(m.mention.target_model_id),
+			reply_to_sender  = strings.clone(m.mention.reply_to_sender),
+			reply_to_preview = strings.clone(m.mention.reply_to_preview),
+			child_thread_id  = strings.clone(m.mention.child_thread_id),
+			parent_thread_id = strings.clone(m.mention.parent_thread_id),
+			is_cross_agent   = m.mention.is_cross_agent,
+		},
+	}
+	for s in m.steps do append(&c.steps, strings.clone(s))
+	for a in m.attachments do append(&c.attachments, strings.clone(a))
+	return c
+}
+
+// New thread holding messages[:keep] of `src`, no native sessions, no queue, not running.
+store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: string) -> Store_Thread {
+	k := clamp(keep, 0, len(src.messages))
+	t := Store_Thread{
+		id         = strings.clone(new_id),
+		parent_id  = strings.clone(src.parent_id),
+		kind       = strings.clone(src.kind),
+		group_idx  = src.group_idx,
+		title      = strings.clone(title),
+		cwd        = strings.clone(src.cwd),
+		model_id   = strings.clone(src.model_id),
+		pinned     = false,
+		updated_at = diri_now_unix(),
+		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
+	}
+	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
+	return t
+}
+
+// Drops messages[keep:] and every native session id (the CLI session still holds the dropped turns).
+store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
+	k := clamp(keep, 0, len(t.messages))
+	for i in k ..< len(t.messages) do store_message_destroy(&t.messages[i])
+	resize(&t.messages, k)
+	delete(t.claude_sid); t.claude_sid = ""
+	delete(t.codex_sid); t.codex_sid = ""
+	delete(t.gemini_sid); t.gemini_sid = ""
+	delete(t.acp_sid); t.acp_sid = ""
+	delete(t.last_provider); t.last_provider = ""
+	delete(t.last_error); t.last_error = ""
+	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
+	t.updated_at = diri_now_unix()
+}
+
+// Checkpoint turn whose end state matches a thread cut to messages[:keep]: turn N is the tree
+// after the N-th user turn; turn 0 is the baseline before the first turn.
+branch_checkpoint_turn :: proc(msgs: []Store_Message, keep: int) -> int {
+	n := 0
+	for i in 0 ..< clamp(keep, 0, len(msgs)) {
+		if msgs[i].from_user do n += 1
+	}
+	return n
+}
+
+// Index of the user prompt that produced the assistant reply at `mi` (or `mi` itself for a user
+// message); -1 if none.
+branch_prompt_index :: proc(msgs: []Store_Message, mi: int) -> int {
+	if mi < 0 || mi >= len(msgs) do return -1
+	for i := mi; i >= 0; i -= 1 {
+		if msgs[i].from_user do return i
+	}
+	return -1
+}
+
+branch_fork_title :: proc(title: string, allocator := context.temp_allocator) -> string {
+	base := len(title) > 0 ? title : "Untitled"
+	if strings.has_suffix(base, " (fork)") do return strings.clone(base, allocator)
+	return fmt.aprintf("%s (fork)", base, allocator = allocator)
+}
+
+// op "branch_thread": {thread_id, mode: "fork"|"rewind", keep, new_thread_id?, prompt?, model_id?,
+// attachments?, restore_files?}
+daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
+	tid := json_obj_str(obj, "thread_id", "")
+	tidx := store_find_thread(&d.state, tid)
+	if tidx < 0 do return
+	src := &d.state.threads[tidx]
+	if src.running || daemon_find_job(d, src.id) >= 0 do return // never rewrite a live turn
+	mode: Branch_Mode = json_obj_str(obj, "mode", "") == "fork" ? .Fork : .Rewind
+	keep := clamp(json_obj_int(obj, "keep", len(src.messages)), 0, len(src.messages))
+	prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
+	restore := json_obj_bool(obj, "restore_files", false)
+
+	target := tidx
+	switch mode {
+	case .Fork:
+		want := json_obj_str(obj, "new_thread_id", "")
+		new_id: string
+		if len(want) > 0 && len(want) < 64 && store_find_thread(&d.state, want) < 0 {
+			new_id = want
+		} else {
+			d.next_seq += 1
+			new_id = fmt.tprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+		}
+		nt := store_thread_branch_clone(src, keep, new_id, branch_fork_title(src.title))
+		inject_at(&d.state.threads, tidx, nt)
+		target = tidx
+	case .Rewind:
+		// Keep the pre-rewind branch recoverable with ⌘⇧T (as its own thread).
+		d.next_seq += 1
+		snap_id := fmt.tprintf("%s-b%d", src.id, d.next_seq)
+		snap := store_thread_branch_clone(src, len(src.messages), snap_id, fmt.tprintf("%s (before edit)", len(src.title) > 0 ? src.title : "Untitled"))
+		if len(d.closed_undo) >= 16 {
+			store_thread_destroy(&d.closed_undo[0].thread)
+			ordered_remove(&d.closed_undo, 0)
+		}
+		append(&d.closed_undo, Closed_Thread_Entry{orig_idx = tidx + 1, thread = snap})
+		if restore {
+			cwd := src.cwd
+			if len(cwd) == 0 && src.group_idx >= 0 && src.group_idx < len(d.state.groups) do cwd = d.state.groups[src.group_idx].path
+			turn := branch_checkpoint_turn(src.messages[:], keep)
+			checkpoint_flush(3000)
+			ok := len(cwd) > 0 && checkpoint_restore(cwd, src.id, turn)
+			store_thread_rewind(src, keep)
+			if !ok do src.last_error = strings.clone("Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints).")
+		} else {
+			store_thread_rewind(src, keep)
+		}
+	}
+
+	if len(prompt) > 0 {
+		th := &d.state.threads[target]
+		mid := json_obj_str(obj, "model_id", "")
+		spec := model_spec_by_id(len(mid) > 0 ? mid : th.model_id)
+		atts := daemon_extract_attachments(obj, context.temp_allocator)
+		daemon_launch_thread_turn(d, target, spec, prompt, "", atts, false)
+		return // launch saves + broadcasts
+	}
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+}
+
+daemon_client_branch_thread :: proc(
+	c: ^Daemon_Client,
+	thread_id: string,
+	mode: Branch_Mode,
+	keep: int,
+	prompt := "",
+	new_thread_id := "",
+	model_id := "",
+	attachments: []string = nil,
+	restore_files := false,
+) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"branch_thread\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, mode == .Fork ? ",\"mode\":\"fork\"" : ",\"mode\":\"rewind\"")
+	fmt.sbprintf(&sb, ",\"keep\":%d", keep)
+	if len(prompt) > 0 {
+		strings.write_string(&sb, ",\"prompt\":")
+		json_write_str(&sb, prompt)
+	}
+	if len(new_thread_id) > 0 {
+		strings.write_string(&sb, ",\"new_thread_id\":")
+		json_write_str(&sb, new_thread_id)
+	}
+	if len(model_id) > 0 {
+		strings.write_string(&sb, ",\"model_id\":")
+		json_write_str(&sb, model_id)
+	}
+	if len(attachments) > 0 {
+		strings.write_string(&sb, ",\"attachments\":[")
+		for a, i in attachments {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, a)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	if restore_files do strings.write_string(&sb, ",\"restore_files\":true")
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(private = "file")
+branch_test_thread :: proc() -> Store_Thread {
+	t := Store_Thread{id = strings.clone("t-1"), title = strings.clone("Fix tearing"), cwd = strings.clone("/tmp/x"), model_id = strings.clone("claude-opus-5-5")}
+	t.claude_sid = strings.clone("sess-abc")
+	t.last_provider = strings.clone("claude")
+	texts := [6]string{"first prompt", "first reply", "second prompt", "second reply", "third prompt", "third reply"}
+	for s, i in texts {
+		m := Store_Message{from_user = i % 2 == 0, text = strings.clone(s), model_id = strings.clone("claude-opus-5-5"), started_at = i64(1000 + i)}
+		if i == 2 do append(&m.attachments, strings.clone("/tmp/a.png"))
+		if i == 3 do append(&m.steps, strings.clone("Read file"))
+		append(&t.messages, m)
+	}
+	return t
+}
+
+@(test)
+test_branch_prompt_and_checkpoint_turns :: proc(t: ^testing.T) {
+	th := branch_test_thread()
+	defer store_thread_destroy(&th)
+	msgs := th.messages[:]
+	testing.expect_value(t, branch_prompt_index(msgs, 3), 2) // reply -> its prompt
+	testing.expect_value(t, branch_prompt_index(msgs, 2), 2) // prompt -> itself
+	testing.expect_value(t, branch_prompt_index(msgs, 0), 0)
+	testing.expect_value(t, branch_prompt_index(msgs, 9), -1)
+	// Reverting to before the 2nd prompt (keep 2) restores the tree after turn 1.
+	testing.expect_value(t, branch_checkpoint_turn(msgs, 2), 1)
+	testing.expect_value(t, branch_checkpoint_turn(msgs, 0), 0) // baseline
+	testing.expect_value(t, branch_checkpoint_turn(msgs, 4), 2)
+	testing.expect_value(t, branch_fork_title("Fix tearing"), "Fix tearing (fork)")
+	testing.expect_value(t, branch_fork_title("Fix tearing (fork)"), "Fix tearing (fork)")
+}
+
+@(test)
+test_branch_fork_copies_history :: proc(t: ^testing.T) {
+	src := branch_test_thread()
+	defer store_thread_destroy(&src)
+	f := store_thread_branch_clone(&src, 4, "t-2", "Fix tearing (fork)")
+	defer store_thread_destroy(&f)
+	testing.expect_value(t, len(f.messages), 4)
+	testing.expect_value(t, f.messages[3].text, "second reply")
+	testing.expect_value(t, f.messages[3].steps[0], "Read file")
+	testing.expect_value(t, f.messages[2].attachments[0], "/tmp/a.png")
+	testing.expect_value(t, f.claude_sid, "") // fresh CLI session; history goes as handoff
+	testing.expect_value(t, f.cwd, "/tmp/x")
+	testing.expect_value(t, len(src.messages), 6) // source untouched
+	// Deep copy: editing the fork never aliases the source.
+	testing.expect(t, raw_data(f.messages[0].text) != raw_data(src.messages[0].text), "deep copy")
+	// The next turn on the fork replays the kept history instead of resuming a session.
+	p := build_effective_prompt(&f, .Claude, "new question", context.temp_allocator)
+	testing.expect(t, strings.contains(p, "second reply") && strings.has_suffix(p, "new question"), "handoff carries history")
+}
+
+@(test)
+test_branch_rewind_truncates_and_drops_sessions :: proc(t: ^testing.T) {
+	th := branch_test_thread()
+	defer store_thread_destroy(&th)
+	// Edit / retry the 2nd prompt: keep messages before it.
+	store_thread_rewind(&th, 2)
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect_value(t, th.messages[1].text, "first reply")
+	testing.expect_value(t, th.claude_sid, "")
+	testing.expect_value(t, th.last_provider, "")
+	store_thread_rewind(&th, 99) // clamps, no-op
+	testing.expect_value(t, len(th.messages), 2)
+	store_thread_rewind(&th, 0)
+	testing.expect_value(t, len(th.messages), 0)
+	p := build_effective_prompt(&th, .Claude, "again", context.temp_allocator)
+	testing.expect_value(t, p, "again") // empty history: plain prompt, fresh session
+	delete(p, context.temp_allocator)
+}

@@ -22,6 +22,7 @@ final class PairingHelpTests: XCTestCase {
     for error: Error in [
       DiriClient.Failure.daemonUnreachable("secret"),
       DiriClient.Failure.http(500, "secret"),
+      DiriClient.Failure.http(403, "secret"),
       URLError(
         .badURL, userInfo: [NSURLErrorFailingURLStringErrorKey: "http://host/?token=secret"]),
     ] {

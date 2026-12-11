@@ -1,0 +1,303 @@
+package diri
+
+import "core:testing"
+
+// ── Tooltips: one helper for every control ──────────────────────────────────
+// A control offers its tooltip while it draws: `tip(rect, label, shortcut)` (or `tip_hov` when it already
+// knows it is hovered). The last offer under the pointer wins (drawn last = on top). At the end of the
+// frame `tip_frame_end` runs the timing state machine and `draw_tip` paints the one visible tooltip.
+//
+// Timing (Emil Kowalski): the first tooltip waits TIP_DELAY on a still pointer. Once one has shown,
+// moving to another control within TIP_SKIP shows its tooltip at once, with no animation. Pressing a
+// control hides its tooltip until the pointer leaves it. The wait schedules one redraw
+// (diri_os_request_render_after); nothing polls.
+//
+// Cost per frame: a rect test per offered control, no allocation. Text is copied once when it changes.
+
+TIP_DELAY :: f32(0.5)
+TIP_SKIP :: f32(0.3)
+
+Tip_Machine :: struct {
+	hover_id:    u64,
+	hover_since: f32,
+	visible:     bool,
+	instant:     bool, // shown without the delay: no entrance animation
+	last_hidden: f32,  // when a visible tooltip last hid (skip-delay window; 0 = never)
+	pressed_id:  u64,  // pressed while hovered: stays hidden until the pointer leaves it
+}
+
+// Advances the machine for this frame's hovered control (`cand` 0 = none). Returns the seconds until
+// the pending tooltip is due (0 = nothing pending).
+tip_machine_step :: proc(m: ^Tip_Machine, cand: u64, now: f32, pressed: bool) -> (wake_in: f32) {
+	hide :: proc(m: ^Tip_Machine, now: f32) {
+		if m.visible {
+			m.visible = false
+			m.last_hidden = now
+		}
+	}
+	if cand == 0 {
+		hide(m, now)
+		m.hover_id = 0
+		m.pressed_id = 0
+		return 0
+	}
+	if pressed {
+		m.visible = false
+		m.last_hidden = -1000 // a press ends the warm window
+		m.pressed_id = cand
+		m.hover_id = cand
+		return 0
+	}
+	if m.pressed_id != 0 {
+		if cand == m.pressed_id do return 0
+		m.pressed_id = 0
+	}
+	if cand != m.hover_id {
+		warm := m.visible || (m.last_hidden != 0 && now - m.last_hidden <= TIP_SKIP)
+		m.hover_id = cand
+		m.hover_since = now
+		if warm {
+			m.visible = true
+			m.instant = true
+			return 0
+		}
+		m.visible = false
+	}
+	if m.visible do return 0
+	if now - m.hover_since >= TIP_DELAY {
+		m.visible = true
+		m.instant = false
+		return 0
+	}
+	return TIP_DELAY - (now - m.hover_since)
+}
+
+Tip_Frame :: struct {
+	m:         Tip_Machine,
+	mx, my:    f32,
+	// This frame's offer
+	cand_id:   u64,
+	cand_r:    Rect,
+	cand_lbl:  string,
+	cand_sc:   string,
+	// What is shown (copied: it outlives the frame while fading out)
+	text:      [160]u8,
+	text_n:    int,
+	sc:        [32]u8,
+	sc_n:      int,
+	anchor:    Rect,
+	vis:       Spring,
+}
+
+g_tip: Tip_Frame
+
+tip_frame_begin :: proc(mx, my: f32) {
+	g_tip.mx, g_tip.my = mx, my
+	g_tip.cand_id = 0
+}
+
+@(private = "file")
+tip_hash :: proc(s: string, key: int) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	for i in 0 ..< len(s) do h = (h ~ u64(s[i])) * 0x100000001b3
+	h = (h ~ u64(key + 1)) * 0x100000001b3
+	return h | 1
+}
+
+// Offers a tooltip for a control drawn at `r` when the pointer is over it. `key` separates controls
+// that share a label (row 3's Snooze vs row 4's); pass `blocked` when an overlay covers the control.
+tip :: proc(r: Rect, label: string, shortcut := "", key := 0, blocked := false) {
+	if blocked || r.w <= 0 || len(label) == 0 do return
+	if !rect_contains(r, g_tip.mx, g_tip.my) do return
+	g_tip.cand_id = tip_hash(label, key)
+	g_tip.cand_r = r
+	g_tip.cand_lbl = label
+	g_tip.cand_sc = key_label(shortcut)
+}
+
+// Same, for a control that already computed its own hover (with its own blocking rules).
+tip_hov :: proc(hov: bool, r: Rect, label: string, shortcut := "", key := 0) {
+	if !hov || len(label) == 0 do return
+	g_tip.cand_id = tip_hash(label, key)
+	g_tip.cand_r = r
+	g_tip.cand_lbl = label
+	g_tip.cand_sc = key_label(shortcut)
+}
+
+// Runs the timing machine. `pressed` = the mouse button is down. Returns true while animating.
+tip_frame_end :: proc(now, dt: f32, pressed: bool) -> bool {
+	t := &g_tip
+	wake := tip_machine_step(&t.m, t.cand_id, now, pressed)
+	if wake > 0 do diri_os_request_render_after(f64(wake) * 1000.0 + 4.0)
+	if t.m.visible && t.cand_id != 0 {
+		t.text_n = copy(t.text[:], t.cand_lbl)
+		t.sc_n = copy(t.sc[:], t.cand_sc)
+		t.anchor = t.cand_r
+		t.vis.target = 1
+		if t.m.instant do t.vis.value = 1
+	} else {
+		t.vis.target = 0
+		if pressed || t.m.hover_id != 0 do t.vis.value = 0 // pressed, or waiting on a new control: gone now
+	}
+	return spring_step(&t.vis, dt, 0.09)
+}
+
+TIP_PT :: f32(11.5)
+TIP_H :: f32(24.0)
+TIP_GAP :: f32(6.0)
+
+// Places the tooltip below its control, above when that would leave the window; never over it.
+tip_place :: proc(anchor: Rect, w, h, vp_w, vp_h: f32) -> Rect {
+	x := clamp(anchor.x + (anchor.w - w) * 0.5, 8.0, max(8.0, vp_w - w - 8.0))
+	y := anchor.y + anchor.h + TIP_GAP
+	if y + h > vp_h - 8.0 do y = anchor.y - h - TIP_GAP
+	return Rect{x, y, w, h}
+}
+
+draw_tip :: proc(dl: ^Draw_List, vp_w, vp_h: f32, th: ^Theme) {
+	t := &g_tip
+	a := t.vis.value
+	if a <= 0.02 || t.text_n == 0 do return
+	lbl := string(t.text[:t.text_n])
+	sc := string(t.sc[:t.sc_n])
+	lw := measure_text(lbl, TIP_PT, .Regular)
+	sw: f32 = len(sc) > 0 ? measure_text(sc, TIP_PT, .Regular) + 8.0 : 0
+	r := tip_place(t.anchor, lw + sw + 18.0, TIP_H, vp_w, vp_h)
+	if !t.m.instant do r = rect_scale_center(r, 0.96 + 0.04 * a)
+	bg := th.tooltip_bg
+	bg[3] *= a
+	fg := th.tooltip_fg
+	fg[3] *= a
+	draw_shadow(dl, r, 7.0, 10.0, 3.0, Color{0, 0, 0, (th.dark ? 0.32 : 0.12) * a})
+	draw_rect(dl, r, bg, 7.0, th.border, 0.5)
+	draw_text_centered_y(dl, lbl, r.x + 9.0, r, TIP_PT, fg, .Regular)
+	if len(sc) > 0 {
+		sc_col := fg
+		sc_col[3] *= 0.55
+		draw_text_centered_y(dl, sc, r.x + 9.0 + lw + 8.0, r, TIP_PT, sc_col, .Regular)
+	}
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+@(test)
+test_tip_delay_then_skip_delay :: proc(t: ^testing.T) {
+	m: Tip_Machine
+	m.last_hidden = -1000
+	A, B, C :: u64(11), u64(22), u64(33)
+	// First hover waits the full delay.
+	w := tip_machine_step(&m, A, 0.0, false)
+	testing.expect(t, !m.visible && w > 0.49 && w <= 0.5)
+	_ = tip_machine_step(&m, A, 0.3, false)
+	testing.expect(t, !m.visible)
+	_ = tip_machine_step(&m, A, 0.51, false)
+	testing.expect(t, m.visible && !m.instant)
+	// Straight onto a neighbour: instant, no animation.
+	_ = tip_machine_step(&m, B, 0.6, false)
+	testing.expect(t, m.visible && m.instant)
+	// Through a gap shorter than the skip window: still instant.
+	_ = tip_machine_step(&m, 0, 0.7, false)
+	testing.expect(t, !m.visible)
+	_ = tip_machine_step(&m, C, 0.9, false)
+	testing.expect(t, m.visible && m.instant)
+	// A long gap goes cold again.
+	_ = tip_machine_step(&m, 0, 1.0, false)
+	w = tip_machine_step(&m, A, 1.5, false)
+	testing.expect(t, !m.visible && w > 0.4)
+	_ = tip_machine_step(&m, A, 2.01, false)
+	testing.expect(t, m.visible && !m.instant)
+}
+
+@(test)
+test_tip_press_hides_until_leave :: proc(t: ^testing.T) {
+	m: Tip_Machine
+	m.last_hidden = -1000
+	A, B :: u64(5), u64(7)
+	_ = tip_machine_step(&m, A, 0, false)
+	_ = tip_machine_step(&m, A, 0.6, false)
+	testing.expect(t, m.visible)
+	_ = tip_machine_step(&m, A, 0.7, true)
+	testing.expect(t, !m.visible)
+	// Released but still over it, even long after: stays hidden.
+	_ = tip_machine_step(&m, A, 2.0, false)
+	testing.expect(t, !m.visible)
+	// A press does not warm the neighbour: it waits the delay.
+	w := tip_machine_step(&m, B, 2.1, false)
+	testing.expect(t, !m.visible && w > 0.4)
+	_ = tip_machine_step(&m, B, 2.7, false)
+	testing.expect(t, m.visible)
+}
+
+@(test)
+test_tip_place_never_covers_control :: proc(t: ^testing.T) {
+	// Near the bottom edge it flips above; near the right edge it stays on screen.
+	r := tip_place(Rect{900, 770, 24, 24}, 120, TIP_H, 1000, 800)
+	testing.expect(t, r.y + r.h <= 770)
+	testing.expect(t, r.x + r.w <= 992)
+	r = tip_place(Rect{10, 10, 24, 24}, 80, TIP_H, 1000, 800)
+	testing.expect(t, r.y >= 34)
+}
+
+// ── Per-area offers (rects from this frame's draw) ──────────────────────────
+
+// Composer controls. Call right after draw_ff_input_message with its returned rects.
+tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Composer_Send, blocked: bool) {
+	if blocked do return
+	loc := app.locale
+	tip(attach_r, tr(loc, .Tip_Attach))
+	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
+	if comp.stop {
+		tip(send_r, tr(loc, .Tip_Stop))
+	} else {
+		tip(send_r, tr(loc, .Tip_Send), "↵")
+	}
+	fh := &app.composer_followup_hit
+	tip(fh.followup_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
+	tip(fh.promote_top_r, tr(loc, .Tip_Steer_Next), "⌘⇧↵")
+	for i in 0 ..< fh.row_count {
+		row := fh.rows[i]
+		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)
+		tip(row.edit_r, tr(loc, .Tip_Edit), "", i)
+		tip(row.remove_r, tr(loc, .Tip_Remove), "", i)
+	}
+	ah := &app.composer_att_hit
+	for i in 0 ..< ah.count do tip(ah.remove_rects[i], tr(loc, .Tip_Remove), "", 100 + i)
+	vh := &app.composer_voice_hit
+	tip(vh.mic_r, tr(loc, .Tip_Dictate))
+	tip(vh.cancel_r, tr(loc, .Tip_Dict_Cancel), "Esc")
+	tip(vh.done_r, tr(loc, .Tip_Dict_Insert))
+}
+
+// Tooltip text in the app's locale, for code where `tr` is shadowed by a local.
+tip_tr :: proc(id: Str_Id) -> string {return tr(g_app.locale, id)}
+
+DIFF_SCOPE_TIPS := [3]Str_Id{.Tip_Diff_Turn, .Tip_Diff_Uncommitted, .Tip_Diff_Branch}
+
+// Browser tab toolbar.
+tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {
+	tip(geom.back_r, tip_tr(.Tip_Back), "", 0, blocked)
+	tip(geom.fwd_r, tip_tr(.Tip_Forward), "", 0, blocked)
+	tip(geom.reload_r, tip_tr(loading ? .Tip_Stop_Loading : .Tip_Reload), "", 0, blocked)
+	tip(geom.ext_r, tip_tr(.Tip_Open_External), "", 0, blocked)
+}
+
+@(test)
+test_scrollbar_overlay_visibility :: proc(t: ^testing.T) {
+	// "Always": always shown, nothing scheduled.
+	show, wake := scrollbar_visibility(false, 10, 0, false, false)
+	testing.expect(t, show && wake == 0)
+	// Overlay at rest: hidden.
+	show, wake = scrollbar_visibility(true, 10, 0, false, false)
+	testing.expect(t, !show && wake == 0)
+	// Overlay just scrolled: shown, one redraw due when the linger ends.
+	show, wake = scrollbar_visibility(true, 10.2, 10, false, false)
+	testing.expect(t, show && abs(wake - 0.8) < 0.001)
+	// Linger over: hidden.
+	show, wake = scrollbar_visibility(true, 11.01, 10, false, false)
+	testing.expect(t, !show && wake == 0)
+	// Pointer on the track edge, or dragging the knob: shown however long ago it scrolled.
+	show, _ = scrollbar_visibility(true, 50, 10, true, false)
+	testing.expect(t, show)
+	show, _ = scrollbar_visibility(true, 50, 10, false, true)
+	testing.expect(t, show)
+}

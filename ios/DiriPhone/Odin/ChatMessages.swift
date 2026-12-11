@@ -1,0 +1,488 @@
+import UIKit
+
+/// One turn in the chat, laid out by hand. The chat measures turns without
+/// views and keeps views only for the turns near the screen.
+@MainActor
+class TurnView: UIView {}
+
+/// What the person wrote: a bubble on the right, at most 80% of the column.
+final class UserTurn: TurnView {
+    /// Everything that decides how the turn looks and how tall it is.
+    struct Content: Equatable {
+        var text: String
+        var pictures: [String] = []
+        var note: String?
+        var dim = false
+        var action: String?
+        var removable = false
+    }
+
+    private let bubble = BorderedView(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
+    private let action = OdinButton(), other = OdinButton()
+    private var pictures: [UIImageView] = []
+    private var content = Content(text: "")
+    private var paths: [String] = []
+    private var string = NSAttributedString()
+    private var scale: CGFloat = 0
+    var load: (String) async -> UIImage? = { _ in nil }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        bubble.backgroundColor = Odin.Ink.surface2
+        bubble.layer.cornerRadius = Odin.pt(18)
+        addSubview(bubble)
+        bubble.addSubview(text)
+        addSubview(note)
+        note.numberOfLines = 0
+        note.textAlignment = .right
+        for button in [action, other] {
+            UserTurn.style(button)
+            addSubview(button)
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private static func style(_ button: OdinButton) {
+        button.titleLabel?.font = Odin.font(12)
+        button.setTitleColor(Odin.Ink.text, for: .normal)
+        button.reach = 7
+    }
+
+    static func string(_ text: String) -> NSAttributedString {
+        Prose.inline(AttributedString(text), size: Odin.body, height: 22)
+    }
+
+    func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
+        if content.text != self.content.text || string.length == 0 || scale != Odin.scale {
+            scale = Odin.scale
+            string = UserTurn.string(content.text)
+            text.attributedText = string
+        }
+        self.content = content
+        bubble.isHidden = content.text.isEmpty
+        bubble.alpha = content.dim ? 0.6 : 1
+        note.text = content.note
+        note.isHidden = content.note == nil
+        action.isHidden = content.action == nil
+        action.setTitle(content.action, for: .normal)
+        action.onTap = run
+        other.isHidden = !content.removable
+        other.setTitle("Remove", for: .normal)
+        other.onTap = remove
+        if paths != content.pictures {
+            paths = content.pictures
+            pictures.forEach { $0.removeFromSuperview() }
+            pictures = paths.map { path in
+                let view = UIImageView()
+                view.backgroundColor = Odin.Ink.surface2
+                view.contentMode = .scaleAspectFill
+                view.clipsToBounds = true
+                view.layer.cornerRadius = Odin.pt(14)
+                view.layer.cornerCurve = .continuous
+                addSubview(view)
+                Task { [load] in
+                    let image = await load(path)
+                    if view.superview != nil { view.image = image }
+                }
+                return view
+            }
+        }
+        setNeedsLayout()
+    }
+
+    private static let measuringNote = UILabel(Odin.font(12), Odin.Ink.muted)
+    private static let measuringButton = OdinButton()
+
+    /// The words under a message and its buttons share a line when they fit;
+    /// a longer sentence gets lines of its own.
+    private static func footer(_ content: Content, _ width: CGFloat) -> (note: CGSize, buttons: [CGFloat], stacked: Bool, height: CGFloat) {
+        var buttons: [CGFloat] = []
+        for title in [content.action, content.removable ? "Remove" : nil].compactMap(\.self) {
+            let button = measuringButton
+            style(button)
+            button.setTitle(title, for: .normal)
+            button.sizeToFit()
+            buttons.append(button.bounds.width)
+        }
+        let actions = buttons.reduce(0, +) + Odin.pt(14) * CGFloat(max(0, buttons.count - 1))
+        guard let words = content.note else { return (.zero, buttons, false, actions > 0 ? Odin.pt(22) : 0) }
+        let label = measuringNote
+        label.font = Odin.font(12)
+        label.numberOfLines = 0
+        label.text = words
+        let one = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+        let room = width * 0.8
+        if ceil(one.width) + (actions > 0 ? actions + Odin.pt(10) : 0) <= room {
+            return (CGSize(width: ceil(one.width), height: Odin.pt(17)), buttons, false, Odin.pt(22))
+        }
+        let fitted = label.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude))
+        let size = CGSize(width: min(room, ceil(fitted.width)), height: ceil(fitted.height))
+        return (size, buttons, actions > 0, Odin.pt(5) + size.height + (actions > 0 ? Odin.pt(22) : 0))
+    }
+
+    private static func above(_ content: Content) -> CGFloat {
+        content.pictures.isEmpty ? 0 : Odin.pt(64) + (content.text.isEmpty ? 0 : Odin.pt(8))
+    }
+
+    private static func fit(_ string: NSAttributedString, _ content: Content, _ width: CGFloat) -> CGSize {
+        guard !content.text.isEmpty else { return .zero }
+        let side = Odin.pt(14)
+        let size = Measure.size(string, width: width * 0.8 - side * 2)
+        return CGSize(width: size.width + side * 2, height: size.height + Odin.pt(18))
+    }
+
+    static func height(_ content: Content, _ width: CGFloat) -> CGFloat {
+        above(content) + fit(string(content.text), content, width).height + footer(content, width).height
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        var right = bounds.width
+        for view in pictures.reversed() {
+            view.frame = CGRect(x: right - Odin.pt(64), y: 0, width: Odin.pt(64), height: Odin.pt(64))
+            right = view.frame.minX - Odin.pt(8)
+        }
+        let size = UserTurn.fit(string, content, bounds.width)
+        bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)
+        text.frame = bubble.bounds.insetBy(dx: Odin.pt(14), dy: Odin.pt(9))
+        let footer = UserTurn.footer(content, bounds.width), line = Odin.pt(17)
+        let actions = footer.buttons.reduce(0, +) + Odin.pt(14) * CGFloat(max(0, footer.buttons.count - 1))
+        var y = bubble.frame.maxY + Odin.pt(5)
+        if !note.isHidden {
+            let end = bounds.width - Odin.pt(4) - (footer.stacked || actions == 0 ? 0 : actions + Odin.pt(10))
+            note.frame = CGRect(x: end - footer.note.width, y: y, width: footer.note.width, height: footer.note.height)
+            if footer.stacked { y = note.frame.maxY + Odin.pt(5) }
+        }
+        var x = bounds.width - Odin.pt(4)
+        for (button, width) in zip([action, other].filter { !$0.isHidden }, footer.buttons) {
+            button.frame = CGRect(x: x - width, y: y, width: width, height: line)
+            x = button.frame.minX - Odin.pt(14)
+        }
+    }
+}
+
+/// The agent's side: its mark and what it is doing or did, the steps behind
+/// that line, then the reply.
+final class AgentTurn: TurnView {
+    /// A reply set in type, which is all its height depends on besides
+    /// whether its steps are open.
+    struct Shape {
+        var parts: [SetPart]
+        /// Answers given along the way, then any error.
+        var notes: [NSAttributedString]
+        var steps: Int
+
+        @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock]) {
+            parts = ProsePart.split(blocks).map(SetPart.of)
+            notes = (message.asked ?? []).map { asked in
+                let line = Prose.inline(AttributedString(asked.question), size: 13, color: Odin.Ink.muted)
+                line.append(Prose.inline(AttributedString("  " + asked.answer), size: 13, color: asked.denied == true ? Odin.Ink.failed : Odin.Ink.text))
+                return line
+            }
+            if let error = message.error { notes.append(Prose.inline(AttributedString(error), size: 13, color: Odin.Ink.failed)) }
+            steps = message.steps?.count ?? 0
+        }
+    }
+
+    /// The reader opened or closed the steps.
+    var onToggle: (Bool) -> Void = { _ in }
+
+    private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
+    private let steps = StepsView()
+    private var notes: [ProseText] = []
+    private var shownNotes: [NSAttributedString] = []
+    private var shape: Shape?
+    private var parts: [(set: SetPart, view: UIView)] = []
+    private var open = false
+    private var message: ChatMessage?
+    private var clock: Timer?
+    private var activity: String?
+    private var agent = ""
+    private var started: Double?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        head.lineBreakMode = .byTruncatingTail
+        chevron.contentMode = .center
+        chevron.tintColor = Odin.Ink.muted
+        chevron.image = OdinIcon.chevronRight.image(11)
+        headButton.pressedFill = .clear
+        headButton.reach = 8
+        headButton.accessibilityIdentifier = "turn-steps"
+        headButton.onTap = { [weak self] in self?.toggle() }
+        steps.clipsToBounds = true
+        for view in [mark, head, chevron, steps, headButton] as [UIView] { addSubview(view) }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Whether a turn's steps show before anyone touched them: while it runs.
+    static func opensByItself(_ message: ChatMessage, live: Bool) -> Bool {
+        live && message.isStreaming && !(message.steps ?? []).isEmpty
+    }
+
+    func set(_ entry: ChatStore.Entry, shape: Shape, session: SessionRecord?, live: Bool, open: Bool) {
+        message = entry.message
+        let running = live && entry.message.isStreaming
+        activity = running ? session?.activity : nil
+        started = entry.message.startedAt
+        if let session {
+            let image = session.mark(15)
+            agent = session.effectiveKind.displayName.capitalized
+            mark.image = image.image
+            mark.tintColor = image.tint
+        }
+        self.open = open
+        steps.set(entry.message.steps ?? [], live: running)
+        describe()
+        clock?.invalidate()
+        clock = nil
+        if running {
+            clock = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.describe() }
+            }
+        }
+
+        for (index, set) in shape.parts.enumerated() {
+            if index < parts.count, parts[index].set === set { continue }
+            if index < parts.count, parts[index].set.part.kind == set.part.kind {
+                parts[index].set = set
+                fill(parts[index].view, set)
+                continue
+            }
+            let view = reuse(set.part)
+            fill(view, set)
+            addSubview(view)
+            if index < parts.count {
+                retire(parts[index].view)
+                parts[index] = (set, view)
+            } else {
+                parts.append((set, view))
+            }
+        }
+        while parts.count > shape.parts.count { retire(parts.removeLast().view) }
+
+        if shownNotes != shape.notes {
+            shownNotes = shape.notes
+            notes.forEach { $0.removeFromSuperview() }
+            notes = shape.notes.map { line in
+                let view = ProseText()
+                view.attributedText = line
+                addSubview(view)
+                return view
+            }
+        }
+        self.shape = shape
+        setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            clock?.invalidate()
+            clock = nil
+        }
+    }
+
+    private func describe() {
+        guard let message else { return }
+        let count = message.steps?.count ?? 0
+        let words: String, meta: String?
+        if activity != nil || (message.isStreaming && clockRuns) {
+            words = activity ?? (message.text.isEmpty ? "Working" : "Writing")
+            meta = started.map { SidebarOutline.worked(Date().timeIntervalSince1970 - $0 / 1000) }
+        } else {
+            words = message.workedSeconds.map { "Worked for \(SidebarOutline.worked($0))" } ?? (count > 0 ? "Worked" : message.model ?? agent)
+            meta = count == 0 ? nil : count == 1 ? "1 step" : "\(count) steps"
+        }
+        let line = NSMutableAttributedString(string: words, attributes: [.font: Odin.font(13), .foregroundColor: Odin.Ink.secondary])
+        if let meta {
+            line.append(NSAttributedString(string: "  ·  " + meta, attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 13 * Odin.scale, weight: .regular), .foregroundColor: Odin.Ink.muted.withAlphaComponent(0.85),
+            ]))
+        }
+        if head.attributedText != line { head.attributedText = line }
+        chevron.isHidden = count == 0
+        headButton.isEnabled = count > 0
+        headButton.accessibilityLabel = line.string
+        headButton.accessibilityValue = count > 0 ? (open ? "Open" : "Closed") : nil
+        setNeedsLayout()
+    }
+
+    private var clockRuns: Bool { clock?.isValid ?? false }
+
+    private func toggle() {
+        Haptics.play(.pick)
+        open.toggle()
+        describe()
+        onToggle(open)
+    }
+
+    /// Part views this turn showed before, kept for the next reply it shows.
+    private var spareParts: [UIView] = []
+
+    private func retire(_ view: UIView) {
+        view.removeFromSuperview()
+        if spareParts.count < 8 { spareParts.append(view) }
+    }
+
+    private func reuse(_ part: ProsePart) -> UIView {
+        let fits: (UIView) -> Bool = switch part {
+        case .text: { $0 is ProseText }
+        case .quote: { $0 is QuoteView }
+        case .code: { $0 is CodeView }
+        case .table: { $0 is TableView }
+        case .rule: { $0 is RuleView }
+        }
+        if let index = spareParts.firstIndex(where: fits) { return spareParts.remove(at: index) }
+        return make(part)
+    }
+
+    private func make(_ part: ProsePart) -> UIView {
+        switch part {
+        case .text: ProseText()
+        case .quote: QuoteView()
+        case .code: CodeView()
+        case .table: TableView()
+        case .rule: RuleView()
+        }
+    }
+
+    private func fill(_ view: UIView, _ set: SetPart) {
+        switch set.part {
+        case .text: (view as? ProseText)?.attributedText = set.text
+        case .quote: (view as? QuoteView)?.set(set)
+        case .code: (view as? CodeView)?.set(set)
+        case .table: (view as? TableView)?.set(set)
+        case .rule: break
+        }
+    }
+
+    private static let bar: CGFloat = 22
+
+    static func height(_ shape: Shape, open: Bool, _ width: CGFloat) -> CGFloat {
+        var y = Odin.pt(bar)
+        let steps = StepsView.height(count: shape.steps)
+        if open, steps > 0 { y += Odin.pt(6) + steps }
+        for (index, part) in shape.parts.enumerated() { y += Odin.pt(index == 0 ? 10 : 12) + part.height(width) }
+        for note in shape.notes { y += Odin.pt(10) + Measure.size(note, width: width).height }
+        return y
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width, bar = Odin.pt(AgentTurn.bar), indent = Odin.pt(22)
+        mark.bounds.size = mark.image?.size ?? .zero
+        mark.center = CGPoint(x: mark.bounds.width / 2, y: bar / 2)
+        let room = width - indent - (chevron.isHidden ? 0 : Odin.pt(18))
+        let size = head.sizeThatFits(CGSize(width: room, height: bar))
+        head.frame = CGRect(x: indent, y: 0, width: min(size.width, room), height: bar)
+        chevron.bounds.size = chevron.image?.size ?? .zero
+        chevron.center = CGPoint(x: head.frame.maxX + Odin.pt(10), y: bar / 2)
+        chevron.transform = CGAffineTransform(rotationAngle: open ? .pi / 2 : 0)
+        headButton.frame = CGRect(x: 0, y: 0, width: chevron.isHidden ? head.frame.maxX : chevron.frame.maxX, height: bar)
+        var y = bar
+        let stepsHeight = StepsView.height(count: shape?.steps ?? 0)
+        if open, stepsHeight > 0 { y += Odin.pt(6) + stepsHeight }
+        steps.frame = CGRect(x: 0, y: bar + Odin.pt(6), width: width, height: open ? stepsHeight : 0)
+        steps.alpha = open ? 1 : 0
+        for (index, item) in parts.enumerated() {
+            y += Odin.pt(index == 0 ? 10 : 12)
+            let height = item.set.height(width)
+            item.view.frame = CGRect(x: 0, y: y, width: width, height: height)
+            y += height
+        }
+        for (view, line) in zip(notes, shape?.notes ?? []) {
+            y += Odin.pt(10)
+            let height = Measure.size(line, width: width).height
+            view.frame = CGRect(x: 0, y: y, width: width, height: height)
+            y += height
+        }
+    }
+}
+
+/// What the agent did, one line each, along a thin rail.
+final class StepsView: UIView {
+    private let rail = UIView(), scroll = UIScrollView()
+    private var rows: [(mark: UIImageView, dot: UIView, label: UILabel)] = []
+    private var items: [ChatMessage.Step] = []
+    private var live = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        rail.backgroundColor = Odin.Ink.border
+        scroll.showsVerticalScrollIndicator = false
+        scroll.withoutEdgeEffects()
+        addSubview(scroll)
+        scroll.addSubview(rail)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private static var rowHeight: CGFloat { Odin.pt(23) }
+    private static var limit: CGFloat { Odin.pt(312) }
+    private var rowHeight: CGFloat { StepsView.rowHeight }
+    private var limit: CGFloat { StepsView.limit }
+
+    func set(_ steps: [ChatMessage.Step], live: Bool) {
+        guard steps != items || live != self.live else { return }
+        items = steps
+        self.live = live
+        while rows.count < steps.count {
+            let row = (UIImageView(), UIView(), UILabel())
+            row.1.layer.cornerRadius = Odin.pt(2.5)
+            row.2.lineBreakMode = .byTruncatingMiddle
+            [row.0, row.1, row.2].forEach { scroll.addSubview($0) }
+            rows.append(row)
+        }
+        while rows.count > steps.count {
+            let row = rows.removeLast()
+            [row.mark, row.dot, row.label].forEach { $0.removeFromSuperview() }
+        }
+        for (index, step) in steps.enumerated() {
+            let row = rows[index], now = live && index == steps.count - 1
+            let icon: OdinIcon? = if step.failed == true { .alert } else {
+                switch step.kind {
+                case "edit": .edit
+                case "command": .terminal
+                case "read": .file
+                case "search": .search
+                default: nil
+                }
+            }
+            row.mark.image = icon?.image(11.5)
+            row.mark.tintColor = step.failed == true ? Odin.Ink.failed : Odin.Ink.muted
+            row.mark.backgroundColor = Odin.Ink.surface1
+            row.mark.isHidden = now || icon == nil
+            row.dot.isHidden = !row.mark.isHidden
+            row.dot.backgroundColor = now ? Odin.Ink.running : Odin.Ink.muted
+            row.label.text = step.label
+            row.label.font = Odin.font(12.5)
+            row.label.textColor = now ? Odin.Ink.text : Odin.Ink.muted
+        }
+        setNeedsLayout()
+    }
+
+    static func height(count: Int) -> CGFloat { min(limit, CGFloat(count) * rowHeight) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let total = CGFloat(items.count) * rowHeight
+        let followed = scroll.contentOffset.y >= scroll.contentSize.height - scroll.bounds.height - 4
+        scroll.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(limit, total))
+        scroll.contentSize = CGSize(width: bounds.width, height: total)
+        scroll.isScrollEnabled = total > limit
+        let x = Odin.pt(7.5)
+        rail.frame = CGRect(x: x - 0.5, y: rowHeight / 2, width: 1, height: max(0, total - rowHeight))
+        for (index, row) in rows.enumerated() {
+            let middle = (CGFloat(index) + 0.5) * rowHeight
+            let size = row.mark.image?.size ?? .zero
+            row.mark.frame = CGRect(x: x - size.width / 2, y: middle - size.height / 2, width: size.width, height: size.height)
+            let dot = Odin.pt(5)
+            row.dot.frame = CGRect(x: x - dot / 2, y: middle - dot / 2, width: dot, height: dot)
+            row.label.frame = CGRect(x: Odin.pt(22), y: middle - rowHeight / 2, width: bounds.width - Odin.pt(22), height: rowHeight)
+        }
+        if total > limit, followed { scroll.contentOffset.y = total - limit }
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Diri",
+  "short_name": "Diri",
+  "version": "1.2.0",
+  "description": "Lets your Diri agents work in background tabs of this browser, where you are already signed in.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt2Y6yLEiSHdDFeR6QmDEULG83VskpQuWRe+e5cmTocRv6JV1Bixrvfqjzh6yAHqDYPxDb8vzR8VgwAL9pqpXzgnFs9IJCXTsyq6PYbnHu5qqIst4Wx2ZNkG/FUJDNK8h4CwyK94NH7kq3Q+BBqwiGWL9RvPiRze4e3vY+HKl1oK//5grMhHWveH5fEYucbk4cGqIf1Ua4J+s+FlgGYl/mvGxR+KSJhnLm2xDxRKm2e+fDC4pel7sKSZCjjhUYzd0p185RngvBmcZjAGf8+BG9+SjtWrk5AeeqlOmwNTH9hqCmbDXjRba5JgMfMhVf9GklRNI51xpHq8TDgjAcPmQTwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["nativeMessaging", "tabs", "tabGroups", "scripting", "storage", "debugger"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

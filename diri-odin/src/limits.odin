@@ -1,0 +1,887 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:time"
+import "core:time/datetime"
+import "core:time/timezone"
+
+// ── Real rate limits and context usage (T3 Code parity) ──────────────────────
+// Every number here comes from the agent CLIs themselves; nothing is estimated.
+// - Claude rate limits: `get_usage` control request answered by `claude -p --input-format stream-json`
+//   (what T3 reads through the Agent SDK), plus `rate_limit_event` frames in the turn stream.
+// - Codex rate limits: `codex app-server` `account/rateLimits/read`, falling back to the latest
+//   `token_count` event recorded in ~/.codex/sessions.
+// - Context: Claude `assistant.message.usage` + `result.modelUsage[*].contextWindow`;
+//   Codex `token_count.info.last_token_usage.total_tokens` / `model_context_window`.
+// A window whose reset time has passed is stale and is not shown.
+
+LIMIT_MAX_WINDOWS :: 6
+
+Limit_Window :: struct {
+	key_buf:   [40]u8,
+	key_len:   int,
+	label_buf: [40]u8,
+	label_len: int,
+	used_pct:  f64, // 0..100; < 0 means the CLI reported no percentage (only a limited status)
+	resets_at: i64, // unix seconds; 0 = unknown
+	limited:   bool,
+}
+
+Provider_Limits :: struct {
+	windows:    [LIMIT_MAX_WINDOWS]Limit_Window,
+	count:      int,
+	checked_at: i64,
+}
+
+Limits_State :: struct {
+	claude:          Provider_Limits,
+	codex:           Provider_Limits,
+	fetch_in_flight: bool,
+	last_fetch_unix: i64,
+	version:         u64,
+}
+
+g_limits: Limits_State
+
+limit_window_key :: proc(w: ^Limit_Window) -> string {return string(w.key_buf[:w.key_len])}
+limit_window_label :: proc(w: ^Limit_Window) -> string {return string(w.label_buf[:w.label_len])}
+
+limits_find_or_add :: proc(pl: ^Provider_Limits, key: string) -> ^Limit_Window {
+	for i in 0 ..< pl.count {
+		if limit_window_key(&pl.windows[i]) == key do return &pl.windows[i]
+	}
+	if pl.count >= LIMIT_MAX_WINDOWS do return nil
+	w := &pl.windows[pl.count]
+	w^ = {}
+	w.key_len = copy(w.key_buf[:], key)
+	w.used_pct = -1
+	pl.count += 1
+	return w
+}
+
+limits_set_window :: proc(pl: ^Provider_Limits, key, label: string, used_pct: f64, resets_at: i64, limited: bool) {
+	w := limits_find_or_add(pl, key)
+	if w == nil do return
+	w.label_len = copy(w.label_buf[:], label)
+	w.used_pct = used_pct >= 0 ? clamp(used_pct, 0, 100) : -1
+	if resets_at > 0 do w.resets_at = resets_at
+	w.limited = limited || (used_pct >= 100)
+}
+
+// Window visible at `now`: a passed reset means the reading is stale (unknown), so hide it.
+limit_window_live :: proc(w: ^Limit_Window, now: i64) -> bool {
+	if w.resets_at > 0 && w.resets_at <= now do return false
+	return w.used_pct >= 0 || w.limited
+}
+
+limits_live_count :: proc(pl: ^Provider_Limits, now: i64) -> int {
+	n := 0
+	for i in 0 ..< pl.count do if limit_window_live(&pl.windows[i], now) do n += 1
+	return n
+}
+
+@(private = "file")
+lim_num :: proc(obj: json.Object, key: string) -> (f64, bool) {
+	v, ok := obj[key]
+	if !ok do return 0, false
+	#partial switch n in v {
+	case json.Float:   return f64(n), true
+	case json.Integer: return f64(n), true
+	}
+	return 0, false
+}
+
+@(private = "file")
+lim_obj :: proc(obj: json.Object, key: string) -> (json.Object, bool) {
+	v, ok := obj[key]
+	if !ok do return nil, false
+	o, is_o := v.(json.Object)
+	return o, is_o
+}
+
+@(private = "file")
+lim_num2 :: proc(obj: json.Object, a, b: string) -> (f64, bool) {
+	if v, ok := lim_num(obj, a); ok do return v, true
+	return lim_num(obj, b)
+}
+
+@(private = "file")
+lim_str2 :: proc(obj: json.Object, a, b: string) -> string {
+	if s := json_obj_str(obj, a, ""); len(s) > 0 do return s
+	return json_obj_str(obj, b, "")
+}
+
+// ── Claude ───────────────────────────────────────────────────────────────────
+
+claude_limit_label :: proc(key: string) -> string {
+	switch key {
+	case "five_hour":        return "5-hour"
+	case "seven_day":        return "Weekly"
+	case "seven_day_opus":   return "Weekly · Opus"
+	case "seven_day_sonnet": return "Weekly · Sonnet"
+	}
+	return ""
+}
+
+// `get_usage` control response body (`response.response`). Percentages are 0-100.
+limits_apply_claude_get_usage :: proc(pl: ^Provider_Limits, resp: json.Object, now: i64) -> bool {
+	if !json_obj_bool(resp, "rate_limits_available", false) {
+		pl^ = {checked_at = now}
+		return true
+	}
+	rl, ok := lim_obj(resp, "rate_limits")
+	if !ok do return false
+	next := Provider_Limits{checked_at = now}
+	for key in ([4]string{"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"}) {
+		wo, has := lim_obj(rl, key)
+		if !has do continue
+		used, has_u := lim_num2(wo, "utilization_precise", "utilization")
+		if !has_u do continue
+		reset, _ := usage_parse_rfc3339_unix(json_obj_str(wo, "resets_at", ""))
+		limits_set_window(&next, key, claude_limit_label(key), used, reset, false)
+	}
+	// Model-scoped weekly allowances ("Weekly · Fable") are listed in `limits`.
+	if lv, has_l := rl["limits"]; has_l {
+		if arr, is_a := lv.(json.Array); is_a {
+			for item in arr {
+				lo, is_o := item.(json.Object)
+				if !is_o || json_obj_str(lo, "kind", "") != "weekly_scoped" do continue
+				name := ""
+				if so, has_s := lim_obj(lo, "scope"); has_s {
+					if mo, has_m := lim_obj(so, "model"); has_m do name = json_obj_str(mo, "display_name", "")
+				}
+				used, has_u := lim_num2(lo, "percent_precise", "percent")
+				if len(name) == 0 || !has_u do continue
+				reset, _ := usage_parse_rfc3339_unix(json_obj_str(lo, "resets_at", ""))
+				limits_set_window(&next, fmt.tprintf("scoped:%s", name), fmt.tprintf("Weekly · %s", name), used, reset, false)
+			}
+		}
+	}
+	pl^ = next
+	return true
+}
+
+// Scans `claude -p --input-format stream-json` output for the `get_usage` control response.
+limits_parse_claude_usage_output :: proc(out: string, request_id: string, pl: ^Provider_Limits, now: i64) -> bool {
+	rest := out
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.contains(line, "control_response") || !strings.contains(line, request_id) do continue
+		val, err := json.parse(transmute([]u8)line)
+		if err != .None do continue
+		defer json.destroy_value(val)
+		root, is_o := val.(json.Object)
+		if !is_o do continue
+		r1, ok1 := lim_obj(root, "response")
+		if !ok1 || json_obj_str(r1, "request_id", "") != request_id do continue
+		if json_obj_str(r1, "subtype", "") != "success" do return false
+		r2, ok2 := lim_obj(r1, "response")
+		if !ok2 do return false
+		return limits_apply_claude_get_usage(pl, r2, now)
+	}
+	return false
+}
+
+// `rate_limit_event.rate_limit_info` from the turn stream. Utilization here is 0-1.
+limits_apply_claude_rate_limit_info :: proc(pl: ^Provider_Limits, info: json.Object, now: i64) {
+	if uw, has := lim_obj(info, "unifiedWindows"); has {
+		for key, v in uw {
+			label := claude_limit_label(key)
+			wo, is_o := v.(json.Object)
+			if len(label) == 0 || !is_o do continue
+			u, has_u := lim_num(wo, "utilization")
+			reset := i64(0)
+			if r, has_r := lim_num(wo, "resetsAt"); has_r do reset = i64(r)
+			rejected := json_obj_str(wo, "status", "") == "rejected"
+			if !has_u && !rejected do continue
+			limits_set_window(pl, key, label, has_u ? u * 100 : -1, reset, rejected)
+		}
+	}
+	typ := json_obj_str(info, "rateLimitType", "")
+	label := claude_limit_label(typ)
+	if len(label) > 0 {
+		status := json_obj_str(info, "status", "")
+		overage := json_obj_bool(info, "isUsingOverage", false) || json_obj_bool(info, "overageInUse", false)
+		ov_status := json_obj_str(info, "overageStatus", "")
+		overage ||= ov_status == "allowed" || ov_status == "allowed_warning"
+		rejected := status == "rejected" && !overage
+		reset := i64(0)
+		if r, has_r := lim_num(info, "resetsAt"); has_r do reset = i64(r)
+		u, has_u := lim_num(info, "utilization")
+		has_existing := false
+		prev_used: f64 = -1
+		for i in 0 ..< pl.count {
+			if limit_window_key(&pl.windows[i]) == typ {
+				has_existing = true
+				prev_used = pl.windows[i].used_pct
+			}
+		}
+		// Nothing measurable for a window never seen: leave it unknown.
+		if has_u || rejected || has_existing {
+			limits_set_window(pl, typ, label, has_u ? u * 100 : prev_used, reset, rejected)
+		}
+	}
+	pl.checked_at = now
+}
+
+// Applies a raw Claude `rate_limit_event` line. Returns true when it was one.
+limits_apply_claude_rate_limit_line :: proc(pl: ^Provider_Limits, line: string, now: i64) -> bool {
+	if !strings.contains(line, "rate_limit_event") do return false
+	val, err := json.parse(transmute([]u8)line)
+	if err != .None do return false
+	defer json.destroy_value(val)
+	root, is_o := val.(json.Object)
+	if !is_o || json_obj_str(root, "type", "") != "rate_limit_event" do return false
+	info, ok := lim_obj(root, "rate_limit_info")
+	if !ok do return false
+	limits_apply_claude_rate_limit_info(pl, info, now)
+	return true
+}
+
+// ── Codex ────────────────────────────────────────────────────────────────────
+
+codex_window_label :: proc(mins: i64, buf: []u8) -> string {
+	switch {
+	case mins <= 0:                 return ""
+	case mins == 300:               return "5-hour"
+	case mins >= 30 * 24 * 60:      return "Monthly"
+	case mins >= 7 * 24 * 60:       return "Weekly"
+	case mins % 60 == 0:            return fmt.bprintf(buf, "%d-hour", mins / 60)
+	}
+	return fmt.bprintf(buf, "%d-min", mins)
+}
+
+// Codex rate-limit snapshot: app-server camelCase (`usedPercent`) or session JSONL snake_case.
+limits_apply_codex_snapshot :: proc(pl: ^Provider_Limits, snap: json.Object, now: i64) -> bool {
+	lid := lim_str2(snap, "limitId", "limit_id")
+	if len(lid) > 0 && lid != "codex" do return false
+	reached := lim_str2(snap, "rateLimitReachedType", "rate_limit_reached_type")
+	next := Provider_Limits{checked_at = now}
+	for pos in ([2]string{"primary", "secondary"}) {
+		wo, has := lim_obj(snap, pos)
+		if !has do continue
+		used, has_u := lim_num2(wo, "usedPercent", "used_percent")
+		if !has_u do continue
+		mins_f, has_m := lim_num2(wo, "windowDurationMins", "window_minutes")
+		// Without a stated duration the window length is unknown; do not guess a label.
+		if !has_m do continue
+		reset_f, _ := lim_num2(wo, "resetsAt", "resets_at")
+		lbuf: [24]u8
+		label := codex_window_label(i64(mins_f), lbuf[:])
+		if len(label) == 0 do continue
+		limits_set_window(&next, pos, label, used, i64(reset_f), false)
+	}
+	if len(reached) > 0 {
+		// The CLI names which allowance stopped work but not always its window; mark full windows.
+		for i in 0 ..< next.count do if next.windows[i].used_pct >= 100 do next.windows[i].limited = true
+	}
+	pl^ = next
+	return true
+}
+
+// Scans `codex app-server` output for the `account/rateLimits/read` answer (JSON-RPC id 2).
+limits_parse_codex_appserver_output :: proc(out: string, pl: ^Provider_Limits, now: i64) -> bool {
+	rest := out
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.has_prefix(line, `{"id":2,`) do continue
+		val, err := json.parse(transmute([]u8)line)
+		if err != .None do continue
+		defer json.destroy_value(val)
+		root, is_o := val.(json.Object)
+		if !is_o do continue
+		res, ok := lim_obj(root, "result")
+		if !ok do return false
+		if by, has_by := lim_obj(res, "rateLimitsByLimitId"); has_by {
+			if cx, has_cx := lim_obj(by, "codex"); has_cx do return limits_apply_codex_snapshot(pl, cx, now)
+		}
+		if snap, has_s := lim_obj(res, "rateLimits"); has_s do return limits_apply_codex_snapshot(pl, snap, now)
+		return false
+	}
+	return false
+}
+
+Codex_Token_Count :: struct {
+	has_ctx:    bool,
+	ctx_used:   i64,
+	ctx_window: i64,
+	has_limits: bool,
+}
+
+// One `~/.codex/sessions` rollout line. Applies `rate_limits` into `pl` when present.
+limits_parse_codex_token_count_line :: proc(line: string, pl: ^Provider_Limits, now: i64) -> (tc: Codex_Token_Count, ok: bool) {
+	if !strings.contains(line, `"token_count"`) do return tc, false
+	val, err := json.parse(transmute([]u8)line)
+	if err != .None do return tc, false
+	defer json.destroy_value(val)
+	root, is_o := val.(json.Object)
+	if !is_o do return tc, false
+	payload, has_p := lim_obj(root, "payload")
+	if !has_p || json_obj_str(payload, "type", "") != "token_count" do return tc, false
+	if info, has_i := lim_obj(payload, "info"); has_i {
+		if last, has_l := lim_obj(info, "last_token_usage"); has_l {
+			if tot, has_t := lim_num(last, "total_tokens"); has_t {
+				tc.has_ctx = true
+				tc.ctx_used = i64(tot)
+				if w, has_w := lim_num(info, "model_context_window"); has_w && w > 0 do tc.ctx_window = i64(w)
+			}
+		}
+	}
+	if rl, has_rl := lim_obj(payload, "rate_limits"); has_rl && pl != nil {
+		tc.has_limits = limits_apply_codex_snapshot(pl, rl, now)
+	}
+	return tc, true
+}
+
+// Last context reading and last rate-limit snapshot in a rollout file's tail.
+limits_scan_codex_rollout_tail :: proc(content: string, pl: ^Provider_Limits, now: i64) -> (ctx: Codex_Token_Count) {
+	got_ctx, got_limits := false, false
+	rest := content
+	// Walk lines backwards: only the newest readings matter.
+	end := len(rest)
+	for end > 0 && !(got_ctx && got_limits) {
+		start := strings.last_index_byte(rest[:end], '\n') + 1
+		line := rest[start:end]
+		end = max(0, start - 1)
+		if !strings.contains(line, `"token_count"`) do continue
+		tmp: Provider_Limits
+		tc, ok := limits_parse_codex_token_count_line(line, &tmp, now)
+		if !ok do continue
+		if !got_ctx && tc.has_ctx {
+			ctx.has_ctx = true
+			ctx.ctx_used = tc.ctx_used
+			ctx.ctx_window = tc.ctx_window
+			got_ctx = true
+		}
+		if !got_limits && tc.has_limits {
+			if pl != nil do pl^ = tmp
+			ctx.has_limits = true
+			got_limits = true
+		}
+		if start == 0 do break
+	}
+	return ctx
+}
+
+codex_home_dir :: proc(allocator := context.temp_allocator) -> string {
+	if ch, ok := os.lookup_env("CODEX_HOME", allocator); ok && len(ch) > 0 do return ch
+	home := os.get_env("HOME", allocator)
+	return fmt.aprintf("%s/.codex", home, allocator = allocator)
+}
+
+@(private = "file")
+lim_read_tail :: proc(path: string, max_bytes: i64, allocator := context.temp_allocator) -> string {
+	f, err := os.open(path)
+	if err != nil do return ""
+	defer os.close(f)
+	size, serr := os.file_size(f)
+	if serr != nil || size <= 0 do return ""
+	off := max(0, size - max_bytes)
+	n := int(size - off)
+	buf := make([]u8, n, allocator)
+	got, rerr := os.read_at(f, buf, off)
+	if rerr != nil && got <= 0 do return ""
+	s := string(buf[:got])
+	if off > 0 {
+		// Drop the partial first line.
+		if nl := strings.index_byte(s, '\n'); nl >= 0 do s = s[nl + 1:]
+	}
+	return s
+}
+
+// Rollout files live in sessions/YYYY/MM/DD/. Lists the most recent `days` day-dirs, newest first.
+@(private = "file")
+lim_codex_recent_day_dirs :: proc(days: int, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, days, allocator)
+	now := diri_now_unix()
+	now += limits_utc_offset(now) // Codex names day dirs by local date.
+	for d in 0 ..< days {
+		t := time.unix(now - i64(d) * 86400, 0)
+		y, m, dd := time.date(t)
+		append(&out, fmt.aprintf("%s/sessions/%04d/%02d/%02d", codex_home_dir(allocator), y, int(m), dd, allocator = allocator))
+	}
+	return out[:]
+}
+
+// Path of the rollout file for a Codex thread id (rollout-<ts>-<id>.jsonl), searched in recent days.
+codex_find_rollout_for_thread :: proc(thread_id: string, allocator := context.temp_allocator) -> string {
+	if len(thread_id) < 8 do return ""
+	suffix := fmt.tprintf("%s.jsonl", thread_id)
+	for dir in lim_codex_recent_day_dirs(31) {
+		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		if err != nil do continue
+		for e in entries {
+			if strings.has_suffix(e.name, suffix) do return strings.clone(e.fullpath, allocator)
+		}
+	}
+	return ""
+}
+
+// Newest rollout file overall (fallback rate-limit source when the app-server is unavailable).
+codex_find_newest_rollout :: proc(allocator := context.temp_allocator) -> string {
+	for dir in lim_codex_recent_day_dirs(14) {
+		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		if err != nil || len(entries) == 0 do continue
+		best := -1
+		best_t: time.Time
+		for e, i in entries {
+			if !strings.has_suffix(e.name, ".jsonl") do continue
+			if best < 0 || time.diff(best_t, e.modification_time) > 0 {
+				best = i
+				best_t = e.modification_time
+			}
+		}
+		if best >= 0 do return strings.clone(entries[best].fullpath, allocator)
+	}
+	return ""
+}
+
+codex_rollout_tail :: proc(path: string, allocator := context.temp_allocator) -> string {
+	return lim_read_tail(path, 512 * 1024, allocator)
+}
+
+// ── Local time formatting ────────────────────────────────────────────────────
+
+@(private = "file")
+g_lim_tz: ^datetime.TZ_Region
+@(private = "file")
+g_lim_tz_tried: bool
+
+// Local UTC offset at `unix` (DST-aware via the system zoneinfo); 0 if unavailable.
+limits_utc_offset :: proc(unix: i64) -> i64 {
+	if !g_lim_tz_tried {
+		g_lim_tz_tried = true
+		reg, ok := timezone.region_load("local", runtime.heap_allocator())
+		if ok do g_lim_tz = reg
+	}
+	if g_lim_tz == nil do return 0
+	utc, ok1 := time.time_to_datetime(time.unix(unix, 0))
+	if !ok1 do return 0
+	loc, ok2 := timezone.datetime_to_tz(utc, g_lim_tz)
+	if !ok2 do return 0
+	// Read the local wall-clock fields back as if they were UTC; the difference is the offset.
+	wall, ok3 := time.components_to_time(loc.year, loc.month, loc.day, loc.hour, loc.minute, loc.second)
+	if !ok3 do return 0
+	return time.to_unix_seconds(wall) - unix
+}
+
+// "3:40 PM" today, "Wed 9:59 AM" within a week, otherwise "Dec 9".
+limits_format_reset_with_offset :: proc(buf: []u8, reset, now, reset_off, now_off: i64) -> string {
+	if reset <= 0 do return ""
+	lr := reset + reset_off
+	ln := now + now_off
+	day_r := lr / 86400 - (lr < 0 ? 1 : 0)
+	day_n := ln / 86400 - (ln < 0 ? 1 : 0)
+	sod := lr - day_r * 86400
+	hr := int(sod / 3600)
+	mn := int((sod % 3600) / 60)
+	h12 := hr % 12
+	if h12 == 0 do h12 = 12
+	ampm := hr < 12 ? "AM" : "PM"
+	if day_r == day_n do return fmt.bprintf(buf, "%d:%02d %s", h12, mn, ampm)
+	if day_r > day_n && day_r - day_n < 7 {
+		// 1970-01-01 was a Thursday.
+		wd := [7]string{"Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"}
+		return fmt.bprintf(buf, "%s %d:%02d %s", wd[((day_r % 7) + 7) % 7], h12, mn, ampm)
+	}
+	t := time.unix(lr, 0)
+	_, m, d := time.date(t)
+	months := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	return fmt.bprintf(buf, "%s %d", months[int(m) - 1], d)
+}
+
+limits_format_reset :: proc(buf: []u8, reset, now: i64) -> string {
+	return limits_format_reset_with_offset(buf, reset, now, limits_utc_offset(reset), limits_utc_offset(now))
+}
+
+// Right-hand text of a window row: "33% · resets Wed 9:59 AM" / "Limited · resets 3:40 PM".
+limits_window_detail :: proc(buf: []u8, w: ^Limit_Window, now: i64) -> string {
+	rbuf: [32]u8
+	rs := limits_format_reset(rbuf[:], w.resets_at, now)
+	if w.limited {
+		if len(rs) > 0 do return fmt.bprintf(buf, "Limited · resets %s", rs)
+		return fmt.bprintf(buf, "Limited")
+	}
+	if len(rs) > 0 do return fmt.bprintf(buf, "%d%% · resets %s", int(w.used_pct + 0.5), rs)
+	return fmt.bprintf(buf, "%d%%", int(w.used_pct + 0.5))
+}
+
+// ── Context meter text ───────────────────────────────────────────────────────
+
+limits_format_ctx_tokens :: proc(buf: []u8, n: i64) -> string {
+	switch {
+	case n >= 1_000_000: return fmt.bprintf(buf, "%.1fM", f64(n) / 1_000_000)
+	case n >= 10_000:    return fmt.bprintf(buf, "%dk", (n + 500) / 1000)
+	case n >= 1_000:     return fmt.bprintf(buf, "%.1fk", f64(n) / 1000)
+	}
+	return fmt.bprintf(buf, "%d", n)
+}
+
+// Short meter label: "42%" with a known window, otherwise the token count ("84k").
+limits_ctx_short :: proc(buf: []u8, used, window: i64) -> string {
+	if used <= 0 do return ""
+	if window > 0 do return fmt.bprintf(buf, "%d%%", int(min(100.0, f64(used) * 100.0 / f64(window)) + 0.5))
+	return limits_format_ctx_tokens(buf, used)
+}
+
+// Tooltip: "84k of 200k tokens in context" / "84k tokens in context".
+limits_ctx_long :: proc(buf: []u8, used, window: i64) -> string {
+	ub: [16]u8
+	wb: [16]u8
+	if window > 0 {
+		return fmt.bprintf(buf, "%s of %s tokens in context", limits_format_ctx_tokens(ub[:], used), limits_format_ctx_tokens(wb[:], window))
+	}
+	return fmt.bprintf(buf, "%s tokens in context", limits_format_ctx_tokens(ub[:], used))
+}
+
+// ── Stream lines (daemon side) ───────────────────────────────────────────────
+
+Stream_Usage_Info :: struct {
+	has_ctx_used:   bool,
+	ctx_used:       i64,
+	model:          string, // assistant model id (temp allocator)
+	window_by_model: bool, // result carried modelUsage windows
+	ctx_window:     i64,
+	is_rate_limit:  bool,
+}
+
+// Claude stream-json line → context usage. `prev_model` picks the window in `result.modelUsage`.
+claude_stream_usage :: proc(line: string, prev_model: string, allocator := context.temp_allocator) -> (info: Stream_Usage_Info) {
+	is_asst := strings.contains(line, `"type":"assistant"`)
+	is_result := strings.contains(line, `"type":"result"`)
+	is_rl := strings.contains(line, `"type":"rate_limit_event"`)
+	if !is_asst && !is_result && !is_rl do return info
+	val, err := json.parse(transmute([]u8)line)
+	if err != .None do return info
+	defer json.destroy_value(val)
+	root, is_o := val.(json.Object)
+	if !is_o do return info
+	switch json_obj_str(root, "type", "") {
+	case "rate_limit_event":
+		info.is_rate_limit = true
+	case "assistant":
+		// Subagent traffic has a parent tool use; only the main thread fills this context.
+		if pv, has := root["parent_tool_use_id"]; has {
+			if _, is_null := pv.(json.Null); !is_null do return info
+		}
+		msg, ok := lim_obj(root, "message")
+		if !ok do return info
+		u, has_u := lim_obj(msg, "usage")
+		if !has_u do return info
+		total: f64 = 0
+		any := false
+		for k in ([4]string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"}) {
+			if v, has_v := lim_num(u, k); has_v {
+				total += v
+				any = true
+			}
+		}
+		if !any do return info
+		info.has_ctx_used = true
+		info.ctx_used = i64(total)
+		info.model = strings.clone(json_obj_str(msg, "model", ""), allocator)
+	case "result":
+		mu, ok := lim_obj(root, "modelUsage")
+		if !ok do return info
+		best_key := ""
+		best_w: f64 = 0
+		single_w: f64 = 0
+		n := 0
+		for k, v in mu {
+			mo, is_mo := v.(json.Object)
+			if !is_mo do continue
+			w, has_w := lim_num(mo, "contextWindow")
+			if !has_w || w <= 0 do continue
+			n += 1
+			single_w = w
+			// The assistant reports "claude-haiku-4-5-20251001"; modelUsage keys "claude-haiku-4-5".
+			if len(prev_model) > 0 && (prev_model == k || strings.has_prefix(prev_model, k)) && len(k) > len(best_key) {
+				best_key = k
+				best_w = w
+			}
+		}
+		if len(best_key) > 0 {
+			info.window_by_model = true
+			info.ctx_window = i64(best_w)
+		} else if n == 1 {
+			info.window_by_model = true
+			info.ctx_window = i64(single_w)
+		}
+	}
+	return info
+}
+
+daemon_broadcast_context :: proc(d: ^Daemon, th: ^Store_Thread) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"context\",\"thread_id\":")
+	json_write_str(&sb, th.id)
+	fmt.sbprintf(&sb, ",\"used\":%d,\"window\":%d}", th.ctx_used_tokens, th.ctx_window_tokens)
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_broadcast_rate_limit_line :: proc(d: ^Daemon, provider: string, raw: string) {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"rate_limit\",\"provider\":")
+	json_write_str(&sb, provider)
+	strings.write_string(&sb, ",\"line\":")
+	json_write_str(&sb, strings.trim_space(raw))
+	strings.write_byte(&sb, '}')
+	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+// Called for every provider stdout line of a running job.
+daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, line: string) {
+	if provider != .Claude do return
+	info := claude_stream_usage(line, th.ctx_model)
+	if info.is_rate_limit {
+		daemon_broadcast_rate_limit_line(d, "claude", line)
+		return
+	}
+	changed := false
+	if info.has_ctx_used {
+		if len(info.model) > 0 && info.model != th.ctx_model {
+			// A different model has a different window; unknown until its result reports it.
+			delete(th.ctx_model)
+			th.ctx_model = strings.clone(info.model)
+			th.ctx_window_tokens = 0
+		}
+		if th.ctx_used_tokens != info.ctx_used do changed = true
+		th.ctx_used_tokens = info.ctx_used
+	}
+	if info.window_by_model && info.ctx_window != th.ctx_window_tokens {
+		th.ctx_window_tokens = info.ctx_window
+		changed = true
+	}
+	if changed do daemon_broadcast_context(d, th)
+}
+
+// Codex `exec --json` does not stream token counts; its rollout file does. Read it after the turn.
+daemon_usage_on_job_finish :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider) {
+	if provider != .Codex || len(th.codex_sid) == 0 do return
+	path := codex_find_rollout_for_thread(th.codex_sid)
+	if len(path) == 0 do return
+	tail := codex_rollout_tail(path)
+	if len(tail) == 0 do return
+	pl: Provider_Limits
+	tc := limits_scan_codex_rollout_tail(tail, &pl, diri_now_unix())
+	if tc.has_ctx {
+		th.ctx_used_tokens = tc.ctx_used
+		th.ctx_window_tokens = tc.ctx_window
+		delete(th.ctx_model)
+		th.ctx_model = strings.clone("codex")
+		daemon_broadcast_context(d, th)
+	}
+	if tc.has_limits {
+		// Re-send the newest token_count line so clients parse it with the same code path.
+		end := len(tail)
+		for end > 0 {
+			start := strings.last_index_byte(tail[:end], '\n') + 1
+			line := tail[start:end]
+			if strings.contains(line, `"token_count"`) && strings.contains(line, `"rate_limits":{`) {
+				daemon_broadcast_rate_limit_line(d, "codex", line)
+				break
+			}
+			if start == 0 do break
+			end = start - 1
+		}
+	}
+}
+
+// Client side of `{"ev":"rate_limit"}`.
+limits_apply_broadcast :: proc(provider, line: string) -> bool {
+	now := diri_now_unix()
+	switch provider {
+	case "claude":
+		if limits_apply_claude_rate_limit_line(&g_limits.claude, line, now) {
+			g_limits.version += 1
+			return true
+		}
+	case "codex":
+		tmp: Provider_Limits
+		if tc, ok := limits_parse_codex_token_count_line(line, &tmp, now); ok && tc.has_limits {
+			g_limits.codex = tmp
+			g_limits.version += 1
+			return true
+		}
+	}
+	return false
+}
+
+// ── Probes (app side, background thread only) ───────────────────────────────
+
+// Runs argv with `stdin_data` on stdin and returns stdout once a line containing `marker` arrives,
+// the process exits, or `timeout_ms` passes. stdin closes right away when `close_stdin` is set
+// (claude answers then exits); otherwise it stays open until the answer (codex app-server).
+limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string, close_stdin: bool, timeout_ms: i64, allocator := context.temp_allocator) -> (out: string, ok: bool) {
+	in_r, in_w, e1 := os.pipe()
+	if e1 != nil do return "", false
+	out_r, out_w, e2 := os.pipe()
+	if e2 != nil {
+		os.close(in_r); os.close(in_w)
+		return "", false
+	}
+	p, perr := proc_start(os.Process_Desc{
+		working_dir = diri_ensure_data_dir(),
+		command     = argv,
+		env         = env,
+		stdin       = in_r,
+		stdout      = out_w,
+		stderr      = nil,
+	})
+	os.close(in_r)
+	os.close(out_w)
+	if perr != nil {
+		os.close(in_w)
+		os.close(out_r)
+		return "", false
+	}
+	_, _ = os.write(in_w, transmute([]u8)stdin_data)
+	in_open := true
+	if close_stdin {
+		os.close(in_w)
+		in_open = false
+	}
+
+	buf := make([dynamic]u8, 0, 16 * 1024, allocator)
+	tmp: [16 * 1024]u8
+	deadline := time.tick_now()
+	rfd := i32(os.fd(out_r))
+	found := false
+	for !found {
+		elapsed := i64(time.duration_milliseconds(time.tick_since(deadline)))
+		if elapsed >= timeout_ms do break
+		fds := [1]i32{rfd}
+		ready := [1]u8{0}
+		if diri_fd_poll(raw_data(fds[:]), 1, i32(min(timeout_ms - elapsed, 250)), raw_data(ready[:])) <= 0 || ready[0] == 0 do continue
+		n, rerr := os.read(out_r, tmp[:])
+		if n <= 0 || rerr != nil do break
+		if len(buf) < 8 * 1024 * 1024 do append(&buf, ..tmp[:n])
+		// Only look at complete lines.
+		s := string(buf[:])
+		if lnl := strings.last_index_byte(s, '\n'); lnl >= 0 && strings.contains(s[:lnl], marker) do found = true
+	}
+	if in_open do os.close(in_w)
+	if found {
+		// Give it a moment to exit by itself before the kill.
+		_, _ = os.process_wait(p, 1500 * time.Millisecond)
+	}
+	_ = os.process_kill(p)
+	_, _ = os.process_wait(p, 2 * time.Second)
+	os.close(out_r)
+	return string(buf[:]), found
+}
+
+// PATH for probes: the CLI's own dir first (codex is a node script next to its `node`).
+@(private = "file")
+lim_probe_env :: proc(bin_dir: string, allocator := context.temp_allocator) -> []string {
+	envs, err := os.environ(allocator)
+	if err != nil do return nil
+	home := os.get_env("HOME", allocator)
+	out := make([dynamic]string, 0, len(envs) + 1, allocator)
+	path := ""
+	for e in envs {
+		if strings.has_prefix(e, "PATH=") {
+			path = e[5:]
+			continue
+		}
+		append(&out, e)
+	}
+	append(&out, path_env_for(bin_dir, allocator))
+	return out[:]
+}
+
+// codex is often installed under a node version manager that a Finder-launched app cannot see.
+limits_find_codex_bin :: proc() -> string {
+	if p := workspace_find_bin("codex"); len(p) > 0 do return p
+	home := os.get_env("HOME", context.temp_allocator)
+	cands := make([dynamic]string, 0, 8, context.temp_allocator)
+	append(&cands, fmt.tprintf("%s/.nvm/current/bin/codex", home))
+	for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
+		entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
+		if err != nil do continue
+		names := make([dynamic]string, 0, len(entries), context.temp_allocator)
+		for e in entries do append(&names, e.name)
+		slice.sort(names[:])
+		#reverse for n in names do append(&cands, fmt.tprintf("%s/%s/bin/codex", root, n))
+	}
+	for c in cands do if os.exists(c) do return c
+	return ""
+}
+
+CLAUDE_USAGE_REQUEST_ID :: "diri-usage"
+
+limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+	bin := workspace_find_bin("claude")
+	if len(bin) == 0 do return false
+	argv := []string{bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
+	req := `{"type":"control_request","request_id":"` + CLAUDE_USAGE_REQUEST_ID + `","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n"
+	out, ok := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), req, CLAUDE_USAGE_REQUEST_ID, true, 20_000)
+	if !ok do return false
+	return limits_parse_claude_usage_output(out, CLAUDE_USAGE_REQUEST_ID, pl, now)
+}
+
+limits_probe_codex :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+	bin := limits_find_codex_bin()
+	if len(bin) > 0 {
+		argv := []string{bin, "app-server"}
+		req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"diri","version":"1.0"}}}` + "\n" +
+			`{"jsonrpc":"2.0","method":"initialized"}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":null}` + "\n"
+		out, ok := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), req, `{"id":2,`, false, 20_000)
+		if ok && limits_parse_codex_appserver_output(out, pl, now) do return true
+	}
+	// Fallback: what Codex last recorded in its own session log.
+	path := codex_find_newest_rollout()
+	if len(path) == 0 do return false
+	tc := limits_scan_codex_rollout_tail(codex_rollout_tail(path), pl, now)
+	return tc.has_limits
+}
+
+@(private = "file")
+lim_dir_of :: proc(p: string) -> string {
+	if i := strings.last_index_byte(p, '/'); i > 0 do return p[:i]
+	return p
+}
+
+@(private = "file")
+g_lim_bg_claude: Provider_Limits
+@(private = "file")
+g_lim_bg_codex: Provider_Limits
+@(private = "file")
+g_lim_bg_ok: [2]bool
+
+@(private = "file")
+lim_bg_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	now := diri_now_unix()
+	g_lim_bg_claude = {}
+	g_lim_bg_codex = {}
+	g_lim_bg_ok[0] = limits_probe_claude(&g_lim_bg_claude, now)
+	g_lim_bg_ok[1] = limits_probe_codex(&g_lim_bg_codex, now)
+}
+
+@(private = "file")
+lim_bg_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	g_limits.fetch_in_flight = false
+	if g_lim_bg_ok[0] do g_limits.claude = g_lim_bg_claude
+	if g_lim_bg_ok[1] do g_limits.codex = g_lim_bg_codex
+	g_limits.version += 1
+	diri_os_request_render()
+}
+
+// Refreshes both providers in the background, at most once a minute.
+limits_request_refresh :: proc() {
+	if g_limits.fetch_in_flight do return
+	now := diri_now_unix()
+	if g_limits.last_fetch_unix > 0 && now - g_limits.last_fetch_unix < 60 do return
+	g_limits.fetch_in_flight = true
+	g_limits.last_fetch_unix = now
+	diri_os_dispatch_async_bg(lim_bg_work, lim_bg_done, nil)
+}

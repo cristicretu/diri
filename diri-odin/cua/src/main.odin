@@ -1,0 +1,211 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:thread"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DIRI-CUA — NATIVE ODIN UNIFIED COMPUTER-USE ENGINE
+//
+// CLI Entrypoints (100% compatible with Diri Odin's computer_use.odin probes):
+//   diri-cua --version
+//   diri-cua list-tools
+//   diri-cua call check_permissions {}
+//   diri-cua mcp
+//   diri-cua surfaces [filter]
+//   diri-cua observe <surface_id> [tree|diff|vision]
+//   diri-cua bench
+// ═════════════════════════════════════════════════════════════════════════════
+
+run_parallel_bench :: proc() {
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+
+	// Populate 10 parallel surfaces: 8 background Chrome tabs (including a 10-field bank form),
+	// 1 TikTok macOS app surface, and 1 iPhone Mirroring surface.
+	bank_fields := [11]Ui_Node{
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.10, 0.4, 0.05}, label = "First name", native_id = 101},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.16, 0.4, 0.05}, label = "Last name", native_id = 102},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.22, 0.4, 0.05}, label = "Email address", native_id = 103},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.28, 0.4, 0.05}, label = "Routing number", native_id = 104},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.34, 0.4, 0.05}, label = "Account number", native_id = 105},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.40, 0.4, 0.05}, label = "Amount USD", native_id = 106},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.46, 0.4, 0.05}, label = "Recipient name", native_id = 107},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.52, 0.4, 0.05}, label = "Bank name", native_id = 108},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.58, 0.4, 0.05}, label = "Reference memo", native_id = 109},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.64, 0.4, 0.05}, label = "Postal code", native_id = 110},
+		{role = .Button,     flags = {.Enabled, .Focusable},            bounds = {0.1, 0.75, 0.2, 0.06}, label = "Continue", native_id = 111},
+	}
+
+	for i := 0; i < 10; i += 1 {
+		kind := Surface_Kind.Mock_Surface
+		sid := fmt.tprintf("mock:agent-%d", i)
+		title := i == 8 ? "TikTok — For You" : (i == 9 ? "iPhone Mirroring" : fmt.tprintf("Chrome Tab #%d — Wire Transfer", 40 + i))
+		registry_add_mock(&reg, sid, kind, title, "https://bank.example/wire", bank_fields[:])
+	}
+
+	payload := [10]Data_Entry{
+		{"first_name", "Alex"},
+		{"last_name", "Rivera"},
+		{"email", "alex@example.com"},
+		{"routing", "021000021"},
+		{"account", "9876543210"},
+		{"amount", "1250.00"},
+		{"recipient", "Acme Corp"},
+		{"bank_name", "First National"},
+		{"memo", "Invoice #4821"},
+		{"postal_code", "94107"},
+	}
+
+	t0 := time.now()
+	total_fills := 0
+	for i := 0; i < 10; i += 1 {
+		sid := fmt.tprintf("mock:agent-%d", i)
+		aid := fmt.tprintf("agent-%d", i)
+		rep := brain_run_task(&reg, &sm, sid, aid, "Fill the wire transfer form and stop before confirmation", payload[:], 8, context.temp_allocator)
+		total_fills += rep.batch_fills
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+	rss_mb := f64(cua_hal_process_rss_bytes()) / (1024.0 * 1024.0)
+
+	fmt.printf("diri-cua %s — 10-parallel-agent benchmark\n", DIRI_CUA_VERSION)
+	fmt.printf("  active_sessions: %d\n", session_active_count(&sm))
+	fmt.printf("  fields_filled:   %d (10 agents x 10 fields)\n", total_fills)
+	fmt.printf("  total_time_ms:   %.2f ms (%.3f ms / agent)\n", elapsed_ms, elapsed_ms / 10.0)
+	fmt.printf("  process_rss_mb:  %.2f MiB (hard ping-pong arenas)\n", rss_mb)
+	fmt.printf("  llama_available: %s\n", cua_llama_is_available() ? "yes" : "no")
+}
+
+main :: proc() {
+	args := os.args
+	if len(args) < 2 {
+		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp | surfaces | observe | bench]")
+		return
+	}
+
+	cmd := args[1]
+	// Started by a browser for the Diri extension (ext_host.odin).
+	if strings.has_prefix(cmd, "chrome-extension://") do os.exit(ext_host_main(cmd))
+	switch cmd {
+	case "browser-setup":
+		os.exit(ext_setup_main(len(args) > 2 && args[2] == "--open"))
+	case "browser-repair":
+		fmt.println(ext_repair())
+		return
+	case "browser-status":
+		fmt.println(ext_status_json())
+		return
+
+	case "--version", "-v", "version":
+		fmt.printf("diri-cua %s\n", DIRI_CUA_VERSION)
+		return
+
+	case "list-tools":
+		txt := mcp_tool_catalog_text(context.temp_allocator)
+		fmt.print(txt)
+		return
+
+	case "bench":
+		run_parallel_bench()
+		return
+
+	case "selftest-cursor":
+		run_cursor_selftest()
+		return
+	}
+
+	reg: Surface_Registry
+	sm: Session_Manager
+	skills: Skill_Engine
+	rec: Recorder_State
+	registry_init(&reg, mock_only = false)
+	session_manager_init(&sm, enable_overlay = true)
+	skills_init(&skills)
+	recorder_init(&rec)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	defer skills_destroy(&skills)
+	defer recorder_destroy(&rec)
+
+	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
+	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
+	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
+
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
+	defer delete(ctx.last_surface)
+
+	switch cmd {
+	case "mcp":
+		if cua_hal_gui_session_available() {
+			// AppKit (the agent cursor) needs the main thread's run loop; MCP stdio moves to a
+			// worker. The loop sleeps in the kernel while idle.
+			worker := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Mcp_Context) {
+				mcp_run_stdio(c)
+				cua_hal_overlay_quit_main_loop()
+			})
+			cua_hal_overlay_run_main_loop()
+			thread.join(worker)
+			thread.destroy(worker)
+		} else {
+			sm.overlay_on = false
+			mcp_run_stdio(&ctx)
+		}
+		ab_shutdown()
+		ext_disconnect()
+		coord_release_all()
+
+	case "call":
+		if len(args) < 3 {
+			fmt.eprintln("Usage: diri-cua call <tool> [json_args]")
+			os.exit(1)
+		}
+		tool := args[2]
+		raw_json := len(args) >= 4 ? args[3] : "{}"
+		targs: json.Object
+		if val, perr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator); perr == .None {
+			if obj, ok := val.(json.Object); ok {
+				targs = obj
+			}
+		}
+		payload, is_err := mcp_dispatch_tool(&ctx, tool, targs, context.temp_allocator)
+		fmt.println(payload)
+		if is_err do os.exit(1)
+
+	case "surfaces":
+		filter := len(args) >= 3 ? args[2] : ""
+		list := registry_list_surfaces(&reg, &sm, filter, context.temp_allocator)
+		for info in list {
+			fmt.printf("%-22s %-14s %s (%s)\n", info.id, surface_kind_str(info.kind), info.title, info.app_or_url)
+		}
+
+	case "observe":
+		if len(args) < 3 {
+			fmt.eprintln("Usage: diri-cua observe <surface_id> [tree|diff|vision]")
+			os.exit(1)
+		}
+		mode := Observe_Mode.Tree
+		if len(args) >= 4 {
+			switch args[3] {
+			case "diff":   mode = .Diff
+			case "vision": mode = .Vision
+			}
+		}
+		text, err := registry_observe(&reg, &sm, args[2], "cli", mode, 120, context.temp_allocator)
+		if len(err) > 0 {
+			fmt.eprintln(err)
+			os.exit(1)
+		}
+		fmt.print(text)
+
+	case:
+		fmt.eprintf("Unknown command: %s\n", cmd)
+		os.exit(1)
+	}
+}

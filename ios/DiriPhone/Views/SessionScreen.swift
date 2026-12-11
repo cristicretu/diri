@@ -1,11 +1,9 @@
 import SwiftUI
 
 /// One session: its terminal, edge to edge, with glass chrome floating over
-/// it — the title bar on top, the composer (or voice) at the bottom.
+/// it — the title bar on top, the message field at the bottom.
 struct SessionScreen: View {
     let sessionID: String
-    var showsSidebarButton: Bool
-    var onShowSidebar: () -> Void = {}
     var onCommand: (TerminalView.Command) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
@@ -13,13 +11,9 @@ struct SessionScreen: View {
     @State private var draft = ""
     @State private var busy = false
     @State private var error: String?
-    @State private var showingChanges = false
-    @State private var voiceMode = false
+    @State private var dictating = Dictating()
     @State private var typing = false
-    @State private var resizeError: String?
-    @State private var phoneSized = false
     @State private var composerHeight: CGFloat = 64
-    @State private var voiceHeight: CGFloat = 0
     @FocusState private var composerFocused: Bool
 
     private var session: SessionRecord? { model.session(sessionID) }
@@ -27,9 +21,11 @@ struct SessionScreen: View {
     var body: some View {
         if session?.isNote == true {
             // A note has no process and no terminal: it opens as a document.
-            NoteScreen(sessionID: sessionID, showsSidebarButton: showsSidebarButton, onShowSidebar: onShowSidebar)
+            NoteScreen(sessionID: sessionID)
         } else if let client = model.client(for: sessionID) {
+            // Terminals keep their own dark colours in either appearance.
             content(TerminalRegistry.shared.session(for: sessionID, client: client), client: client)
+                .environment(\.colorScheme, .dark)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Tokens.Ink.background)
         }
@@ -43,16 +39,12 @@ struct SessionScreen: View {
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
                 linkBanner(terminal)
-                if !voiceMode, let detail = session?.needsInput, session?.attention == .needsInput {
+                if let detail = session?.needsInput, session?.attention == .needsInput {
                     NeedsInputBanner(detail: detail) { index in
                         terminal.send(Array(String(index + 1).utf8))
                     }
                 }
-                if voiceMode {
-                    VoicePanel(sessionID: sessionID, client: client) { voiceMode = false }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { voiceHeight = $0 }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if !typing {
+                if !typing {
                     composer(terminal)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
@@ -78,7 +70,6 @@ struct SessionScreen: View {
                     // Fades the terminal out under the bars so text never
                     // collides with the title or the composer.
                     VStack(spacing: 0) {
-                        edgeFade(top: true).frame(height: geometry.safeAreaInsets.top + 10)
                         Spacer()
                         edgeFade(top: false).frame(height: geometry.safeAreaInsets.bottom + bottomChrome + 8)
                     }
@@ -88,10 +79,6 @@ struct SessionScreen: View {
             }
         }
         .background(Tokens.Ink.background.ignoresSafeArea())
-        .toolbar { toolbar(terminal) }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .onAppear { phoneSized = PhoneSizedSessions.contains(sessionID) }
         .task(id: "\(sessionID)-\(scenePhase != .background)") {
             guard scenePhase != .background else {
                 TerminalRegistry.shared.deactivateAll()
@@ -103,23 +90,21 @@ struct SessionScreen: View {
                 await runBenchmark()
             }
         }
-        .sheet(isPresented: $showingChanges) { SessionChangesView(sessionID: sessionID) }
         .alert("Couldn't send", isPresented: .init(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
-        .alert("Couldn't resize", isPresented: .init(get: { resizeError != nil }, set: { if !$0 { resizeError = nil } })) {
-            Button("OK", role: .cancel) { resizeError = nil }
-        } message: { Text(resizeError ?? "") }
-        .alert("Keys may not have arrived", isPresented: .init(
-            get: { terminal.inputFailed }, set: { if !$0 { terminal.inputFailed = false } }
+        .alert(terminal.inputProblem == .lost ? "Keys may not have arrived" : "Couldn’t type", isPresented: .init(
+            get: { terminal.inputProblem != nil }, set: { if !$0 { terminal.inputProblem = nil } }
         )) {
-            Button("OK", role: .cancel) { terminal.inputFailed = false }
-        } message: { Text("Check the screen before typing again.") }
+            Button("OK", role: .cancel) { terminal.inputProblem = nil }
+        } message: {
+            if case let .refused(sentence) = terminal.inputProblem { Text(sentence) } else { Text("Check the screen before typing again.") }
+        }
     }
 
     private var bottomChrome: CGFloat {
         if typing { return 0 }
-        return voiceMode ? voiceHeight + 6 : composerHeight + 6
+        return composerHeight + 6
     }
 
     private func edgeFade(top: Bool) -> some View {
@@ -129,152 +114,71 @@ struct SessionScreen: View {
         )
     }
 
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder
-    private func toolbar(_ terminal: TerminalSession) -> some ToolbarContent {
-        if showsSidebarButton {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(action: onShowSidebar) { Image(systemName: "sidebar.leading") }
-                    .accessibilityLabel("Sessions")
-                    .accessibilityIdentifier("show-sessions")
-            }
-        }
-        ToolbarItem(placement: .principal) {
-            VStack(spacing: 0) {
-                Text(session.map(title) ?? "session")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Tokens.Ink.primary)
-                    .lineLimit(1)
-                if let session {
-                    HStack(spacing: 5) {
-                        StatusGlyphView(kind: session.effectiveKind, state: session.statusState, size: 10)
-                        Text(model.computerName(of: session))
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Tokens.Ink.tertiary)
-                    .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: 220)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button { showingChanges = true } label: { Label("Review changes", systemImage: "doc.text.magnifyingglass") }
-                Divider()
-                Button { fitText() } label: { Label("Fit text to width", systemImage: "arrow.left.and.right.text.vertical") }
-                if phoneSized {
-                    Button { refitToMac(terminal) } label: { Label("Resize back to Mac", systemImage: "macbook") }
-                        .accessibilityIdentifier("resize-to-mac")
-                } else {
-                    Button { fitSession(terminal) } label: { Label("Resize session to this phone", systemImage: "rectangle.portrait.arrowtriangle.2.inward") }
-                        .accessibilityIdentifier("resize-to-phone")
-                }
-                Divider()
-                Button { Task { await model.markSeen(sessionID) } } label: { Label("Mark seen", systemImage: "checkmark.circle") }
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .accessibilityLabel("Session options")
-            .accessibilityIdentifier("session-menu")
-        }
-    }
-
-    private func fitText() {
-        guard let view = TerminalRegistry.shared.existingView(sessionID) else { return }
-        view.setFontSize(view.fitFontSize)
-    }
-
-    private func fitSession(_ terminal: TerminalSession) {
-        guard let view = TerminalRegistry.shared.existingView(sessionID) else { return }
-        let grid = view.fittingGrid
-        Task {
-            do {
-                try await terminal.resize(cols: grid.cols, rows: grid.rows)
-                PhoneSizedSessions.set(sessionID, true)
-                phoneSized = true
-            } catch {
-                resizeError = error.localizedDescription
-            }
-        }
-    }
-
-    private func refitToMac(_ terminal: TerminalSession) {
-        Task {
-            do {
-                try await terminal.refit()
-                PhoneSizedSessions.set(sessionID, false)
-                phoneSized = false
-            } catch {
-                resizeError = error.localizedDescription
-            }
-        }
-    }
-
     // MARK: - Composer
 
+    /// Odin's field, with the keyboard for typing straight into the program.
     private func composer(_ terminal: TerminalSession) -> some View {
         let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return GlassGroup(spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                GlassIconButton(symbol: "keyboard", label: "Type in the terminal", size: 44) {
-                    TerminalRegistry.shared.existingView(sessionID)?.becomeFirstResponder()
+        let speaking = dictating.state != .off
+        return VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 2) {
+                round(.terminal, "Type in the terminal") { TerminalRegistry.shared.existingView(sessionID)?.becomeFirstResponder() }
+                    .accessibilityIdentifier("terminal-keyboard")
+                TextField("Message...", text: $draft, axis: .vertical)
+                    .lineLimit(1 ... 5)
+                    .font(Font(Odin.font(Odin.body)))
+                    .foregroundStyle(Color(uiColor: Odin.Ink.text))
+                    .padding(.vertical, 9)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .accessibilityIdentifier("composer-field")
+                if !speaking {
+                    round(.microphone, "Dictate") { dictating.start(from: draft) }
+                        .accessibilityIdentifier("dictate")
                 }
-                .accessibilityIdentifier("terminal-keyboard")
-
-                HStack(alignment: .bottom, spacing: 6) {
-                    TextField("Message", text: $draft, axis: .vertical)
-                        .lineLimit(1 ... 5)
-                        .font(.system(size: 16))
-                        .foregroundStyle(Tokens.Ink.primary)
-                        .padding(.leading, 16)
-                        .padding(.vertical, 11)
-                        .focused($composerFocused)
-                        .submitLabel(.send)
-                        .accessibilityIdentifier("composer-field")
-
-                    if empty {
-                        Button { voiceMode = true } label: {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(Tokens.Ink.primary.opacity(0.9))
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(4)
-                        .accessibilityLabel("Voice mode")
-                        .accessibilityIdentifier("voice-mode-open")
-                    } else {
-                        Button(action: submit) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(Tokens.Ink.background)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Tokens.Ink.primary))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(4)
+                if !empty {
+                    round(.arrowUp, "Send", filled: true, action: submit)
                         .disabled(busy)
-                        .accessibilityLabel("Send")
                         .accessibilityIdentifier("composer-send")
-                    }
                 }
-                .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
             }
+            if speaking { DictationBar(dictating: dictating).padding(.trailing, 2) }
         }
+        .onAppear { dictating.onText = { draft = $0 } }
+        .onDisappear { dictating.stop() }
+        .onChange(of: draft) { _, text in dictating.edited(text) }
+        .padding(6)
+        .background(Color(uiColor: Odin.Ink.field), in: .rect(cornerRadius: 26, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color(uiColor: Odin.Ink.borderStrong)) }
+        .padding(.horizontal, 8)
+    }
+
+    private func round(_ icon: OdinIcon, _ label: String, filled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(uiImage: icon.image(16))
+                .foregroundStyle(Color(uiColor: filled ? Odin.Ink.onPrimary : Odin.Ink.secondary))
+                .frame(width: 40, height: 40)
+                .background(filled ? Color(uiColor: Odin.Ink.primary) : .clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private func submit() {
         let text = draft
         guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        dictating.stop()
         busy = true
+        Haptics.play(.send)
         Task {
             do {
                 try await model.send(text, to: sessionID)
                 if draft == text { draft = "" }
             } catch {
-                self.error = "\(error.localizedDescription) Your draft is saved. Check the session before resending; delivery may have succeeded."
+                Haptics.play(.refused)
+                self.error = (error as? DiriClient.Failure)?.sentence
+                    ?? "\(error.localizedDescription) Your draft is saved. Check the session before resending; delivery may have succeeded."
             }
             busy = false
         }
@@ -285,21 +189,15 @@ struct SessionScreen: View {
         switch terminal.link {
         case let .reconnecting(detail):
             Text(detail)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Tokens.Ink.attention)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .glass(in: Capsule())
+                .font(Font(Odin.font(12)))
+                .foregroundStyle(Color(Odin.Ink.secondary))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
                 .accessibilityIdentifier("terminal-reconnecting")
         default:
             EmptyView()
         }
-    }
-
-    private func title(_ session: SessionRecord) -> String {
-        let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return (session.cwd as NSString).lastPathComponent
     }
 
     // MARK: - Benchmark

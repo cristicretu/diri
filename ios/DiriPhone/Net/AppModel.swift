@@ -21,22 +21,25 @@ final class AppModel {
     }
 
     private(set) var connection: Connection = .unconfigured
-    private(set) var groups: [SidebarGroup] = []
     private(set) var sessions: [SessionRecord] = []
     private(set) var agents: [DiriClient.AgentReadiness.Item] = []
     private(set) var projects: [String: Project] = [:]
     /// The live gateway's host label.
     private(set) var host: String = ""
 
-    /// Projects in the Mac's sidebar order, sectioned by computer.
-    private(set) var sections: [SidebarSection] = []
-    private var layouts: [String: DiriClient.SidebarLayout] = [:]
+    /// The Mac's project order, for the sidebar.
+    private(set) var projectOrder: [String] = []
 
     private(set) var gateways: [Gateway] = []
     private(set) var outcomes: [String: GatewayProbe.Outcome] = [:]
     private(set) var liveGatewayID: String?
 
-    var selectedSessionID: String?
+    var selectedSessionID: String? {
+        didSet { if let oldValue, oldValue != selectedSessionID { notes.left(oldValue) } }
+    }
+    /// Notes are kept on this phone and matched with the Mac's.
+    let notes: NoteStore
+    let icons: ProjectIcons
     /// `-session <id>`, the companion to `-endpoint`: opens straight into one
     /// session so the detail screen can be driven without a human tapping.
     let initialSessionID: String? = {
@@ -45,20 +48,37 @@ final class AppModel {
         else { return nil }
         return CommandLine.arguments[index + 1]
     }()
-    var collapsedSessions: Set<String> = []
-    var collapsedProjects: Set<String> = []
     var banner: String?
 
     private let store: SecretStore
+    /// Tests put a stub `URLProtocol` here; nil is the real network.
+    private let transport: URLSessionConfiguration?
     /// False for a `-endpoint` launch: a seeded gateway is not written back.
     private var persists = true
     private var clients: [String: DiriClient] = [:]
     private var probeClients: [String: DiriClient] = [:]
+    /// The endpoint each client was made for: a gateway whose address and
+    /// token are unchanged keeps its clients, and its answers in flight.
+    private var clientEndpoints: [String: DiriClient.Endpoint] = [:]
     private var payloads: [String: DiriClient.SessionsResponse] = [:]
     private var sessionOwner: [String: String] = [:]
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
     private var refreshing: Set<String> = []
+    /// Something changed while a fetch was under way: its answer may be older.
+    private var stale: Set<String> = []
+    /// Gateways whose open stream brings every change as a whole row, so the
+    /// regular check does not download a long list again and again. Only
+    /// after a list fetched *since the stream said "ready"*: otherwise
+    /// whatever changed between the last list and the stream is never seen.
+    private var following: Set<String> = []
+    /// Streams that said "ready" and wait for a list fetched after that.
+    private var awaitingList: Set<String> = []
+    /// When each gateway stopped answering. Its last list stays a while, so
+    /// one missed probe on a weak network does not empty the sidebar.
+    private var lostSince: [String: ContinuousClock.Instant] = [:]
+    /// Probes or fetches that failed in a row; the next look comes sooner.
+    private var failures = 0
     private var probing = false
     private var probeQueued = false
     private var active = true
@@ -67,22 +87,59 @@ final class AppModel {
     /// How often gateways are re-probed and lists refetched when the event
     /// streams are quiet. The streams are the fast path; this exists so a
     /// silently dropped connection — or a host coming back — is noticed.
-    private let backstopInterval: Duration = .seconds(15)
-    private let probeTimeout: Duration = .seconds(3)
+    var backstopInterval: Duration = .seconds(15)
+    var probeTimeout: Duration = .seconds(3)
+    /// After a failure the next look is this soon, then twice as late each
+    /// time, up to `backstopInterval`.
+    var firstRetry: Duration = .seconds(1)
+    /// How long an unreachable gateway's sessions are still listed.
+    var keepUnreachable: Duration = .seconds(60)
+    /// How long a dropped event stream waits before it is opened again.
+    var streamRetry: Duration = .seconds(2)
 
-    init(store: SecretStore = KeychainSecretStore()) {
+    init(store: SecretStore = KeychainSecretStore(), transport: URLSessionConfiguration? = nil) {
         self.store = store
+        self.transport = transport
+        icons = transport == nil ? ProjectIcons() : ProjectIcons(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-icons-\(UUID().uuidString)", isDirectory: true))
         // `-endpoint <enrolment url>` seeds one gateway without going through
         // the keychain, which is how the simulator gets pointed at a real host.
-        if let index = CommandLine.arguments.firstIndex(of: "-endpoint"),
-           index + 1 < CommandLine.arguments.count,
-           let seeded = DiriClient.Endpoint(enrolmentURL: CommandLine.arguments[index + 1])
-        {
-            gateways = [Gateway(name: Gateway.provisionalName(for: seeded), endpoint: seeded)]
+        // Each `-endpoint` is one more Mac, for tests of several at once.
+        var isSeeded = false
+        let arguments = CommandLine.arguments
+        let seeded = arguments.indices.dropLast().filter { arguments[$0] == "-endpoint" }
+            .compactMap { DiriClient.Endpoint(enrolmentURL: arguments[$0 + 1]) }
+        if transport != nil {
+            // A test's model: only what the test gives it.
+            isSeeded = true
+            persists = false
+            gateways = GatewayStore.load(from: store)
+        } else if !seeded.isEmpty {
+            isSeeded = true
+            gateways = seeded.enumerated().map { index, endpoint in
+                Gateway(id: index == 0 ? "endpoint" : "endpoint-\(index + 1)", name: Gateway.provisionalName(for: endpoint), endpoint: endpoint)
+            }
+            persists = false
+        } else if CommandLine.arguments.contains("-unpaired") {
+            // The first screen, for tests: nothing is read or saved.
+            isSeeded = true
             persists = false
         } else {
             gateways = GatewayStore.load(from: store)
         }
+        // A seeded launch never touches the person's own notes.
+        let folder = transport != nil
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString)", isDirectory: true)
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
+        if CommandLine.arguments.contains("-forgetNotes"), isSeeded { try? FileManager.default.removeItem(at: folder) }
+        notes = NoteStore(directory: folder)
+        notes.reach = { [weak self] id in
+            guard let self, let gateway = id ?? liveGatewayID, outcomes[gateway]?.isReachable == true, let client = clients[gateway] else { return nil }
+            return (gateway, client)
+        }
+        notes.takesNotes = { [weak self] in await self?.known(features: $0)?.contains("notes") }
+        notes.onChange = { [weak self] in self?.rebuild() }
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.active else { return }
@@ -101,6 +158,7 @@ final class AppModel {
 
     private func setGateways(_ list: [Gateway]) {
         gateways = list
+        notes.forget(gatewaysExcept: Set(list.map(\.id)))
         if persists { GatewayStore.save(list, to: store) }
         restart()
     }
@@ -119,34 +177,45 @@ final class AppModel {
 
     func connect(link: String) async throws {
         guard let candidate = DiriClient.Endpoint(enrolmentURL: link) else {
-            throw DiriClient.Failure.http(400, "Use the pairing code or link in Diri → Settings → Phone access on your Mac.")
+            throw DiriClient.Failure.http(400, "Not a pairing link.")
         }
         // Verify authenticated Engine access before saving credentials.
         let payload = try await DiriClient(endpoint: candidate, configuration: DiriClient.pairingConfiguration()).sessions()
         try Task.checkCancellation()
         let name = payload.host.isEmpty ? Gateway.provisionalName(for: candidate) : payload.host
-        persists = true
+        persists = !CommandLine.arguments.contains("-unpaired")
         setGateways(GatewayStore.adding(Gateway(name: name, endpoint: candidate), to: gateways))
     }
 
     // MARK: - Lifecycle
 
+    /// The list of gateways changed. A gateway still there keeps its last
+    /// list and, when its address and token are the same, its clients: an
+    /// answer on its way is not thrown away.
     private func restart() {
-        eventTasks.values.forEach { $0.cancel() }
-        eventTasks = [:]
-        pollTask?.cancel()
-        pollTask = nil
-        clients = [:]
-        probeClients = [:]
-        payloads = [:]
-        outcomes = [:]
-        liveGatewayID = nil
+        let kept = Set(gateways.map(\.id))
+        for (id, task) in eventTasks where clientEndpoints[id] != gateways.first(where: { $0.id == id })?.endpoint {
+            task.cancel()
+            eventTasks[id] = nil
+            following.remove(id)
+            awaitingList.remove(id)
+        }
+        payloads = payloads.filter { kept.contains($0.key) }
+        outcomes = outcomes.filter { kept.contains($0.key) }
+        lostSince = lostSince.filter { kept.contains($0.key) }
+        features = [:] // the Mac may have been updated
+        if !kept.contains(liveGatewayID ?? "") { liveGatewayID = nil }
 
         guard !gateways.isEmpty else {
+            stopWatching()
+            clients = [:]
+            probeClients = [:]
+            clientEndpoints = [:]
             connection = .unconfigured
-            groups = []
             sessions = []
+            projectOrder = []
             sessionOwner = [:]
+            features = [:]
             agents = []
             projects = [:]
             host = ""
@@ -155,40 +224,78 @@ final class AppModel {
             return
         }
 
+        var nextClients: [String: DiriClient] = [:], nextProbes: [String: DiriClient] = [:]
         for gateway in gateways {
-            clients[gateway.id] = DiriClient(endpoint: gateway.endpoint)
-            probeClients[gateway.id] = DiriClient(
-                endpoint: gateway.endpoint, configuration: DiriClient.probeConfiguration()
+            if clientEndpoints[gateway.id] == gateway.endpoint, let client = clients[gateway.id], let probe = probeClients[gateway.id] {
+                nextClients[gateway.id] = client
+                nextProbes[gateway.id] = probe
+                continue
+            }
+            nextClients[gateway.id] = DiriClient(endpoint: gateway.endpoint, configuration: transport.map(Self.copy))
+            nextProbes[gateway.id] = DiriClient(
+                endpoint: gateway.endpoint, configuration: transport.map(Self.copy) ?? DiriClient.probeConfiguration()
             )
         }
-        connection = .connecting
+        clients = nextClients
+        probeClients = nextProbes
+        clientEndpoints = Dictionary(uniqueKeysWithValues: gateways.map { ($0.id, $0.endpoint) })
+        if payloads.isEmpty { connection = .connecting }
+        rebuild()
         guard active else { return }
-
+        failures = 0
         Task { await reprobe() }
-        let backstop = backstopInterval
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: backstop)
-                guard let self, !Task.isCancelled else { return }
-                await self.reprobe()
-            }
+    }
+
+    private static func copy(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+        configuration.copy() as? URLSessionConfiguration ?? configuration
+    }
+
+    /// Coming back keeps the lists on screen and looks again at once;
+    /// leaving stops every stream, retry and check until then.
+    func setActive(_ active: Bool) {
+        guard active != self.active else { return }
+        self.active = active
+        if active {
+            features = [:] // the Mac may have been updated meanwhile
+            failures = 0
+            Task { await reprobe() }
+        } else {
+            notes.flushAll()
+            stopWatching()
         }
     }
 
-    func setActive(_ active: Bool) {
-        self.active = active
-        if active {
-            restart()
-        } else {
-            eventTasks.values.forEach { $0.cancel() }
-            eventTasks = [:]
-            pollTask?.cancel()
+    private func stopWatching() {
+        eventTasks.values.forEach { $0.cancel() }
+        eventTasks = [:]
+        following = []
+        awaitingList = []
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// The next check: soon after a failure, later each time it fails again,
+    /// at the backstop when all is well. Nothing while in the background.
+    private func scheduleCheck() {
+        pollTask?.cancel()
+        pollTask = nil
+        guard active, !gateways.isEmpty else { return }
+        let delay = failures == 0 ? backstopInterval : min(backstopInterval, firstRetry * (1 << min(failures - 1, 10)))
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.reprobe()
         }
+    }
+
+    private func failed() {
+        failures += 1
+        scheduleCheck()
     }
 
     /// Probes every gateway, picks the live one, and refetches what is reachable.
     func reprobe() async {
-        guard !gateways.isEmpty else { return }
+        guard !gateways.isEmpty, active else { return }
         if probing { probeQueued = true; return }
         probing = true
         defer { probing = false }
@@ -209,8 +316,11 @@ final class AppModel {
             }
             guard list == gateways else { continue }
             apply(results)
-            await refreshAll()
+            let fetched = await refreshAll() // a failed fetch counts itself
+            let answered = results.values.allSatisfy { if case .unreachable = $0 { false } else { true } }
+            if !answered { failures += 1 } else if fetched { failures = 0 }
         } while probeQueued
+        scheduleCheck()
     }
 
     private func apply(_ results: [String: GatewayProbe.Outcome]) {
@@ -246,12 +356,21 @@ final class AppModel {
         }
         if previousLive != liveGatewayID { Task { await loadAgents() } }
 
+        let now = ContinuousClock.now
         for gateway in gateways {
             let reachable = results[gateway.id]?.isReachable == true
-            if reachable, eventTasks[gateway.id] == nil, active {
-                startEvents(for: gateway.id)
-            } else if !reachable {
-                eventTasks.removeValue(forKey: gateway.id)?.cancel()
+            if reachable {
+                lostSince[gateway.id] = nil
+                if eventTasks[gateway.id] == nil, active { startEvents(for: gateway.id) }
+                continue
+            }
+            eventTasks.removeValue(forKey: gateway.id)?.cancel()
+            following.remove(gateway.id)
+            awaitingList.remove(gateway.id)
+            let since = lostSince[gateway.id] ?? now
+            lostSince[gateway.id] = since
+            // A refused token ends the list at once; silence only after a while.
+            if results[gateway.id] == .unauthorized || now - since >= keepUnreachable {
                 payloads.removeValue(forKey: gateway.id)
             }
         }
@@ -260,22 +379,37 @@ final class AppModel {
 
     private func startEvents(for id: String) {
         guard let client = clients[id] else { return }
+        let retry = streamRetry, longest = backstopInterval
         eventTasks[id] = Task { [weak self] in
             // The stream ends whenever the network moves; re-subscribing in a
             // loop is what makes a tunnel change invisible to the user.
+            var wait = retry
             while !Task.isCancelled {
-                for await _ in await client.events() {
+                let opened = ContinuousClock.now
+                for await event in await client.events() {
                     if Task.isCancelled { return }
-                    await self?.refresh(gateway: id)
+                    // Whatever changed before the stream opened is only in a
+                    // list fetched after it did.
+                    if event.name == "ready" { self?.awaitList(id) }
+                    if self?.take(event, from: id) != true { await self?.refresh(gateway: id) }
                 }
+                self?.following.remove(id)
+                self?.awaitingList.remove(id)
                 if Task.isCancelled { return }
+                // A stream that keeps closing at once is not hammered.
+                wait = ContinuousClock.now - opened > .seconds(10) ? retry : min(wait * 2, longest)
                 // A dropped stream is the first sign a host went away: probe
-                // now rather than at the next backstop tick.
-                try? await Task.sleep(for: .seconds(2))
+                // soon rather than at the next backstop tick.
+                try? await Task.sleep(for: wait)
                 if Task.isCancelled { return }
                 await self?.reprobe()
             }
         }
+    }
+
+    private func awaitList(_ id: String) {
+        following.remove(id)
+        awaitingList.insert(id)
     }
 
     // MARK: - Reads
@@ -284,31 +418,69 @@ final class AppModel {
         await reprobe()
     }
 
-    private func refreshAll() async {
-        let ids = gateways.map(\.id).filter { outcomes[$0]?.isReachable == true }
-        await withTaskGroup(of: Void.self) { group in
+    /// False when a list could not be fetched.
+    private func refreshAll() async -> Bool {
+        let ids = gateways.map(\.id).filter {
+            outcomes[$0]?.isReachable == true && (payloads[$0] == nil || !following.contains($0))
+        }
+        return await withTaskGroup(of: Bool.self) { group in
             for id in ids { group.addTask { await self.refresh(gateway: id) } }
+            return await group.reduce(true) { $0 && $1 }
         }
     }
 
-    private func refresh(gateway id: String) async {
-        guard let client = clients[id], !refreshing.contains(id) else { return }
+    /// Applies one changed row without fetching the list, which can be over a
+    /// thousand sessions long. False means the list has to be fetched: a Diri
+    /// 1.0 row lacks what the list adds to it, and so does anything unknown.
+    private func take(_ event: DiriClient.ServerEvent, from id: String) -> Bool {
+        if event.name == "turn_finished" { return true }
+        guard let payload = payloads[id], let changed = payload.applying(event) else { return false }
+        if refreshing.contains(id) { stale.insert(id) }
+        payloads[id] = changed
+        rebuild()
+        return true
+    }
+
+    /// True when a list arrived. A fetch already under way is asked to fetch
+    /// again instead; that is no news yet, so it is false too, and the one
+    /// under way reports its own failure.
+    @discardableResult
+    private func refresh(gateway id: String) async -> Bool {
+        guard !refreshing.contains(id) else { stale.insert(id); return false }
         refreshing.insert(id)
         defer { refreshing.remove(id) }
+        var fetched: Bool
+        repeat {
+            stale.remove(id)
+            fetched = await fetch(gateway: id)
+        } while fetched && stale.contains(id) && !Task.isCancelled
+        return fetched
+    }
+
+    private func fetch(gateway id: String) async -> Bool {
+        guard let client = clients[id] else { return false }
+        let afterReady = awaitingList.contains(id)
         do {
             let payload = try await client.sessions()
-            guard clients[id] === client, !Task.isCancelled else { return }
+            // A newer client for this gateway asks again itself.
+            guard clients[id] === client else { return true }
             payloads[id] = payload
+            if afterReady, awaitingList.remove(id) != nil, payload.sessions.contains(where: { $0.surface != nil }) {
+                following.insert(id)
+            }
         } catch DiriClient.Failure.unauthorized {
-            guard clients[id] === client else { return }
+            guard clients[id] === client else { return true }
             outcomes[id] = .unauthorized
             payloads.removeValue(forKey: id)
         } catch {
-            guard clients[id] === client, !Task.isCancelled else { return }
-            // Keep the last list; the next probe decides whether to fail over.
-            return
+            guard clients[id] === client else { return true }
+            // Keep the last list, and look again soon rather than at the
+            // next backstop.
+            if active { failed() }
+            return false
         }
         rebuild()
+        return true
     }
 
     private func rebuild() {
@@ -317,16 +489,35 @@ final class AppModel {
         sessions = merged.sessions
         projects = merged.projects
         sessionOwner = merged.owner
-        layouts = merged.layouts
-        reproject()
+        projectOrder = merged.projectOrder
+        for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
+        addNotes()
+    }
+
+    /// Notes the Mac does not list yet, or cannot be asked about, and words
+    /// it has not seen.
+    private func addNotes() {
+        guard !notes.notes.isEmpty else { return }
+        let places = Dictionary(sessions.enumerated().filter(\.element.isNote).map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for note in notes.notes.values {
+            if let place = places[note.id] {
+                guard note.unsaved else { continue }
+                sessions[place].title = note.session.title
+                sessions[place].updatedAt = note.updatedAt
+                sessions[place].lastSeenAt = note.updatedAt
+            } else {
+                sessions.append(note.session)
+                if let gateway = note.gateway { sessionOwner[note.id] = gateway }
+                if projects[note.projectID] == nil, let name = note.project { projects[note.projectID] = Project(id: note.projectID, name: name) }
+            }
+        }
     }
 
     struct Merged {
         var sessions: [SessionRecord]
         var projects: [String: Project]
         var owner: [String: String]
-        /// Each gateway's Mac sidebar order, by gateway id.
-        var layouts: [String: DiriClient.SidebarLayout] = [:]
+        var projectOrder: [String] = []
     }
 
     /// Joins lists from several gateways, in priority order. Sessions are
@@ -342,10 +533,11 @@ final class AppModel {
                 result.owner[session.id] = gateway.id
                 result.sessions.append(session)
             }
-            for project in payload.projects ?? [] where result.projects[project.id] == nil {
+            for var project in payload.projects ?? [] where result.projects[project.id] == nil {
+                project.gateway = gateway.id
                 result.projects[project.id] = project
             }
-            if let layout = payload.sidebar { result.layouts[gateway.id] = layout }
+            result.projectOrder += payload.sidebar?.projectOrder ?? []
         }
         return result
     }
@@ -365,6 +557,53 @@ final class AppModel {
         sessionOwner[sessionID].flatMap { clients[$0] } ?? liveClient
     }
 
+    private var features: [String: Set<String>] = [:]
+
+    /// What the Mac that owns `sessionID` (or the live one) can do. Asked once
+    /// each time the app opens; an unreachable Mac is asked again next time.
+    func features(for sessionID: String? = nil) async -> Set<String> {
+        guard let gateway = sessionID.flatMap({ sessionOwner[$0] }) ?? liveGatewayID else { return [] }
+        return await known(features: gateway) ?? []
+    }
+
+    /// Nil when that Mac did not answer.
+    private func known(features gateway: String) async -> Set<String>? {
+        if let known = features[gateway] { return known }
+        guard let client = clients[gateway], let health = try? await client.health() else { return nil }
+        let found = Set(health.features ?? [])
+        features[gateway] = found
+        return found
+    }
+
+    func project(of session: SessionRecord) -> String {
+        projects[session.projectID]?.displayName ?? (session.cwd as NSString).lastPathComponent
+    }
+
+    /// The tile of a project: what the Mac shows for it, or a letter.
+    func look(of projectID: String) -> ProjectLook {
+        guard let project = projects[projectID] else { return .letter }
+        if let style = project.style {
+            let glyph = style.icon.flatMap { ProjectStyles.glyphs[$0] == nil ? nil : $0 }, color = style.color.flatMap(ProjectStyles.color)
+            if glyph != nil || color != nil { return .style(glyph: glyph, color: color) }
+        }
+        return icons.image(project, from: project.gateway.flatMap { clients[$0] }).map(ProjectLook.picture) ?? .letter
+    }
+
+    /// The sessions this one was started from, outermost first.
+    func ancestors(of session: SessionRecord) -> [SessionRecord] {
+        var found: [SessionRecord] = [], seen = Set([session.id]), next = session.parentID ?? session.parent
+        while let id = next, seen.insert(id).inserted, let parent = self.session(id) {
+            found.insert(parent, at: 0)
+            next = parent.parentID ?? parent.parent
+        }
+        return found
+    }
+
+    /// Refetches the list of the Mac that owns `sessionID`.
+    func refreshOwner(of sessionID: String) async {
+        if let owner = sessionOwner[sessionID] { await refresh(gateway: owner) }
+    }
+
     func hosts() async throws -> [DiriClient.Host] {
         guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
         return try await client.hosts()
@@ -380,63 +619,6 @@ final class AppModel {
         return try await client.directories(host: host, path: path)
     }
 
-    private func reproject() {
-        var prefs = SidebarProjection.Preferences()
-        prefs.collapsedSessions = collapsedSessions
-        prefs.collapsedProjects = collapsedProjects
-        prefs.pinnedSessions = Set(sessions.filter(\.pinned).map(\.id))
-        // The Mac's drawn order, gateway by gateway in priority order. Ranks
-        // from it reproduce the Mac sidebar exactly, whatever it sorts by.
-        for gateway in gateways {
-            guard let layout = layouts[gateway.id] else { continue }
-            prefs.projectOrder += layout.projectOrder
-            prefs.sessionOrder += layout.sessionOrder
-            prefs.pinnedSessions.formUnion(layout.pinnedSessions)
-            prefs.pinnedProjects.formUnion(layout.pinnedProjects)
-        }
-        orderPrefs = prefs
-        groups = SidebarProjection.build(
-            sessions: sessions.filter { !$0.isArchived },
-            projects: projects,
-            prefs: prefs
-        )
-        sections = Self.section(groups, owner: sessionOwner, gateways: gateways)
-    }
-
-    private var orderPrefs = SidebarProjection.Preferences()
-
-    /// One computer's projects with nothing folded away: what a reorder
-    /// shows, since a folded row still has a place in the order.
-    func unfoldedGroups(gatewayID: String) -> [SidebarGroup] {
-        var prefs = orderPrefs
-        prefs.collapsedSessions = []
-        prefs.collapsedProjects = []
-        return SidebarProjection.build(
-            sessions: sessions.filter { !$0.isArchived && sessionOwner[$0.id] == gatewayID },
-            projects: projects,
-            prefs: prefs
-        )
-    }
-
-    /// One section per contributing computer, in priority order. Only the
-    /// label depends on how many there are: one computer needs no header.
-    static func section(_ groups: [SidebarGroup], owner: [String: String], gateways: [Gateway]) -> [SidebarSection] {
-        var byGateway: [String: [SidebarGroup]] = [:]
-        for group in groups {
-            let first = group.rows.first?.session ?? group.archived.first
-            let gateway = first.flatMap { owner[$0.id] } ?? gateways.first?.id ?? ""
-            byGateway[gateway, default: []].append(group)
-        }
-        let contributing = gateways.filter { byGateway[$0.id] != nil }
-        return contributing.map { gateway in
-            SidebarSection(
-                gatewayID: gateway.id,
-                name: contributing.count > 1 ? gateway.name : nil,
-                groups: byGateway[gateway.id] ?? []
-            )
-        }
-    }
-
     func session(_ id: String) -> SessionRecord? {
         sessions.first { $0.id == id }
     }
@@ -447,86 +629,7 @@ final class AppModel {
         return host.isEmpty ? "This Mac" : host
     }
 
-    /// Every visible session in drawn order, for ⌘[ and ⌘].
-    var orderedSessionIDs: [String] { visibleRows.map(\.session.id) }
-
-    /// Every drawn row, top to bottom.
-    var visibleRows: [SidebarRow] { sections.flatMap { $0.groups.flatMap(\.rows) } }
-
-    func neighbour(of id: String?, step: Int) -> String? {
-        let ids = orderedSessionIDs
-        guard !ids.isEmpty else { return nil }
-        guard let id, let index = ids.firstIndex(of: id) else { return ids.first }
-        return ids[(index + step + ids.count) % ids.count]
-    }
-
-    /// Sessions asking for a human, in the order the sidebar draws them —
-    /// what the "jump to next" affordance walks.
-    var needingInput: [SessionRecord] {
-        groups.flatMap(\.rows).map(\.session).filter { $0.attention == .needsInput }
-    }
-
     // MARK: - Writes
-
-    func toggleCollapsed(_ id: String) {
-        if collapsedSessions.contains(id) {
-            collapsedSessions.remove(id)
-        } else {
-            collapsedSessions.insert(id)
-        }
-        reproject()
-    }
-
-    func toggleProjectCollapsed(_ id: String) {
-        if collapsedProjects.contains(id) {
-            collapsedProjects.remove(id)
-        } else {
-            collapsedProjects.insert(id)
-        }
-        reproject()
-    }
-
-    /// Whether the Mac that owns `gatewayID` sorts its sidebar by hand. When
-    /// it sorts by activity there is no order to move a row within.
-    func canReorder(gatewayID: String) -> Bool {
-        layouts[gatewayID]?.reorderable == true
-    }
-
-    /// Moves projects within one computer's section, as a drag on the Mac
-    /// would. `order` is that section's project ids in their new order.
-    func moveProject(_ id: String, in order: [String], gatewayID: String) async throws {
-        try await move("project", id, in: order, gatewayID: gatewayID)
-    }
-
-    /// Moves a session within its sibling run (same project, same parent).
-    func moveSession(_ id: String, in siblings: [String], gatewayID: String) async throws {
-        try await move("session", id, in: siblings, gatewayID: gatewayID)
-    }
-
-    /// Sends one move, named by the row it now sits before (or after, at the
-    /// end): the Mac applies it to its saved order the way its own drag
-    /// does, so rows this phone did not touch keep the Mac's latest order.
-    private func move(_ row: String, _ id: String, in order: [String], gatewayID: String) async throws {
-        guard let client = clients[gatewayID] else { return }
-        let place = Self.placement(of: id, in: order)
-        do {
-            try await client.moveSidebarRow(row, id: id, before: place.before, after: place.after)
-        } catch {
-            // A refusal means this phone's layout is stale; show the Mac's.
-            await refresh(gateway: gatewayID)
-            throw error
-        }
-        await refresh(gateway: gatewayID)
-    }
-
-    /// Where `moved` sits in `order`, by its neighbour: the row after it,
-    /// or, when it is last, the row before it. Neither when it is alone.
-    nonisolated static func placement(of moved: String, in order: [String]) -> (before: String?, after: String?) {
-        guard let index = order.firstIndex(of: moved) else { return (nil, nil) }
-        if index + 1 < order.count { return (order[index + 1], nil) }
-        if index > 0 { return (nil, order[index - 1]) }
-        return (nil, nil)
-    }
 
     private func requireClient(_ id: String) throws -> DiriClient {
         guard let client = client(for: id) else {
@@ -543,6 +646,50 @@ final class AppModel {
         try await requireClient(id).diff(sessionID: id)
     }
 
+    func decide(_ decision: ApprovalDecision, approval: String, note: String? = nil, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).decide(decision, approval: approval, note: note, sessionID: sessionID)
+    }
+
+    func dismiss(ask: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).dismiss(ask: ask, sessionID: sessionID)
+    }
+
+    /// Uploads a picture to the Mac that owns `sessionID`, or the live one.
+    func upload(_ jpeg: Data, for sessionID: String?) async throws -> String {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        return try await client.upload(jpeg)
+    }
+
+    func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).answer(ask: ask, answers: answers, sessionID: sessionID)
+    }
+
+    /// Picks a numbered option in a terminal agent's own menu.
+    func pickTerminalOption(_ index: Int, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
+    }
+
+    func stop(_ id: String) async throws {
+        try await requireClient(id).stop(sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func settle(_ id: String, _ settled: Bool) async throws {
+        try await requireClient(id).settle(sessionID: id, settled)
+        await refreshOwner(of: id)
+    }
+
+    func models() async throws -> DiriClient.ModelList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.models()
+    }
+
     func send(_ text: String, to id: String) async throws {
         try await requireClient(id).send(text: text, to: id)
     }
@@ -552,39 +699,56 @@ final class AppModel {
     }
 
     func markSeen(_ id: String) async {
+        if let note = notes.notes[id], note.version == nil { return }
         guard let client = client(for: id) else { return }
         try? await client.markSeen(sessionID: id)
         if let owner = sessionOwner[id] { await refresh(gateway: owner) }
     }
 
     func kill(_ id: String) async throws {
+        if let note = notes.notes[id], note.version == nil {
+            notes.remove(id)
+            rebuild()
+            return
+        }
         guard let client = client(for: id) else { return }
         try await client.kill(sessionID: id)
+        notes.remove(id)
         if let owner = sessionOwner[id] { await refresh(gateway: owner) }
     }
 
     func spawn(kind: String, cwd: String, prompt: String?, host: String? = nil,
-               worktree: Bool = false, branch: String? = nil, base: String? = nil) async throws -> SessionRecord {
+               worktree: Bool = false, branch: String? = nil, base: String? = nil,
+               start: DiriClient.StartOptions = .init()) async throws -> SessionRecord {
         guard let client = liveClient, let live = liveGatewayID else {
             throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
         }
         let record = try await client.spawn(kind: kind, cwd: cwd, prompt: prompt,
-            host: host, worktree: worktree, branch: branch, base: base)
+            host: host, worktree: worktree, branch: branch, base: base, start: start)
         sessionOwner[record.id] = live
         await refresh(gateway: live)
         return record
     }
 
-    /// Starts a note on the live gateway's Mac. Notes live in that Mac's
-    /// notes store, so a note always belongs to a local project folder.
-    func spawnNote(title: String, cwd: String) async throws -> SessionRecord {
-        guard let client = liveClient, let live = liveGatewayID else {
-            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+    /// A new note, at once and on this phone: the Mac gets it with its first
+    /// words. Diri 1.0 can only make an empty one itself.
+    func newNote(folder: String?) async throws -> SessionRecord {
+        if let live = liveGatewayID, let client = liveClient, let folder, let able = await known(features: live), able.isEmpty {
+            let record = try await client.spawn(kind: AgentKind.note.id, cwd: folder, prompt: nil)
+            sessionOwner[record.id] = live
+            await refresh(gateway: live)
+            return record
         }
-        let record = try await client.spawn(kind: AgentKind.note.id, cwd: cwd, prompt: nil, title: title)
-        sessionOwner[record.id] = live
-        await refresh(gateway: live)
-        return record
+        let project = liveProjects.first { $0.root == folder }
+        let note = notes.create(folder: folder, projectID: project?.id ?? folder ?? "none",
+                                project: project?.displayName ?? folder.map { ($0 as NSString).lastPathComponent } ?? "No project", gateway: liveGatewayID)
+        return note.session
+    }
+
+    /// Reads a note the Mac lists that is not on this phone yet.
+    func fetchNote(_ id: String) async {
+        if let owner = sessionOwner[id], let row = session(id) { notes.follow(owner, sessions.filter { sessionOwner[$0.id] == owner && ($0.id == row.id || $0.isNote) }) }
+        await notes.sync(id)
     }
 
     /// The live gateway's own projects. A note is spawned there, so only its
@@ -611,12 +775,4 @@ final class AppModel {
         }
         return result
     }
-}
-
-struct SidebarSection: Identifiable, Hashable {
-    var gatewayID: String
-    /// Set only when sessions come from more than one computer.
-    var name: String?
-    var groups: [SidebarGroup]
-    var id: String { gatewayID }
 }

@@ -1,0 +1,1094 @@
+// Agent cursor overlay (120 Hz GPU Cubic Bezier motion arc + MinJerk + click squish)
+// and background-first focus control for diri-cua.
+//
+// Cursor: one borderless non-activating NSPanel per lane (agent session slot), created on
+// the first action, pinned just above the target window with orderWindow:relativeTo: (never
+// activates or covers unrelated foreground windows), and closed ~1.2 s after the last action.
+// All animation runs in the WindowServer Core Animation compositor (0% idle CPU).
+
+#import <ApplicationServices/ApplicationServices.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+#import <stdatomic.h>
+
+#include "cua_shims.h"
+#include <math.h>
+#include <string.h>
+
+bool cua_window_bounds(uint32_t window_id, CGRect *out_rect); // macos_cua_shim.m
+
+#define CUA_LANES 16
+static const double kHideAfterDefault = 45.0; // stay steadily visible across multi-second LLM thinking gaps
+static const double kFadeOut          = 0.22;
+
+static double overlay_hide_after_sec(void) {
+    const char *env = getenv("DIRI_CUA_CURSOR_IDLE_MS");
+    if (env && env[0]) {
+        double ms = strtod(env, NULL);
+        if (ms >= 50.0 && ms <= 600000.0) return ms / 1000.0;
+    }
+    return kHideAfterDefault;
+}
+
+// ── Main run loop (owned by `diri-cua mcp`) ──────────────────────────────────
+
+static atomic_bool g_loop_running = false;
+static atomic_bool g_loop_quit = false;
+static atomic_int  g_window_count = 0;
+
+int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
+    @autoreleasepool {
+        NSURL *probe = [NSURL URLWithString:@"https://example.com"];
+        NSURL *app = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:probe];
+        if (!app || !out || cap <= 1) return 0;
+        const char *p = app.path.fileSystemRepresentation;
+        size_t n = strlen(p);
+        if ((int32_t)n >= cap) return 0;
+        memcpy(out, p, n + 1);
+        return (int32_t)n;
+    }
+}
+
+bool cua_hal_gui_session_available(void) {
+    if (getenv("DIRI_CUA_NO_CURSOR")) return false;
+    CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+    if (!d) return false;
+    CFRelease(d);
+    return true;
+}
+
+void cua_hal_overlay_run_main_loop(void) {
+    if (![NSThread isMainThread]) return;
+    // A port keeps the run loop alive while idle; it sleeps in mach_msg (0% CPU).
+    NSPort *keepalive = [NSMachPort port];
+    [[NSRunLoop mainRunLoop] addPort:keepalive forMode:NSDefaultRunLoopMode];
+    atomic_store(&g_loop_running, true);
+    while (!atomic_load(&g_loop_quit)) {
+        @autoreleasepool {
+            [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantFuture]];
+        }
+    }
+    atomic_store(&g_loop_running, false);
+}
+
+void cua_hal_overlay_quit_main_loop(void) {
+    atomic_store(&g_loop_quit, true);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CFRunLoopStop(CFRunLoopGetMain());
+    });
+}
+
+bool cua_hal_overlay_loop_running(void) { return atomic_load(&g_loop_running); }
+
+int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count); }
+
+// ── Lane panel ───────────────────────────────────────────────────────────────
+
+@interface CuaLanePanel : NSPanel
+@end
+@implementation CuaLanePanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface CuaLane : NSObject
+@property (strong) CuaLanePanel *panel;
+@property (strong) CALayer      *canvas;   // y-up (AppKit) coordinates, sized to the target window
+@property (strong) CAShapeLayer *trail;    // subtle fading Bezier arc trail
+@property (strong) CALayer      *cursor;   // pointer/caret + label; anchor (0,1) = hotspot
+@property (strong) CAShapeLayer *pointer;
+@property (strong) CAShapeLayer *caret;    // I-beam text caret (morphed in when typing/filling)
+@property (strong) CALayer      *pill;
+@property (strong) CATextLayer  *pillText;
+@property (strong) CAShapeLayer *ripple;
+@property (strong) CAShapeLayer *outline;
+@property (assign) uint64_t      gen;
+@property (assign) BOOL          shown;
+@property (assign) BOOL          typingMode;
+@end
+@implementation CuaLane
+@end
+
+static CuaLane *g_lanes[CUA_LANES];
+
+static CGColorRef rgba_color(uint32_t rgba, CGFloat alpha) {
+    CGFloat r = ((rgba >> 24) & 0xFF) / 255.0;
+    CGFloat g = ((rgba >> 16) & 0xFF) / 255.0;
+    CGFloat b = ((rgba >> 8) & 0xFF) / 255.0;
+    return (CGColorRef)CFAutorelease(CGColorCreateSRGB(r, g, b, alpha));
+}
+
+#define CURSOR_BOX_H 40.0
+
+// Crisp macOS arrow (13 x 20 pt), hotspot at top-left of the cursor box (y-up space).
+static CGPathRef arrow_path(void) {
+    static const CGFloat pts[7][2] = {
+        {0, 0}, {0, 17}, {4.2, 13.2}, {7.0, 19.6}, {9.7, 18.4}, {7.0, 12.2}, {12.6, 12.2},
+    };
+    CGMutablePathRef p = CGPathCreateMutable();
+    for (int i = 0; i < 7; i++) {
+        CGFloat x = pts[i][0], y = CURSOR_BOX_H - pts[i][1];
+        if (i == 0) CGPathMoveToPoint(p, NULL, x, y);
+        else CGPathAddLineToPoint(p, NULL, x, y);
+    }
+    CGPathCloseSubpath(p);
+    return p;
+}
+
+// Crisp macOS I-beam caret (10 x 19 pt), centered on hotspot (0, CURSOR_BOX_H) in y-up space.
+static CGPathRef ibeam_path(void) {
+    const CGFloat cy = CURSOR_BOX_H - 9.0; // slightly below hotspot so tip aligns with text baseline
+    const CGFloat hh = 9.0;                // half-height (total 18 pt)
+    const CGFloat sw = 4.2;                // serif half-width
+    const CGFloat sh = 1.6;                // serif thickness
+    const CGFloat bw = 1.05;               // stem half-width
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, -sw, cy + hh);
+    CGPathAddLineToPoint(p, NULL,  sw, cy + hh);
+    CGPathAddLineToPoint(p, NULL,  sw, cy + hh - sh);
+    CGPathAddLineToPoint(p, NULL,  bw, cy + hh - sh);
+    CGPathAddLineToPoint(p, NULL,  bw, cy - hh + sh);
+    CGPathAddLineToPoint(p, NULL,  sw, cy - hh + sh);
+    CGPathAddLineToPoint(p, NULL,  sw, cy - hh);
+    CGPathAddLineToPoint(p, NULL, -sw, cy - hh);
+    CGPathAddLineToPoint(p, NULL, -sw, cy - hh + sh);
+    CGPathAddLineToPoint(p, NULL, -bw, cy - hh + sh);
+    CGPathAddLineToPoint(p, NULL, -bw, cy + hh - sh);
+    CGPathAddLineToPoint(p, NULL, -sw, cy + hh - sh);
+    CGPathCloseSubpath(p);
+    return p;
+}
+
+static CGPoint flip_pt(CGPoint p, CGFloat h) { return CGPointMake(p.x, h - p.y); }
+static CGRect  flip_rect(CGRect r, CGFloat h) { return CGRectMake(r.origin.x, h - r.origin.y - r.size.height, r.size.width, r.size.height); }
+
+// ── Cubic Bezier Signature Arc + MinJerk Easing Physics ──────────────────────
+
+typedef struct {
+    CGPoint p0, p1, p2, p3;
+    double  dist;
+    double  duration;
+} CuaArcSpec;
+
+static CGPoint cubic_eval(CGPoint p0, CGPoint p1, CGPoint p2, CGPoint p3, double u) {
+    double inv = 1.0 - u;
+    double b0 = inv * inv * inv;
+    double b1 = 3.0 * inv * inv * u;
+    double b2 = 3.0 * inv * u * u;
+    double b3 = u * u * u;
+    return CGPointMake(
+        b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+        b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y
+    );
+}
+
+static CuaArcSpec compute_signature_arc(CGPoint from, CGPoint to) {
+    double dx = to.x - from.x;
+    double dy = to.y - from.y;
+    double d = hypot(dx, dy);
+
+    CuaArcSpec spec;
+    spec.p0 = from;
+    spec.p3 = to;
+    spec.dist = d;
+
+    if (d < 4.0) {
+        spec.p1 = from;
+        spec.p2 = to;
+        spec.duration = 0.08;
+        return spec;
+    }
+
+    double ux = dx / d, uy = dy / d;
+    double nx = -uy, ny = ux;
+    // Natural upward bow on horizontal moves (AppKit canvas is y-up, so prefer ny > 0).
+    double side = (ny < -0.15) ? -1.0 : ((ny > 0.15) ? 1.0 : (dx >= 0.0 ? 1.0 : -1.0));
+    double bow = fmin(d * 0.16, 92.0) * side;
+
+    spec.p1 = CGPointMake(from.x + ux * (d * 0.26) + nx * bow,        from.y + uy * (d * 0.26) + ny * bow);
+    spec.p2 = CGPointMake(to.x   - ux * (d * 0.22) + nx * (bow * 0.72), to.y - uy * (d * 0.22) + ny * (bow * 0.72));
+
+    // Fitts's Law distance-adaptive duration: snappy 140..340 ms (never sluggish!).
+    spec.duration = fmax(0.14, fmin(0.34, 0.12 + 0.055 * log2(d / 24.0 + 1.0)));
+    return spec;
+}
+
+static CGPathRef arc_spec_cgpath(CuaArcSpec s) {
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, s.p0.x, s.p0.y);
+    CGPathAddCurveToPoint(path, NULL, s.p1.x, s.p1.y, s.p2.x, s.p2.y, s.p3.x, s.p3.y);
+    return path;
+}
+
+// Builds arc-length re-parameterized MinJerk position + velocity-coupled tilt keyframes.
+static void build_arc_animations(
+    CuaArcSpec spec,
+    CAKeyframeAnimation **out_pos,
+    CAKeyframeAnimation **out_rot
+) {
+    enum { LUT_N = 64 };
+    double cum_len[LUT_N + 1];
+    CGPoint lut_pts[LUT_N + 1];
+    cum_len[0] = 0.0;
+    lut_pts[0] = spec.p0;
+    for (int i = 1; i <= LUT_N; i++) {
+        double u = (double)i / (double)LUT_N;
+        lut_pts[i] = cubic_eval(spec.p0, spec.p1, spec.p2, spec.p3, u);
+        cum_len[i] = cum_len[i - 1] + hypot(lut_pts[i].x - lut_pts[i - 1].x, lut_pts[i].y - lut_pts[i - 1].y);
+    }
+    double total_len = fmax(cum_len[LUT_N], 1e-4);
+
+    // Subtle tangent follow-through vector at arrival (1.4% of distance, max 4 pt).
+    double end_dx = spec.p3.x - spec.p2.x;
+    double end_dy = spec.p3.y - spec.p2.y;
+    double end_d = fmax(hypot(end_dx, end_dy), 1e-4);
+    double ft_mag = fmin(spec.dist * 0.014, 4.0);
+    double ft_x = (end_dx / end_d) * ft_mag;
+    double ft_y = (end_dy / end_d) * ft_mag;
+
+    const int FRAMES = 32;
+    NSMutableArray *pos_vals = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+    NSMutableArray *rot_vals = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+    NSMutableArray *key_times = [NSMutableArray arrayWithCapacity:FRAMES + 1];
+
+    CGPoint prev = spec.p0;
+    double dt = spec.duration / (double)FRAMES;
+    for (int k = 0; k <= FRAMES; k++) {
+        double t = (double)k / (double)FRAMES;
+        // MinJerk quintic ease: 10t^3 - 15t^4 + 6t^5 (zero vel & accel at endpoints).
+        double s = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+        double target_len = s * total_len;
+
+        // LUT binary/linear lookup for uniform arc-length progression.
+        int hi = 1;
+        while (hi < LUT_N && cum_len[hi] < target_len) hi++;
+        double seg = fmax(cum_len[hi] - cum_len[hi - 1], 1e-6);
+        double frac = fmax(0.0, fmin(1.0, (target_len - cum_len[hi - 1]) / seg));
+        CGPoint p = CGPointMake(
+            lut_pts[hi - 1].x + (lut_pts[hi].x - lut_pts[hi - 1].x) * frac,
+            lut_pts[hi - 1].y + (lut_pts[hi].y - lut_pts[hi - 1].y) * frac
+        );
+
+        // Micro follow-through bump between t=0.78 and t=1.0, settling cleanly to exact target at t=1.0.
+        if (spec.dist > 36.0 && t > 0.78 && t < 1.0) {
+            double u = (t - 0.78) / 0.22;
+            double env = sin(u * M_PI) * (1.0 - u);
+            p.x += ft_x * env;
+            p.y += ft_y * env;
+        }
+        if (k == FRAMES) p = spec.p3;
+
+        double vx = (k == 0) ? 0.0 : (p.x - prev.x) / fmax(dt, 1e-4);
+        double tilt = fmax(-0.095, fmin(0.095, -vx / 14000.0)); // gentle ~5.4 deg max banking
+        if (k == 0 || k >= FRAMES - 2) tilt = 0.0;
+        prev = p;
+
+        [pos_vals addObject:[NSValue valueWithPoint:NSPointFromCGPoint(p)]];
+        [rot_vals addObject:@(tilt)];
+        [key_times addObject:@(t)];
+    }
+
+    CAKeyframeAnimation *pos_anim = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    pos_anim.values = pos_vals;
+    pos_anim.keyTimes = key_times;
+    pos_anim.duration = spec.duration;
+    pos_anim.calculationMode = kCAAnimationLinear;
+
+    CAKeyframeAnimation *rot_anim = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rot_anim.values = rot_vals;
+    rot_anim.keyTimes = key_times;
+    rot_anim.duration = spec.duration;
+    rot_anim.calculationMode = kCAAnimationLinear;
+
+    *out_pos = pos_anim;
+    *out_rot = rot_anim;
+}
+
+// ── Layer Tree Builder (Shared by Live Panel and Visual PNG Checks) ──────────
+
+static void lane_build_layers(CuaLane *lane, CGFloat scale) {
+    CALayer *canvas = [CALayer layer];
+    canvas.anchorPoint = CGPointZero;
+
+    // Element outline: crisp highlight of the targeted control, then fades.
+    CAShapeLayer *outline = [CAShapeLayer layer];
+    outline.fillColor = NULL;
+    outline.lineWidth = 1.5;
+    outline.opacity = 0;
+    [canvas addSublayer:outline];
+
+    // Subtle Bezier arc trail (motivating spatial continuity without neon glow slop).
+    CAShapeLayer *trail = [CAShapeLayer layer];
+    trail.fillColor = NULL;
+    trail.lineWidth = 1.5;
+    trail.lineCap = kCALineCapRound;
+    trail.opacity = 0;
+    [canvas addSublayer:trail];
+
+    // Click ripple, centred on the hotspot.
+    CAShapeLayer *ripple = [CAShapeLayer layer];
+    ripple.bounds = CGRectMake(0, 0, 32, 32);
+    CGPathRef ring = CGPathCreateWithEllipseInRect(CGRectInset(ripple.bounds, 1.5, 1.5), NULL);
+    ripple.path = ring;
+    CGPathRelease(ring);
+    ripple.fillColor = NULL;
+    ripple.lineWidth = 2.0;
+    ripple.opacity = 0;
+    [canvas addSublayer:ripple];
+
+    CALayer *cursor = [CALayer layer];
+    cursor.bounds = CGRectMake(0, 0, 160, CURSOR_BOX_H);
+    cursor.anchorPoint = CGPointMake(0, 1); // position == hotspot (top-left)
+    cursor.opacity = 0;
+
+    CAShapeLayer *ptr = [CAShapeLayer layer];
+    ptr.bounds = CGRectMake(0, 0, 20, CURSOR_BOX_H);
+    ptr.anchorPoint = CGPointMake(0, 1);
+    ptr.position = CGPointMake(0, CURSOR_BOX_H);
+    CGPathRef ap = arrow_path();
+    ptr.path = ap;
+    CGPathRelease(ap);
+    ptr.strokeColor = CGColorGetConstantColor(kCGColorWhite);
+    ptr.lineWidth = 1.4;
+    ptr.lineJoin = kCALineJoinRound;
+    ptr.shadowColor = CGColorGetConstantColor(kCGColorBlack);
+    ptr.shadowOpacity = 0.32f;
+    ptr.shadowRadius = 2.0;
+    ptr.shadowOffset = CGSizeMake(0, -1); // y-up: just below
+    [cursor addSublayer:ptr];
+
+    CAShapeLayer *caret = [CAShapeLayer layer];
+    caret.bounds = CGRectMake(0, 0, 20, CURSOR_BOX_H);
+    caret.anchorPoint = CGPointMake(0, 1);
+    caret.position = CGPointMake(0, CURSOR_BOX_H);
+    CGPathRef ip = ibeam_path();
+    caret.path = ip;
+    CGPathRelease(ip);
+    caret.strokeColor = CGColorGetConstantColor(kCGColorWhite);
+    caret.lineWidth = 1.3;
+    caret.lineJoin = kCALineJoinRound;
+    caret.shadowColor = CGColorGetConstantColor(kCGColorBlack);
+    caret.shadowOpacity = 0.28f;
+    caret.shadowRadius = 1.8;
+    caret.shadowOffset = CGSizeMake(0, -1);
+    caret.opacity = 0;
+    caret.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
+    [cursor addSublayer:caret];
+
+    CALayer *pill = [CALayer layer];
+    pill.frame = CGRectMake(12, CURSOR_BOX_H - 34, 60, 16); // 18 pt below the hotspot
+    pill.cornerRadius = 4.0;
+    pill.hidden = YES;
+    [cursor addSublayer:pill];
+
+    CATextLayer *txt = [CATextLayer layer];
+    txt.frame = CGRectMake(5, 1.5, 50, 14);
+    txt.font = (__bridge CFTypeRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+    txt.fontSize = 10.5;
+    txt.contentsScale = scale;
+    txt.foregroundColor = CGColorGetConstantColor(kCGColorWhite);
+    txt.truncationMode = kCATruncationEnd;
+    [pill addSublayer:txt];
+
+    [canvas addSublayer:cursor];
+
+    lane.canvas = canvas;
+    lane.trail = trail;
+    lane.cursor = cursor;
+    lane.pointer = ptr;
+    lane.caret = caret;
+    lane.pill = pill;
+    lane.pillText = txt;
+    lane.ripple = ripple;
+    lane.outline = outline;
+}
+
+static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
+    lane.pointer.fillColor = rgba_color(rgba, 1.0);
+    lane.caret.fillColor = rgba_color(rgba, 1.0);
+    lane.trail.strokeColor = rgba_color(rgba, 0.36);
+    lane.ripple.strokeColor = rgba_color(rgba, 1.0);
+    lane.outline.strokeColor = rgba_color(rgba, 0.85);
+    lane.pill.backgroundColor = rgba_color(rgba, 0.92);
+    NSString *s = (label && label[0]) ? [NSString stringWithUTF8String:label] : nil;
+    if (s.length > 0) {
+        lane.pillText.string = s;
+        NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium]};
+        CGFloat w = fmin(120.0, ceil([s sizeWithAttributes:attrs].width) + 10.0);
+        lane.pill.frame = CGRectMake(12, CURSOR_BOX_H - 34, w, 16);
+        lane.pillText.frame = CGRectMake(5, 1.5, w - 10, 14);
+        lane.pill.hidden = NO;
+    } else {
+        lane.pill.hidden = YES;
+    }
+}
+
+static NSRect cg_to_cocoa(CGRect r) {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    CGFloat primary_h = screens.count > 0 ? screens[0].frame.size.height : 900.0;
+    return NSMakeRect(r.origin.x, primary_h - (r.origin.y + r.size.height), r.size.width, r.size.height);
+}
+
+static bool g_app_ready = false;
+
+static bool ensure_accessory_app(void) {
+    if (g_app_ready) return true;
+    if (!cua_hal_gui_session_available()) return false;
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    g_app_ready = true;
+    return true;
+}
+
+static CuaLane *lane_create(CGRect cg_frame) {
+    CuaLanePanel *p = [[CuaLanePanel alloc] initWithContentRect:cg_to_cocoa(cg_frame)
+                                                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:YES];
+    p.opaque = NO;
+    p.backgroundColor = [NSColor clearColor];
+    p.hasShadow = NO;
+    p.ignoresMouseEvents = YES;
+    p.level = NSNormalWindowLevel;          // same level as target, ordered right above it
+    p.hidesOnDeactivate = NO;
+    p.releasedWhenClosed = NO;
+    p.becomesKeyOnlyIfNeeded = YES;
+    p.floatingPanel = NO;
+    p.sharingType = NSWindowSharingNone;    // out of screenshots and recordings
+    p.excludedFromWindowsMenu = YES;
+    p.animationBehavior = NSWindowAnimationBehaviorNone;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                           NSWindowCollectionBehaviorStationary |
+                           NSWindowCollectionBehaviorIgnoresCycle |
+                           NSWindowCollectionBehaviorFullScreenAuxiliary;
+    NSView *v = p.contentView;
+    v.wantsLayer = YES;
+    v.layer.masksToBounds = YES;
+
+    CuaLane *lane = [CuaLane new];
+    lane.panel = p;
+    lane_build_layers(lane, p.backingScaleFactor > 0 ? p.backingScaleFactor : 2.0);
+    lane.canvas.frame = v.layer.bounds;
+    [v.layer addSublayer:lane.canvas];
+    atomic_fetch_add(&g_window_count, 1);
+    return lane;
+}
+
+static void lane_close(uint32_t idx) {
+    CuaLane *lane = g_lanes[idx];
+    if (!lane) return;
+    [lane.panel orderOut:nil];
+    [lane.panel close];
+    g_lanes[idx] = nil;
+    atomic_fetch_sub(&g_window_count, 1);
+}
+
+static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
+    double wait_s = overlay_hide_after_sec();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_s * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CuaLane *lane = g_lanes[idx];
+        if (!lane || lane.gen != gen) return;
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:kFadeOut];
+        lane.canvas.opacity = 0;
+        [CATransaction commit];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFadeOut + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CuaLane *l2 = g_lanes[idx];
+            if (l2 && l2.gen == gen) lane_close(idx);
+        });
+    });
+}
+
+// Smoothly morphs between pointer arrow and native-style I-beam text caret.
+static void lane_apply_morph(CuaLane *lane, bool want_typing, double delay, bool reduce_motion) {
+    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+    double dur = reduce_motion ? 0.01 : 0.17;
+    double t0 = CACurrentMediaTime() + delay;
+
+    if (want_typing) {
+        if (!lane.typingMode) {
+            lane.typingMode = YES;
+            // Arrow scales down and fades out as cursor settles into text input.
+            CABasicAnimation *po = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            po.fromValue = @(lane.pointer.opacity); po.toValue = @0;
+            po.duration = dur; po.beginTime = t0; po.timingFunction = ease; po.fillMode = kCAFillModeBackwards;
+            CABasicAnimation *ps = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            ps.fromValue = @1.0; ps.toValue = @0.55;
+            ps.duration = dur; ps.beginTime = t0; ps.timingFunction = ease; ps.fillMode = kCAFillModeBackwards;
+            lane.pointer.opacity = 0;
+            lane.pointer.transform = CATransform3DMakeScale(0.55, 0.55, 1.0);
+            [lane.pointer addAnimation:po forKey:@"morphOutOp"];
+            [lane.pointer addAnimation:ps forKey:@"morphOutSc"];
+
+            // I-beam caret scales up and fades in smoothly.
+            CABasicAnimation *co = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            co.fromValue = @0; co.toValue = @1;
+            co.duration = dur; co.beginTime = t0; co.timingFunction = ease; co.fillMode = kCAFillModeBackwards;
+            CABasicAnimation *cs = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            cs.fromValue = @0.65; cs.toValue = @1.0;
+            cs.duration = dur; cs.beginTime = t0; cs.timingFunction = ease; cs.fillMode = kCAFillModeBackwards;
+            lane.caret.opacity = 1;
+            lane.caret.transform = CATransform3DIdentity;
+            [lane.caret addAnimation:co forKey:@"morphInOp"];
+            [lane.caret addAnimation:cs forKey:@"morphInSc"];
+        }
+        // Subtle native-style text caret blink while typing/editing in the field.
+        if (!reduce_motion) {
+            [lane.caret removeAnimationForKey:@"blink"];
+            CABasicAnimation *bl = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            bl.fromValue = @1.0;
+            bl.toValue = @0.30;
+            bl.duration = 0.52;
+            bl.autoreverses = YES;
+            bl.repeatCount = HUGE_VALF;
+            bl.beginTime = t0 + dur + 0.08;
+            bl.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [lane.caret addAnimation:bl forKey:@"blink"];
+        }
+    } else if (lane.typingMode) {
+        lane.typingMode = NO;
+        [lane.caret removeAnimationForKey:@"blink"];
+        CABasicAnimation *co = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        co.fromValue = @(lane.caret.opacity); co.toValue = @0;
+        co.duration = dur; co.timingFunction = ease;
+        CABasicAnimation *cs = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        cs.fromValue = @1.0; cs.toValue = @0.65;
+        cs.duration = dur; cs.timingFunction = ease;
+        lane.caret.opacity = 0;
+        lane.caret.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
+        [lane.caret addAnimation:co forKey:@"morphOutOp"];
+        [lane.caret addAnimation:cs forKey:@"morphOutSc"];
+
+        CABasicAnimation *po = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        po.fromValue = @0; po.toValue = @1;
+        po.duration = dur; po.timingFunction = ease;
+        CABasicAnimation *ps = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        ps.fromValue = @0.55; ps.toValue = @1.0;
+        ps.duration = dur; ps.timingFunction = ease;
+        lane.pointer.opacity = 1;
+        lane.pointer.transform = CATransform3DIdentity;
+        [lane.pointer addAnimation:po forKey:@"morphInOp"];
+        [lane.pointer addAnimation:ps forKey:@"morphInSc"];
+    }
+}
+
+static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize size, bool fresh, bool reduce_motion) {
+    CGPoint dst = flip_pt(CGPointMake(ev->norm_x * size.width, ev->norm_y * size.height), size.height);
+    bool is_typing = (ev->kind == CUA_MOTION_FILL);
+    bool clicky = (ev->kind == CUA_MOTION_CLICK || ev->kind == CUA_MOTION_FILL);
+    double impact_delay = 0.0;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    lane.canvas.opacity = 1;
+    if (fresh || reduce_motion) {
+        lane.cursor.position = dst;
+        lane.trail.opacity = 0;
+        if (fresh && !reduce_motion) {
+            CABasicAnimation *in = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            in.fromValue = @0; in.toValue = @1; in.duration = 0.12;
+            [lane.cursor addAnimation:in forKey:@"in"];
+        }
+    } else {
+        CALayer *pres = lane.cursor.presentationLayer;
+        CGPoint from = pres ? pres.position : lane.cursor.position;
+        CuaArcSpec spec = compute_signature_arc(from, dst);
+        impact_delay = spec.duration * 0.90;
+
+        CAKeyframeAnimation *pos_anim = nil;
+        CAKeyframeAnimation *rot_anim = nil;
+        build_arc_animations(spec, &pos_anim, &rot_anim);
+        lane.cursor.position = dst;
+        [lane.cursor addAnimation:pos_anim forKey:@"glide"];
+        [lane.pointer addAnimation:rot_anim forKey:@"tilt"];
+
+        // Subtle arc trail that sweeps along behind the pointer and dissolves on arrival.
+        if (spec.dist > 28.0) {
+            CGPathRef tp = arc_spec_cgpath(spec);
+            lane.trail.path = tp;
+            CGPathRelease(tp);
+            CABasicAnimation *se = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+            se.fromValue = @0; se.toValue = @1; se.duration = spec.duration * 0.85;
+            se.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            CABasicAnimation *ss = [CABasicAnimation animationWithKeyPath:@"strokeStart"];
+            ss.fromValue = @0; ss.toValue = @1; ss.beginTime = spec.duration * 0.35; ss.duration = spec.duration * 0.85;
+            ss.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.85; op.toValue = @0; op.duration = spec.duration * 1.25;
+            CAAnimationGroup *tg = [CAAnimationGroup animation];
+            tg.animations = @[se, ss, op];
+            tg.duration = spec.duration * 1.25;
+            [lane.trail addAnimation:tg forKey:@"trail"];
+        }
+    }
+    lane.cursor.opacity = 1;
+    // Morph immediately back to arrow on lift-off for moves/clicks, or morph into I-beam caret on arrival for fill/key!
+    lane_apply_morph(lane, is_typing, is_typing ? impact_delay : 0.0, reduce_motion);
+
+    if (clicky) {
+        double t_hit = CACurrentMediaTime() + impact_delay;
+        // Pointer click squish: 10% scale compression on press, springy release.
+        if (!reduce_motion) {
+            CAKeyframeAnimation *sq = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+            sq.values = @[@1.0, @0.88, @1.02, @1.0];
+            sq.keyTimes = @[@0.0, @0.32, @0.72, @1.0];
+            sq.duration = 0.21;
+            sq.beginTime = t_hit;
+            sq.fillMode = kCAFillModeBackwards;
+            [lane.pointer addAnimation:sq forKey:@"squish"];
+        }
+        // Single-ring impact ripple synchronized to cursor landing.
+        lane.ripple.position = dst;
+        CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        sc.fromValue = @0.30; sc.toValue = @1.38;
+        CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fd.fromValue = @0.85; fd.toValue = @0;
+        CABasicAnimation *lw = [CABasicAnimation animationWithKeyPath:@"lineWidth"];
+        lw.fromValue = @2.2; lw.toValue = @0.8;
+        CAAnimationGroup *g = [CAAnimationGroup animation];
+        g.animations = @[sc, fd, lw];
+        g.duration = 0.32;
+        g.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        g.beginTime = t_hit;
+        g.fillMode = kCAFillModeBackwards;
+        [lane.ripple addAnimation:g forKey:@"ripple"];
+    }
+
+    if (ev->target_w > 0.001f && ev->target_h > 0.001f) {
+        CGRect r = flip_rect(CGRectMake(ev->target_x * size.width, ev->target_y * size.height,
+                                        ev->target_w * size.width, ev->target_h * size.height), size.height);
+        CGPathRef rp = CGPathCreateWithRoundedRect(CGRectInset(r, -2, -2), 5, 5, NULL);
+        lane.outline.path = rp;
+        CGPathRelease(rp);
+        CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fd.fromValue = @0.75; fd.toValue = @0; fd.duration = 0.65;
+        fd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+        [lane.outline addAnimation:fd forKey:@"outline"];
+    }
+    [CATransaction commit];
+}
+
+static void overlay_on_main(CuaCursorOverlayEvent ev) {
+    uint32_t idx = ev.agent_slot % CUA_LANES;
+    if (ev.kind == CUA_MOTION_HIDE) {
+        lane_close(idx);
+        return;
+    }
+    if (!ensure_accessory_app()) return;
+
+    CGRect frame = CGRectMake(ev.win_x, ev.win_y, ev.win_w, ev.win_h);
+    if (ev.window_id != 0 && !cua_window_bounds(ev.window_id, &frame)) return;
+    if (frame.size.width < 8 || frame.size.height < 8) return;
+
+    CuaLane *lane = g_lanes[idx];
+    bool fresh = lane == nil;
+    if (fresh) {
+        lane = lane_create(frame);
+        g_lanes[idx] = lane;
+    } else {
+        [lane.panel setFrame:cg_to_cocoa(frame) display:NO];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    lane.canvas.frame = lane.panel.contentView.layer.bounds;
+    lane_set_style(lane, ev.rgba, ev.agent_label);
+    [CATransaction commit];
+
+    if (ev.window_id != 0) {
+        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+    } else {
+        [lane.panel orderFrontRegardless];
+    }
+    lane.shown = YES;
+
+    bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    lane_apply(lane, &ev, frame.size, fresh, reduce);
+    lane.gen += 1;
+    lane_schedule_hide(idx, lane.gen);
+}
+
+void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) {
+    if (!ev || !atomic_load(&g_loop_running)) return;
+    CuaCursorOverlayEvent copy = *ev;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool { overlay_on_main(copy); }
+    });
+}
+
+static void run_on_main_sync(dispatch_block_t b) {
+    if ([NSThread isMainThread]) b();
+    else dispatch_sync(dispatch_get_main_queue(), b);
+}
+
+int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
+    if (!atomic_load(&g_loop_running) && ![NSThread isMainThread]) return 0;
+    __block NSString *json = nil;
+    run_on_main_sync(^{
+        CuaLane *lane = g_lanes[slot % CUA_LANES];
+        bool app_active = NSApp ? NSApp.isActive : false;
+        long policy = NSApp ? (long)NSApp.activationPolicy : -1;
+        if (!lane) {
+            json = [NSString stringWithFormat:@"{\"exists\":false,\"app_active\":%s,\"policy\":%ld}",
+                    app_active ? "true" : "false", policy];
+            return;
+        }
+        CuaLanePanel *p = lane.panel;
+        bool nonact = (p.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;
+        bool in_cycle = (p.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) == 0;
+        json = [NSString stringWithFormat:
+            @"{\"exists\":true,\"visible\":%s,\"key\":%s,\"can_key\":%s,\"can_main\":%s,"
+             "\"nonactivating\":%s,\"ignores_mouse\":%s,\"sharing_none\":%s,\"in_cycle\":%s,"
+             "\"level\":%ld,\"app_active\":%s,\"policy\":%ld}",
+            p.isVisible ? "true" : "false", p.isKeyWindow ? "true" : "false",
+            p.canBecomeKeyWindow ? "true" : "false", p.canBecomeMainWindow ? "true" : "false",
+            nonact ? "true" : "false", p.ignoresMouseEvents ? "true" : "false",
+            p.sharingType == NSWindowSharingNone ? "true" : "false", in_cycle ? "true" : "false",
+            (long)p.level, app_active ? "true" : "false", policy];
+    });
+    const char *u = json.UTF8String ?: "";
+    strlcpy(out, u, (size_t)cap);
+    return (int32_t)strlen(out);
+}
+
+// ── PNG render of the cursor & Bezier arc over a synthetic window ───────────
+
+static void draw_fixture_window(CGContextRef c, CGSize sz, bool dark) {
+    CGColorRef bg = dark ? rgba_color(0x1E1E20FF, 1) : rgba_color(0xFFFFFFFF, 1);
+    CGColorRef bar = dark ? rgba_color(0x2A2A2DFF, 1) : rgba_color(0xF2F2F4FF, 1);
+    CGColorRef line = dark ? rgba_color(0x3A3A3EFF, 1) : rgba_color(0xDCDCE0FF, 1);
+    CGColorRef text = dark ? rgba_color(0x8E8E93FF, 1) : rgba_color(0xA1A1A6FF, 1);
+    CGColorRef btn = dark ? rgba_color(0x3A3A3CFF, 1) : rgba_color(0xF5F5F7FF, 1);
+    CGContextSetFillColorWithColor(c, bg);
+    CGContextFillRect(c, CGRectMake(0, 0, sz.width, sz.height));
+    CGContextSetFillColorWithColor(c, bar);
+    CGContextFillRect(c, CGRectMake(0, 0, sz.width, 38));
+    CGContextSetFillColorWithColor(c, line);
+    CGContextFillRect(c, CGRectMake(0, 38, sz.width, 1));
+    uint32_t lights[3] = {0xFF5F57FF, 0xFEBC2EFF, 0x28C840FF};
+    for (int i = 0; i < 3; i++) {
+        CGContextSetFillColorWithColor(c, rgba_color(lights[i], 1));
+        CGContextFillEllipseInRect(c, CGRectMake(14 + i * 20, 13, 12, 12));
+    }
+    CGContextSetFillColorWithColor(c, text);
+    CGFloat widths[6] = {0.62, 0.48, 0.70, 0.55, 0.40, 0.66};
+    for (int i = 0; i < 6; i++) {
+        CGPathRef r = CGPathCreateWithRoundedRect(CGRectMake(32, 70 + i * 26, (sz.width - 64) * widths[i], 9), 4, 4, NULL);
+        CGContextAddPath(c, r);
+        CGContextFillPath(c);
+        CGPathRelease(r);
+    }
+    CGPathRef b = CGPathCreateWithRoundedRect(CGRectMake(32, 250, 120, 30), 7, 7, NULL);
+    CGContextSetFillColorWithColor(c, btn);
+    CGContextAddPath(c, b);
+    CGContextFillPath(c);
+    CGContextSetStrokeColorWithColor(c, line);
+    CGContextSetLineWidth(c, 1);
+    CGContextAddPath(c, b);
+    CGContextStrokePath(c);
+    CGPathRelease(b);
+    CGContextSetFillColorWithColor(c, text);
+    CGPathRef lbl = CGPathCreateWithRoundedRect(CGRectMake(62, 261, 60, 8), 4, 4, NULL);
+    CGContextAddPath(c, lbl);
+    CGContextFillPath(c);
+    CGPathRelease(lbl);
+}
+
+bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {
+    if (!path || !path[0] || !rgba || !labels) return false;
+    @autoreleasepool {
+        const CGFloat scale = 2.0;
+        const CGSize sz = CGSizeMake(560, 340);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(NULL, (size_t)(sz.width * scale), (size_t)(sz.height * scale), 8, 0, cs,
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!c) return false;
+        CGContextScaleCTM(c, scale, scale);
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, 0, sz.height);
+        CGContextScaleCTM(c, 1, -1);
+        draw_fixture_window(c, sz, dark);
+        CGContextRestoreGState(c);
+
+        CGPoint starts[3] = {CGPointMake(280, 140), CGPointMake(170, 160), CGPointMake(460, 260)};
+        CGPoint pts[3]    = {CGPointMake(92, 265),  CGPointMake(380, 96),  CGPointMake(300, 200)};
+        int n = lanes < 1 ? 1 : (lanes > 3 ? 3 : lanes);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (int i = 0; i < n; i++) {
+            CuaLane *lane = [CuaLane new];
+            lane_build_layers(lane, scale);
+            lane.canvas.frame = CGRectMake(0, 0, sz.width, sz.height);
+            lane_set_style(lane, rgba[i], n > 1 ? labels[i] : "");
+            CGPoint from_y = flip_pt(starts[i], sz.height);
+            CGPoint to_y   = flip_pt(pts[i], sz.height);
+            CuaArcSpec arc = compute_signature_arc(from_y, to_y);
+            CGPathRef tp = arc_spec_cgpath(arc);
+            lane.trail.path = tp;
+            CGPathRelease(tp);
+            lane.trail.strokeStart = 0.25;
+            lane.trail.strokeEnd = 1.0;
+            lane.trail.opacity = 0.65f;
+
+            lane.cursor.position = to_y;
+            lane.cursor.opacity = 1;
+            if (i == 0) {
+                lane.ripple.position = to_y;
+                lane.ripple.opacity = 0.55f;
+                lane.ripple.transform = CATransform3DMakeScale(1.0, 1.0, 1);
+                CGPathRef rp = CGPathCreateWithRoundedRect(flip_rect(CGRectMake(30, 248, 124, 34), sz.height), 8, 8, NULL);
+                lane.outline.path = rp;
+                CGPathRelease(rp);
+                lane.outline.opacity = 0.8f;
+            }
+            [lane.canvas renderInContext:c];
+        }
+        [CATransaction commit];
+
+        CGImageRef img = CGBitmapContextCreateImage(c);
+        CGContextRelease(c);
+        if (!img) return false;
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
+        bool ok = false;
+        if (dst) {
+            CGImageDestinationAddImage(dst, img, NULL);
+            ok = CGImageDestinationFinalize(dst);
+            CFRelease(dst);
+        }
+        CGImageRelease(img);
+        return ok;
+    }
+}
+
+// ── Focus control ────────────────────────────────────────────────────────────
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+int32_t cua_hal_frontmost_pid(void) {
+    ProcessSerialNumber psn;
+    pid_t pid = 0;
+    if (GetFrontProcess(&psn) == noErr && GetProcessPID(&psn, &pid) == noErr) return (int32_t)pid;
+    return 0;
+}
+#pragma clang diagnostic pop
+
+bool cua_hal_app_is_active(int32_t pid) {
+    return pid > 0 && cua_hal_frontmost_pid() == pid;
+}
+
+bool cua_hal_activate_pid(int32_t pid) {
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app || app.terminated) return false;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+        for (int i = 0; i < 20; i++) {
+            if (cua_hal_frontmost_pid() == pid) return true;
+            usleep(15 * 1000);
+        }
+        return cua_hal_frontmost_pid() == pid;
+    }
+}
+
+static NSURL *resolve_app_url(NSString *app) {
+    if (app.length == 0) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([app hasPrefix:@"/"] || [app hasPrefix:@"~"]) {
+        NSString *p = [app stringByExpandingTildeInPath];
+        return [fm fileExistsAtPath:p] ? [NSURL fileURLWithPath:p] : nil;
+    }
+    NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+    NSURL *byId = [ws URLForApplicationWithBundleIdentifier:app];
+    if (byId) return byId;
+    NSString *name = [app hasSuffix:@".app"] ? app : [app stringByAppendingString:@".app"];
+    NSArray<NSString *> *dirs = @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities",
+                                  @"/Applications/Utilities", [@"~/Applications" stringByExpandingTildeInPath]];
+    for (NSString *d in dirs) {
+        NSString *p = [d stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:p]) return [NSURL fileURLWithPath:p];
+    }
+    return nil;
+}
+
+static void set_err(CuaOpenResult *r, NSString *msg) {
+    strlcpy(r->error, msg.UTF8String ?: "", sizeof(r->error));
+}
+
+CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate) {
+    CuaOpenResult res;
+    memset(&res, 0, sizeof(res));
+    @autoreleasepool {
+        NSString *t = (target && target[0]) ? [NSString stringWithUTF8String:target] : @"";
+        NSString *a = (app && app[0]) ? [NSString stringWithUTF8String:app] : @"";
+        NSURL *app_url = resolve_app_url(a);
+        if (a.length > 0 && !app_url) {
+            set_err(&res, [NSString stringWithFormat:@"app not found: %@", a]);
+            return res;
+        }
+        NSURL *url = nil;
+        if (t.length > 0) {
+            if ([t hasPrefix:@"/"] || [t hasPrefix:@"~"]) {
+                url = [NSURL fileURLWithPath:[t stringByExpandingTildeInPath]];
+            } else {
+                url = [NSURL URLWithString:t];
+                if (url && url.scheme.length == 0) url = [NSURL URLWithString:[@"https://" stringByAppendingString:t]];
+            }
+            if (!url) {
+                set_err(&res, @"not a valid URL or path");
+                return res;
+            }
+        }
+        if (!url && !app_url) {
+            set_err(&res, @"nothing to open: pass url or app");
+            return res;
+        }
+        if (url && !app_url) {
+            app_url = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:url];
+            if (!app_url) {
+                set_err(&res, @"no app opens this URL");
+                return res;
+            }
+        }
+
+        NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+        cfg.activates = activate;
+        cfg.addsToRecentItems = NO;
+        cfg.promptsUserIfNeeded = NO;
+        cfg.createsNewApplicationInstance = NO;
+
+        __block NSRunningApplication *ran = nil;
+        __block NSError *err = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        void (^done)(NSRunningApplication *, NSError *) = ^(NSRunningApplication *r, NSError *e) {
+            ran = r;
+            err = e;
+            dispatch_semaphore_signal(sem);
+        };
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        if (url) {
+            [ws openURLs:@[url] withApplicationAtURL:app_url configuration:cfg completionHandler:done];
+        } else {
+            [ws openApplicationAtURL:app_url configuration:cfg completionHandler:done];
+        }
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))) != 0) {
+            set_err(&res, @"timed out waiting for the app to open");
+            return res;
+        }
+        if (err) {
+            set_err(&res, err.localizedDescription ?: @"open failed");
+            return res;
+        }
+        res.ok = true;
+        res.pid = ran ? ran.processIdentifier : 0;
+        NSString *nm = ran.localizedName ?: [[app_url lastPathComponent] stringByDeletingPathExtension];
+        strlcpy(res.app_name, nm.UTF8String ?: "", sizeof(res.app_name));
+        return res;
+    }
+}
+
+int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
+    if (pid <= 0) return 0;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *n = app.localizedName ?: @"";
+        strlcpy(out, n.UTF8String ?: "", (size_t)cap);
+        return (int32_t)strlen(out);
+    }
+}
+
+static bool fill_bundle_info_from_url(NSURL *bundle_url, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (!bundle_url) return false;
+    NSBundle *b = [NSBundle bundleWithURL:bundle_url];
+    if (!b) return false;
+    NSString *bid = b.bundleIdentifier ?: @"";
+    if (bid.length == 0) return false;
+    NSDictionary *info = b.infoDictionary;
+    NSString *nm = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: [[bundle_url lastPathComponent] stringByDeletingPathExtension] ?: bid;
+    NSString *ver = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"";
+    if (bundle_id && bid_cap > 0) strlcpy(bundle_id, bid.UTF8String ?: "", (size_t)bid_cap);
+    if (name && name_cap > 0) strlcpy(name, nm.UTF8String ?: "", (size_t)name_cap);
+    if (version && ver_cap > 0) strlcpy(version, ver.UTF8String ?: "", (size_t)ver_cap);
+    return true;
+}
+
+bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (bundle_id && bid_cap > 0) bundle_id[0] = 0;
+    if (name && name_cap > 0) name[0] = 0;
+    if (version && ver_cap > 0) version[0] = 0;
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return false;
+        if (fill_bundle_info_from_url(app.bundleURL, bundle_id, bid_cap, name, name_cap, version, ver_cap)) {
+            if (name && name_cap > 0 && name[0] == 0 && app.localizedName) {
+                strlcpy(name, app.localizedName.UTF8String ?: "", (size_t)name_cap);
+            }
+            return true;
+        }
+        if (app.bundleIdentifier.length > 0) {
+            if (bundle_id && bid_cap > 0) strlcpy(bundle_id, app.bundleIdentifier.UTF8String ?: "", (size_t)bid_cap);
+            if (name && name_cap > 0) strlcpy(name, (app.localizedName ?: app.bundleIdentifier).UTF8String ?: "", (size_t)name_cap);
+            return true;
+        }
+        return false;
+    }
+}
+
+bool cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (bundle_id && bid_cap > 0) bundle_id[0] = 0;
+    if (name && name_cap > 0) name[0] = 0;
+    if (version && ver_cap > 0) version[0] = 0;
+    if (!query || !query[0]) return false;
+    @autoreleasepool {
+        NSString *q = [NSString stringWithUTF8String:query];
+        if (!q || q.length == 0) return false;
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        NSURL *url = nil;
+        if ([q hasPrefix:@"/"] || [q hasSuffix:@".app"]) {
+            url = [NSURL fileURLWithPath:q];
+        } else {
+            url = [ws URLForApplicationWithBundleIdentifier:q];
+            if (!url) {
+                NSString *with_ext = [q hasSuffix:@".app"] ? q : [q stringByAppendingString:@".app"];
+                NSArray<NSString *> *dirs = @[
+                    @"/Applications",
+                    @"/System/Applications",
+                    @"/System/Applications/Utilities",
+                    [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]
+                ];
+                NSFileManager *fm = [NSFileManager defaultManager];
+                for (NSString *dir in dirs) {
+                    NSString *cand = [dir stringByAppendingPathComponent:with_ext];
+                    if ([fm fileExistsAtPath:cand]) {
+                        url = [NSURL fileURLWithPath:cand];
+                        break;
+                    }
+                    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+                    for (NSString *item in items) {
+                        if (![item hasSuffix:@".app"]) continue;
+                        NSString *stem = [item stringByDeletingPathExtension];
+                        if ([stem caseInsensitiveCompare:q] == NSOrderedSame) {
+                            url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:item]];
+                            break;
+                        }
+                    }
+                    if (url) break;
+                }
+            }
+        }
+        if (url && fill_bundle_info_from_url(url, bundle_id, bid_cap, name, name_cap, version, ver_cap)) {
+            return true;
+        }
+        return false;
+    }
+}

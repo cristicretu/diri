@@ -1,0 +1,483 @@
+package diri
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+// ── Frame-drop recorder ──────────────────────────────────────────────────────
+// Always on. Every frame costs a few clock reads and one fixed-size ring write (no allocation).
+// Disk is touched only when a frame misses its vsync or overruns the frame budget, plus one
+// summary line per 10 s of activity. Logs: ~/.diri-odin/perf/frames-YYYY-MM-DD.jsonl.
+// Each drop carries enough context to re-run it headlessly: `diri-odin --perf-replay <log> --serial N`.
+//
+// Env: DIRI_PERF=0 disables; DIRI_PERF_ALL=1 logs every frame (heavy, for short sessions).
+
+Frame_Stats :: struct {
+	serial:           u64,
+	t_start_ms:       f64,
+	interval_ms:      f32,
+	budget_ms:        f32,
+	cpu_ms:           f32,
+	app_ms:           f32,
+	drawable_wait_ms: f32,
+	encode_ms:        f32,
+	gpu_ms:           f32,
+	missed:           i32,
+	continuous:       i32,
+	display_hz:       i32,
+	trigger:          i32,
+	quads:            u32,
+	rss_mb:           f32,
+}
+
+Perf_Phase :: enum u8 {
+	Poll,     // daemon stream, terminals, notes, voice
+	Layout,   // pre-event geometry + hit rects
+	Events,   // input handling
+	Anim,     // springs, sidebar geometry, hover
+	Sidebar,  // sidebar draw
+	Sheet,    // chat / note / terminal / browser draw
+	Overlays, // peek, tooltips, menus, settings, palette
+}
+
+Perf_View :: enum u8 {
+	Home,
+	Chat,
+	Terminal,
+	Browser,
+	Note,
+	Onboarding,
+}
+
+PERF_RING :: 128
+PERF_CONTEXT_FRAMES :: 24
+PERF_SUMMARY_EVERY_MS :: 10_000.0
+PERF_MAX_RECORDS_PER_SEC :: 30
+PERF_MAX_BYTES_PER_DAY :: 64 * 1024 * 1024
+PERF_SNAPSHOT_MIN_GAP_MS :: 5_000.0
+
+Perf_Frame :: struct {
+	native:      Frame_Stats, // filled at the start of the next frame
+	has_native:  bool,
+	app_ms:      f32,
+	phase_ms:    [Perf_Phase]f32,
+	view:        Perf_View,
+	overlay:     bool,
+	sb_drag:     bool,
+	ev_mask:     u16,
+	ev_count:    u16,
+	scroll_dy:   f32,
+	scroll_x:    f32,
+	scroll_y:    f32,
+	chat_scroll: f32,
+	sb_scroll:   f32,
+	msg_count:   i32,
+	quads:       i32,
+	w, h:        f32,
+	zoom:        f32,
+	thread_id:   [48]u8,
+	thread_len:  u8,
+}
+
+Perf_Recorder :: struct {
+	enabled:      bool,
+	log_every:    bool,
+	replay:       bool, // headless replay: time phases, never write the daily log
+
+	ring:         [PERF_RING]Perf_Frame,
+	head:         int, // index of the newest committed frame
+	count:        int,
+	cur:          Perf_Frame,
+	frame_t0:     time.Tick,
+	lap_t0:       time.Tick,
+	in_frame:     bool,
+
+	log_fd:       i32,
+	log_day:      i32,
+	log_bytes:    i64,
+	log_path_buf: [512]u8,
+	log_path_len: int,
+
+	// Rolling window for the 10 s summary.
+	win_start_ms:  f64,
+	win_frames:    int,
+	win_drops:     int,
+	win_missed:    int,
+	win_slow:      int,
+	win_n:         int,
+	win_interval:  [1024]f32,
+	win_cpu:       [1024]f32,
+	win_app_max:   f32,
+	win_wait_max:  f32,
+	win_gpu_max:   f32,
+	win_phase_max: [Perf_Phase]f32,
+
+	rate_sec_ms:   f64,
+	rate_count:    int,
+	suppressed:    int,
+
+	snap_last_ms:  f64,
+	snap_last_key: u64,
+}
+
+g_perf: Perf_Recorder
+
+perf_init :: proc(replay := false) {
+	g_perf = Perf_Recorder{}
+	g_perf.log_fd = -1
+	g_perf.replay = replay
+	g_perf.enabled = true
+	if v, ok := os.lookup_env("DIRI_PERF", context.temp_allocator); ok && v == "0" do g_perf.enabled = false
+	if v, ok := os.lookup_env("DIRI_PERF_ALL", context.temp_allocator); ok && v == "1" do g_perf.log_every = true
+}
+
+// Start of app_frame: settle the previous frame with the native pacing facts, then start timing.
+perf_frame_begin :: proc(events: [^]Event, event_count: i32) {
+	if !g_perf.enabled do return
+	if !g_perf.replay && g_perf.count > 0 {
+		prev := &g_perf.ring[g_perf.head]
+		if !prev.has_native {
+			ns: Frame_Stats
+			diri_os_last_frame_stats(&ns)
+			if ns.serial != 0 {
+				prev.native = ns
+				prev.has_native = true
+				perf_evaluate(prev)
+			}
+		}
+	}
+	g_perf.cur = Perf_Frame{}
+	for ei in 0 ..< event_count {
+		ev := events[ei]
+		k := int(ev.kind)
+		if k >= 0 && k < 16 do g_perf.cur.ev_mask |= u16(1) << u16(k)
+		if ev.kind == .Scroll {
+			g_perf.cur.scroll_dy += ev.dy
+			g_perf.cur.scroll_x = ev.x
+			g_perf.cur.scroll_y = ev.y
+		}
+	}
+	g_perf.cur.ev_count = u16(min(int(event_count), 65535))
+	g_perf.frame_t0 = time.tick_now()
+	g_perf.lap_t0 = g_perf.frame_t0
+	g_perf.in_frame = true
+}
+
+// Time since the previous lap is charged to `phase`.
+perf_lap :: #force_inline proc(phase: Perf_Phase) {
+	if !g_perf.in_frame do return
+	now := time.tick_now()
+	g_perf.cur.phase_ms[phase] += f32(time.duration_milliseconds(time.tick_diff(g_perf.lap_t0, now)))
+	g_perf.lap_t0 = now
+}
+
+perf_frame_end :: proc(app: ^App_State, width, height: f32, quads: i32) {
+	if !g_perf.in_frame do return
+	g_perf.in_frame = false
+	f := &g_perf.cur
+	f.app_ms = f32(time.duration_milliseconds(time.tick_since(g_perf.frame_t0)))
+	f.quads = quads
+	f.w = width
+	f.h = height
+	f.zoom = app.ui_zoom
+	f.chat_scroll = app.chat_scroll.offset
+	f.sb_scroll = app.sidebar_scroll.offset
+	f.overlay = app.beh.overlay_count > 0
+	f.sb_drag = app.sb_drag.active
+	f.view = .Home
+	if app.onboarding.active {
+		f.view = .Onboarding
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		#partial switch app.agents[app.active_agent].kind {
+		case .Terminal: f.view = .Terminal
+		case .Browser:  f.view = .Browser
+		case .Note:     f.view = .Note
+		case:           f.view = .Chat
+		}
+	}
+	if f.view == .Chat {
+		tid := app_active_thread_id(app)
+		n := min(len(tid), len(f.thread_id))
+		copy(f.thread_id[:n], tid[:n])
+		f.thread_len = u8(n)
+		if st := app_active_store_thread(app); st != nil do f.msg_count = i32(len(st.messages))
+	}
+	g_perf.head = (g_perf.head + 1) % PERF_RING
+	g_perf.ring[g_perf.head] = f^
+	g_perf.count = min(g_perf.count + 1, PERF_RING)
+}
+
+perf_view_name :: proc(v: Perf_View) -> string {
+	switch v {
+	case .Home:       return "home"
+	case .Chat:       return "chat"
+	case .Terminal:   return "terminal"
+	case .Browser:    return "browser"
+	case .Note:       return "note"
+	case .Onboarding: return "onboarding"
+	}
+	return "?"
+}
+
+perf_trigger_name :: proc(t: i32) -> string {
+	switch t {
+	case 1: return "anim"
+	case 2: return "input"
+	case 3: return "data"
+	}
+	return "direct"
+}
+
+perf_phase_name :: proc(p: Perf_Phase) -> string {
+	switch p {
+	case .Poll:     return "poll"
+	case .Layout:   return "layout"
+	case .Events:   return "events"
+	case .Anim:     return "anim"
+	case .Sidebar:  return "sidebar"
+	case .Sheet:    return "sheet"
+	case .Overlays: return "overlays"
+	}
+	return "?"
+}
+
+// A frame "drops" when it missed a vsync inside a continuous stream; it is "slow" when its own
+// work (app + encode) exceeded the refresh budget, a stutter waiting to happen even after idle.
+// Time blocked in nextDrawable is back-pressure from running ahead of the display, not work.
+perf_classify :: proc(ns: Frame_Stats) -> (drop: bool, slow: bool) {
+	drop = ns.missed > 0
+	slow = ns.budget_ms > 0 && (ns.cpu_ms - ns.drawable_wait_ms) > ns.budget_ms
+	return
+}
+
+perf_evaluate :: proc(f: ^Perf_Frame) {
+	ns := f.native
+	now_ms := ns.t_start_ms
+	if g_perf.win_frames == 0 do g_perf.win_start_ms = now_ms
+
+	g_perf.win_frames += 1
+	if ns.continuous != 0 && g_perf.win_n < len(g_perf.win_interval) {
+		g_perf.win_interval[g_perf.win_n] = ns.interval_ms
+		g_perf.win_cpu[g_perf.win_n] = ns.cpu_ms - ns.drawable_wait_ms // work only
+		g_perf.win_n += 1
+	}
+	g_perf.win_app_max = max(g_perf.win_app_max, ns.app_ms)
+	g_perf.win_wait_max = max(g_perf.win_wait_max, ns.drawable_wait_ms)
+	g_perf.win_gpu_max = max(g_perf.win_gpu_max, ns.gpu_ms)
+	for p in Perf_Phase do g_perf.win_phase_max[p] = max(g_perf.win_phase_max[p], f.phase_ms[p])
+
+	drop, slow := perf_classify(ns)
+	if drop {
+		g_perf.win_drops += 1
+		g_perf.win_missed += int(ns.missed)
+	}
+	if slow do g_perf.win_slow += 1
+
+	if drop || slow || g_perf.log_every {
+		kind := drop ? "drop" : (slow ? "slow" : "frame")
+		perf_write_frame_record(f, kind, now_ms)
+	}
+	if now_ms - g_perf.win_start_ms >= PERF_SUMMARY_EVERY_MS {
+		perf_write_summary(now_ms)
+	}
+}
+
+perf_rate_ok :: proc(now_ms: f64) -> bool {
+	if now_ms - g_perf.rate_sec_ms >= 1000.0 {
+		g_perf.rate_sec_ms = now_ms
+		g_perf.rate_count = 0
+	}
+	if g_perf.rate_count >= PERF_MAX_RECORDS_PER_SEC {
+		g_perf.suppressed += 1
+		return false
+	}
+	g_perf.rate_count += 1
+	return true
+}
+
+perf_local_stamp :: proc(sb: ^strings.Builder) -> (day: i32) {
+	lt: [7]i32
+	diri_local_time(raw_data(lt[:]))
+	fmt.sbprintf(sb, "%04d-%02d-%02dT%02d:%02d:%02d.%03d", lt[0], lt[1], lt[2], lt[3], lt[4], lt[5], lt[6])
+	return lt[0] * 10000 + lt[1] * 100 + lt[2]
+}
+
+perf_dir :: proc() -> string {
+	dir := fmt.tprintf("%s/perf", diri_ensure_data_dir())
+	diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
+	return dir
+}
+
+perf_log_path :: proc() -> string {
+	return string(g_perf.log_path_buf[:g_perf.log_path_len])
+}
+
+perf_write_line :: proc(line: string, day: i32) {
+	if g_perf.replay do return
+	if g_perf.log_fd < 0 || g_perf.log_day != day {
+		if g_perf.log_fd >= 0 do diri_fd_close(g_perf.log_fd)
+		y, m, d := day / 10000, (day / 100) % 100, day % 100
+		path := fmt.tprintf("%s/frames-%04d-%02d-%02d.jsonl", perf_dir(), y, m, d)
+		g_perf.log_fd = diri_open_append_0600(strings.clone_to_cstring(path, context.temp_allocator))
+		g_perf.log_day = day
+		g_perf.log_bytes = 0
+		if st, err := os.stat(path, context.temp_allocator); err == nil do g_perf.log_bytes = st.size
+		n := min(len(path), len(g_perf.log_path_buf))
+		copy(g_perf.log_path_buf[:n], path[:n])
+		g_perf.log_path_len = n
+	}
+	if g_perf.log_fd < 0 || g_perf.log_bytes + i64(len(line)) > PERF_MAX_BYTES_PER_DAY do return
+	_ = diri_fd_write_all(g_perf.log_fd, raw_data(line), i32(len(line)))
+	g_perf.log_bytes += i64(len(line))
+}
+
+perf_write_frame_record :: proc(f: ^Perf_Frame, kind: string, now_ms: f64) {
+	if g_perf.replay || !perf_rate_ok(now_ms) do return
+	ns := f.native
+	sb := strings.builder_make(0, 4096, context.temp_allocator)
+	strings.write_string(&sb, `{"t":"`)
+	day := perf_local_stamp(&sb)
+	fmt.sbprintf(&sb, `","kind":"%s","serial":%d,"hz":%d,"budget_ms":%.2f,"interval_ms":%.2f,"missed":%d,"continuous":%v,`,
+		kind, ns.serial, ns.display_hz, ns.budget_ms, ns.interval_ms, ns.missed, ns.continuous != 0)
+	fmt.sbprintf(&sb, `"cpu_ms":%.3f,"app_ms":%.3f,"wait_ms":%.3f,"encode_ms":%.3f,"gpu_ms":%.3f,"trigger":"%s","quads":%d,"rss_mb":%.1f,`,
+		ns.cpu_ms, ns.app_ms, ns.drawable_wait_ms, ns.encode_ms, ns.gpu_ms, perf_trigger_name(ns.trigger), ns.quads, ns.rss_mb)
+	strings.write_string(&sb, `"phases":{`)
+	for p, i in Perf_Phase {
+		if i > 0 do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, `"%s":%.3f`, perf_phase_name(p), f.phase_ms[p])
+	}
+	tid := string(f.thread_id[:f.thread_len])
+	fmt.sbprintf(&sb, `},"view":"%s","overlay":%v,"sb_drag":%v,"thread":"%s","msgs":%d,"chat_scroll":%.1f,"sidebar_scroll":%.1f,"w":%.0f,"h":%.0f,"zoom":%.2f,`,
+		perf_view_name(f.view), f.overlay, f.sb_drag, tid, f.msg_count, f.chat_scroll, f.sb_scroll, f.w, f.h, f.zoom)
+	fmt.sbprintf(&sb, `"ev_count":%d,"ev_mask":%d,"scroll_dy":%.2f,"scroll_x":%.1f,"scroll_y":%.1f,`, f.ev_count, f.ev_mask, f.scroll_dy, f.scroll_x, f.scroll_y)
+
+	// The frames leading up to this one, oldest first:
+	// [interval, cpu, app, missed, scroll_dy, chat_scroll, scroll_x, scroll_y].
+	strings.write_string(&sb, `"prev":[`)
+	n := min(PERF_CONTEXT_FRAMES, g_perf.count - 1)
+	for k := n; k >= 1; k -= 1 {
+		pf := &g_perf.ring[(g_perf.head - k + PERF_RING) % PERF_RING]
+		if k != n do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, "[%.2f,%.2f,%.2f,%d,%.2f,%.1f,%.1f,%.1f]", pf.native.interval_ms, pf.native.cpu_ms, pf.app_ms, pf.native.missed, pf.scroll_dy, pf.chat_scroll, pf.scroll_x, pf.scroll_y)
+	}
+	strings.write_string(&sb, "]")
+
+	if snap := perf_snapshot_for_drop(f, now_ms); len(snap) > 0 {
+		fmt.sbprintf(&sb, `,"snapshot":"%s"`, snap)
+	}
+	if g_perf.suppressed > 0 {
+		fmt.sbprintf(&sb, `,"suppressed_before":%d`, g_perf.suppressed)
+		g_perf.suppressed = 0
+	}
+	strings.write_string(&sb, "}\n")
+	perf_write_line(strings.to_string(sb), day)
+}
+
+perf_percentile :: proc(vals: []f32, q: f32) -> f32 {
+	if len(vals) == 0 do return 0
+	tmp := make([]f32, len(vals), context.temp_allocator)
+	copy(tmp, vals)
+	// insertion sort: <= 1024 values once per 10 s
+	for i in 1 ..< len(tmp) {
+		v := tmp[i]
+		j := i - 1
+		for j >= 0 && tmp[j] > v {
+			tmp[j + 1] = tmp[j]
+			j -= 1
+		}
+		tmp[j + 1] = v
+	}
+	idx := clamp(int(q * f32(len(tmp) - 1) + 0.5), 0, len(tmp) - 1)
+	return tmp[idx]
+}
+
+perf_write_summary :: proc(now_ms: f64) {
+	defer {
+		g_perf.win_frames = 0
+		g_perf.win_drops = 0
+		g_perf.win_missed = 0
+		g_perf.win_slow = 0
+		g_perf.win_n = 0
+		g_perf.win_app_max = 0
+		g_perf.win_wait_max = 0
+		g_perf.win_gpu_max = 0
+		g_perf.win_phase_max = {}
+	}
+	if g_perf.replay || g_perf.win_frames < 2 do return
+	iv := g_perf.win_interval[:g_perf.win_n]
+	cpu := g_perf.win_cpu[:g_perf.win_n]
+	cpu_p95 := perf_percentile(cpu, 0.95)
+	sb := strings.builder_make(0, 1024, context.temp_allocator)
+	strings.write_string(&sb, `{"t":"`)
+	day := perf_local_stamp(&sb)
+	fmt.sbprintf(&sb, `","kind":"summary","window_s":%.1f,"frames":%d,"continuous":%d,"drops":%d,"missed_vsyncs":%d,"slow":%d,`,
+		(now_ms - g_perf.win_start_ms) / 1000.0, g_perf.win_frames, g_perf.win_n, g_perf.win_drops, g_perf.win_missed, g_perf.win_slow)
+	fmt.sbprintf(&sb, `"interval_p50":%.2f,"interval_p95":%.2f,"interval_p99":%.2f,"work_p50":%.3f,"work_p95":%.3f,"work_p99":%.3f,`,
+		perf_percentile(iv, 0.5), perf_percentile(iv, 0.95), perf_percentile(iv, 0.99),
+		perf_percentile(cpu, 0.5), cpu_p95, perf_percentile(cpu, 0.99))
+	// Uncapped throughput this window: frames/s the CPU side could sustain at its p95 cost.
+	fmt.sbprintf(&sb, `"headroom_fps_p95":%.0f,"app_max":%.3f,"wait_max":%.3f,"gpu_max":%.3f,`,
+		cpu_p95 > 0 ? 1000.0 / cpu_p95 : 0, g_perf.win_app_max, g_perf.win_wait_max, g_perf.win_gpu_max)
+	// Literal brace written apart: fmt reads `{` as an argument index and corrupted the JSON.
+	strings.write_string(&sb, `"phase_max":{`)
+	for p, i in Perf_Phase {
+		if i > 0 do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, `"%s":%.3f`, perf_phase_name(p), g_perf.win_phase_max[p])
+	}
+	strings.write_string(&sb, "}}\n")
+	perf_write_line(strings.to_string(sb), day)
+}
+
+// Saves the state needed to replay a chat drop: prefs, groups, every thread's metadata (for the
+// sidebar) and the active thread's full messages. One file per (thread, message count, text size).
+perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
+	if f.view != .Chat || f.thread_len == 0 || !g_app.client.has_state do return ""
+	tid := string(f.thread_id[:f.thread_len])
+	st := &g_app.client.state
+	ti := store_find_thread(st, tid)
+	if ti < 0 do return ""
+	th := &st.threads[ti]
+	text_bytes := 0
+	for &m in th.messages do text_bytes += len(m.text)
+	key: u64 = 0xcbf29ce484222325
+	for i in 0 ..< len(tid) do key = (key ~ u64(tid[i])) * 0x100000001b3
+	key = (key ~ u64(len(th.messages))) * 0x100000001b3
+	key = (key ~ u64(text_bytes)) * 0x100000001b3
+	rel := fmt.tprintf("snap/%016x.json", key)
+	path := fmt.tprintf("%s/%s", perf_dir(), rel)
+	if key == g_perf.snap_last_key || os.exists(path) do return rel
+	if now_ms - g_perf.snap_last_ms < PERF_SNAPSHOT_MIN_GAP_MS do return ""
+	g_perf.snap_last_ms = now_ms
+	g_perf.snap_last_key = key
+
+	diri_posix_mkdir_0700(strings.clone_to_cstring(fmt.tprintf("%s/snap", perf_dir()), context.temp_allocator))
+	tmp := Store_State{version = st.version, prefs = st.prefs, groups = st.groups}
+	tmp.threads = make([dynamic]Store_Thread, 0, len(st.threads), context.temp_allocator)
+	for &t, i in st.threads {
+		c := t
+		if i != ti do c.messages = nil
+		append(&tmp.threads, c)
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	store_state_write_json(&sb, &tmp, false)
+	out := strings.to_string(sb)
+	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(out), i32(len(out))) != 0 do return ""
+	return rel
+}
+
+@(test)
+test_perf_classify_and_percentiles :: proc(t: ^testing.T) {
+	// 120 Hz: a 25 ms gap inside a scroll stream missed two vsyncs.
+	d, s := perf_classify(Frame_Stats{budget_ms = 8.33, interval_ms = 25, missed = 2, cpu_ms = 3, continuous = 1})
+	testing.expect(t, d && !s, "missed vsync is a drop, cheap frame is not slow")
+	d2, s2 := perf_classify(Frame_Stats{budget_ms = 8.33, interval_ms = 400, missed = 0, cpu_ms = 12})
+	testing.expect(t, !d2 && s2, "first frame after idle is not a drop, but 12 ms CPU is slow")
+	vals := [5]f32{5, 1, 4, 2, 3}
+	d3, s3 := perf_classify(Frame_Stats{budget_ms = 8.33, interval_ms = 8.0, cpu_ms = 8.4, drawable_wait_ms = 7.9, continuous = 1})
+	testing.expect(t, !d3 && !s3, "waiting on a drawable while on pace is neither drop nor slow")
+	testing.expect_value(t, perf_percentile(vals[:], 0.5), f32(3))
+	testing.expect_value(t, perf_percentile(vals[:], 1.0), f32(5))
+}

@@ -1,0 +1,199 @@
+package diri
+
+import "core:strings"
+import "core:testing"
+
+// Fixtures: trimmed copies of real output from each source (claude 2.1 initialize response,
+// ~/.codex/models_cache.json, `agy models`). Tests use only these, never the machine's CLIs.
+
+MODEL_FIXTURE_CLAUDE_INIT :: `{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup"}
+{"type":"control_response","response":{"subtype":"success","request_id":"diri-models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","description":"For complex work and everyday tasks"},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5","description":"Most efficient for simpler tasks"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest for quick answers"},{"value":"claude-fable-5-1","resolvedModel":"claude-fable-5-1","displayName":"Fable 5.1","description":"Most capable for your hardest and longest-running tasks","overflow":true},{"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5","description":"Fastest for quick answers","overflow":true},{"value":"claude-sonnet-5","resolvedModel":"claude-sonnet-5","displayName":"Sonnet 5","description":"Efficient for routine tasks","overflow":true}],"claude_code_version":"2.1.337"},"pending_permission_requests":[],"pending_user_dialog_requests":[]}}
+`
+
+MODEL_FIXTURE_CODEX_CACHE :: `{"fetched_at":"2026-12-07T20:16:59.698400Z","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1},{"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":2},{"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","visibility":"list","priority":3},{"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide","priority":4},{"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","visibility":"list","priority":5},{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","visibility":"list","priority":6},{"slug":"codex-auto-review","display_name":"Codex Auto Review","visibility":"hide","priority":12}]}`
+
+MODEL_FIXTURE_AGY_MODELS :: "Fetching available models...\n" +
+	"gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+	"gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n" +
+	"gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+	"gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n" +
+	"gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+	"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n" +
+	"gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n" +
+	"gemini-pro-orchestrator\tOrchestrator (Carbon)\n" +
+	"claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+
+// The catalog every test build starts with: the fixtures above, through the real parsers.
+models_fixture_bank :: proc(allocator := context.allocator) -> ^Model_Bank {
+	per: [Agent_Provider][dynamic]Model_Entry
+	status: [Agent_Provider]Model_Provider_Status
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+	status[.Claude] = models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator) ? .Ok : .Empty
+	status[.Codex] = models_parse_codex_cache(MODEL_FIXTURE_CODEX_CACHE, &per[.Codex], context.temp_allocator) ? .Ok : .Empty
+	status[.Gemini] = models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &per[.Gemini], context.temp_allocator) ? .Ok : .Empty
+	return model_bank_build(&per, status, 1, allocator)
+}
+
+entry_find :: proc(es: []Model_Entry, id: string) -> (Model_Entry, bool) {
+	for e in es do if e.id == id do return e, true
+	return {}, false
+}
+
+@(test)
+test_models_parse_claude_init :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+	testing.expect(t, models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &es, context.temp_allocator))
+	_, has_default := entry_find(es[:], "default")
+	testing.expect(t, !has_default, "the `default` pseudo-entry is not a model")
+	opus, ok := entry_find(es[:], "claude-opus-5-5")
+	testing.expect(t, ok && opus.listed && opus.label == "Claude Opus 5.5" && opus.short == "Opus 5.5")
+	alias, ok_a := entry_find(es[:], "opus")
+	testing.expect(t, ok_a && !alias.listed && alias.label == "Claude Opus 5.5", "short alias names its resolved model, unlisted")
+	old, ok_o := entry_find(es[:], "claude-haiku-4-5-20251001")
+	testing.expect(t, ok_o && !old.listed, "overflow models are known but not listed")
+	listed := 0
+	for e in es do if e.listed do listed += 1
+	testing.expect_value(t, listed, 4) // opus, fable, sonnet, haiku
+
+	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	testing.expect(t, !models_parse_claude_init(`{"type":"system"}`, &none, context.temp_allocator))
+	testing.expect(t, !models_parse_claude_init("", &none, context.temp_allocator))
+	testing.expect_value(t, len(none), 0)
+}
+
+@(test)
+test_models_parse_codex_cache :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+	testing.expect(t, models_parse_codex_cache(MODEL_FIXTURE_CODEX_CACHE, &es, context.temp_allocator))
+	testing.expect_value(t, len(es), 7)
+	sol, ok := entry_find(es[:], "gpt-6.2-sol")
+	testing.expect(t, ok && sol.listed && sol.label == "GPT-6.2-Sol" && sol.provider == .Codex)
+	hidden, ok_h := entry_find(es[:], "gpt-reserve")
+	testing.expect(t, ok_h && !hidden.listed, "visibility=hide stays out of the picker")
+	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	testing.expect(t, !models_parse_codex_cache("not json", &none, context.temp_allocator))
+	testing.expect(t, !models_parse_codex_cache(`{"models":[]}`, &none, context.temp_allocator))
+}
+
+@(test)
+test_models_parse_agy_list :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+	testing.expect(t, models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &es, context.temp_allocator))
+	testing.expect_value(t, len(es), 9) // the "Fetching..." banner is not a model
+	listed := make([dynamic]string, 0, 8, context.temp_allocator)
+	for e in es do if e.listed do append(&listed, e.id)
+	// One entry per base model (the -high variant), in agy's order; agy-hosted Claude unlisted.
+	// Orchestrator variants are distinct models, not effort levels.
+	testing.expect_value(t, len(listed), 5)
+	if len(listed) == 5 {
+		testing.expect_value(t, listed[0], "gemini-4-neon-high")
+		testing.expect_value(t, listed[1], "gemini-4-carbon-high")
+		testing.expect_value(t, listed[2], "gemini-4-hydrogen-high")
+		testing.expect_value(t, listed[3], "gemini-pro-orchestrator-neon")
+		testing.expect_value(t, listed[4], "gemini-pro-orchestrator")
+	}
+	low, ok := entry_find(es[:], "gemini-4-neon-low")
+	testing.expect(t, ok && !low.listed && low.label == "Gemini 4 Neon (Low)" && low.provider == .Gemini)
+	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	testing.expect(t, !models_parse_agy_list("Fetching available models...\nError: not signed in\n", &none, context.temp_allocator))
+}
+
+@(test)
+test_models_cache_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	b := models_fixture_bank()
+	defer free(b)
+	b.status[.Gemini] = .Unavailable
+	text := models_cache_encode(b, context.temp_allocator)
+	b2, ok := models_cache_decode(text, context.temp_allocator)
+	testing.expect(t, ok)
+	if !ok do return
+	testing.expect_value(t, b2.count, b.count)
+	testing.expect_value(t, b2.listed, b.listed)
+	testing.expect_value(t, b2.status[.Gemini], Model_Provider_Status.Unavailable)
+	testing.expect_value(t, b2.status[.Claude], Model_Provider_Status.Ok)
+	for i in 0 ..< b.count {
+		testing.expect_value(t, b2.specs[i].id, b.specs[i].id)
+		testing.expect_value(t, b2.specs[i].label, b.specs[i].label)
+		testing.expect_value(t, b2.specs[i].provider, b.specs[i].provider)
+	}
+	_, bad := models_cache_decode(`{"version":2}`, context.temp_allocator)
+	testing.expect(t, !bad)
+}
+
+@(test)
+test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	per: [Agent_Provider][dynamic]Model_Entry
+	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Empty, .Acp = .Unavailable}
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
+	models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator)
+	b := model_bank_build(&per, status, 1, context.temp_allocator)
+	for i in 0 ..< b.listed {
+		testing.expect_value(t, b.specs[i].provider, Agent_Provider.Claude)
+	}
+	testing.expect_value(t, b.listed, 4)
+}
+
+@(test)
+test_models_unknown_id_displays_raw :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Known IDs keep their reported names.
+	opus := model_spec_by_id("claude-opus-5-5")
+	testing.expect_value(t, opus.label, "Claude Opus 5.5")
+	testing.expect(t, model_index_by_id("claude-opus-5-5") >= 0)
+	neon_low := model_spec_by_id("gemini-4-neon-low")
+	testing.expect_value(t, neon_low.label, "Gemini 4 Neon (Low)")
+	testing.expect_value(t, model_index_by_id("gemini-4-neon-low"), -1) // known, not in the picker
+
+	// Unknown IDs show their raw ID, never another model's name, and still route by prefix.
+	u := model_spec_by_id("claude-nonexistent-9")
+	testing.expect_value(t, u.label, "claude-nonexistent-9")
+	testing.expect_value(t, u.short, "claude-nonexistent-9")
+	testing.expect_value(t, u.id, "claude-nonexistent-9")
+	testing.expect_value(t, u.provider, Agent_Provider.Claude)
+	testing.expect_value(t, model_index_by_id("claude-nonexistent-9"), -1)
+	g := model_spec_by_id("gemini-9-imaginary")
+	testing.expect_value(t, g.label, "gemini-9-imaginary")
+	testing.expect_value(t, g.provider, Agent_Provider.Gemini)
+	x := model_spec_by_id("gpt-9-unlisted")
+	testing.expect_value(t, x.label, "gpt-9-unlisted")
+	testing.expect_value(t, x.provider, Agent_Provider.Codex)
+	testing.expect_value(t, x.logo_id, i32(1))
+	legacy := model_spec_by_id("codex")
+	testing.expect_value(t, legacy.label, "codex")
+	testing.expect_value(t, legacy.provider, Agent_Provider.Codex)
+
+	// The ID survives the caller's buffer (interned), since specs outlive the lookup.
+	buf := strings.clone("claude-temp-id-1", context.temp_allocator)
+	s := model_spec_by_id(buf)
+	(transmute([]u8)buf)[0] = 'X'
+	testing.expect_value(t, s.label, "claude-temp-id-1")
+
+	// API alias without the date suffix names the dated model but keeps the asked-for ID.
+	h := model_spec_by_id("claude-haiku-4-5")
+	testing.expect_value(t, h.label, "Claude Haiku 4.5")
+	testing.expect_value(t, h.id, "claude-haiku-4-5")
+	testing.expect_value(t, model_spec_by_id("claude-haiku-4").label, "claude-haiku-4")
+
+	// Empty means the default model.
+	testing.expect_value(t, model_spec_by_id("").id, DEFAULT_MODEL_ID)
+}
+
+@(test)
+test_models_composer_selection_keeps_unknown_id :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	model_select_id(app, "gpt-6.2-astra")
+	testing.expect(t, app.assistant_mode >= 0)
+	testing.expect_value(t, model_current(app).label, "GPT-6.2-Astra")
+	model_select_id(app, "claude-retired-model")
+	testing.expect_value(t, app.assistant_mode, -1)
+	cur := model_current(app)
+	testing.expect_value(t, cur.label, "claude-retired-model")
+	testing.expect_value(t, cur.id, "claude-retired-model")
+}

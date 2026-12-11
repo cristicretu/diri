@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stand-in for the Claude CLI in the first-word bench: answers at once, no model, no network.
+# Title jobs (`--output-format text`) get a plain title; turns get Claude's stream-json.
+case " $* " in
+*" text "*) echo "Bench thread"; exit 0 ;;
+esac
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"bench-sid"}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"LEDGERMARK first word"}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"LEDGERMARK first word","duration_ms":1}'

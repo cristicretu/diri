@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Builds the Linux app into build/linux/diri-odin. Run it on Linux. Needs odin (dev-2026-11), clang,
+# and the headers of X11, EGL, GLES, FreeType, HarfBuzz, fontconfig and SQLite:
+#   apt install clang libx11-dev libegl-dev libgles-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev
+# --release optimizes; DIRI_VERSION and DIRI_BUILD_TAG name the build as in build.sh.
+set -euo pipefail
+cd "$(dirname "$0")"
+out=build/linux
+mkdir -p "$out"
+opt="-o:minimal"; release="-define:DIRI_RELEASE=false"
+[[ "${1:-}" == "--release" ]] && { opt="-o:speed"; release="-define:DIRI_RELEASE=true"; }
+[[ "${1:-}" == "--test" ]] && shift && test=1 || test=0
+tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
+
+# The shader as a C string.
+{ echo 'static const char *const k_quad_shader ='; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' src/plat/quad.shader; echo ';'; } > "$out/quad_shader_src.h"
+
+cflags=(-std=gnu11 -O2 -g1 -ffunction-sections -Wall -Wextra -Wno-unused-function -I"$out" -I"$(odin root)/vendor/stb/src"
+    -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""
+    $(pkg-config --cflags freetype2 harfbuzz fontconfig))
+objs=()
+for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs}.c src/{daemon_posix,phone_posix}.c; do
+    o="$out/$(basename "${f%.c}").o"
+    "${CC:-clang}" "${cflags[@]}" -c "$f" -o "$o" &
+    objs+=("$o")
+done
+wait
+for o in "${objs[@]}"; do [[ -f "$o" ]]; done
+rm -f src/platform_linux.a
+ar rcs src/platform_linux.a "${objs[@]}"
+
+libs="-lX11 -lEGL -lGLESv2 -lfreetype -lharfbuzz -lfontconfig -lsqlite3 -lpthread -ldl -lm -Wl,--build-id -Wl,--gc-sections -Wl,--as-needed"
+if [[ "$test" == 1 ]]; then
+    export TMPDIR="${TMPDIR:-/tmp}" # macOS always sets it
+    odin build src -build-mode:test -o:minimal -define:ODIN_TEST_FANCY=false -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-tests" -extra-linker-flags:"$libs" "$@"
+    python3 scripts/platform/run_tests.py "$out/diri-tests" linux
+    exit
+fi
+odin build src "$opt" "$release" -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-odin" -extra-linker-flags:"$libs"
+if [[ "$release" == *true ]]; then strip "$out/diri-odin"; fi
+ls -l "$out/diri-odin"

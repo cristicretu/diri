@@ -1,0 +1,439 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "../sysport/posix"
+import "core:testing"
+import "core:thread"
+
+// Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
+// Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
+
+@(private = "file")
+g_phone_test_mu: sync.Mutex // the folder and socket overrides are global
+
+@(private = "file")
+scratch :: proc(name: string) -> string {
+	dir := fmt.aprintf("%s/diri-ph-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid())
+	os.remove_all(dir)
+	_ = os.make_directory(dir)
+	g_phone_dir_override = dir
+	return dir
+}
+
+@(private = "file")
+scratch_end :: proc(dir: string) {
+	g_phone_dir_override = ""
+	g_phone_tailscale_sock = ""
+	phone_peers_forget()
+	os.remove_all(dir)
+	delete(dir)
+}
+
+@(private = "file")
+parse :: proc(s: string) -> (r: Phone_Request, status: int, ok: bool) {
+	status, ok = phone_parse_head(s, &r)
+	return
+}
+
+@(test)
+test_phone_http_accepts_what_the_app_sends :: proc(t: ^testing.T) {
+	r, _, ok := parse("POST /api/session/dt%2F1/input?x=a%20b&y HTTP/1.1\r\nHost: 100.64.0.1:7380\r\nX-Diri-Token: abc\r\nContent-Length: 12\r\n\r\n")
+	testing.expect(t, ok)
+	testing.expect_value(t, r.method, Phone_Method.Post)
+	testing.expect_value(t, r.seg_count, 4)
+	testing.expect_value(t, r.segs[2], "dt/1")
+	testing.expect_value(t, r.body_len, 12)
+	testing.expect(t, r.keep_alive)
+	x, has := phone_query(&r, "x")
+	testing.expect(t, has && x == "a b")
+	testing.expect_value(t, phone_header(&r, "x-diri-token"), "abc")
+}
+
+@(test)
+test_phone_http_refuses_hostile_heads :: proc(t: ^testing.T) {
+	bad := [?]string{
+		"", "\r\n\r\n", "GET\r\n\r\n", "GET  / HTTP/1.1\r\n\r\n", "GET / HTTP/2.0\r\n\r\n", "GET http://x/ HTTP/1.1\r\n\r\n",
+		"GET / HTTP/1.1\r\nA: b\nC: d\r\n\r\n", "GET / HTTP/1.1\r\nA: b\rC: d\r\n\r\n", "GET / HTTP/1.1\r\nA b\r\n\r\n", "GET / HTTP/1.1\r\n folded\r\n\r\n",
+		"GET / HTTP/1.1\r\nA\x00: b\r\n\r\n", "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+		"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", "POST / HTTP/1.1\r\nContent-Length: 1e9\r\n\r\n", "POST / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n",
+		"GET /%zz HTTP/1.1\r\n\r\n", "GET /%0 HTTP/1.1\r\n\r\n", "GET /a%00b HTTP/1.1\r\n\r\n",
+	}
+	for b in bad {
+		_, st, ok := parse(b)
+		testing.expectf(t, !ok && st >= 400, "accepted %q", b)
+	}
+	// Any bytes at all: never a crash, never a read outside the head.
+	seed := u64(0x9E3779B97F4A7C15)
+	base := "POST /api/session/a%2Fb/input?x=1&y=%20 HTTP/1.1\r\nHost: x\r\nX-Diri-Token: abc\r\nContent-Length: 20\r\n\r\n"
+	for _ in 0 ..< 20000 {
+		b := transmute([]u8)strings.clone(base, context.temp_allocator)
+		seed ~= seed << 13
+		seed ~= seed >> 7
+		seed ~= seed << 17
+		n := int(seed % 6) + 1
+		for k in 0 ..< n do b[(seed >> uint(k * 7)) % u64(len(b))] = u8(seed >> uint(k * 9 + 3))
+		r: Phone_Request
+		_, _ = phone_parse_head(string(b[:int(seed >> 20) % (len(b) + 1)]), &r)
+		_, _ = phone_query(&r, "x")
+	}
+	free_all(context.temp_allocator)
+	testing.expect(t, phone_json_shallow(transmute([]u8)string(`{"a":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[","b":[1]}`)))
+	testing.expect(t, !phone_json_shallow(transmute([]u8)strings.repeat("[", 5000, context.temp_allocator)))
+}
+
+@(private = "file")
+Fake_Api :: struct {
+	path:   cstring,
+	lfd:    posix.FD,
+	status: string,
+	whois:  string, // "" = 404
+	stop:   bool,
+	calls:  int,
+	th:     ^thread.Thread,
+}
+
+@(private = "file")
+fake_api_start :: proc(f: ^Fake_Api, dir: string) {
+	f.path = strings.clone_to_cstring(fmt.tprintf("%s/ts.sock", dir))
+	f.lfd = posix.FD(diri_uds_listen(f.path))
+	g_phone_tailscale_sock = string(f.path)
+	f.th = thread.create_and_start_with_poly_data(f, proc(f: ^Fake_Api) {
+		for !sync.atomic_load(&f.stop) {
+			pfd := posix.pollfd{fd = f.lfd, events = {.IN}}
+			if posix.poll(&pfd, 1, 20) <= 0 do continue
+			c := posix.accept(f.lfd, nil, nil)
+			if c < 0 do continue
+			b: [2048]u8
+			cfd := posix.pollfd{fd = c, events = {.IN}} // accepted sockets inherit O_NONBLOCK here
+			_ = posix.poll(&cfd, 1, 5000)
+			n := posix.recv(c, &b[0], len(b), {})
+			req := string(b[:max(n, 0)])
+			sync.atomic_add(&f.calls, 1)
+			body := strings.contains(req, "whois") ? f.whois : f.status
+			s := len(body) == 0 ? "HTTP/1.0 404 Not Found\r\n\r\nno match" : fmt.tprintf("HTTP/1.0 200 OK\r\n\r\n%s", body)
+			_ = posix.send(c, raw_data(s), len(s), {})
+			posix.close(c)
+		}
+	})
+}
+
+@(private = "file")
+fake_api_end :: proc(f: ^Fake_Api) {
+	sync.atomic_store(&f.stop, true)
+	thread.join(f.th)
+	thread.destroy(f.th)
+	posix.close(f.lfd)
+	delete(f.path)
+}
+
+@(private = "file")
+SELF :: `{"BackendState":"Running","TailscaleIPs":["100.64.0.9","fd7a::1"],"Self":{"UserID":4815162342108,"HostName":"mac"}}`
+@(private = "file")
+MINE :: `{"Node":{"StableID":"nPhone","ComputedName":"iphone","Hostinfo":{"OS":"iOS"}},"UserProfile":{"ID":4815162342108,"LoginName":"me@example.com"}}`
+
+@(private = "file")
+ask :: proc(token: string, extra := "") -> Phone_Request {
+	r: Phone_Request
+	_, _ = phone_parse_head(fmt.tprintf("GET /api/sessions HTTP/1.1\r\nHost: 100.64.0.9:7380\r\n%s%s\r\n", len(token) > 0 ? fmt.tprintf("X-Diri-Token: %s\r\n", token) : "", extra), &r)
+	return r
+}
+
+@(test)
+test_phone_token_admission :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("tok")
+	defer scratch_end(dir)
+	r := ask("anything")
+	testing.expect(t, !phone_admit(&r, 1, false, nil).ok) // no token file: nobody gets in
+	testing.expect(t, phone_token_ensure())
+	tok, _ := phone_token_load()
+	testing.expect_value(t, len(tok), 64)
+	st, err := os.stat(fmt.tprintf("%s/phone-access.token", dir), context.temp_allocator)
+	testing.expect(t, err == nil && st.mode == {.Read_User, .Write_User})
+	r = ask(tok)
+	testing.expect(t, phone_admit(&r, 1, false, nil).ok)
+	for bad in ([?]string{"", tok[:63], fmt.tprintf("%s0", tok), strings.to_upper(tok, context.temp_allocator)}) {
+		r = ask(bad)
+		a := phone_admit(&r, 1, false, nil)
+		testing.expect(t, !a.ok && a.status == 401)
+	}
+	testing.expect(t, phone_token_ensure()) // keeps the one 1.0 made
+	again, _ := phone_token_load()
+	testing.expect_value(t, again, tok)
+	testing.expect(t, phone_token_rotate())
+	r = ask(tok)
+	testing.expect(t, !phone_admit(&r, 1, false, nil).ok)
+	testing.expect(t, phone_secret_equal("abc", "abc") && !phone_secret_equal("", "") && !phone_secret_equal("abc", "abcabc"))
+}
+
+@(test)
+test_phone_tailnet_admission :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("ts")
+	defer scratch_end(dir)
+	// The device file as 1.0 writes it.
+	doc := "{\n  \"version\": 1,\n  \"devices\": [\n    {\n      \"id\": \"nPhone\",\n      \"name\": \"iphone\",\n      \"os\": \"iOS\",\n      \"login\": \"me@example.com\",\n      \"pairedAt\": 1790000000\n    }\n  ]\n}"
+	_ = os.write_entire_file(fmt.tprintf("%s/phone-devices.json", dir), transmute([]u8)doc)
+	f := Fake_Api{status = SELF, whois = MINE}
+	fake_api_start(&f, dir)
+	defer fake_api_end(&f)
+	ip := u32(0x64400005)
+	r := ask("")
+	a := phone_admit(&r, ip, true, nil)
+	testing.expectf(t, a.ok && a.device == "nPhone", "a phone paired with 1.0 was refused: %s", a.msg)
+	n := sync.atomic_load(&f.calls)
+	_ = phone_admit(&r, ip, true, nil)
+	testing.expect_value(t, sync.atomic_load(&f.calls), n) // remembered for 30 s
+	testing.expect(t, phone_devices_save(phone_devices_load()))
+	back, _ := os.read_entire_file_from_path(fmt.tprintf("%s/phone-devices.json", dir), context.temp_allocator)
+	testing.expect_value(t, string(back), doc) // byte for byte what 1.0 reads
+
+	case_ :: proc(t: ^testing.T, f: ^Fake_Api, status, whois: string, want: string, loc := #caller_location) {
+		f.status, f.whois = status, whois
+		phone_peers_forget()
+		r := ask("")
+		a := phone_admit(&r, 0x64400005, true, nil)
+		testing.expect(t, !a.ok && a.code == want, a.code, loc = loc)
+	}
+	case_(t, &f, SELF, "", "not_a_tailnet_peer")
+	case_(t, &f, SELF, `{"Node":{"StableID":"nX","Tags":["tag:ci"]},"UserProfile":{"ID":4815162342108}}`, "tagged_node_refused")
+	case_(t, &f, SELF, `{"Node":{"StableID":"nX"},"UserProfile":{"ID":4815162342109}}`, "not_the_owner") // off by one: no float rounding
+	case_(t, &f, SELF, `{"Node":{"StableID":"nX"},"UserProfile":{}}`, "tailnet_owner_unknown")
+	case_(t, &f, `{"BackendState":"Stopped"}`, MINE, "tailnet_identity_unavailable")
+	other := `{"Node":{"StableID":"nOther","ComputedName":"ipad"},"UserProfile":{"ID":4815162342108}}`
+	case_(t, &f, SELF, other, "device_not_paired")
+
+	// One code, one device.
+	code, ok := phone_pairing_start()
+	testing.expect(t, ok)
+	same, _ := phone_pairing_current()
+	testing.expect_value(t, same, code)
+	r = ask("wrong")
+	testing.expect(t, !phone_admit(&r, ip, true, nil).ok)
+	r = ask(code)
+	a = phone_admit(&r, ip, true, nil)
+	testing.expect(t, a.ok && a.device == "nOther")
+	testing.expect_value(t, len(phone_devices_load()), 2)
+	f.whois = `{"Node":{"StableID":"nThird"},"UserProfile":{"ID":4815162342108}}`
+	phone_peers_forget()
+	r = ask(code)
+	testing.expect(t, !phone_admit(&r, ip, true, nil).ok)
+	testing.expect(t, phone_device_remove("nOther") && !phone_device_paired("nOther") && phone_device_paired("nPhone"))
+	_ = os.write_entire_file(fmt.tprintf("%s/phone-devices.json.pairing", dir), transmute([]u8)fmt.tprintf("%s 100\n", code)) // run out
+	testing.expect(t, !phone_pairing_redeem(code, {id = "nThird"}))
+	r = ask("", "Sec-Fetch-Site: cross-site\r\n")
+	testing.expect_value(t, phone_admit(&r, ip, true, nil).code, "foreign_origin")
+}
+
+@(test)
+test_phone_listens_on_the_tailnet_or_loopback_only :: proc(t: ^testing.T) {
+	for ip in ([?]u32{0, 0xC0A80105, 0x0A000001, 0xFFFFFFFF, 0x08080808, 0x64800001}) {
+		fd := diri_phone_listen(ip, 0)
+		testing.expectf(t, fd < 0, "bound %s", phone_ip_string(ip))
+		if fd >= 0 do diri_fd_close(fd)
+	}
+	testing.expect(t, phone_ip_tailnet(0x64400001) && phone_ip_tailnet(0x647FFFFF) && !phone_ip_tailnet(0x64800000) && !phone_ip_tailnet(0x0A000001))
+}
+
+@(test)
+test_phone_first_run_follows_1_0 :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("cfg")
+	defer scratch_end(dir)
+	saved := g_phone_cfg
+	defer g_phone_cfg = saved
+	load :: proc(dir: string) -> Phone_Config {
+		g_phone_cfg = {}
+		phone_config_load(fmt.tprintf("%s/state.json", dir))
+		return g_phone_cfg
+	}
+	c := load(dir)
+	testing.expect(t, !c.enabled && !c.tailnet) // never used in 1.0: off
+	delete(c.path)
+	_ = phone_token_ensure()
+	_ = os.write_entire_file(fmt.tprintf("%s/prefs.json", dir), transmute([]u8)string(`{"phoneTailnetIdentity":true}`))
+	c = load(dir)
+	testing.expect(t, c.enabled && c.tailnet)
+	g_phone_cfg.enabled = false
+	phone_config_save()
+	delete(c.path)
+	c = load(dir)
+	testing.expect(t, !c.enabled && c.tailnet) // the user's own choice wins from then on
+	delete(c.path)
+}
+
+@(test)
+test_phone_note_markdown_round_trip :: proc(t: ^testing.T) {
+	title, body := phone_note_split("# Plan\n\nOne\n\n- [ ] two\n")
+	testing.expect(t, title == "Plan" && body == "One\n\n- [ ] two\n")
+	title, body = phone_note_split("no title\n# later")
+	testing.expect(t, title == "" && body == "no title\n# later")
+	title, body = phone_note_split("# Only")
+	testing.expect(t, title == "Only" && body == "")
+}
+
+@(test)
+test_phone_qr_scans_square :: proc(t: ^testing.T) {
+	link := "http://100.64.0.9:7380/?token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	px := make([]u8, PHONE_QR_MAX * PHONE_QR_MAX, context.temp_allocator)
+	n := int(diri_os_qr_modules(raw_data(link), i32(len(link)), &px[0], i32(len(px))))
+	testing.expect(t, n >= 33 && (n - 17) % 4 == 0)
+	// The three finder corners are there and the fourth isn't: not flipped, not mirrored.
+	finder :: proc(px: []u8, n, x, y: int) -> bool {
+		for i in 0 ..< 7 do if px[y * n + x + i] == 0 || px[(y + 6) * n + x + i] == 0 do return false
+		return px[(y + 1) * n + x + 1] == 0 && px[(y + 3) * n + x + 3] == 1
+	}
+	testing.expect(t, finder(px, n, 0, 0) && finder(px, n, n - 7, 0) && finder(px, n, 0, n - 7) && !finder(px, n, n - 7, n - 7))
+}
+
+// What the app does when the phone acts on a row that only the app owns.
+@(test)
+test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer {
+		for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(app.ui_view.entries)
+		free(app)
+	}
+	app.group_count = 1
+	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "harbor")
+	for id, i in ([2]string{"t-1", "t-2"}) {
+		app.agents[i] = Agent_Thread{term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = diri_now_unix()}
+		app.agents[i].id_len = copy(app.agents[i].id_buf[:], id)
+		app.agents[i].title_len = copy(app.agents[i].title_buf[:], id)
+	}
+	app.agent_count = 2
+	app.prev_active_agent = -1
+	app.active_agent = 1
+	act :: proc(app: ^App_State, action, id: string) {
+		c := &app.client
+		append(&c.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"%s","id":"%s"}}`, action, id))
+		phone_app_tick(app)
+	}
+	act(app, "settle", "t-1")
+	testing.expect(t, sbg_settled_now(app, 0) && !sbg_settled_now(app, 1))
+	act(app, "settle", "t-1") // again: no toggle
+	testing.expect(t, sbg_settled_now(app, 0))
+	act(app, "unsettle", "t-1")
+	testing.expect(t, !sbg_settled_now(app, 0))
+	act(app, "settle", "gone")
+	act(app, "nonsense", "t-1")
+	append(&app.client.phone_rows, strings.clone("{not json"))
+	phone_app_tick(app)
+	testing.expect(t, len(app.client.phone_rows) == 0 && app.agent_count == 2)
+	act(app, "close", "t-1")
+	testing.expect(t, app.agent_count == 1 && agent_id(&app.agents[0]) == "t-2")
+}
+
+// A note written on the phone gets its row in the running app, and its new title, without being opened.
+@(test)
+test_phone_notes_in_the_app :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/diri-ph-notes-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
+	os.remove_all(dir)
+	defer os.remove_all(dir)
+	was := g_notes_closed
+	g_notes_closed = {dir = dir, loaded = true}
+	defer g_notes_closed = was
+	app := new(App_State)
+	defer {
+		delete(app.client.phone_rows)
+		free(app)
+	}
+	app.group_count = 1
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], "/w/harbor")
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	note_doc_init(&doc, "note-p1", "Buy", "/w/harbor")
+	note_doc_from_markdown(&doc, "milk")
+	testing.expect(t, note_doc_save(&doc, dir))
+	act :: proc(app: ^App_State, action, id: string) {
+		append(&app.client.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"%s","id":"%s"}}`, action, id))
+		phone_app_tick(app)
+	}
+	act(app, "note", "note-p1") // a save alone never brings back a row
+	testing.expect_value(t, app.agent_count, 0)
+	act(app, "new_note", "note-p1")
+	act(app, "new_note", "note-p1")
+	act(app, "new_note", "note-gone")
+	testing.expect_value(t, app.agent_count, 1)
+	a := &app.agents[0]
+	testing.expect(t, a.kind == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
+	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy")
+	delete(doc.title)
+	doc.title = strings.clone("Buy milk")
+	testing.expect(t, note_doc_save(&doc, dir))
+	act(app, "note", "note-p1")
+	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy milk")
+}
+
+// A session from Diri 1.0 the app hasn't opened: the phone acts on it by its terminal's id, also when
+// the sidebar is full and it has no row, and what was done while the app was quit holds.
+@(test)
+test_phone_acts_on_sessions_from_diri1 :: proc(t: ^testing.T) {
+	new_app :: proc(file: string) -> ^App_State {
+		app := new(App_State)
+		app.active_agent, app.prev_active_agent = -1, -1
+		app.prefs_synced_once, app.notes_hydrated = true, true
+		app.d1_rows.loaded = true
+		_ = d1_rows_parse(&app.d1_rows, transmute([]u8)file)
+		return app
+	}
+	done :: proc(app: ^App_State) {
+		d1_rows_destroy(&app.d1_rows)
+		for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(app.ui_view.entries)
+		free(app)
+	}
+	act :: proc(app: ^App_State, action, dt: string) {
+		append(&app.client.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"%s","dt":"%s"}}`, action, dt))
+		phone_app_tick(app)
+	}
+	file := `{"version":1,"tabs":[],"rows":[{"sid":"s-a","agent":"Codex","cwd":"/w","project":"/w","title":"A","ts":5,"launch":{}},{"sid":"s-b","agent":"Codex","cwd":"/w","project":"/w","title":"B","ts":4,"archived":100,"launch":{}}]}`
+	ida, idb := strings.clone(d1_term_id(d1_sid_hash("s-a"))), strings.clone(d1_term_id(d1_sid_hash("s-b")))
+	defer {
+		delete(ida)
+		delete(idb)
+	}
+
+	app := new_app(file)
+	testing.expect_value(t, d1_rows_show(app), 2)
+	act(app, "settle", ida)
+	testing.expect(t, sbg_settled_now(app, find_agent_idx_by_id(app, ida)))
+	act(app, "close", ida)
+	testing.expect_value(t, find_agent_idx_by_id(app, ida), -1)
+	d1_rows_sync(app)
+	testing.expect(t, d1_row_find(&app.d1_rows, d1_sid_hash("s-a")).closed)
+	done(app)
+
+	app = new_app(file) // no room for rows
+	act(app, "settle", ida)
+	v, _ := ui_view_get(&app.ui_view, ida)
+	testing.expect(t, v.settled_at > 0)
+	act(app, "close", ida)
+	testing.expect(t, d1_row_find(&app.d1_rows, d1_sid_hash("s-a")).closed)
+	// Taken out of Settled on the phone before the app ever made the row.
+	_ = ui_view_put(&app.ui_view, idb, Ui_Thread_View{last_viewed_at = 1, unsettled_at = 200})
+	testing.expect_value(t, d1_rows_show(app), 1)
+	testing.expect(t, !sbg_settled_now(app, find_agent_idx_by_id(app, idb)))
+	// A pane the last layout showed, closed on the phone since: not brought back.
+	app.onboarding.active = true // panes are resolved, none is put on screen: nothing starts
+	layout_restore_from_bytes(app, transmute([]u8)fmt.tprintf(`{{"version":1,"splits":[{{"panes":[{{"k":"term","agent":"Codex","dt":"%s"}},{{"k":"term","agent":"Codex","row":"%s"}},{{"k":"term","agent":"Codex","dt":"dt0123456789abcdef"}}]}}]}}`, ida, ida))
+	testing.expect_value(t, find_agent_idx_by_id(app, ida), -1)
+	testing.expect(t, find_agent_idx_by_id(app, "dt0123456789abcdef") >= 0)
+	done(app)
+}
+
+@(test)
+test_phone_says_why_on_the_screen :: proc(t: ^testing.T) {
+	g: Phone_Grid
+	defer phone_grid_destroy(&g)
+	phone_grid_say(&g, PHONE_NO_HELPER)
+	text := phone_grid_text(&g)
+	joined, _ := strings.replace_all(text, "\n ", " ", context.temp_allocator)
+	testing.expect(t, strings.contains(joined, "Reinstall Diri on your Mac."))
+	for line in strings.split_lines(text, context.temp_allocator) do testing.expect(t, len(line) < g.cols)
+}

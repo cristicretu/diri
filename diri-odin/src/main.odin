@@ -1,0 +1,8917 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+// Stable widget IDs for Focus_Scope, Overlay_Stack, and deterministic hit-testing.
+ID_COMPOSER_INPUT       :: Widget_Id(100)
+ID_CMD_TRIG             :: Widget_Id(103)
+ID_CMD_MENU             :: Widget_Id(104)
+ID_CMD_INPUT            :: Widget_Id(105)
+ID_MODE_TRIG            :: Widget_Id(106)
+ID_MODE_MENU            :: Widget_Id(107)
+ID_SEND_BTN             :: Widget_Id(108)
+ID_SETTINGS_TRIG        :: Widget_Id(109)
+ID_SETTINGS_DIALOG      :: Widget_Id(110)
+ID_SETTINGS_CLOSE       :: Widget_Id(111)
+ID_SETTINGS_SELECT_MENU :: Widget_Id(112)
+ID_ASK_OTHER_INPUT      :: Widget_Id(113)
+ID_CONTEXT_MENU         :: Widget_Id(114)
+ID_PROJECT_PICKER_MENU  :: Widget_Id(115)
+ID_MORE_LAUNCHERS_MENU  :: Widget_Id(116)
+ID_PROJECT_TARGET_MENU  :: Widget_Id(117)
+ID_USAGE_POPOVER        :: Widget_Id(118)
+ID_CHECKOUT_MENU        :: Widget_Id(119)
+ID_WORKSPACE_POPOVER    :: Widget_Id(120)
+ID_RECORDING_MODAL      :: Widget_Id(121)
+
+Sidebar_Side :: enum {
+	Left,
+	Right,
+}
+
+Settings_Select_Kind :: enum {
+	None,
+	Sidebar_Side,
+	Language,
+	Followup_Mode,
+	Theme,
+	Palette,
+	Surface_Tint,
+	Density,
+	Working_Mark, // mark_patterns.odin
+	Alerts,
+	Sounds,
+	Auto_Speak,
+	Share_Usage,
+	New_Session, // ⌘N opens a chat or a terminal
+	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
+	Open_At_Login, // login_items.odin
+	Confirm_Close, // sidebar_close.odin
+}
+
+Message :: struct {
+	from_user: bool,
+	text_buf:  [256]u8,
+	text_len:  int,
+	i18n_key:  Str_Id,
+	has_key:   bool,
+}
+
+MAX_MESSAGES    :: 24
+MAX_AGENTS      :: 1024
+MAX_GROUPS      :: 256
+MAX_UNDO_CLOSED :: 16
+
+Closed_Local_Entry :: struct {
+	orig_idx: int,
+	agent:    Agent_Thread,
+	batch:    u32, // sidebar_select.odin: closes of one bulk action share a batch (one undo)
+}
+
+Sidebar_Group :: struct {
+	name_buf:  [96]u8,
+	name_len:  int,
+	path_buf:  [256]u8,
+	path_len:  int,
+	i18n_key:  Str_Id,
+	has_key:   bool,
+	collapsed: bool,   // Click project header to collapse / expand its sessions!
+	y_off_sp:  Spring, // Smooth Dia-style displacement spring when projects reorder!
+}
+
+group_label :: proc(g: ^Sidebar_Group, loc: Locale) -> string {
+	if g.name_len > 0 do return string(g.name_buf[:g.name_len])
+	if g.has_key do return tr(loc, g.i18n_key)
+	return ""
+}
+
+Session_Kind :: enum {
+	Chat,
+	Terminal,
+	Browser,
+	Note,
+	Diff, // Changes pane (diff_view.odin)
+}
+
+Steps_Hit :: struct {
+	msg_idx:      int,
+	toggle_r:     Rect,
+	list_r:       Rect,
+	max_scroll_y: f32,
+}
+
+Reply_Bar_Hit :: struct {
+	r:             Rect,
+	child_tid_buf: [64]u8,
+	child_tid_len: int,
+}
+
+Agent_Thread :: struct {
+	id_buf:          [64]u8,
+	id_len:          int,
+	parent_id_buf:   [64]u8,
+	parent_id_len:   int,
+	kind:                Session_Kind,
+	term_slot:           int,            // -1 for Chat OR lazy unspawned Diri 1.0 Terminal; 0..MAX_TERM_SESSIONS-1 for live PTY
+	browser_slot:        int,            // -1 for non-Browser; 0..MAX_BROWSER_SESSIONS-1 for live WKWebView tab
+	note_slot:           int,            // -1 for non-Note or lazy unopened Note; 0..MAX_NOTE_SESSIONS-1 for live editor
+	note_id_buf:         [64]u8,         // Disk note ID in ~/.diri-odin/notes/<id>.json
+	note_id_len:         int,
+	term_agent:          Tui_Agent_Kind, // Recognized live TUI agent inside Terminal pane
+	term_cwd_buf:        [256]u8,        // Saved CWD for lazy Diri 1.0 TUI resume
+	term_cwd_len:        int,
+	term_group_path_buf: [256]u8,        // Owning project folder path (survives async daemon group sync!)
+	term_group_path_len: int,
+	term_resume_buf:     [256]u8,        // Saved native CLI resume token/UUID/path (Claude/Codex/Pi/OpenCode/Gemini/Antigravity)
+	term_resume_len:     int,
+	diri1_source_buf:    [64]u8,         // Original Diri 1.0 session ID (for idempotent dedup!)
+	diri1_source_len:    int,
+	wt_pending:          bool,           // True while background GCD `git worktree add` is in flight (0ms instant UI!)
+	group:               int,            // -1 = No project, 0..group_count-1 = project index
+	title_buf:       [128]u8,
+	title_len:       int,
+	title_key:       Str_Id,
+	has_key:         bool,
+	filled_dot:      bool,
+	is_thinking:     bool,
+	answering:       bool, // thread_answering (live_turns.odin)
+	needs_attention: bool,
+	has_reply:       bool,
+	seen_msg_count:  int,  // Last message count viewed by user (clears sidebar ✓ once output is seen!)
+	seen_term_done:  bool, // True once user has viewed a completed Terminal session
+	pinned:          bool,
+	archived:        bool,
+	sort_ts:         i64,  // Creation/activity timestamp so newest sessions ALWAYS stay at the very top!
+	has_demo_ui:         bool,
+	y_off_sp:            Spring, // Smooth Dia-style displacement spring when sessions reorder!
+	saved_scroll_offset: f32,    // Preserved per-session scroll offset across tab switches & splits!
+	has_saved_scroll:    bool,
+	msgs:                [MAX_MESSAGES]Message,
+	msg_count:           int,
+	// Unified status indicator facts (status_indicator.odin)
+	status_completed_at:  i64,
+	status_failed_at:     i64,
+	status_connecting:    bool,
+	status_forced_unread: bool,
+	last_viewed_at:       i64,
+	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
+	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
+	dterm_id_len:         int,
+	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
+	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
+	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
+	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
+	named:                bool, // session_rename.odin: the person chose the name; programs and pages don't change it
+	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
+	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
+	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
+	d1_sid_buf:           [64]u8, // d1_holder.odin: the Diri 1.0 session this row is, while it runs there
+	d1_sid_len:           int,
+}
+
+agent_id :: proc(a: ^Agent_Thread) -> string {
+	if a.id_len <= 0 do return ""
+	return string(a.id_buf[:a.id_len])
+}
+
+Sidebar_Drag_Kind :: enum {
+	None,
+	Agent,
+	Group,
+}
+
+Sidebar_Drag_State :: struct {
+	kind:        Sidebar_Drag_Kind,
+	src_idx:     int,    // Live index during drag (updates immediately as siblings glide!)
+	orig_idx:    int,    // Starting index when pointer went down
+	src_group:   int,    // Live project group (updates when dragged across projects!)
+	orig_group:  int,    // Starting project group when pointer went down
+	start_x:     f32,
+	start_y:     f32,
+	grab_dx:     f32,
+	grab_dy:     f32,
+	base_x:      f32,
+	cur_x:       f32,
+	cur_y:       f32,
+	block_w:     f32,
+	block_h:     f32,
+	active:      bool,   // Pointer down & dragging 1:1
+	detached:    bool,   // Dragged past sidebar safe zone -> Dia mini tab preview card!
+	settling:    bool,   // Pointer released & floating card settling smoothly into slot
+	settle_x_sp: Spring,
+	settle_y_sp: Spring,
+	lift_sp:     Spring, // 0 -> 1 lifted shadow/elevation progress
+	split_drag:  bool,   // started on a split pill (split_drag.odin)
+	split_idx:   int,
+	split_pane:  int,    // pane grabbed: carried alone once dragged out of the sidebar
+}
+
+rubber_band_axis :: proc(val, min_v, max_v: f32, factor: f32 = 0.22) -> f32 {
+	if val < min_v do return min_v + (val - min_v) * factor
+	if val > max_v do return max_v + (val - max_v) * factor
+	return val
+}
+
+rubber_band_offset :: proc(delta, limit: f32) -> f32 {
+	ad := abs(delta)
+	if ad < 0.001 do return 0
+	s := (delta >= 0) ? f32(1.0) : f32(-1.0)
+	return s * (limit * ad) / (ad + limit * 3.0)
+}
+
+Ctx_Target_Kind :: enum {
+	None,
+	Agent,
+	Group,
+	Message, // transcript message (message_actions.odin); target_idx = message index
+}
+
+Ctx_Action :: enum {
+	New_Session,
+	New_Terminal,
+	Pin_Session,
+	Archive_Session,
+	Move_Up,
+	Move_Down,
+	Stop_Run,
+	Unsplit_Pane,
+	Close_Session,
+	Close_All_Sessions,
+	Remove_Project,
+	Mark_Unread,
+	Snooze_Session, // sidebar_g.odin (Wake when snoozed)
+	Settle_Session, // sidebar_g.odin (Un-settle when settled)
+	Msg_Action_0, // message actions: Msg_Action_0 + i runs the i-th entry of msg_actions_ctx_entries
+	Msg_Action_1,
+	Msg_Action_2,
+	Msg_Action_3,
+	Msg_Action_4,
+	Msg_Action_5,
+	Unarchive_Sessions, // sidebar_select.odin: bulk menu only
+	Open_In_Split,      // sidebar_select.odin: bulk menu only
+	Rename_Session,     // session_rename.odin
+	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
+}
+
+Ctx_Menu_Item :: struct {
+	action:      Ctx_Action,
+	label:       string,
+	destructive: bool,
+}
+
+Ctx_Menu_State :: struct {
+	target_kind: Ctx_Target_Kind,
+	target_idx:  int,
+	pos_x:       f32,
+	pos_y:       f32,
+}
+
+agent_title :: proc(a: ^Agent_Thread, loc: Locale) -> string {
+	if a.title_len > 0 do return term_title_clean(string(a.title_buf[:a.title_len]))
+	if a.has_key do return tr(loc, a.title_key)
+	return ""
+}
+
+msg_text :: proc(m: ^Message, loc: Locale) -> string {
+	if m.text_len > 0 do return string(m.text_buf[:m.text_len])
+	if m.has_key do return tr(loc, m.i18n_key)
+	return ""
+}
+
+agent_push_custom_msg :: proc(a: ^Agent_Thread, from_user: bool, txt: string) {
+	if a.msg_count >= MAX_MESSAGES do return
+	m := &a.msgs[a.msg_count]
+	m^ = Message{from_user = from_user}
+	n := min(len(txt), len(m.text_buf))
+	if n > 0 do copy(m.text_buf[:n], txt[:n])
+	m.text_len = n
+	a.msg_count += 1
+}
+
+agent_push_i18n_msg :: proc(a: ^Agent_Thread, from_user: bool, key: Str_Id) {
+	if a.msg_count >= MAX_MESSAGES do return
+	a.msgs[a.msg_count] = Message{from_user = from_user, i18n_key = key, has_key = true}
+	a.msg_count += 1
+}
+
+Cmd_Item_Kind :: enum {
+	New_Chat,
+	New_Terminal,
+	New_Browser,
+	New_Note,
+	Launch_Tui,
+	Toggle_Theme,
+	Flip_Sidebar,
+	Open_Settings,
+	Open_Onboarding,
+	Import_Diri1,
+	Toggle_Full_Width,
+	Select_Agent,
+	Open_Message,   // search hit in a Diri thread's messages
+	Resume_Session, // search hit in an older Claude Code / Codex session
+	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
+	Folder_Path,    // a folder on the ⌘P page
+	Toggle_Auto_Speak,
+	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
+	Host_Item,    // a host on that page
+	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
+	Schedule,         // schedules_ui.odin
+	Restart_Update,   // update_ready.odin
+	Rename_Session,   // session_rename.odin
+	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
+	Agent_Item,       // a row on that page
+}
+
+Cmd_Entry :: struct {
+	kind:      Cmd_Item_Kind,
+	agent_idx: int,
+	tui_agent: Tui_Agent_Kind,
+	label:     string,
+	shortcut:  string,
+	search_idx: int, // index into g_search.results (Open_Message / Resume_Session)
+}
+
+App_State :: struct {
+	beh:                Behavior_State,
+	locale:             Locale,
+	dark_mode:          bool,
+	theme_preset:       Theme_Preset,
+	tint_surfaces:      bool,
+	full_width:         bool,
+	full_width_sp:      Spring, // Smooth Notion-style centered (0) <-> full width (1) glide!
+	ui_zoom:            f32,    // Retina UI zoom [0.70..1.60] via ⌘+ / ⌘- / ⌘0
+	zoom_toast_timer:   f32,    // Brief floating percentage pill after zooming
+	sidebar_side:       Sidebar_Side, // Left by default
+	sidebar_open:       bool,
+	sidebar_width:      f32,          // User-resizable [192..360]
+	resizing_sidebar:   bool,
+	resize_sb_off:      f32, // sidebar width less the pointer's, when grabbed
+	sb_reveal:          int, // session_rename.odin: frames left to bring sb_reveal_idx's row into view
+	sb_reveal_idx:      int,
+	sidebar_peeking:    bool,         // Hover-to-peek floating sidebar when closed!
+	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
+	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
+	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
+	new_chat_group:     int,
+
+	// Settings dialog state (2-pane Fluid Functionalism Settings!)
+	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
+	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About
+	settings_select:    Settings_Select_Kind,
+	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
+	alerts_on:          bool,
+	sounds_on:          bool,
+	followup_mode:      Followup_Mode, // 0 = Queue (T3 Code default), 1 = Steer
+
+	groups:             [MAX_GROUPS]Sidebar_Group,
+	group_count:        int,
+	agents:             [MAX_AGENTS]Agent_Thread,
+	agent_count:        int,
+	active_agent:       int, // -1 = Home screen (new chat)
+	onboarding:         Onboarding_State,
+
+	// Component states
+	steps_expanded:     bool,
+	code_copied:        bool,
+	ask_q:              Ask_Questions_State,
+	sidebar_scroll:     Scroll_Area,
+	chat_scroll:        Scroll_Area,
+	tooltip:            Tooltip_State,
+	elapsed_sec:        f32,
+	clock_started:      bool,
+	clock_start_tick:   time.Tick,
+
+	// Fluid Hover state machines (single gliding pill per list!)
+	sb_hover:           Fluid_Hover,
+	cmd_hover:          Fluid_Hover,
+	settings_nav_hover: Fluid_Hover,
+
+	// Interactive text fields (UTF-8 + macOS IME)
+	composer_field:     Text_Field,
+	cmd_field:          Text_Field,
+
+	// Critically-damped springs (120fps, 0 overshoot, 0 Hz idle!)
+	sidebar_open_sp:    Spring, // 1.0 open -> 0.0 collapsed
+	sidebar_side_sp:    Spring, // 0.0 Left -> 1.0 Right
+	peek_sp:            Spring, // 0.0 hidden -> 1.0 peeked floating sidebar
+	overlay_scale:      Spring,
+	send_btn_scale:     Spring,
+
+	mouse_x, mouse_y:      f32,
+	mouse_down:            bool,
+
+	// Persistent detached daemon client & live sync state
+	client:                Daemon_Client,
+	active_thread_id_buf:  [64]u8,
+	active_thread_id_len:  int,
+	daemon_sync_ver:       u64,
+	daemon_stream_ver:     u64,
+	prefs_synced_once:     bool,
+	chat_h_cache:          Chat_Height_Cache,
+	onboarding_completed:  bool,
+	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
+	pending_select_newest: bool,
+	auto_scroll_chat:      bool,
+	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
+	last_chat_vp_h:        f32,
+	anchor_last_turn:      bool, // T3 Code style: keep newly submitted user message anchored at top of viewport!
+	pending_anchor_scroll: bool,
+
+	// Rich Markdown interaction, native chat text selection & Codex Preview Rail / Message Scroller
+	words_wi:              Words_Interact,
+	words_sel:             Words_Selection,
+	msg_scroller:          Message_Scroller_State,
+
+	// Sidebar drag-to-reorder & right-click context menu
+	sb_drag:               Sidebar_Drag_State,
+	ctx_menu:              Ctx_Menu_State,
+
+	// Dia-style Split Tabs (combined sidebar pills + multi-pane workspace + drag-out preview)
+	splits:                 [MAX_SPLITS]Split_Tab,
+	split_vis:              Split_Visual_State,
+
+	// Closed-session undo / redo stacks (⌘Z / ⌘⇧T to restore, ⌘⇧Z to redo close!)
+	undo_closed:            [MAX_UNDO_CLOSED]Closed_Local_Entry,
+	undo_closed_count:      int,
+	redo_closed:            [MAX_UNDO_CLOSED]Closed_Local_Entry,
+	redo_closed_count:      int,
+	pending_select_tid_buf: [64]u8,
+	pending_select_tid_len: int,
+	pending_split_anc_buf:  [64]u8,
+	pending_split_anc_len:  int,
+
+	// Live interactive Terminal PTY sessions (TUI agents + shells!)
+	terms:                  [MAX_TERM_SESSIONS]^Term_Session,
+	next_term_seq:          int,
+
+	// Native macOS WKWebView Browser preview tabs (single & Dia split-pane!)
+	browsers:               [MAX_BROWSER_SESSIONS]Browser_Tab_State,
+	browser_used:           [MAX_BROWSER_SESSIONS]bool,
+	next_browser_seq:       int,
+	browser_tb_geom:        Browser_Toolbar_Geom,
+
+	// Notion-grade Block Notes tabs (single & Dia split-pane + live Agent MCP sync!)
+	notes:                  [MAX_NOTE_SESSIONS]Note_Editor_State,
+	note_used:              [MAX_NOTE_SESSIONS]bool,
+	next_note_seq:          int,
+	note_cursor:            Cursor_Kind,
+	notes_hydrated:         bool,
+
+	// Composer attachments (drag-drop, ⌘V clipboard images/files, '+' picker)
+	composer_attachments:   [dynamic]string,
+	composer_att_hit:       Composer_Attachment_Hit,
+	composer_voice_hit:     Composer_Voice_Hit,
+	composer_followup_hit:  Composer_Followup_Hit,
+	drag_hover_active:      bool,
+	drag_hover_x:           f32,
+	drag_hover_y:           f32,
+
+	// Fluid Thinking Steps & Cross-Agent Reply Quote Bar hit rects (per-message!)
+	steps_hits:             [32]Steps_Hit,
+	steps_hit_count:        int,
+	reply_hits:             [32]Reply_Bar_Hit,
+	reply_hit_count:        int,
+
+	// Sparkle 2 Auto-Updater, Voice STT/TTS, Computer Use, and @Mention Multi-Agent Popover
+	updater:                Updater_State,
+	voice:                  Voice_State,
+	computer_use:           Computer_Use_State,
+	mention_popup:          Mention_Popup_State,
+	settings_update_btn_r:  Rect,
+	voice_last_spoken_len:  int,
+	voice_last_spoken_tid:  [64]u8,
+	voice_last_spoken_tlen: int,
+
+	// Unified Launchpad + Project '+' Quick Picker + auto-detected MRU TUI launchers
+	launchers:              Launcher_Registry,
+	prev_active_agent:      int,
+	picker_group:           int,
+	picker_anchor_r:        Rect,
+
+	// Today's multi-agent usage (Claude, Codex, Gemini, Pi, OpenCode) + Diri 1.0 migration + Starting Checkout + Workspace Inspector
+	usage_today:            Usage_Today_Summary,
+	usage_view:             Usage_View_State,
+	events_view:            Events_View_State,
+	diri1_migrated_once:    bool,
+	d1_rows:                D1_Rows, // diri1_rows.odin
+	checkout:               Checkout_State,
+	ws_inspect:             Workspace_Inspect_State,
+	activity_cache:         [MAX_AGENTS]Agent_Activity_Slot, // agent_activity.odin, per agent slot
+	ui_view:                Ui_View_Store, // ~/.diri-odin/ui-state.json (last_viewed_at per thread)
+	sbg:                    Sidebar_G_State, // sidebar_g.odin: cached partition, scope, shelves, snooze menu
+	split_home_draft:       u32, // split_panes.odin: draft pane shown while active_agent == -1 (0 = plain home)
+	split_draft_seq:        u32,
+	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
+	win_w:                  f32, // this frame's
+	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
+	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
+	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
+	sbc:                    Sidebar_Close_State, // sidebar_close.odin: where a close lands, ask first
+	sbsel:                  Sidebar_Select_State, // sidebar_select.odin: Finder-style multi-selection
+	notify:                 Notify_Prefs, // alerts.odin: background-only + per-event sounds
+	pump_active_delta:      bool, // client_pump.odin: text streamed into the focused thread since the last frame
+	chat_follow:            Chat_Follow, // chat_follow.odin: follow the bottom only when the person is there
+}
+
+g_app: App_State
+
+app_init :: proc() {
+	runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	g_app.locale = .EN
+	g_app.dark_mode = true
+	g_app.theme_preset = .Neutral
+	g_app.tint_surfaces = true
+	g_app.ui_zoom = 1.0
+	g_app.sidebar_side = .Left
+	g_app.sidebar_open = true
+	g_app.sidebar_width = 244.0
+	g_app.size_tier = .Default
+	g_app.settings_tab = 1 // Open straight onto Appearance (matches reference screenshot!)
+	g_app.alerts_on = true
+	g_app.sounds_on = true
+	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
+	g_app.active_agent = -1
+	g_app.prev_active_agent = -1
+	g_app.steps_expanded = true
+	g_app.sidebar_open_sp = spring_init(1.0)
+	g_app.sidebar_side_sp = spring_init(0.0)
+	g_app.peek_sp = spring_init(0.0)
+	g_app.overlay_scale = spring_init(1.0)
+	g_app.send_btn_scale = spring_init(1.0)
+	g_app.ask_q = Ask_Questions_State{selected = {-1, -1}}
+	g_app.split_vis = Split_Visual_State{hover_split_idx = -1, resizing_div = -1}
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	usage_view_init(&g_app.usage_view)
+	events_view_init(&g_app.events_view)
+
+	// Start empty: the sidebar only ever shows real projects and threads from saved state.
+	g_app.group_count = 0
+	g_app.agent_count = 0
+
+	// Load MRU launcher order immediately (<0.1ms); defer PATH binary scan until after Frame 0!
+	launchers_load_mru(&g_app.launchers)
+
+	// Populate instant zero-I/O agent defaults for Frame 0; defer disk history scan until after Frame 0!
+	// Onboarding stays closed until saved prefs are known: the first state sync opens it only when
+	// onboarding was never completed (see sync_app_from_daemon / welcome_open).
+	discovery_init_defaults(&g_app.onboarding.disc)
+	g_app.onboarding.active = false
+}
+
+// Butter-smooth resizable + collapsible + Left/Right inset-sheet layout
+Shell_Layout :: struct {
+	sidebar_clip_r:    Rect,
+	sidebar_content_x: f32,
+	sidebar_full_w:    f32,
+	resize_seam_r:     Rect, // Interactive drag handle between sidebar & inset sheet
+	sheet_r:           Rect,
+	sb_top_y:          f32,
+	sheet_hdr_x:       f32,
+}
+
+
+compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: f32, open_t_in: f32 = 1.0, side_t_in: f32 = -1.0) -> Shell_Layout {
+	max_sb := min(360.0, max(192.0, width * 0.42))
+	full_sb_w := clamp(want_sb_w, 192.0, max_sb)
+	open_t := clamp(open_t_in, 0.0, 1.0)
+	side_t := side_t_in >= 0 ? clamp(side_t_in, 0.0, 1.0) : (side == .Right ? f32(1.0) : f32(0.0))
+
+	vis_w := full_sb_w * open_t
+	main_w := max(0, width - vis_w)
+	sb_clip_x := side_t * main_w
+	main_x := (1.0 - side_t) * vis_w
+
+	// Fixed-width content slides cleanly under clip (ZERO text squishing!)
+	left_slide_x := sb_clip_x - (1.0 - open_t) * full_sb_w
+	right_slide_x := sb_clip_x
+	sb_content_x := left_slide_x * (1.0 - side_t) + right_slide_x * side_t
+
+	inset := shell_inset() // window_chrome.odin
+	left_pad := inset * (side_t + (1.0 - side_t) * (1.0 - open_t))
+	right_pad := inset * ((1.0 - side_t) + side_t * (1.0 - open_t))
+	sheet_x := main_x + left_pad
+	sheet_w := max(0, main_w - left_pad - right_pad)
+	sheet_r := Rect{sheet_x, inset, sheet_w, max(0, height - inset * 2)}
+
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, height - SHELL_INSET_MAC * 2 - 24)) // seams.odin
+
+	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
+	// When Left: toggle sits at left edge of sheet (gliding clear of the window's buttons on collapse).
+	// When Right: toggle sits at RIGHT edge of sheet (directly beside the right sidebar!), or beside
+	// the window's buttons once the sheet reaches under them.
+	needed_left := max(12.0, chrome_left_clear() - sheet_x)
+	left_toggle_x := chrome_mac() ? 12.0 + (needed_left - 12.0) * (1.0 - open_t) : needed_left
+	right_toggle_x := max(12.0, sheet_header_right(sheet_r, width) - sheet_x - 12.0 - 28.0)
+	sheet_hdr_x := left_toggle_x * (1.0 - side_t) + right_toggle_x * side_t
+
+	return Shell_Layout{
+		sidebar_clip_r    = Rect{sb_clip_x, 0, vis_w, height},
+		sidebar_content_x = sb_content_x,
+		sidebar_full_w    = full_sb_w,
+		resize_seam_r     = seam_r,
+		sheet_r           = sheet_r,
+		sb_top_y          = sb_top_y,
+		sheet_hdr_x       = sheet_hdr_x,
+	}
+}
+
+// Floating peek sidebar card rect when collapsed + hovered!
+compute_peek_card_rect :: proc(width, height: f32, side: Sidebar_Side, full_sb_w: f32, peek_t: f32) -> Rect {
+	pad: f32 = 10.0
+	top_y: f32 = !chrome_over_sidebar(side) ? 12.0 : chrome_mac() ? 48.0 : toolbar_row_height(toolbar_row_center_y()) + 6.0
+	h := max(180.0, height - top_y - pad)
+	if side == .Left {
+		x := pad - (1.0 - peek_t) * (full_sb_w + pad + 8.0)
+		return Rect{x, top_y, full_sb_w, h}
+	}
+	x := (width - pad - full_sb_w) + (1.0 - peek_t) * (full_sb_w + pad + 8.0)
+	return Rect{x, top_y, full_sb_w, h}
+}
+
+app_active_thread_id :: proc(app: ^App_State) -> string {
+	if app.active_thread_id_len <= 0 do return ""
+	return string(app.active_thread_id_buf[:app.active_thread_id_len])
+}
+
+app_set_active_thread_id :: proc(app: ^App_State, id: string) {
+	n := min(len(id), len(app.active_thread_id_buf))
+	if n > 0 do copy(app.active_thread_id_buf[:n], id[:n])
+	app.active_thread_id_len = n
+}
+
+app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
+	if !app.client.has_state do return nil
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind != .Chat {
+		return nil
+	}
+	tid := app_active_thread_id(app)
+	if len(tid) > 0 {
+		if idx := store_find_thread(&app.client.state, tid); idx >= 0 {
+			return &app.client.state.threads[idx]
+		}
+		return nil
+	}
+	if app.active_agent >= 0 && app.active_agent < len(app.client.state.threads) {
+		return &app.client.state.threads[app.active_agent]
+	}
+	return nil
+}
+
+app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
+	return Store_Prefs{
+		onboarding_completed = app.onboarding_completed,
+		dark_mode            = app.dark_mode,
+		theme_preset         = int(app.theme_preset),
+		tint_surfaces        = app.tint_surfaces,
+		full_width           = app.full_width,
+		ui_zoom              = (app.ui_zoom >= 0.70 && app.ui_zoom <= 1.60) ? app.ui_zoom : 1.0,
+		sidebar_side         = int(app.sidebar_side),
+		sidebar_width        = app.sidebar_width,
+		size_tier            = int(app.size_tier),
+		locale               = int(app.locale),
+		alerts_on             = app.alerts_on,
+		sounds_on             = app.sounds_on,
+		auto_speak            = app.voice.auto_speak_enabled,
+		followup_mode         = int(app.followup_mode),
+		default_model         = model_current(app).id,
+		last_active_thread_id = app_active_thread_id(app),
+		theme_auto            = g_themes.builtin_auto,
+		theme_id              = themes_selected_id(),
+		notify_bg_only        = app.notify.bg_only,
+		notify_sounds         = notify_sounds_encode(app.notify.sounds),
+		start_in_terminal     = app.start_in_terminal,
+		confirm_close         = app.sbc.confirm,
+		working_mark          = g_mark_pattern,
+		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
+	}
+}
+
+persist_prefs_to_daemon :: proc(app: ^App_State) {
+	if !app.client.connected do return
+	p := app_build_prefs_snapshot(app)
+	daemon_client_save_prefs(&app.client, &p)
+}
+
+persist_onboarding_to_daemon :: proc(app: ^App_State) {
+	if !app.client.connected do return
+	groups := make([dynamic]Store_Group, 0, app.group_count, context.temp_allocator)
+	for i in 0 ..< app.group_count {
+		g := &app.groups[i]
+		append(&groups, Store_Group{
+			name = group_label(g, app.locale),
+			path = g.path_len > 0 ? string(g.path_buf[:g.path_len]) : "",
+		})
+	}
+	// Onboarding imports projects only; threads are created by real sends, never from sidebar rows.
+	threads := make([dynamic]struct { group_idx: int, title: string }, 0, 0, context.temp_allocator)
+	p := app_build_prefs_snapshot(app)
+	daemon_client_import_onboarding(&app.client, groups[:], threads[:], &p)
+}
+
+sync_app_from_daemon :: proc(app: ^App_State) {
+	if !app.client.has_state do return
+	st := &app.client.state
+	remote_chat_sync_hosts(app) // remote_chat.odin: which chat rows run on a host
+	send_instant_before_sync(app) // resolved provisional sessions (send_instant.odin)
+
+	// Apply saved preferences on initial boot (skipping onboarding if already completed!)
+	first_boot := !app.prefs_synced_once
+	// A first run's welcome opened before the saved state was known: its choices stand over the
+	// daemon's defaults. If the state turns out to belong to someone, it closes unseen.
+	welcome_owns := first_boot && wl.owns_prefs && onboarding_is_fresh(st)
+	if first_boot && wl.owns_prefs {
+		wl.owns_prefs = false
+		if !welcome_owns && app.onboarding.active do welcome_close(app)
+	}
+	if welcome_owns {
+		app.prefs_synced_once = true
+		if app.onboarding_completed do persist_prefs_to_daemon(app) // Done before the daemon answered
+	} else if first_boot {
+		app.prefs_synced_once = true
+		app.onboarding_completed = st.prefs.onboarding_completed
+		app.dark_mode = st.prefs.dark_mode
+		app.theme_preset = Theme_Preset(clamp(st.prefs.theme_preset, 0, 5))
+		app.tint_surfaces = st.prefs.tint_surfaces
+		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
+		app.full_width = st.prefs.full_width
+		app.full_width_sp = spring_init(app.full_width ? 1.0 : 0.0)
+		app.ui_zoom = clamp(st.prefs.ui_zoom > 0 ? st.prefs.ui_zoom : 1.0, 0.70, 1.60)
+		diri_os_set_ui_zoom(app.ui_zoom)
+		app.sidebar_side = (st.prefs.sidebar_side == 1) ? .Right : .Left
+		app.sidebar_side_sp = spring_init(app.sidebar_side == .Right ? 1.0 : 0.0)
+		app.sidebar_width = clamp(st.prefs.sidebar_width, 192.0, 360.0)
+		app.size_tier = (st.prefs.size_tier == 1) ? .Compact : .Default
+		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
+		app.alerts_on = st.prefs.alerts_on
+		app.sounds_on = st.prefs.sounds_on
+		app.notify.bg_only = st.prefs.notify_bg_only
+		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
+		app.voice.auto_speak_enabled = st.prefs.auto_speak
+		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
+		model_select_id(app, st.prefs.default_model)
+		app.start_in_terminal = st.prefs.start_in_terminal
+		app.sbc.confirm = st.prefs.confirm_close
+		term_font_set(st.prefs.term_font_pt) // term_font.odin
+		g_mark_pattern = st.prefs.working_mark
+		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
+	}
+
+	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
+	if app.sb_drag.active {
+		ui_changed := false
+		for ai in 0 ..< app.agent_count {
+			aid := agent_id(&app.agents[ai])
+			if len(aid) == 0 do continue
+			if ti := store_find_thread(st, aid); ti >= 0 {
+				dt := &st.threads[ti]
+				app.agents[ai].is_thinking = thread_working(dt)
+				app.agents[ai].answering = thread_answering(dt)
+				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
+				if app.agents[ai].kind == .Chat {
+					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
+				}
+			}
+		}
+		if ui_changed do ui_view_save(app)
+		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) && app.follow_chat_bottom {
+			app.auto_scroll_chat = true
+		}
+		return
+	}
+
+	// Preserve in-flight displacement springs AND pending local project groups across daemon state echoes!
+	old_g_cnt := app.group_count
+	old_g_names: [MAX_GROUPS]string
+	old_g_paths: [MAX_GROUPS]string
+	old_g_sp: [MAX_GROUPS]Spring
+	old_g_col: [MAX_GROUPS]bool
+	for gi in 0 ..< old_g_cnt {
+		old_g_names[gi] = strings.clone(group_label(&app.groups[gi], app.locale), context.temp_allocator)
+		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
+		old_g_paths[gi] = strings.clone(gp, context.temp_allocator)
+		old_g_sp[gi] = app.groups[gi].y_off_sp
+		old_g_col[gi] = app.groups[gi].collapsed
+	}
+	old_a_cnt := app.agent_count
+	old_a_ids: [MAX_AGENTS]string
+	old_a_sp: [MAX_AGENTS]Spring
+	old_a_scroll: [MAX_AGENTS]f32
+	old_a_has_scroll: [MAX_AGENTS]bool
+	old_a_follow: [MAX_AGENTS]bool
+	old_a_seen: [MAX_AGENTS]int
+	save_current_scroll_positions(app)
+	for ai in 0 ..< old_a_cnt {
+		old_a_ids[ai] = strings.clone(agent_id(&app.agents[ai]), context.temp_allocator)
+		old_a_sp[ai] = app.agents[ai].y_off_sp
+		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
+		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
+		old_a_follow[ai] = app.agents[ai].saved_follow
+		old_a_seen[ai] = app.agents[ai].seen_msg_count
+	}
+	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
+
+	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
+	saved_term_cnt := 0
+	for ai in 0 ..< app.agent_count {
+		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff {
+			saved_term_cnt += 1
+		}
+	}
+	saved_terms := saved_term_cnt > 0 ? make([]Agent_Thread, saved_term_cnt) : nil
+	defer if saved_terms != nil do delete(saved_terms)
+	saved_write := 0
+	for ai in 0 ..< app.agent_count {
+		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff) && saved_write < saved_term_cnt {
+			st_item := app.agents[ai]
+			if st_item.term_group_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
+				gp := old_g_paths[st_item.group]
+				pn := min(len(gp), len(st_item.term_group_path_buf))
+				copy(st_item.term_group_path_buf[:pn], gp[:pn])
+				st_item.term_group_path_len = pn
+			}
+			saved_terms[saved_write] = st_item
+			saved_write += 1
+		}
+	}
+
+	// Sync groups from daemon if present (or after onboarding completed!)
+	if len(st.groups) > 0 || app.onboarding_completed {
+		app.group_count = min(len(st.groups), MAX_GROUPS)
+		for gi in 0 ..< app.group_count {
+			sg := &st.groups[gi]
+			g := &app.groups[gi]
+			g^ = Sidebar_Group{}
+			nn := min(len(sg.name), len(g.name_buf))
+			if nn > 0 do copy(g.name_buf[:nn], sg.name[:nn])
+			g.name_len = nn
+			pn := min(len(sg.path), len(g.path_buf))
+			if pn > 0 do copy(g.path_buf[:pn], sg.path[:pn])
+			g.path_len = pn
+			sg_p := strings.trim_right(sg.path, "/")
+			g.collapsed = project_collapse_saved(sg_p) // project_collapse.odin
+			for og in 0 ..< old_g_cnt {
+				if (len(sg_p) > 0 && old_g_paths[og] == sg_p) || old_g_names[og] == sg.name {
+					g.y_off_sp = old_g_sp[og]
+					g.collapsed = old_g_col[og]
+					break
+				}
+			}
+		}
+
+		// Preserve any locally-added groups whose async Add_Group IPC hasn't echoed back from daemon yet!
+		for og in 0 ..< old_g_cnt {
+			if len(old_g_paths[og]) == 0 || app.group_count >= MAX_GROUPS do continue
+			// Only keep if at least one local .Terminal session references this pending group path
+			referenced := false
+			for ti in 0 ..< saved_term_cnt {
+				tp := (saved_terms[ti].term_group_path_len > 0) ? strings.trim_right(string(saved_terms[ti].term_group_path_buf[:saved_terms[ti].term_group_path_len]), "/") : ""
+				if tp == old_g_paths[og] {
+					referenced = true
+					break
+				}
+			}
+			if !referenced do continue
+			exists := false
+			for gi in 0 ..< app.group_count {
+				gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
+				if gp == old_g_paths[og] {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				g := &app.groups[app.group_count]
+				g^ = Sidebar_Group{y_off_sp = old_g_sp[og], collapsed = old_g_col[og]}
+				nn := min(len(old_g_names[og]), len(g.name_buf))
+				if nn > 0 do copy(g.name_buf[:nn], old_g_names[og][:nn])
+				g.name_len = nn
+				pn := min(len(old_g_paths[og]), len(g.path_buf))
+				copy(g.path_buf[:pn], old_g_paths[og][:pn])
+				g.path_len = pn
+				app.group_count += 1
+			}
+		}
+	}
+
+	// Sync sidebar thread roster from daemon (preserving live & lazy local Terminal, Browser & Note sessions
+	// merged in descending recency order so new sessions ALWAYS stay at the very top!)
+	if len(st.threads) > 0 || app.onboarding_completed {
+		ui_changed := false
+		defer if ui_changed do ui_view_save(app)
+		chat_cnt := min(len(st.threads), MAX_AGENTS - saved_term_cnt)
+		chat_rows := chat_cnt > 0 ? make([]Agent_Thread, chat_cnt) : nil
+		defer if chat_rows != nil do delete(chat_rows)
+		for ti in 0 ..< chat_cnt {
+			dt := &st.threads[ti]
+			a := &chat_rows[ti]
+			a^ = Agent_Thread{
+				kind           = .Chat,
+				term_slot      = -1,
+				browser_slot   = -1,
+				note_slot      = -1,
+				group          = dt.group_idx,
+				filled_dot      = thread_working(dt) || len(dt.messages) > 0,
+				is_thinking     = thread_working(dt),
+				answering       = thread_answering(dt),
+				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
+				has_reply       = false,
+				seen_msg_count = len(dt.messages),
+				pinned         = dt.pinned,
+				archived       = dt.archived,
+				sort_ts        = dt.updated_at,
+			}
+			idn := min(len(dt.id), len(a.id_buf))
+			if idn > 0 do copy(a.id_buf[:idn], dt.id[:idn])
+			a.id_len = idn
+			a.limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
+			if len(dt.parent_id) > 0 {
+				pidn := min(len(dt.parent_id), len(a.parent_id_buf))
+				copy(a.parent_id_buf[:pidn], dt.parent_id[:pidn])
+				a.parent_id_len = pidn
+			}
+			tn := min(len(dt.title), len(a.title_buf))
+			if tn > 0 do copy(a.title_buf[:tn], dt.title[:tn])
+			a.title_len = tn
+			for oa in 0 ..< old_a_cnt {
+				if len(old_a_ids[oa]) > 0 && old_a_ids[oa] == dt.id {
+					a.y_off_sp = old_a_sp[oa]
+					a.saved_scroll_offset = old_a_scroll[oa]
+					a.has_saved_scroll = old_a_has_scroll[oa]
+					a.saved_follow = old_a_follow[oa]
+					a.seen_msg_count = old_a_seen[oa]
+					break
+				}
+			}
+			// Unread/failed/connecting facts from last_viewed_at (status_indicator.odin)
+			ui_changed |= status_sync_chat(app, a, dt, len(active_tid_before) > 0 && active_tid_before == dt.id, first_boot)
+		}
+		for ti in 0 ..< saved_term_cnt {
+			a := &saved_terms[ti]
+			// Remap local session to its EXACT project group by path (never clamp into group 0!)
+			if a.group >= 0 {
+				tp := (a.term_group_path_len > 0) ? strings.trim_right(string(a.term_group_path_buf[:a.term_group_path_len]), "/") : ""
+				matched := -1
+				if len(tp) > 0 {
+					for gi in 0 ..< app.group_count {
+						gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
+						if len(gp) > 0 && gp == tp {
+							matched = gi
+							break
+						}
+					}
+				}
+				if matched >= 0 {
+					a.group = matched
+				} else if a.group >= app.group_count {
+					a.group = -1
+				}
+			}
+		}
+		// Stable merge by descending sort_ts so new local sessions (Browser/Note/Terminal) AND new Chats
+		// always sit at the VERY TOP of their project!
+		app.agent_count = chat_cnt + saved_term_cnt
+		ci := 0
+		li := 0
+		wi := 0
+		for wi < app.agent_count {
+			take_local := false
+			if li < saved_term_cnt && ci < chat_cnt {
+				take_local = (saved_terms[li].sort_ts > 0 && saved_terms[li].sort_ts >= chat_rows[ci].sort_ts)
+			} else if li < saved_term_cnt {
+				take_local = true
+			}
+			if take_local {
+				app.agents[wi] = saved_terms[li]
+				li += 1
+			} else {
+				app.agents[wi] = chat_rows[ci]
+				ci += 1
+			}
+			wi += 1
+		}
+
+		// Re-anchor active_agent cleanly by stable thread ID (works for Chat, Terminal, Browser & Note!)
+		if app.pending_select_newest && chat_cnt > 0 {
+			app.pending_select_newest = false
+			newest_idx := find_agent_idx_by_id(app, st.threads[0].id)
+			if newest_idx < 0 do newest_idx = 0
+			if split_draft_claim(app, newest_idx) {
+			} else if app.pending_split_anc_len > 0 {
+				anc_id := string(app.pending_split_anc_buf[:app.pending_split_anc_len])
+				app.pending_split_anc_len = 0
+				anc_idx := find_agent_idx_by_id(app, anc_id)
+				if anc_idx >= 0 && anc_idx != newest_idx {
+					app.active_agent = anc_idx
+					_ = split_add_session(app, newest_idx, .Right)
+				} else {
+					app.active_agent = newest_idx
+					app_set_active_thread_id(app, st.threads[0].id)
+					model_select_id(app, st.threads[0].model_id)
+				}
+			} else {
+				app.active_agent = newest_idx
+				app_set_active_thread_id(app, st.threads[0].id)
+				model_select_id(app, st.threads[0].model_id)
+			}
+		} else if app.pending_select_tid_len > 0 {
+			want_tid := string(app.pending_select_tid_buf[:app.pending_select_tid_len])
+			if idx := find_agent_idx_by_id(app, want_tid); idx >= 0 {
+				app.pending_select_tid_len = 0
+				app.active_agent = idx
+				app_set_active_thread_id(app, want_tid)
+				if sti := store_find_thread(st, want_tid); sti >= 0 {
+					model_select_id(app, st.threads[sti].model_id)
+				}
+			}
+		} else if tid := app_active_thread_id(app); len(tid) > 0 {
+			found := -1
+			for ai in 0 ..< app.agent_count {
+				if agent_id(&app.agents[ai]) == tid {
+					found = ai
+					break
+				}
+			}
+			if found >= 0 {
+				app.active_agent = found
+			} else {
+				app.active_agent = -1
+				app_set_active_thread_id(app, "")
+			}
+		} else if first_boot && !app.onboarding.active && app.agent_count > 0 {
+			// Reopen directly on the last active session (or most recent non-archived session) instead of Home!
+			restore_idx := -1
+			if len(st.prefs.last_active_thread_id) > 0 {
+				for ai in 0 ..< app.agent_count {
+					if !app.agents[ai].archived && agent_id(&app.agents[ai]) == st.prefs.last_active_thread_id {
+						restore_idx = ai
+						break
+					}
+				}
+			}
+			if restore_idx < 0 {
+				for ai in 0 ..< app.agent_count {
+					if !app.agents[ai].archived {
+						restore_idx = ai
+						break
+					}
+				}
+			}
+			if restore_idx >= 0 {
+				app.active_agent = restore_idx
+				app.auto_scroll_chat = true
+				if app.agents[restore_idx].kind == .Chat && restore_idx < chat_cnt {
+					app_set_active_thread_id(app, st.threads[restore_idx].id)
+					model_select_id(app, st.threads[restore_idx].model_id)
+					expand_project_if_valid(app, app.agents[restore_idx].group)
+				}
+			}
+		} else if app.active_agent >= app.agent_count {
+			app.active_agent = -1
+		}
+
+		// Auto-scroll when the currently visible thread streams new tokens (only if user is near bottom!)
+		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) {
+			if app.chat_scroll.content_h <= 1.0 || app.follow_chat_bottom { // chat_follow.odin
+				app.auto_scroll_chat = true
+			}
+		}
+		split_resolve_after_daemon_sync(app)
+	}
+}
+
+// Only chats that have been laid out have a position: at launch, while a split is being restored, the
+// offsets are still 0 and saving them would open every chat at its top.
+save_current_scroll_positions :: proc(app: ^App_State) {
+	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	if si, _ := find_split_for_agent(app, app.active_agent); si >= 0 {
+		sp := &app.splits[si]
+		for pi in 0 ..< sp.pane_count {
+			pai := sp.panes[pi]
+			if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
+				app.agents[pai].saved_scroll_offset = app.split_vis.pane_scrolls[pi].offset
+				app.agents[pai].has_saved_scroll = true
+				if app.split_vis.pane_auto_scroll[pi] do app.agents[pai].saved_follow = true // sent to the end, not drawn yet
+			}
+		}
+	} else if app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
+		app.agents[app.active_agent].saved_scroll_offset = app.chat_scroll.offset
+		app.agents[app.active_agent].has_saved_scroll = true
+		app.agents[app.active_agent].saved_follow = app.follow_chat_bottom || app.auto_scroll_chat
+	}
+}
+
+restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	for pi in 0 ..< sp.pane_count {
+		pai := sp.panes[pi]
+		if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
+			if app.agents[pai].has_saved_scroll {
+				app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
+				app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
+				if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
+			} else {
+				app.split_vis.pane_scrolls[pi].offset = 0
+				app.split_vis.pane_auto_scroll[pi] = true
+			}
+		} else {
+			app.split_vis.pane_scrolls[pi].offset = 0
+			app.split_vis.pane_auto_scroll[pi] = false
+		}
+	}
+}
+
+// ⌘N / ⌘T: a chat, or a terminal for people who chose to start in one (Settings › General).
+start_new_session_default :: proc(app: ^App_State, group: int) {
+	if app.start_in_terminal {
+		execute_launcher_item(app, Launcher_Item{kind = .Terminal, id = "tool:terminal"}, group, false)
+	} else {
+		start_new_chat_home(app, group)
+	}
+}
+
+start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
+	home_draft_stash(app) // home_drafts.odin: every new-session entry point lands here
+	save_current_scroll_positions(app)
+	app.split_home_draft = 0
+	if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		app.prev_active_agent = app.active_agent
+		if group == -2 {
+			app.new_chat_group = app.agents[app.active_agent].group
+		} else {
+			app.new_chat_group = group
+		}
+	} else if group != -2 {
+		app.new_chat_group = group
+	}
+	if app.new_chat_group >= 0 {
+		if app.group_count > 0 {
+			app.new_chat_group = clamp(app.new_chat_group, 0, app.group_count - 1)
+		} else {
+			app.new_chat_group = -1
+		}
+	}
+	app.active_agent = -1
+	app_set_active_thread_id(app, "")
+	app.chat_scroll.offset = 0
+	app.auto_scroll_chat = false
+	app.words_sel = {}
+	app.sidebar_peeking = false
+	app.peek_sp.target = 0
+	field_clear(&app.composer_field)
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	home_draft_enter(app) // this project's one draft: restore it, focus its ⌘D pane, or create it
+}
+
+toggle_project_collapsed :: proc(app: ^App_State, gidx: int) {
+	if gidx < 0 || gidx >= app.group_count do return
+	app.groups[gidx].collapsed = !app.groups[gidx].collapsed
+	project_collapse_note(app, gidx) // project_collapse.odin
+}
+
+expand_project_if_valid :: proc(app: ^App_State, gidx: int) {
+	if gidx >= 0 && gidx < app.group_count {
+		was := app.groups[gidx].collapsed
+		app.groups[gidx].collapsed = false
+		if was do project_collapse_note(app, gidx) // project_collapse.odin
+	}
+}
+
+add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: string = "") -> int {
+	clean := strings.trim_right(strings.trim_space(path), "/")
+	if len(clean) == 0 do return -1
+
+	// If this folder already exists as a project, select it immediately!
+	for gi in 0 ..< app.group_count {
+		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
+		if len(gp) > 0 && gp == clean {
+			app.new_chat_group = gi
+			return gi
+		}
+	}
+
+	if app.group_count >= MAX_GROUPS do return -1
+
+	name := opt_name
+	name_tmp: [96]u8
+	if len(name) == 0 {
+		nn := resolve_project_display_name(clean, name_tmp[:])
+		if nn > 0 {
+			name = string(name_tmp[:nn])
+		} else {
+			name = clean
+		}
+	}
+
+	idx := app.group_count
+	g := &app.groups[idx]
+	g^ = Sidebar_Group{}
+	nn := min(len(name), len(g.name_buf))
+	if nn > 0 do copy(g.name_buf[:nn], name[:nn])
+	g.name_len = nn
+	pn := min(len(clean), len(g.path_buf))
+	if pn > 0 do copy(g.path_buf[:pn], clean[:pn])
+	g.path_len = pn
+	app.group_count += 1
+	app.new_chat_group = idx
+
+	if app.client.connected {
+		daemon_client_add_group(&app.client, string(g.name_buf[:g.name_len]), string(g.path_buf[:g.path_len]))
+	}
+	return idx
+}
+
+resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
+	if gidx < 0 || gidx >= app.group_count || app.groups[gidx].path_len <= 0 do return ""
+	base_path := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	checkout_sync_for_path(&app.checkout, base_path)
+	if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
+			return wt_path
+		}
+	}
+	return base_path
+}
+
+execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
+	if idx == 0 {
+		app.checkout.mode = .Local
+		if cur := checkout_current_branch(&app.checkout); len(cur) > 0 {
+			checkout_set_selected_branch(&app.checkout, cur)
+		}
+	} else if idx == 1 {
+		app.checkout.mode = .New_Worktree
+	} else if idx >= 2 && idx - 2 < app.checkout.branch_count {
+		br := checkout_branch_at(&app.checkout, idx - 2)
+		if len(br) > 0 {
+			checkout_set_selected_branch(&app.checkout, br)
+			// Like T3 Code: selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
+			if br != checkout_current_branch(&app.checkout) {
+				app.checkout.mode = .New_Worktree
+			}
+		}
+	}
+}
+
+execute_project_target_entry :: proc(app: ^App_State, entry: Project_Target_Entry) {
+	switch entry.kind {
+	case .No_Project:
+		app.new_chat_group = -1
+	case .Existing_Group:
+		if entry.group_idx >= 0 && entry.group_idx < app.group_count {
+			app.new_chat_group = entry.group_idx
+		}
+	case .Discovered_Repo:
+		_ = add_or_select_project_folder(app, entry.path, entry.label)
+	case .Choose_Folder:
+		fbuf: [512]u8
+		fn := diri_os_pick_folder(raw_data(fbuf[:]), i32(len(fbuf)))
+		if fn > 0 {
+			_ = add_or_select_project_folder(app, string(fbuf[:fn]))
+		}
+	}
+}
+
+// Shifts existing agents down by 1 and returns slot 0 so every newly opened session
+// (Chat, Browser, Note, Terminal/TUI) lands at the VERY TOP of its project in the sidebar!
+alloc_agent_at_front :: proc(app: ^App_State) -> int {
+	if app == nil || app.agent_count >= MAX_AGENTS do return -1
+	for i := app.agent_count; i > 0; i -= 1 {
+		app.agents[i] = app.agents[i - 1]
+	}
+	app.agent_count += 1
+	if app.active_agent >= 0 do app.active_agent += 1
+	if app.prev_active_agent >= 0 do app.prev_active_agent += 1
+	for si in 0 ..< MAX_SPLITS {
+		if !app.splits[si].active do continue
+		for pi in 0 ..< app.splits[si].pane_count {
+			if app.splits[si].panes[pi] >= 0 do app.splits[si].panes[pi] += 1
+		}
+	}
+	return 0
+}
+
+find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
+	if app == nil || len(id) == 0 do return -1
+	for i in 0 ..< app.agent_count {
+		if agent_id(&app.agents[i]) == id do return i
+	}
+	return -1
+}
+
+execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
+	if item.soon do return
+	if remote_launch_intercept(app, item, group_idx) do return // remote_ui.odin: machine chip set to a host
+	launchers_record_use(&app.launchers, item.id)
+	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
+	if item.kind != .Gui_Chat do home_draft_note_start(app)
+	open_in_split := open_in_split && draft == 0
+	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
+
+	split_anchor := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : app.prev_active_agent
+	anchor_id := ""
+	if split_anchor >= 0 && split_anchor < app.agent_count {
+		anchor_id = strings.clone(agent_id(&app.agents[split_anchor]), context.temp_allocator)
+	}
+
+	#partial switch item.kind {
+	case .Gui_Chat:
+		start_new_chat_home(app, group_idx)
+	case .Terminal, .Tui_Agent:
+		agent := (item.kind == .Tui_Agent) ? item.tui_agent : Tui_Agent_Kind.Shell
+		new_idx := create_terminal_session(app, group_idx, agent)
+		anc := find_agent_idx_by_id(app, anchor_id)
+		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
+			app.active_agent = anc
+			_ = split_add_session(app, new_idx, .Right)
+		}
+	case .Browser:
+		new_idx := create_browser_session(app, group_idx, "") // opens on the new-tab page (browser_newtab.odin)
+		anc := find_agent_idx_by_id(app, anchor_id)
+		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
+			app.active_agent = anc
+			_ = split_add_session(app, new_idx, .Right)
+		}
+	case .Notes:
+		new_idx := create_note_session(app, group_idx, "", "Untitled note")
+		anc := find_agent_idx_by_id(app, anchor_id)
+		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
+			app.active_agent = anc
+			_ = split_add_session(app, new_idx, .Right)
+		}
+	}
+}
+
+is_agent_visible :: proc(app: ^App_State, idx: int) -> bool {
+	if idx < 0 || idx >= app.agent_count do return false
+	if app.active_agent == idx do return true
+	if si, _ := find_split_for_agent(app, app.active_agent); si >= 0 {
+		sp := &app.splits[si]
+		for pi in 0 ..< sp.pane_count {
+			if sp.panes[pi] == idx do return true
+		}
+	}
+	return false
+}
+
+mark_agent_seen :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= app.agent_count do return
+	a := &app.agents[idx]
+	a.has_reply = false
+	sbg_on_viewed(app, idx)
+	if a.kind == .Chat {
+		if dt := app_store_thread_for_agent(app, idx); dt != nil {
+			a.seen_msg_count = len(dt.messages)
+		}
+		status_mark_viewed(app, idx)
+	} else if a.kind == .Terminal {
+		a.seen_term_done = true
+		if ts := app_term_for_agent(app, idx); ts != nil {
+			ts.has_unread_notify = false
+		}
+	}
+}
+
+select_agent :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= app.agent_count do return
+	home_draft_leave(app)
+	prev_si, _ := find_split_for_agent(app, app.active_agent)
+	new_si, new_pi := find_split_for_agent(app, idx)
+
+	if app.active_agent != idx {
+		save_current_scroll_positions(app)
+	}
+	app.active_agent = idx
+	app.split_home_draft = 0
+	if new_si >= 0 {
+		app.splits[new_si].focused = new_pi
+		sp := &app.splits[new_si]
+		for pi in 0 ..< sp.pane_count {
+			mark_agent_seen(app, sp.panes[pi])
+		}
+		split_spawn_visible_terms(app, new_si)
+	} else {
+		mark_agent_seen(app, idx)
+	}
+	if app.agents[idx].kind == .Terminal {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		if ts := ensure_terminal_spawned(app, idx); ts != nil {
+			ts.has_unread_notify = false
+		}
+	} else if app.agents[idx].kind == .Browser {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+	} else if app.agents[idx].kind == .Note {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		_ = app_note_for_agent(app, idx)
+	} else if app.client.has_state {
+		if dt := app_store_thread_for_agent(app, idx); dt != nil {
+			prev_tid := app_active_thread_id(app)
+			changed_tid := (prev_tid != dt.id)
+			app_set_active_thread_id(app, dt.id)
+			model_select_id(app, dt.model_id)
+			if changed_tid && app.prefs_synced_once {
+				persist_prefs_to_daemon(app)
+			}
+		}
+	}
+	expand_project_if_valid(app, app.agents[idx].group)
+
+	// Restore exact per-session scroll position (zero jump / zero layout shift!)
+	if new_si >= 0 {
+		if new_si != prev_si {
+			restore_split_scroll_positions(app, new_si)
+		}
+	} else if app.agents[idx].kind == .Chat {
+		chat_follow_restore(app, &app.agents[idx]) // chat_follow.odin
+	}
+	app.words_sel = {}
+	msg_scroller_reset(&app.msg_scroller)
+	app.anchor_last_turn = false
+	app.pending_anchor_scroll = false
+	app.code_copied = false
+	app.sidebar_peeking = false
+	app.peek_sp.target = 0
+	app.beh.focused_id = ID_COMPOSER_INPUT
+}
+
+focus_split_pane :: proc(app: ^App_State, si, pi: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	if pi < 0 || pi >= sp.pane_count do return
+	home_draft_leave(app)
+	if split_is_draft(sp, pi) {
+		split_focus_draft(app, si, pi)
+		return
+	}
+	prev_si := split_active_index(app)
+	if prev_si != si {
+		save_current_scroll_positions(app)
+	}
+	sp.focused = pi
+	idx := sp.panes[pi]
+	if idx < 0 || idx >= app.agent_count do return
+	app.active_agent = idx
+	app.split_home_draft = 0
+	if prev_si != si do split_spawn_visible_terms(app, si)
+	mark_agent_seen(app, idx)
+	if app.agents[idx].kind == .Terminal {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		if ts := ensure_terminal_spawned(app, idx); ts != nil {
+			ts.has_unread_notify = false
+		}
+	} else if app.agents[idx].kind == .Browser {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+	} else if app.agents[idx].kind == .Note {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		_ = app_note_for_agent(app, idx)
+	} else if app.client.has_state {
+		if dt := app_store_thread_for_agent(app, idx); dt != nil {
+			prev_tid := app_active_thread_id(app)
+			changed_tid := (prev_tid != dt.id)
+			app_set_active_thread_id(app, dt.id)
+			model_select_id(app, dt.model_id)
+			if changed_tid && app.prefs_synced_once {
+				persist_prefs_to_daemon(app)
+			}
+		}
+	}
+	if prev_si != si {
+		restore_split_scroll_positions(app, si)
+	}
+	app.words_sel = {}
+	app.beh.focused_id = ID_COMPOSER_INPUT
+}
+
+// ── Live Interactive Terminal Pane Helpers (PTY + TUI Agents + OSC!) ─────────
+
+app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
+	if idx < 0 || idx >= app.agent_count do return nil
+	a := &app.agents[idx]
+	if a.kind == .Terminal && a.dup_ext_pid > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
+	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return nil
+	return app.terms[a.term_slot]
+}
+
+destroy_all_terminals :: proc(app: ^App_State) {
+	d1_rows_flush(app) // diri1_rows.odin
+	g_dterm_quitting = true // dterm_client.odin: the daemon keeps them
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if app.terms[i] != nil {
+			term_session_destroy(app.terms[i])
+			app.terms[i] = nil
+		}
+	}
+}
+
+// ── Native WKWebView Browser Tab & Attachment Helpers ────────────────────────
+
+app_browser_for_agent :: proc(app: ^App_State, idx: int) -> ^Browser_Tab_State {
+	if app == nil || idx < 0 || idx >= app.agent_count do return nil
+	a := &app.agents[idx]
+	if a.kind != .Browser || a.browser_slot < 0 || a.browser_slot >= MAX_BROWSER_SESSIONS do return nil
+	if !app.browser_used[a.browser_slot] do return nil
+	return &app.browsers[a.browser_slot]
+}
+
+destroy_all_browsers :: proc(app: ^App_State) {
+	if app == nil do return
+	for i in 0 ..< MAX_BROWSER_SESSIONS {
+		if app.browser_used[i] {
+			if app.browsers[i].native_slot >= 0 {
+				diri_os_browser_destroy(app.browsers[i].native_slot)
+			}
+			app.browsers[i] = {}
+			app.browser_used[i] = false
+		}
+	}
+	for att in app.composer_attachments do delete(att)
+	delete(app.composer_attachments)
+}
+
+// ── Notion-Grade Block Notes Session Helpers ─────────────────────────────────
+
+app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
+	if app == nil || idx < 0 || idx >= app.agent_count do return nil
+	a := &app.agents[idx]
+	if a.kind != .Note do return nil
+	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] {
+		return &app.notes[a.note_slot]
+	}
+	// Lazy-open disk note into a live editor slot on first access
+	slot := -1
+	for i in 0 ..< MAX_NOTE_SESSIONS {
+		if !app.note_used[i] {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return nil
+	nid := a.note_id_len > 0 ? string(a.note_id_buf[:a.note_id_len]) : ""
+	if len(nid) == 0 {
+		app.next_note_seq += 1
+		nid = fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
+		nn := min(len(nid), len(a.note_id_buf))
+		copy(a.note_id_buf[:nn], nid[:nn])
+		a.note_id_len = nn
+	}
+	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
+	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
+	note_editor_open(&app.notes[slot], nid, tfb, proj)
+	app.note_used[slot] = true
+	a.note_slot = slot
+	return &app.notes[slot]
+}
+
+destroy_all_notes :: proc(app: ^App_State) {
+	if app == nil do return
+	for i in 0 ..< MAX_NOTE_SESSIONS {
+		if app.note_used[i] {
+			note_editor_destroy(&app.notes[i])
+			app.note_used[i] = false
+		}
+	}
+}
+
+find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
+	if app == nil || len(note_id) == 0 do return -1
+	for i in 0 ..< app.agent_count {
+		a := &app.agents[i]
+		if a.kind == .Note && a.note_id_len > 0 && string(a.note_id_buf[:a.note_id_len]) == note_id {
+			return i
+		}
+	}
+	return -1
+}
+
+create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true) -> int {
+	if app == nil || app.agent_count >= MAX_AGENTS do return -1
+	if len(note_id) > 0 {
+		notes_closed_forget(&g_notes_closed, note_id) // opened again: no longer closed
+		if existing := find_note_agent_by_id(app, note_id); existing >= 0 {
+			if select_now do select_agent(app, existing)
+			return existing
+		}
+	}
+
+	gidx := group_idx
+	if gidx == -2 {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		} else {
+			gidx = app.new_chat_group
+		}
+	}
+	if gidx >= 0 {
+		if app.group_count > 0 do gidx = clamp(gidx, 0, app.group_count - 1)
+		else do gidx = -1
+	}
+
+	app.next_note_seq += 1
+	eff_nid := len(note_id) > 0 ? note_id : fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
+	proj := ""
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		proj = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	}
+
+	slot := -1
+	if select_now {
+		for i in 0 ..< MAX_NOTE_SESSIONS {
+			if !app.note_used[i] {
+				slot = i
+				break
+			}
+		}
+	}
+
+	idx := select_now ? alloc_agent_at_front(app) : app.agent_count
+	if idx < 0 do return -1
+	if !select_now do app.agent_count += 1
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		kind         = .Note,
+		term_slot    = -1,
+		browser_slot = -1,
+		note_slot    = slot,
+		group        = gidx,
+		sort_ts      = select_now ? diri_now_unix() : 0,
+	}
+	if len(proj) > 0 {
+		gn := min(len(proj), len(a.term_group_path_buf))
+		copy(a.term_group_path_buf[:gn], proj[:gn])
+		a.term_group_path_len = gn
+	}
+	nn := min(len(eff_nid), len(a.note_id_buf))
+	copy(a.note_id_buf[:nn], eff_nid[:nn])
+	a.note_id_len = nn
+	id_str := fmt.bprintf(a.id_buf[:], "note-%s", eff_nid)
+	a.id_len = len(id_str)
+
+	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled note"
+	if slot >= 0 {
+		note_editor_open(&app.notes[slot], eff_nid, disp_title, proj)
+		app.note_used[slot] = true
+		if len(app.notes[slot].doc.title) > 0 {
+			disp_title = app.notes[slot].doc.title
+		}
+		if app.notes[slot].doc.updated_at > a.sort_ts {
+			a.sort_ts = app.notes[slot].doc.updated_at
+		}
+		a.parent_id_len = set_buf(a.parent_id_buf[:], app.notes[slot].doc.parent)
+		d1_notes_place(app)
+	}
+	tn := min(len(disp_title), len(a.title_buf))
+	copy(a.title_buf[:tn], disp_title[:tn])
+	a.title_len = tn
+
+	if select_now {
+		expand_project_if_valid(app, gidx)
+		select_agent(app, idx)
+	}
+	return idx
+}
+
+hydrate_saved_notes_once :: proc(app: ^App_State) {
+	if app == nil || app.notes_hydrated do return
+	app.notes_hydrated = true
+	sums := notes_list_summaries("", context.temp_allocator)
+	for s in sums {
+		if app.agent_count >= MAX_AGENTS do break
+		if find_note_agent_by_id(app, s.id) >= 0 do continue
+		if !notes_hydrate_keep(&g_notes_closed, s) do continue // closed or blank (notes_closed.odin)
+		if ni := create_note_session(app, note_group_for(app, s.project_path), s.id, note_title_is_default(s.title) ? NOTE_UNTITLED : s.title, false); ni >= 0 {
+			a := &app.agents[ni]
+			a.sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
+			a.parent_id_len = set_buf(a.parent_id_buf[:], s.parent)
+			if a.group < 0 do a.term_group_path_len = set_buf(a.term_group_path_buf[:], s.project_path) // its project may come later
+		}
+	}
+	d1_notes_place(app) // diri1_notes.odin
+}
+
+// The project a note belongs to, -1 when it isn't in the sidebar.
+note_group_for :: proc(app: ^App_State, path: string) -> int {
+	sp := strings.trim_right(path, "/")
+	if len(sp) == 0 do return -1
+	for gi in 0 ..< app.group_count {
+		if strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") == sp do return gi
+	}
+	return -1
+}
+
+create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "") -> int {
+	if app.agent_count >= MAX_AGENTS do return -1
+	slot := -1
+	for i in 0 ..< MAX_BROWSER_SESSIONS {
+		if !app.browser_used[i] {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return -1
+
+	gidx := group_idx
+	if gidx == -2 {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		} else {
+			gidx = app.new_chat_group
+		}
+	}
+	if gidx >= 0 {
+		if app.group_count > 0 do gidx = clamp(gidx, 0, app.group_count - 1)
+		else do gidx = -1
+	}
+
+	bt := &app.browsers[slot]
+	browser_tab_init(bt, initial_url)
+	browser_ensure_native(bt) // browser_newtab.odin: a new empty tab has no web view until it navigates
+	app.browser_used[slot] = true
+
+	app.next_browser_seq += 1
+	idx := alloc_agent_at_front(app)
+	if idx < 0 do return -1
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		kind         = .Browser,
+		term_slot    = -1,
+		browser_slot = slot,
+		note_slot    = -1,
+		group        = gidx,
+		sort_ts      = diri_now_unix(),
+	}
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		gn := min(len(gp), len(a.term_group_path_buf))
+		copy(a.term_group_path_buf[:gn], gp[:gn])
+		a.term_group_path_len = gn
+	}
+	id_str := fmt.bprintf(a.id_buf[:], "browser-%d", app.next_browser_seq)
+	a.id_len = len(id_str)
+	tbuf: [128]u8
+	lbl := browser_tab_display_title(bt, tbuf[:])
+	tn := min(len(lbl), len(a.title_buf))
+	copy(a.title_buf[:tn], lbl[:tn])
+	a.title_len = tn
+
+	expand_project_if_valid(app, gidx)
+	select_agent(app, idx)
+	return idx
+}
+
+browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, act: Browser_Toolbar_Action) {
+	if bt == nil || act == .None do return
+	switch act {
+	case .None:
+	case .Back:
+		if bt.native_slot >= 0 do diri_os_browser_go_back(bt.native_slot)
+	case .Forward:
+		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
+	case .Reload:
+		browser_reload(bt) // browser_newtab.odin
+	case .Stop:
+		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
+	case .Focus_Url:
+		browser_tab_begin_url_edit(bt)
+	case .Navigate_Url:
+		nbuf: [512]u8
+		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
+		if len(norm) > 0 {
+			n := min(len(norm), len(bt.url_buf))
+			copy(bt.url_buf[:n], norm[:n])
+			bt.url_len = n
+			field_clear(&bt.url_field)
+			field_append_text(&bt.url_field, norm, false)
+			bt.editing_url = false
+			browser_navigate(bt, norm) // browser_newtab.odin
+		}
+	case .Open_External:
+		u := browser_tab_url(bt)
+		if len(u) > 0 {
+			cu := strings.clone_to_cstring(u, context.temp_allocator)
+			diri_os_open_url(cu)
+		}
+	case .Open_Suggestion:
+		browser_open_suggestion(bt) // browser_newtab.odin
+	}
+}
+
+composer_add_attachment :: proc(app: ^App_State, path: string) -> bool {
+	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
+	p := strings.trim_space(path)
+	if len(p) == 0 || p == "/" do return false
+	cp := strings.clone_to_cstring(p, context.temp_allocator)
+	probe := diri_os_probe_path(cp)
+	if probe < 0 do return false // Missing or iCloud dataless placeholder
+	for ex in app.composer_attachments {
+		if ex == p do return false
+	}
+	append(&app.composer_attachments, strings.clone(p))
+	return true
+}
+
+composer_remove_attachment :: proc(app: ^App_State, idx: int) {
+	if app == nil || idx < 0 || idx >= len(app.composer_attachments) do return
+	delete(app.composer_attachments[idx])
+	ordered_remove(&app.composer_attachments, idx)
+}
+
+composer_clear_attachments :: proc(app: ^App_State) {
+	if app == nil do return
+	for p in app.composer_attachments do delete(p)
+	clear(&app.composer_attachments)
+}
+
+composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
+	added := 0
+	rest := blob
+	for part in strings.split_iterator(&rest, "\x00") {
+		tr := strings.trim_space(part)
+		if len(tr) == 0 do continue
+		// Also split by newline in case caller returned newline-separated paths
+		r2 := tr
+		for line in strings.split_lines_iterator(&r2) {
+			if composer_add_attachment(app, line) do added += 1
+		}
+	}
+	return added
+}
+
+msg_steps_is_open :: proc(m: ^Store_Message, is_live_running: bool) -> bool {
+	if m == nil do return false
+	if m.steps_user_toggled do return m.steps_expanded
+	// Exact Fluid Functionalism / T3 Code default: collapsed when finished, expanded only while actively running!
+	return is_live_running
+}
+
+app_sync_pending_daemon_split :: proc(app: ^App_State) {
+	if app == nil do return
+	if app.client.pending_split.pending {
+		app.client.pending_split.pending = false
+		sid := app.client.pending_split.session_id
+		dir_s := app.client.pending_split.direction
+		tsid := app.client.pending_split.target_session_id
+
+		new_idx := -1
+		anc_idx := -1
+		for i in 0 ..< app.agent_count {
+			aid := agent_id(&app.agents[i])
+			if aid == sid do new_idx = i
+			if len(tsid) > 0 && aid == tsid do anc_idx = i
+		}
+		if new_idx >= 0 {
+			if anc_idx >= 0 && anc_idx != new_idx {
+				app.active_agent = anc_idx
+			}
+			side: Split_Drop_Side = (dir_s == "left") ? .Left : .Right
+			_ = split_add_session(app, new_idx, side)
+		}
+	}
+	phone_app_tick(app) // phone_app.odin
+	if app.client.pending_tool_tab.pending {
+		app.client.pending_tool_tab.pending = false
+		kind := app.client.pending_tool_tab.kind
+		url := app.client.pending_tool_tab.url
+		nid := app.client.pending_tool_tab.note_id
+		title := app.client.pending_tool_tab.title
+		split_s := app.client.pending_tool_tab.split
+		tsid := app.client.pending_tool_tab.target_session_id
+
+		anc_idx := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
+		if len(tsid) > 0 {
+			if found := find_agent_idx_by_id(app, tsid); found >= 0 {
+				anc_idx = found
+			}
+		}
+		anc_id := (anc_idx >= 0 && anc_idx < app.agent_count) ? strings.clone(agent_id(&app.agents[anc_idx]), context.temp_allocator) : ""
+		gidx := (anc_idx >= 0 && anc_idx < app.agent_count) ? app.agents[anc_idx].group : app.new_chat_group
+		new_idx := -1
+		if kind == "browser" {
+			new_idx = create_browser_session(app, gidx, url)
+			if new_idx >= 0 && len(title) > 0 {
+				tn := min(len(title), len(app.agents[new_idx].title_buf))
+				copy(app.agents[new_idx].title_buf[:tn], title[:tn])
+				app.agents[new_idx].title_len = tn
+			}
+		} else if kind == "note" {
+			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled note", true)
+		}
+		resolved_anc := find_agent_idx_by_id(app, anc_id)
+		if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
+			app.active_agent = resolved_anc
+			side: Split_Drop_Side = (split_s == "left") ? .Left : .Right
+			_ = split_add_session(app, new_idx, side)
+		}
+	}
+}
+
+ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
+	if idx < 0 || idx >= app.agent_count do return nil
+	a := &app.agents[idx]
+	if a.kind != .Terminal || a.wt_pending do return nil
+	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
+		return app.terms[a.term_slot]
+	}
+	if remote_agent_is(a) do return remote_ensure_terminal(app, idx) // remote.odin: attach over the host link
+
+	// Lazy-spawn imported Diri 1.0 TUI session on first click (0 startup PTY explosion, 100% independent of old Diri 1.0!)
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if app.terms[i] == nil {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return nil
+
+	cwd := (a.term_cwd_len > 0) ? string(a.term_cwd_buf[:a.term_cwd_len]) : ""
+	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
+		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
+	}
+	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
+	if len(g_open_cwd) > 0 { // open_handler.odin
+		cwd = g_open_cwd
+		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+	}
+	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
+	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
+
+	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
+		app.terms[slot] = dts
+		a.term_slot = slot
+		return dts
+	}
+	ts := term_session_create(96, 30, app.dark_mode)
+	term_inject_set_owner(ts, agent_id(a), app.client.sock_path) // its agent's Diri tools know this row
+	open_argv_attach(ts)
+	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
+	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
+	if !ok {
+		term_session_destroy(ts)
+		return nil
+	}
+	app.terms[slot] = ts
+	a.term_slot = slot
+	return ts
+}
+
+create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui_Agent_Kind = .Shell) -> int {
+	if app.agent_count >= MAX_AGENTS do return -1
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if app.terms[i] == nil {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return -1
+
+	gidx := group_idx
+	if gidx == -2 {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		} else {
+			gidx = app.new_chat_group
+		}
+	}
+	if gidx >= 0 {
+		if app.group_count > 0 {
+			gidx = clamp(gidx, 0, app.group_count - 1)
+		} else {
+			gidx = -1
+		}
+	}
+
+	base_cwd := ""
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	}
+	want_async_wt := false
+	if len(base_cwd) > 0 {
+		checkout_sync_for_path(&app.checkout, base_cwd)
+		if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+			want_async_wt = true
+		}
+	}
+
+	app.next_term_seq += 1
+
+	if want_async_wt {
+		idx := alloc_agent_at_front(app)
+		if idx < 0 do return -1
+		a := &app.agents[idx]
+		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
+		a^ = Agent_Thread{
+			kind         = .Terminal,
+			term_slot    = -1,
+			browser_slot = -1,
+			note_slot    = -1,
+			term_agent   = agent,
+			wt_pending   = true,
+			is_thinking  = true,
+			group        = gidx,
+			sort_ts      = diri_now_unix(),
+		}
+		cn := min(len(base_cwd), len(a.term_cwd_buf))
+		copy(a.term_cwd_buf[:cn], base_cwd[:cn])
+		a.term_cwd_len = cn
+		gn := min(len(base_cwd), len(a.term_group_path_buf))
+		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
+		a.term_group_path_len = gn
+		id_str := term_row_new_id(a) // term_family_app.odin: stable, also the daemon's id for it
+		title := tui_agent_display_name(agent)
+		tn := min(len(title), len(a.title_buf))
+		copy(a.title_buf[:tn], title[:tn])
+		a.title_len = tn
+		expand_project_if_valid(app, gidx)
+		select_agent(app, idx)
+		dispatch_async_worktree_term(app, id_str, base_cwd)
+		analytics_record_session(.Terminal, agent)
+		return idx
+	}
+
+	ts: ^Term_Session
+	if len(g_dterm_sock) == 0 { // with a daemon, ensure_terminal_spawned below starts it there
+		ts = term_session_create(96, 30, app.dark_mode)
+		open_argv_attach(ts) // open_handler.odin
+		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : base_cwd) {
+			term_session_destroy(ts)
+			return -1
+		}
+		app.terms[slot] = ts
+	}
+
+	idx := alloc_agent_at_front(app)
+	if idx < 0 {
+		term_session_destroy(ts)
+		if ts != nil do app.terms[slot] = nil
+		return -1
+	}
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		kind         = .Terminal,
+		term_slot    = ts != nil ? slot : -1,
+		browser_slot = -1,
+		note_slot    = -1,
+		term_agent   = agent,
+		group        = gidx,
+		sort_ts      = diri_now_unix(),
+	}
+	if len(base_cwd) > 0 {
+		cn := min(len(base_cwd), len(a.term_cwd_buf))
+		copy(a.term_cwd_buf[:cn], base_cwd[:cn])
+		a.term_cwd_len = cn
+		gn := min(len(base_cwd), len(a.term_group_path_buf))
+		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
+		a.term_group_path_len = gn
+	}
+	_ = term_row_new_id(a)
+	title := tui_agent_display_name(agent)
+	tn := min(len(title), len(a.title_buf))
+	copy(a.title_buf[:tn], title[:tn])
+	a.title_len = tn
+
+	if ts == nil && ensure_terminal_spawned(app, idx) == nil {
+		close_session_at(app, idx, false)
+		return -1
+	}
+	expand_project_if_valid(app, gidx)
+	select_agent(app, idx)
+	analytics_record_session(.Terminal, agent)
+	return idx
+}
+
+// Returns true while some terminal's status can still change with no new output (term_pump.odin).
+poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
+	term_parse_frame_begin() // terminal_pty_read.odin
+	defer term_parse_frame_end()
+	for ai in 0 ..< app.agent_count {
+		a := &app.agents[ai]
+		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
+		ts := app_term_for_agent(app, ai)
+		if ts == nil do continue
+		_ = term_poll_row(app, ai, ts)
+		pending |= term_status_pending(ts)
+	}
+	return
+}
+
+// One terminal: its output, status and row facts.
+term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
+	a := &app.agents[ai]
+	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
+	got_output = term_session_poll(ts, app.elapsed_sec)
+
+	a.term_agent = ts.agent_kind
+	a.is_thinking = (ts.status == .Working)
+	a.needs_attention = (ts.status == .Needs_Attention)
+	if ts.status == .Working {
+		a.seen_term_done = false
+		a.has_reply = false
+	} else if ts.status == .Done {
+		if is_agent_visible(app, ai) {
+			a.seen_term_done = true
+			a.has_reply = false
+		} else {
+			a.has_reply = !a.seen_term_done
+		}
+	} else {
+		a.has_reply = false
+	}
+	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
+	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
+	return
+}
+
+select_model_idx :: proc(app: ^App_State, idx: int) {
+	cat := model_catalog_slice()
+	if len(cat) == 0 do return
+	select_model_id(app, cat[clamp(idx, 0, len(cat) - 1)].id)
+}
+
+select_model_id :: proc(app: ^App_State, id: string) {
+	model_select_id(app, id)
+	if app.client.connected {
+		tid := app_active_thread_id(app)
+		if len(tid) > 0 {
+			daemon_client_set_thread_model(&app.client, tid, id)
+		} else {
+			persist_prefs_to_daemon(app)
+		}
+	}
+}
+
+toggle_sidebar_side :: proc(app: ^App_State) {
+	app.sidebar_side = (app.sidebar_side == .Left) ? .Right : .Left
+	app.sidebar_side_sp.target = (app.sidebar_side == .Right) ? 1.0 : 0.0
+	persist_prefs_to_daemon(app)
+}
+
+toggle_sidebar_open :: proc(app: ^App_State) {
+	app.sidebar_open = !app.sidebar_open
+	app.sidebar_open_sp.target = app.sidebar_open ? 1.0 : 0.0
+	if app.sidebar_open {
+		app.sidebar_peeking = false
+		app.peek_sp.target = 0
+	}
+}
+
+toggle_dark_mode :: proc(app: ^App_State) {
+	if themes_toggle_mode(app) do return // custom / auto themes (themes.odin)
+	app.dark_mode = !app.dark_mode
+	persist_prefs_to_daemon(app)
+}
+
+toggle_full_width :: proc(app: ^App_State) {
+	app.full_width = !app.full_width
+	app.full_width_sp.target = app.full_width ? 1.0 : 0.0
+	persist_prefs_to_daemon(app)
+}
+
+// While the sidebar slides, chat text wraps at the narrower (sidebar-open) width, centred in
+// the moving sheet, so it reflows once instead of on every animation frame.
+chat_wrap_sheet :: proc(sheet: Rect, width, height: f32) -> Rect {
+	sp := g_app.sidebar_open_sp
+	if abs(sp.value - sp.target) < 0.001 do return sheet
+	open_w := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, 1.0, g_app.sidebar_side_sp.value).sheet_r.w
+	w := min(sheet.w, open_w)
+	return Rect{sheet.x + (sheet.w - w) * 0.5, sheet.y, w, sheet.h}
+}
+
+// The shared conversation column and the reply indent for the author logo (chat_column.odin).
+chat_column_rect :: proc(sheet: Rect, is_home: bool) -> (col_x, col_w, reply_inset: f32) {
+	if is_home {
+		col_x, col_w = chat_lane_column(sheet.x, sheet.w, CHAT_HOME_COL_MAX, CHAT_COL_MIN, CHAT_COL_MARGIN)
+		return
+	}
+	col_x, col_w = chat_lane_column(sheet.x, sheet.w, CHAT_COL_MAX, CHAT_COL_MIN, CHAT_COL_MARGIN)
+	return col_x, col_w, chat_reply_inset(sheet.x, col_x)
+}
+
+trigger_overlay_entrance :: proc(app: ^App_State) {
+	app.overlay_scale.value = 0.968
+	app.overlay_scale.target = 1.0
+	app.overlay_scale.vel = 0
+}
+
+stop_active_agent :: proc(app: ^App_State) {
+	if !app.client.connected do return
+	tid := app_active_thread_id(app)
+	if len(tid) > 0 {
+		daemon_client_stop_thread(&app.client, tid)
+	}
+}
+
+edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx: int) -> bool {
+	if app == nil || !app.client.has_state || len(thread_id) == 0 do return false
+	ti := store_find_thread(&app.client.state, thread_id)
+	if ti < 0 do return false
+	th := &app.client.state.threads[ti]
+	if qidx < 0 || qidx >= len(th.queued) do return false
+
+	q := &th.queued[qidx]
+	qid := strings.clone(q.id, context.temp_allocator)
+	prompt_copy := strings.clone(q.prompt, context.temp_allocator)
+
+	// Load queued prompt + attachments back into composer cleanly!
+	field_clear(&app.composer_field)
+	_ = field_append_text(&app.composer_field, prompt_copy, true)
+	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
+	composer_clear_attachments(app)
+	for att in q.attachments {
+		_ = composer_add_attachment(app, att)
+	}
+	if app.client.connected && len(qid) > 0 {
+		daemon_client_remove_queued(&app.client, thread_id, qid)
+	}
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	return true
+}
+
+submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
+	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
+	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
+	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
+	composer_quotes_clear()
+	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
+	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
+	if len(prompt) == 0 do prompt = "Review the attached files."
+	launchers_record_use(&app.launchers, "gui:chat")
+	split_draft_note_submit(app)
+	home_draft_note_start(app)
+	if app.client.connected {
+		mid := model_current(app).id
+		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
+		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
+		gidx := app.new_chat_group
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		}
+		base_cwd := ""
+		if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+			base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		}
+		if len(tid) == 0 && len(base_cwd) > 0 {
+			checkout_sync_for_path(&app.checkout, base_cwd)
+			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
+				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
+				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
+				app.auto_scroll_chat = true
+				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
+				composer_clear_attachments(app)
+				field_clear(&app.composer_field)
+				app.beh.focused_id = ID_COMPOSER_INPUT
+				return
+			}
+		}
+
+		cwd := base_cwd
+		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
+		new_tid := ""
+		if len(tid) == 0 && len(mentions) == 0 {
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+		} else if len(tid) == 0 {
+			app.pending_select_newest = true
+			app.pending_split_anc_len = 0
+			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
+				aid := agent_id(&app.agents[app.prev_active_agent])
+				n := min(len(aid), len(app.pending_split_anc_buf))
+				if n > 0 {
+					copy(app.pending_split_anc_buf[:n], aid[:n])
+					app.pending_split_anc_len = n
+				}
+			}
+		} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			// Optimistically light up the 3x3 matrix loader immediately on send!
+			app.agents[app.active_agent].is_thinking = true
+			app.agents[app.active_agent].has_reply = false
+		}
+		// Sending brings the new message into view, queued or not (chat_follow.odin).
+		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
+		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
+		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
+			// already sent by send_instant_start, or held until its worktree exists
+		} else if len(mentions) > 0 {
+			tgt := mentions[0]
+			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
+		} else {
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {})
+		}
+		composer_clear_attachments(app)
+		field_clear(&app.composer_field)
+		mention_popup_close(&app.mention_popup)
+		app.beh.focused_id = ID_COMPOSER_INPUT
+		return
+	}
+
+	// Offline / unit-test in-memory fallback
+	if app.active_agent < 0 {
+		anc := (open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count) ? (app.prev_active_agent + 1) : -1
+		count := min(app.agent_count, MAX_AGENTS - 1)
+		for i := count; i > 0; i -= 1 {
+			app.agents[i] = app.agents[i - 1]
+		}
+		if app.agent_count < MAX_AGENTS {
+			app.agent_count += 1
+		}
+		a := &app.agents[0]
+		a^ = Agent_Thread{
+			group      = app.new_chat_group,
+			filled_dot = true,
+			has_reply  = true,
+		}
+		tn := min(len(prompt), len(a.title_buf))
+		copy(a.title_buf[:tn], prompt[:tn])
+		a.title_len = tn
+		agent_push_custom_msg(a, true, prompt)
+		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+		if split_draft_claim(app, 0) {
+		} else if anc > 0 && anc < app.agent_count {
+			app.active_agent = anc
+			_ = split_add_session(app, 0, .Right)
+		} else {
+			select_agent(app, 0)
+		}
+	} else if app.active_agent < app.agent_count {
+		a := &app.agents[app.active_agent]
+		a.filled_dot = true
+		a.has_reply = true
+		agent_push_custom_msg(a, true, prompt)
+		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+	}
+	field_clear(&app.composer_field)
+	app.beh.focused_id = ID_COMPOSER_INPUT
+}
+
+// ── Sidebar Session & Project Reorder / Close / Context Menu Helpers ─────────
+
+close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
+	if idx < 0 || idx >= app.agent_count do return
+	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
+		close_session_at(app, idx, false)
+		return
+	}
+	record_undo := record_undo && !note_on_close(app, idx) // notes_closed.odin: stays closed; blank ones go to .trash
+	if record_undo {
+		saved := app.agents[idx]
+		saved.is_thinking = false
+		if app.undo_closed_count >= MAX_UNDO_CLOSED {
+			evicted := app.undo_closed[0].agent
+			if evicted.kind == .Terminal && evicted.term_slot >= 0 && evicted.term_slot < MAX_TERM_SESSIONS && app.terms[evicted.term_slot] != nil {
+				term_session_destroy(app.terms[evicted.term_slot])
+				app.terms[evicted.term_slot] = nil
+			} else if evicted.kind == .Browser && evicted.browser_slot >= 0 && evicted.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[evicted.browser_slot] {
+				if app.browsers[evicted.browser_slot].native_slot >= 0 {
+					diri_os_browser_destroy(app.browsers[evicted.browser_slot].native_slot)
+				}
+				app.browsers[evicted.browser_slot] = {}
+				app.browser_used[evicted.browser_slot] = false
+			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
+				note_editor_destroy(&app.notes[evicted.note_slot])
+				app.note_used[evicted.note_slot] = false
+			}
+			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
+				app.undo_closed[i] = app.undo_closed[i + 1]
+			}
+			app.undo_closed_count = MAX_UNDO_CLOSED - 1
+		}
+		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved}
+		app.undo_closed_count += 1
+		app.redo_closed_count = 0
+		dterm_client_mark_closed(app, &saved, true)
+	}
+	if app.client.connected && app.agents[idx].kind == .Chat {
+		tid := agent_id(&app.agents[idx])
+		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
+			tid = app.client.state.threads[idx].id
+		}
+		if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
+		send_instant_forget(&app.client, tid)
+	}
+	if app.active_agent == idx {
+		app.active_agent = -1
+		app_set_active_thread_id(app, "")
+		app.words_sel = {}
+	} else if app.active_agent > idx {
+		app.active_agent -= 1
+	}
+	for i := idx; i < app.agent_count - 1; i += 1 {
+		app.agents[i] = app.agents[i + 1]
+	}
+	app.agent_count -= 1
+	split_on_agent_closed(app, idx)
+}
+
+undo_close_session :: proc(app: ^App_State) -> bool {
+	if app.undo_closed_count <= 0 {
+		if app.client.connected {
+			return daemon_client_restore_closed(&app.client)
+		}
+		return false
+	}
+	app.undo_closed_count -= 1
+	entry := app.undo_closed[app.undo_closed_count]
+	if app.group_count > 0 {
+		entry.agent.group = clamp(entry.agent.group, 0, app.group_count - 1)
+	}
+
+	if entry.agent.kind == .Chat {
+		if tid := agent_id(&entry.agent); len(tid) > 0 {
+			n := min(len(tid), len(app.pending_select_tid_buf))
+			copy(app.pending_select_tid_buf[:n], tid[:n])
+			app.pending_select_tid_len = n
+		}
+		if app.client.connected {
+			daemon_client_restore_closed(&app.client)
+		}
+	}
+
+	ins := clamp(entry.orig_idx, 0, app.agent_count)
+	if app.agent_count < MAX_AGENTS {
+		for i := app.agent_count; i > ins; i -= 1 {
+			app.agents[i] = app.agents[i - 1]
+		}
+		app.agents[ins] = entry.agent
+		app.agent_count += 1
+		dterm_client_mark_closed(app, &app.agents[ins], false)
+		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
+		// Shift split indices above insertion point cleanly
+		for si in 0 ..< MAX_SPLITS {
+			if !app.splits[si].active do continue
+			for pi in 0 ..< app.splits[si].pane_count {
+				if app.splits[si].panes[pi] >= ins {
+					app.splits[si].panes[pi] += 1
+				}
+			}
+		}
+		if app.active_agent >= ins {
+			app.active_agent += 1
+		}
+		select_agent(app, ins)
+	}
+
+	if app.redo_closed_count >= MAX_UNDO_CLOSED {
+		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
+			app.redo_closed[i] = app.redo_closed[i + 1]
+		}
+		app.redo_closed_count = MAX_UNDO_CLOSED - 1
+	}
+	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent}
+	app.redo_closed_count += 1
+	return true
+}
+
+redo_close_session :: proc(app: ^App_State) -> bool {
+	if app.redo_closed_count <= 0 {
+		if app.client.connected {
+			return daemon_client_redo_close(&app.client)
+		}
+		return false
+	}
+	app.redo_closed_count -= 1
+	entry := app.redo_closed[app.redo_closed_count]
+
+	target := -1
+	if tid := agent_id(&entry.agent); len(tid) > 0 {
+		for i in 0 ..< app.agent_count {
+			if agent_id(&app.agents[i]) == tid {
+				target = i
+				break
+			}
+		}
+	}
+	if target < 0 && entry.orig_idx >= 0 && entry.orig_idx < app.agent_count {
+		target = entry.orig_idx
+	}
+	if target < 0 do return false
+
+	// Push back onto undo stack without wiping redo stack!
+	saved := app.agents[target]
+	saved.is_thinking = false
+	if app.undo_closed_count >= MAX_UNDO_CLOSED {
+		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
+			app.undo_closed[i] = app.undo_closed[i + 1]
+		}
+		app.undo_closed_count = MAX_UNDO_CLOSED - 1
+	}
+	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
+	app.undo_closed_count += 1
+	dterm_client_mark_closed(app, &saved, true)
+
+	if app.client.connected && app.agents[target].kind == .Chat {
+		daemon_client_redo_close(&app.client)
+	}
+	if app.active_agent == target {
+		app.active_agent = -1
+		app_set_active_thread_id(app, "")
+		app.words_sel = {}
+	} else if app.active_agent > target {
+		app.active_agent -= 1
+	}
+	for i := target; i < app.agent_count - 1; i += 1 {
+		app.agents[i] = app.agents[i + 1]
+	}
+	app.agent_count -= 1
+	split_on_agent_closed(app, target)
+	return true
+}
+
+// Jump to visible sidebar tab slot (1-based: ⌘1..⌘8, or 9 = last tab!)
+select_sidebar_slot :: proc(app: ^App_State, sg: ^Sidebar_Geom, slot_1_based: int) {
+	items: [192]Sidebar_Hit_Row
+	n := 0
+	for ri in 0 ..< sg.row_count {
+		k := sg.rows[ri].kind
+		if (k == .Agent || k == .Split) && n < len(items) {
+			items[n] = sg.rows[ri]
+			n += 1
+		}
+	}
+	if n == 0 do return
+	idx := (slot_1_based == 9) ? (n - 1) : (slot_1_based - 1)
+	if idx < 0 || idx >= n do return
+	row := items[idx]
+	if row.kind == .Split {
+		sp := &app.splits[row.split_idx]
+		focus_split_pane(app, row.split_idx, clamp(sp.focused, 0, max(0, sp.pane_count - 1)))
+	} else {
+		select_agent(app, row.agent_idx)
+	}
+}
+
+cycle_sidebar_session :: proc(app: ^App_State, sg: ^Sidebar_Geom, dir: int) {
+	items: [192]Sidebar_Hit_Row
+	n := 0
+	cur := -1
+	for ri in 0 ..< sg.row_count {
+		row := sg.rows[ri]
+		if (row.kind == .Agent || row.kind == .Split) && n < len(items) {
+			if row.kind == .Agent && row.agent_idx == app.active_agent {
+				cur = n
+			} else if row.kind == .Split {
+				sp := &app.splits[row.split_idx]
+				for pi in 0 ..< sp.pane_count {
+					if sp.panes[pi] == app.active_agent {
+						cur = n
+						break
+					}
+				}
+			}
+			items[n] = row
+			n += 1
+		}
+	}
+	if n == 0 do return
+	next := (cur < 0) ? (dir > 0 ? 0 : n - 1) : ((cur + dir + n) % n)
+	row := items[next]
+	if row.kind == .Split {
+		sp := &app.splits[row.split_idx]
+		focus_split_pane(app, row.split_idx, clamp(sp.focused, 0, max(0, sp.pane_count - 1)))
+	} else {
+		select_agent(app, row.agent_idx)
+	}
+	sidebar_reveal(app, app.active_agent)
+}
+
+stop_session_at :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= app.agent_count do return
+	if app.client.connected {
+		tid := agent_id(&app.agents[idx])
+		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
+			tid = app.client.state.threads[idx].id
+		}
+		if len(tid) > 0 do daemon_client_stop_thread(&app.client, tid)
+	}
+	app.agents[idx].is_thinking = false
+}
+
+reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) -> int {
+	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return src_idx
+	moved := app.agents[src_idx]
+	moved.group = app.agents[dst_idx].group
+	if moved.kind == .Terminal {
+		if moved.group >= 0 && moved.group < app.group_count && app.groups[moved.group].path_len > 0 {
+			gp := string(app.groups[moved.group].path_buf[:app.groups[moved.group].path_len])
+			gn := min(len(gp), len(moved.term_group_path_buf))
+			copy(moved.term_group_path_buf[:gn], gp[:gn])
+			moved.term_group_path_len = gn
+		} else {
+			moved.term_group_path_len = 0
+		}
+	}
+	was_active := (app.active_agent == src_idx)
+	active_before := app.active_agent
+
+	for i := src_idx; i < app.agent_count - 1; i += 1 {
+		app.agents[i] = app.agents[i + 1]
+	}
+	new_di := (src_idx < dst_idx) ? (dst_idx - 1) : dst_idx
+	ins := after ? (new_di + 1) : new_di
+	ins = clamp(ins, 0, app.agent_count - 1)
+	for i := app.agent_count - 1; i > ins; i -= 1 {
+		app.agents[i] = app.agents[i - 1]
+	}
+	app.agents[ins] = moved
+
+	if was_active {
+		app.active_agent = ins
+	} else if active_before >= 0 {
+		a_idx := (active_before > src_idx) ? (active_before - 1) : active_before
+		if a_idx >= ins {
+			a_idx += 1
+		}
+		app.active_agent = a_idx
+	}
+	split_on_agent_reordered(app, src_idx, ins)
+	return ins
+}
+
+reorder_session_to :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) {
+	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return
+	if app.client.connected {
+		src_id := agent_id(&app.agents[src_idx])
+		dst_id := agent_id(&app.agents[dst_idx])
+		if len(src_id) == 0 && app.client.has_state && src_idx < len(app.client.state.threads) {
+			src_id = app.client.state.threads[src_idx].id
+		}
+		if len(dst_id) == 0 && app.client.has_state && dst_idx < len(app.client.state.threads) {
+			dst_id = app.client.state.threads[dst_idx].id
+		}
+		if len(src_id) > 0 && len(dst_id) > 0 {
+			daemon_client_reorder_thread(&app.client, src_id, dst_id, after)
+		}
+	}
+	_ = reorder_session_local(app, src_idx, dst_idx, after)
+}
+
+find_sibling_session :: proc(app: ^App_State, idx, dir: int) -> int {
+	if idx < 0 || idx >= app.agent_count do return -1
+	grp := app.agents[idx].group
+	pin := app.agents[idx].pinned
+	arch := app.agents[idx].archived
+	if dir < 0 {
+		for i := idx - 1; i >= 0; i -= 1 {
+			if app.agents[i].group == grp && app.agents[i].pinned == pin && app.agents[i].archived == arch do return i
+		}
+	} else {
+		for i := idx + 1; i < app.agent_count; i += 1 {
+			if app.agents[i].group == grp && app.agents[i].pinned == pin && app.agents[i].archived == arch do return i
+		}
+	}
+	return -1
+}
+
+move_session_in_project :: proc(app: ^App_State, idx, dir: int) {
+	sib := find_sibling_session(app, idx, dir)
+	if sib >= 0 {
+		reorder_session_to(app, idx, sib, dir > 0)
+	}
+}
+
+reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
+	if from_idx < 0 || from_idx >= app.group_count || to_idx < 0 || to_idx >= app.group_count || from_idx == to_idx do return
+	moved := app.groups[from_idx]
+	if from_idx < to_idx {
+		for i in from_idx ..< to_idx {
+			app.groups[i] = app.groups[i + 1]
+		}
+	} else {
+		for i := from_idx; i > to_idx; i -= 1 {
+			app.groups[i] = app.groups[i - 1]
+		}
+	}
+	app.groups[to_idx] = moved
+	for i in 0 ..< app.agent_count {
+		g := app.agents[i].group
+		if g == from_idx {
+			app.agents[i].group = to_idx
+		} else if from_idx < to_idx && g > from_idx && g <= to_idx {
+			app.agents[i].group = g - 1
+		} else if from_idx > to_idx && g >= to_idx && g < from_idx {
+			app.agents[i].group = g + 1
+		}
+	}
+}
+
+reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
+	if from_idx < 0 || from_idx >= app.group_count || to_idx < 0 || to_idx >= app.group_count || from_idx == to_idx do return
+	if app.client.connected {
+		daemon_client_reorder_group(&app.client, from_idx, to_idx)
+	}
+	reorder_project_group_local(app, from_idx, to_idx)
+}
+
+toggle_pin_session :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= app.agent_count do return
+	a := &app.agents[idx]
+	a.pinned = !a.pinned
+	if a.pinned do a.archived = false
+	if app.client.connected && a.kind == .Chat {
+		tid := agent_id(a)
+		if len(tid) > 0 {
+			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
+		}
+	}
+}
+
+toggle_archive_session :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= app.agent_count do return
+	a := &app.agents[idx]
+	a.archived = !a.archived
+	if a.archived {
+		a.pinned = false
+		if si, pi := find_split_for_agent(app, idx); si >= 0 {
+			split_remove_pane(app, si, pi)
+		}
+		if app.active_agent == idx {
+			app.active_agent = -1
+			app_set_active_thread_id(app, "")
+			app.words_sel = {}
+		}
+	}
+	if app.client.connected && a.kind == .Chat {
+		tid := agent_id(a)
+		if len(tid) > 0 {
+			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
+		}
+	}
+}
+
+close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
+	if gidx < 0 || gidx >= app.group_count do return 0
+	next := sbc_next_without_group(app, gidx)
+	defer sbc_land(app, &next)
+	if app.client.connected {
+		daemon_client_close_group_threads(&app.client, gidx)
+	}
+	closed := 0
+	i := 0
+	for i < app.agent_count {
+		if app.agents[i].group == gidx && !app.agents[i].archived {
+			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
+				term_session_destroy(app.terms[app.agents[i].term_slot])
+				app.terms[app.agents[i].term_slot] = nil
+			}
+			if app.active_agent == i {
+				app.active_agent = -1
+				app_set_active_thread_id(app, "")
+				app.words_sel = {}
+			} else if app.active_agent > i {
+				app.active_agent -= 1
+			}
+			for j := i; j < app.agent_count - 1; j += 1 {
+				app.agents[j] = app.agents[j + 1]
+			}
+			app.agent_count -= 1
+			split_on_agent_closed(app, i)
+			closed += 1
+		} else {
+			i += 1
+		}
+	}
+	return closed
+}
+
+remove_project_group :: proc(app: ^App_State, gidx: int) {
+	if gidx < 0 || gidx >= app.group_count do return
+	next := sbc_next_without_group(app, gidx)
+	defer sbc_land(app, &next)
+	if app.client.connected {
+		daemon_client_delete_group(&app.client, gidx)
+	}
+	i := 0
+	for i < app.agent_count {
+		if app.agents[i].group == gidx {
+			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
+				term_session_destroy(app.terms[app.agents[i].term_slot])
+				app.terms[app.agents[i].term_slot] = nil
+			}
+			if app.active_agent == i {
+				app.active_agent = -1
+				app_set_active_thread_id(app, "")
+				app.words_sel = {}
+			} else if app.active_agent > i {
+				app.active_agent -= 1
+			}
+			for j := i; j < app.agent_count - 1; j += 1 {
+				app.agents[j] = app.agents[j + 1]
+			}
+			app.agent_count -= 1
+			split_on_agent_closed(app, i)
+		} else {
+			if app.agents[i].group > gidx {
+				app.agents[i].group -= 1
+			}
+			i += 1
+		}
+	}
+	for j := gidx; j < app.group_count - 1; j += 1 {
+		app.groups[j] = app.groups[j + 1]
+	}
+	app.group_count -= 1
+}
+
+build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
+	n := 0
+	switch app.ctx_menu.target_kind {
+	case .None:
+		return 0
+	case .Message:
+		return msg_actions_ctx_items(app, out)
+	case .Agent:
+		idx := app.ctx_menu.target_idx
+		if idx < 0 || idx >= app.agent_count do return 0
+		if sbsel_ctx_items(app, out, &n) do return n // sidebar_select.odin: a row inside a multi-selection
+		a := &app.agents[idx]
+		if a.is_thinking {
+			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false}
+			n += 1
+		}
+		if status_can_mark_unread(app, idx) {
+			out[n] = Ctx_Menu_Item{.Mark_Unread, tr(app.locale, .Ctx_Mark_Unread), false}
+			n += 1
+		}
+		if !a.archived {
+			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false}
+			n += 1
+		}
+		if len(agent_id(a)) > 0 {
+			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false}
+			n += 1
+		}
+		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
+		sbg_ctx_items(app, idx, out, &n)
+		if si, _ := find_split_for_agent(app, idx); si >= 0 {
+			out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false}
+			n += 1
+		}
+		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, .Ctx_Close_Session), true}
+		n += 1
+	case .Group:
+		gidx := app.ctx_menu.target_idx
+		if gidx < 0 || gidx >= app.group_count do return 0
+		out[n] = Ctx_Menu_Item{.New_Session, tr(app.locale, .Ctx_New_Session), false}
+		n += 1
+		out[n] = Ctx_Menu_Item{.New_Terminal, tr(app.locale, .Ctx_New_Terminal), false}
+		n += 1
+		if gidx > 0 {
+			out[n] = Ctx_Menu_Item{.Move_Up, tr(app.locale, .Ctx_Move_Up), false}
+			n += 1
+		}
+		if gidx < app.group_count - 1 {
+			out[n] = Ctx_Menu_Item{.Move_Down, tr(app.locale, .Ctx_Move_Down), false}
+			n += 1
+		}
+		has_sessions := false
+		for i in 0 ..< app.agent_count {
+			if app.agents[i].group == gidx && !app.agents[i].archived {
+				has_sessions = true
+				break
+			}
+		}
+		if has_sessions {
+			out[n] = Ctx_Menu_Item{.Close_All_Sessions, tr(app.locale, .Ctx_Close_All_Sessions), true}
+			n += 1
+		}
+		if sbo_group_is_ordered(app, gidx) {
+			out[n] = Ctx_Menu_Item{.Sort_By_Latest, SBO_RESET_LABEL[app.locale], false}
+			n += 1
+		}
+		if app.group_count > 1 {
+			out[n] = Ctx_Menu_Item{.Remove_Project, tr(app.locale, .Ctx_Remove_Project), true}
+			n += 1
+		}
+	}
+	return n
+}
+
+execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
+	if app.ctx_menu.target_kind == .Agent && sbsel_ctx_run(app, act) { // sidebar_select.odin: bulk menu
+		app.ctx_menu.target_kind = .None
+		return
+	}
+	switch act {
+	case .New_Session:
+		if app.ctx_menu.target_kind == .Group {
+			start_new_chat_home(app, app.ctx_menu.target_idx)
+		}
+	case .New_Terminal:
+		if app.ctx_menu.target_kind == .Group {
+			_ = create_terminal_session(app, app.ctx_menu.target_idx, .Shell)
+		}
+	case .Pin_Session:
+		if app.ctx_menu.target_kind == .Agent {
+			toggle_pin_session(app, app.ctx_menu.target_idx)
+		}
+	case .Archive_Session: // folded into Settle (sidebar_g.odin)
+		if app.ctx_menu.target_kind == .Agent {
+			sbg_ctx_settle(app, app.ctx_menu.target_idx)
+		}
+	case .Move_Up:
+		if app.ctx_menu.target_kind == .Agent {
+			move_session_in_project(app, app.ctx_menu.target_idx, -1)
+		} else if app.ctx_menu.target_kind == .Group {
+			reorder_project_group(app, app.ctx_menu.target_idx, app.ctx_menu.target_idx - 1)
+		}
+	case .Move_Down:
+		if app.ctx_menu.target_kind == .Agent {
+			move_session_in_project(app, app.ctx_menu.target_idx, 1)
+		} else if app.ctx_menu.target_kind == .Group {
+			reorder_project_group(app, app.ctx_menu.target_idx, app.ctx_menu.target_idx + 1)
+		}
+	case .Mark_Unread:
+		if app.ctx_menu.target_kind == .Agent {
+			status_mark_unread(app, app.ctx_menu.target_idx)
+		}
+	case .Rename_Session:
+		if app.ctx_menu.target_kind == .Agent do _ = rename_start(app, app.ctx_menu.target_idx)
+	case .Snooze_Session:
+		if app.ctx_menu.target_kind == .Agent do sbg_ctx_snooze(app, app.ctx_menu.target_idx)
+	case .Settle_Session:
+		if app.ctx_menu.target_kind == .Agent do sbg_ctx_settle(app, app.ctx_menu.target_idx)
+	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
+		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
+	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
+	case .Sort_By_Latest:
+		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
+	case .Stop_Run:
+		if app.ctx_menu.target_kind == .Agent {
+			stop_session_at(app, app.ctx_menu.target_idx)
+		}
+	case .Unsplit_Pane:
+		if app.ctx_menu.target_kind == .Agent {
+			if si, pi := find_split_for_agent(app, app.ctx_menu.target_idx); si >= 0 {
+				split_remove_pane(app, si, pi)
+			}
+		}
+	case .Close_Session:
+		if app.ctx_menu.target_kind == .Agent {
+			sbc_close_one(app, app.ctx_menu.target_idx)
+		}
+	case .Close_All_Sessions:
+		if app.ctx_menu.target_kind == .Group {
+			if app.sbc.confirm {
+				sbc_ask_group(app, app.ctx_menu.target_idx)
+			} else {
+				_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
+			}
+		}
+	case .Remove_Project:
+		if app.ctx_menu.target_kind == .Group {
+			remove_project_group(app, app.ctx_menu.target_idx)
+		}
+	}
+	app.ctx_menu.target_kind = .None
+}
+
+build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if agents_page_active(app) do return agents_page_entries(app, query, out)
+	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
+	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
+	n := 0
+	actions := [10]struct {
+		kind: Cmd_Item_Kind,
+		key:  Str_Id,
+		sc:   string,
+	}{
+		{.New_Chat, .Cmd_New_Chat, "⌘T"},
+		{.Open_Folder, .Cmd_Open_Folder, "⌘P"},
+		{.New_Terminal, .Cmd_New_Terminal, "⌘J"},
+		{.New_Browser, .Launch_Browser, "⌘⇧B"},
+		{.New_Note, .Launch_Notes, "⌘⇧N"},
+		{.Toggle_Theme, .Cmd_Toggle_Theme, "⌘⇧L"},
+		{.Flip_Sidebar, .Cmd_Flip_Sidebar, "⌘\\"},
+		{.Open_Settings, .Cmd_Open_Settings, "⌘,"},
+		{.Import_Diri1, .Cmd_Import_Diri1, ""},
+		{.Open_Onboarding, .Cmd_Welcome_Import, ""},
+	}
+	for act in actions {
+		if act.kind == .New_Browser && !HAS_BROWSER do continue
+		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
+		lbl := tr(app.locale, act.key)
+		if contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = key_label(act.sc)}
+			n += 1
+		}
+	}
+	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = key_label("⌘R")}
+		n += 1
+	}
+	n = remote_cmd_append(app, query, out, n)
+	n = agents_cmd_append(app, query, out, n)
+	n = sched_cmd_append(app, query, out, n)
+	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
+		n += 1
+	}
+	if lbl := "Read replies aloud"; HAS_VOICE && contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
+		n += 1
+	}
+	// Installed TUI agents first (MRU-ordered!), then uninstalled ones!
+	inst_tuis: [8]Launcher_Item
+	more_tuis: [8]Launcher_Item
+	inst_n, more_n := launchers_build_tui_lists(&app.launchers, &inst_tuis, &more_tuis)
+	for i in 0 ..< inst_n {
+		lbl := fmt.tprintf("%s (terminal)", inst_tuis[i].label)
+		if contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Launch_Tui, agent_idx = -1, tui_agent = inst_tuis[i].tui_agent, label = lbl}
+			n += 1
+		}
+	}
+	for i in 0 ..< more_n {
+		lbl := fmt.tprintf("%s (terminal)", more_tuis[i].label)
+		if contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Launch_Tui, agent_idx = -1, tui_agent = more_tuis[i].tui_agent, label = lbl}
+			n += 1
+		}
+	}
+	search_room := search_palette_reserved(query)
+	for i in 0 ..< app.agent_count {
+		lbl := agent_title(&app.agents[i], app.locale)
+		if contains_ci(lbl, query) && n < len(out) - search_room {
+			out[n] = Cmd_Entry{kind = .Select_Agent, agent_idx = i, label = lbl}
+			n += 1
+		}
+	}
+	n = notes_closed_palette_append(query, out, n, search_room)
+	return search_palette_append_entries(app, query, out, n)
+}
+
+execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Rect, open_in_split: bool = false) {
+	switch entry.kind {
+	case .Rename_Session:
+		_ = rename_start(app, app.active_agent)
+	case .New_Chat:
+		start_new_chat_home(app)
+	case .New_Terminal:
+		execute_launcher_item(app, Launcher_Item{kind = .Terminal, id = "tool:terminal"}, -2, open_in_split)
+	case .New_Browser:
+		execute_launcher_item(app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, open_in_split)
+	case .New_Note:
+		execute_launcher_item(app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, open_in_split)
+	case .Launch_Tui:
+		id := ""
+		for sp in TUI_CLI_SPECS {
+			if sp.agent == entry.tui_agent {
+				id = sp.id
+				break
+			}
+		}
+		execute_launcher_item(app, Launcher_Item{kind = .Tui_Agent, tui_agent = entry.tui_agent, id = id}, -2, open_in_split)
+	case .Toggle_Theme:
+		toggle_dark_mode(app)
+	case .Flip_Sidebar:
+		toggle_sidebar_side(app)
+	case .Open_Settings:
+		if behavior_open_overlay(&app.beh, Overlay_Layer{
+			id = ID_SETTINGS_DIALOG, kind = .Modal,
+			bounds = dlg_r, trigger_bounds = settings_r,
+			trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
+			trap_focus = true,
+		}) {
+			trigger_overlay_entrance(app)
+		}
+	case .Restart_Update:
+		update_note_restart()
+	case .Open_Onboarding:
+		welcome_open(app, true)
+	case .Import_Diri1:
+		trigger_bg_diri1_migration()
+	case .Toggle_Full_Width:
+		toggle_full_width(app)
+	case .Select_Agent:
+		select_agent(app, entry.agent_idx)
+	case .Open_Message:
+		search_open_message(app, entry.search_idx)
+	case .Resume_Session:
+		search_resume_session(app, entry.search_idx)
+	case .Open_Folder:
+		folder_palette_enter(app, false)
+	case .Folder_Path:
+		folder_palette_execute(app, entry)
+	case .Toggle_Auto_Speak:
+		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
+	case .Connect_Host:
+		remote_palette_enter(app)
+	case .Host_Item:
+		remote_palette_execute(app, entry)
+	case .Add_Agent:
+		agents_page_enter(app)
+	case .Agent_Item:
+		agents_page_execute(app, entry)
+	case .Open_Closed_Note:
+		notes_reopen_closed(app, entry.search_idx)
+	case .Schedule:
+		sched_cmd_execute(app, entry)
+	}
+}
+
+// Nested Settings Select dropdown helpers (supports up to 6 options + keyboard roving + Esc LIFO!)
+settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[6]string) -> (count: int, cur_idx: int) {
+	switch kind {
+	case .None:
+		return 0, 0
+	case .Sidebar_Side:
+		out[0] = tr(loc, .Side_Left)
+		out[1] = tr(loc, .Side_Right)
+		return 2, g_app.sidebar_side == .Right ? 1 : 0
+	case .Language:
+		out[0] = tr(loc, .Lang_EN)
+		out[1] = tr(loc, .Lang_ES)
+		out[2] = tr(loc, .Lang_ZH)
+		return 3, int(g_app.locale)
+	case .Followup_Mode:
+		out[0] = tr(loc, .Followup_Queue)
+		out[1] = tr(loc, .Followup_Steer)
+		return 2, g_app.followup_mode == .Steer ? 1 : 0
+	case .Theme:
+		out[0] = tr(loc, .Theme_Light)
+		out[1] = tr(loc, .Theme_Dark)
+		out[2] = te_tr(loc, .Auto)
+		return 3, themes_mode_index(&g_app)
+	case .Palette:
+		out[0] = tr(loc, .Preset_Neutral)
+		out[1] = tr(loc, .Preset_Rose_Pine)
+		out[2] = tr(loc, .Preset_Catppuccin)
+		out[3] = tr(loc, .Preset_Tokyo_Night)
+		out[4] = tr(loc, .Preset_Nord)
+		out[5] = tr(loc, .Preset_Gruvbox)
+		return 6, int(g_app.theme_preset)
+	case .Surface_Tint:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.tint_surfaces ? 0 : 1
+	case .Density:
+		out[0] = tr(loc, .Density_Default)
+		out[1] = tr(loc, .Density_Compact)
+		return 2, g_app.size_tier == .Compact ? 1 : 0
+	case .Working_Mark:
+		for p in Mark_Pattern do out[int(p)] = mark_pattern_name(p, loc)
+		return len(Mark_Pattern), int(g_mark_pattern)
+	case .Alerts:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.alerts_on ? 0 : 1
+	case .Sounds:
+		out[0] = tr(loc, .Val_Subtle)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.sounds_on ? 0 : 1
+	case .Auto_Speak:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.voice.auto_speak_enabled ? 0 : 1
+	case .Share_Usage:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, analytics_sharing_on() ? 0 : 1
+	case .New_Session:
+		out[0] = tr(loc, .New_Session_Chat)
+		out[1] = tr(loc, .New_Session_Terminal)
+		return 2, g_app.start_in_terminal ? 1 : 0
+	case .New_Chat_Perm:
+		return perm_default_options(&g_app, out) // approvals_ui.odin
+	case .Open_At_Login:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, login_switch_is_on() ? 0 : 1
+	case .Confirm_Close:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.sbc.confirm ? 0 : 1
+	}
+	return 0, 0
+}
+
+apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: int) {
+	switch kind {
+	case .None:
+	case .Sidebar_Side:
+		want := (idx == 1) ? Sidebar_Side.Right : Sidebar_Side.Left
+		if want != app.sidebar_side do toggle_sidebar_side(app)
+	case .Language:
+		if idx >= 0 && idx < 3 do app.locale = Locale(idx)
+	case .Followup_Mode:
+		app.followup_mode = (idx == 1) ? .Steer : .Queue
+	case .Theme:
+		themes_set_mode_index(app, idx)
+	case .Palette:
+		if idx >= 0 && idx < 6 do themes_select_builtin(app, Theme_Preset(idx))
+	case .Surface_Tint:
+		app.tint_surfaces = (idx == 0)
+	case .Density:
+		app.size_tier = (idx == 1) ? .Compact : .Default
+	case .Working_Mark:
+		if idx >= 0 && idx < len(Mark_Pattern) do g_mark_pattern = Mark_Pattern(idx)
+	case .Alerts:
+		app.alerts_on = (idx == 0)
+	case .Sounds:
+		app.sounds_on = (idx == 0)
+	case .Auto_Speak:
+		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
+	case .Share_Usage:
+		analytics_set_sharing(idx == 0)
+		crash_sharing_changed(idx == 0) // crash_reports.odin
+		return // analytics.json, not daemon prefs
+	case .New_Session:
+		app.start_in_terminal = idx == 1
+	case .New_Chat_Perm:
+		perm_default_apply(app, idx) // approvals_ui.odin
+		return // daemon state, not prefs
+	case .Open_At_Login:
+		login_row_toggle() // macOS's state, not prefs
+		return
+	case .Confirm_Close:
+		app.sbc.confirm = idx == 0
+	}
+	persist_prefs_to_daemon(app)
+}
+
+Sidebar_Item_Kind :: enum {
+	Search,
+	New_Chat,
+	Agent,
+	Split,
+	Draft, // home_drafts.odin: a project's "New session" row (agent_idx = draft index)
+}
+
+Sidebar_Hit_Row :: struct {
+	kind:      Sidebar_Item_Kind,
+	agent_idx: int,
+	split_idx: int,
+	r:         Rect,
+}
+
+Sidebar_Geom :: struct {
+	bounds:       Rect,
+	list_vp_r:    Rect,
+	rows:         [192]Sidebar_Hit_Row,
+	row_close_r:  [192]Rect,
+	row_count:    int,
+	group_hdr_r:  [MAX_GROUPS]Rect,
+	group_plus_r: [MAX_GROUPS]Rect,
+	group_lbl_y:    [MAX_GROUPS]f32,
+	group_end_y:    [MAX_GROUPS]f32,
+	group_count:    int,
+	archived_hdr_r: Rect,
+	archived_count: int,
+	footer_r:       Rect,
+	usage_r:      Rect,
+	settings_r:   Rect,
+	content_h:    f32,
+	sbg:          Sbg_Geom, // sidebar_g.odin
+	update_r:     Rect, // update_ready.odin: "Update ready", only once one is staged
+}
+
+// Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
+compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, box_y, box_h: f32, clip_r: Rect) -> Sidebar_Geom {
+	sg: Sidebar_Geom
+	sg.bounds = Rect{content_x, box_y, full_w, box_h}
+	if clip_r.w < 1.0 do return sg
+
+	sm := size_metrics(app.size_tier)
+	pad_x: f32 = 12.0
+	inner_x := content_x + pad_x
+	inner_w := max(80.0, full_w - pad_x * 2)
+
+	footer_h: f32 = 46.0
+	sg.footer_r = Rect{content_x, box_y + box_h - footer_h, full_w, footer_h}
+	btn_sz: f32 = 28.0
+	fy := sg.footer_r.y + (footer_h - btn_sz) * 0.5
+	sg.settings_r = Rect{inner_x + inner_w - btn_sz, fy, btn_sz, btn_sz}
+	sg.usage_r = Rect{inner_x, fy, max(60.0, sg.settings_r.x - inner_x - 8.0), btn_sz}
+	update_note_layout(&sg, app.locale) // update_ready.odin
+
+	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - update_note_list_inset())}
+
+	y := top_y - app.sidebar_scroll.offset
+	row_h := sm.row_h
+	row_step := row_h + 2.0
+
+	sg.rows[sg.row_count] = Sidebar_Hit_Row{.Search, -1, -1, Rect{inner_x, y, inner_w, row_h}}
+	sg.row_count += 1
+	y += row_step
+
+	sg.rows[sg.row_count] = Sidebar_Hit_Row{.New_Chat, -1, -1, Rect{inner_x, y, inner_w, row_h}}
+	sg.row_count += 1
+	y += row_step + 10.0
+
+	// Scope row, pinned rows, project folders and the Snoozed / Settled / Archived shelves (sidebar_g.odin)
+	y = sbg_layout(app, &sg, inner_x, inner_w, y, top_y, row_h, row_step)
+
+	sg.content_h = (y + app.sidebar_scroll.offset) - top_y
+	return sg
+}
+
+sidebar_find_agent_rect :: proc(sg: ^Sidebar_Geom, agent_idx: int) -> (Rect, bool) {
+	for ri in 0 ..< sg.row_count {
+		if (sg.rows[ri].kind == .Agent || sg.rows[ri].kind == .Split) && sg.rows[ri].agent_idx == agent_idx { // split pill: its first session
+			return sg.rows[ri].r, true
+		}
+	}
+	return {}, false
+}
+
+draw_sidebar_agent_row :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	a: ^Agent_Thread,
+	sel: bool,
+	row_hov: bool,
+	lifted: f32,
+	app: ^App_State,
+	th: ^Theme,
+	sm: Size_Metrics,
+	mx, my: f32,
+) -> bool {
+	anim := false
+	rad := r.h * 0.5
+	if lifted > 0.01 {
+		// Dia-style lifted floating pill: soft shadow + elevated glass fill + crisp border!
+		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
+		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
+		surf := surface_color(th, 3)
+		fill := Color{
+			th.active_fill[0] + (surf[0] - th.active_fill[0]) * lifted,
+			th.active_fill[1] + (surf[1] - th.active_fill[1]) * lifted,
+			th.active_fill[2] + (surf[2] - th.active_fill[2]) * lifted,
+			th.active_fill[3] + (surf[3] - th.active_fill[3]) * lifted,
+		}
+		bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lifted}
+		draw_rect(dl, r, fill, rad, bdr, 1.0)
+	} else if sel {
+		draw_rect(dl, r, th.active_fill, rad)
+	}
+
+	icon_cx := r.x + 16.0
+	mid_y := r.y + r.h * 0.5
+	a_txt_x := r.x + 12.0
+	// One leading slot: the unified status indicator wins; identity icons only show when idle.
+	if status := resolve_agent_status(a); status != .Idle {
+		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
+		a_txt_x = r.x + 30.0
+	} else if a.kind == .Browser {
+		draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+		a_txt_x = r.x + 30.0
+	} else if a.kind == .Note {
+		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
+		a_txt_x = r.x + 30.0
+	} else if a.kind == .Diff {
+		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
+		a_txt_x = r.x + 30.0
+	} else if a.kind == .Terminal {
+		lid := tui_agent_logo_id(a.term_agent)
+		if lid >= 0 {
+			draw_agent_logo(dl, lid, icon_cx, mid_y, 12.5, agent_logo_tint(lid, th))
+		} else {
+			draw_terminal_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
+		}
+		a_txt_x = r.x + 30.0
+	}
+
+	show_close := row_hov || lifted > 0.15
+	show_pin := a.pinned && !show_close
+	right_pad: f32 = show_close ? 28.0 : (show_pin ? 26.0 : 12.0)
+	// Relative age ("3m", "2h", discovery.odin) from the thread's real updated_at; hover swaps it for the close button.
+	age_buf: [16]u8
+	age := (!show_close && !show_pin) ? format_relative_age(age_buf[:], diri_now_unix(), a.sort_ts) : ""
+	age_pt := sm.cap_pt - 1.0
+	if len(age) > 0 do right_pad = 14.0 + age_pt * 2.4 + 6.0 // fixed column: no per-row text measuring
+	a_txt_max := max(0, (r.x + r.w - right_pad) - a_txt_x)
+	txt_col := (sel || lifted > 0.01) ? th.text : (a.archived ? th.text_muted : th.text_secondary)
+	draw_text_ellipsized(dl, agent_title(a, app.locale), a_txt_x, r, a_txt_max, sm.body_pt - 0.5, txt_col, .Regular)
+	if len(age) > 0 {
+		age_col := th.text_muted
+		age_col[3] *= 0.8
+		draw_text_right(dl, age, r, 14.0, age_pt, age_col, .Regular)
+	}
+
+	if show_pin {
+		pin_col := th.text_muted
+		pin_col[3] *= 0.72
+		draw_ui_icon(dl, .Pin_02, r.x + r.w - 14.0, mid_y, 11.5, pin_col)
+	} else if show_close {
+		cr := Rect{r.x + r.w - 24.0, r.y + (r.h - 20.0) * 0.5, 20.0, 20.0}
+		c_hov := row_hov && lifted < 0.05 && rect_contains(cr, mx, my)
+		if c_hov do draw_rect(dl, cr, th.active_fill, 10.0)
+		ic := c_hov ? th.text : th.text_muted
+		if lifted > 0.15 && !row_hov {
+			ic[3] *= clamp(lifted, 0.0, 1.0)
+		}
+		draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, ic)
+	}
+	return anim
+}
+
+drag_edge_autoscroll_velocity :: proc(vp: Rect, cursor_y: f32, edge_zone: f32 = 46.0) -> f32 {
+	if vp.h <= 10.0 || edge_zone <= 1.0 do return 0.0
+	zone := min(edge_zone, vp.h * 0.35)
+	if cursor_y < vp.y + zone {
+		t := clamp((vp.y + zone - cursor_y) / zone, 0.0, 1.35)
+		return -(90.0 + 420.0 * t * t)
+	}
+	if cursor_y > vp.y + vp.h - zone {
+		t := clamp((cursor_y - (vp.y + vp.h - zone)) / zone, 0.0, 1.35)
+		return 90.0 + 420.0 * t * t
+	}
+	return 0.0
+}
+
+sidebar_drag_update_position :: proc(
+	app: ^App_State,
+	sg: ^Sidebar_Geom,
+	lay: Shell_Layout,
+	peek_r: Rect,
+	height: f32,
+	px, py: f32,
+) {
+	app.sb_drag.cur_x = app.sb_drag.base_x + rubber_band_offset(px - app.sb_drag.start_x, 8.0)
+	raw_y := py - app.sb_drag.grab_dy
+
+	if app.sb_drag.kind == .Agent {
+		sbg_drag_follow(app, sg, raw_y)
+		if sbo_drag(app, sg) { // sidebar_order.odin: the others made room
+			sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+		}
+	} else if app.sb_drag.kind == .Group && sg.group_count > 0 {
+		min_y := sg.group_lbl_y[0]
+		max_y := max(min_y, sg.group_end_y[sg.group_count - 1] - app.sb_drag.block_h)
+		app.sb_drag.cur_y = rubber_band_axis(raw_y, min_y, max_y, 0.22)
+
+		for _ in 0 ..< MAX_GROUPS {
+			swapped := false
+			si := app.sb_drag.src_idx
+			if si > 0 {
+				prev := si - 1
+				prev_mid := (sg.group_lbl_y[prev] + sg.group_end_y[prev]) * 0.5
+				if app.sb_drag.cur_y < prev_mid {
+					prev_old_y := sg.group_lbl_y[prev]
+					reorder_project_group_local(app, si, prev)
+					app.sb_drag.src_idx = prev
+					sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+					app.groups[prev + 1].y_off_sp.value += prev_old_y - sg.group_lbl_y[prev + 1]
+					app.groups[prev + 1].y_off_sp.target = 0
+					swapped = true
+				}
+			}
+			if !swapped && si < sg.group_count - 1 {
+				next := si + 1
+				next_mid := (sg.group_lbl_y[next] + sg.group_end_y[next]) * 0.5
+				if app.sb_drag.cur_y + app.sb_drag.block_h > next_mid {
+					next_old_y := sg.group_lbl_y[next]
+					reorder_project_group_local(app, si, next)
+					app.sb_drag.src_idx = next
+					sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+					app.groups[next - 1].y_off_sp.value += next_old_y - sg.group_lbl_y[next - 1]
+					app.groups[next - 1].y_off_sp.target = 0
+					swapped = true
+				}
+			}
+			if !swapped do break
+		}
+	}
+}
+
+// Reusable renderer for BOTH pinned sidebar AND floating hover-peek card!
+draw_sidebar_contents :: proc(
+	dl: ^Draw_List,
+	sg: ^Sidebar_Geom,
+	app: ^App_State,
+	th: ^Theme,
+	sm: Size_Metrics,
+	mx, my: f32,
+	blocked: bool,
+	dt: f32,
+) -> (fast_anim: bool, ambient_anim: bool) {
+	fast_anim = false
+	ambient_anim = false
+	is_floating := app.sb_drag.active || app.sb_drag.settling
+	{
+		lv_old := clip_push(dl, sg.list_vp_r)
+		defer dl.clip = lv_old
+		sb_fade := scroll_fade_push(dl, sg.list_vp_r, app.sidebar_scroll.offset, app.sidebar_scroll.content_h)
+
+		if !is_floating {
+			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
+		}
+
+		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
+		vp_top := sg.list_vp_r.y - 4.0
+		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
+		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+
+		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
+		for ri in 0 ..< sg.row_count {
+			row := sg.rows[ri]
+			icon_cx := row.r.x + 16.0
+			mid_y := row.r.y + row.r.h * 0.5
+			txt_x := row.r.x + 32.0
+			txt_max := max(0, (row.r.x + row.r.w - 12.0) - txt_x)
+			switch row.kind {
+			case .Search:
+				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
+				draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
+				draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(row.r, tr(app.locale, .Tip_Search), "⌘K", 0, blocked || is_floating)
+			case .New_Chat:
+				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
+				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
+				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
+				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
+			case .Agent:
+				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+			case .Split:
+				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
+				si := row.split_idx
+				pg := split_primary_group(app, si)
+				if is_floating && app.sb_drag.kind == .Group && pg == app.sb_drag.src_idx do continue
+				if split_drag_floating(app) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				g_off := (pg >= 0 && pg < app.group_count) ? app.groups[pg].y_off_sp.value : f32(0)
+				rr := row.r
+				rr.y += g_off
+				ambient_anim |= draw_sidebar_split_pill(dl, rr, si, app, th, sm, mx, my, blocked)
+			case .Draft:
+				home_draft_draw_row(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+			}
+		}
+
+		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
+		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
+		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
+		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
+			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
+			if split_drag_floating(app) {
+				ambient_anim |= split_drag_draw_ghost(dl, app, th, sm, mx, my) // split_drag.odin
+			} else if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
+				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
+				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
+			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
+				grp := app.sb_drag.src_idx
+				dx := app.sb_drag.cur_x - app.sb_drag.base_x
+				dy := app.sb_drag.cur_y - sg.group_lbl_y[grp]
+				card_r := Rect{app.sb_drag.cur_x - 4.0, app.sb_drag.cur_y - 4.0, app.sb_drag.block_w + 8.0, app.sb_drag.block_h + 6.0}
+				if lift > 0.01 {
+					sh_a := (th.dark ? f32(0.46) : f32(0.16)) * lift
+					draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, sh_a})
+					surf := surface_color(th, 3)
+					surf[3] *= lift
+					bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lift}
+					draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
+				}
+				ambient_anim |= sbg_draw_floating_folder(dl, sg, app, grp, dx, dy, th, sm, mx, my)
+			}
+		}
+
+		fast_anim |= draw_overlay_scrollbar(dl, sg.list_vp_r, &app.sidebar_scroll, mx, my, th, dt)
+	}
+
+	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
+	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
+	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
+	if u_hov || u_open {
+		draw_rect(dl, sg.usage_r, th.hover_fill, 10.0)
+	}
+	today_lbl := tr(app.locale, .Usage_Today)
+	val_lbl := usage_summary_label(&app.usage_today)
+	ux := sg.usage_r.x + 8.0
+	usage_val_c := (u_hov || u_open) ? th.text : th.text_secondary
+	usage_drawn := update_note_usage_draw(dl, sg.usage_r, today_lbl, val_lbl, sm.cap_pt, th.text_muted, usage_val_c) // update_ready.odin
+	tw_today := measure_text(today_lbl, sm.cap_pt, .Regular)
+	if !usage_drawn do draw_text_ellipsized(dl, today_lbl, ux, sg.usage_r, max(24.0, tw_today + 4.0), sm.cap_pt, th.text_muted, .Regular)
+	vx := ux + tw_today + 7.0
+	vmax := max(0.0, (sg.usage_r.x + sg.usage_r.w - 8.0) - vx)
+	if vmax > 16.0 && !usage_drawn {
+		draw_text_ellipsized(dl, val_lbl, vx, sg.usage_r, vmax, sm.cap_pt, usage_val_c, .Mono)
+	}
+
+	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
+	if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
+	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
+	update_note_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
+	tip_clear := !update_note_up() // a tooltip here would cover the note's buttons
+	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
+	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
+	return fast_anim, ambient_anim
+}
+
+compute_starter_pills :: proc(col_x, col_w, y0: f32, loc: Locale, keys: [4]Str_Id) -> [4]Rect {
+	out: [4]Rect
+	h: f32 = 32.0
+	gap: f32 = 8.0
+	ws: [4]f32
+	for i in 0 ..< 4 {
+		ws[i] = min(col_w * 0.48, measure_text(tr(loc, keys[i]), 12.5, .Regular) + 28.0)
+	}
+	for row in 0 ..< 2 {
+		i0 := row * 2
+		i1 := i0 + 1
+		row_w := ws[i0] + gap + ws[i1]
+		sx := col_x + (col_w - row_w) * 0.5
+		ry := y0 + f32(row) * (h + gap)
+		out[i0] = Rect{sx, ry, ws[i0], h}
+		out[i1] = Rect{sx + ws[i0] + gap, ry, ws[i1], h}
+	}
+	return out
+}
+
+// 2-Pane Fluid Functionalism Settings Dialog Geometry (up to 4 clean rows per tab!)
+Settings_Geom :: struct {
+	dlg_r:       Rect,
+	rail_r:      Rect,
+	pane_r:      Rect,
+	close_r:     Rect,
+	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
+	row_sel_r:   [8]Rect,
+	row_kinds:   [8]Settings_Select_Kind,
+	row_count:   int,
+}
+
+compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
+	sg: Settings_Geom
+	w := min(width - 64.0, 960.0)
+	h := min(height - 64.0, 656.0)
+	sg.dlg_r = Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
+	rail_w: f32 = 216.0
+	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
+	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
+	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
+
+	for i in 0 ..< SETTINGS_TAB_COUNT {
+		if !settings_tab_here(i) do continue
+		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(i)) * 36, rail_w - 24, 32}
+	}
+
+	sel_w: f32 = 172.0
+	sel_h: f32 = 34.0
+	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
+	for i in 0 ..< len(sg.row_sel_r) {
+		sg.row_sel_r[i] = Rect{sel_x, settings_rows_y(app, sg.pane_r) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
+	}
+
+	switch app.settings_tab {
+	case 0:
+		sg.row_kinds[0] = .Sidebar_Side
+		sg.row_kinds[1] = .Language
+		sg.row_kinds[2] = .New_Session
+		sg.row_kinds[3] = .Followup_Mode
+		sg.row_kinds[4] = .New_Chat_Perm
+		sg.row_kinds[5] = .Confirm_Close
+		sg.row_count = 6
+		when HAS_CRASHES {
+			sg.row_kinds[sg.row_count] = .Share_Usage
+			sg.row_count += 1
+		}
+		when HAS_LOGIN_ITEMS {
+			sg.row_kinds[sg.row_count] = .Open_At_Login
+			sg.row_count += 1
+		}
+	case 1:
+		sg.row_kinds[0] = .Theme
+		sg.row_kinds[1] = .Palette
+		sg.row_kinds[2] = .Surface_Tint
+		sg.row_kinds[3] = .Density
+		sg.row_kinds[4] = .Working_Mark
+		sg.row_count = 5
+	case 2:
+		sg.row_count = 0 // Usage Graphs dashboard
+	case 3:
+		sg.row_count = 0 // Reactive Events dashboard
+	case 4:
+		sg.row_count = 0 // notify_settings.odin
+	case 5:
+		sg.row_count = 0 // About & Shortcuts
+	case SETTINGS_TAB_HOSTS:
+		sg.row_count = 0 // remote_settings.odin
+	case SETTINGS_TAB_ACCOUNTS:
+		sg.row_count = 0 // accounts_view.odin
+	case SETTINGS_TAB_PHONE:
+		sg.row_count = 0 // phone_settings.odin
+	case SETTINGS_TAB_CUA:
+		sg.row_count = 0 // cua_settings.odin
+	}
+	settings_simplify_geom(&sg)
+	return sg
+}
+
+// Height of messages[from:to], with the same spacing the chat draws them in.
+measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32) -> (cy: f32, last_had_steps: bool) {
+	rw := col_w - reply_inset // reply content width
+	for mi in from ..< min(to, len(live.messages)) {
+		m := &live.messages[mi]
+		if m.from_user {
+			if !in_split {
+				u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
+				cy += u_att_h + u_bub_h + USER_TURN_GAP
+				continue
+			}
+			max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
+			pad_x: f32 = in_split ? 24.0 : 28.0
+			pad_y: f32 = in_split ? 16.0 : 18.0
+			gap_y: f32 = in_split ? 14.0 : 16.0
+			_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
+			att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
+			cy += (th_h + pad_y + att_h) + gap_y
+		} else {
+			r_live := live.running && mi == len(live.messages) - 1
+			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
+			if in_split do cy += 20.0
+			if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
+				cy += 26.0
+			}
+			if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+			ps_n := len(subagents_parent_steps(m, live.id, mi)) // subagents.odin
+			if !in_split && ps_n > 0 {
+				is_last := (mi == len(live.messages) - 1)
+				is_open := msg_steps_is_open(m, live.running && is_last)
+				sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
+				cy += sh + 10.0
+				if is_last do last_had_steps = true
+			}
+			if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+			if len(m.text) > 0 {
+				is_streaming_msg := live.running && (mi == len(live.messages) - 1)
+				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+			}
+			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
+			if !in_split do cy += reply_meta_h(r_live)
+		}
+	}
+	return
+}
+
+measure_chat_content_height :: proc(
+	app: ^App_State,
+	a: ^Agent_Thread,
+	live: ^Store_Thread,
+	col_w: f32,
+	sm: Size_Metrics,
+	th: ^Theme,
+	in_split: bool,
+	code_lines: []string,
+	reply_inset: f32 = 0, // chat_column.odin
+) -> f32 {
+	cy: f32 = in_split ? 16.0 : 18.0
+	if live != nil {
+		msgs_h, last_had_steps := measure_chat_messages(live, chat_from(live, a != nil && a.has_saved_scroll && !a.saved_follow), len(live.messages), col_w, sm, th, in_split, reply_inset)
+		cy += msgs_h
+		if live.running && in_split do cy += 32.0
+		if live.running && !in_split && !last_had_steps {
+			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
+			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
+			cy += REPLY_THINK_H + 6.0
+		}
+		if !in_split && app != nil && app.client.has_state {
+			for &ct in app.client.state.threads {
+				if ct.parent_id == live.id && ct.running && !group_has_pending(live, ct.id) {
+					cy += 60.0
+				}
+			}
+		}
+		if !in_split && len(live.last_error) > 0 do cy += 44.0
+		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
+	} else if a != nil {
+		for mi in 0 ..< a.msg_count {
+			m := &a.msgs[mi]
+			txt := msg_text(m, app.locale)
+			if m.from_user {
+				max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
+				pad_x: f32 = in_split ? 24.0 : 28.0
+				pad_y: f32 = in_split ? 16.0 : 18.0
+				gap_y: f32 = in_split ? 14.0 : 16.0
+				tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - pad_x))
+				_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
+				cy += (th_h + pad_y) + gap_y
+			} else {
+				if !in_split && mi == 1 && a.has_demo_ui {
+					cy += measure_ff_thinking_steps(app.steps_expanded, 3) + 14.0
+				}
+				_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
+				cy += th_h + (in_split ? 14.0 : 16.0)
+				if !in_split && mi == 1 && a.has_demo_ui {
+					cy += measure_ff_code_block(code_lines) + 16.0
+					cy += measure_ff_ask_questions(&app.ask_q) + 16.0
+				}
+			}
+		}
+		if a.is_thinking do cy += 32.0
+	}
+	return cy + (in_split ? 12.0 : 24.0)
+}
+
+// Single frame callback: events -> springs -> zero-copy translucent Metal quads
+app_frame :: proc "c" (
+	events: [^]Event,
+	event_count: i32,
+	width, height, dt_in: f32,
+	out_quads: [^]Quad,
+	max_quads: i32,
+	out_quad_count: ^i32,
+	out_bg_rgba: ^[4]f32,
+	out_dark_chrome: ^bool,
+	out_ime_rect: ^[4]f32,
+) -> bool {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	ca_marks_frame_begin() // ca_marks.odin
+	perf_frame_begin(events, event_count)
+	g_app.win_w = width
+	chrome_frame_begin() // window_chrome.odin
+	platform_keys_filter(events[:event_count]) // platform_keys.odin
+	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
+	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
+	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
+	when WAVE_DEV {
+		wave_dev_keys(events[:event_count])
+		wave_dev_auto(dt_in)
+	}
+
+	if !g_app.clock_started {
+		g_app.clock_start_tick = time.tick_now()
+		g_app.clock_started = true
+	}
+	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
+	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
+	if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion()
+	dt := min(dt_in, f32(0.05))
+	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
+	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
+
+	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
+	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
+	daemon_synced := false
+	if g_app.client.connected {
+		_ = daemon_client_poll(&g_app.client)
+		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
+	}
+	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
+	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
+	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
+	if g_app.client.connected {
+		if g_app.client.roster_version != g_app.daemon_sync_ver {
+			g_app.daemon_sync_ver = g_app.client.roster_version
+			g_app.daemon_stream_ver = g_app.client.dirty_version
+			sync_app_from_daemon(&g_app)
+			hydrate_saved_notes_once(&g_app)
+			app_sync_pending_daemon_split(&g_app)
+			daemon_synced = true
+		} else if g_app.client.dirty_version != g_app.daemon_stream_ver {
+			g_app.daemon_stream_ver = g_app.client.dirty_version
+			daemon_synced = true
+			defer g_app.pump_active_delta = false
+			if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
+				cur_tid := agent_id(&g_app.agents[g_app.active_agent])
+				if len(cur_tid) > 0 && (cur_tid == g_app.client.streamed_thread_id || g_app.pump_active_delta) {
+					if g_app.follow_chat_bottom do g_app.auto_scroll_chat = true // chat_follow.odin
+				}
+			}
+		}
+	}
+
+	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
+	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
+	sbc_track(&g_app) // sidebar_close.odin
+	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
+	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
+	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
+
+	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
+	term_ambient_anim := false
+	if poll_all_terminals(&g_app) do diri_os_request_term_pump_after(TERM_POLL_MS) // term_pump.odin
+	open_handler_tick(&g_app) // open_handler.odin: ssh links, man pages and scripts macOS hands us
+	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
+	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
+	d1_row_tick(&g_app) // d1_row.odin: sessions that run in Diri 1.0
+	alerts_tick(&g_app)
+	voice_fast_anim := false
+
+	// Sync native WKWebView states -> sidebar tab titles & toolbar progress!
+	for ai in 0 ..< g_app.agent_count {
+		if g_app.agents[ai].kind != .Browser do continue
+		bt := app_browser_for_agent(&g_app, ai)
+		if bt == nil || bt.native_slot < 0 do continue
+		ns: Browser_Native_State
+		if diri_os_browser_get_state(bt.native_slot, &ns) {
+			if browser_tab_sync_native(bt, &ns) && !g_app.agents[ai].named {
+				tbuf: [128]u8
+				lbl := browser_tab_display_title(bt, tbuf[:])
+				tn := min(len(lbl), len(g_app.agents[ai].title_buf))
+				copy(g_app.agents[ai].title_buf[:tn], lbl[:tn])
+				g_app.agents[ai].title_len = tn
+			}
+			if bt.is_loading do term_ambient_anim = true
+		}
+	}
+
+	browser_links_tick(&g_app) // session_rename.odin
+
+	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
+	for ai in 0 ..< g_app.agent_count {
+		if g_app.agents[ai].kind != .Note do continue
+		slot := g_app.agents[ai].note_slot
+		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] do continue
+		ed := &g_app.notes[slot]
+		note_editor_sync_disk(ed, g_app.elapsed_sec)
+		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
+		if len(ed.doc.title) > 0 {
+			cur_t := string(g_app.agents[ai].title_buf[:g_app.agents[ai].title_len])
+			if cur_t != ed.doc.title {
+				tn := min(len(ed.doc.title), len(g_app.agents[ai].title_buf))
+				copy(g_app.agents[ai].title_buf[:tn], ed.doc.title[:tn])
+				g_app.agents[ai].title_len = tn
+			}
+		}
+	}
+
+	// Poll native Voice STT dictation + TTS speaking status!
+	{
+		voice_mark_tts_speaking(&g_app.voice, diri_os_tts_is_speaking())
+		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
+		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
+		// Auto-speak completed assistant response when TTS read-aloud is enabled!
+		if g_app.voice.auto_speak_enabled && !g_app.voice.tts_interrupted_by_user {
+			if al := app_active_store_thread(&g_app); al != nil && !al.running && len(al.messages) > 0 {
+				last_m := &al.messages[len(al.messages) - 1]
+				if !last_m.from_user && len(last_m.text) > 0 {
+					cur_tid := al.id
+					same_tid := (g_app.voice_last_spoken_tlen == len(cur_tid) && string(g_app.voice_last_spoken_tid[:g_app.voice_last_spoken_tlen]) == cur_tid)
+					if !same_tid || g_app.voice_last_spoken_len != len(last_m.text) {
+						spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
+						if len(spoken) > 0 {
+							cs := strings.clone_to_cstring(spoken, context.temp_allocator)
+							diri_os_tts_speak(cs, g_app.voice.tts_rate)
+							voice_mark_tts_speaking(&g_app.voice, true)
+							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
+						}
+						g_app.voice_last_spoken_len = len(last_m.text)
+						n := min(len(cur_tid), len(g_app.voice_last_spoken_tid))
+						copy(g_app.voice_last_spoken_tid[:n], cur_tid[:n])
+						g_app.voice_last_spoken_tlen = n
+					}
+				}
+			}
+		}
+	}
+
+	// Periodic background refresh of today's multi-agent usage (~every 60s, streaming 64 KiB reader!)
+	// Never kick off a scan on a frame with active scroll/pointer events so waking from idle never hiccups!
+	frame_has_scroll := false
+	for ei in 0 ..< event_count {
+		if events[ei].kind == .Scroll {
+			frame_has_scroll = true
+			break
+		}
+	}
+	if !frame_has_scroll && g_app.usage_today.scanned && (g_app.elapsed_sec - g_app.usage_today.last_scan_sec) >= 60.0 {
+		trigger_bg_usage_scan()
+	}
+
+	perf_lap(.Poll)
+
+	// Welcome to Diri: first run, or Help › Welcome to Diri (welcome.odin).
+	welcome_tick(&g_app)
+	d1_rows_tick(&g_app) // diri1_rows.odin
+	if g_app.onboarding.active {
+		{
+			th := theme_current(&g_app)
+			out_bg_rgba^ = th.surfaces[0]
+			out_dark_chrome^ = th.dark
+			dl := Draw_List{quads = out_quads, cap = max_quads}
+			diri_os_browser_hide_all() // a replay opens over the app, web pages included
+			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
+			chrome_draw(&dl, &th, width) // window_chrome.odin
+			anim |= ca_marks_finish(&dl, anim)
+			out_quad_count^ = dl.count
+			perf_lap(.Sheet)
+			perf_frame_end(&g_app, width, height, dl.count)
+			caret_frame_end()
+			return anim
+		}
+	}
+
+	sm := size_metrics(g_app.size_tier)
+
+	// ── Target Layout for Deterministic Event Routing ────────────────────────
+	lay := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open ? 1.0 : 0.0, -1.0)
+	peek_r := compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, 1.0)
+	sb_interactive := g_app.sidebar_open || g_app.sidebar_peeking
+	home_draft_frame_sync(&g_app)
+	sg := g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+
+	sheet := lay.sheet_r
+	is_home := g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
+	active_is_term := !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
+	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
+	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
+	active_is_diff := !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	ws_prefetch_tick(is_home)
+	diff_prefetch_tick(&g_app, is_home)
+	prt_tick(&g_app, is_home)
+	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
+
+	hdr_cy := toolbar_row_center_y()
+	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
+	sb_toggle_r := Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	ws_btn_r := Rect{
+		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
+		hdr_cy - 14.0,
+		28.0,
+		28.0,
+	}
+
+	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+
+	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
+	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
+	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
+	comp_r := Rect{col_x, comp_y, col_w, comp_h}
+
+	// If active session belongs to a Dia Split Tab, lay out all panes side-by-side & bind focused pane composer!
+	if active_si >= 0 {
+		sp := &g_app.splits[active_si]
+		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
+		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
+		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		col_x = comp_r.x
+		col_w = comp_r.w
+	}
+	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
+
+	btn_h: f32 = (g_app.size_tier == .Compact) ? 28.0 : 32.0
+	comp_by := comp_r.y + comp_r.h - 10.0 - btn_h
+	attach_btn_r := Rect{comp_r.x + 12, comp_by, btn_h, btn_h}
+	model_cat := model_catalog_slice()
+	cur_model := model_current(&g_app)
+	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
+	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
+	mode_w := max(108.0, measure_text(model_trigger_label(cur_model), 12.5, .Regular) + 52.0)
+	mode_btn_r := Rect{attach_btn_r.x + attach_btn_r.w + 4, comp_by, mode_w, btn_h}
+	send_btn_r := Rect{comp_r.x + comp_r.w - 12 - btn_h, comp_by, btn_h, btn_h}
+
+	lg: Launchpad_Geom
+	if is_home {
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+	}
+
+	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
+	mode_popup_w, mode_popup_h := model_picker_size(model_cat)
+	mode_popup_r := anchor_popup(mode_btn_r, mode_popup_w, min(height - 80.0, mode_popup_h), width, height)
+
+	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
+	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
+	picker_h := min(height - 64.0, f32(max(1, picker_count)) * 30.0 + 12.0)
+	picker_popup_r := anchor_popup(g_app.picker_anchor_r, 212.0, picker_h, width, height)
+
+	more_popup_h := min(height - 64.0, f32(max(1, lg.more_count)) * 30.0 + 12.0)
+	more_popup_r := anchor_popup(lg.more_btn_r, 196.0, more_popup_h, width, height)
+
+	pp_frame(&g_app, lg.project_pill_r, width, height) // project_picker.odin
+
+	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
+	checkout_item_count := ckm.count
+
+	cmd_entries: [48]Cmd_Entry
+	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
+	if cmd_count > 0 {
+		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+	}
+
+	cmd_w := min(width - 40, 480.0)
+	cmd_h := 52.0 + 10.0 + cmd_list_height() + 12.0
+	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
+	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+
+	set_g := compute_settings_geom(&g_app, width, height)
+	sel_opts: [6]string
+	sel_opt_count, sel_cur_idx := settings_select_options(g_app.settings_select, g_app.locale, &sel_opts)
+	set_sel_popup_r := anchor_popup(g_app.settings_select_r, max(152.0, g_app.settings_select_r.w), f32(max(1, sel_opt_count)) * 32 + 12, width, height)
+
+	ctx_items: [8]Ctx_Menu_Item
+	ctx_count := build_ctx_menu_items(&g_app, &ctx_items)
+	ctx_w: f32 = 192.0
+	ctx_h := f32(max(1, ctx_count)) * 30.0 + 12.0
+	ctx_x := clamp(g_app.ctx_menu.pos_x, 8.0, max(8.0, width - ctx_w - 8.0))
+	ctx_y := clamp(g_app.ctx_menu.pos_y, 8.0, max(8.0, height - ctx_h - 8.0))
+	ctx_popup_r := Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+
+	sbc_confirm_layout(&g_app, width, height) // sidebar_close.odin
+	behavior_set_overlay_bounds(&g_app.beh, ID_MODE_MENU, mode_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_RECORDING_MODAL, cua_rec_modal_rect(width, height))
+	cua_rec_modal_sync_closed(&g_app)
+	usage_popup_w: f32 = 286.0
+	usage_popup_h: f32 = 44.0 + 48.0 + f32(len(Usage_Provider)) * 28.0 + 42.0
+	usage_popup_h += limits_popover_height()
+	usage_popup_r := anchor_popup(sg.usage_r, usage_popup_w, usage_popup_h, width, height)
+
+	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
+	ws_art_count := (!is_home && behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)) ? workspace_collect_session_artifacts(&g_app, g_app.active_agent, &ws_arts) : 0
+	ws_vis_arts := min(ws_art_count, 6)
+	if ws_art_count > 0 do pr_meta_request(ws_arts[:ws_art_count])
+	ws_popup_w: f32 = WS_POP_W
+	ws_pop_x := clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0))
+	ws_pop := ws_pop_build(&g_app, ws_pop_x, sheet.y + hdr_h + 8.0, ws_vis_arts, ws_art_count) // ws_popover.odin
+	ws_btn_on := !is_home && ws_pop_button_shown(&g_app)
+	ws_popup_r := Rect{ws_pop_x, sheet.y + hdr_h + 8.0, ws_popup_w, min(height - 72.0, ws_pop.h)}
+
+	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_SELECT_MENU, set_sel_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_CONTEXT_MENU, ctx_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_PROJECT_PICKER_MENU, picker_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_MORE_LAUNCHERS_MENU, more_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_USAGE_POPOVER, usage_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_CHECKOUT_MENU, checkout_popup_r)
+	behavior_set_overlay_bounds(&g_app.beh, ID_WORKSPACE_POPOVER, ws_popup_r)
+
+	// Active chat interactive rects
+	steps_toggle_r: Rect
+	code_copy_r: Rect
+	ask_hit: Ask_Questions_Hit
+	chat_above_pad: f32 = 0.0
+	if !is_home && active_live != nil {
+		qt_h := composer_queue_tray_height(len(active_live.queued))
+		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
+		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 6.0 : 0.0)
+		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+	}
+	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
+	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
+	if active_si >= 0 {
+		sp := &g_app.splits[active_si]
+		if chat_above_pad > 0 {
+			g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - chat_above_pad)
+		}
+		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
+		pr := g_app.split_vis.pane_rects[sp.focused]
+		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+	}
+
+	code_lines := [4]string{
+		"day_1: Shibuya Crossing -> Meiji Shrine -> Yoyogi Park",
+		"day_2: Yanaka Ginza -> Ueno Museum -> Nezu Coffee",
+		"day_3: Kamakura Great Buddha -> Enoshima Sunset",
+		"transit: Suica IC · ~25 min average between stops",
+	}
+
+	if !is_home {
+		a := &g_app.agents[g_app.active_agent]
+
+		// Only run pre-event hit-rect layout when a click actually arrived on a Chat pane (saves 33%+ CPU on steady frames!)
+		has_click := false
+		for ei in 0 ..< event_count {
+			if events[ei].kind == .Mouse_Down { has_click = true; break }
+		}
+		// Hit rects of the built-in sample chat only. Never the height or the offset: those come from the
+		// drawn frame, and a second estimate here made the chat jump on every click.
+		if !active_no_composer && has_click && active_live == nil {
+			cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
+			for mi in 0 ..< a.msg_count {
+				m := &a.msgs[mi]
+				txt := msg_text(m, g_app.locale)
+				if m.from_user {
+					max_bw := min(col_w * 0.74, 680.0)
+					tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
+					_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
+					cy += (th_h + 18.0) + 16.0
+				} else {
+					if mi == 1 && a.has_demo_ui {
+						sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
+						steps_toggle_r = Rect{col_x, cy, col_w, 34.0}
+						cy += sh + 14.0
+					}
+					_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
+					cy += th_h + 16.0
+					if mi == 1 && a.has_demo_ui {
+						cb_h := measure_ff_code_block(code_lines[:])
+						code_copy_r = Rect{col_x + col_w - 86, cy + 5, 78, 24}
+						cy += cb_h + 16.0
+
+						aq_h := measure_ff_ask_questions(&g_app.ask_q)
+						aq_r := Rect{col_x, cy, col_w, aq_h}
+						if !g_app.ask_q.submitted {
+							for oi in 0 ..< 3 {
+								ask_hit.option_rects[oi] = Rect{aq_r.x + 14, aq_r.y + 60 + f32(oi) * 32, aq_r.w - 28, 30}
+							}
+							fy := aq_r.y + aq_r.h - 40
+							ask_hit.skip_rect = Rect{aq_r.x + 14, fy, 58, 28}
+							p_lbl := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q_Next) : tr(g_app.locale, .Q_Submit)
+							nw := max(72.0, measure_text(p_lbl, 12.0, .Regular) + 28.0)
+							ask_hit.next_rect = Rect{aq_r.x + aq_r.w - 14 - nw, fy, nw, 28}
+							if g_app.ask_q.step > 0 {
+								ask_hit.back_rect = Rect{ask_hit.next_rect.x - 70, fy, 64, 28}
+							}
+							ask_hit.other_rect = Rect{aq_r.x + 80, fy, max(40, (g_app.ask_q.step > 0 ? ask_hit.back_rect.x : ask_hit.next_rect.x) - (aq_r.x + 88)), 28}
+						}
+						cy += aq_h + 16.0
+					}
+				}
+			}
+		}
+	}
+
+	perf_lap(.Layout)
+	pre_ev_agent := g_app.active_agent
+
+	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
+	go_back_tick() // go_back.odin
+
+	// ── Event Processing ─────────────────────────────────────────────────────
+	for ei in 0 ..< event_count {
+		ev := events[ei]
+		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
+			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
+			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+			welcome_open(&g_app, true)
+			continue
+		}
+		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
+		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
+		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
+		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+		if diff_view_event(&g_app, ev) do continue
+		if sched_event(&g_app, ev) do continue // schedules_ui.odin
+		#partial switch ev.kind {
+		case .Mouse_Move:
+			prev_mx := g_app.mouse_x
+			prev_my := g_app.mouse_y
+			g_app.mouse_x = ev.x
+			g_app.mouse_y = ev.y
+
+			// Live sidebar drag-resize, split divider drag-resize, OR scrollbar drag!
+			if g_app.resizing_sidebar {
+				max_sb := min(360.0, max(192.0, width * 0.42))
+				if g_app.sidebar_side == .Left {
+					g_app.sidebar_width = clamp(ev.x + g_app.resize_sb_off, 192.0, max_sb)
+				} else {
+					g_app.sidebar_width = clamp(width - ev.x + g_app.resize_sb_off, 192.0, max_sb)
+				}
+				continue
+			}
+			if active_si >= 0 && g_app.split_vis.resizing_div >= 0 {
+				split_resize_divider(&g_app.splits[active_si], sheet, g_app.split_vis.resizing_div, ev.x - g_app.split_vis.resize_off.x, ev.y - g_app.split_vis.resize_off.y)
+				split_compute_pane_layout(&g_app.splits[active_si], &g_app.split_vis, sheet, hdr_h, comp_h)
+				continue
+			}
+			if scroll_area_pointer_move(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.y) {
+				set_g = compute_settings_geom(&g_app, width, height)
+				continue
+			}
+			if scroll_area_pointer_move(&g_app.sidebar_scroll, sg.list_vp_r, ev.y) {
+				continue
+			}
+			if scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
+				chat_follow_on_scrollbar_drag(&g_app) // chat_follow.odin
+				continue
+			}
+			if active_si >= 0 {
+				dragged_pane_sb := false
+				for pi in 0 ..< g_app.splits[active_si].pane_count {
+					if scroll_area_pointer_move(&g_app.split_vis.pane_scrolls[pi], g_app.split_vis.pane_vp_rects[pi], ev.y) {
+						dragged_pane_sb = true
+						chat_follow_pane_moved(&g_app, active_si, pi, 0)
+						break
+					}
+				}
+				if dragged_pane_sb do continue
+			}
+			if g_app.words_sel.dragging {
+				g_app.words_sel.fx = ev.x
+				g_app.words_sel.fy = ev.y + g_app.chat_scroll.offset
+				continue
+			}
+			if g_app.beh.overlay_count == 0 && active_is_term {
+				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+					if term_handle_mouse_move(ts, term_vp, ev) do continue
+				}
+			}
+
+			// Dia-style 1:1 sidebar drag-to-reorder + safe-zone drag-out into mini tab preview & Left/Right splits!
+			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
+				if !g_app.sb_drag.active && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
+					g_app.sb_drag.active = true
+					g_app.sb_drag.lift_sp.target = 1.0
+				}
+				if g_app.sb_drag.active {
+					// Raphael Salaja follow-through velocity lag on inner preview elements!
+					mdx := ev.x - prev_mx
+					mdy := ev.y - prev_my
+					g_app.split_vis.lag_x_sp.value = clamp(g_app.split_vis.lag_x_sp.value - mdx * 0.24, -10.0, 10.0)
+					g_app.split_vis.lag_y_sp.value = clamp(g_app.split_vis.lag_y_sp.value - mdy * 0.24, -8.0, 8.0)
+					g_app.split_vis.lag_x_sp.target = 0
+					g_app.split_vis.lag_y_sp.target = 0
+
+					if g_app.sb_drag.kind == .Agent {
+						// Safe zone hysteresis: drag > 34pt past sidebar edge to morph into mini preview card;
+						// drag back inside (< 10pt) to smoothly re-dock into sidebar reorder!
+						sb_edge := (g_app.sidebar_side == .Left) ? (sg.bounds.x + sg.bounds.w) : sg.bounds.x
+						out_dist := (g_app.sidebar_side == .Left) ? (ev.x - sb_edge) : (sb_edge - ev.x)
+						if !g_app.sb_drag.detached && out_dist > 34.0 {
+							g_app.sb_drag.detached = true
+						} else if g_app.sb_drag.detached && out_dist < 10.0 {
+							g_app.sb_drag.detached = false
+						}
+						split_drag_sync_detach(&g_app) // split_drag.odin: pill inside, grabbed pane outside
+
+						if g_app.sb_drag.detached {
+							g_app.split_vis.morph_sp.target = 1.0
+							g_app.sb_drag.cur_x = ev.x - g_app.sb_drag.block_w * 0.5
+							g_app.sb_drag.cur_y = ev.y - g_app.sb_drag.block_h * 0.5
+							can_split := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && (g_app.active_agent != g_app.sb_drag.src_idx || sbsel_drag_can_split(&g_app)))
+							if can_split && rect_contains(sheet, ev.x, ev.y) {
+								half_w := max(40.0, sheet.w * 0.5 - 15.0)
+								if ev.x < sheet.x + sheet.w * 0.5 {
+									g_app.split_vis.drop_side = .Left
+									tx := sheet.x + 10.0
+									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
+										g_app.split_vis.zone_x_sp = spring_init(tx)
+										g_app.split_vis.zone_w_sp = spring_init(half_w)
+										g_app.split_vis.zone_has_pos = true
+									} else {
+										g_app.split_vis.zone_x_sp.target = tx
+										g_app.split_vis.zone_w_sp.target = half_w
+									}
+								} else {
+									g_app.split_vis.drop_side = .Right
+									tx := sheet.x + sheet.w * 0.5 + 5.0
+									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
+										g_app.split_vis.zone_x_sp = spring_init(tx)
+										g_app.split_vis.zone_w_sp = spring_init(half_w)
+										g_app.split_vis.zone_has_pos = true
+									} else {
+										g_app.split_vis.zone_x_sp.target = tx
+										g_app.split_vis.zone_w_sp.target = half_w
+									}
+								}
+								g_app.split_vis.zone_alpha_sp.target = 1.0
+							} else {
+								g_app.split_vis.drop_side = .None
+								g_app.split_vis.zone_alpha_sp.target = 0.0
+							}
+							continue
+						} else {
+							g_app.split_vis.morph_sp.target = 0.0
+							g_app.split_vis.drop_side = .None
+							g_app.split_vis.zone_alpha_sp.target = 0.0
+						}
+					}
+
+					sidebar_drag_update_position(&g_app, &sg, lay, peek_r, height, ev.x, ev.y)
+					continue
+				}
+			}
+
+			if g_app.msg_scroller.scrubbing && !is_home && !active_no_composer {
+				_ = msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0)
+				continue
+			}
+			if g_app.beh.overlay_count == 0 && active_is_note {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+					if cons, _ := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec); cons {
+						continue
+					}
+				}
+			}
+
+			// Hover-to-Peek Sidebar when closed (exact Fluid Functionalism peek!)
+			if !g_app.sidebar_open && g_app.beh.overlay_count == 0 && !rename_active() {
+				if ev.x < 0 || ev.y < 0 {
+					g_app.sidebar_peeking = false
+				} else if !g_app.sidebar_peeking {
+					near_edge := (g_app.sidebar_side == .Left) ? (ev.x <= 16.0 && ev.y >= 42.0) : (ev.x >= width - 16.0)
+					if near_edge || rect_contains(sb_toggle_r, ev.x, ev.y) {
+						g_app.sidebar_peeking = true
+					}
+				} else {
+					grace := Rect{peek_r.x - 14, peek_r.y - 44, peek_r.w + 28, peek_r.h + 56}
+					if !rect_contains(grace, ev.x, ev.y) && !rect_contains(sb_toggle_r, ev.x, ev.y) {
+						g_app.sidebar_peeking = false
+					}
+				}
+				g_app.peek_sp.target = g_app.sidebar_peeking ? 1.0 : 0.0
+			}
+
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
+				switch top.id {
+				case ID_CMD_MENU:
+					for row_i in 0 ..< cmd_count {
+						ir := cmd_row_rect(cmd_r, row_i)
+						if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(row_i))
+							break
+						}
+					}
+				case ID_MODE_MENU:
+					if model_picker_sub_hover(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y) do break
+					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
+						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(mi))
+						g_picker_sub.at = -1
+					}
+				case ID_SETTINGS_SELECT_MENU:
+					for i in 0 ..< sel_opt_count {
+						ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_SETTINGS_SELECT_MENU, i32(i))
+							break
+						}
+					}
+				case ID_CONTEXT_MENU:
+					for i in 0 ..< ctx_count {
+						ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_CONTEXT_MENU, i32(i))
+							break
+						}
+					}
+				case ID_SBG_MENU:
+					sbg_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_hover(&g_app, ev.x, ev.y)
+				case ID_BC_MENU:
+					bc_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PROJECT_PICKER_MENU:
+					for i in 0 ..< picker_count {
+						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_PROJECT_PICKER_MENU, i32(i))
+							break
+						}
+					}
+				case ID_MORE_LAUNCHERS_MENU:
+					for i in 0 ..< lg.more_count {
+						ir := Rect{more_popup_r.x + 6, more_popup_r.y + 6 + f32(i) * 30, more_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_MORE_LAUNCHERS_MENU, i32(i))
+							break
+						}
+					}
+				case ID_PROJECT_TARGET_MENU:
+					pp_hover(&g_app, ev.x, ev.y)
+				case ID_CHECKOUT_MENU:
+					for i in 0 ..< checkout_item_count {
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
+							break
+						}
+					}
+				}
+			}
+
+		case .Mouse_Up:
+			g_app.mouse_down = false
+			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
+			g_app.words_sel.dragging = false
+			if active_is_term {
+				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+					_ = term_handle_mouse_up(ts, term_vp, ev)
+				}
+			} else if active_is_note {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+				}
+			}
+			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
+				if g_app.sb_drag.active {
+					if g_app.sb_drag.kind == .Agent && g_app.sb_drag.detached {
+						if g_app.split_vis.drop_side != .None && (sbsel_drop_in_split(&g_app, g_app.split_vis.drop_side) || split_add_session(&g_app, g_app.sb_drag.src_idx, g_app.split_vis.drop_side)) {
+							g_app.sb_drag = {}
+							g_app.split_vis.morph_sp = spring_init(0.0)
+							g_app.split_vis.drop_side = .None
+							g_app.split_vis.zone_alpha_sp.target = 0.0
+							g_app.split_vis.zone_has_pos = false
+						} else {
+							// Dropped outside split zone -> spring window back smoothly into its sidebar slot!
+							split_drag_redock(&g_app)
+							tx := g_app.sb_drag.base_x
+							ty := g_app.sb_drag.cur_y
+							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
+								tx = rr.x
+								ty = rr.y
+							}
+							g_app.sb_drag.active = false
+							g_app.sb_drag.detached = false
+							g_app.sb_drag.settling = true
+							g_app.sb_drag.lift_sp.target = 0.0
+							g_app.split_vis.morph_sp.target = 0.0
+							g_app.split_vis.drop_side = .None
+							g_app.split_vis.zone_alpha_sp.target = 0.0
+							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
+							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
+						}
+					} else {
+						sbo_drop(&g_app) // sidebar_order.odin
+						// Commit final order & project group once to detached daemon cleanly!
+						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
+							if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
+								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
+								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
+								if prev >= 0 {
+									dst_id := agent_id(&g_app.agents[prev])
+									if len(src_id) > 0 && len(dst_id) > 0 {
+										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+									}
+								} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
+									dst_id := agent_id(&g_app.agents[next])
+									if len(src_id) > 0 && len(dst_id) > 0 {
+										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
+									}
+								} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
+									// Dropped into an empty project!
+									daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
+								}
+							} else if g_app.sb_drag.kind == .Group {
+								daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
+							}
+						}
+						// Hand off to smooth Dia release settle spring!
+						tx := g_app.sb_drag.base_x
+						ty := g_app.sb_drag.cur_y
+						if g_app.sb_drag.kind == .Agent {
+							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
+								tx = rr.x
+								ty = rr.y
+							}
+						} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < sg.group_count {
+							tx = sg.group_hdr_r[g_app.sb_drag.src_idx].x
+							ty = sg.group_lbl_y[g_app.sb_drag.src_idx]
+						}
+						g_app.sb_drag.active = false
+						g_app.sb_drag.settling = true
+						g_app.sb_drag.lift_sp.target = 0.0
+						g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
+						g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
+					}
+				} else {
+					// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
+					if sbsel_on_release(&g_app, &sg) {
+						// sidebar_select.odin: ⌘/⇧ click changed the selection, nothing opens
+					} else if split_drag_click(&g_app) {
+						// split_drag.odin: focused the grabbed pane
+					} else if g_app.sb_drag.kind == .Agent {
+						select_agent(&g_app, g_app.sb_drag.src_idx)
+					} else if g_app.sb_drag.kind == .Group {
+						toggle_project_collapsed(&g_app, g_app.sb_drag.src_idx)
+					}
+					g_app.sb_drag = {}
+				}
+			}
+			if g_app.resizing_sidebar {
+				g_app.resizing_sidebar = false
+				persist_prefs_to_daemon(&g_app)
+			}
+			g_app.split_vis.resizing_div = -1
+			g_app.msg_scroller.scrubbing = false
+			scroll_area_pointer_up(&g_app.sidebar_scroll)
+			scroll_area_pointer_up(&g_app.settings_scroll)
+			chat_sb_was_dragging := g_app.chat_scroll.dragging
+			scroll_area_pointer_up(&g_app.chat_scroll)
+			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
+			for pi in 0 ..< MAX_SPLIT_PANES {
+				scroll_area_pointer_up(&g_app.split_vis.pane_scrolls[pi])
+			}
+			g_app.beh.active_id = ID_NONE
+			g_app.send_btn_scale.target = 1.0
+
+		case .Right_Mouse_Down:
+			g_app.mouse_x = ev.x
+			g_app.mouse_y = ev.y
+			g_app.sb_drag = {}
+			// Dismiss any open context menu before checking new target
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CONTEXT_MENU {
+				behavior_dismiss_top(&g_app.beh)
+			}
+			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, 0) // sidebar_select.odin: kept on a selected row
+			if g_app.beh.overlay_count == 0 && sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+				opened_ctx := false
+				for ri in 0 ..< sg.row_count {
+					row := sg.rows[ri]
+					if row.kind == .Agent && rect_contains(row.r, ev.x, ev.y) {
+						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin: bulk menu inside a selection
+						g_app.ctx_menu = Ctx_Menu_State{
+							target_kind = .Agent,
+							target_idx  = row.agent_idx,
+							pos_x       = ev.x,
+							pos_y       = ev.y,
+						}
+						opened_ctx = true
+						break
+					} else if row.kind == .Split && rect_contains(row.r, ev.x, ev.y) {
+						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin
+						sp := &g_app.splits[row.split_idx]
+						hit_agent := sp.panes[0]
+						for pi in 0 ..< sp.pane_count {
+							if rect_contains(split_segment_rect(row.r, sp.pane_count, pi), ev.x, ev.y) {
+								hit_agent = sp.panes[pi]
+								break
+							}
+						}
+						g_app.ctx_menu = Ctx_Menu_State{
+							target_kind = .Agent,
+							target_idx  = hit_agent,
+							pos_x       = ev.x,
+							pos_y       = ev.y,
+						}
+						opened_ctx = true
+						break
+					}
+				}
+				if !opened_ctx {
+					for grp in 0 ..< sg.group_count {
+						if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) || rect_contains(sg.group_plus_r[grp], ev.x, ev.y) {
+							g_app.ctx_menu = Ctx_Menu_State{
+								target_kind = .Group,
+								target_idx  = grp,
+								pos_x       = ev.x,
+								pos_y       = ev.y,
+							}
+							opened_ctx = true
+							break
+						}
+					}
+				}
+				if opened_ctx {
+					ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+					if ctx_count > 0 {
+						ctx_h = f32(ctx_count) * 30.0 + 12.0
+						ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+						ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+						ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+							id = ID_CONTEXT_MENU, kind = .Dropdown,
+							bounds = ctx_popup_r,
+							roving_count = i32(ctx_count), roving_index = 0,
+						}) {
+							trigger_overlay_entrance(&g_app)
+						}
+					}
+				}
+			} else if g_app.beh.overlay_count == 0 && !is_home && msg_actions_row_at(&g_app, ev.x, ev.y) >= 0 {
+				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, ev.x, ev.y), pos_x = ev.x, pos_y = ev.y}
+				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+				if ctx_count > 0 {
+					ctx_h = f32(ctx_count) * 30.0 + 12.0
+					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+						trigger_overlay_entrance(&g_app)
+					}
+				}
+			} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
+				_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+			}
+
+		case .Resize:
+			g_app.chat_scroll.content_h = 0
+			for pi in 0 ..< MAX_SPLIT_PANES {
+				g_app.split_vis.pane_scrolls[pi].content_h = 0
+			}
+
+		case .Drag_Update:
+			g_app.drag_hover_active = true
+			g_app.drag_hover_x = ev.x
+			g_app.drag_hover_y = ev.y
+			drop_handle_update(ev.x, ev.y) // drop_overlay.odin
+
+		case .Drag_Leave:
+			g_app.drag_hover_active = false
+			drop_on_leave(&g_drop)
+
+		case .Notify_Open:
+			alerts_open_thread(&g_app, string(ev.text[:clamp(ev.text_len, 0, 64)]))
+
+		case .Drop_Files:
+			g_app.drag_hover_active = false
+			dropped := make([dynamic]string, 0, 8, context.temp_allocator)
+			pbuf: [1024]u8
+			for di: i32 = 0; di < 64; di += 1 {
+				pn := diri_os_take_dropped_path(di, raw_data(pbuf[:]), i32(len(pbuf)))
+				if pn <= 0 do break
+				append(&dropped, strings.clone(string(pbuf[:pn]), context.temp_allocator))
+			}
+			diri_os_clear_dropped_paths()
+			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
+
+		case .Scroll:
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
+				cua_rec_modal_scroll(ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
+				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
+				g_vp := settings_general_vp(set_g.pane_r)
+				if rect_contains(g_vp, ev.x, ev.y) {
+					scroll_area_wheel(&g_app.settings_scroll, ev.dy, g_vp.h)
+					set_g = compute_settings_geom(&g_app, width, height)
+				}
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
+				cmd_layout_scroll_by(-ev.dy)
+				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				model_picker_wheel(mode_popup_r, model_cat, int(top.roving_index), ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
+				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if g_app.beh.overlay_count == 0 {
+				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
+				scrolled_steps := false
+				if !active_no_composer && active_live != nil {
+					for si in 0 ..< g_app.steps_hit_count {
+						sh := g_app.steps_hits[si]
+						if sh.max_scroll_y > 1.0 && sh.list_r.w > 0 && rect_contains(sh.list_r, ev.x, ev.y) {
+							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
+								ms := &active_live.messages[sh.msg_idx]
+								old_sy := ms.steps_scroll_y
+								ms.steps_scroll_y = clamp(ms.steps_scroll_y - ev.dy, 0.0, sh.max_scroll_y)
+								if abs(ms.steps_scroll_y - old_sy) > 0.1 {
+									scrolled_steps = true
+								}
+							}
+							break
+						}
+					}
+				}
+				if scrolled_steps do continue
+				comp_in_r := Rect{comp_r.x + 18, comp_r.y + 15, max(40, comp_r.w - 36), max(26, comp_r.h - 62)}
+				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, comp_in_r) : 0.0
+				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(comp_r, ev.x, ev.y) {
+					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
+					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
+				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h)
+				} else if active_si >= 0 {
+					sp := &g_app.splits[active_si]
+					for pi in 0 ..< sp.pane_count {
+						ai := sp.panes[pi]
+						pr := g_app.split_vis.pane_rects[pi]
+						p_full := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+						if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
+							if rect_contains(p_full, ev.x, ev.y) {
+								if ts := app_term_for_agent(&g_app, ai); ts != nil {
+									_ = term_handle_scroll(ts, p_full, ev)
+								}
+								break
+							}
+						} else if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Note {
+							if rect_contains(p_full, ev.x, ev.y) {
+								if ed := app_note_for_agent(&g_app, ai); ed != nil {
+									_, _ = note_editor_handle_event(ed, ev, p_full, g_app.elapsed_sec)
+								}
+								break
+							}
+						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
+							scroll_area_wheel(&g_app.split_vis.pane_scrolls[pi], ev.dy, g_app.split_vis.pane_vp_rects[pi].h)
+							chat_follow_pane_moved(&g_app, active_si, pi, ev.dy)
+							break
+						}
+					}
+				} else if active_is_term && rect_contains(term_vp, ev.x, ev.y) {
+					if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+						_ = term_handle_scroll(ts, term_vp, ev)
+					}
+				} else if active_is_note && rect_contains(term_vp, ev.x, ev.y) {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+					}
+				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
+					// Reader-aware intent release: user wheel immediately cancels programmatic spring scroll!
+					msg_scroller_on_user_scroll(&g_app.msg_scroller)
+					scroll_area_wheel(&g_app.chat_scroll, ev.dy, chat_vp.h)
+					chat_follow_on_wheel(&g_app, ev.dy, chat_vp.h) // chat_follow.odin
+					g_app.agents[g_app.active_agent].saved_scroll_offset = g_app.chat_scroll.offset
+					g_app.agents[g_app.active_agent].has_saved_scroll = true
+				}
+			}
+
+		case .Middle_Click:
+			g_app.mouse_x = ev.x
+			g_app.mouse_y = ev.y
+			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.kind == .None {
+				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					sbc_middle_click(&g_app, &sg, ev.x, ev.y)
+					continue
+				}
+			}
+			if g_app.beh.overlay_count > 0 do continue
+			if active_si >= 0 { // the terminal under the pointer, focused or not
+				sp := &g_app.splits[active_si]
+				for pi in 0 ..< sp.pane_count {
+					pr := g_app.split_vis.pane_rects[pi]
+					if !rect_contains(pr, ev.x, ev.y) || split_is_draft(sp, pi) do continue
+					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev)
+				}
+			} else if active_is_term {
+				_ = term_middle_click(app_term_for_agent(&g_app, g_app.active_agent), term_vp, ev)
+			}
+			if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
+				for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
+					if !rect_contains(lk.r, ev.x, ev.y) do continue
+					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
+					break
+				}
+			}
+
+		case .Key_Down:
+			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if ev.mods == MOD_CMD && g_app.beh.overlay_count == 0 {
+				if ev.key == .Up || ev.key == .Down {
+					cycle_sidebar_session(&g_app, &sg, ev.key == .Up ? -1 : 1)
+					continue
+				}
+				if ev.key == .R {
+					_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
+					continue
+				}
+			}
+			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if settings_events_key(&g_app, ev) do continue
+			if ev.key == .Escape && settings_events_escape(&g_app) do continue
+			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
+			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
+			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
+			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
+				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+				if eres.cmd_field_changed {
+					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
+				}
+				pp_sync(&g_app)
+				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
+			}
+			// ⌘+ / ⌘= (Zoom In), ⌘- (Zoom Out), ⌘0 (Actual Size 100%) — works globally everywhere!
+			if (ev.mods & MOD_CMD) != 0 && (ev.key == .Equal || ev.key == .Minus || ev.key == .Num_0) {
+				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
+				new_z := prev_z
+				if ev.key == .Num_0 {
+					new_z = 1.0
+				} else if ev.key == .Equal {
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, 0.70, 1.60)
+				} else {
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, 0.70, 1.60)
+				}
+				g_app.ui_zoom = new_z
+				g_app.zoom_toast_timer = 1.15
+				diri_os_set_ui_zoom(new_z)
+				g_app.chat_scroll.content_h = 0
+				if active_si >= 0 {
+					for pi in 0 ..< g_app.splits[active_si].pane_count {
+						g_app.split_vis.pane_scrolls[pi].content_h = 0
+					}
+				}
+				persist_prefs_to_daemon(&g_app)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .V {
+				if g_app.beh.overlay_count == 0 && active_is_term {
+					_ = term_paste_clipboard(app_term_for_agent(&g_app, g_app.active_agent))
+				} else if g_app.beh.overlay_count == 0 && active_is_note {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+						if tchg && len(ed.doc.title) > 0 {
+							tn := min(len(ed.doc.title), len(g_app.agents[g_app.active_agent].title_buf))
+							copy(g_app.agents[g_app.active_agent].title_buf[:tn], ed.doc.title[:tn])
+							g_app.agents[g_app.active_agent].title_len = tn
+						}
+					}
+				} else if g_app.beh.overlay_count == 0 && active_is_browser {
+					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil && bt.editing_url {
+						pbuf: [1024]u8
+						pn := diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf)))
+						if pn > 0 do _ = field_append_text(&bt.url_field, string(pbuf[:pn]), false)
+					}
+				} else {
+					// First check if macOS clipboard contains an image/screenshot or Finder files!
+					attached_clip := false
+					if g_app.beh.overlay_count == 0 && g_app.beh.focused_id != ID_ASK_OTHER_INPUT {
+						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
+						csave := strings.clone_to_cstring(save_dir, context.temp_allocator)
+						fbuf: [4096]u8
+						fn := diri_os_clipboard_extract_files(csave, raw_data(fbuf[:]), i32(len(fbuf)))
+						if fn > 0 && composer_attach_files_from_blob(&g_app, string(fbuf[:fn])) > 0 {
+							attached_clip = true
+							g_app.beh.focused_id = ID_COMPOSER_INPUT
+						}
+						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app) {
+							attached_clip = true
+							g_app.beh.focused_id = ID_COMPOSER_INPUT
+						}
+					}
+					if !attached_clip {
+						pbuf: [FIELD_CAP]u8 = ---
+						pn := diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf)))
+						if pn > 0 {
+							dst_f := &g_app.composer_field
+							if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+								dst_f = &g_app.cmd_field
+							} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
+								dst_f = &g_app.ask_q.other_field
+							}
+							_ = field_append_text(dst_f, string(pbuf[:pn]), dst_f == &g_app.composer_field)
+							if dst_f == &g_app.cmd_field {
+								cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+								behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+							} else if dst_f == &g_app.composer_field {
+								mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
+							}
+						}
+					}
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .J {
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = create_terminal_session(&g_app, -1, .Shell)
+				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .X {
+				if g_app.beh.overlay_count == 0 && active_is_note {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+					}
+					continue
+				}
+				if g_app.beh.overlay_count == 0 && active_is_term {
+					if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil && term_has_selection(ts) {
+						_ = term_copy_selection(ts)
+					}
+					continue
+				}
+				dst_f := &g_app.composer_field
+				if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+					dst_f = &g_app.cmd_field
+				} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
+					dst_f = &g_app.ask_q.other_field
+				}
+				if dst_f.len > 0 {
+					sel_f := field_selected_text(dst_f)
+					if len(sel_f) > 0 {
+						diri_os_clipboard_set(raw_data(sel_f), i32(len(sel_f)))
+						_ = field_delete_selection(dst_f)
+					} else {
+						ct := field_str(dst_f)
+						diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
+						field_clear(dst_f)
+					}
+					if dst_f == &g_app.cmd_field {
+						cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+					}
+				} else {
+					sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+					if len(sel_txt) > 0 {
+						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
+					}
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .C {
+				if g_app.beh.overlay_count == 0 && active_is_note {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+					}
+					continue
+				}
+				if g_app.beh.overlay_count == 0 && active_is_term {
+					if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil && term_has_selection(ts) {
+						_ = term_copy_selection(ts)
+					}
+					continue
+				}
+				sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+				if len(sel_txt) > 0 {
+					diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
+				} else if g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
+					sel_f := field_selected_text(&g_app.composer_field)
+					ct := len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)
+					diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .K {
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				field_clear(&g_app.cmd_field)
+				cmd_count = build_command_entries(&g_app, "", &cmd_entries)
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_CMD_MENU, kind = .Modal,
+					bounds = cmd_r, trigger_id = ID_CMD_TRIG,
+					initial_focus_id = ID_CMD_INPUT,
+					roving_count = i32(cmd_count),
+					roving_index = cmd_count > 0 ? 0 : -1,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) == 0 && ev.key == .P {
+				folder_palette_toggle(&g_app)
+				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				continue
+			}
+			if HAS_BROWSER && (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .B {
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				execute_launcher_item(&g_app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, false)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .N {
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				if (ev.mods & MOD_SHIFT) != 0 {
+					execute_launcher_item(&g_app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, false)
+				} else {
+					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
+					start_new_session_default(&g_app, grp)
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .T {
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				if (ev.mods & MOD_SHIFT) != 0 {
+					// ⌘⇧T: Reopen most recently closed session!
+					_ = sbsel_undo(&g_app) // sidebar_select.odin: a bulk close reopens as one
+				} else {
+					// ⌘T: New session in current project!
+					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
+					start_new_session_default(&g_app, grp)
+				}
+				continue
+			}
+			if active_is_note && g_app.beh.overlay_count == 0 {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
+					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec) // ⌘D duplicates selected blocks
+					continue
+				}
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .D {
+				// ⌘D / ⇧⌘D: new session in a pane right of / below the focused one (split_panes.odin)
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = split_open_draft(&g_app, (ev.mods & MOD_SHIFT) != 0 ? .Column : .Row)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .W {
+				if g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				} else {
+					sbc_close_key(&g_app, &sg) // sidebar_close.odin
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .Z {
+				if (ev.mods & MOD_SHIFT) != 0 {
+					// ⌘⇧Z: Redo closing session
+					_ = sbsel_redo(&g_app)
+				} else if g_app.beh.overlay_count == 0 && !active_is_term && g_app.composer_field.len == 0 {
+					// ⌘Z: Undo closing session when composer isn't holding typed text
+					_ = sbsel_undo(&g_app) // sidebar_select.odin: also a bulk archive
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key >= .Num_1 && ev.key <= .Num_9 {
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				slot := int(ev.key) - int(Key_Code.Num_1) + 1
+				select_sidebar_slot(&g_app, &sg, slot)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && (ev.key == .LBracket || ev.key == .RBracket) {
+				dir := (ev.key == .RBracket) ? 1 : -1
+				if (ev.mods & MOD_SHIFT) == 0 && active_si >= 0 {
+					// ⌘[ / ⌘]: Switch focused pane inside active split!
+					sp := &g_app.splits[active_si]
+					next_p := (sp.focused + dir + sp.pane_count) % sp.pane_count
+					focus_split_pane(&g_app, active_si, next_p)
+				} else {
+					// ⌘⇧[ / ⌘⇧] (or ⌘[ / ⌘] when single): Previous / next session!
+					cycle_sidebar_session(&g_app, &sg, dir)
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) == 0 {
+				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
+					if cua_rec_modal_key(&g_app, ev.key) do continue
+				}
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .B {
+				toggle_sidebar_open(&g_app)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .Backslash {
+				toggle_sidebar_side(&g_app)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .L {
+				toggle_dark_mode(&g_app)
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .Slash {
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				if behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_ABOUT {
+					behavior_dismiss_top(&g_app.beh)
+				} else {
+					settings_open_about(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin
+				}
+				continue
+			}
+			if (ev.mods & MOD_CMD) != 0 && ev.key == .Comma {
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_SETTINGS_DIALOG, kind = .Modal,
+					bounds = set_g.dlg_r, trigger_bounds = sg.settings_r,
+					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
+					trap_focus = true,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			}
+
+			if agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
+				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				if pick, used := model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev); used {
+					if len(pick) > 0 {
+						select_model_id(&g_app, pick)
+						behavior_dismiss_top(&g_app.beh)
+					}
+					continue
+				}
+			}
+			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
+			pp_sync(&g_app)
+			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
+			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
+			if outcome == .Roving_Confirmed {
+				want_split := (ev.mods & MOD_SHIFT) != 0
+				if oid == ID_CMD_MENU && idx >= 0 && int(idx) < cmd_count {
+					execute_command(&g_app, cmd_entries[idx], set_g.dlg_r, sg.settings_r, want_split)
+				} else if oid == ID_MODE_MENU && idx >= 0 && int(idx) < len(model_cat) {
+					select_model_idx(&g_app, int(idx))
+				} else if oid == ID_SETTINGS_SELECT_MENU && idx >= 0 && int(idx) < sel_opt_count {
+					apply_settings_select(&g_app, g_app.settings_select, int(idx))
+				} else if oid == ID_CONTEXT_MENU && idx >= 0 && int(idx) < ctx_count {
+					execute_ctx_action(&g_app, ctx_items[idx].action)
+				} else if oid == ID_SBG_MENU {
+					sbg_menu_confirm(&g_app, int(idx), false)
+				} else if oid == ID_BC_MENU {
+					bc_menu_confirm(&g_app, int(idx))
+				} else if oid == ID_PROJECT_PICKER_MENU && idx >= 0 && int(idx) < picker_count {
+					execute_launcher_item(&g_app, picker_items[idx], g_app.picker_group, want_split)
+				} else if oid == ID_MORE_LAUNCHERS_MENU && idx >= 0 && int(idx) < lg.more_count {
+					execute_launcher_item(&g_app, lg.more_items[idx], g_app.new_chat_group, want_split)
+				} else if oid == ID_PROJECT_TARGET_MENU {
+					pp_confirm(&g_app, int(idx))
+				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
+					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+				}
+				continue
+			}
+			if outcome != .None do continue
+			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+
+			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+				if field_handle_event(&g_app.cmd_field, ev) {
+					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				}
+			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
+				if ev.key == .Enter && g_app.ask_q.other_field.len > 0 {
+					g_app.ask_q.selected[g_app.ask_q.step] = 3
+					if g_app.ask_q.step == 0 {
+						g_app.ask_q.step = 1
+					} else {
+						g_app.ask_q.submitted = true
+						g_app.beh.focused_id = ID_COMPOSER_INPUT
+	usage_view_init(&g_app.usage_view)
+	events_view_init(&g_app.events_view)
+					}
+					continue
+				}
+				field_handle_event(&g_app.ask_q.other_field, ev)
+			} else if g_app.beh.overlay_count == 0 {
+				if g_app.events_view.editing_appr_n > 0 {
+					if ev.key == .Escape {
+						events_view_cancel_edit_approval(&g_app.events_view)
+					} else if ev.key == .Enter && (ev.mods & MOD_CMD) != 0 {
+						aid := events_view_editing_id(&g_app.events_view)
+						draft := field_str(&g_app.events_view.edit_field)
+						_ = daemon_client_events_approve_action(&g_app.client, aid, draft, true)
+						events_view_cancel_edit_approval(&g_app.events_view)
+					} else {
+						field_handle_event(&g_app.events_view.edit_field, ev)
+					}
+					continue
+				}
+				if active_is_term {
+					_ = term_handle_key_event(app_term_for_agent(&g_app, g_app.active_agent), ev)
+					continue
+				}
+				if active_is_browser {
+					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+						bact, consumed := browser_toolbar_handle_event(bt, ev)
+						if bact != .None do browser_apply_toolbar_action(&g_app, bt, bact)
+						if consumed do continue
+					}
+					continue
+				}
+				if active_is_note {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+						if tchg && len(ed.doc.title) > 0 {
+							tn := min(len(ed.doc.title), len(g_app.agents[g_app.active_agent].title_buf))
+							copy(g_app.agents[g_app.active_agent].title_buf[:tn], ed.doc.title[:tn])
+							g_app.agents[g_app.active_agent].title_len = tn
+						}
+					}
+					continue
+				}
+				if g_app.mention_popup.open {
+					if mention_popup_handle_key(&g_app.mention_popup, &g_app.composer_field, ev.key) {
+						continue
+					}
+				}
+				// T3 Code Option+Up: pull most recently queued message back into composer to edit!
+				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
+					if edit_queued_message_in_composer(&g_app, active_live.id, len(active_live.queued) - 1) {
+						continue
+					}
+				}
+				if ev.key == .Enter {
+					// ⌘⇧Enter: promote oldest queued message to Steer immediately without touching current draft!
+					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
+						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
+							daemon_client_steer_queued(&g_app.client, active_live.id, "")
+							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+						}
+						continue
+					}
+					// ⌘Enter while running: flip follow-up mode (Steer if default Queue, Queue if default Steer)!
+					if (ev.mods & MOD_CMD) != 0 {
+						txt := field_str(&g_app.composer_field)
+						if len(txt) > 0 || len(g_app.composer_attachments) > 0 {
+							opp := (g_app.followup_mode == .Steer) ? "queue" : "steer"
+							submit_prompt(&g_app, txt, false, opp)
+						}
+						continue
+					}
+					if (ev.mods & (MOD_SHIFT | MOD_ALT)) != 0 {
+						g_app.beh.focused_id = ID_COMPOSER_INPUT
+						_ = field_append_text(&g_app.composer_field, "\n", true)
+						continue
+					}
+					txt := field_str(&g_app.composer_field)
+					if len(txt) > 0 || len(g_app.composer_attachments) > 0 do submit_prompt(&g_app, txt, false)
+					continue
+				}
+				if ev.key == .Backspace && composer_quotes_backspace(&g_app) do continue // empty input: drop last quote
+				if voice_on_user_typing(&g_app.voice) {
+					diri_os_tts_stop()
+				}
+				g_app.beh.focused_id = ID_COMPOSER_INPUT
+				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
+				if !mt_used do field_handle_event(&g_app.composer_field, ev)
+				composer_mentions_after(&g_app.composer_field, mt_prev)
+				mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
+			}
+
+		case .Text, .IME_Marked:
+			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
+			if settings_events_text(&g_app, ev) do continue
+			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
+				continue
+			}
+			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
+			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+				if field_handle_event(&g_app.cmd_field, ev) {
+					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				}
+			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
+				field_handle_event(&g_app.ask_q.other_field, ev)
+			} else if g_app.beh.overlay_count == 0 {
+				if g_app.events_view.editing_appr_n > 0 {
+					field_handle_event(&g_app.events_view.edit_field, ev)
+					continue
+				}
+				if active_is_term {
+					_ = term_handle_text_event(app_term_for_agent(&g_app, g_app.active_agent), ev)
+					continue
+				}
+				if active_is_browser {
+					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil && bt.editing_url {
+						bact, _ := browser_toolbar_handle_event(bt, ev)
+						if bact != .None do browser_apply_toolbar_action(&g_app, bt, bact)
+					}
+					continue
+				}
+				if active_is_note {
+					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+						_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+						if tchg && len(ed.doc.title) > 0 {
+							tn := min(len(ed.doc.title), len(g_app.agents[g_app.active_agent].title_buf))
+							copy(g_app.agents[g_app.active_agent].title_buf[:tn], ed.doc.title[:tn])
+							g_app.agents[g_app.active_agent].title_len = tn
+						}
+					}
+					continue
+				}
+				if voice_on_user_typing(&g_app.voice) {
+					diri_os_tts_stop()
+				}
+				g_app.beh.focused_id = ID_COMPOSER_INPUT
+				field_handle_event(&g_app.composer_field, ev)
+				mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
+			}
+
+		case .Mouse_Down:
+			g_app.mouse_x = ev.x
+			g_app.mouse_y = ev.y
+			g_app.mouse_down = true
+			g_app.sbsel.focus = false // sidebar_select.odin: a press on a sidebar row takes it back
+
+			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
+			if dismissed do continue
+			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
+			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
+			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
+			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
+			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
+			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
+
+			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
+				switch top.id {
+				case ID_CMD_MENU:
+					if rect_contains(cmd_input_r, ev.x, ev.y) {
+						g_app.beh.focused_id = ID_CMD_INPUT
+					} else {
+						for row_i in 0 ..< cmd_count {
+							ir := cmd_row_rect(cmd_r, row_i)
+							if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
+								entry := cmd_entries[row_i]
+								behavior_dismiss_top(&g_app.beh)
+								execute_command(&g_app, entry, set_g.dlg_r, sg.settings_r, (ev.mods & MOD_SHIFT) != 0)
+								break
+							}
+						}
+					}
+				case ID_MODE_MENU:
+					if pick := model_picker_sub_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); len(pick) > 0 {
+						select_model_id(&g_app, pick)
+						behavior_dismiss_top(&g_app.beh)
+						break
+					}
+					if rv, hit := model_picker_rail_hit(mode_popup_r, model_cat, model_row_by_id(model_selected_id()), ev.x, ev.y); hit {
+						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(rv))
+						break
+					}
+					if col_i, e, hit := model_picker_effort_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); hit {
+						if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
+						effort_select(model_cat[col_i].provider, e)
+						behavior_dismiss_top(&g_app.beh)
+						break
+					}
+					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
+						select_model_idx(&g_app, mi)
+						behavior_dismiss_top(&g_app.beh)
+						break
+					}
+					if rect_contains(mode_btn_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					}
+				case ID_CONTEXT_MENU:
+					for i in 0 ..< ctx_count {
+						ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							act := ctx_items[i].action
+							behavior_dismiss_top(&g_app.beh)
+							execute_ctx_action(&g_app, act)
+							break
+						}
+					}
+				case ID_CLOSE_CONFIRM:
+					sbc_confirm_click(&g_app, ev.x, ev.y)
+				case ID_SBG_MENU:
+					sbg_menu_click(&g_app, ev.x, ev.y)
+				case ID_PROJECT_STYLE:
+					project_style_click(&g_app, ev.x, ev.y)
+				case ID_BC_MENU:
+					bc_menu_click(&g_app, ev.x, ev.y)
+				case ID_PROJECT_PICKER_MENU:
+					for i in 0 ..< picker_count {
+						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							item := picker_items[i]
+							if !item.soon {
+								behavior_dismiss_top(&g_app.beh)
+								execute_launcher_item(&g_app, item, g_app.picker_group, (ev.mods & MOD_SHIFT) != 0)
+							}
+							break
+						}
+					}
+				case ID_MORE_LAUNCHERS_MENU:
+					for i in 0 ..< lg.more_count {
+						ir := Rect{more_popup_r.x + 6, more_popup_r.y + 6 + f32(i) * 30, more_popup_r.w - 12, 28}
+						if rect_contains(ir, ev.x, ev.y) {
+							item := lg.more_items[i]
+							behavior_dismiss_top(&g_app.beh)
+							execute_launcher_item(&g_app, item, g_app.new_chat_group, (ev.mods & MOD_SHIFT) != 0)
+							break
+						}
+					}
+				case ID_PROJECT_TARGET_MENU:
+					pp_click(&g_app, ev.x, ev.y)
+				case ID_CHECKOUT_MENU:
+					for i in 0 ..< checkout_item_count {
+						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
+						if rect_contains(ir, ev.x, ev.y) {
+							behavior_dismiss_top(&g_app.beh)
+							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+							break
+						}
+					}
+				case ID_WORKSPACE_POPOVER:
+					if rect_contains(ws_btn_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y) { // ws_popover.odin
+						behavior_dismiss_top(&g_app.beh)
+					}
+				case ID_SETTINGS_SELECT_MENU:
+					for i in 0 ..< sel_opt_count {
+						ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
+						if rect_contains(ir, ev.x, ev.y) {
+							apply_settings_select(&g_app, g_app.settings_select, i)
+							behavior_dismiss_top(&g_app.beh)
+							break
+						}
+					}
+					if rect_contains(g_app.settings_select_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					}
+				case ID_USAGE_POPOVER:
+					if g_app.usage_view.open_full_r.w > 0 && rect_contains(g_app.usage_view.open_full_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+						g_app.settings_tab = 2
+						set_g = compute_settings_geom(&g_app, width, height)
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+							id = ID_SETTINGS_DIALOG, kind = .Modal,
+							bounds = set_g.dlg_r, trigger_bounds = sg.usage_r,
+							trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
+							trap_focus = true,
+						}) {
+							trigger_overlay_entrance(&g_app)
+						}
+					}
+				case ID_RECORDING_MODAL:
+					_ = cua_rec_modal_click(&g_app, ev.x, ev.y)
+				case ID_SETTINGS_DIALOG:
+					if rect_contains(set_g.close_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					} else if settings_tab_scrolls(g_app.settings_tab) && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+						// The title: rows scrolled under it don't take the click.
+					} else if settings_tab_scrolls(g_app.settings_tab) && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+						set_g = compute_settings_geom(&g_app, width, height)
+					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
+						update_row_press(&g_app) // update_row.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && go_back_click(ev.x, ev.y) { // go_back.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
+					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
+					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
+						// Played the completion sound / a voice sample.
+					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
+						// Handled range / metric toggle inside Usage Graphs!
+					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
+						// Handled Sources / Routes / Log actions inside Events Settings!
+					} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS && accounts_settings_click(&g_app, ev.x, ev.y) {
+						// accounts_view.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
+						// remote_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_PHONE && phone_settings_click(&g_app, ev.x, ev.y) {
+						// phone_settings.odin
+					} else {
+						clicked_sel := false
+						for ri in 0 ..< set_g.row_count {
+							rk := set_g.row_kinds[ri]
+							rr := set_g.row_sel_r[ri]
+							if rk == .Palette {
+								if theme_swatches_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
+							if rk == .Working_Mark {
+								if mark_tiles_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
+							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
+								settings_toggle_switch(&g_app, rk)
+								clicked_sel = true
+								break
+							}
+							if rk != .None && rect_contains(rr, ev.x, ev.y) {
+								g_app.settings_select = rk
+								g_app.settings_select_r = rr
+								n_opt, cur_i := settings_select_options(rk, g_app.locale, &sel_opts)
+								pr := anchor_popup(rr, rr.w, f32(n_opt) * 32 + 12, width, height)
+								if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+									id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown,
+									bounds = pr, trigger_bounds = rr,
+									roving_count = i32(n_opt), roving_index = i32(cur_i),
+								}) {
+									trigger_overlay_entrance(&g_app)
+								}
+								clicked_sel = true
+								break
+							}
+						}
+						if !clicked_sel {
+							for ni in 0 ..< SETTINGS_TAB_COUNT {
+								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
+									if ni != g_app.settings_tab do g_app.settings_scroll.offset = 0
+									g_app.settings_tab = ni
+									if ni == 3 && g_app.client.connected {
+										_ = daemon_client_events_fetch(&g_app.client)
+									}
+									break
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+
+			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
+
+			// 2. Sidebar drag-resize seam check first when pinned open!
+			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
+				g_app.resizing_sidebar = true
+				g_app.resize_sb_off = lay.sidebar_full_w - (g_app.sidebar_side == .Left ? ev.x : width - ev.x)
+				continue
+			}
+
+			// 3. Sidebar clicks (works identically whether pinned OR peeking!)
+			if sb_interactive && rect_contains(sg.settings_r, ev.x, ev.y) {
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_SETTINGS_DIALOG, kind = .Modal,
+					bounds = set_g.dlg_r, trigger_bounds = sg.settings_r,
+					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
+					trap_focus = true,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			}
+			if sb_interactive && rect_contains(sg.usage_r, ev.x, ev.y) {
+				trigger_bg_usage_scan()
+				limits_request_refresh()
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_USAGE_POPOVER, kind = .Dropdown,
+					bounds = usage_popup_r, trigger_bounds = sg.usage_r,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			}
+			if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+				if scroll_area_pointer_down(&g_app.sidebar_scroll, sg.list_vp_r, ev.x, ev.y) {
+					continue
+				}
+				if sbg_handle_click(&g_app, &sg, ev.x, ev.y) do continue // scope, row actions, show more, shelves
+				handled_sb := false
+				// 1. Project header '+' button or draggable project header
+				for grp in 0 ..< sg.group_count {
+					if rect_contains(sg.group_plus_r[grp], ev.x, ev.y) {
+						g_app.picker_group = grp
+						g_app.picker_anchor_r = sg.group_plus_r[grp]
+						picker_count = launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items)
+						picker_h = min(height - 64.0, f32(max(1, picker_count)) * 30.0 + 12.0)
+						picker_popup_r = anchor_popup(g_app.picker_anchor_r, 212.0, picker_h, width, height)
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+							id = ID_PROJECT_PICKER_MENU, kind = .Dropdown,
+							bounds = picker_popup_r, trigger_bounds = g_app.picker_anchor_r,
+							roving_count = i32(picker_count), roving_index = 0,
+						}) {
+							trigger_overlay_entrance(&g_app)
+						}
+						handled_sb = true
+						break
+					}
+					if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) {
+						bh := max(24.0, sg.group_end_y[grp] - sg.group_lbl_y[grp])
+						bw := sg.group_plus_r[grp].x + sg.group_plus_r[grp].w - sg.group_hdr_r[grp].x
+						g_app.sb_drag = Sidebar_Drag_State{
+							kind     = .Group,
+							src_idx  = grp,
+							orig_idx = grp,
+							start_x  = ev.x,
+							start_y  = ev.y,
+							grab_dx  = ev.x - sg.group_hdr_r[grp].x,
+							grab_dy  = ev.y - sg.group_lbl_y[grp],
+							base_x   = sg.group_hdr_r[grp].x,
+							cur_x    = sg.group_hdr_r[grp].x,
+							cur_y    = sg.group_lbl_y[grp],
+							block_w  = bw,
+							block_h  = bh,
+							lift_sp  = spring_init(0.0),
+						}
+						handled_sb = true
+						break
+					}
+				}
+				// 2. Sidebar rows (hover 'x' close button OR select + Dia-style drag-to-reorder!)
+				if !handled_sb {
+					for ri in 0 ..< sg.row_count {
+						row := sg.rows[ri]
+						if rect_contains(row.r, ev.x, ev.y) {
+							if sbsel_on_press(&g_app, &sg, ri, ev.mods) do break // sidebar_select.odin
+							switch row.kind {
+							case .Search:
+								g_app.sidebar_peeking = false
+								g_app.peek_sp.target = 0
+								field_clear(&g_app.cmd_field)
+								cmd_count = build_command_entries(&g_app, "", &cmd_entries)
+								if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+									id = ID_CMD_MENU, kind = .Modal,
+									bounds = cmd_r, trigger_id = ID_CMD_TRIG,
+									initial_focus_id = ID_CMD_INPUT,
+									roving_count = i32(cmd_count),
+									roving_index = cmd_count > 0 ? 0 : -1,
+								}) {
+									trigger_overlay_entrance(&g_app)
+								}
+							case .New_Chat:
+								start_new_chat_home(&g_app)
+							case .Agent:
+								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
+									// session_rename.odin
+								} else if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
+									close_session_at(&g_app, row.agent_idx)
+								} else if row.agent_idx >= 0 && row.agent_idx < g_app.agent_count {
+									if g_app.agents[row.agent_idx].archived {
+										select_agent(&g_app, row.agent_idx)
+									} else {
+										// Arm drag WITHOUT switching active_agent yet so dragging out splits onto the CURRENT session!
+										// Clean clicks without dragging select the session immediately on Mouse_Up!
+										g_app.sb_drag = Sidebar_Drag_State{
+											kind       = .Agent,
+											src_idx    = row.agent_idx,
+											orig_idx   = row.agent_idx,
+											src_group  = g_app.agents[row.agent_idx].group,
+											orig_group = g_app.agents[row.agent_idx].group,
+											start_x   = ev.x,
+											start_y   = ev.y,
+											grab_dx   = ev.x - row.r.x,
+											grab_dy   = ev.y - row.r.y,
+											base_x    = row.r.x,
+											cur_x     = row.r.x,
+											cur_y     = row.r.y,
+											block_w   = row.r.w,
+											block_h   = row.r.h,
+											lift_sp   = spring_init(0.0),
+										}
+									}
+								}
+							case .Split:
+								sp := &g_app.splits[row.split_idx]
+								for pi in 0 ..< sp.pane_count {
+									seg := split_segment_rect(row.r, sp.pane_count, pi)
+									if rect_contains(seg, ev.x, ev.y) {
+										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
+											split_remove_pane(&g_app, row.split_idx, pi)
+										} else if !split_is_draft(sp, pi) && rename_double_click(&g_app, sp.panes[pi], ev, seg.x + 22, seg.x + seg.w - 18, size_metrics(g_app.size_tier).cap_pt) {
+											// session_rename.odin
+										} else {
+											split_drag_arm(&g_app, row, ev.x, ev.y) // split_drag.odin: click focuses on release
+										}
+										break
+									}
+								}
+							case .Draft:
+								home_draft_click(&g_app, &sg, ri, ev.x, ev.y)
+							}
+							break
+						}
+					}
+				}
+				continue
+			}
+
+			// Empty top titlebar strip inside the sidebar (beside the window's buttons)
+			if g_app.sidebar_open && (g_app.sidebar_side == .Left || !chrome_mac()) && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
+				diri_os_begin_titlebar_drag()
+				continue
+			}
+
+			// 4. Workspace clicks
+			if bc_handle_click(&g_app, active_si, is_home, ev.x, ev.y) do continue // pane breadcrumbs (breadcrumb.odin)
+			titlebar_bottom := max(44.0, sheet.y + hdr_h)
+			if active_si >= 0 {
+				sp := &g_app.splits[active_si]
+				handled_split_hdr := false
+				// Check interactive split resize seams first (drag to resize, double-click to reset equal!)
+				for di in 0 ..< sp.pane_count - 1 {
+					if rect_contains(g_app.split_vis.pane_seam_r[di], ev.x, ev.y) {
+						if int(ev.key) >= 2 {
+							split_reset_weights(sp)
+						} else {
+							g_app.split_vis.resizing_div = di
+							g_app.split_vis.resize_off = {ev.x - g_app.split_vis.seam_line[di].x, ev.y - g_app.split_vis.seam_line[di].y}
+						}
+						handled_split_hdr = true
+						break
+					}
+				}
+				if handled_split_hdr do continue
+				for pi in 0 ..< sp.pane_count {
+					if rect_contains(g_app.split_vis.pane_close_r[pi], ev.x, ev.y) {
+						split_remove_pane(&g_app, active_si, pi)
+						handled_split_hdr = true
+						break
+					}
+				}
+				if handled_split_hdr do continue
+				// Clicking an unfocused split pane focuses it immediately (and allows dragging empty header strip)!
+				for pi in 0 ..< sp.pane_count {
+					if pi != sp.focused && rect_contains(g_app.split_vis.pane_rects[pi], ev.x, ev.y) {
+						focus_split_pane(&g_app, active_si, pi)
+						if ev.y <= titlebar_bottom && !rect_contains(sb_toggle_r, ev.x, ev.y) {
+							diri_os_begin_titlebar_drag()
+						}
+						handled_split_hdr = true
+						break
+					}
+				}
+				if handled_split_hdr do continue
+			}
+			if rect_contains(sb_toggle_r, ev.x, ev.y) {
+				toggle_sidebar_open(&g_app)
+			} else if !is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+				ws_cwd, t_pr := prt_thread_location(&g_app)
+				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_WORKSPACE_POPOVER, kind = .Popover,
+					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
+				diri_os_begin_titlebar_drag()
+			} else if !active_no_composer && g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, ev.x, ev.y) {
+				for mi in 0 ..< g_app.mention_popup.candidate_count {
+					if rect_contains(g_app.mention_popup.item_rects[mi], ev.x, ev.y) {
+						mention_apply_completion(&g_app.composer_field, &g_app.mention_popup, mi)
+						g_app.beh.focused_id = ID_COMPOSER_INPUT
+						break
+					}
+				}
+			} else if !active_no_composer && rect_contains(attach_btn_r, ev.x, ev.y) {
+				fbuf: [4096]u8
+				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
+				if fn > 0 {
+					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
+				}
+				g_app.beh.focused_id = ID_COMPOSER_INPUT
+			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
+			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
+				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_MODE_MENU, kind = .Dropdown,
+					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
+					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(model_row_by_id(model_selected_id())),
+				}) {
+					model_picker_open_reset(&g_app)
+					models_refresh_maybe()
+					trigger_overlay_entrance(&g_app)
+				}
+			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
+				if g_app.client.connected {
+					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
+				}
+			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
+			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
+				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
+			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
+				if active_live != nil {
+					for ri in 0 ..< g_app.composer_followup_hit.row_count {
+						rh := g_app.composer_followup_hit.rows[ri]
+						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue
+						if rect_contains(rh.steer_r, ev.x, ev.y) {
+							if g_app.client.connected {
+								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
+								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+							}
+							break
+						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
+							if g_app.client.connected {
+								daemon_client_remove_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
+							}
+							break
+						} else if rect_contains(rh.edit_r, ev.x, ev.y) || rect_contains(rh.row_r, ev.x, ev.y) {
+							_ = edit_queued_message_in_composer(&g_app, active_live.id, rh.queue_idx)
+							break
+						}
+					}
+				}
+			} else if !active_no_composer && g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, ev.x, ev.y) {
+				txt := field_str(&g_app.composer_field)
+				if len(txt) > 0 || len(g_app.composer_attachments) > 0 {
+					ov := "auto"
+					if (ev.mods & MOD_CMD) != 0 {
+						ov = (g_app.followup_mode == .Steer) ? "queue" : "steer"
+					}
+					submit_prompt(&g_app, txt, false, ov)
+				}
+			} else if !active_no_composer && g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, ev.x, ev.y) {
+				if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
+					daemon_client_steer_queued(&g_app.client, active_live.id, "")
+					chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+				}
+			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
+				g_app.beh.active_id = ID_SEND_BTN
+				g_app.send_btn_scale.target = 0.94
+				if comp.stop { // Stop also stops tagged agents (group_chat.odin)
+					stop_active_agent(&g_app)
+				} else {
+					txt := field_str(&g_app.composer_field)
+					if len(txt) > 0 || len(g_app.composer_attachments) > 0 do submit_prompt(&g_app, txt)
+				}
+			} else if !active_no_composer && rect_contains(comp_r, ev.x, ev.y) {
+				removed_att := false
+				for ai in 0 ..< g_app.composer_att_hit.count {
+					if rect_contains(g_app.composer_att_hit.remove_rects[ai], ev.x, ev.y) {
+						composer_remove_attachment(&g_app, ai)
+						removed_att = true
+						break
+					}
+				}
+				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
+				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
+			} else if is_home {
+				want_split := (ev.mods & MOD_SHIFT) != 0
+				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
+					// remote_ui.odin: cycles This Mac / hosts
+				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
+					trigger_bg_discovery_if_needed()
+					pp_open(&g_app, lg.project_pill_r, width, height) // project_picker.odin
+				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
+					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
+				} else {
+					clicked_chip := false
+					for i in 0 ..< lg.row1_count {
+						if rect_contains(lg.row1[i].r, ev.x, ev.y) {
+							it := lg.row1[i].item
+							if it.kind == .More_Agents && lg.more_count > 0 {
+								more_popup_h = min(height - 64.0, f32(lg.more_count) * 30.0 + 12.0)
+								more_popup_r = anchor_popup(lg.more_btn_r, 196.0, more_popup_h, width, height)
+								if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+									id = ID_MORE_LAUNCHERS_MENU, kind = .Dropdown,
+									bounds = more_popup_r, trigger_bounds = lg.more_btn_r,
+									roving_count = i32(lg.more_count), roving_index = 0,
+								}) {
+									trigger_overlay_entrance(&g_app)
+								}
+							} else {
+								execute_launcher_item(&g_app, it, g_app.new_chat_group, want_split)
+							}
+							clicked_chip = true
+							break
+						}
+					}
+					if !clicked_chip {
+						for i in 0 ..< lg.row2_count {
+							if rect_contains(lg.row2[i].r, ev.x, ev.y) {
+								execute_launcher_item(&g_app, lg.row2[i].item, g_app.new_chat_group, want_split)
+								break
+							}
+						}
+					}
+				}
+			} else if !is_home && active_is_browser && rect_contains(term_vp, ev.x, ev.y) {
+				if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+					bact := browser_toolbar_hit_test(g_app.browser_tb_geom, bt, ev.x, ev.y)
+					if bact != .None {
+						browser_apply_toolbar_action(&g_app, bt, bact)
+					} else {
+						bt.editing_url = false
+					}
+				}
+			} else if !is_home && active_is_note && rect_contains(term_vp, ev.x, ev.y) {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+					_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+					if tchg && len(ed.doc.title) > 0 {
+						tn := min(len(ed.doc.title), len(g_app.agents[g_app.active_agent].title_buf))
+						copy(g_app.agents[g_app.active_agent].title_buf[:tn], ed.doc.title[:tn])
+						g_app.agents[g_app.active_agent].title_len = tn
+					}
+				}
+			} else if !is_home && active_is_term && rect_contains(term_vp, ev.x, ev.y) {
+				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))
+				}
+			} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
+				if active_si < 0 && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0) {
+					continue
+				}
+				active_scroll := (active_si >= 0) ? &g_app.split_vis.pane_scrolls[g_app.splits[active_si].focused] : &g_app.chat_scroll
+				if (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
+					continue
+				}
+				handled_chat := false
+				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
+				for ci in 0 ..< g_app.words_wi.copy_count {
+					cp := g_app.words_wi.copies[ci]
+					if rect_contains(cp.r, ev.x, ev.y) {
+						if len(cp.text) > 0 {
+							diri_os_clipboard_set(raw_data(cp.text), i32(len(cp.text)))
+						}
+						g_app.code_copied = true
+						handled_chat = true
+						break
+					}
+				}
+				// 2. Clickable Markdown links & image previews (opens via macOS NSWorkspace!)
+				if !handled_chat {
+					for li in 0 ..< g_app.words_wi.link_count {
+						lk := g_app.words_wi.links[li]
+						if rect_contains(lk.r, ev.x, ev.y) {
+							if cua_rec_is_url(lk.url) {
+								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
+							} else {
+								curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
+								diri_os_open_url(curl)
+							}
+							handled_chat = true
+							break
+						}
+					}
+				}
+				// 2b. Per-message Fluid Thinking Steps disclosure toggle!
+				if !handled_chat && active_live != nil {
+					for si in 0 ..< g_app.steps_hit_count {
+						sh := g_app.steps_hits[si]
+						if sh.toggle_r.w > 0 && rect_contains(sh.toggle_r, ev.x, ev.y) {
+							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
+								ms := &active_live.messages[sh.msg_idx]
+								is_last := (sh.msg_idx == len(active_live.messages) - 1)
+								cur_open := msg_steps_is_open(ms, active_live.running && is_last)
+								ms.steps_user_toggled = true
+								ms.steps_expanded = !cur_open
+								chat_follow_hold(&g_app)
+								handled_chat = true
+							}
+							break
+						}
+					}
+				}
+				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
+					chat_follow_hold(&g_app)
+					handled_chat = true
+				}
+				// 2c. Clickable iMessage cross-agent reply quote bar -> jump to indented child session!
+				if !handled_chat {
+					for ri in 0 ..< g_app.reply_hit_count {
+						rh := &g_app.reply_hits[ri]
+						if rh.r.w > 0 && rect_contains(rh.r, ev.x, ev.y) && rh.child_tid_len > 0 {
+							target_cid := string(rh.child_tid_buf[:rh.child_tid_len])
+							for ai in 0 ..< g_app.agent_count {
+								if agent_id(&g_app.agents[ai]) == target_cid {
+									select_agent(&g_app, ai)
+									handled_chat = true
+									break
+								}
+							}
+							break
+						}
+					}
+				}
+				if !handled_chat && steps_toggle_r.w > 0 && rect_contains(steps_toggle_r, ev.x, ev.y) {
+					g_app.steps_expanded = !g_app.steps_expanded
+					handled_chat = true
+				} else if !handled_chat && code_copy_r.w > 0 && rect_contains(code_copy_r, ev.x, ev.y) {
+					g_app.code_copied = true
+					handled_chat = true
+				}
+				// 3. Single-click drag, double-click word, triple-click full line selection!
+				if !handled_chat {
+					clicks := int(ev.key)
+					if clicks == 2 {
+						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+					} else if clicks >= 3 {
+						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+					} else {
+						g_app.words_sel = Words_Selection{
+							active   = true,
+							dragging = true,
+							ax       = ev.x,
+							ay       = ev.y + g_app.chat_scroll.offset,
+							fx       = ev.x,
+							fy       = ev.y + g_app.chat_scroll.offset,
+						}
+					}
+				}
+				if !handled_chat && active_live == nil && !g_app.ask_q.submitted {
+					if rect_contains(ask_hit.skip_rect, ev.x, ev.y) {
+						if g_app.ask_q.step == 0 {
+							g_app.ask_q.step = 1
+						} else {
+							g_app.ask_q.submitted = true
+						}
+					} else if g_app.ask_q.step > 0 && rect_contains(ask_hit.back_rect, ev.x, ev.y) {
+						g_app.ask_q.step = 0
+					} else if rect_contains(ask_hit.next_rect, ev.x, ev.y) {
+						if g_app.ask_q.step == 0 {
+							g_app.ask_q.step = 1
+						} else {
+							g_app.ask_q.submitted = true
+						}
+					} else if ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, ev.x, ev.y) {
+						g_app.beh.focused_id = ID_ASK_OTHER_INPUT
+					} else {
+						for oi in 0 ..< 3 {
+							if rect_contains(ask_hit.option_rects[oi], ev.x, ev.y) {
+								g_app.ask_q.selected[g_app.ask_q.step] = oi
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	perf_lap(.Events)
+	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
+	th := theme_current(&g_app)
+	out_bg_rgba^ = th.surfaces[0]
+	out_dark_chrome^ = th.dark
+
+	anim := voice_fast_anim
+	ambient_anim := term_ambient_anim
+	anim |= spring_step(&g_app.sidebar_open_sp, dt, 0.22)
+	anim |= spring_step(&g_app.sidebar_side_sp, dt, 0.22)
+	anim |= spring_step(&g_app.peek_sp, dt, 0.16)
+	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
+	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
+	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
+
+	sm = size_metrics(g_app.size_tier)
+	lay = compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
+	peek_r = compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, g_app.peek_sp.value)
+
+	home_draft_frame_sync(&g_app)
+	pinned_sg := compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
+	g_app.sidebar_scroll.content_h = active_sg.content_h
+
+	if sidebar_reveal_step(&g_app, g_app.sidebar_open ? &pinned_sg : &peek_sg) { // session_rename.odin
+		pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+		peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+	}
+	anim |= g_app.sb_reveal > 0
+
+	// Smooth top/bottom edge auto-scroll during sidebar drag (with live cross-project & sibling reorder!)
+	if g_app.sb_drag.active && !g_app.sb_drag.detached {
+		vel := drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
+		if vel != 0.0 {
+			max_s := max(0.0, g_app.sidebar_scroll.content_h - active_sg.list_vp_r.h)
+			new_off := clamp(g_app.sidebar_scroll.offset + vel * dt, 0.0, max_s)
+			if abs(new_off - g_app.sidebar_scroll.offset) > 0.01 {
+				g_app.sidebar_scroll.offset = new_off
+				pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+				peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+				active_sg = g_app.sidebar_open ? &pinned_sg : &peek_sg
+				g_app.sidebar_scroll.content_h = active_sg.content_h
+				sidebar_drag_update_position(&g_app, active_sg, lay, peek_r, height, g_app.mouse_x, g_app.mouse_y)
+				anim = true
+			}
+		}
+	}
+
+	// Step Dia-style per-row & per-project displacement springs + split morph/drop-zone/follow-through springs!
+	for gi in 0 ..< g_app.group_count {
+		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16)
+	}
+	for ai in 0 ..< g_app.agent_count {
+		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
+	}
+	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
+	anim |= fw_anim
+	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_alpha_sp, dt, 0.12)
+	anim |= spring_step(&g_app.split_vis.lag_x_sp, dt, 0.20)
+	anim |= spring_step(&g_app.split_vis.lag_y_sp, dt, 0.20)
+	if g_app.sb_drag.active || g_app.sb_drag.settling {
+		lift_a := spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
+		anim |= lift_a
+		if g_app.sb_drag.settling {
+			if g_app.sb_drag.kind == .Agent {
+				if rr, ok := sidebar_find_agent_rect(active_sg, g_app.sb_drag.src_idx); ok {
+					g_app.sb_drag.settle_x_sp.target = rr.x
+					g_app.sb_drag.settle_y_sp.target = rr.y
+				}
+			} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < active_sg.group_count {
+				g_app.sb_drag.settle_x_sp.target = active_sg.group_hdr_r[g_app.sb_drag.src_idx].x
+				g_app.sb_drag.settle_y_sp.target = active_sg.group_lbl_y[g_app.sb_drag.src_idx]
+			}
+			sx_a := spring_step(&g_app.sb_drag.settle_x_sp, dt, 0.14)
+			sy_a := spring_step(&g_app.sb_drag.settle_y_sp, dt, 0.14)
+			g_app.sb_drag.cur_x = g_app.sb_drag.settle_x_sp.value
+			g_app.sb_drag.cur_y = g_app.sb_drag.settle_y_sp.value
+			anim |= sx_a || sy_a
+			if !sx_a && !sy_a && !lift_a && g_app.sb_drag.lift_sp.value < 0.01 && g_app.split_vis.morph_sp.value < 0.01 {
+				g_app.sb_drag = {}
+			}
+		}
+	}
+
+	sheet = lay.sheet_r
+	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	ws_btn_r = Rect{
+		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
+		hdr_cy - 14.0,
+		28.0,
+		28.0,
+	}
+	is_home = g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
+	active_is_term = !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
+	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
+	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
+	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_si = split_active_index(&g_app)
+
+	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
+	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
+	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
+	comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
+	if is_home {
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+	}
+	cur_model = model_current(&g_app)
+	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
+	comp = thread_composer(&g_app, active_live, cur_model)
+
+	if active_si >= 0 {
+		sp := &g_app.splits[active_si]
+		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
+		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
+		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		col_x = comp_r.x
+		col_w = comp_r.w
+		if active_live != nil && len(active_live.queued) > 0 {
+			foc_q_pad := composer_queue_tray_height(len(active_live.queued)) + 6.0
+			g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - foc_q_pad)
+		}
+		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
+		pr := g_app.split_vis.pane_rects[sp.focused]
+		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+
+		// Pre-measure every split chat pane's exact height & scroll ONLY when needed (tab switch, resize, sync, or auto-scroll)!
+		need_split_measure := (g_app.active_agent != pre_ev_agent) || daemon_synced || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0
+		for pi in 0 ..< sp.pane_count {
+			ai := sp.panes[pi]
+			if ai < 0 || ai >= g_app.agent_count || g_app.agents[ai].kind != .Chat do continue
+			pa := &g_app.agents[ai]
+			p_live := app_store_thread_for_agent(&g_app, ai)
+			p_scroll := &g_app.split_vis.pane_scrolls[pi]
+			p_vp := g_app.split_vis.pane_vp_rects[pi]
+			if need_split_measure || g_app.split_vis.pane_auto_scroll[pi] || p_scroll.content_h <= 1.0 {
+				p_scroll.content_h = measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[pi].w, sm, &th, true, code_lines[:])
+			}
+			max_off := max(0.0, p_scroll.content_h - p_vp.h)
+			if g_app.split_vis.pane_auto_scroll[pi] do pa.saved_follow = true
+			g_app.split_vis.pane_auto_scroll[pi] = false
+			if pa.saved_follow && !p_scroll.dragging {
+				p_scroll.offset = max_off
+			} else {
+				p_scroll.offset = clamp(p_scroll.offset, 0.0, max_off)
+			}
+			pa.saved_scroll_offset = p_scroll.offset
+			pa.has_saved_scroll = true
+		}
+		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
+	} else {
+		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
+		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
+		if ap_card_pad > 0 do ap_card_pad += 6.0
+		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
+		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
+
+		// Pre-measure active single-pane chat height ONLY on tab switch, initial frame, or width change
+		// (NEVER overwrite exact rendered content_h during scrolling or streaming ticks — eliminates bottom-bounce!)
+		if !is_home && !active_no_composer {
+			a := &g_app.agents[g_app.active_agent]
+			g_app.last_chat_vp_h = chat_vp.h
+			need_measure := (g_app.active_agent != pre_ev_agent) || g_app.chat_scroll.content_h <= 1.0 || g_app.resizing_sidebar || fw_anim
+			if need_measure {
+				mh := measure_chat_content_height(&g_app, a, active_live, col_w, sm, &th, false, code_lines[:], g_app.reply_inset)
+				g_app.chat_scroll.content_h = g_app.anchor_last_turn ? max(mh, g_app.chat_scroll.content_h) : mh
+			}
+			max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
+			if g_app.msg_scroller.scroll_target_active {
+				anim |= msg_scroller_step_scroll(&g_app.msg_scroller, &g_app.chat_scroll, chat_vp.h, dt)
+				g_app.auto_scroll_chat = false
+			} else if (g_app.auto_scroll_chat && !daemon_synced) || (g_app.follow_chat_bottom && !g_app.chat_scroll.dragging) {
+				g_app.chat_scroll.offset = max_off
+				g_app.auto_scroll_chat = false
+				g_app.follow_chat_bottom = true
+			} else {
+				g_app.chat_scroll.offset = clamp(g_app.chat_scroll.offset, 0.0, max_off)
+			}
+			a.saved_scroll_offset = g_app.chat_scroll.offset
+			a.has_saved_scroll = true
+		}
+		// Smooth top/bottom edge auto-scroll while dragging chat text selection!
+		if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
+			vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
+			if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
+			if vel != 0.0 {
+				max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
+				new_off := clamp(g_app.chat_scroll.offset + vel * dt, 0.0, max_off)
+				if abs(new_off - g_app.chat_scroll.offset) > 0.01 {
+					g_app.chat_scroll.offset = new_off
+					g_app.words_sel.fy = g_app.mouse_y + g_app.chat_scroll.offset
+					anim = true
+				}
+			}
+		}
+	}
+	for ai in 0 ..< g_app.agent_count {
+		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
+		// working mark moves, and Core Animation runs that (ca_marks.odin).
+		if g_app.agents[ai].is_thinking && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
+			idle_label_tick_seconds() // idle_ticks.odin: the label changes once a second, not 20x
+			break
+		}
+	}
+
+	mx, my := g_app.mouse_x, g_app.mouse_y
+	blocked := g_app.beh.overlay_count > 0 || history_is_open()
+
+	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
+	sb_hit_r: Rect
+	sb_hit := false
+	hov_split := -1
+	hov_split_r: Rect
+	sb_visible := (g_app.sidebar_open && g_app.sidebar_open_sp.value > 0.85) || (!g_app.sidebar_open && g_app.peek_sp.value > 0.7)
+	if !blocked && sb_visible && !g_app.sb_drag.active && !g_app.sb_drag.settling && rect_contains(active_sg.list_vp_r, mx, my) {
+		for ri in 0 ..< active_sg.row_count {
+			if rect_contains(active_sg.rows[ri].r, mx, my) {
+				if active_sg.rows[ri].kind == .Split {
+					hov_split = active_sg.rows[ri].split_idx
+					hov_split_r = active_sg.rows[ri].r
+				} else {
+					sb_hit_r = active_sg.rows[ri].r
+					sb_hit = true
+				}
+				break
+			}
+		}
+	}
+	_, _ = hov_split, hov_split_r // the row hover card (row_card.odin) covers split pills too
+	if sb_hit && rect_contains(active_sg.sbg.scope_r, mx, my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
+	if sb_hit && rect_contains(active_sg.sbg.sched_r, mx, my) do sb_hit_r = active_sg.sbg.sched_r // sched_button.odin
+	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
+	anim |= fluid_hover_step(&g_app.sb_hover, dt)
+
+	// Fluid Hover: Settings left nav rail
+	set_g = compute_settings_geom(&g_app, width, height)
+	snav_r: Rect
+	snav_on := false
+	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
+		for ni in 0 ..< SETTINGS_TAB_COUNT {
+			if rect_contains(set_g.nav_rects[ni], mx, my) {
+				snav_r = set_g.nav_rects[ni]
+				snav_on = true
+				break
+			}
+		}
+	}
+	fluid_hover_target(&g_app.settings_nav_hover, snav_r, snav_on)
+	anim |= fluid_hover_step(&g_app.settings_nav_hover, dt)
+
+	// Fluid Hover: AskUserQuestions
+	aq_hit_r: Rect
+	aq_hit_on := false
+	if !blocked && !is_home && !g_app.ask_q.submitted {
+		for oi in 0 ..< 3 {
+			if ask_hit.option_rects[oi].w > 0 && rect_contains(ask_hit.option_rects[oi], mx, my) {
+				aq_hit_r = ask_hit.option_rects[oi]
+				aq_hit_on = true
+				break
+			}
+		}
+	}
+	fluid_hover_target(&g_app.ask_q.hover, aq_hit_r, aq_hit_on)
+	anim |= fluid_hover_step(&g_app.ask_q.hover, dt)
+
+	// Fluid Hover: CommandMenu
+	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+	cmd_sel_r: Rect
+	cmd_sel_on := false
+	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
+		cmd_layout_follow(int(top.roving_index))
+		cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
+		cmd_sel_on = true
+	}
+	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
+	anim |= fluid_hover_step(&g_app.cmd_hover, dt)
+
+	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
+	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	tip_frame_begin(mx, my)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
+	g_app.tooltip.active = false
+	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
+	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
+	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
+	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
+	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
+
+	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
+	dl := Draw_List{quads = out_quads, cap = max_quads}
+	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
+	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
+	split_seam_hov := -1
+	if !blocked && active_si >= 0 {
+		for di in 0 ..< g_app.splits[active_si].pane_count - 1 {
+			if rect_contains(g_app.split_vis.pane_seam_r[di], mx, my) {
+				split_seam_hov = di
+				break
+			}
+		}
+	}
+
+	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
+	chat_link_hov := false
+	chat_text_hov := false
+	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
+		for ci in 0 ..< g_app.words_wi.copy_count {
+			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
+		}
+		if !chat_link_hov {
+			for li in 0 ..< g_app.words_wi.link_count {
+				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
+			}
+		}
+		if !chat_link_hov {
+			for ri in 0 ..< g_app.words_wi.run_count {
+				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
+			}
+		}
+	}
+	term_hov := false
+	if !blocked && !is_home {
+		if active_si >= 0 {
+			sp := &g_app.splits[active_si]
+			for pi in 0 ..< sp.pane_count {
+				ai := sp.panes[pi]
+				if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
+					pr := g_app.split_vis.pane_rects[pi]
+					if rect_contains(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, mx, my) {
+						term_hov = true
+						break
+					}
+				}
+			}
+		} else if active_is_term && rect_contains(term_vp, mx, my) {
+			term_hov = true
+		}
+	}
+
+	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
+		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
+		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
+
+	cursor := Cursor_Kind.Arrow
+	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
+		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if rename_cursor_at(mx, my) {
+		cursor = .IBeam
+	} else if msg_rail_hov {
+		cursor = .Pointer
+	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
+		cursor = sched_page_cursor(&g_app, mx, my)
+	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
+		cursor = .Pointer
+	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
+		cursor = .IBeam
+	} else if behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
+		cursor = .IBeam
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_r.x + 18, comp_r.y + 14, comp_r.w - 36, comp_r.h - 60}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
+		cursor = .IBeam
+	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
+		cursor = g_app.note_cursor
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+		cursor = .Pointer
+	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
+		for grp in 0 ..< active_sg.group_count {
+			if rect_contains(active_sg.group_hdr_r[grp], mx, my) || rect_contains(active_sg.group_plus_r[grp], mx, my) {
+				cursor = .Pointer
+				break
+			}
+		}
+	} else if !blocked && is_home {
+		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
+			cursor = .Pointer
+		} else {
+			for i in 0 ..< lg.row1_count {
+				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
+					cursor = .Pointer
+					break
+				}
+			}
+			if cursor == .Arrow {
+				for i in 0 ..< lg.row2_count {
+					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
+						cursor = .Pointer
+						break
+					}
+				}
+			}
+		}
+	}
+	diri_os_set_cursor(i32(cursor))
+
+	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
+	vis_browser_slots := [4]i32{-1, -1, -1, -1}
+	vis_browser_n := 0
+	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
+
+	perf_lap(.Anim)
+	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
+	if lay.sidebar_clip_r.w > 1.0 {
+		old := clip_push(&dl, lay.sidebar_clip_r)
+		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
+		anim |= sb_fa
+		ambient_anim |= sb_aa
+		dl.clip = old
+	}
+
+	perf_lap(.Sidebar)
+	// ── 2. Inset Floating Translucent Workspace Sheet (`level 1`, `14pt`) ────
+	draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+	{
+		old := clip_push(&dl, sheet)
+		defer dl.clip = old
+
+		t_hov := !blocked && rect_contains(sb_toggle_r, mx, my)
+		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 14.0)
+		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+
+		if active_si >= 0 {
+			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
+			sp := &g_app.splits[active_si]
+			for pi in 0 ..< sp.pane_count {
+				ai := sp.panes[pi]
+				if ai < 0 {
+					split_draw_draft_pane(&dl, &g_app, sp, pi, sheet, sb_toggle_r, hdr_h, hdr_cy - sheet.y, &th, sm, mx, my, blocked)
+					continue
+				}
+				if ai >= g_app.agent_count do continue
+				pa := &g_app.agents[ai]
+				pr := g_app.split_vis.pane_rects[pi]
+				p_vp := g_app.split_vis.pane_vp_rects[pi]
+				p_comp := g_app.split_vis.pane_comp_rects[pi]
+				p_close := g_app.split_vis.pane_close_r[pi]
+				is_foc := (pi == sp.focused)
+				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
+
+				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, g_app.sidebar_side)
+				bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, g_app.sidebar_side)
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
+				if pa.kind == .Browser {
+					draw_browser_agent_icon(&dl, &g_app, pa, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
+					bc_x += 20.0
+				} else if pa.kind == .Note {
+					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
+					bc_x += 20.0
+				} else if pa.kind == .Terminal {
+					lid := tui_agent_logo_id(pa.term_agent)
+					if lid >= 0 {
+						draw_agent_logo(&dl, lid, bc_x + 7.0, hdr_cy, 12.5, agent_logo_tint(lid, &th))
+					} else {
+						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
+					}
+					bc_x += 20.0
+				} else if pa.kind == .Diff {
+					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, is_foc ? th.text : th.text_muted)
+					bc_x += 20.0
+					bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+				}
+				anim |= bc_draw(&dl, &g_app, pi, ai, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), &th, mx, my, blocked, !is_foc, dt) // breadcrumb.odin
+
+				pc_hov := !blocked && rect_contains(p_close, mx, my)
+				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
+				draw_close_icon(&dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
+				tip_hov(pc_hov, p_close, tr(g_app.locale, .Tip_Close_Pane), "", pi)
+
+				// Native WKWebView Browser preview pane!
+				if pa.kind == .Browser {
+					p_br_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					bt := app_browser_for_agent(&g_app, ai)
+					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
+					anim |= b_anim
+					if is_foc do g_app.browser_tb_geom = b_geom
+					page_r := seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
+					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
+						if vis_browser_n < 4 {
+							vis_browser_slots[vis_browser_n] = bt.native_slot
+							vis_browser_n += 1
+						}
+					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+					}
+					continue
+				}
+
+				// Notion-grade Block Note pane!
+				if pa.kind == .Note {
+					p_note_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					if ed := app_note_for_agent(&g_app, ai); ed != nil {
+						n_anim, n_cur := draw_note_editor(&dl, ed, p_note_vp, &th, sm, mx, my, blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
+						anim |= n_anim
+						if is_foc do g_app.note_cursor = n_cur
+					}
+					continue
+				}
+
+				if pa.kind == .Diff {
+					p_diff_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
+					continue
+				}
+
+				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
+				if pa.kind == .Terminal {
+					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
+					continue
+				}
+
+				// Pane chat stream (scrollable Markdown / LaTeX / Images / Thinking!)
+				p_live := app_store_thread_for_agent(&g_app, ai)
+				p_scroll := &g_app.split_vis.pane_scrolls[pi]
+				p_col_x := p_comp.x
+				p_col_w := p_comp.w
+
+				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
+				p_mx, p_my := mx, my
+				mx, my := chat_float_mouse(p_vp, mx, my)
+				cy := p_vp.y + 16.0 - p_scroll.offset
+				if p_live != nil {
+					if is_foc {
+						words_interact_reset(&g_app.words_wi, p_scroll.offset, p_vp)
+					}
+					wi_ptr := is_foc ? &g_app.words_wi : nil
+					sel_ptr := is_foc ? &g_app.words_sel : nil
+					p_cache := &g_split_h_cache[pi]
+					chat_height_cache_bind(p_cache, p_live.id, len(p_live.messages))
+					p_from := chat_from(p_live) // chat_open.odin
+					for &m, mi in p_live.messages {
+						if mi < p_from do continue
+						m_live := p_live.running && mi == len(p_live.messages) - 1
+						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
+						m_y := cy
+						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_vp) {
+							cy += ce.total_h
+							continue
+						}
+						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
+						if m.from_user {
+							max_bw := min(p_col_w * 0.80, 420.0)
+							tw := min(measure_text(m.text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
+							_, th_h := measure_text_wrapped(m.text, tw + 1, sm.body_pt, 20.0, .Regular)
+							bw := min(max_bw, tw + 24.0)
+							bh := th_h + 16.0
+							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
+							draw_surface(&dl, br, 2, 14.0, &th, 0)
+							user_sp := [1]Words_Span{{text = m.text}}
+							words_layout_or_draw_spans(&dl, user_sp[:], br.x + 12, br.y + 8, max(40, br.w - 24), sm.body_pt, 20.0, .Regular, th.text, &th, wi_ptr, sel_ptr)
+							cy += bh + 14.0
+						} else {
+							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
+							draw_agent_logo(&dl, mspec.logo_id, p_col_x + 7.0, cy + 8.0, 12.5, agent_logo_tint(mspec.logo_id, &th))
+							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
+							cy += 20.0
+							if len(m.text) > 0 {
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
+							}
+							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
+						}
+					}
+					if p_live.running {
+						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
+						idle_label_tick_seconds() // the mark runs in Core Animation
+						cy += 34.0
+					}
+				} else {
+					for mi in 0 ..< pa.msg_count {
+						m := &pa.msgs[mi]
+						txt := msg_text(m, g_app.locale)
+						if m.from_user {
+							max_bw := min(p_col_w * 0.80, 420.0)
+							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
+							_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
+							bw := min(max_bw, tw + 24.0)
+							bh := th_h + 16.0
+							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
+							draw_surface(&dl, br, 2, 14.0, &th, 0)
+							draw_text_wrapped(&dl, txt, br.x + 12, br.y + 8, max(40, br.w - 24), sm.body_pt, 20.0, th.text, .Regular)
+							cy += bh + 14.0
+						} else {
+							_, th_h := measure_text_wrapped(txt, p_col_w, sm.body_pt, 21.0, .Regular)
+							draw_text_wrapped(&dl, txt, p_col_x, cy, p_col_w, sm.body_pt, 21.0, th.text, .Regular)
+							cy += th_h + 14.0
+						}
+					}
+					if pa.is_thinking {
+						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
+						idle_label_tick_seconds() // the mark runs in Core Animation
+						cy += 32.0
+					}
+				}
+				p_scroll.content_h = (cy + p_scroll.offset) - p_vp.y + 12.0
+				if p_live != nil && !p_scroll.dragging {
+					if add := chat_open_step(p_live, p_col_w, sm, &th, true); add > 0 {
+						p_scroll.content_h += add
+						if is_foc do words_sel_shift(&g_app.words_sel, add)
+						if !pa.saved_follow do p_scroll.offset += add
+					}
+					if chat_open_more(p_live) do anim = true
+				}
+				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
+					p_end := max(0.0, p_scroll.content_h - p_vp.h)
+					if abs(p_scroll.offset - p_end) > 0.25 {
+						p_scroll.offset = p_end
+						pa.saved_scroll_offset = p_end
+						anim = true
+					}
+				}
+				dl.fade = fade_old
+				dl.clip = vp_old
+				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
+				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
+
+				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
+				if is_foc {
+					p_qcnt := p_live != nil ? len(p_live.queued) : 0
+					if p_live != nil && p_qcnt > 0 {
+						draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+					} else {
+						g_app.composer_followup_hit.tray_r = {}
+						g_app.composer_followup_hit.row_count = 0
+					}
+					p_ph := comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
+					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
+						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+						behavior_is_open(&g_app.beh, ID_MODE_MENU),
+						g_app.send_btn_scale.value,
+						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+						g_app.composer_attachments[:], &g_app.composer_att_hit,
+						&g_app.voice, &g_app.composer_voice_hit,
+						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer,
+					)
+					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
+				} else {
+					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
+					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
+					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
+					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
+				}
+			}
+			split_draw_dividers(&dl, sp, &g_app.split_vis, hdr_h, split_seam_hov, &th) // over the panes' edges
+			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
+			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
+			if sp.pane_count > 1 {
+				veil := surface_color(&th, 1)
+				veil[3] = th.dark ? 0.38 : 0.32
+				clip_old := dl.clip
+				for pi in 0 ..< sp.pane_count {
+					if pi == sp.focused do continue
+					dl.clip = g_app.split_vis.pane_rects[pi]
+					draw_rect(&dl, sheet_drawn_rect(sheet, width, height), veil, 14.0)
+				}
+				dl.clip = clip_old
+			}
+		}
+		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
+			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
+				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet_header_right(sheet, width) - 14.0, hdr_cy, 0)
+			}
+			if !is_home {
+				a := &g_app.agents[g_app.active_agent]
+				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
+				bc_right := ws_btn_r.x - 10.0
+				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
+				if active_live != nil && active_live.tainted {
+					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
+					bc_right -= taint_w
+				} else {
+					g_app.events_view.taint_hit = {}
+				}
+				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
+				if a.kind == .Browser {
+					draw_browser_agent_icon(&dl, &g_app, a, bc_x + 7.0, hdr_cy, th.status_active, 13.0)
+					bc_x += 20.0
+				} else if a.kind == .Note {
+					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)
+					bc_x += 20.0
+				} else if a.kind == .Terminal {
+					lid := tui_agent_logo_id(a.term_agent)
+					if lid >= 0 {
+						draw_agent_logo(&dl, lid, bc_x + 7.0, hdr_cy, 12.5, agent_logo_tint(lid, &th))
+					} else {
+						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)
+					}
+					bc_x += 20.0
+				} else if a.kind == .Diff {
+					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, th.text)
+					bc_x += 20.0
+					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				}
+				bc_max := max(0, bc_right - bc_x)
+				anim |= bc_draw(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, sheet.y, hdr_h, bc_max, &th, mx, my, blocked, false, dt) // breadcrumb.odin
+
+				// Top-right Workspace + Captured Links inspector trigger (T3 Code + Diri 1.0!)
+				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
+				ws_pop_draw_button(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th) // ws_popover.odin: hidden when empty
+				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
+			}
+
+			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
+			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
+
+			if active_is_browser {
+				bt := app_browser_for_agent(&g_app, g_app.active_agent)
+				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
+				anim |= b_anim
+				g_app.browser_tb_geom = b_geom
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
+					if vis_browser_n < 4 {
+						vis_browser_slots[vis_browser_n] = bt.native_slot
+						vis_browser_n += 1
+					}
+				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
+				}
+			} else if active_is_note {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
+					n_anim, n_cur := draw_note_editor(&dl, ed, term_vp, &th, sm, mx, my, blocked, !blocked, dt, out_ime_rect)
+					anim |= n_anim
+					g_app.note_cursor = n_cur
+				}
+			} else if active_is_diff {
+				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
+			} else if active_is_term {
+				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
+			} else {
+			if is_home {
+				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)
+				{
+					grp_lbl := tr(g_app.locale, .No_Project)
+					if g_app.new_chat_group >= 0 && g_app.new_chat_group < g_app.group_count {
+						grp_lbl = group_label(&g_app.groups[g_app.new_chat_group], g_app.locale)
+					}
+					pr := lg.project_pill_r
+					p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
+					p_hov := !blocked && rect_contains(pr, mx, my)
+					draw_rect(&dl, pr, (p_hov || p_open) ? th.hover_fill : Color{0, 0, 0, 0}, pr.h * 0.5, (p_hov || p_open) ? th.border_strong : th.border, 1.0)
+					draw_files_icon(&dl, pr.x + 13.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, 11.5)
+					draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open) ? th.text : th.text_muted, .Regular)
+					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open) ? th.text_secondary : th.text_muted, p_open)
+					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
+
+					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
+					if lg.has_checkout {
+						cr := lg.checkout_pill_r
+						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
+						c_hov := !blocked && rect_contains(cr, mx, my)
+						is_wt := (g_app.checkout.mode == .New_Worktree)
+						c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
+						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
+						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
+						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
+						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						cbuf: [96]u8
+						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
+						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
+						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
+						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
+					}
+				}
+
+				disp := type_spec(.Display, g_app.size_tier)
+				draw_text_center(&dl, tr(g_app.locale, .Home_Title), Rect{col_x, home_top_y, col_w, disp.line_h}, disp.size_pt, th.text, disp.style)
+
+				// Unified Dia-style Launchpad chips: Row 1 = Installed TUI Agents (MRU) + More, Row 2 = Workspace Surfaces
+				for i in 0 ..< lg.row1_count {
+					ch := lg.row1[i]
+					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
+				}
+				for i in 0 ..< lg.row2_count {
+					ch := lg.row2[i]
+					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
+				}
+			} else {
+				a := &g_app.agents[g_app.active_agent]
+				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
+				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0) : 0.0
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 6.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
+				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
+				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
+				mx, my := chat_float_mouse(chat_vp, mx, my)
+				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
+				msg_scroller_begin_frame(&g_app.msg_scroller)
+				msg_actions_begin()
+				reply_logos_begin() // msg_header.odin
+				last_user_y_doc: f32 = -1.0
+
+				if active_live != nil {
+					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
+					g_app.steps_hit_count = 0
+					g_app.reply_hit_count = 0
+					subagents_frame_begin() // subagents.odin
+					last_had_steps := false
+					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
+					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
+					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
+					msg_from := chat_from(active_live) // chat_open.odin
+					for &m, mi in active_live.messages {
+						if mi < msg_from do continue
+						msg_y_start := cy
+						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
+						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
+						m_is_last := (mi == len(active_live.messages) - 1)
+						m_live := mi == grp_live
+						_ = m_is_last
+						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
+						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
+						if !m.from_user do m_key = reply_head_key(m_key, r_head)
+						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
+						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
+							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
+							if m.from_user {
+								last_user_y_doc = doc_y
+								paired := ""
+								if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
+									paired = active_live.messages[mi + 1].text
+								}
+								msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, m.text, paired)
+							} else {
+								if m_live && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
+							}
+							cy += ce.total_h
+							continue
+						}
+						defer {
+							total := cy - msg_y_start
+							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
+							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
+						}
+						if m.from_user {
+							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
+							max_bw := user_bubble_max_w(col_w)
+							has_m := strings.index_byte(m.text, '@') >= 0
+							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
+							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th)
+							cy += att_h
+							bw := min(max_bw, max(used_w + 28.0, 56.0))
+							bh := u_bub_h
+							br := Rect{col_x + col_w - bw, cy, bw, bh}
+							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
+							if bh > 0 do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
+							if bh > 0 {
+								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+								u_body := user_bubble_body(m.text)
+								_ = has_m
+								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
+								user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								dl.clip = u_clip
+							}
+							cy += bh + USER_TURN_GAP
+							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
+							// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
+							paired := ""
+							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
+								paired = active_live.messages[mi + 1].text
+							}
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, m.text, paired)
+						} else {
+							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
+							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
+							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
+							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
+							r_live := m_live || m.mention.pending
+							if r_head != .Continue {
+								// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
+								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, false, g_app.elapsed_sec, &th, blocked)
+							}
+							if r_head == .Named do group_register_name_hit(&g_app, &m, col_x, cy, mspec.label)
+							cy += reply_content_pad(&m, len(m.steps) > 0)
+
+							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
+							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
+								rbar_r, rbar_h, _ := draw_reply_quote_bar(&dl, rx, cy, rw, &m.mention, &th, mx, my, blocked)
+								if g_app.reply_hit_count < len(g_app.reply_hits) && len(m.mention.child_thread_id) > 0 {
+									rh := &g_app.reply_hits[g_app.reply_hit_count]
+									rh^ = Reply_Bar_Hit{r = rbar_r}
+									cn := min(len(m.mention.child_thread_id), len(rh.child_tid_buf))
+									copy(rh.child_tid_buf[:cn], m.mention.child_thread_id[:cn])
+									rh.child_tid_len = cn
+									g_app.reply_hit_count += 1
+								}
+								cy += rbar_h + 4.0
+							}
+
+							is_last := m_live
+							is_live_run := m_live
+							psteps := subagents_parent_steps(&m, active_live.id, mi) // subagents.odin
+							if len(psteps) > 0 {
+								if is_last do last_had_steps = true
+								is_open := msg_steps_is_open(&m, is_live_run)
+								sh, _ := measure_ff_thinking_steps_live(is_open, len(psteps))
+								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
+								act_buf: [32]u8
+								act_lbl, act_meta: string
+								if is_live_run && !agent_activity_card_shown(&g_app, g_app.active_agent) do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
+								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
+									&dl, Rect{rx, cy, rw, sh},
+									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
+									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue, steps_sa,
+								)
+								if g_app.steps_hit_count < len(g_app.steps_hits) {
+									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
+										msg_idx      = mi,
+										toggle_r     = tog_r,
+										list_r       = lst_r,
+										max_scroll_y = max_sy,
+									}
+									g_app.steps_hit_count += 1
+								}
+								if is_live_run do idle_label_tick_seconds() // idle_ticks.odin: only its "· 4s" changes (a loader, if shown, runs in Core Animation)
+								cy += sh + 10.0
+							}
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, thread_subagents_live(active_live, mi), &th, mx, my, blocked); sa_h > 0 {
+								cy += sa_h
+								if sa_anim do ambient_anim = true
+							}
+							if len(m.text) > 0 {
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
+							}
+							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
+								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
+								if gb_anim do ambient_anim = true
+							}
+							if grp_inline && m_live && !last_had_steps {
+								cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), rx, cy, rw, false, &th, blocked) + 8.0
+								idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
+							}
+							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
+							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
+							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
+						}
+					}
+					if active_live.running && !last_had_steps && !grp_inline {
+						// Working line in the reply's gutter slot; before the reply exists it carries the logo.
+						lm := len(active_live.messages) > 0 ? &active_live.messages[len(active_live.messages) - 1] : nil
+						pend := lm == nil || lm.from_user
+						if pend {
+							pk := reply_head_for(active_live.messages[:], active_live.model_id, active_live.model_id)
+							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
+						}
+						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
+						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
+					}
+					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
+					if g_app.client.has_state {
+						for &ct in g_app.client.state.threads {
+							if ct.parent_id == active_live.id && ct.running && !group_has_pending(active_live, ct.id) {
+								cspec := model_spec_by_id(ct.model_id)
+								cur_step := ""
+								if len(ct.messages) > 0 {
+									lm := &ct.messages[len(ct.messages) - 1]
+									if !lm.from_user && len(lm.steps) > 0 {
+										cur_step = lm.steps[len(lm.steps) - 1]
+									}
+								}
+								tb_r, tb_h := draw_agent_typing_bubble(&dl, col_x, cy, col_w, cspec, cur_step, g_app.elapsed_sec, &th, mx, my, blocked)
+								if g_app.reply_hit_count < len(g_app.reply_hits) {
+									rh := &g_app.reply_hits[g_app.reply_hit_count]
+									rh^ = Reply_Bar_Hit{r = tb_r}
+									cn := min(len(ct.id), len(rh.child_tid_buf))
+									copy(rh.child_tid_buf[:cn], ct.id[:cn])
+									rh.child_tid_len = cn
+									g_app.reply_hit_count += 1
+								}
+								cy += tb_h
+							}
+						}
+					}
+					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
+					if len(active_live.last_error) > 0 {
+						er := Rect{col_x, cy, col_w, 34.0}
+						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
+						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
+						retry_w := send_instant_draw_retry(&dl, &g_app, er, &th, mx, my) // unconfirmed new session
+						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0 - retry_w), 12.5, th.text_secondary, .Regular)
+						cy += 44.0
+					}
+				} else {
+					for mi in 0 ..< a.msg_count {
+						msg_y_start := cy
+						m := &a.msgs[mi]
+						txt := msg_text(m, g_app.locale)
+						if m.from_user {
+							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
+							max_bw := min(col_w * 0.74, 680.0)
+							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
+							_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
+							bw := min(max_bw, tw + 28.0)
+							bh := th_h + 18.0
+							br := Rect{col_x + col_w - bw, cy, bw, bh}
+							draw_surface(&dl, br, 2, 16.0, &th, 0)
+							draw_text_wrapped(&dl, txt, br.x + 14, br.y + 9, max(40, br.w - 28), sm.body_pt, 20.0, th.text, .Regular)
+							cy += bh + 16.0
+							paired := (mi + 1 < a.msg_count && !a.msgs[mi + 1].from_user) ? msg_text(&a.msgs[mi + 1], g_app.locale) : ""
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, txt, paired)
+						} else {
+							if mi == 1 && a.has_demo_ui {
+								sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
+								steps := [3]Thinking_Step{{.Step_1, true}, {.Step_2, true}, {.Step_3, true}}
+								draw_ff_thinking_steps(&dl, Rect{col_x, cy, col_w, sh}, tr(g_app.locale, .Steps_Header), steps[:], g_app.steps_expanded, g_app.locale, &th, g_app.size_tier, mx, my, blocked)
+								cy += sh + 14.0
+							}
+
+							_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
+							draw_text_wrapped(&dl, txt, col_x, cy, col_w, sm.body_pt, 21.0, th.text, .Regular)
+							cy += th_h + 16.0
+
+							if mi == 1 && a.has_demo_ui {
+								cb_h := measure_ff_code_block(code_lines[:])
+								draw_ff_code_block(&dl, Rect{col_x, cy, col_w, cb_h}, "itinerary.txt", code_lines[:], g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), &th, mx, my, blocked)
+								cy += cb_h + 16.0
+
+								aq_h := measure_ff_ask_questions(&g_app.ask_q)
+								badge_buf: [32]u8
+								badge := format_step_badge(badge_buf[:], g_app.locale, g_app.ask_q.step)
+								q_title := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q1_Title) : tr(g_app.locale, .Q2_Title)
+								q_opts := (g_app.ask_q.step == 0) ? [3]string{tr(g_app.locale, .Q1_Opt_1), tr(g_app.locale, .Q1_Opt_2), tr(g_app.locale, .Q1_Opt_3)} : [3]string{tr(g_app.locale, .Q2_Opt_1), tr(g_app.locale, .Q2_Opt_2), tr(g_app.locale, .Q2_Opt_3)}
+								draw_ff_ask_questions(
+									&dl, Rect{col_x, cy, col_w, aq_h}, &g_app.ask_q,
+									badge, q_title, q_opts, tr(g_app.locale, .Q_Other),
+									tr(g_app.locale, .Q_Skip), tr(g_app.locale, .Q_Back), tr(g_app.locale, .Q_Next), tr(g_app.locale, .Q_Submit), tr(g_app.locale, .Q_Done),
+									!blocked && g_app.beh.focused_id == ID_ASK_OTHER_INPUT,
+									&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+								)
+								cy += aq_h + 16.0
+							}
+						}
+					}
+					if a.is_thinking {
+						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
+						idle_label_tick_seconds() // idle_ticks.odin: its loader runs in Core Animation (ca_marks_finish)
+						cy += 32.0
+					}
+				}
+				// Always keep scroll content height strictly synchronized with the rendered chat so you can NEVER
+				// get stuck above a response/error banner, AND support T3 Code turn-anchored top scrolling on send!
+				raw_h := (cy + g_app.chat_scroll.offset) - chat_vp.y + 24.0
+				exact_h := raw_h
+				if g_app.anchor_last_turn && last_user_y_doc >= 0.0 {
+					// Keep room below the freshly submitted message so it anchors cleanly at the top of chat_vp;
+					// once the assistant response grows taller than the viewport, spacer vanishes cleanly!
+					anchored_h := last_user_y_doc + max(0.0, chat_vp.h - 18.0)
+					if anchored_h > exact_h {
+						exact_h = anchored_h
+					} else {
+						g_app.anchor_last_turn = false
+					}
+				}
+				g_app.chat_scroll.content_h = max(0.0, exact_h)
+				if active_live != nil && !g_app.chat_scroll.dragging && !g_app.msg_scroller.scroll_target_active && !search_jump_found() {
+					if add := chat_open_step(active_live, col_w, sm, &th, false, g_app.reply_inset); add > 0 {
+						g_app.chat_scroll.content_h += add
+						words_sel_shift(&g_app.words_sel, add)
+						for &it in g_app.msg_scroller.items do it.y_doc += add
+						if !g_app.follow_chat_bottom do g_app.chat_scroll.offset += add
+						anim = true
+					}
+					if chat_open_more(active_live) do anim = true
+				}
+				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
+				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
+				_ = exact_max_off
+				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : a.msg_count, &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
+				dl.fade = fade_old
+				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
+				dl.clip = vp_old
+				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
+				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt)
+				anim |= ms_anim
+				if !g_app.msg_scroller.overflowing {
+					anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
+				}
+			}
+
+			// T3 Code-style Queued Messages Tray docked directly above composer!
+			qcnt := (active_live != nil) ? len(active_live.queued) : 0
+			q_tray_h_draw: f32 = 0.0
+			if !is_home && active_live != nil && qcnt > 0 {
+				q_tray_h_draw = composer_queue_tray_height(qcnt)
+				draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+			} else {
+				g_app.composer_followup_hit.tray_r = {}
+				g_app.composer_followup_hit.row_count = 0
+			}
+			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
+			if !is_home && active_live != nil {
+				draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect)
+				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0)
+				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 6.0 : 0.0)
+				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked) do ambient_anim = true // ask_ui.odin
+			} else {
+				g_app.events_view.approval_hit = {approval_idx = -1}
+				g_ask_ui.card_r = {}
+			}
+
+			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
+			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
+			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
+				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+				behavior_is_open(&g_app.beh, ID_MODE_MENU),
+				g_app.send_btn_scale.value,
+				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+				g_app.composer_attachments[:], &g_app.composer_att_hit,
+				&g_app.voice, &g_app.composer_voice_hit,
+				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer,
+			)
+			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
+			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
+			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
+			if !blocked && g_app.mention_popup.open {
+				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
+				anim |= m_anim
+			}
+			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
+			}
+		}
+	}
+
+	perf_lap(.Sheet)
+	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
+	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
+
+	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
+	draw_split_drop_zone_preview(&dl, sheet, &g_app, &th)
+
+	// Subtle vertical resize grip pill on hover/drag of sidebar seam
+	if g_app.resizing_sidebar || seam_hov {
+		gx := g_app.sidebar_side == .Left ? sheet.x - 5.0 : sheet.x + sheet.w + 2.0 // beside the sheet: a web page covers all of it
+		gy := (height - 44.0) * 0.5
+		gcol := g_app.resizing_sidebar ? th.text_muted : th.border_strong
+		draw_rect(&dl, Rect{gx, gy, 3.0, 44.0}, gcol, 1.5)
+	}
+
+	// ── 3. Floating Peek-on-Hover Sidebar Card (when closed & hovering edge!) ─
+	if !g_app.sidebar_open && g_app.peek_sp.value > 0.01 {
+		draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
+		old := clip_push(&dl, peek_r)
+		pk_fa, pk_aa := draw_sidebar_contents(&dl, &peek_sg, &g_app, &th, sm, mx, my, blocked, dt)
+		anim |= pk_fa
+		ambient_anim |= pk_aa
+		dl.clip = old
+	}
+
+	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
+	if !blocked {
+	}
+	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
+	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {
+		anim |= draw_mini_tab_preview_card(
+			&dl, g_app.sb_drag.src_idx, mx, my,
+			g_app.sb_drag.cur_x, g_app.sb_drag.cur_y, g_app.sb_drag.block_w, g_app.sb_drag.block_h,
+			g_app.split_vis.morph_sp.value, g_app.sb_drag.lift_sp.value,
+			&g_app, &th, sm,
+		)
+	}
+	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
+
+	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
+	for oi in 0 ..< g_app.beh.overlay_count {
+		ov := g_app.beh.overlays[oi]
+		is_top := (oi == g_app.beh.overlay_count - 1)
+		sc := is_top ? g_app.overlay_scale.value : f32(1.0)
+
+		switch ov.id {
+		case ID_MODE_MENU:
+			pr := rect_scale_center(mode_popup_r, sc)
+			draw_surface(&dl, pr, 3, 14.0, &th, 2)
+			old := clip_push(&dl, pr)
+			draw_model_picker(&dl, mode_popup_r, model_cat, int(ov.roving_index), model_selected_id(), mx, my, &th, sm.body_pt - 1.0)
+			dl.clip = old
+
+		case ID_CMD_MENU:
+			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
+			cr := rect_scale_center(cmd_r, sc)
+			draw_surface(&dl, cr, 5, 16.0, &th, 3)
+			old := clip_push(&dl, cr)
+
+			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
+			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
+			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
+			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
+			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
+			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
+			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc")
+			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
+
+			if cmd_count == 0 {
+				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
+				draw_text_ellipsized(&dl, remote_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+			} else {
+				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
+				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
+				defer dl.fade = cmd_fade
+				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
+				draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
+				for row_i in 0 ..< cmd_count {
+					e := cmd_entries[row_i]
+					ir := cmd_row_rect(cmd_r, row_i)
+					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
+					sel := (ov.roving_index == i32(row_i))
+					if e.kind == .Open_Message || e.kind == .Resume_Session {
+						draw_search_cmd_row(&dl, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Folder_Path {
+						draw_folder_cmd_row(&dl, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Agent_Item {
+						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Host_Item {
+						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Select_Agent {
+						ag := &g_app.agents[e.agent_idx]
+						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
+							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
+						} else if ag.kind == .Terminal {
+							lid := tui_agent_logo_id(ag.term_agent)
+							if lid >= 0 {
+								draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
+							} else {
+								draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
+							}
+						}
+					} else if e.kind == .Open_Closed_Note {
+						// a note row: no icon, like an open note's row
+					} else if e.kind == .New_Terminal {
+						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
+					} else if e.kind == .Open_Folder {
+						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Connect_Host {
+						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Launch_Tui {
+						lid := tui_agent_logo_id(e.tui_agent)
+						if lid >= 0 {
+							draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
+						} else {
+							draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
+						}
+					} else {
+						draw_plus_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 3.8)
+					}
+					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
+					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? th.text : th.text_secondary, .Regular)
+					if len(e.shortcut) > 0 {
+						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, th.text_muted, .Regular)
+					}
+				}
+				dl.clip = list_old
+			}
+			dl.clip = old
+
+		case ID_RECORDING_MODAL:
+			anim |= cua_rec_modal_draw(&dl, width, height, sc, &th, mx, my, is_top)
+
+		case ID_SETTINGS_DIALOG:
+			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
+			dr := rect_scale_center(set_g.dlg_r, sc)
+			draw_surface(&dl, dr, 5, 16.0, &th, 3)
+			old := clip_push(&dl, dr)
+
+			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
+			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, set_g.rail_r.y, 1, set_g.rail_r.h}, th.border)
+			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, .Medium)
+
+			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, 16.0)
+			nav_titles := [SETTINGS_TAB_COUNT]string{
+				tr(g_app.locale, .Settings_General),
+				tr(g_app.locale, .Appearance),
+				tr(g_app.locale, .Settings_Usage),
+				tr(g_app.locale, .Settings_Events),
+				tr(g_app.locale, .Settings_Notifications),
+				tr(g_app.locale, .Settings_About),
+				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
+				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
+				phone_settings_title(g_app.locale), // phone_settings.odin
+				tr(g_app.locale, .Computer_Use), // cua_settings.odin
+			}
+			for ni in 0 ..< SETTINGS_TAB_COUNT {
+				nr := set_g.nav_rects[ni]
+				if nr.w == 0 do continue
+				sel := (ni == g_app.settings_tab)
+				if sel {
+					draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
+				}
+				ic := sel ? th.text : th.text_muted
+				ix := nr.x + 15.0
+				iy := nr.y + nr.h * 0.5
+				switch ni {
+				case 0: draw_gear_icon(&dl, ix, iy, ic)
+				case 1: draw_palette_icon(&dl, ix, iy, ic)
+				case 2: draw_ui_icon(&dl, .Bar_Chart_01, ix, iy, 13.5, ic)
+				case 3: draw_ui_icon(&dl, .Switch_Horizontal_01, ix, iy, 13.5, ic)
+				case 4: draw_bell_icon(&dl, ix, iy, ic)
+				case 5: draw_info_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
+				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
+				}
+				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
+			}
+
+			// Right Content Pane
+			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
+			if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
+			draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, c_hov ? th.text : th.text_muted)
+			tip_hov(c_hov, set_g.close_r, tr(g_app.locale, .Tip_Settings_Close), "Esc")
+
+			px := set_g.pane_r.x + 28
+			pw := max(100.0, set_g.pane_r.w - 56)
+			tab_i := clamp(g_app.settings_tab, 0, SETTINGS_TAB_COUNT - 1)
+			draw_text_ellipsized(&dl, nav_titles[tab_i], px, Rect{px, set_g.pane_r.y + 18, pw - 36, 24}, pw - 36, 17.0, th.text, .Medium)
+			if sub := settings_tab_subtitle(tab_i); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
+
+			if g_app.settings_tab == 2 {
+				g_app.settings_update_btn_r = {}
+				_ = draw_usage_settings_page(&dl, set_g.pane_r, &g_app.usage_today, &g_app.usage_view, &th, mx, my, is_top)
+			} else if g_app.settings_tab == 3 {
+				g_app.settings_update_btn_r = {}
+				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
+				anim |= ev_anim
+			} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS {
+				g_app.settings_update_btn_r = {}
+				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
+				g_app.settings_update_btn_r = {}
+				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
+			} else if g_app.settings_tab == SETTINGS_TAB_PHONE {
+				g_app.settings_update_btn_r = {}
+				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
+				g_app.settings_update_btn_r = {}
+				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
+			} else if g_app.settings_tab == 4 {
+				g_app.settings_update_btn_r = {}
+				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_ABOUT {
+				// Clean About / Keyboard Shortcuts panel
+				shortcuts := [?]struct { l: Str_Id, k: string }{
+					{.Cmd_New_Chat, "⌘T / ⌘N"},
+					{.Split_Sc_Right, "⌘D"},
+					{.Split_Sc_Down, "⌘⇧D"},
+					{.Cmd_Open_Folder, "⌘P"},
+					{.Cmd_New_Terminal, "⌘J"},
+					{.Ctx_Close_Session, "⌘W"},
+					{.Sc_Reopen_Closed, "⌘⇧T / ⌘Z"},
+					{.Sc_Switch_Tabs, "⌘↑ ⌘↓ · ⌘1–9"},
+					{.Cmd_Rename_Session, "⌘R"},
+					{.Search_Row, "⌘K"},
+					{.History_Title, "⌘Y"},
+					{.Tip_Sidebar, "⌘B"},
+					{.Cmd_Toggle_Theme, "⌘⇧L"},
+				}
+				// Version + update check first, then the shortcut list as plain rows.
+				ry := set_g.pane_r.y + 64
+				g_app.settings_update_btn_r = update_row_draw(&dl, &g_app, Rect{px, ry, pw, 32}, &th, mx, my, is_top) // update_row.odin
+				if go_back_available() do ry += 36 + go_back_draw(&dl, &g_app, Rect{px, ry + 36, pw, 32}, &th, mx, my, is_top) - 32 // go_back.odin
+				ry += 56
+				draw_text_ellipsized(&dl, tr(g_app.locale, .Shortcuts_Title), px, Rect{px, ry, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+				ry += 28
+				for sc_item in shortcuts {
+					rr := Rect{px, ry, pw, 30}
+					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 120), 13.0, th.text_secondary, .Regular)
+					draw_text_right(&dl, key_label(sc_item.k), rr, 0, 12.5, th.text_muted, .Regular)
+					ry += 30
+				}
+			} else {
+				g_app.settings_update_btn_r = {}
+				// Rows: title left, select or switch right, hairline between rows.
+				pitch := settings_row_pitch(g_app.settings_tab)
+				row_base := settings_rows_y(&g_app, set_g.pane_r)
+				g_vp := settings_general_vp(set_g.pane_r)
+				is_top := is_top && (g_app.settings_tab != 0 || rect_contains(g_vp, mx, my)) // scrolled under the title
+				rows_clip := dl.clip
+				rows_fade: Scroll_Fade
+				if g_app.settings_tab == 0 {
+					_ = clip_push(&dl, g_vp)
+					rows_fade = scroll_fade_push(&dl, g_vp, g_app.settings_scroll.offset, g_app.settings_scroll.content_h)
+				}
+				for ri in 0 ..< set_g.row_count {
+					rk := set_g.row_kinds[ri]
+					sr := set_g.row_sel_r[ri]
+					by := row_base + f32(ri) * pitch
+					rt, rtip := settings_row_label(&g_app, rk)
+					text_max := max(60.0, (sr.x - 16) - px)
+					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
+					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
+					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
+					s_hov := is_top && rect_contains(sr, mx, my)
+					if rk == .Open_At_Login {
+						login_row_draw(&g_app, &dl, sr, px, &th, s_hov) // login_items.odin
+					} else if settings_kind_is_switch(rk) {
+						draw_settings_switch(&dl, sr, settings_switch_is_on(&g_app, rk), s_hov, &th)
+						anim |= settings_preview_draw(&g_app, &dl, rk, sr, &th, mx, my, is_top, dt)
+					} else if rk == .Palette {
+						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
+					} else if rk == .Working_Mark {
+						mark_tiles_draw(&dl, &g_app, sr, &th, mx, my, is_top) // mark_patterns.odin
+					} else {
+						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
+						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
+					}
+					if ri < set_g.row_count - 1 {
+						draw_rect(&dl, Rect{px, by + 34 + (pitch - 34) * 0.5, pw, 1}, th.border)
+					}
+				}
+				if g_app.settings_tab == 0 {
+					end := perm_settings_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					dl.fade = rows_fade
+					dl.clip = rows_clip
+					sa := &g_app.settings_scroll
+					sa.content_h = end + 20 - g_vp.y + sa.offset
+					if over := max(0, sa.content_h - g_vp.h); sa.offset > over { // a rule was removed, or the window grew
+						sa.offset = over
+						anim = true
+					}
+					anim |= draw_overlay_scrollbar(&dl, g_vp, sa, mx, my, &th, dt)
+				}
+			}
+			dl.clip = old
+
+		case ID_SETTINGS_SELECT_MENU:
+			pr := rect_scale_center(set_sel_popup_r, sc)
+			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			old := clip_push(&dl, pr)
+			for i in 0 ..< sel_opt_count {
+				ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
+				if ov.roving_index == i32(i) do draw_rect(&dl, ir, th.hover_fill, 15.0)
+				draw_text_ellipsized(&dl, sel_opts[i], ir.x + 12, ir, max(0, ir.w - 34), 13.0, (i == sel_cur_idx || ov.roving_index == i32(i)) ? th.text : th.text_secondary, .Regular)
+				if i == sel_cur_idx {
+					draw_text_right(&dl, "✓", ir, 12, 12.0, th.text_secondary, .Regular)
+				}
+			}
+			dl.clip = old
+
+		case ID_CONTEXT_MENU:
+			pr := rect_scale_center(ctx_popup_r, sc)
+			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			old := clip_push(&dl, pr)
+			for i in 0 ..< ctx_count {
+				item := ctx_items[i]
+				ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
+				rov := (ov.roving_index == i32(i))
+				if rov {
+					fill := item.destructive ? Color{0.92, 0.32, 0.32, th.dark ? 0.16 : 0.11} : th.hover_fill
+					draw_rect(&dl, ir, fill, 8.0)
+				}
+				tcol := th.text_secondary
+				if item.destructive {
+					tcol = Color{0.92, 0.38, 0.38, 1.0}
+				} else if rov {
+					tcol = th.text
+				}
+				draw_text_ellipsized(&dl, item.label, ir.x + 10, ir, max(0, ir.w - 20), 12.5, tcol, .Regular)
+			}
+			dl.clip = old
+
+		case ID_CLOSE_CONFIRM:
+			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, sbc_confirm_on_top(&g_app))
+
+		case ID_SBG_MENU:
+			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
+		case ID_PROJECT_STYLE:
+			project_style_popover_draw(&dl, &g_app, &th, sc)
+
+		case ID_BC_MENU:
+			bc_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
+
+		case ID_PROJECT_PICKER_MENU:
+			pr := rect_scale_center(picker_popup_r, sc)
+			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			old := clip_push(&dl, pr)
+			for i in 0 ..< picker_count {
+				item := picker_items[i]
+				ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
+				rov := (ov.roving_index == i32(i)) && !item.soon
+				if rov {
+					draw_rect(&dl, ir, th.hover_fill, 8.0)
+				}
+				ic := item.soon ? th.text_muted : (rov ? th.text : th.text_secondary)
+				if item.soon do ic[3] *= 0.65
+				draw_launcher_item_icon(&dl, item, ir.x + 15.0, ir.y + 14.0, ic, &th, 13.0)
+				tcol := item.soon ? th.text_muted : (rov ? th.text : th.text_secondary)
+				if item.soon do tcol[3] *= 0.72
+				soon_w: f32 = item.soon ? (measure_text(tr(g_app.locale, .Launch_Soon), 10.0, .Regular) + 12.0) : 0
+				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0 - soon_w), 12.5, tcol, .Regular)
+				if item.soon {
+					scol := th.text_muted; scol[3] *= 0.60
+					draw_text_right(&dl, tr(g_app.locale, .Launch_Soon), ir, 10.0, 10.0, scol, .Regular)
+				}
+			}
+			dl.clip = old
+
+		case ID_MORE_LAUNCHERS_MENU:
+			pr := rect_scale_center(more_popup_r, sc)
+			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			old := clip_push(&dl, pr)
+			for i in 0 ..< lg.more_count {
+				item := lg.more_items[i]
+				ir := Rect{more_popup_r.x + 6, more_popup_r.y + 6 + f32(i) * 30, more_popup_r.w - 12, 28}
+				rov := (ov.roving_index == i32(i))
+				if rov do draw_rect(&dl, ir, th.hover_fill, 8.0)
+				ic := rov ? th.text : th.text_muted
+				draw_launcher_item_icon(&dl, item, ir.x + 15.0, ir.y + 14.0, ic, &th, 13.0)
+				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, rov ? th.text : th.text_secondary, .Regular)
+			}
+			dl.clip = old
+
+		case ID_PROJECT_TARGET_MENU:
+			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
+
+		case ID_USAGE_POPOVER:
+			pr := rect_scale_center(usage_popup_r, sc)
+			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			old := clip_push(&dl, pr)
+			hdr_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 8.0, usage_popup_r.w - 24.0, 26.0}
+			draw_text_ellipsized(&dl, tr(g_app.locale, .Usage_Today), hdr_r.x, hdr_r, 90.0, 12.5, th.text, .Medium)
+			draw_text_right(&dl, usage_summary_label(&g_app.usage_today), hdr_r, 0.0, 12.0, th.text_secondary, .Mono)
+
+			// 24-hour stacked today mini bar sparkline right inside the popover!
+			spark_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 38.0, usage_popup_r.w - 24.0, 42.0}
+			draw_usage_mini_sparkline(&dl, spark_r, &g_app.usage_today, &th)
+
+			ry := spark_r.y + spark_r.h + 8.0
+			for p in Usage_Provider {
+				b := g_app.usage_today.by_provider[p]
+				rr := Rect{usage_popup_r.x + 10.0, ry, usage_popup_r.w - 20.0, 26.0}
+				lid := usage_provider_logo_id(p)
+				if lid >= 0 {
+					draw_agent_logo(&dl, lid, rr.x + 10.0, rr.y + 13.0, 12.0, usage_provider_chart_color(p, &th))
+				}
+				has_u := usage_bucket_total_tokens(b) > 0 || b.cost_usd > 0.0001
+				draw_text_ellipsized(&dl, usage_provider_name(p), rr.x + 24.0, rr, 108.0, 12.0, has_u ? th.text : th.text_muted, .Regular)
+				cbuf: [20]u8
+				tbuf: [20]u8
+				vbuf: [40]u8
+				val_s := has_u ? fmt.bprintf(vbuf[:], "%s · %s", usage_format_bucket_cost(cbuf[:], b), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
+				draw_text_right(&dl, val_s, rr, 4.0, 11.0, has_u ? th.text_secondary : th.text_muted, .Mono)
+				ry += 28.0
+			}
+
+			ry = draw_usage_limits_section(&dl, usage_popup_r, ry, &th)
+			// Footer link -> Opens full Settings > Usage Graphs modal!
+			draw_rect(&dl, Rect{usage_popup_r.x + 10.0, ry + 2.0, usage_popup_r.w - 20.0, 1.0}, th.border)
+			btn_r := Rect{usage_popup_r.x + 8.0, ry + 7.0, usage_popup_r.w - 16.0, 28.0}
+			g_app.usage_view.open_full_r = btn_r
+			bhov := is_top && rect_contains(btn_r, mx, my)
+			if bhov do draw_rect(&dl, btn_r, th.hover_fill, 8.0)
+			draw_ui_icon(&dl, .Bar_Chart_01, btn_r.x + 14.0, btn_r.y + 14.0, 12.5, bhov ? th.text : th.text_secondary)
+			draw_text_ellipsized(&dl, "Usage details", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
+			draw_ui_icon(&dl, .Chevron_Right, btn_r.x + btn_r.w - 12.0, btn_r.y + 14.0, 12.0, th.text_muted)
+			dl.clip = old
+
+		case ID_CHECKOUT_MENU:
+			pr := rect_scale_center(checkout_popup_r, sc)
+			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			old := clip_push(&dl, pr)
+			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
+			dl.clip = old
+
+
+		case ID_WORKSPACE_POPOVER:
+			pr := rect_scale_center(ws_popup_r, sc)
+			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			old := clip_push(&dl, pr)
+
+			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
+			dl.clip = old
+		}
+	}
+
+	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
+	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
+	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
+	draw_tip(&dl, width, height, &th)
+
+	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
+
+	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
+	if g_app.zoom_toast_timer > 0.0 {
+		g_app.zoom_toast_timer = max(0.0, g_app.zoom_toast_timer - dt)
+		if g_app.zoom_toast_timer > 0.0 do anim = true
+		alpha := clamp(g_app.zoom_toast_timer / 0.25, 0.0, 1.0)
+		zpct := int(g_app.ui_zoom * 100.0 + 0.5)
+		zbuf: [16]u8
+		zlbl := fmt.bprintf(zbuf[:], "%d%%", zpct)
+		zw := max(54.0, measure_text(zlbl, 12.0, .Mono) + 22.0)
+		zr := Rect{sheet.x + (sheet.w - zw) * 0.5, sheet.y + hdr_h + 10.0, zw, 26.0}
+		bg_c := th.surfaces[4]; bg_c[3] *= alpha
+		bd_c := th.border_strong; bd_c[3] *= alpha
+		tx_c := th.text; tx_c[3] *= alpha
+		draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
+		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+	}
+
+	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
+	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
+	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
+	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
+
+	anim |= wave_playing() // wave.odin
+	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
+	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	out_quad_count^ = dl.count
+	perf_lap(.Overlays)
+	perf_frame_end(&g_app, width, height, dl.count)
+	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
+	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
+	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
+	if anim {
+		diri_os_set_anim_fps(120)
+		return true
+	}
+	if ambient_anim {
+		// Loops Core Animation can't run just now (a menu covers one): at the display's rate too.
+		diri_os_set_anim_fps(120)
+		return true
+	}
+	return false
+}
+
+// ── Post-Frame-0 Background Startup Workers (Half-a-Bounce Cold Start!) ──────
+
+g_bg_discovery_result:    Discovery_Result
+g_bg_discovery_in_flight: bool
+g_bg_launchers_installed: [Tui_Agent_Kind]bool
+g_bg_launchers_in_flight: bool
+g_bg_daemon_fd:           i32 = -1
+g_bg_daemon_in_flight:    bool
+g_daemon_needs_spawn:     bool
+
+bg_discovery_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	run_local_discovery(&g_bg_discovery_result)
+}
+
+bg_discovery_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_discovery_in_flight = false
+	g_app.onboarding.disc = g_bg_discovery_result
+	diri_os_request_render()
+}
+
+trigger_bg_discovery_if_needed :: proc() {
+	if g_app.onboarding.disc.scanned || g_bg_discovery_in_flight do return
+	g_bg_discovery_in_flight = true
+	diri_os_dispatch_async_bg(bg_discovery_work, bg_discovery_done, nil)
+}
+
+bg_launchers_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	launchers_detect_binaries(&g_bg_launchers_installed)
+}
+
+bg_launchers_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_launchers_in_flight = false
+	g_app.launchers.tui_installed = g_bg_launchers_installed
+	g_app.launchers.scanned = true
+	diri_os_request_render()
+}
+
+bg_daemon_spawn_work :: proc "c" (p: rawptr) { // p != nil: respawn after a lost connection
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	csock := strings.clone_to_cstring(g_app.client.sock_path, context.temp_allocator)
+	fd := diri_uds_connect(csock)
+	if fd < 0 {
+		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
+		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
+		if daemon_spawn(clog, csock, cstate, p != nil ? "app-reconnect" : "app") == 0 {
+			for _ in 0 ..< 60 {
+				diri_sleep_ms(20)
+				fd = diri_uds_connect(csock)
+				if fd >= 0 do break
+			}
+		}
+	}
+	g_bg_daemon_fd = fd
+}
+
+bg_daemon_spawn_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_daemon_in_flight = false
+	fd := g_bg_daemon_fd
+	g_bg_daemon_fd = -1
+	if fd >= 0 && !g_app.client.connected {
+		g_app.client.fd = fd
+		g_app.client.connected = true
+		clear(&g_app.client.rx_buf)
+		g_app.client.history_busy = false
+		daemon_client_write_line(&g_app.client, STATE_GET_LINE)
+		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin: newer install upgrades the daemon
+		diri_os_watch_fd(fd)
+		diri_os_request_render()
+	} else if fd >= 0 {
+		diri_fd_close(fd)
+	}
+}
+
+g_bg_usage_result:        Usage_Today_Summary
+g_bg_usage_in_flight:     bool
+g_bg_diri1_scan:          Diri1_Migration_Scan
+g_bg_diri1_in_flight:     bool
+
+bg_usage_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	tmp: Usage_Today_Summary
+	usage_scan_today_with_prices(&tmp, g_app.elapsed_sec)
+	g_bg_usage_result = tmp
+}
+
+bg_usage_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_usage_in_flight = false
+	g_app.usage_today = g_bg_usage_result
+	g_app.usage_today.last_scan_sec = g_app.elapsed_sec
+	diri_os_request_render()
+}
+
+trigger_bg_usage_scan :: proc() {
+	if g_bg_usage_in_flight do return
+	g_bg_usage_in_flight = true
+	diri_os_dispatch_async_bg(bg_usage_work, bg_usage_done, nil)
+}
+
+bg_diri1_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_diri1_scan = diri1_scan_default()
+}
+
+bg_diri1_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_diri1_in_flight = false
+	g_app.diri1_migrated_once = true
+	d1_rows_take_scan(&g_app, &g_bg_diri1_scan) // diri1_rows.odin
+	term_old_d1_done(&g_app) // term_family_app.odin
+	diri_os_request_render()
+}
+
+trigger_bg_diri1_migration :: proc() {
+	if g_bg_diri1_in_flight do return
+	g_bg_diri1_in_flight = true
+	diri_os_dispatch_async_bg(bg_diri1_work, bg_diri1_done, nil)
+}
+
+// ── Async 0ms Worktree Creation Worker (Eliminates Main-Thread Beachball!) ───
+
+Async_Wt_Job :: struct {
+	is_term:     bool,
+	term_id:     string,
+	group_idx:   int,
+	model_id:    string,
+	prompt:      string,
+	base_path:   string,
+	base_branch: string,
+	wt_seq:      int,
+	wt_path:     string,
+	wt_ok:       bool,
+	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
+}
+
+bg_wt_launch_work :: proc "c" (ctx: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	job := cast(^Async_Wt_Job)ctx
+	if job == nil do return
+	job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+}
+
+bg_wt_launch_done :: proc "c" (ctx: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	job := cast(^Async_Wt_Job)ctx
+	if job == nil do return
+	defer {
+		delete(job.term_id)
+		delete(job.model_id)
+		delete(job.prompt)
+		delete(job.base_path)
+		delete(job.base_branch)
+		delete(job.wt_path)
+		delete(job.tid)
+		free(job)
+	}
+
+	final_cwd := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
+	if job.is_term {
+		for ai in 0 ..< g_app.agent_count {
+			if g_app.agents[ai].kind == .Terminal && agent_id(&g_app.agents[ai]) == job.term_id {
+				g_app.agents[ai].wt_pending = false
+				g_app.agents[ai].is_thinking = false
+				if len(final_cwd) > 0 {
+					cn := min(len(final_cwd), len(g_app.agents[ai].term_cwd_buf))
+					copy(g_app.agents[ai].term_cwd_buf[:cn], final_cwd[:cn])
+					g_app.agents[ai].term_cwd_len = cn
+				}
+				_ = ensure_terminal_spawned(&g_app, ai)
+				break
+			}
+		}
+	} else if len(job.tid) > 0 {
+		send_instant_ready(&g_app.client, job.tid, final_cwd)
+	} else if g_app.client.connected {
+		g_app.pending_select_newest = true
+		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
+	}
+	diri_os_request_render()
+}
+
+dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string, tid := "") {
+	app.checkout.next_wt_seq += 1
+	job := new(Async_Wt_Job)
+	job^ = Async_Wt_Job{
+		is_term     = false,
+		group_idx   = gidx,
+		model_id    = strings.clone(model_id),
+		prompt      = strings.clone(prompt),
+		base_path   = strings.clone(base_path),
+		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
+		wt_seq      = app.checkout.next_wt_seq,
+		tid         = strings.clone(tid),
+	}
+	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
+}
+
+dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string) {
+	app.checkout.next_wt_seq += 1
+	job := new(Async_Wt_Job)
+	job^ = Async_Wt_Job{
+		is_term     = true,
+		term_id     = strings.clone(term_id),
+		base_path   = strings.clone(base_path),
+		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
+		wt_seq      = app.checkout.next_wt_seq,
+	}
+	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
+}
+
+// ── Async Workspace Inspector Worker (Git Diff + PR/CI + Editor Detection) ───
+
+active_session_cwd :: proc(app: ^App_State) -> string {
+	if app == nil || app.active_agent < 0 || app.active_agent >= app.agent_count do return ""
+	a := &app.agents[app.active_agent]
+	if a.kind == .Terminal {
+		if ts := app_term_for_agent(app, app.active_agent); ts != nil {
+			if oc := term_osc_cwd(ts); len(oc) > 0 do return oc
+		}
+		if a.term_cwd_len > 0 do return string(a.term_cwd_buf[:a.term_cwd_len])
+	} else if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
+		if len(st.cwd) > 0 do return st.cwd
+	}
+	if a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
+		return string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
+	}
+	return ""
+}
+
+g_bg_ws_cwd_buf:   [256]u8
+g_bg_ws_cwd_len:   int
+g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
+g_bg_ws_pr_len:    int
+g_ws_inspect_key:  [512]u8 // cwd + PR the shown values belong to
+g_ws_inspect_key_len: int
+g_bg_ws_key:       [512]u8 // cwd + PR of the run in flight
+g_bg_ws_key_len:   int
+
+// Per-thread results, so switching back to a conversation shows its details instantly.
+WS_CACHE_CAP :: 16
+WS_Cache_Entry :: struct {
+	key_buf: [512]u8,
+	key_len: int,
+	state:   Workspace_Inspect_State,
+}
+g_ws_cache:      [WS_CACHE_CAP]WS_Cache_Entry
+g_ws_cache_next: int
+
+ws_cache_find :: proc(key: string) -> ^WS_Cache_Entry {
+	for &e in g_ws_cache {
+		if e.key_len > 0 && string(e.key_buf[:e.key_len]) == key do return &e
+	}
+	return nil
+}
+
+ws_cache_put :: proc(key: string, st: ^Workspace_Inspect_State) {
+	e := ws_cache_find(key)
+	if e == nil {
+		e = &g_ws_cache[g_ws_cache_next]
+		g_ws_cache_next = (g_ws_cache_next + 1) % WS_CACHE_CAP
+		ws_set(e.key_buf[:], &e.key_len, key)
+	}
+	e.state = st^
+}
+
+// Prefetch: inspect the focused conversation as soon as it is focused, and again when a run
+// ends or a message lands, so the popover opens on ready values. Per frame this costs one id
+// compare; links are only rescanned when the thread or its message count changes.
+g_ws_pf_agent:   [64]u8
+g_ws_pf_agent_len: int
+g_ws_pf_msgs:    int
+g_ws_pf_running: bool
+
+ws_prefetch_tick :: proc(is_home: bool) {
+	if is_home do return
+	a := &g_app.agents[g_app.active_agent]
+	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff do return
+	id := agent_id(a)
+	msgs, running := a.msg_count, false
+	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
+		msgs, running = len(st.messages), st.running
+	}
+	same_agent := id == string(g_ws_pf_agent[:g_ws_pf_agent_len])
+	if same_agent && msgs == g_ws_pf_msgs && running == g_ws_pf_running do return
+	if g_bg_ws_in_flight do return // retried next frame
+	run_ended := same_agent && g_ws_pf_running && !running
+	arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
+	n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &arts)
+	if n > 0 do pr_meta_request(arts[:n])
+	// While a run streams, wait for it to end instead of re-running git on every message.
+	if !(same_agent && running) {
+		pf_cwd, pr := prt_thread_location(&g_app) // the thread's own worktree + PR (pr_tracking.odin)
+		trigger_bg_ws_inspect(pf_cwd, pr, force = run_ended)
+	}
+	ws_set(g_ws_pf_agent[:], &g_ws_pf_agent_len, id)
+	g_ws_pf_msgs, g_ws_pf_running = msgs, running
+}
+g_bg_ws_result:    Workspace_Inspect_State
+g_bg_ws_in_flight: bool
+
+bg_ws_inspect_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	cwd := (g_bg_ws_cwd_len > 0) ? string(g_bg_ws_cwd_buf[:g_bg_ws_cwd_len]) : ""
+	tmp: Workspace_Inspect_State
+	workspace_inspect_cwd_bg(cwd, &tmp)
+	pr := string(g_bg_ws_pr_buf[:g_bg_ws_pr_len])
+	if tmp.is_git_repo && (tmp.is_default || tmp.detached) && len(pr) > 0 {
+		workspace_inspect_thread_pr(pr, &tmp)
+	}
+	g_bg_ws_result = tmp
+}
+
+bg_ws_inspect_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_ws_in_flight = false
+	g_bg_ws_result.scanned_at_sec = g_app.elapsed_sec
+	g_bg_ws_result.loading = false
+	key := string(g_bg_ws_key[:g_bg_ws_key_len])
+	ws_cache_put(key, &g_bg_ws_result)
+	// The user may have moved to another thread while this ran: only show it if it is still theirs.
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do g_app.ws_inspect = g_bg_ws_result
+	diri_os_request_render()
+}
+
+trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {
+	if g_bg_ws_in_flight do return
+	clean := strings.trim_right(strings.trim_space(cwd), "/")
+	key := fmt.tprintf("%s\x00%s", clean, thread_pr)
+	same := key == string(g_ws_inspect_key[:g_ws_inspect_key_len])
+	if !force && same && (g_app.elapsed_sec - g_app.ws_inspect.scanned_at_sec) < 15.0 {
+		return
+	}
+	if !same {
+		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+		if c := ws_cache_find(key); c != nil {
+			// Seen before: show it at once, refresh only when stale or asked to.
+			g_app.ws_inspect = c.state
+			if !force && (g_app.elapsed_sec - c.state.scanned_at_sec) < 30.0 do return
+		} else {
+		// Another thread: never show the previous thread's numbers while this one loads.
+		keep := g_app.ws_inspect
+		g_app.ws_inspect = {}
+		g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
+		g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
+		g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
+		g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
+		}
+	}
+	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
+	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
+	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
+	g_bg_ws_in_flight = true
+	g_app.ws_inspect.loading = true
+	diri_os_dispatch_async_bg(bg_ws_inspect_work, bg_ws_inspect_done, nil)
+}
+
+// Background Sparkle Appcast fallback & Computer Use driver installer workers
+g_bg_updater_xml:   [65536]u8
+g_bg_updater_len:   i32
+g_bg_cua_res:       Computer_Use_State
+
+bg_updater_check_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	url := updater_feed_url(&g_app.updater)
+	cu := strings.clone_to_cstring(url, context.temp_allocator)
+	g_bg_updater_len = diri_os_updater_fetch_appcast(cu, raw_data(g_bg_updater_xml[:]), i32(len(g_bg_updater_xml)))
+}
+
+bg_updater_check_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	if g_bg_updater_len > 0 {
+		_ = updater_apply_appcast_xml(&g_app.updater, string(g_bg_updater_xml[:g_bg_updater_len]), diri_now_unix())
+	} else {
+		updater_set_error(&g_app.updater, "Could not reach release feed", diri_now_unix())
+	}
+	diri_os_request_render()
+}
+
+// A second press during a check, or with an update already waiting, starts nothing.
+trigger_check_for_updates :: proc() {
+	if diri_os_updater_has_sparkle() {
+		diri_os_updater_check_for_updates()
+		return
+	}
+	if g_app.updater.check_in_flight do return
+	updater_begin_check(&g_app.updater)
+	diri_os_dispatch_async_bg(bg_updater_check_work, bg_updater_check_done, nil)
+}
+
+bg_cua_install_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_cua_res = g_app.computer_use
+	cfg := computer_use_default_download_config()
+	_ = computer_use_download_blocking(&g_bg_cua_res, cfg)
+}
+
+bg_cua_install_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	g_app.computer_use = g_bg_cua_res
+	g_app.computer_use.install_in_flight = false
+	diri_os_request_render()
+}
+
+trigger_bg_cua_install :: proc() {
+	if g_app.computer_use.install_in_flight || g_app.computer_use.status == .Ready do return
+	g_app.computer_use.install_in_flight = true
+	g_app.computer_use.status = .Downloading
+	diri_os_dispatch_async_bg(bg_cua_install_work, bg_cua_install_done, nil)
+}
+
+on_after_first_frame :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	computer_use_refresh_local(&g_app.computer_use)
+	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
+	if g_daemon_needs_spawn && !g_app.client.connected && !g_bg_daemon_in_flight {
+		g_daemon_needs_spawn = false
+		g_bg_daemon_in_flight = true
+		diri_os_dispatch_async_bg(bg_daemon_spawn_work, bg_daemon_spawn_done, nil)
+	}
+	if !g_app.launchers.scanned && !g_bg_launchers_in_flight {
+		g_bg_launchers_in_flight = true
+		diri_os_dispatch_async_bg(bg_launchers_work, bg_launchers_done, nil)
+	}
+	trigger_bg_usage_scan()
+	models_refresh_maybe()
+	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.
+	if !g_app.diri1_migrated_once && !g_app.onboarding.active && !wl_diri1_import_off() {
+		trigger_bg_diri1_migration()
+	}
+	if !g_app.onboarding.active do welcome_launch_imports()
+	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
+	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
+}
+
+main :: proc() {
+	when WAVE_DEV { // wave_dev.odin: a build for trying the wave, never shipped
+		if !wave_dev_enter() do os.exit(1)
+	}
+	when UPDATE_NOTE_DEV do un_dev_enter() // update_note_dev.odin: its own home, before anything reads a path
+	d1_raise_file_limit() // diri1_auto.odin
+	is_daemon := false
+	is_daemon_stop := false
+	is_hand_back := false
+	is_tui := false
+	is_mcp := false
+	custom_sock := ""
+	custom_state := ""
+
+	for i := 1; i < len(os.args); i += 1 {
+		when UPDATE_NOTE_DEV {
+			if os.args[i] == "--render-update-note" do os.exit(un_render_main(os.args[i + 1:])) // update_note_render.odin
+		}
+		if os.args[i] == "--perf-replay" {
+			os.exit(perf_replay_main(os.args[1:]))
+		}
+		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(wl_render_main(os.args[i + 1]))
+		}
+		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
+			os.exit(wave_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--bench" {
+			os.exit(bench_main(os.args[1:])) // bench.odin
+		}
+		if os.args[i] == "--crash-test" && i + 1 < len(os.args) {
+			os.exit(crash_test_main(os.args[i + 1])) // crash_reports.odin
+		}
+		if os.args[i] == "--cua-report" {
+			os.exit(cua_report_main(os.args[i + 1:])) // cua_report.odin
+		}
+		if os.args[i] == "--daemon-relay" { // daemon_launchd.odin
+			os.exit(daemon_relay_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--remote-soak" { // remote_soak.odin
+			os.exit(remote_soak_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
+			daemon_handoff_print_caps()
+			os.exit(0)
+		}
+	}
+	for i := 1; i < len(os.args); i += 1 {
+		arg := os.args[i]
+		switch arg {
+		case "--daemon":
+			is_daemon = true
+		case "--daemon-stop":
+			is_daemon_stop = true
+		case "--hand-back": // hand_back.odin
+			is_hand_back = true
+		case "--daemon-status", "--daemon-upgrade", "--force", "--wait", "--daemon-spawn": // daemon_handoff.odin, daemon_launchd.odin
+			daemon_cli_flags[arg] = true
+		case "--started-by": // daemon_life.odin
+			if i + 1 < len(os.args) {
+				i += 1
+				g_daemon_started_by = os.args[i]
+			}
+		case "--resume-handoff":
+			if i + 1 < len(os.args) {
+				i += 1
+				g_daemon_resume_handoff = os.args[i]
+			}
+		case "--tui":
+			is_tui = true
+		case "--mcp":
+			is_mcp = true
+		case "--sock":
+			if i + 1 < len(os.args) {
+				i += 1
+				custom_sock = os.args[i]
+			}
+		case "--state":
+			if i + 1 < len(os.args) {
+				i += 1
+				custom_state = os.args[i]
+			}
+		}
+	}
+
+	sock_path := len(custom_sock) > 0 ? strings.clone(custom_sock) : diri_default_sock_path()
+	state_path := len(custom_state) > 0 ? strings.clone(custom_state) : diri_default_state_path()
+	log_path := daemon_log_path_for(custom_sock) // daemon_life.odin: a scratch --sock logs next to it
+	defer {
+		delete(sock_path)
+		delete(state_path)
+		delete(log_path)
+	}
+
+	if is_daemon {
+		code := daemon_run(sock_path, state_path)
+		delete(sock_path); delete(state_path); delete(log_path)
+		os.exit(code)
+	}
+	if is_hand_back do os.exit(hand_back_main(sock_path, state_path))
+	if daemon_cli_flags["--daemon-spawn"] do os.exit(daemon_spawn_cli(sock_path, state_path, log_path))
+	if is_daemon_stop || daemon_cli_flags["--daemon-status"] || daemon_cli_flags["--daemon-upgrade"] {
+		os.exit(daemon_cli_main(is_daemon_stop, sock_path, state_path, log_path))
+	}
+	if is_tui {
+		code := tui_run(sock_path, state_path, log_path)
+		delete(sock_path); delete(state_path); delete(log_path)
+		os.exit(code)
+	}
+	if is_mcp {
+		code := mcp_diri_run_stdio(sock_path)
+		delete(sock_path); delete(state_path); delete(log_path)
+		os.exit(code)
+	}
+
+	if odin_copies_yield(len(custom_sock) > 0) do return // odin_copies.odin: the cut-over build already runs
+	crash_app_launch() // crash_reports.odin; also starts analytics.odin
+	app_init()
+	ui_view_enable(&g_app, ui_view_default_path())
+	g_app.layout_store.path = layout_default_path()
+	g_app.d1_rows.path = d1_rows_default_path()
+	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
+	update_note_init() // update_ready.odin: are we back from "Restart"?
+	project_collapse_load() // project_collapse.odin: which projects are collapsed
+	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
+	defer destroy_all_terminals(&g_app)
+	defer destroy_all_browsers(&g_app)
+	defer destroy_all_notes(&g_app)
+	{
+		vbuf: [32]u8
+		bbuf: [32]u8
+		vn := diri_os_app_version(raw_data(vbuf[:]), i32(len(vbuf)))
+		bn := diri_os_app_build(raw_data(bbuf[:]), i32(len(bbuf)))
+		updater_init(
+			&g_app.updater,
+			vn > 0 ? string(vbuf[:vn]) : DEFAULT_APP_VERSION,
+			bn > 0 ? string(bbuf[:bn]) : DEFAULT_APP_BUILD,
+			DEFAULT_APPCAST_URL,
+			diri_os_updater_has_sparkle(),
+		)
+		lbuf: [64]u8
+		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
+		voice_init(&g_app.voice)
+		computer_use_init(&g_app.computer_use, true)
+	}
+	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
+	g_app.client.on_screen = app_thread_on_screen // whose older messages come first (state_tail.odin)
+	defer daemon_client_destroy(&g_app.client)
+	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
+
+	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),
+	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!
+	if daemon_client_try_connect_fast(&g_app.client, 20) {
+		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
+		diri_os_watch_fd(g_app.client.fd)
+		boot_first_state(&g_app, state_path, true)
+	} else {
+		boot_first_state(&g_app, state_path, false)
+		g_daemon_needs_spawn = true
+	}
+
+	when WAVE_DEV do wave_dev_last_chapter(&g_app)
+	perf_init()
+	width_warm_load() // width_warm.odin: before Frame 0 measures anything
+	diri_os_set_after_first_frame_cb(on_after_first_frame, nil)
+	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames
+	diri_os_set_term_pump_fn(app_term_pump) // term_pump.odin: hidden terminals between frames
+	diri_os_run("Diri", 1080, 720, app_frame)
+}
+
+// What Frame 0 draws. A daemon that is up but hasn't answered yet (it hands itself over right after an
+// update) must not leave the app in default settings: the saved state is current, the daemon writes
+// it on every change, so it stands in until the daemon's own copy replaces it.
+boot_first_state :: proc(app: ^App_State, state_path: string, daemon_up: bool) {
+	c := &app.client
+	if !c.has_state {
+		if store_state_load(state_path, &c.state) {
+			if !daemon_up do store_state_clear_running(&c.state) // no daemon answered: nothing is running
+			c.has_state = true
+		} else if !daemon_up && !os.exists(state_path) {
+			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
+			if !diri1_auto_waits(app) do welcome_open(app, false)
+		}
+	}
+	if !c.has_state do return
+	app.daemon_sync_ver = c.roster_version
+	app.daemon_stream_ver = c.dirty_version
+	sync_app_from_daemon(app)
+}
+
+// ── Automated Layout, Resize, Peek & New-Chat Proofs ─────────────────────────
+
+@(test)
+test_sidebar_left_right_resize_and_peek :: proc(t: ^testing.T) {
+	l := compute_shell_layout(1080, 720, .Left, 280.0, 1.0)
+	testing.expect_value(t, l.sidebar_clip_r.w, f32(280.0))
+	testing.expect(t, l.sheet_r.x >= l.sidebar_clip_r.w, "inset sheet must sit cleanly beside resized left sidebar")
+
+	r := compute_shell_layout(1080, 720, .Right, 300.0, 1.0)
+	testing.expect_value(t, r.sidebar_clip_r.w, f32(300.0))
+	testing.expect(t, r.sheet_r.x + r.sheet_r.w <= r.sidebar_clip_r.x, "inset sheet must sit cleanly beside resized right sidebar")
+
+	c := compute_shell_layout(1080, 720, .Left, 244.0, 0.0)
+	testing.expect_value(t, c.sidebar_clip_r.w, f32(0))
+	testing.expect_value(t, c.sheet_r.w, 1080 - shell_inset() * 2)
+
+	pk := compute_peek_card_rect(1080, 720, .Left, 244.0, 1.0)
+	testing.expect_value(t, pk.x, f32(10.0))
+	testing.expect_value(t, pk.w, f32(244.0))
+}
+
+@(test)
+test_home_submit_creates_agent_and_new_chat_resets_home :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.active_agent = -1
+	app.beh.focused_id = ID_COMPOSER_INPUT
+
+	submit_prompt(app, "Plan a weekend trip")
+	testing.expect_value(t, app.agent_count, 1)
+	testing.expect_value(t, app.active_agent, 0)
+	testing.expect_value(t, agent_title(&app.agents[0], .EN), "Plan a weekend trip")
+	testing.expect_value(t, app.agents[0].msg_count, 2)
+
+	start_new_chat_home(app)
+	testing.expect_value(t, app.active_agent, -1)
+	testing.expect_value(t, app.beh.focused_id, ID_COMPOSER_INPUT)
+}
+
+@(test)
+test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.group_count = 3
+	app.groups[0] = Sidebar_Group{name_len = 1}; app.groups[0].name_buf[0] = 'A'
+	app.groups[1] = Sidebar_Group{name_len = 1}; app.groups[1].name_buf[0] = 'B'
+	app.groups[2] = Sidebar_Group{name_len = 1}; app.groups[2].name_buf[0] = 'C'
+
+	app.agent_count = 3
+	app.agents[0] = Agent_Thread{group = 0, title_len = 2, has_reply = true}; copy(app.agents[0].title_buf[:2], "s0")
+	app.agents[1] = Agent_Thread{group = 0, title_len = 2, is_thinking = true}; copy(app.agents[1].title_buf[:2], "s1")
+	app.agents[2] = Agent_Thread{group = 2, title_len = 2, has_reply = true}; copy(app.agents[2].title_buf[:2], "s2")
+	app.active_agent = 0
+
+	// 1. Reorder project A (0) -> end (2): order becomes [B, C, A] and every session follows its project!
+	reorder_project_group(app, 0, 2)
+	testing.expect_value(t, group_label(&app.groups[0], .EN), "B")
+	testing.expect_value(t, group_label(&app.groups[1], .EN), "C")
+	testing.expect_value(t, group_label(&app.groups[2], .EN), "A")
+	testing.expect_value(t, app.agents[0].group, 2)
+	testing.expect_value(t, app.agents[1].group, 2)
+	testing.expect_value(t, app.agents[2].group, 1)
+
+	// 2. Reorder session s0 after s1 within project A: s1 becomes 0, s0 becomes 1, active_agent follows s0!
+	reorder_session_to(app, 0, 1, true)
+	testing.expect_value(t, agent_title(&app.agents[0], .EN), "s1")
+	testing.expect_value(t, agent_title(&app.agents[1], .EN), "s0")
+	testing.expect_value(t, app.active_agent, 1)
+
+	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Close session. The sidebar
+	//    is time-sorted (sidebar_g.odin), so Move up/down are gone; Snooze/Settle need a thread id (none here).
+	//    Archive is folded into Settle.
+	app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = 0}
+	items: [8]Ctx_Menu_Item
+	cnt := build_ctx_menu_items(app, &items)
+	testing.expect_value(t, cnt, 3)
+	testing.expect_value(t, items[0].action, Ctx_Action.Stop_Run)
+	testing.expect_value(t, items[1].action, Ctx_Action.Pin_Session)
+	testing.expect_value(t, items[2].action, Ctx_Action.Close_Session)
+
+	// 4. Close session s1 (index 0): s0 shifts to index 0, active_agent shifts cleanly from 1 -> 0!
+	close_session_at(app, 0)
+	testing.expect_value(t, app.agent_count, 2)
+	testing.expect_value(t, agent_title(&app.agents[0], .EN), "s0")
+	testing.expect_value(t, app.active_agent, 0)
+
+	// 5. Close active session s0 -> active_agent resets to -1 (Home)
+	close_session_at(app, 0)
+	testing.expect_value(t, app.agent_count, 1)
+	testing.expect_value(t, app.active_agent, -1)
+}
+
+@(test)
+test_dia_split_tabs_create_sidebar_merge_and_unsplit :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.group_count = 1
+	app.groups[0] = Sidebar_Group{name_len = 4}; copy(app.groups[0].name_buf[:4], "anara")
+
+	app.agent_count = 3
+	for i in 0 ..< 3 {
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
+		app.agents[i].id_buf[0] = 't'; app.agents[i].id_buf[1] = u8('0' + i)
+		app.agents[i].title_buf[0] = 's'; app.agents[i].title_buf[1] = u8('0' + i)
+	}
+	app.active_agent = 0
+
+	// 1. Drop session 1 on RIGHT of active session 0 -> creates split [0 | 1] focused on 1
+	testing.expect(t, split_add_session(app, 1, .Right), "right split must succeed")
+	si, pi := find_split_for_agent(app, 1)
+	testing.expect(t, si >= 0, "session 1 must belong to split")
+	testing.expect_value(t, pi, 1)
+	testing.expect_value(t, app.splits[si].pane_count, 2)
+	testing.expect_value(t, app.splits[si].panes[0], 0)
+	testing.expect_value(t, app.splits[si].panes[1], 1)
+
+	// 2. Sidebar emits ONE combined .Split row for [0, 1] + ONE .Agent row for 2 (plus Search & New = 4 rows!)
+	sg := compute_sidebar_geom_in_box(app, 0, 52, 244, 0, 720, Rect{0, 0, 244, 720})
+	split_rows := 0
+	agent_rows := 0
+	for ri in 0 ..< sg.row_count {
+		if sg.rows[ri].kind == .Split do split_rows += 1
+		if sg.rows[ri].kind == .Agent do agent_rows += 1
+	}
+	testing.expect_value(t, split_rows, 1)
+	testing.expect_value(t, agent_rows, 1)
+
+	// 3. Drop session 2 on LEFT of split -> extends to 3 panes [2 | 0 | 1]
+	testing.expect(t, split_add_session(app, 2, .Left), "left split extends existing split")
+	testing.expect_value(t, app.splits[si].pane_count, 3)
+	testing.expect_value(t, app.splits[si].panes[0], 2)
+
+	// 4. Remove 2 panes -> dissolves split cleanly when 1 pane remains!
+	split_remove_pane(app, si, 0)
+	testing.expect_value(t, app.splits[si].pane_count, 2)
+	split_remove_pane(app, si, 0)
+	testing.expect(t, !app.splits[si].active, "split with < 2 panes must dissolve cleanly")
+}
+
+@(test)
+test_split_resize_weights_and_undo_redo_close_shortcuts :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.group_count = 1
+	app.groups[0] = Sidebar_Group{name_len = 4}; copy(app.groups[0].name_buf[:4], "diri")
+	app.agent_count = 3
+	for i in 0 ..< 3 {
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
+		app.agents[i].id_buf[0] = 't'; app.agents[i].id_buf[1] = u8('0' + i)
+		app.agents[i].title_buf[0] = 's'; app.agents[i].title_buf[1] = u8('0' + i)
+	}
+	app.active_agent = 0
+	testing.expect(t, split_add_session(app, 1, .Right))
+	si, _ := find_split_for_agent(app, 0)
+	sheet := Rect{244, 8, 800, 704}
+
+	// 1. Resize divider 0 to 70% left / 30% right and verify pane rects reflect exact proportion!
+	split_resize_divider(&app.splits[si], sheet, 0, sheet.x + 560.0)
+	split_compute_pane_layout(&app.splits[si], &app.split_vis, sheet, 36.0, 96.0)
+	testing.expect(t, app.split_vis.pane_rects[0].w > 540.0 && app.split_vis.pane_rects[0].w < 580.0, "left pane resized to ~70%")
+	testing.expect(t, app.split_vis.pane_rects[1].w > 220.0 && app.split_vis.pane_rects[1].w < 260.0, "right pane resized to ~30%")
+
+	// 2. Double-click equal-reset restores 50/50
+	split_reset_weights(&app.splits[si])
+	split_compute_pane_layout(&app.splits[si], &app.split_vis, sheet, 36.0, 96.0)
+	testing.expect_value(t, app.split_vis.pane_rects[0].w, f32(400.0))
+
+	// 3. Close session 2 -> Undo restores it at index 2 & selects it -> Redo closes it again!
+	close_session_at(app, 2)
+	testing.expect_value(t, app.agent_count, 2)
+	testing.expect(t, undo_close_session(app), "undo must restore closed session")
+	testing.expect_value(t, app.agent_count, 3)
+	testing.expect_value(t, agent_title(&app.agents[2], .EN), "s2")
+	testing.expect_value(t, app.active_agent, 2)
+
+	testing.expect(t, redo_close_session(app), "redo must re-close restored session")
+	testing.expect_value(t, app.agent_count, 2)
+
+	// 4. ⌘1 / ⌘9 sidebar slot jump works across combined split pill + standalone sessions!
+	sg := compute_sidebar_geom_in_box(app, 0, 52, 244, 0, 720, Rect{0, 0, 244, 720})
+	select_sidebar_slot(app, &sg, 1)
+	testing.expect(t, app.active_agent == 0 || app.active_agent == 1, "Cmd+1 focuses split tab")
+}
+
+@(test)
+test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer {
+		destroy_all_terminals(app)
+		free(app)
+	}
+	app.locale = .EN
+	app.group_count = 1
+	app.groups[0] = Sidebar_Group{name_len = 4}; copy(app.groups[0].name_buf[:4], "diri")
+	app.agent_count = 2
+	for i in 0 ..< 2 {
+		app.agents[i] = Agent_Thread{kind = .Chat, term_slot = -1, group = 0, id_len = 2, title_len = 2}
+		app.agents[i].id_buf[0] = 't'; app.agents[i].id_buf[1] = u8('0' + i)
+		app.agents[i].title_buf[0] = 'c'; app.agents[i].title_buf[1] = u8('0' + i)
+	}
+
+	// 1. Open Chat 0 and scroll to 342.5pt
+	select_agent(app, 0)
+	app.chat_scroll.offset = 342.5
+	app.chat_scroll.content_h = 2000
+	app.auto_scroll_chat = false
+	app.follow_chat_bottom = false
+
+	// 2. Switch to Chat 1 (first visit -> auto_scroll_chat = true), then scroll Chat 1 to 128.0pt
+	select_agent(app, 1)
+	testing.expect_value(t, app.agents[0].saved_scroll_offset, f32(342.5))
+	testing.expect(t, app.agents[0].has_saved_scroll, "Chat 0 scroll must be saved on switch")
+	testing.expect(t, app.auto_scroll_chat, "first visit to Chat 1 starts at bottom")
+	app.chat_scroll.offset = 128.0
+	app.chat_scroll.content_h = 2000
+	app.auto_scroll_chat = false
+	app.follow_chat_bottom = false
+
+	// 3. Switch to Home, then back to Chat 0 -> exact 342.5pt restored, auto_scroll_chat = false!
+	start_new_chat_home(app)
+	testing.expect_value(t, app.agents[1].saved_scroll_offset, f32(128.0))
+	select_agent(app, 0)
+	testing.expect_value(t, app.chat_scroll.offset, f32(342.5))
+	testing.expect(t, !app.auto_scroll_chat, "returning to Chat 0 must NOT snap to bottom")
+
+	// 4. Switch back to Chat 1 -> exact 128.0pt restored!
+	select_agent(app, 1)
+	testing.expect_value(t, app.chat_scroll.offset, f32(128.0))
+	testing.expect(t, !app.auto_scroll_chat, "returning to Chat 1 must NOT snap to bottom")
+
+	// 5. Split Chat 0 + Chat 1 -> BOTH panes inherit their exact saved scroll offsets!
+	testing.expect(t, split_add_session(app, 0, .Left))
+	si, _ := find_split_for_agent(app, 0)
+	testing.expect_value(t, app.split_vis.pane_scrolls[0].offset, f32(342.5))
+	testing.expect_value(t, app.split_vis.pane_scrolls[1].offset, f32(128.0))
+	testing.expect(t, !app.split_vis.pane_auto_scroll[0] && !app.split_vis.pane_auto_scroll[1], "split panes keep exact scroll")
+	_ = si
+}
+
+@(test)
+test_window_frame_persistence_json_and_screen_clamping :: proc(t: ^testing.T) {
+	// 1. JSON format + parse roundtrip
+	buf: [256]u8
+	orig := Screen_Rect{x = 240, y = 140, w = 1280, h = 820}
+	n := diri_format_window_frame_json(orig, true, false, raw_data(buf[:]), i32(len(buf)))
+	testing.expect(t, n > 10, "window JSON serialized")
+
+	parsed: Screen_Rect
+	zoomed, fs: bool
+	ok := diri_parse_window_frame_json(cstring(raw_data(buf[:])), &parsed, &zoomed, &fs)
+	testing.expect(t, ok, "window JSON parsed cleanly")
+	testing.expect_value(t, parsed.x, f32(240))
+	testing.expect_value(t, parsed.y, f32(140))
+	testing.expect_value(t, parsed.w, f32(1280))
+	testing.expect_value(t, parsed.h, f32(820))
+	testing.expect_value(t, zoomed, true)
+	testing.expect_value(t, fs, false)
+
+	// Malformed or degenerate JSON must be rejected cleanly
+	testing.expect(t, !diri_parse_window_frame_json("{}", &parsed, &zoomed, &fs))
+	testing.expect(t, !diri_parse_window_frame_json(`{"x":0,"y":0,"w":50,"h":50}`, &parsed, &zoomed, &fs))
+
+	// 2. Multi-monitor clamping: window on connected secondary monitor stays there
+	screens := [2]Screen_Rect{
+		{x = 0, y = 0, w = 1512, h = 944},
+		{x = 1512, y = 0, w = 2560, h = 1415},
+	}
+	on_ext := Screen_Rect{x = 1700, y = 120, w = 1200, h = 800}
+	c1 := diri_clamp_window_frame(on_ext, raw_data(screens[:]), 2, 640, 420)
+	testing.expect_value(t, c1.x, f32(1700))
+	testing.expect_value(t, c1.y, f32(120))
+	testing.expect_value(t, c1.w, f32(1200))
+	testing.expect_value(t, c1.h, f32(800))
+
+	// 3. Unplugged external monitor: off-screen frame centers safely back onto primary laptop screen!
+	primary_only := [1]Screen_Rect{{x = 0, y = 0, w = 1512, h = 944}}
+	c2 := diri_clamp_window_frame(on_ext, raw_data(primary_only[:]), 1, 640, 420)
+	testing.expect(t, c2.x >= 0 && c2.x + c2.w <= 1512, "unplugged monitor window clamped horizontally onto primary")
+	testing.expect(t, c2.y >= 0 && c2.y + c2.h <= 944, "unplugged monitor window clamped vertically onto primary")
+	testing.expect_value(t, c2.w, f32(1200))
+	testing.expect_value(t, c2.h, f32(800))
+
+	// 4. Oversized window shrinks cleanly to visibleFrame; undersized expands to min_w/min_h
+	huge := Screen_Rect{x = -500, y = -300, w = 3000, h = 2000}
+	c3 := diri_clamp_window_frame(huge, raw_data(primary_only[:]), 1, 640, 420)
+	testing.expect_value(t, c3.x, f32(0))
+	testing.expect_value(t, c3.y, f32(0))
+	testing.expect_value(t, c3.w, f32(1512))
+	testing.expect_value(t, c3.h, f32(944))
+
+	tiny := Screen_Rect{x = 100, y = 100, w = 200, h = 150}
+	c4 := diri_clamp_window_frame(tiny, raw_data(primary_only[:]), 1, 640, 420)
+	testing.expect_value(t, c4.w, f32(640))
+	testing.expect_value(t, c4.h, f32(420))
+}
+
+@(test)
+test_collapsible_projects_and_no_project_mode :: proc(t: ^testing.T) {
+	test_app_wide_lock() // the collapsed list is app-wide state (diri1_rows_tests.odin)
+	defer test_app_wide_unlock()
+	app := new(App_State)
+	defer free(app)
+
+	app.group_count = 1
+	copy(app.groups[0].name_buf[:], "anara")
+	app.groups[0].name_len = 5
+	copy(app.groups[0].path_buf[:], "/tmp/anara")
+	app.groups[0].path_len = 10
+
+	// 1 ungrouped ("No project") session + 1 project session
+	app.agent_count = 2
+	app.agents[0].group = -1
+	copy(app.agents[0].title_buf[:], "Quick question")
+	app.agents[0].title_len = 14
+	app.agents[1].group = 0
+	copy(app.agents[1].title_buf[:], "Refactor auth")
+	app.agents[1].title_len = 13
+
+	clip := Rect{0, 0, 240, 900}
+	// Expanded: Search + New_Chat + ungrouped agent 0 + grouped agent 1 = 4 rows
+	sg := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	testing.expect_value(t, sg.row_count, 4)
+	testing.expect_value(t, sg.rows[2].kind, Sidebar_Item_Kind.Agent)
+	testing.expect_value(t, sg.rows[2].agent_idx, 0)
+	testing.expect_value(t, sg.rows[3].kind, Sidebar_Item_Kind.Agent)
+	testing.expect_value(t, sg.rows[3].agent_idx, 1)
+
+	// Collapse project 0: child hides, ungrouped "No project" session remains visible!
+	toggle_project_collapsed(app, 0)
+	testing.expect_value(t, app.groups[0].collapsed, true)
+	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	testing.expect_value(t, sg2.row_count, 3)
+	testing.expect_value(t, sg2.rows[2].kind, Sidebar_Item_Kind.Agent)
+	testing.expect_value(t, sg2.rows[2].agent_idx, 0)
+
+	// Selecting/expanding re-expands project 0 cleanly
+	expand_project_if_valid(app, 0)
+	testing.expect_value(t, app.groups[0].collapsed, false)
+	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	testing.expect_value(t, sg3.row_count, 4)
+
+	// Project target popover must always offer "No project" first!
+	entries: [MAX_PROJECT_TARGETS]Project_Target_Entry
+	ec := build_project_target_entries(app, &entries)
+	testing.expect(t, ec >= 2, "target menu must contain No project + existing project")
+	testing.expect_value(t, entries[0].kind, Project_Target_Kind.No_Project)
+	testing.expect_value(t, entries[0].group_idx, -1)
+}
+
+@(test)
+test_daemon_sync_preserves_pending_terminal_project_groups :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	defer store_state_destroy(&app.client.state)
+
+	app.onboarding_completed = true
+	app.client.has_state = true
+	app.client.state.prefs.onboarding_completed = true
+
+	// Initial local state: group 0 = anara, group 1 = dirijor (async Add_Group still in flight!)
+	app.group_count = 2
+	copy(app.groups[0].name_buf[:], "anara")
+	app.groups[0].name_len = 5
+	copy(app.groups[0].path_buf[:], "/Users/giga/fun/anara")
+	app.groups[0].path_len = 21
+	copy(app.groups[1].name_buf[:], "dirijor")
+	app.groups[1].name_len = 7
+	copy(app.groups[1].path_buf[:], "/Users/giga/fun/dirijor")
+	app.groups[1].path_len = 23
+
+	app.agent_count = 1
+	app.agents[0] = Agent_Thread{kind = .Terminal, term_slot = -1, term_agent = .Antigravity, group = 1}
+	copy(app.agents[0].title_buf[:], "agy --dangerously-sk ~/f/dirijor")
+	app.agents[0].title_len = 32
+	copy(app.agents[0].term_group_path_buf[:], "/Users/giga/fun/dirijor")
+	app.agents[0].term_group_path_len = 23
+
+	// 1. Stale daemon State arrives with ONLY group 0 (anara) before Add_Group(dirijor) echoes!
+	append(&app.client.state.groups, Store_Group{name = strings.clone("anara"), path = strings.clone("/Users/giga/fun/anara")})
+	sync_app_from_daemon(app)
+
+	// MUST NOT clamp dirijor session into anara (group 0)!
+	testing.expect_value(t, app.group_count, 2)
+	testing.expect_value(t, app.agent_count, 1)
+	testing.expect_value(t, app.agents[0].group, 1)
+
+	// 2. Later daemon State arrives with [anara, huggy, dirijor] -> session remaps cleanly to group 2!
+	append(&app.client.state.groups, Store_Group{name = strings.clone("huggy"), path = strings.clone("/Users/giga/fun/huggy")})
+	append(&app.client.state.groups, Store_Group{name = strings.clone("dirijor"), path = strings.clone("/Users/giga/fun/dirijor")})
+	sync_app_from_daemon(app)
+
+	testing.expect_value(t, app.group_count, 3)
+	testing.expect_value(t, app.agents[0].group, 2)
+}
+
+@(test)
+test_shape_cache_eviction_never_corrupts_widths :: proc(t: ^testing.T) {
+	// Force >2,500 distinct strings through g_shape_cache (2048 slots) so evictions occur!
+	short_w := measure_text("hi", 14.0, .Regular)
+	long_w := measure_text("Anara work recap (Mon/Wed/Fri) long title", 14.0, .Regular)
+	testing.expect(t, long_w > short_w * 5.0, "long string must measure wider than short string")
+
+	buf: [64]u8
+	for i in 0 ..< 2600 {
+		s := fmt.bprintf(buf[:], "word-%d-padding-%d", i, i * 17)
+		w := measure_text(s, 14.0, .Regular)
+		testing.expect(t, w > short_w * 2.0, "each distinct string must measure accurately under eviction")
+	}
+
+	// Re-measure original strings after full cache eviction cycle!
+	short_w2 := measure_text("hi", 14.0, .Regular)
+	long_w2 := measure_text("Anara work recap (Mon/Wed/Fri) long title", 14.0, .Regular)
+	testing.expect(t, abs(short_w2 - short_w) < 0.01, "short width must remain exact after cache eviction")
+	testing.expect(t, abs(long_w2 - long_w) < 0.01, "long width must remain exact after cache eviction")
+}
+
+@(test)
+test_ui_zoom_clamp_and_prefs_persistence :: proc(t: ^testing.T) {
+	diri_os_set_ui_zoom(1.20)
+	testing.expect(t, abs(diri_os_get_ui_zoom() - 1.20) < 0.001, "zoom 1.20 applied")
+	diri_os_set_ui_zoom(2.50)
+	testing.expect(t, abs(diri_os_get_ui_zoom() - 1.60) < 0.001, "zoom clamps at 1.60")
+	diri_os_set_ui_zoom(0.20)
+	testing.expect(t, abs(diri_os_get_ui_zoom() - 0.70) < 0.001, "zoom clamps at 0.70")
+	diri_os_set_ui_zoom(1.0)
+	testing.expect(t, abs(diri_os_get_ui_zoom() - 1.0) < 0.001, "zoom resets cleanly to 1.0")
+
+	// Roundtrip Store_Prefs.ui_zoom through JSON
+	st := Store_State{}
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	st.prefs.ui_zoom = 1.30
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	store_state_write_json(&sb, &st)
+
+	st2 := Store_State{}
+	store_state_init(&st2)
+	defer store_state_destroy(&st2)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state JSON parses")
+	testing.expect(t, abs(st2.prefs.ui_zoom - 1.30) < 0.001, "ui_zoom roundtrips cleanly")
+}
+
+@(test)
+test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+
+	app.group_count = 2
+	copy(app.groups[0].name_buf[:], "anara"); app.groups[0].name_len = 5
+	copy(app.groups[1].name_buf[:], "dirijor"); app.groups[1].name_len = 7
+
+	app.agent_count = 3
+	app.agents[0] = Agent_Thread{group = 0, term_slot = -1}
+	app.agents[1] = Agent_Thread{group = 0, term_slot = -1}
+	app.agents[2] = Agent_Thread{group = 1, term_slot = -1}
+	app.active_agent = 0
+
+	// 1. Pin session 1 -> sorts ABOVE unpinned session 0 in sidebar!
+	toggle_pin_session(app, 1)
+	testing.expect_value(t, app.agents[1].pinned, true)
+	clip := Rect{0, 0, 240, 900}
+	sg1 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	// rows: [0]=Search, [1]=New_Chat, [2]=agent 1 (pinned!), [3]=agent 0, [4]=agent 2
+	testing.expect_value(t, sg1.row_count, 5)
+	testing.expect_value(t, sg1.rows[2].agent_idx, 1)
+	testing.expect_value(t, sg1.rows[3].agent_idx, 0)
+
+	// 2. An archived session 1 (older state) -> pin cleared, listed under the collapsed Settled shelf.
+	toggle_archive_session(app, 1)
+	testing.expect_value(t, app.agents[1].archived, true)
+	testing.expect_value(t, app.agents[1].pinned, false)
+	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	testing.expect_value(t, sg2.row_count, 4) // Search, New_Chat, agent 0, agent 2
+
+	// Opening Settled reveals session 1.
+	app.sbg.shelf_open[1] = true
+	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
+	testing.expect_value(t, sg3.row_count, 5)
+	testing.expect_value(t, sg3.rows[4].agent_idx, 1)
+
+	// 3. Project context menu includes Close all sessions when project has active sessions!
+	app.ctx_menu = Ctx_Menu_State{target_kind = .Group, target_idx = 0}
+	items: [8]Ctx_Menu_Item
+	ic := build_ctx_menu_items(app, &items)
+	has_close_all := false
+	for i in 0 ..< ic {
+		if items[i].action == .Close_All_Sessions do has_close_all = true
+	}
+	testing.expect(t, has_close_all, "project context menu must offer Close all sessions")
+
+	// Closing all sessions in project 0 closes non-archived agent 0, preserves archived agent 1 & project 1's agent 2!
+	closed := close_all_sessions_in_project(app, 0)
+	testing.expect_value(t, closed, 1)
+	testing.expect_value(t, app.group_count, 2)
+	testing.expect_value(t, app.agent_count, 2)
+	testing.expect_value(t, app.active_agent, -1)
+
+	// 4. Drag edge auto-scroll velocity: negative near top, positive near bottom, 0 in middle!
+	vp := Rect{0, 50, 240, 600}
+	testing.expect(t, drag_edge_autoscroll_velocity(vp, 55.0) < -100.0, "near top edge auto-scrolls up")
+	testing.expect(t, drag_edge_autoscroll_velocity(vp, 645.0) > 100.0, "near bottom edge auto-scrolls down")
+	testing.expect_value(t, drag_edge_autoscroll_velocity(vp, 350.0), f32(0.0))
+}
+
+@(test)
+test_composer_attachment_rejects_root_and_parses_paths :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer {
+		composer_clear_attachments(app)
+		delete(app.composer_attachments)
+		free(app)
+	}
+
+	// Bare "/" (symptom of length/count mismatch) must be rejected cleanly
+	testing.expect(t, !composer_add_attachment(app, "/"), "bare root slash must never be attached")
+	testing.expect(t, !composer_add_attachment(app, "  /  "), "trimmed root slash must never be attached")
+	testing.expect_value(t, len(app.composer_attachments), 0)
+
+	// Newline-separated real paths from clipboard / picker blob must all attach intact
+	blob := "/tmp\n/etc/hosts"
+	added := composer_attach_files_from_blob(app, blob)
+	testing.expect_value(t, added, 2)
+	testing.expect_value(t, len(app.composer_attachments), 2)
+	testing.expect_value(t, app.composer_attachments[0], "/tmp")
+	testing.expect_value(t, app.composer_attachments[1], "/etc/hosts")
+}

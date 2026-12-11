@@ -1,0 +1,127 @@
+name: Odin
+
+on:
+  push:
+    branches: [main, feat/diri-odin, "odin/**"]
+    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
+  pull_request:
+    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-macos-arm64-dev-2026-11.tar.gz
+          echo "fa10eee280c8786758e3ff0b8fdd9355e1c9447b1f0b8c72764e25ee4ebc3e22  /tmp/odin.tgz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/odin" && tar xzf /tmp/odin.tgz -C "$RUNNER_TEMP/odin" --strip-components=1
+          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+      - name: Build
+        run: DIRI_ARCHS=arm64 ./build.sh --release
+      - name: Tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" \
+            "-extra-linker-flags:-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -framework CoreMedia -framework CoreVideo -framework AVKit -lsqlite3"
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang llvm libx11-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev xvfb openbox xdotool imagemagick xclip \
+            fonts-inter fonts-noto-color-emoji fonts-dejavu-core libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11
+          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz
+          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tgz" | sha256sum -c
+          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
+          echo /opt/odin >> "$GITHUB_PATH"
+      - name: Build
+        run: ./build_linux.sh --release
+      - name: Run it and take pictures
+        run: scripts/platform/linux_shots.sh build/shots/linux
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: |
+            diri-odin/build/shots/linux
+            diri-odin/build/linux/diri-odin
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: mkdir -p build/shots/linux && ./build_linux.sh --test > build/shots/linux/tests.log 2>&1 || { tail -80 build/shots/linux/tests.log; exit 1; }
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-tests
+          path: diri-odin/build/shots/linux/tests.log
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-windows-amd64-dev-2026-11.zip -OutFile $env:RUNNER_TEMP\odin.zip
+          if ((Get-FileHash $env:RUNNER_TEMP\odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "not the Odin we expect" }
+          Expand-Archive $env:RUNNER_TEMP\odin.zip $env:RUNNER_TEMP\odin
+          Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
+      - name: Build
+        run: ./build_windows.ps1 -Release
+      - name: Run it and take pictures
+        run: |
+          try { Set-DisplayResolution -Width 1440 -Height 900 -Force } catch { "kept the screen's size: $_" }
+          python scripts/platform/windows_shots.py build/shots/windows | Tee-Object build/shots/windows-run.txt; if ($LASTEXITCODE) { exit 1 }
+      - name: Where it failed
+        if: failure()
+        run: |
+          ./build_windows.ps1 -Trace | Out-Null
+          python scripts/platform/windows_shots.py build/shots/windows-trace
+          Get-ChildItem build/shots/windows-trace/*.log | ForEach-Object { "== $($_.Name)"; Get-Content $_ -TotalCount 80 }
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            diri-odin/build/shots/windows
+            diri-odin/build/shots/windows-trace
+            diri-odin/build/shots/windows-run.txt
+            diri-odin/build/windows/diri-odin.exe
+      - name: Tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 28
+        run: |
+          New-Item -ItemType Directory -Force build/shots/windows | Out-Null
+          ./build_windows.ps1 -Test *> build/shots/windows/tests.log
+          Get-Content build/shots/windows/tests.log -Tail 80
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-tests
+          path: diri-odin/build/shots/windows/tests.log

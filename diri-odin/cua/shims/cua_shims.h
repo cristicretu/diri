@@ -1,0 +1,306 @@
+#ifndef DIRI_CUA_SHIMS_H
+#define DIRI_CUA_SHIMS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ── Cross-Platform HAL Structures (C ABI shared by macOS / Linux / Windows) ──
+
+typedef struct {
+    bool accessibility;
+    bool screen_recording;
+    bool skylight;
+} CuaPermissions;
+
+typedef struct {
+    uint32_t window_id;
+    int32_t  pid;
+    float    x, y, w, h;
+    int32_t  layer;
+    bool     is_onscreen;
+    bool     is_iphone_mirror;
+    bool     is_off_space;
+    bool     is_chromium;
+    char     app_name[128];
+    char     title[256];
+    char     bundle_id[128];
+} CuaWindowInfo;
+
+enum {
+    CUA_ROLE_GENERIC     = 0,
+    CUA_ROLE_BUTTON      = 1,
+    CUA_ROLE_LINK        = 2,
+    CUA_ROLE_TEXT_FIELD  = 3,
+    CUA_ROLE_CHECKBOX    = 4,
+    CUA_ROLE_SELECT      = 5,
+    CUA_ROLE_TAB         = 6,
+    CUA_ROLE_MENU_ITEM   = 7,
+    CUA_ROLE_IMAGE       = 8,
+    CUA_ROLE_STATIC_TEXT = 9,
+    CUA_ROLE_SCROLL_AREA = 10,
+    CUA_ROLE_SLIDER      = 11,
+    CUA_ROLE_SWITCH      = 12,
+    CUA_ROLE_TABLE       = 13,
+    CUA_ROLE_ROW         = 14,
+    CUA_ROLE_CELL        = 15,
+    CUA_ROLE_MENU        = 16,
+    CUA_ROLE_DISCLOSURE  = 17,
+    CUA_ROLE_DIALOG      = 18,
+};
+
+enum {
+    CUA_FLAG_FOCUSABLE     = 1 << 0,
+    CUA_FLAG_FOCUSED       = 1 << 1,
+    CUA_FLAG_ENABLED       = 1 << 2,
+    CUA_FLAG_CHECKED       = 1 << 3,
+    CUA_FLAG_EDITABLE      = 1 << 4,
+    CUA_FLAG_SCROLLABLE    = 1 << 5,
+    CUA_FLAG_OCR_DERIVED   = 1 << 6,
+    CUA_FLAG_EXPANDED      = 1 << 7,
+    CUA_FLAG_SELECTED      = 1 << 8,
+    CUA_FLAG_SECURE        = 1 << 9,
+    CUA_FLAG_WINDOW_CHROME = 1 << 10,
+};
+
+// Structured action delivery outcomes (stolen from agent-desktop + cua-driver).
+enum {
+    CUA_ACT_FAILED         = 0,
+    CUA_ACT_OK_VERIFIED    = 1,
+    CUA_ACT_OK_UNVERIFIED  = 2,
+    CUA_ACT_STALE_REF      = 3,
+    CUA_ACT_POLICY_REFUSED = 4,
+    CUA_ACT_UNCERTAIN      = 5,
+};
+
+typedef struct {
+    uint64_t native_id;
+    uint16_t parent_idx;
+    uint16_t flags;
+    uint8_t  role;
+    uint8_t  _pad;
+    float    x, y, w, h; // Normalized 0..1 relative to window/surface viewport
+    char     label[160];
+    char     value[160];
+} CuaRawNode;
+
+typedef struct {
+    char udid[64];
+    char name[128];
+    char runtime[64];
+    bool booted;
+} CuaSimInfo;
+
+enum {
+    CUA_MOTION_MOVE   = 0,
+    CUA_MOTION_CLICK  = 1,
+    CUA_MOTION_FILL   = 2,
+    CUA_MOTION_SCROLL = 3,
+    CUA_MOTION_SWIPE  = 4,
+    CUA_MOTION_HIDE   = 5,
+    CUA_MOTION_DRAG   = 6,
+};
+
+typedef struct {
+    uint32_t agent_slot;
+    uint8_t  kind;
+    uint32_t window_id;                          // target CGWindowID; 0 = use win_* below
+    float    win_x, win_y, win_w, win_h;         // target frame (CG top-left points) when window_id == 0
+    float    norm_x, norm_y;                     // action point, 0..1 within the target
+    float    target_x, target_y, target_w, target_h; // element rect, 0..1 within the target
+    uint32_t rgba; // 0xRRGGBBAA
+    char     agent_label[32];                    // "" = no label
+} CuaCursorOverlayEvent;
+
+typedef struct {
+    float    x, y, w, h; // Normalized 0..1 in window
+    uint16_t ref;
+} CuaSomBox;
+
+// ── Platform HAL (macOS implemented now; Linux / Windows drop into same ABI) ─
+
+CuaPermissions cua_hal_check_permissions(void);
+uint64_t       cua_hal_process_rss_bytes(void);
+bool           cua_hal_skylight_available(void);
+double         cua_hal_hid_typing_idle_sec(void);
+bool           cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms);
+bool           cua_hal_is_security_prompt_pid(int32_t pid);
+
+// Event-driven NSWorkspace focus-steal guard (0 ms idle overhead, instant snap-back).
+uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid);
+void     cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_restored);
+
+int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap);
+bool    cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out);
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+);
+bool    cua_hal_ax_press(int32_t pid, uint64_t native_id);
+bool    cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value);
+int32_t cua_hal_ax_click(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    bool is_right,
+    bool is_double,
+    char *method_out,
+    int32_t method_cap
+);
+int32_t cua_hal_ax_set_value_verified(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *value,
+    bool clear_only,
+    char *method_out,
+    int32_t method_cap
+);
+// Non-destructive Accessibility text insertion: mode 1=insert at current caret, 2=start, 3=end.
+int32_t cua_hal_ax_insert_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *text,
+    int32_t mode,
+    char *method_out,
+    int32_t method_cap
+);
+int32_t cua_hal_ax_scroll(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    float norm_x,
+    float norm_y,
+    float dx,
+    float dy,
+    char *method_out,
+    int32_t method_cap
+);
+int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id);
+int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y);
+int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap);
+bool    cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap);
+
+// Captures a single window via ScreenCaptureKit (works even when occluded; falls back to
+// SkyLight SLSHWCaptureWindowList for off-Space windows) and runs Apple Vision OCR on ANE.
+int32_t cua_hal_capture_window_ocr(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    CuaRawNode *out,
+    int32_t cap
+);
+
+// Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
+int32_t cua_hal_capture_window_jpeg(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
+void cua_hal_free_bytes(uint8_t *ptr);
+
+// Reads UTF-8 plain text and optional HTML from the macOS pasteboard. Caller frees non-NULL buffers with cua_hal_free_bytes.
+int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len);
+// Writes UTF-8 plain text to the macOS general pasteboard.
+bool    cua_hal_clipboard_write(const char *utf8_text);
+// Extracts UTF-8 text from a local file path or HTTP(S) PDF URL using Apple PDFKit (caller frees out_text with cua_hal_free_bytes).
+int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars);
+
+// Targeted background input (SkyLight SLEventPostToPid + full window/click fields)
+bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double);
+bool cua_hal_post_mouse_ex(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double, bool is_chromium, char *method_out, int32_t method_cap);
+bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy);
+bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods);
+bool cua_hal_post_key_named(int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods, bool physical_keycode_only, char *method_out, int32_t method_cap);
+bool cua_hal_post_text(int32_t pid, const char *utf8_text);
+bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
+bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+
+// ── Agent cursor overlay (shims/macos_cua_overlay.m) ─────────────────────────
+bool    cua_hal_gui_session_available(void);
+int32_t cua_hal_default_browser_path(char *out, int32_t cap);
+void    cua_hal_overlay_run_main_loop(void);   // main thread only; returns after quit
+void    cua_hal_overlay_quit_main_loop(void);  // any thread
+bool    cua_hal_overlay_loop_running(void);
+void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
+int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
+int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
+bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
+
+// ── Background-first focus control ───────────────────────────────────────────
+
+typedef struct {
+    bool    ok;
+    int32_t pid;           // app that received the open (0 if unknown)
+    char    app_name[128];
+    char    error[160];
+} CuaOpenResult;
+
+int32_t       cua_hal_frontmost_pid(void);
+bool          cua_hal_activate_pid(int32_t pid);
+CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate);
+bool          cua_hal_app_is_active(int32_t pid);
+int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
+bool          cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
+bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
+
+// ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
+
+void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);
+bool  cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+bool  cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+bool  cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path);
+bool  cua_rec_close(void *handle, int64_t end_pts_ms);
+
+// ── iOS Simulator HAL (Headless CoreSimulator / simctl + Vision OCR) ─────────
+
+int32_t cua_sim_list(CuaSimInfo *out, int32_t cap);
+bool    cua_sim_any_booted(void);
+bool    cua_sim_boot_headless(const char *udid);
+int32_t cua_sim_observe_ocr(const char *udid, CuaRawNode *out, int32_t cap);
+int32_t cua_sim_capture_jpeg(const char *udid, int32_t max_dim, int32_t quality, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h);
+bool    cua_sim_tap(const char *udid, float norm_x, float norm_y);
+bool    cua_sim_swipe(const char *udid, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+bool    cua_sim_type_text(const char *udid, const char *utf8_text);
+bool    cua_sim_open_url(const char *udid, const char *url);
+
+// ── Local System-1 Inference Shim (Cross-platform dlopen libllama.cpp) ───────
+
+typedef struct {
+    bool  ok;
+    bool  available;
+    float confidence; // Geometric mean probability (0.0 .. 1.0) of emitted action tokens
+    float latency_ms;
+    char  output[128];
+    char  error[160];
+} CuaLlamaResult;
+
+bool           cua_llama_is_available(void);
+bool           cua_llama_load_model(const char *gguf_path, int32_t n_ctx, int32_t n_gpu_layers);
+void           cua_llama_unload_model(void);
+bool           cua_llama_is_loaded(void);
+CuaLlamaResult cua_llama_infer_constrained(
+    const char *prompt,
+    const char *gbnf_grammar,
+    int32_t max_tokens
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // DIRI_CUA_SHIMS_H

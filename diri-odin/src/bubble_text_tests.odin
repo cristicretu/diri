@@ -1,0 +1,153 @@
+package diri
+
+import "core:encoding/json"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+
+// A long pasted prompt shaped like the owner's: a paragraph, then markdown headings and lists.
+// Invented text, about 2,500 characters.
+@(private = "file")
+bt_fixture :: proc() -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "We want a small tool that sorts the orchard's morning deliveries into crates before the pickers arrive, keeps a running count per row, and tells the packing shed what to expect, all at as little cost as possible. ")
+	strings.write_string(&sb, "It should run on the shed laptop and on one phone, and it has to keep working when the barn wifi drops for an hour.")
+	sections := [?]string{"Context and goals", "Layout and storage choices", "Counting and reports", "Open questions"}
+	for s, si in sections {
+		strings.write_string(&sb, "\n\n### ")
+		strings.write_string(&sb, s)
+		for k in 0 ..< 5 {
+			strings.write_string(&sb, "\n- ")
+			switch (si + k) % 3 {
+			case 0: strings.write_string(&sb, "Keep every crate count in one place so the shed and the rows never disagree about totals")
+			case 1: strings.write_string(&sb, "Lantern rows get a short label, the long name stays in the ledger")
+			case 2: strings.write_string(&sb, "Sync once an hour; an offline phone queues its counts and sends them later")
+			}
+		}
+	}
+	return strings.to_string(sb)
+}
+
+@(test)
+test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // one quad buffer and one glyph atlas for every drawing test
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	text := bt_fixture()
+	testing.expect(t, len(text) > 2000 && len(text) < 3000, "fixture is about 2,500 characters")
+	th := theme_build(.Neutral, true, false)
+	quads := make([]Quad, 60000)
+	defer delete(quads)
+	pt: f32 = 14.0
+	m := Store_Message{from_user = true, text = text}
+	first_h: f32 = -1
+	widths := [?]f32{420, 640, 900, 1400, 420} // the last one is a resize back to the first width
+	for col_w, wi in widths {
+		_, bub_h, lh, used_w := chat_user_block_h(&m, col_w, pt)
+		if wi == 0 do first_h = bub_h
+		if wi == len(widths) - 1 do testing.expect_value(t, bub_h, first_h)
+		max_bw := user_bubble_max_w(col_w)
+		text_w := max(60.0, max_bw - 28.0)
+		// Draw exactly as the chat does, with no clip, and see where the glyphs land.
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+		_, drawn_h := user_text_layout(&dl, text, 14, 9, text_w, pt, lh, th.text, &th)
+		testing.expectf(t, drawn_h + 18.0 == bub_h, "width %v: bubble %v, text %v", col_w, bub_h, drawn_h)
+		lines := int(drawn_h / lh)
+		testing.expectf(t, lines >= 25, "width %v: %d lines (newlines kept)", col_w, lines)
+		if wi == 0 do testing.expectf(t, lines > 32, "narrow width wraps past the old 32-line buffer: %d", lines)
+		bw := min(max_bw, max(used_w + 28.0, 56.0))
+		lo, hi, right: f32 = 1e9, -1e9, -1e9
+		for q in quads[:dl.count] {
+			if q.w <= 0 || q.h <= 0 do continue
+			lo = min(lo, q.y)
+			hi = max(hi, q.y + q.h)
+			right = max(right, q.x + q.w)
+		}
+		testing.expect(t, dl.count > 100, "glyphs were drawn")
+		testing.expectf(t, lo >= 0 && hi <= bub_h, "width %v: glyphs span %v..%v, bubble 0..%v", col_w, lo, hi, bub_h)
+		testing.expectf(t, hi > bub_h - 9 - lh, "width %v: last line %v sits in the last row of %v", col_w, hi, bub_h)
+		testing.expectf(t, right <= bw, "width %v: glyphs reach %v, bubble %v wide", col_w, right, bw)
+	}
+}
+
+@(test)
+test_bubble_text_line_breaks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	lh: f32 = 20.0
+	// LF, CRLF and a lone CR each end a line; a blank line counts.
+	_, h := user_text_measure("one\ntwo\r\nthree\rfour\n\nsix", 600, 14, lh)
+	testing.expect_value(t, h, 6 * lh)
+	// The same with an @mention pill (mention_flow_layout path).
+	_, hm := user_text_measure("@Neon look at this\r\n- first\r\n- second", 600, 14, lh)
+	testing.expect_value(t, hm, 3 * lh)
+	// A list item's leading indent after a hard break is kept, not swallowed as a wrap space.
+	w0, _ := user_text_measure("a\nb", 600, 14, lh)
+	w1, _ := user_text_measure("a\n    b", 600, 14, lh)
+	testing.expect(t, w1 > w0, "indent after a line break takes space")
+	testing.expect_value(t, text_lf("a\r\nb\rc d e"), "a\nb\nc\nd\ne")
+	s := "no carriage returns\nhere"
+	testing.expect(t, raw_data(text_lf(s)) == raw_data(s), "nothing to change: no copy")
+}
+
+@(test)
+test_newlines_survive_paste_send_store :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	text := bt_fixture()
+	// Copied from a web page or Notes: CRLF, a lone CR and a paragraph separator.
+	crlf, _ := strings.replace_all(text, "\n", "\r\n", context.temp_allocator)
+	pasted := strings.concatenate({crlf, "\rtail end"}, context.temp_allocator)
+	want := strings.concatenate({text, "\ntail\nend"}, context.temp_allocator)
+
+	// Paste into the composer (allow_newlines is true there).
+	f: Text_Field
+	testing.expect(t, field_append_text(&f, pasted, true), "paste inserted")
+	testing.expect_value(t, field_str(&f), want)
+	testing.expect(t, strings.contains(field_str(&f), "possible. It should") && strings.contains(field_str(&f), "\n\n### Context and goals\n- Keep"), "headings and items on their own lines")
+
+	// Send: the client's wire line, through the daemon into the thread.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-nl"), title = strings.clone("Newlines"), model_id = strings.clone(DEFAULT_MODEL_ID), running = true})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-nl"), msg_idx = 0, stdout_fd = -1, stderr_fd = -1})
+	for p in ([]string{field_str(&f), crlf}) { // the app's text, and a CRLF sender (MCP, remote)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"send","thread_id":"t-nl","group_idx":0,"model_id":"claude-haiku-4-5","prompt":`)
+		json_write_str(&sb, p)
+		strings.write_string(&sb, `,"cwd":"","mode":"queue"}`)
+		daemon_handle_client_line(&d, -1, strings.to_string(sb))
+	}
+	testing.expect_value(t, len(d.state.threads[0].queued), 2)
+	testing.expect_value(t, d.state.threads[0].queued[0].prompt, want)
+	testing.expect_value(t, d.state.threads[0].queued[1].prompt, text)
+
+	// Stored thread: the state file round-trips the message text.
+	append(&d.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone(want)})
+	ssb: strings.Builder
+	strings.builder_init(&ssb)
+	defer strings.builder_destroy(&ssb)
+	store_state_write_json(&ssb, &d.state, true)
+	st2: Store_State
+	store_state_init(&st2)
+	defer store_state_destroy(&st2)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(ssb), &st2), "state parses")
+	testing.expect_value(t, st2.threads[0].messages[0].text, want)
+
+	// The agent: Claude's stdin message carries the newlines.
+	wire := ask_claude_user_message(want)
+	v, err := json.parse(transmute([]u8)wire, allocator = context.temp_allocator)
+	testing.expect_value(t, err, json.Error.None)
+	got := v.(json.Object)["message"].(json.Object)["content"].(json.Array)[0].(json.Object)["text"].(json.String)
+	testing.expect_value(t, string(got), want)
+
+	// Transcript: one row per line, so the bubble is at least as many rows as the text has lines.
+	_, h := user_text_measure(st2.threads[0].messages[0].text, 4000, 14, 20)
+	testing.expect_value(t, int(h / 20), strings.count(want, "\n") + 1)
+}

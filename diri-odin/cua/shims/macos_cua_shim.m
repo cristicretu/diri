@@ -1,0 +1,2416 @@
+// Native macOS Accessibility, ScreenCaptureKit, Apple Vision ANE OCR,
+// Set-of-Marks JPEG capture, and SkyLight-backed background input HAL for diri-cua.
+
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Vision/Vision.h>
+#import <mach/mach.h>
+#import <pthread.h>
+#import <stdatomic.h>
+
+#include "cua_shims.h"
+#include <ctype.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <string.h>
+#include <unistd.h>
+
+// ── Declarations from macos_cua_skylight.m ───────────────────────────────────
+
+extern void           cua_sl_post_event_to_pid(int32_t pid, CGEventRef ev, bool keyboard_auth);
+extern void           cua_sl_set_int_field(CGEventRef ev, uint32_t field, int64_t val);
+extern void           cua_sl_set_window_location(CGEventRef ev, double wx, double wy);
+extern void           cua_sl_stamp_mouse_fields(CGEventRef ev, int32_t pid, uint32_t wid, int64_t click_group, int64_t event_num, int64_t click_state, int64_t button_num, int64_t subtype, double wx, double wy);
+extern bool           cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key);
+extern bool           cua_sl_is_window_off_space(uint32_t wid);
+extern CGImageRef     cua_sl_capture_window_hw(uint32_t wid);
+extern bool           cua_sl_ax_get_window(AXUIElementRef el, CGWindowID *out_wid);
+extern CFDataRef      cua_sl_ax_create_remote_token(AXUIElementRef el);
+extern AXUIElementRef cua_sl_ax_from_remote_token(CFDataRef token);
+extern AXUIElementRef cua_sl_find_off_space_ax_window(int32_t pid, uint32_t target_wid);
+extern uint64_t       cua_sl_proc_start_token(int32_t pid);
+extern bool           cua_sl_pid_is_chromium_family(int32_t pid, const char *bundle_id);
+
+// ── String & Window Geometry Helpers ─────────────────────────────────────────
+
+static void copy_cstr(char *dst, size_t cap, NSString *src) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    const char *utf8 = [src UTF8String];
+    if (!utf8) return;
+    strlcpy(dst, utf8, cap);
+}
+
+static void copy_lit(char *dst, int32_t cap, const char *lit) {
+    if (!dst || cap <= 0) return;
+    strlcpy(dst, lit ? lit : "", (size_t)cap);
+}
+
+bool cua_window_bounds(uint32_t window_id, CGRect *out_rect) {
+    if (!out_rect || window_id == 0) return false;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionIncludingWindow,
+        (CGWindowID)window_id
+    );
+    if (!list) return false;
+    bool found = false;
+    if (CFArrayGetCount(list) > 0) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+        NSDictionary *b = info[(id)kCGWindowBounds];
+        if (b && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, out_rect)) {
+            found = true;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
+// ── Permissions & Process Memory ─────────────────────────────────────────────
+
+CuaPermissions cua_hal_check_permissions(void) {
+    CuaPermissions p;
+    p.accessibility = AXIsProcessTrusted();
+    p.screen_recording = CGPreflightScreenCaptureAccess();
+    p.skylight = cua_hal_skylight_available();
+    return p;
+}
+
+uint64_t cua_hal_process_rss_bytes(void) {
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS) {
+        return (uint64_t)vm.phys_footprint;
+    }
+    struct mach_task_basic_info basic;
+    mach_msg_type_number_t bcount = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&basic, &bcount) == KERN_SUCCESS) {
+        return (uint64_t)basic.resident_size;
+    }
+    return 0;
+}
+
+// ── Window Discovery (macOS Apps, Sheets/Popovers, Off-Space, iPhone Mirroring)
+
+int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    pid_t self_pid = getpid();
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (!list) return 0;
+
+        int32_t count = 0;
+        CFIndex n = CFArrayGetCount(list);
+        for (CFIndex i = 0; i < n && count < cap; i++) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+            if (pid == self_pid) continue; // Never list our own cursor overlay panels
+
+            int layer = [info[(id)kCGWindowLayer] intValue];
+            // Include normal windows (0), floating/palettes (3), modal panels/sheets (8).
+            if (layer != 0 && layer != 3 && layer != 8) continue;
+
+            CGRect bounds = CGRectZero;
+            NSDictionary *bdict = info[(id)kCGWindowBounds];
+            if (!bdict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) {
+                continue;
+            }
+            if (bounds.size.width < 80 || bounds.size.height < 60) continue;
+
+            NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
+            NSString *title = info[(id)kCGWindowName] ?: @"";
+            // Skip macOS system overlays, lock/auth prompts, and WindowServer/Dock backdrops.
+            if ([owner isEqualToString:@"Window Server"] || [owner isEqualToString:@"Dock"] ||
+                [owner isEqualToString:@"Control Center"] || [owner isEqualToString:@"Notification Center"] ||
+                [owner isEqualToString:@"SystemUIServer"] || [owner isEqualToString:@"WindowManager"] ||
+                [owner isEqualToString:@"loginwindow"] || [owner isEqualToString:@"universalAccessAuthWarn"] ||
+                [owner isEqualToString:@"ScreenSaverEngine"] || [owner isEqualToString:@"SecurityAgent"]) {
+                continue;
+            }
+
+            uint32_t wid = [info[(id)kCGWindowNumber] unsignedIntValue];
+            bool onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSString *bundle = app.bundleIdentifier ?: @"";
+            if ([bundle isEqualToString:@"com.apple.ThemeWidgetControlViewService"] ||
+                [bundle isEqualToString:@"com.apple.loginwindow"] ||
+                [bundle isEqualToString:@"com.apple.universalAccessAuthWarn"] ||
+                [bundle isEqualToString:@"com.apple.systemuiserver"] ||
+                [bundle isEqualToString:@"com.apple.SecurityAgent"] ||
+                [bundle isEqualToString:@"com.apple.LocalAuthentication.UIAgent"] ||
+                [bundle isEqualToString:@"com.apple.CoreAuthUI"] ||
+                [bundle isEqualToString:@"com.apple.ScreenSaver.Engine"]) {
+                continue;
+            }
+
+            bool is_mirror = [bundle isEqualToString:@"com.apple.ScreenContinuity"] ||
+                             [owner isEqualToString:@"iPhone Mirroring"];
+            bool off_space = (!onscreen) ? cua_sl_is_window_off_space(wid) : false;
+
+            // Keep onscreen windows, iPhone Mirroring, real off-Space windows, or titled background windows.
+            if (!is_mirror && !onscreen && !off_space && title.length == 0) continue;
+            if (layer != 0 && !onscreen) continue; // Only surface live sheets/dialogs
+
+            CuaWindowInfo *w = &out[count++];
+            memset(w, 0, sizeof(*w));
+            w->window_id = wid;
+            w->pid = pid;
+            w->x = (float)bounds.origin.x;
+            w->y = (float)bounds.origin.y;
+            w->w = (float)bounds.size.width;
+            w->h = (float)bounds.size.height;
+            w->layer = layer;
+            w->is_onscreen = onscreen;
+            w->is_iphone_mirror = is_mirror;
+            w->is_off_space = off_space;
+            w->is_chromium = cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
+            copy_cstr(w->app_name, sizeof(w->app_name), owner);
+            copy_cstr(w->title, sizeof(w->title), title.length > 0 ? title : owner);
+            copy_cstr(w->bundle_id, sizeof(w->bundle_id), bundle);
+        }
+        CFRelease(list);
+        return count;
+    }
+}
+
+// O(1) single-window lookup (avoids enumerating 100+ windows on every observe/action!).
+bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
+    if (!out || window_id == 0) return false;
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionIncludingWindow,
+            (CGWindowID)window_id
+        );
+        if (!list) return false;
+        bool ok = false;
+        if (CFArrayGetCount(list) > 0) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+            CGRect bounds = CGRectZero;
+            NSDictionary *bdict = info[(id)kCGWindowBounds];
+            if (bdict && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) {
+                int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+                NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
+                NSString *title = info[(id)kCGWindowName] ?: @"";
+                bool onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+                NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+                NSString *bundle = app.bundleIdentifier ?: @"";
+                bool is_mirror = [bundle isEqualToString:@"com.apple.ScreenContinuity"] ||
+                                 [owner isEqualToString:@"iPhone Mirroring"];
+
+                memset(out, 0, sizeof(*out));
+                out->window_id = window_id;
+                out->pid = pid;
+                out->x = (float)bounds.origin.x;
+                out->y = (float)bounds.origin.y;
+                out->w = (float)bounds.size.width;
+                out->h = (float)bounds.size.height;
+                out->layer = [info[(id)kCGWindowLayer] intValue];
+                out->is_onscreen = onscreen;
+                out->is_iphone_mirror = is_mirror;
+                out->is_off_space = (!onscreen) ? cua_sl_is_window_off_space(window_id) : false;
+                out->is_chromium = cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
+                copy_cstr(out->app_name, sizeof(out->app_name), owner);
+                copy_cstr(out->title, sizeof(out->title), title.length > 0 ? title : owner);
+                copy_cstr(out->bundle_id, sizeof(out->bundle_id), bundle);
+                ok = true;
+            }
+        }
+        CFRelease(list);
+        return ok;
+    }
+}
+
+// ── Thread-Safe 4096-Slot AX Remote Token Cache + ObservedIdentity ───────────
+// Uses _AXUIElementRemoteTokenCreate for ~0.028 ms ref reconstruction without
+// holding stale AXUIElementRefs indefinitely, plus verifies pid/proc_start/role
+// on every action so recycled elements return CUA_ACT_STALE_REF cleanly.
+
+#define CUA_AX_CACHE_CAP 4096
+#define CUA_AX_EPHEMERAL_BIT (1ULL << 61)
+
+typedef struct {
+    uint64_t       token;
+    int32_t        pid;
+    uint64_t       proc_start;
+    uint32_t       window_id;
+    uint8_t        role;
+    CFDataRef      remote_token; // Primary fast-path (axtok2)
+    AXUIElementRef fallback_el;  // Used only if remote token unavailable
+} CuaAxCacheEntry;
+
+static pthread_mutex_t g_ax_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaAxCacheEntry g_ax_cache[CUA_AX_CACHE_CAP];
+static uint32_t        g_ax_cache_cursor = 0;
+static uint64_t        g_ax_next_token = 1;
+
+static uint64_t ax_cache_store(int32_t pid, uint64_t proc_start, uint32_t window_id, uint8_t role, AXUIElementRef elem) {
+    CFDataRef rtok = cua_sl_ax_create_remote_token(elem);
+    AXUIElementRef fb = NULL;
+    if (!rtok) {
+        fb = (AXUIElementRef)CFRetain(elem);
+    }
+
+    pthread_mutex_lock(&g_ax_cache_mu);
+    uint32_t idx = g_ax_cache_cursor++ % CUA_AX_CACHE_CAP;
+    if (g_ax_cache[idx].remote_token) {
+        CFRelease(g_ax_cache[idx].remote_token);
+        g_ax_cache[idx].remote_token = NULL;
+    }
+    if (g_ax_cache[idx].fallback_el) {
+        CFRelease(g_ax_cache[idx].fallback_el);
+        g_ax_cache[idx].fallback_el = NULL;
+    }
+    uint64_t tok = (g_ax_next_token++) | CUA_AX_EPHEMERAL_BIT;
+    g_ax_cache[idx].token = tok;
+    g_ax_cache[idx].pid = pid;
+    g_ax_cache[idx].proc_start = proc_start;
+    g_ax_cache[idx].window_id = window_id;
+    g_ax_cache[idx].role = role;
+    g_ax_cache[idx].remote_token = rtok;
+    g_ax_cache[idx].fallback_el = fb;
+    pthread_mutex_unlock(&g_ax_cache_mu);
+    return tok;
+}
+
+static uint8_t map_ax_role(NSString *role, NSString *subrole);
+
+// Returns +1 retained AXUIElementRef if valid & matches ObservedIdentity; sets *out_stale if dead/mismatched.
+static AXUIElementRef ax_cache_resolve(int32_t pid, uint64_t token, uint8_t *out_role, bool *out_stale) {
+    if (out_stale) *out_stale = false;
+    if (out_role) *out_role = CUA_ROLE_GENERIC;
+    if (token == 0 || pid <= 0) return NULL;
+
+    CFDataRef rtok = NULL;
+    AXUIElementRef fb = NULL;
+    uint64_t expected_start = 0;
+    uint8_t expected_role = CUA_ROLE_GENERIC;
+
+    pthread_mutex_lock(&g_ax_cache_mu);
+    // Scan from most-recent backwards (O(1) hit for recent tokens via modular index hint first).
+    uint32_t hint = (uint32_t)((token & ~CUA_AX_EPHEMERAL_BIT) - 1) % CUA_AX_CACHE_CAP;
+    int found_idx = -1;
+    if (g_ax_cache[hint].token == token && g_ax_cache[hint].pid == pid) {
+        found_idx = (int)hint;
+    } else {
+        for (uint32_t i = 0; i < CUA_AX_CACHE_CAP; i++) {
+            if (g_ax_cache[i].token == token && g_ax_cache[i].pid == pid) {
+                found_idx = (int)i;
+                break;
+            }
+        }
+    }
+    if (found_idx >= 0) {
+        expected_start = g_ax_cache[found_idx].proc_start;
+        expected_role  = g_ax_cache[found_idx].role;
+        if (g_ax_cache[found_idx].remote_token) rtok = (CFDataRef)CFRetain(g_ax_cache[found_idx].remote_token);
+        if (g_ax_cache[found_idx].fallback_el)  fb   = (AXUIElementRef)CFRetain(g_ax_cache[found_idx].fallback_el);
+    }
+    pthread_mutex_unlock(&g_ax_cache_mu);
+
+    if (found_idx < 0) {
+        if (out_stale) *out_stale = true;
+        return NULL;
+    }
+    if (expected_start != 0 && cua_sl_proc_start_token(pid) != expected_start) {
+        if (rtok) CFRelease(rtok);
+        if (fb) CFRelease(fb);
+        if (out_stale) *out_stale = true;
+        return NULL;
+    }
+
+    AXUIElementRef el = NULL;
+    if (rtok) {
+        el = cua_sl_ax_from_remote_token(rtok);
+        CFRelease(rtok);
+    }
+    if (!el && fb) {
+        el = fb;
+        fb = NULL;
+    }
+    if (fb) CFRelease(fb);
+    if (!el) {
+        if (out_stale) *out_stale = true;
+        return NULL;
+    }
+
+    // Verify element is still live and its role hasn't mutated into an unrelated widget.
+    AXUIElementSetMessagingTimeout(el, 0.25f);
+    CFTypeRef role_ref = NULL;
+    AXError rerr = AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role_ref);
+    if (rerr == kAXErrorInvalidUIElement || rerr == kAXErrorCannotComplete) {
+        if (role_ref) CFRelease(role_ref);
+        CFRelease(el);
+        if (out_stale) *out_stale = true;
+        return NULL;
+    }
+    if (rerr == kAXErrorSuccess && role_ref) {
+        if (CFGetTypeID(role_ref) == CFStringGetTypeID()) {
+            uint8_t live_role = map_ax_role((__bridge NSString *)role_ref, nil);
+            if (expected_role != CUA_ROLE_GENERIC && live_role != CUA_ROLE_GENERIC && live_role != expected_role) {
+                // Allow text/button/disclosure minor shifts; reject major role inversion (e.g. button -> textfield).
+                bool compat = (expected_role == CUA_ROLE_BUTTON && (live_role == CUA_ROLE_DISCLOSURE || live_role == CUA_ROLE_CHECKBOX || live_role == CUA_ROLE_SWITCH)) ||
+                              (expected_role == CUA_ROLE_ROW && live_role == CUA_ROLE_CELL);
+                if (!compat) {
+                    CFRelease(role_ref);
+                    CFRelease(el);
+                    if (out_stale) *out_stale = true;
+                    return NULL;
+                }
+            }
+        }
+        CFRelease(role_ref);
+    }
+    if (out_role) *out_role = expected_role;
+    return el; // +1 retained
+}
+
+// ── Batched Multi-Attribute AX Helpers + Secure-Field Guard ──────────────────
+
+static NSString *cf_to_nsstring(CFTypeRef val) {
+    if (!val || val == kCFNull) return nil;
+    CFTypeID tid = CFGetTypeID(val);
+    if (tid == AXValueGetTypeID()) return nil; // AXError sentinel inside batch array
+    if (tid == CFStringGetTypeID()) return [(__bridge NSString *)val copy];
+    if (tid == CFNumberGetTypeID()) return [(__bridge NSNumber *)val stringValue];
+    return nil;
+}
+
+static bool cf_to_bool(CFTypeRef val, bool def_val) {
+    if (!val || val == kCFNull) return def_val;
+    if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
+        return CFBooleanGetValue((CFBooleanRef)val);
+    }
+    if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+        return [(__bridge NSNumber *)val boolValue];
+    }
+    return def_val;
+}
+
+static bool cf_pos_size_to_rect(CFTypeRef pos_ref, CFTypeRef size_ref, CGRect *out_rect) {
+    if (!pos_ref || !size_ref || pos_ref == kCFNull || size_ref == kCFNull) return false;
+    if (CFGetTypeID(pos_ref) != AXValueGetTypeID() || CFGetTypeID(size_ref) != AXValueGetTypeID()) return false;
+    CGPoint pt = CGPointZero;
+    CGSize sz = CGSizeZero;
+    if (AXValueGetValue((AXValueRef)pos_ref, kAXValueTypeCGPoint, &pt) &&
+        AXValueGetValue((AXValueRef)size_ref, kAXValueTypeCGSize, &sz)) {
+        *out_rect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+        return true;
+    }
+    return false;
+}
+
+static NSString *ax_copy_string_single(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) return nil;
+    NSString *out = cf_to_nsstring(val);
+    CFRelease(val);
+    return out;
+}
+
+static bool ax_advertises_action(AXUIElementRef el, CFStringRef action) {
+    CFArrayRef names = NULL;
+    if (AXUIElementCopyActionNames(el, &names) != kAXErrorSuccess || !names) return false;
+    bool found = false;
+    CFIndex n = CFArrayGetCount(names);
+    for (CFIndex i = 0; i < n; i++) {
+        CFTypeRef item = CFArrayGetValueAtIndex(names, i);
+        if (item && CFEqual(item, action)) {
+            found = true;
+            break;
+        }
+    }
+    CFRelease(names);
+    return found;
+}
+
+static uint8_t map_ax_role(NSString *role, NSString *subrole) {
+    if (!role) return CUA_ROLE_GENERIC;
+    if (subrole && [subrole isEqualToString:@"AXSwitch"]) return CUA_ROLE_SWITCH;
+    if ([role isEqualToString:@"AXButton"] || [role isEqualToString:@"AXPopUpButton"]) return CUA_ROLE_BUTTON;
+    if ([role isEqualToString:@"AXLink"]) return CUA_ROLE_LINK;
+    if ([role isEqualToString:@"AXTextField"] || [role isEqualToString:@"AXTextArea"] || [role isEqualToString:@"AXSearchField"]) return CUA_ROLE_TEXT_FIELD;
+    if ([role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXRadioButton"]) return CUA_ROLE_CHECKBOX;
+    if ([role isEqualToString:@"AXComboBox"] || [role isEqualToString:@"AXMenuButton"]) return CUA_ROLE_SELECT;
+    if ([role isEqualToString:@"AXTab"] || [role isEqualToString:@"AXTabButton"]) return CUA_ROLE_TAB;
+    if ([role isEqualToString:@"AXMenuItem"] || [role isEqualToString:@"AXMenuBarItem"]) return CUA_ROLE_MENU_ITEM;
+    if ([role isEqualToString:@"AXMenu"]) return CUA_ROLE_MENU;
+    if ([role isEqualToString:@"AXImage"]) return CUA_ROLE_IMAGE;
+    if ([role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXHeading"]) return CUA_ROLE_STATIC_TEXT;
+    if ([role isEqualToString:@"AXScrollArea"]) return CUA_ROLE_SCROLL_AREA;
+    if ([role isEqualToString:@"AXSlider"] || [role isEqualToString:@"AXIncrementor"]) return CUA_ROLE_SLIDER;
+    if ([role isEqualToString:@"AXTable"] || [role isEqualToString:@"AXOutline"]) return CUA_ROLE_TABLE;
+    if ([role isEqualToString:@"AXRow"]) return CUA_ROLE_ROW;
+    if ([role isEqualToString:@"AXCell"]) return CUA_ROLE_CELL;
+    if ([role isEqualToString:@"AXDisclosureTriangle"]) return CUA_ROLE_DISCLOSURE;
+    if ([role isEqualToString:@"AXSheet"] || [role isEqualToString:@"AXPopover"] || [role isEqualToString:@"AXDialog"]) return CUA_ROLE_DIALOG;
+    return CUA_ROLE_GENERIC;
+}
+
+static NSString *synthetic_chrome_label(NSString *subrole, bool *is_chrome) {
+    if (is_chrome) *is_chrome = false;
+    if (!subrole) return nil;
+    if ([subrole isEqualToString:@"AXCloseButton"])      { if (is_chrome) *is_chrome = true; return @"Close"; }
+    if ([subrole isEqualToString:@"AXMinimizeButton"])   { if (is_chrome) *is_chrome = true; return @"Minimize"; }
+    if ([subrole isEqualToString:@"AXZoomButton"])       { if (is_chrome) *is_chrome = true; return @"Zoom"; }
+    if ([subrole isEqualToString:@"AXFullScreenButton"]) { if (is_chrome) *is_chrome = true; return @"Full Screen"; }
+    return nil;
+}
+
+// Phase-1 safe attribute batch (NEVER includes AXValue so passwords on AXSecureTextField
+// are never even copied across Mach IPC — stolen from vercel-labs/agent-desktop).
+enum {
+    BAT_ROLE = 0,
+    BAT_SUBROLE,
+    BAT_TITLE,
+    BAT_DESC,
+    BAT_PLACEHOLDER,
+    BAT_HELP,
+    BAT_LABEL_VAL,
+    BAT_TITLE_UI,
+    BAT_ENABLED,
+    BAT_FOCUSED,
+    BAT_SELECTED,
+    BAT_EXPANDED,
+    BAT_DISCLOSING,
+    BAT_POS,
+    BAT_SIZE,
+    BAT_CHILDREN, // Only in non-menu batch (closed NSMenu deadlock guard!)
+    BAT_COUNT_FULL,
+    BAT_COUNT_NO_CHILDREN = BAT_CHILDREN,
+};
+
+static CFArrayRef g_batch_attrs_full = NULL;
+static CFArrayRef g_batch_attrs_menu = NULL;
+static dispatch_once_t g_batch_attrs_once;
+
+static void init_batch_attr_arrays(void) {
+    dispatch_once(&g_batch_attrs_once, ^{
+        // Lower global AX messaging timeout from 6.0s to 2.0s once per process.
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        if (sys) {
+            AXUIElementSetMessagingTimeout(sys, 2.0f);
+            CFRelease(sys);
+        }
+        CFStringRef keys[BAT_COUNT_FULL] = {
+            kAXRoleAttribute,
+            kAXSubroleAttribute,
+            kAXTitleAttribute,
+            kAXDescriptionAttribute,
+            CFSTR("AXPlaceholderValue"),
+            kAXHelpAttribute,
+            CFSTR("AXLabelValue"),
+            kAXTitleUIElementAttribute,
+            kAXEnabledAttribute,
+            kAXFocusedAttribute,
+            kAXSelectedAttribute,
+            kAXExpandedAttribute,
+            CFSTR("AXDisclosing"),
+            kAXPositionAttribute,
+            kAXSizeAttribute,
+            kAXChildrenAttribute,
+        };
+        g_batch_attrs_full = CFArrayCreate(kCFAllocatorDefault, (const void **)keys, BAT_COUNT_FULL, &kCFTypeArrayCallBacks);
+        g_batch_attrs_menu = CFArrayCreate(kCFAllocatorDefault, (const void **)keys, BAT_COUNT_NO_CHILDREN, &kCFTypeArrayCallBacks);
+    });
+}
+
+typedef struct {
+    int32_t        pid;
+    uint64_t       proc_start;
+    uint32_t       window_id;
+    AXUIElementRef skip; // subtree already walked (the web area)
+    CGRect         win_rect;
+    CuaRawNode    *out;
+    int32_t        cap;
+    int32_t        count;
+    int32_t        max_depth;
+    double         deadline_sec;
+} AxWalkCtx;
+
+static void ax_walk_node(
+    AxWalkCtx *ctx,
+    AXUIElementRef el,
+    int32_t logical_depth,
+    int32_t raw_depth,
+    uint16_t parent_idx,
+    bool in_native_menu,
+    bool in_web_area,
+    int32_t node_limit
+) {
+    if (!el || ctx->count >= node_limit || ctx->count >= ctx->cap) return;
+    if (logical_depth > ctx->max_depth || raw_depth > 80) return;
+    if (CACurrentMediaTime() > ctx->deadline_sec) return;
+    if (ctx->skip && CFEqual(el, ctx->skip)) return;
+
+    // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
+    double rem = ctx->deadline_sec - CACurrentMediaTime();
+    if (rem <= 0.002) return;
+    AXUIElementSetMessagingTimeout(el, (float)fmin(rem, 0.25));
+
+    CFArrayRef batch_req = (in_native_menu && !in_web_area) ? g_batch_attrs_menu : g_batch_attrs_full;
+    CFArrayRef vals = NULL;
+    AXError berr = AXUIElementCopyMultipleAttributeValues(el, batch_req, 0, &vals);
+    if (berr != kAXErrorSuccess || !vals) {
+        if (vals) CFRelease(vals);
+        return;
+    }
+    CFIndex vn = CFArrayGetCount(vals);
+    if (vn < BAT_COUNT_NO_CHILDREN) {
+        CFRelease(vals);
+        return;
+    }
+
+    NSString *role_s    = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_ROLE));
+    NSString *subrole_s = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_SUBROLE));
+    NSString *title     = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_TITLE));
+    NSString *desc      = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_DESC));
+    NSString *ph        = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_PLACEHOLDER));
+    NSString *help      = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_HELP));
+    NSString *lbl_val   = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_LABEL_VAL));
+    CFTypeRef title_ui  = CFArrayGetValueAtIndex(vals, BAT_TITLE_UI);
+    bool enabled        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_ENABLED), true);
+    bool focused        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_FOCUSED), false);
+    bool selected       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_SELECTED), false);
+    bool expanded       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_EXPANDED), false) ||
+                          cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_DISCLOSING), false);
+    CGRect r = CGRectZero;
+    bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
+
+    bool next_web = in_web_area || (role_s && [role_s isEqualToString:@"AXWebArea"]);
+    bool next_menu = in_native_menu || (!next_web && role_s &&
+                     ([role_s isEqualToString:@"AXMenuBar"] || [role_s isEqualToString:@"AXMenu"] ||
+                      [role_s isEqualToString:@"AXMenuBarItem"] || [role_s isEqualToString:@"AXMenuItem"]));
+
+    bool is_secure = (subrole_s && [subrole_s isEqualToString:@"AXSecureTextField"]);
+    uint8_t role = map_ax_role(role_s, subrole_s);
+    bool is_chrome = false;
+    NSString *chrome_lbl = synthetic_chrome_label(subrole_s, &is_chrome);
+
+    // Unified Accessible Name precedence (agent-desktop accname order):
+    // 1. AXLabelValue / chrome subrole  2. AXTitleUIElement  3. AXTitle  4. AXDescription  5. AXPlaceholderValue  6. AXHelp
+    NSString *label = nil;
+    if (lbl_val.length > 0) label = lbl_val;
+    else if (chrome_lbl.length > 0) label = chrome_lbl;
+    else if (title.length > 0) label = title;
+    else if (title_ui && title_ui != kCFNull && CFGetTypeID(title_ui) == AXUIElementGetTypeID()) {
+        AXUIElementRef tui = (AXUIElementRef)title_ui;
+        NSString *t2 = ax_copy_string_single(tui, kAXTitleAttribute);
+        if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXValueAttribute);
+        if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXDescriptionAttribute);
+        if (t2.length > 0) label = t2;
+    }
+    if (label.length == 0 && desc.length > 0) label = desc;
+    if (label.length == 0 && ph.length > 0) label = ph;
+    if (label.length == 0 && help.length > 0) label = help;
+    if (!label) label = @"";
+
+    // Phase-2 AXValue fetch ONLY for non-secure value-bearing roles!
+    // Also fetch AXValue on Mac Catalyst AXGenericElement rows that carry a label/description
+    // (e.g. Stocks "Today's Open" val="10,95", "Market Cap" val="16,07 billion", news cards).
+    NSString *val = @"";
+    bool is_generic_kv = (role == CUA_ROLE_GENERIC) && (label.length > 0) &&
+                         role_s && [role_s isEqualToString:@"AXGenericElement"];
+    if (!is_secure && (is_generic_kv ||
+                       role == CUA_ROLE_TEXT_FIELD || role == CUA_ROLE_STATIC_TEXT ||
+                       role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH ||
+                       role == CUA_ROLE_SLIDER || role == CUA_ROLE_SELECT ||
+                       role == CUA_ROLE_CELL || role == CUA_ROLE_TAB)) {
+        NSString *v2 = ax_copy_string_single(el, kAXValueAttribute);
+        if (v2) val = v2;
+    }
+
+    // Extract children before emitting so unlabeled Mac Catalyst / SwiftUI buttons
+    // (e.g. Stocks search rows where AXButton wraps an AXGenericElement carrying desc+val)
+    // can hoist their child text directly onto the button label and avoid empty `@31 btn` nodes!
+    CFArrayRef children_arr = NULL;
+    bool release_children = false;
+    if (next_menu && !next_web) {
+        bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
+        if (menu_open) {
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    children_arr = (CFArrayRef)ch;
+                    release_children = true;
+                } else {
+                    CFRelease(ch);
+                }
+            }
+        }
+    } else if (vn >= BAT_COUNT_FULL) {
+        CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
+        if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
+            children_arr = (CFArrayRef)ch;
+        }
+    }
+
+    bool skip_hoisted_children = false;
+    bool is_interactive_role = (role == CUA_ROLE_BUTTON || role == CUA_ROLE_LINK ||
+                                role == CUA_ROLE_ROW || role == CUA_ROLE_CELL ||
+                                role == CUA_ROLE_TAB || role == CUA_ROLE_MENU_ITEM);
+    if (is_interactive_role && label.length == 0 && children_arr) {
+        CFIndex cn = CFArrayGetCount(children_arr);
+        if (cn > 0 && cn <= 6) {
+            NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+            bool all_leaf_text = true;
+            for (CFIndex i = 0; i < cn && i < 4; i++) {
+                AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
+                NSString *cr = ax_copy_string_single(child, kAXRoleAttribute);
+                if (cr && !([cr isEqualToString:@"AXGenericElement"] || [cr isEqualToString:@"AXStaticText"] ||
+                            [cr isEqualToString:@"AXHeading"] || [cr isEqualToString:@"AXImage"])) {
+                    all_leaf_text = false;
+                }
+                NSString *cd = ax_copy_string_single(child, kAXDescriptionAttribute);
+                if (cd.length == 0) cd = ax_copy_string_single(child, kAXTitleAttribute);
+                NSString *cv = ax_copy_string_single(child, kAXValueAttribute);
+                if (cd.length > 0 && cv.length > 0 && ![cd isEqualToString:cv]) {
+                    [parts addObject:[NSString stringWithFormat:@"%@ — %@", cd, cv]];
+                } else if (cd.length > 0) {
+                    [parts addObject:cd];
+                } else if (cv.length > 0) {
+                    [parts addObject:cv];
+                }
+            }
+            if (parts.count > 0) {
+                label = [parts componentsJoinedByString:@" · "];
+                if (all_leaf_text) skip_hoisted_children = true;
+            }
+        }
+    }
+
+    // Anonymous web/group wrapper check: skip logical depth so deep Electron/Chromium
+    // and Mac Catalyst (iOSContentGroup) trees don't exhaust max_depth before real controls.
+    bool is_wrapper = (role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
+                      (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
+                       [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]);
+
+    bool interesting = (!is_wrapper) && ((role != CUA_ROLE_GENERIC) || (label.length > 0) || (val.length > 0));
+    uint16_t my_idx = parent_idx;
+    if (interesting && ctx->count < node_limit && ctx->count < ctx->cap) {
+        float vw = (ctx->win_rect.size.width > 1.0f) ? (float)ctx->win_rect.size.width : 1280.0f;
+        float vh = (ctx->win_rect.size.height > 1.0f) ? (float)ctx->win_rect.size.height : 800.0f;
+
+        CuaRawNode *node = &ctx->out[ctx->count];
+        memset(node, 0, sizeof(*node));
+        node->native_id = ax_cache_store(ctx->pid, ctx->proc_start, ctx->window_id, role, el);
+        node->parent_idx = parent_idx;
+        node->role = role;
+        uint16_t flags = 0;
+        if (enabled) flags |= CUA_FLAG_ENABLED;
+        if (focused) flags |= CUA_FLAG_FOCUSED;
+        if (selected) flags |= CUA_FLAG_SELECTED;
+        if (expanded) flags |= CUA_FLAG_EXPANDED;
+        if (is_secure) flags |= CUA_FLAG_SECURE;
+        if (is_chrome) flags |= CUA_FLAG_WINDOW_CHROME;
+        if ((role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH) && ([val isEqualToString:@"1"] || [val isEqualToString:@"true"])) {
+            flags |= CUA_FLAG_CHECKED;
+        }
+        if (role == CUA_ROLE_TEXT_FIELD) flags |= (CUA_FLAG_EDITABLE | CUA_FLAG_FOCUSABLE);
+        if (role == CUA_ROLE_SCROLL_AREA) flags |= CUA_FLAG_SCROLLABLE;
+        if (role == CUA_ROLE_BUTTON || role == CUA_ROLE_LINK || role == CUA_ROLE_CHECKBOX ||
+            role == CUA_ROLE_SWITCH || role == CUA_ROLE_SELECT || role == CUA_ROLE_TAB ||
+            role == CUA_ROLE_SLIDER || role == CUA_ROLE_DISCLOSURE) {
+            flags |= CUA_FLAG_FOCUSABLE;
+        }
+        node->flags = flags;
+        if (has_rect) {
+            node->x = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.x - ctx->win_rect.origin.x) / vw));
+            node->y = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.y - ctx->win_rect.origin.y) / vh));
+            node->w = fmaxf(0.0f, fminf(1.0f, (float)r.size.width / vw));
+            node->h = fmaxf(0.0f, fminf(1.0f, (float)r.size.height / vh));
+        }
+        copy_cstr(node->label, sizeof(node->label), label);
+        copy_cstr(node->value, sizeof(node->value), is_secure ? @"••••" : val);
+        my_idx = (uint16_t)(ctx->count + 1);
+        ctx->count++;
+    }
+
+    if (children_arr && !skip_hoisted_children) {
+        CFIndex cn = CFArrayGetCount(children_arr);
+        int32_t next_logical = logical_depth + (is_wrapper ? 0 : 1);
+        // SiblingShares: for non-web containers with <=16 children, reserve up to 8 nodes per
+        // remaining sibling so deep early lists never starve trailing Save/Cancel buttons.
+        bool use_shares = (!next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
+        for (CFIndex i = 0; i < cn && ctx->count < node_limit && ctx->count < ctx->cap; i++) {
+            if (CACurrentMediaTime() > ctx->deadline_sec) break;
+            int32_t child_limit = node_limit;
+            if (use_shares) {
+                int32_t rem_sibs = (int32_t)(cn - 1 - i);
+                int32_t reserve = rem_sibs * 4;
+                if (reserve < (node_limit - ctx->count)) {
+                    child_limit = node_limit - reserve;
+                    if (child_limit <= ctx->count) child_limit = ctx->count + 1;
+                }
+            }
+            AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
+            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, next_web, child_limit);
+        }
+    }
+    if (release_children && children_arr) CFRelease(children_arr);
+
+    CFRelease(vals);
+}
+
+// Per-(pid, proc_start) Chromium/Electron AX enablement cache (avoids PID reuse & avoids
+// the old 250ms unconditional stall on native AppKit/SwiftUI apps).
+#define CUA_AX_ENABLED_CAP 64
+typedef struct { int32_t pid; uint64_t start; } CuaAxEnabledEntry;
+static pthread_mutex_t   g_ax_en_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaAxEnabledEntry g_ax_enabled[CUA_AX_ENABLED_CAP];
+static uint32_t          g_ax_en_next = 0;
+
+static void cua_ax_enable_web_tree_if_needed(AXUIElementRef app, int32_t pid, uint64_t proc_start) {
+    pthread_mutex_lock(&g_ax_en_mu);
+    for (uint32_t i = 0; i < CUA_AX_ENABLED_CAP; i++) {
+        if (g_ax_enabled[i].pid == pid && g_ax_enabled[i].start == proc_start) {
+            pthread_mutex_unlock(&g_ax_en_mu);
+            return;
+        }
+    }
+    g_ax_enabled[g_ax_en_next++ % CUA_AX_ENABLED_CAP] = (CuaAxEnabledEntry){ pid, proc_start };
+    pthread_mutex_unlock(&g_ax_en_mu);
+
+    NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *bid = ra.bundleIdentifier ?: @"";
+    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String)) {
+        return; // Native AppKit/SwiftUI apps need zero web-AX activation and zero stall!
+    }
+
+    AXUIElementSetMessagingTimeout(app, 0.25f);
+    AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    if (err != kAXErrorSuccess) {
+        err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    }
+    if (err == kAXErrorSuccess) {
+        // Short adaptive wake instead of blind 250ms stall.
+        usleep(40 * 1000);
+    }
+}
+
+static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double deadline) {
+    if (!el || depth > 24 || CACurrentMediaTime() > deadline) return NULL;
+    CFTypeRef role = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+        bool is_web = CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, CFSTR("AXWebArea"));
+        CFRelease(role);
+        if (is_web) {
+            CFRetain(el);
+            return el;
+        }
+    }
+    CFTypeRef children = NULL;
+    AXUIElementRef found = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &children) == kAXErrorSuccess && children) {
+        if (CFGetTypeID(children) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)children;
+            CFIndex n = CFArrayGetCount(arr);
+            for (CFIndex i = 0; i < n && !found; i++) {
+                found = ax_find_web_area((AXUIElementRef)CFArrayGetValueAtIndex(arr, i), depth + 1, deadline);
+            }
+        }
+        CFRelease(children);
+    }
+    return found;
+}
+
+// Finds the AXWindow matching `window_id` across AXWindows, AXChildren, attached sheets,
+// and off-Space windows (via SkyLight 'coco' remote token recovery).
+static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t window_id) {
+    if (!app || window_id == 0) return NULL;
+    CFStringRef lists[2] = { kAXWindowsAttribute, kAXChildrenAttribute };
+    for (int li = 0; li < 2; li++) {
+        CFTypeRef wins = NULL;
+        if (AXUIElementCopyAttributeValue(app, lists[li], &wins) != kAXErrorSuccess || !wins) continue;
+        AXUIElementRef found = NULL;
+        if (CFGetTypeID(wins) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)wins;
+            CFIndex n = CFArrayGetCount(arr);
+            for (CFIndex i = 0; i < n; i++) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                CGWindowID wid = 0;
+                if (cua_sl_ax_get_window(w, &wid) && wid == window_id) {
+                    found = (AXUIElementRef)CFRetain(w);
+                    break;
+                }
+                // Check attached sheets on this window.
+                CFTypeRef sheets = NULL;
+                if (AXUIElementCopyAttributeValue(w, CFSTR("AXSheets"), &sheets) == kAXErrorSuccess && sheets) {
+                    if (CFGetTypeID(sheets) == CFArrayGetTypeID()) {
+                        CFArrayRef sarr = (CFArrayRef)sheets;
+                        for (CFIndex j = 0; j < CFArrayGetCount(sarr); j++) {
+                            AXUIElementRef sh = (AXUIElementRef)CFArrayGetValueAtIndex(sarr, j);
+                            CGWindowID swid = 0;
+                            if (cua_sl_ax_get_window(sh, &swid) && swid == window_id) {
+                                found = (AXUIElementRef)CFRetain(sh);
+                                break;
+                            }
+                        }
+                    }
+                    CFRelease(sheets);
+                    if (found) break;
+                }
+            }
+        }
+        CFRelease(wins);
+        if (found) return found;
+    }
+    // Off-Space fallback: recover AXWindow via 20-byte 'coco' remote token without switching Spaces!
+    if (cua_sl_is_window_off_space(window_id)) {
+        return cua_sl_find_off_space_ax_window(pid, window_id);
+    }
+    return NULL;
+}
+
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+) {
+    if (!out || cap <= 0 || pid <= 0 || !AXIsProcessTrusted()) return 0;
+    init_batch_attr_arrays();
+    @autoreleasepool {
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return 0;
+        uint64_t proc_start = cua_sl_proc_start_token(pid);
+        cua_ax_enable_web_tree_if_needed(app, pid, proc_start);
+
+        CGRect win_rect = CGRectMake(0, 0, 1280, 800);
+        cua_window_bounds(window_id, &win_rect);
+
+        AXUIElementRef root = app;
+        CFTypeRef win_ref = NULL;
+        AXUIElementRef exact = ax_window_for_id(app, pid, window_id);
+        if (exact) {
+            win_ref = exact;
+            root = exact;
+        } else if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+            root = (AXUIElementRef)win_ref;
+        } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+            root = (AXUIElementRef)win_ref;
+        }
+
+        AxWalkCtx ctx;
+        ctx.pid = pid;
+        ctx.proc_start = proc_start;
+        ctx.window_id = window_id;
+        ctx.skip = NULL;
+        ctx.win_rect = win_rect;
+        ctx.out = out;
+        ctx.cap = cap;
+        ctx.count = 0;
+        ctx.max_depth = (max_depth > 0) ? max_depth : 18;
+        ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 250) / 1000.0);
+
+        // Page content first; flush occluded Chromium AX updates via hit-test inside AXWebArea.
+        AXUIElementRef web = ax_find_web_area(root, 0, ctx.deadline_sec);
+        if (web) {
+            AXUIElementRef hit = NULL;
+            float cx = (float)(win_rect.origin.x + win_rect.size.width * 0.5);
+            float cy = (float)(win_rect.origin.y + win_rect.size.height * 0.5);
+            if (AXUIElementCopyElementAtPosition(app, cx, cy, &hit) == kAXErrorSuccess && hit) {
+                CFRelease(hit);
+            }
+            ax_walk_node(&ctx, web, 0, 0, 0, false, true, cap);
+            ctx.skip = web;
+        }
+        ax_walk_node(&ctx, root, 0, 0, 0, false, false, cap);
+        if (web) CFRelease(web);
+
+        if (win_ref) CFRelease(win_ref);
+        CFRelease(app);
+        return ctx.count;
+    }
+}
+
+// ── Legacy AX Wrappers + New Verified AX Action Ladders ──────────────────────
+
+bool cua_hal_ax_press(int32_t pid, uint64_t native_id) {
+    bool stale = false;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, NULL, &stale);
+    if (!el) return false;
+    AXUIElementSetMessagingTimeout(el, 0.5f);
+    bool ok = AXUIElementPerformAction(el, kAXPressAction) == kAXErrorSuccess;
+    CFRelease(el);
+    return ok;
+}
+
+bool cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value) {
+    if (!value) return false;
+    bool stale = false;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, NULL, &stale);
+    if (!el) return false;
+    @autoreleasepool {
+        NSString *ns = [NSString stringWithUTF8String:value];
+        if (!ns) { CFRelease(el); return false; }
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+        AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)ns);
+        CFRelease(el);
+        return err == kAXErrorSuccess;
+    }
+}
+
+// Lightweight pre/post EffectWitness for AX mutations.
+typedef struct {
+    NSString *val;
+    bool      selected;
+    bool      expanded;
+    bool      focused;
+} CuaAxWitness;
+
+static CuaAxWitness ax_capture_witness(AXUIElementRef el) {
+    CuaAxWitness w;
+    w.val = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+    CFTypeRef ref = NULL;
+    w.selected = (AXUIElementCopyAttributeValue(el, kAXSelectedAttribute, &ref) == kAXErrorSuccess && ref) ? (cf_to_bool(ref, false)) : false;
+    if (ref) { CFRelease(ref); ref = NULL; }
+    w.expanded = (AXUIElementCopyAttributeValue(el, kAXExpandedAttribute, &ref) == kAXErrorSuccess && ref) ? (cf_to_bool(ref, false)) : false;
+    if (ref) { CFRelease(ref); ref = NULL; }
+    w.focused  = (AXUIElementCopyAttributeValue(el, kAXFocusedAttribute, &ref) == kAXErrorSuccess && ref) ? (cf_to_bool(ref, false)) : false;
+    if (ref) { CFRelease(ref); ref = NULL; }
+    return w;
+}
+
+static bool ax_witness_changed(CuaAxWitness a, CuaAxWitness b) {
+    return a.selected != b.selected || a.expanded != b.expanded || a.focused != b.focused || ![a.val isEqualToString:b.val];
+}
+
+int32_t cua_hal_ax_click(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    bool is_right,
+    bool is_double,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+
+        if (is_right) {
+            if (ax_advertises_action(el, kAXShowMenuAction) &&
+                AXUIElementPerformAction(el, kAXShowMenuAction) == kAXErrorSuccess) {
+                copy_lit(method_out, method_cap, "ax_show_menu");
+                CFRelease(el);
+                return CUA_ACT_OK_UNVERIFIED;
+            }
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        // Double click on selectable rows/cells: prefer AXOpen if advertised!
+        if (is_double) {
+            if (ax_advertises_action(el, CFSTR("AXOpen")) &&
+                AXUIElementPerformAction(el, CFSTR("AXOpen")) == kAXErrorSuccess) {
+                copy_lit(method_out, method_cap, "ax_open");
+                CFRelease(el);
+                return CUA_ACT_OK_UNVERIFIED;
+            }
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        // Rung 1: AXPress (check advertised first; only read EffectWitness on ambiguous
+        // -25205/NoValue errors — post-batch observe already captures the full UI diff!).
+        bool can_press = ax_advertises_action(el, kAXPressAction);
+        if (can_press) {
+            // Only capture pre-witness cheaply for disclosure/toggle roles where -25205 happens.
+            bool may_ambig = (role == CUA_ROLE_DISCLOSURE || role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH);
+            CuaAxWitness pre = may_ambig ? ax_capture_witness(el) : (CuaAxWitness){ @"", false, false, false };
+            AXError perr = AXUIElementPerformAction(el, kAXPressAction);
+            if (perr == kAXErrorSuccess) {
+                copy_lit(method_out, method_cap, "ax_press");
+                CFRelease(el);
+                return CUA_ACT_OK_VERIFIED;
+            }
+            if (may_ambig && (perr == kAXErrorAttributeUnsupported || perr == kAXErrorNoValue)) {
+                usleep(20 * 1000);
+                CuaAxWitness post = ax_capture_witness(el);
+                if (ax_witness_changed(pre, post)) {
+                    copy_lit(method_out, method_cap, "ax_press_witnessed");
+                    CFRelease(el);
+                    return CUA_ACT_OK_VERIFIED;
+                }
+            }
+        }
+
+        // Rung 2: Selectable row/cell -> AXSelected = true (don't call AXOpen on single click!).
+        if (role == CUA_ROLE_ROW || role == CUA_ROLE_CELL) {
+            if (AXUIElementSetAttributeValue(el, kAXSelectedAttribute, kCFBooleanTrue) == kAXErrorSuccess) {
+                copy_lit(method_out, method_cap, "ax_select_row");
+                CFRelease(el);
+                return CUA_ACT_OK_VERIFIED;
+            }
+            // Activate descendant (Finder sidebar AXOutlineRow -> child AXCell/AXButton).
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)ch;
+                    CFIndex cn = CFArrayGetCount(arr);
+                    for (CFIndex i = 0; i < cn && i < 4; i++) {
+                        AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                        if (ax_advertises_action(child, kAXPressAction) &&
+                            AXUIElementPerformAction(child, kAXPressAction) == kAXErrorSuccess) {
+                            copy_lit(method_out, method_cap, "ax_descendant_press");
+                            CFRelease(ch);
+                            CFRelease(el);
+                            return CUA_ACT_OK_UNVERIFIED;
+                        }
+                    }
+                }
+                CFRelease(ch);
+            }
+        }
+
+        // Rung 3: AXConfirm (for non-text controls).
+        if (role != CUA_ROLE_TEXT_FIELD && ax_advertises_action(el, kAXConfirmAction) &&
+            AXUIElementPerformAction(el, kAXConfirmAction) == kAXErrorSuccess) {
+            copy_lit(method_out, method_cap, "ax_confirm");
+            CFRelease(el);
+            return CUA_ACT_OK_UNVERIFIED;
+        }
+
+        CFRelease(el);
+        return CUA_ACT_FAILED;
+    }
+}
+
+int32_t cua_hal_ax_set_value_verified(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *value,
+    bool clear_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        // Guard 1: Refuse Finder AXFilename fields (mutates UI display without renaming on disk).
+        CFTypeRef fname = NULL;
+        if (AXUIElementCopyAttributeValue(el, CFSTR("AXFilename"), &fname) == kAXErrorSuccess && fname) {
+            CFRelease(fname);
+            CFRelease(el);
+            copy_lit(method_out, method_cap, "ax_filename_refused");
+            return CUA_ACT_POLICY_REFUSED;
+        }
+        // Guard 2: Never write AXValue on AXTabButton (crashes Chromium).
+        if (role == CUA_ROLE_TAB) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        NSString *want = (!clear_only && value) ? [NSString stringWithUTF8String:value] : @"";
+        if (!want) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        Boolean settable = false;
+        AXUIElementIsAttributeSettable(el, kAXValueAttribute, &settable);
+        if (settable) {
+            AXUIElementSetMessagingTimeout(el, 0.5f);
+            AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)want);
+            if (err == kAXErrorSuccess) {
+                // Verify readback (Electron/Catalyst often return Success while ignoring AXValue!).
+                NSString *sub = ax_copy_string_single(el, kAXSubroleAttribute);
+                bool is_secure = sub && [sub isEqualToString:@"AXSecureTextField"];
+                if (is_secure) {
+                    copy_lit(method_out, method_cap, "ax_set_value");
+                    CFRelease(el);
+                    return CUA_ACT_OK_UNVERIFIED;
+                }
+                for (int tries = 0; tries < 5; tries++) {
+                    NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+                    if ([live isEqualToString:want]) {
+                        copy_lit(method_out, method_cap, "ax_set_value");
+                        CFRelease(el);
+                        return CUA_ACT_OK_VERIFIED;
+                    }
+                    usleep(12 * 1000);
+                }
+            }
+        }
+
+        // Intra-app focus without activating, ready for background keyboard fallback!
+        (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+        CFRelease(el);
+        return CUA_ACT_FAILED;
+    }
+}
+
+int32_t cua_hal_ax_insert_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *text,
+    int32_t mode,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        CFTypeRef fname = NULL;
+        if (AXUIElementCopyAttributeValue(el, CFSTR("AXFilename"), &fname) == kAXErrorSuccess && fname) {
+            CFRelease(fname);
+            CFRelease(el);
+            copy_lit(method_out, method_cap, "ax_filename_refused");
+            return CUA_ACT_POLICY_REFUSED;
+        }
+        if (role == CUA_ROLE_TAB) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+        NSString *ins = text ? [NSString stringWithUTF8String:text] : @"";
+        if (!ins) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+
+        // Position caret for mode 2 (start) or 3 (end) via AXSelectedTextRange without clicking.
+        if (mode == 2 || mode == 3) {
+            Boolean rangeSettable = false;
+            AXUIElementIsAttributeSettable(el, kAXSelectedTextRangeAttribute, &rangeSettable);
+            if (rangeSettable) {
+                CFIndex loc = 0;
+                if (mode == 3) {
+                    CFTypeRef numRef = NULL;
+                    if (AXUIElementCopyAttributeValue(el, kAXNumberOfCharactersAttribute, &numRef) == kAXErrorSuccess && numRef) {
+                        if (CFGetTypeID(numRef) == CFNumberGetTypeID()) {
+                            long long n = 0;
+                            CFNumberGetValue((CFNumberRef)numRef, kCFNumberLongLongType, &n);
+                            if (n > 0) loc = (CFIndex)n;
+                        }
+                        CFRelease(numRef);
+                    } else {
+                        NSString *cur = ax_copy_string_single(el, kAXValueAttribute);
+                        if (cur) loc = (CFIndex)cur.length;
+                    }
+                }
+                CFRange r = CFRangeMake(loc, 0);
+                AXValueRef rv = AXValueCreate(kAXValueTypeCFRange, &r);
+                if (rv) {
+                    (void)AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute, rv);
+                    CFRelease(rv);
+                }
+            }
+        }
+
+        if (ins.length == 0) {
+            copy_lit(method_out, method_cap, "ax_caret");
+            CFRelease(el);
+            return CUA_ACT_OK_VERIFIED;
+        }
+
+        Boolean selSettable = false;
+        AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute, &selSettable);
+        if (selSettable) {
+            NSString *before = ax_copy_string_single(el, kAXValueAttribute);
+            AXError err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)ins);
+            if (err == kAXErrorSuccess) {
+                NSString *after = ax_copy_string_single(el, kAXValueAttribute);
+                bool verified = (before && after && after.length >= before.length && [after containsString:ins]);
+                copy_lit(method_out, method_cap, "ax_selected_text");
+                CFRelease(el);
+                return verified ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+            }
+        }
+
+        // Intra-app focus without activating or moving caret via mouse click!
+        (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+        CFRelease(el);
+        return CUA_ACT_FAILED;
+    }
+}
+
+int32_t cua_hal_ax_scroll(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    float norm_x,
+    float norm_y,
+    float dx,
+    float dy,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
+
+    // Try headless AXScrollArea scrollbar manipulation first if a ref was given.
+    if (native_id != 0) {
+        bool stale = false;
+        AXUIElementRef el = ax_cache_resolve(pid, native_id, NULL, &stale);
+        if (el) {
+            @autoreleasepool {
+                AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+                AXUIElementRef area = NULL;
+                for (int up = 0; up < 6 && cur; up++) {
+                    NSString *r = ax_copy_string_single(cur, kAXRoleAttribute);
+                    if ([r isEqualToString:@"AXScrollArea"]) {
+                        area = (AXUIElementRef)CFRetain(cur);
+                        break;
+                    }
+                    CFTypeRef par = NULL;
+                    if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &par) == kAXErrorSuccess && par && CFGetTypeID(par) == AXUIElementGetTypeID()) {
+                        CFRelease(cur);
+                        cur = (AXUIElementRef)par;
+                    } else {
+                        if (par) CFRelease(par);
+                        break;
+                    }
+                }
+                if (cur) CFRelease(cur);
+
+                if (area) {
+                    CFStringRef bar_attr = (fabsf(dy) >= fabsf(dx)) ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute;
+                    float delta = (fabsf(dy) >= fabsf(dx)) ? dy : dx;
+                    CFTypeRef bar = NULL;
+                    if (AXUIElementCopyAttributeValue(area, bar_attr, &bar) == kAXErrorSuccess && bar && CFGetTypeID(bar) == AXUIElementGetTypeID()) {
+                        AXUIElementRef bar_el = (AXUIElementRef)bar;
+                        CFTypeRef vref = NULL;
+                        if (AXUIElementCopyAttributeValue(bar_el, kAXValueAttribute, &vref) == kAXErrorSuccess && vref && CFGetTypeID(vref) == CFNumberGetTypeID()) {
+                            double cur_v = [(__bridge NSNumber *)vref doubleValue];
+                            CFRelease(vref);
+                            // +dy scrolls down => scrollbar value moves toward 1.0.
+                            double step = fmax(-0.5, fmin(0.5, (double)delta / 1200.0));
+                            double next_v = fmax(0.0, fmin(1.0, cur_v + step));
+                            NSNumber *num = @(next_v);
+                            if (AXUIElementSetAttributeValue(bar_el, kAXValueAttribute, (__bridge CFTypeRef)num) == kAXErrorSuccess) {
+                                copy_lit(method_out, method_cap, "ax_scrollbar");
+                                CFRelease(bar);
+                                CFRelease(area);
+                                CFRelease(el);
+                                return CUA_ACT_OK_VERIFIED;
+                            }
+                        } else if (vref) {
+                            CFRelease(vref);
+                        }
+                        CFRelease(bar);
+                    }
+                    CFRelease(area);
+                }
+                CFRelease(el);
+            }
+        }
+    }
+
+    // Fallback: SkyLight window-relative scroll wheel (FIXED direction: +dy scrolls down -> negative CG delta!).
+    bool ok = cua_hal_post_scroll(pid, window_id, norm_x, norm_y, dx, dy);
+    if (ok) {
+        copy_lit(method_out, method_cap, "skylight_scroll");
+        return CUA_ACT_OK_UNVERIFIED;
+    }
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id) {
+    bool stale = false;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, NULL, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+    AXUIElementSetMessagingTimeout(el, 0.5f);
+    bool ok = AXUIElementPerformAction(el, CFSTR("AXScrollToVisible")) == kAXErrorSuccess;
+    CFRelease(el);
+    return ok ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y) {
+    if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
+    if (native_id != 0) {
+        bool stale = false;
+        AXUIElementRef el = ax_cache_resolve(pid, native_id, NULL, &stale);
+        if (el) {
+            if (ax_advertises_action(el, CFSTR("AXShowAlternateUI"))) {
+                (void)AXUIElementPerformAction(el, CFSTR("AXShowAlternateUI"));
+            }
+            CFRelease(el);
+        }
+    }
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(window_id, &bounds)) return CUA_ACT_FAILED;
+    double wx = bounds.size.width * norm_x;
+    double wy = bounds.size.height * norm_y;
+    CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (!mv) return CUA_ACT_FAILED;
+    cua_sl_stamp_mouse_fields(mv, pid, window_id, 0, 2, 0, 0, 0, wx, wy);
+    cua_sl_post_event_to_pid(pid, mv, false);
+    CFRelease(mv);
+    return CUA_ACT_OK_UNVERIFIED;
+}
+
+// Semantically invokes an application menu path ("File > Export > PDF...") via AXMenuBar.
+int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
+    copy_lit(err_out, err_cap, "");
+    if (pid <= 0 || !menu_path || !menu_path[0]) {
+        copy_lit(err_out, err_cap, "menu path is required");
+        return CUA_ACT_FAILED;
+    }
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(err_out, err_cap, "refused on security prompt");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    @autoreleasepool {
+        NSString *path = [NSString stringWithUTF8String:menu_path];
+        NSArray<NSString *> *raw_parts = [path componentsSeparatedByString:@">"];
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (NSString *p in raw_parts) {
+            NSString *t = [p stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length > 0) [parts addObject:t];
+        }
+        if (parts.count == 0) {
+            copy_lit(err_out, err_cap, "empty menu path");
+            return CUA_ACT_FAILED;
+        }
+
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return CUA_ACT_FAILED;
+        AXUIElementSetMessagingTimeout(app, 0.5f);
+
+        CFTypeRef bar = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) != kAXErrorSuccess || !bar) {
+            CFRelease(app);
+            copy_lit(err_out, err_cap, "app has no accessible menu bar");
+            return CUA_ACT_FAILED;
+        }
+        AXUIElementRef container = (AXUIElementRef)bar; // +1
+
+        for (NSUInteger depth = 0; depth < parts.count; depth++) {
+            NSString *want = parts[depth];
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(container, kAXChildrenAttribute, &ch) != kAXErrorSuccess || !ch || CFGetTypeID(ch) != CFArrayGetTypeID()) {
+                if (ch) CFRelease(ch);
+                CFRelease(container);
+                CFRelease(app);
+                copy_lit(err_out, err_cap, "menu level has no children");
+                return CUA_ACT_FAILED;
+            }
+            CFArrayRef arr = (CFArrayRef)ch;
+            AXUIElementRef match = NULL;
+            for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+                AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                NSString *t = ax_copy_string_single(item, kAXTitleAttribute) ?: @"";
+                if ([t caseInsensitiveCompare:want] == NSOrderedSame ||
+                    [t.lowercaseString hasPrefix:want.lowercaseString]) {
+                    match = (AXUIElementRef)CFRetain(item);
+                    break;
+                }
+            }
+            CFRelease(ch);
+            if (!match) {
+                CFRelease(container);
+                CFRelease(app);
+                NSString *msg = [NSString stringWithFormat:@"menu item not found: %@", want];
+                copy_cstr(err_out, (size_t)err_cap, msg);
+                return CUA_ACT_FAILED;
+            }
+
+            if (depth == parts.count - 1) {
+                AXError perr = AXUIElementPerformAction(match, kAXPressAction);
+                CFRelease(match);
+                CFRelease(container);
+                CFRelease(app);
+                if (perr == kAXErrorSuccess) return CUA_ACT_OK_VERIFIED;
+                copy_lit(err_out, err_cap, "menu item press failed");
+                return CUA_ACT_FAILED;
+            }
+
+            // Descend into submenu child (AXMenu).
+            CFTypeRef sub_ch = NULL;
+            AXUIElementRef next_menu = NULL;
+            if (AXUIElementCopyAttributeValue(match, kAXChildrenAttribute, &sub_ch) == kAXErrorSuccess && sub_ch && CFGetTypeID(sub_ch) == CFArrayGetTypeID()) {
+                CFArrayRef sarr = (CFArrayRef)sub_ch;
+                if (CFArrayGetCount(sarr) > 0) {
+                    next_menu = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex(sarr, 0));
+                }
+            }
+            if (sub_ch) CFRelease(sub_ch);
+            CFRelease(match);
+            CFRelease(container);
+            if (!next_menu) {
+                CFRelease(app);
+                copy_lit(err_out, err_cap, "submenu missing");
+                return CUA_ACT_FAILED;
+            }
+            container = next_menu;
+        }
+        CFRelease(container);
+        CFRelease(app);
+        return CUA_ACT_FAILED;
+    }
+}
+
+bool cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap) {
+    copy_lit(err_out, err_cap, "");
+    if (pid <= 0) {
+        copy_lit(err_out, err_cap, "invalid pid");
+        return false;
+    }
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = app.bundleIdentifier ?: @"";
+        // Protect core OS processes from accidental termination.
+        if ([bid isEqualToString:@"com.apple.finder"] || [bid isEqualToString:@"com.apple.dock"] ||
+            [bid isEqualToString:@"com.apple.loginwindow"] || [bid isEqualToString:@"com.apple.SystemUIServer"] ||
+            [bid isEqualToString:@"com.apple.WindowServer"] || cua_hal_is_security_prompt_pid(pid)) {
+            if (close_app) {
+                copy_lit(err_out, err_cap, "refused to close protected macOS system process");
+                return false;
+            }
+        }
+        if (close_app) {
+            if (!app || app.terminated) return true;
+            return [app terminate];
+        }
+        AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+        if (!ax_app) return false;
+        AXUIElementRef win = ax_window_for_id(ax_app, pid, window_id);
+        CFRelease(ax_app);
+        if (!win) {
+            copy_lit(err_out, err_cap, "window not accessible");
+            return false;
+        }
+        CFTypeRef close_btn = NULL;
+        bool ok = false;
+        if (AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute, &close_btn) == kAXErrorSuccess && close_btn) {
+            ok = AXUIElementPerformAction((AXUIElementRef)close_btn, kAXPressAction) == kAXErrorSuccess;
+            CFRelease(close_btn);
+        }
+        CFRelease(win);
+        if (!ok) copy_lit(err_out, err_cap, "window has no close button");
+        return ok;
+    }
+}
+
+// ── ScreenCaptureKit Per-Window Capture (Filter Cache + Off-Space + SoM JPEG) ─
+
+#define CUA_SCK_CACHE_CAP 32
+typedef struct {
+    uint32_t         wid;
+    CGRect           bounds;
+    double           expires_at;
+    SCContentFilter *filter;
+} CuaSckPlan;
+
+static pthread_mutex_t g_sck_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaSckPlan      g_sck_cache[CUA_SCK_CACHE_CAP];
+
+static SCContentFilter *sck_cache_get(uint32_t wid, CGRect cur_bounds) {
+    double now = CACurrentMediaTime();
+    SCContentFilter *out = nil;
+    pthread_mutex_lock(&g_sck_mu);
+    for (int i = 0; i < CUA_SCK_CACHE_CAP; i++) {
+        if (g_sck_cache[i].wid == wid && g_sck_cache[i].filter && now < g_sck_cache[i].expires_at) {
+            CGRect b = g_sck_cache[i].bounds;
+            if (fabs(b.size.width - cur_bounds.size.width) < 1.0 &&
+                fabs(b.size.height - cur_bounds.size.height) < 1.0) {
+                out = g_sck_cache[i].filter;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_sck_mu);
+    return out;
+}
+
+static void sck_cache_put(uint32_t wid, CGRect bounds, SCContentFilter *filter) {
+    if (!filter || wid == 0) return;
+    double exp = CACurrentMediaTime() + 2.0;
+    pthread_mutex_lock(&g_sck_mu);
+    int slot = 0;
+    for (int i = 0; i < CUA_SCK_CACHE_CAP; i++) {
+        if (g_sck_cache[i].wid == wid || g_sck_cache[i].filter == nil) {
+            slot = i;
+            break;
+        }
+        if (g_sck_cache[i].expires_at < g_sck_cache[slot].expires_at) slot = i;
+    }
+    g_sck_cache[slot].wid = wid;
+    g_sck_cache[slot].bounds = bounds;
+    g_sck_cache[slot].expires_at = exp;
+    g_sck_cache[slot].filter = filter;
+    pthread_mutex_unlock(&g_sck_mu);
+}
+
+// Captures `window_id` into a +1 CGImageRef using ScreenCaptureKit (occluded-safe,
+// showsCursor=NO to avoid SCK coordinate shrink bug) with SkyLight off-Space fallback.
+static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, int32_t max_h) {
+    if (window_id == 0) return NULL;
+    if (!CGPreflightScreenCaptureAccess()) return NULL;
+
+    @autoreleasepool {
+        CGRect cur_bounds = CGRectZero;
+        bool has_bounds = cua_window_bounds(window_id, &cur_bounds);
+
+        // Off-Space windows: capture directly via SkyLight SLSHWCaptureWindowList!
+        if (cua_sl_is_window_off_space(window_id)) {
+            CGImageRef hw = cua_sl_capture_window_hw(window_id);
+            if (hw) return hw;
+        }
+
+        SCContentFilter *cached = has_bounds ? sck_cache_get(window_id, cur_bounds) : nil;
+        __block CGImageRef captured = NULL;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+        void (^run_shot)(SCContentFilter *, CGRect) = ^(SCContentFilter *filter, CGRect frame) {
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            float w = (float)fmax(frame.size.width, 64.0);
+            float h = (float)fmax(frame.size.height, 64.0);
+            float mw = (max_w > 0) ? (float)max_w : 1280.0f;
+            float mh = (max_h > 0) ? (float)max_h : 900.0f;
+            float scale = fminf(1.0f, fminf(mw / w, mh / h));
+            cfg.width = (size_t)fmaxf(64.0f, roundf(w * scale));
+            cfg.height = (size_t)fmaxf(64.0f, roundf(h * scale));
+            cfg.showsCursor = NO; // MANDATORY: showsCursor=YES shrinks window & corrupts coordinates!
+
+            [SCScreenshotManager captureImageWithFilter:filter
+                                          configuration:cfg
+                                      completionHandler:^(CGImageRef image, NSError *capErr) {
+                if (!capErr && image) {
+                    captured = CGImageRetain(image);
+                }
+                dispatch_semaphore_signal(sem);
+            }];
+        };
+
+        if (cached) {
+            run_shot(cached, cur_bounds);
+        } else {
+            [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+                if (error || !content) {
+                    dispatch_semaphore_signal(sem);
+                    return;
+                }
+                SCWindow *target = nil;
+                for (SCWindow *w in content.windows) {
+                    if (w.windowID == window_id) {
+                        target = w;
+                        break;
+                    }
+                }
+                if (!target) {
+                    dispatch_semaphore_signal(sem);
+                    return;
+                }
+                SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+                sck_cache_put(window_id, target.frame, filter);
+                run_shot(filter, target.frame);
+            }];
+        }
+
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)));
+        if (captured) return captured;
+
+        // Secondary fallback: SkyLight hardware window capture.
+        return cua_sl_capture_window_hw(window_id);
+    }
+}
+
+// Encodes `img` (optionally downscaled + Set-of-Marks annotated) into a malloc'd JPEG buffer.
+int32_t cua_encode_cgimage_jpeg(
+    CGImageRef img,
+    int32_t max_dim,
+    int32_t quality,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!img || !out_bytes) return 0;
+    *out_bytes = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+
+    @autoreleasepool {
+        size_t iw = CGImageGetWidth(img);
+        size_t ih = CGImageGetHeight(img);
+        if (iw == 0 || ih == 0) return 0;
+
+        int32_t cap_dim = (max_dim > 64) ? max_dim : 1280;
+        double scale = fmin(1.0, (double)cap_dim / (double)fmax((double)iw, (double)ih));
+        size_t dw = (size_t)fmax(1.0, round((double)iw * scale));
+        size_t dh = (size_t)fmax(1.0, round((double)ih * scale));
+
+        CGImageRef to_encode = img;
+        CGImageRef owned_rendered = NULL;
+
+        if (scale < 0.999 || (som_boxes && som_count > 0)) {
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx = CGBitmapContextCreate(
+                NULL, dw, dh, 8, dw * 4, cs,
+                (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+            );
+            CGColorSpaceRelease(cs);
+            if (ctx) {
+                CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)dw, (CGFloat)dh), img);
+
+                // Optional Set-of-Marks (SoM) crisp bounding boxes + @ref tags for visual grounding.
+                if (som_boxes && som_count > 0) {
+                    NSFont *font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightSemibold];
+                    NSDictionary *attrs = @{
+                        NSFontAttributeName: font,
+                        NSForegroundColorAttributeName: [NSColor whiteColor],
+                    };
+                    NSGraphicsContext *nsctx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+                    [NSGraphicsContext saveGraphicsState];
+                    [NSGraphicsContext setCurrentContext:nsctx];
+
+                    CGColorRef stroke = CGColorCreateSRGB(0.02, 0.59, 0.41, 0.90);
+                    CGColorRef tag_bg = CGColorCreateSRGB(0.07, 0.09, 0.11, 0.88);
+                    for (int32_t i = 0; i < som_count && i < 120; i++) {
+                        CuaSomBox b = som_boxes[i];
+                        if (b.w <= 0.001f || b.h <= 0.001f) continue;
+                        CGFloat rx = b.x * (CGFloat)dw;
+                        CGFloat ry = (1.0 - b.y - b.h) * (CGFloat)dh; // flip top-left -> y-up
+                        CGFloat rw = b.w * (CGFloat)dw;
+                        CGFloat rh = b.h * (CGFloat)dh;
+
+                        CGContextSetStrokeColorWithColor(ctx, stroke);
+                        CGContextSetLineWidth(ctx, 1.25);
+                        CGContextStrokeRect(ctx, CGRectMake(rx, ry, rw, rh));
+
+                        NSString *lbl = [NSString stringWithFormat:@"@%u", (unsigned)b.ref];
+                        CGSize ts = [lbl sizeWithAttributes:attrs];
+                        CGFloat tw = ts.width + 6.0;
+                        CGFloat th = ts.height + 2.0;
+                        CGFloat tx = fmax(1.0, fmin((CGFloat)dw - tw - 1.0, rx));
+                        CGFloat ty = fmax(1.0, fmin((CGFloat)dh - th - 1.0, ry + rh - th));
+                        CGRect pill = CGRectMake(tx, ty, tw, th);
+                        CGPathRef pp = CGPathCreateWithRoundedRect(pill, 3.0, 3.0, NULL);
+                        CGContextSetFillColorWithColor(ctx, tag_bg);
+                        CGContextAddPath(ctx, pp);
+                        CGContextFillPath(ctx);
+                        CGPathRelease(pp);
+                        [lbl drawAtPoint:NSMakePoint(tx + 3.0, ty + 1.0) withAttributes:attrs];
+                    }
+                    CGColorRelease(stroke);
+                    CGColorRelease(tag_bg);
+                    [NSGraphicsContext restoreGraphicsState];
+                }
+
+                owned_rendered = CGBitmapContextCreateImage(ctx);
+                CGContextRelease(ctx);
+                if (owned_rendered) to_encode = owned_rendered;
+            }
+        }
+
+        NSMutableData *buf = [NSMutableData dataWithCapacity:32768];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+            (__bridge CFMutableDataRef)buf,
+            (__bridge CFStringRef)UTTypeJPEG.identifier,
+            1,
+            NULL
+        );
+        int32_t out_len = 0;
+        if (dst) {
+            double q = (quality > 10 && quality <= 100) ? ((double)quality / 100.0) : 0.68;
+            NSDictionary *opts = @{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q) };
+            CGImageDestinationAddImage(dst, to_encode, (__bridge CFDictionaryRef)opts);
+            if (CGImageDestinationFinalize(dst) && buf.length > 0) {
+                uint8_t *copy = (uint8_t *)malloc(buf.length);
+                if (copy) {
+                    memcpy(copy, buf.bytes, buf.length);
+                    *out_bytes = copy;
+                    out_len = (int32_t)buf.length;
+                    if (out_w) *out_w = (int32_t)dw;
+                    if (out_h) *out_h = (int32_t)dh;
+                }
+            }
+            CFRelease(dst);
+        }
+        if (owned_rendered) CGImageRelease(owned_rendered);
+        return out_len;
+    }
+}
+
+int32_t cua_hal_capture_window_jpeg(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    int32_t dim = (max_dim > 64) ? max_dim : 1280;
+    CGImageRef img = cua_capture_window_cgimage(window_id, dim, dim);
+    if (!img) return 0;
+    int32_t n = cua_encode_cgimage_jpeg(img, dim, quality, som_boxes, som_count, out_bytes, out_w, out_h);
+    CGImageRelease(img);
+    return n;
+}
+
+void cua_hal_free_bytes(uint8_t *ptr) {
+    if (ptr) free(ptr);
+}
+
+// ── Apple Vision Neural Engine OCR ───────────────────────────────────────────
+
+int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
+    if (!img || !out || cap <= 0) return 0;
+    @autoreleasepool {
+        __block int32_t count = 0;
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:^(VNRequest *request, NSError *error) {
+            if (error) return;
+            for (VNRecognizedTextObservation *obs in request.results) {
+                if (count >= cap) break;
+                VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+                if (!top || top.string.length == 0) continue;
+
+                // Vision boundingBox uses bottom-left origin; flip Y to top-left 0..1
+                CGRect bb = obs.boundingBox;
+                CuaRawNode *n = &out[count++];
+                memset(n, 0, sizeof(*n));
+                n->native_id = (uint64_t)(count) | (1ULL << 60);
+                n->role = CUA_ROLE_BUTTON;
+                n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                n->x = (float)bb.origin.x;
+                n->y = (float)(1.0 - bb.origin.y - bb.size.height);
+                n->w = (float)bb.size.width;
+                n->h = (float)bb.size.height;
+                copy_cstr(n->label, sizeof(n->label), top.string);
+            }
+        }];
+        // Accurate ANE recognition catches small iPhone Mirroring & icon labels cleanly.
+        size_t pixels = CGImageGetWidth(img) * CGImageGetHeight(img);
+        req.recognitionLevel = (pixels <= 1400 * 1400) ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
+        req.usesLanguageCorrection = (pixels <= 1400 * 1400);
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
+        NSError *err = nil;
+        [handler performRequests:@[req] error:&err];
+        return count;
+    }
+}
+
+int32_t cua_hal_capture_window_ocr(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    CuaRawNode *out,
+    int32_t cap
+) {
+    if (!out || cap <= 0 || window_id == 0) return 0;
+    CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
+    if (!captured) return 0;
+    int32_t count = cua_ocr_cgimage(captured, out, cap);
+    CGImageRelease(captured);
+    return count;
+}
+
+// ── Targeted Background Input (SkyLight SLEventPostToPid + Full Field Stamping)
+
+static atomic_llong g_click_group_seq = 1000;
+
+bool cua_hal_post_mouse_ex(
+    int32_t pid,
+    uint32_t window_id,
+    float norm_x,
+    float norm_y,
+    bool is_right,
+    bool is_double,
+    bool is_chromium,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(window_id, &bounds)) return false;
+
+    // Wait briefly if the user is actively typing on the physical keyboard.
+    (void)cua_hal_wait_hid_typing_quiet(320, 2500);
+
+    double wx = bounds.size.width * norm_x;
+    double wy = bounds.size.height * norm_y;
+    CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
+    CGEventType down_t = is_right ? kCGEventRightMouseDown : kCGEventLeftMouseDown;
+    CGEventType up_t   = is_right ? kCGEventRightMouseUp   : kCGEventLeftMouseUp;
+    CGMouseButton btn  = is_right ? kCGMouseButtonRight    : kCGMouseButtonLeft;
+    int64_t btn_num    = is_right ? 1 : 0;
+
+    // Step 1: Hover/Move primer so the app registers pointer coordinates inside the window.
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (mv) {
+        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 2, 0, 0, 3, wx, wy);
+        cua_sl_post_event_to_pid(pid, mv, false);
+        CFRelease(mv);
+    }
+
+    // Step 2: Chromium/Electron user-activation primer (-1, -1 off-screen click) + gentle window prime.
+    if (is_chromium) {
+        (void)cua_sl_prime_background_window(pid, window_id, false);
+        usleep(12 * 1000);
+        CGPoint off = CGPointMake(-1.0, -1.0);
+        CGEventRef pd = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, off, kCGMouseButtonLeft);
+        CGEventRef pu = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, off, kCGMouseButtonLeft);
+        if (pd && pu) {
+            cua_sl_stamp_mouse_fields(pd, pid, window_id, group, 1, 1, 0, 3, -1.0, -1.0);
+            cua_sl_stamp_mouse_fields(pu, pid, window_id, group, 2, 1, 0, 3, -1.0, -1.0);
+            cua_sl_post_event_to_pid(pid, pd, false);
+            usleep(1000);
+            cua_sl_post_event_to_pid(pid, pu, false);
+            usleep(20 * 1000);
+        }
+        if (pd) CFRelease(pd);
+        if (pu) CFRelease(pu);
+    }
+
+    int clicks = is_double ? 2 : 1;
+    for (int c = 1; c <= clicks; c++) {
+        CGEventRef down = CGEventCreateMouseEvent(NULL, down_t, pt, btn);
+        CGEventRef up   = CGEventCreateMouseEvent(NULL, up_t, pt, btn);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return false;
+        }
+        cua_sl_stamp_mouse_fields(down, pid, window_id, group, 3, c, btn_num, 3, wx, wy);
+        cua_sl_stamp_mouse_fields(up,   pid, window_id, group, 3, c, btn_num, 3, wx, wy);
+        cua_sl_post_event_to_pid(pid, down, false); // NEVER attach keyboard auth to mouse events!
+        usleep(2000);
+        cua_sl_post_event_to_pid(pid, up, false);
+        CFRelease(down);
+        CFRelease(up);
+        if (c < clicks) usleep(45 * 1000);
+    }
+    copy_lit(method_out, method_cap, cua_hal_skylight_available() ? "skylight_click" : "cgevent_click");
+    return true;
+}
+
+bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double) {
+    return cua_hal_post_mouse_ex(pid, window_id, norm_x, norm_y, is_right, is_double, false, NULL, 0);
+}
+
+bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy) {
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(window_id, &bounds)) return false;
+    double wx = bounds.size.width * norm_x;
+    double wy = bounds.size.height * norm_y;
+    CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (mv) {
+        cua_sl_stamp_mouse_fields(mv, pid, window_id, 0, 2, 0, 0, 0, wx, wy);
+        cua_sl_post_event_to_pid(pid, mv, false);
+        CFRelease(mv);
+    }
+
+    // Standardize direction to match browser DOM scrollBy(+dx, +dy):
+    // positive dy = scroll DOWN content (CoreGraphics pixel delta is negative!).
+    int32_t cg_dy = (int32_t)(-dy);
+    int32_t cg_dx = (int32_t)(-dx);
+    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, cg_dy, cg_dx);
+    if (!ev) return false;
+    CGEventSetFlags(ev, 0);
+    CGEventSetLocation(ev, pt);
+    cua_sl_set_window_location(ev, wx, wy);
+    cua_sl_set_int_field(ev, 40, (int64_t)pid);
+    if (window_id != 0) {
+        cua_sl_set_int_field(ev, 51, (int64_t)window_id);
+        cua_sl_set_int_field(ev, 91, (int64_t)window_id);
+        cua_sl_set_int_field(ev, 92, (int64_t)window_id);
+    }
+    cua_sl_post_event_to_pid(pid, ev, false);
+    CFRelease(ev);
+    return true;
+}
+
+// ── Complete macOS Keycode Table + Carbon TIS Layout + Physical Key Synthesis ─
+
+typedef struct {
+    const char *name;
+    uint16_t    keycode;
+} CuaKeyNameEntry;
+
+static const CuaKeyNameEntry kKeyTable[] = {
+    {"a", 0}, {"s", 1}, {"d", 2}, {"f", 3}, {"h", 4}, {"g", 5}, {"z", 6}, {"x", 7},
+    {"c", 8}, {"v", 9}, {"b", 11}, {"q", 12}, {"w", 13}, {"e", 14}, {"r", 15},
+    {"y", 16}, {"t", 17}, {"1", 18}, {"2", 19}, {"3", 20}, {"4", 21}, {"6", 22},
+    {"5", 23}, {"=", 24}, {"equal", 24}, {"9", 25}, {"7", 26}, {"-", 27}, {"minus", 27},
+    {"8", 28}, {"0", 29}, {"]", 30}, {"bracketright", 30}, {"o", 31}, {"u", 32},
+    {"[", 33}, {"bracketleft", 33}, {"i", 34}, {"p", 35},
+    {"enter", 36}, {"return", 36},
+    {"l", 37}, {"j", 38}, {"'", 39}, {"quote", 39}, {"k", 40}, {";", 41}, {"semicolon", 41},
+    {"\\", 42}, {"backslash", 42}, {",", 43}, {"comma", 43}, {"/", 44}, {"slash", 44},
+    {"n", 45}, {"m", 46}, {".", 47}, {"period", 47},
+    {"tab", 48}, {"space", 49}, {" ", 49}, {"`", 50}, {"backquote", 50},
+    {"backspace", 51}, {"escape", 53}, {"esc", 53},
+    {"f17", 64}, {"f18", 79}, {"f19", 80}, {"f20", 90},
+    {"f5", 96}, {"f6", 97}, {"f7", 98}, {"f3", 99}, {"f8", 100}, {"f9", 101},
+    {"f11", 103}, {"f13", 105}, {"f16", 106}, {"f14", 107}, {"f10", 109},
+    {"f12", 111}, {"f15", 113}, {"help", 114}, {"home", 115}, {"pageup", 116},
+    {"delete", 117}, {"forwarddelete", 117}, {"f4", 118}, {"end", 119}, {"f2", 120},
+    {"pagedown", 121}, {"f1", 122},
+    {"left", 123}, {"arrowleft", 123},
+    {"right", 124}, {"arrowright", 124},
+    {"down", 125}, {"arrowdown", 125},
+    {"up", 126}, {"arrowup", 126},
+};
+
+static bool lookup_us_keycode_for_char(unichar ch, uint16_t *out_kc, bool *out_shift) {
+    if (out_shift) *out_shift = false;
+    if (ch == '\n' || ch == '\r') { *out_kc = 36; return true; }
+    if (ch == '\t') { *out_kc = 48; return true; }
+    if (ch == ' ')  { *out_kc = 49; return true; }
+
+    static const char *shifted_syms = ")!@#$%^&*(+_{}|:\"<>?~";
+    static const uint16_t shifted_kcs[21] = {
+        29, 18, 19, 20, 21, 23, 22, 26, 28, 25, 24, 27, 33, 30, 42, 41, 39, 43, 47, 44, 50
+    };
+    if (ch >= 'A' && ch <= 'Z') {
+        if (out_shift) *out_shift = true;
+        ch = (unichar)(ch - 'A' + 'a');
+    } else if (ch < 128) {
+        const char *p = strchr(shifted_syms, (char)ch);
+        if (p) {
+            if (out_shift) *out_shift = true;
+            *out_kc = shifted_kcs[p - shifted_syms];
+            return true;
+        }
+    }
+    if (ch < 128) {
+        char buf[2] = { (char)ch, 0 };
+        for (size_t i = 0; i < sizeof(kKeyTable) / sizeof(kKeyTable[0]); i++) {
+            if (strcmp(kKeyTable[i].name, buf) == 0) {
+                *out_kc = kKeyTable[i].keycode;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Translates a single ASCII character to the active macOS keyboard layout's virtual keycode
+// (supports AZERTY / QWERTZ / Dvorak shortcuts cleanly!).
+static bool lookup_layout_keycode(char lower_ch, uint16_t *out_kc) {
+    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!src) return false;
+    CFDataRef layout_data = (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
+    bool found = false;
+    if (layout_data) {
+        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data);
+        if (layout) {
+            UInt32 kbd_type = LMGetKbdType();
+            for (UInt16 kc = 0; kc <= 50; kc++) {
+                UInt32 dead = 0;
+                UniChar chars[4];
+                UniCharCount len = 0;
+                OSStatus st = UCKeyTranslate(
+                    layout, kc, kUCKeyActionDisplay, 0, kbd_type,
+                    kUCKeyTranslateNoDeadKeysBit, &dead, 4, &len, chars
+                );
+                if (st == noErr && len == 1 && tolower((int)chars[0]) == (int)lower_ch) {
+                    *out_kc = (uint16_t)kc;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+    CFRelease(src);
+    return found;
+}
+
+static uint16_t resolve_key_name(const char *key_name, bool use_active_layout) {
+    if (!key_name || !key_name[0]) return 36;
+    char low[32];
+    size_t n = strlen(key_name);
+    if (n >= sizeof(low)) n = sizeof(low) - 1;
+    for (size_t i = 0; i < n; i++) low[i] = (char)tolower((unsigned char)key_name[i]);
+    low[n] = '\0';
+
+    if (use_active_layout && n == 1 && low[0] >= 'a' && low[0] <= 'z') {
+        uint16_t lkc = 0;
+        if (lookup_layout_keycode(low[0], &lkc)) return lkc;
+    }
+    for (size_t i = 0; i < sizeof(kKeyTable) / sizeof(kKeyTable[0]); i++) {
+        if (strcmp(kKeyTable[i].name, low) == 0) return kKeyTable[i].keycode;
+    }
+    return 36;
+}
+
+bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    CGEventFlags flags = 0;
+    if (mods & 1) flags |= kCGEventFlagMaskShift;
+    if (mods & 2) flags |= kCGEventFlagMaskControl;
+    if (mods & 4) flags |= kCGEventFlagMaskAlternate;
+    if (mods & 8) flags |= kCGEventFlagMaskCommand;
+
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true);
+    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, false);
+    if (!down || !up) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return false;
+    }
+    CGEventSetFlags(down, flags);
+    // Mac Catalyst stuck-key fix: omit Command flag on key-up so background Catalyst apps
+    // never drop the key-up and stick repeating.
+    CGEventSetFlags(up, flags & ~kCGEventFlagMaskCommand);
+    bool use_auth = (mods == 0); // Omit auth on chords so NSMenu key equivalents fire cleanly.
+    cua_sl_post_event_to_pid(pid, down, use_auth);
+    usleep(1500);
+    cua_sl_post_event_to_pid(pid, up, use_auth);
+    CFRelease(down);
+    CFRelease(up);
+    return true;
+}
+
+bool cua_hal_post_key_named(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_name,
+    uint32_t mods,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (physical_keycode_only && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+    }
+    uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
+    bool ok = cua_hal_post_key(pid, kc, mods);
+    if (ok) copy_lit(method_out, method_cap, physical_keycode_only ? "skylight_key_physical" : "skylight_key");
+    return ok;
+}
+
+static void flush_unicode_chunk(int32_t pid, const UniChar *chunk, NSUInteger *chunk_n) {
+    if (!chunk_n || *chunk_n == 0) return;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, 0, false);
+    if (down && up) {
+        CGEventSetFlags(down, 0); // Prevent Chrome uppercase Shift leak
+        CGEventSetFlags(up, 0);
+        CGEventKeyboardSetUnicodeString(down, *chunk_n, chunk);
+        CGEventKeyboardSetUnicodeString(up, *chunk_n, chunk);
+        cua_sl_post_event_to_pid(pid, down, true);
+        usleep(1000);
+        cua_sl_post_event_to_pid(pid, up, true);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    *chunk_n = 0;
+}
+
+// Batched Unicode typing (up to 16 UTF-16 units/event) OR physical US keycode synthesis
+// (required for iPhone Mirroring com.apple.ScreenContinuity & Screen Sharing / iOS Simulator).
+bool cua_hal_post_text_ex(
+    int32_t pid,
+    uint32_t window_id,
+    const char *utf8_text,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (physical_keycode_only && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+    }
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) return false;
+        NSUInteger len = s.length;
+
+        if (physical_keycode_only) {
+            // Synthesize real physical keycodes + Shift so iPhone Mirroring receives background typing!
+            for (NSUInteger i = 0; i < len; i++) {
+                unichar ch = [s characterAtIndex:i];
+                uint16_t kc = 0;
+                bool shift = false;
+                if (lookup_us_keycode_for_char(ch, &kc, &shift)) {
+                    CGEventFlags fl = shift ? kCGEventFlagMaskShift : 0;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, fl);
+                        CGEventSetFlags(up, fl);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        usleep(2500);
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                    usleep(4000);
+                } else {
+                    // Non-ASCII fallback: Unicode event.
+                    UniChar u = ch;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, 0, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, 0);
+                        CGEventSetFlags(up, 0);
+                        CGEventKeyboardSetUnicodeString(down, 1, &u);
+                        CGEventKeyboardSetUnicodeString(up, 1, &u);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                }
+            }
+            copy_lit(method_out, method_cap, "skylight_text_physical");
+            return true;
+        }
+
+        // Fast batched Unicode path (<= 16 UTF-16 units per CGEvent; Apple cap is 20).
+        // Real Return (36) / Tab (48) keycodes for \n, \r, \t (Chrome/LibreOffice ignore Unicode \n).
+        UniChar chunk[16];
+        NSUInteger chunk_n = 0;
+
+        for (NSUInteger i = 0; i < len; i++) {
+            UniChar ch = [s characterAtIndex:i];
+            if (ch == '\n' || ch == '\r' || ch == '\t') {
+                flush_unicode_chunk(pid, chunk, &chunk_n);
+                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, 0);
+                continue;
+            }
+            chunk[chunk_n++] = ch;
+            if (chunk_n == 16) flush_unicode_chunk(pid, chunk, &chunk_n);
+        }
+        flush_unicode_chunk(pid, chunk, &chunk_n);
+        copy_lit(method_out, method_cap, "skylight_text_batched");
+        return true;
+    }
+}
+
+bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
+    return cua_hal_post_text_ex(pid, 0, utf8_text, false, NULL, 0);
+}
+
+bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(window_id, &bounds)) return false;
+
+    (void)cua_hal_wait_hid_typing_quiet(320, 2500);
+    int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
+
+    int steps = 14;
+    uint32_t dur = (duration_ms > 20) ? duration_ms : 180;
+    uint32_t step_us = (uint32_t)(dur * 1000 / steps);
+
+    double wx0 = bounds.size.width * x0, wy0 = bounds.size.height * y0;
+    double wx1 = bounds.size.width * x1, wy1 = bounds.size.height * y1;
+    CGPoint p0 = CGPointMake(bounds.origin.x + wx0, bounds.origin.y + wy0);
+    CGPoint p1 = CGPointMake(bounds.origin.x + wx1, bounds.origin.y + wy1);
+
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
+    if (mv) {
+        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 2, 0, 0, 0, wx0, wy0);
+        cua_sl_post_event_to_pid(pid, mv, false);
+        CFRelease(mv);
+    }
+
+    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
+    if (!down) return false;
+    cua_sl_stamp_mouse_fields(down, pid, window_id, group, 3, 1, 0, 0, wx0, wy0);
+    cua_sl_post_event_to_pid(pid, down, false);
+    CFRelease(down);
+    usleep(12 * 1000);
+
+    for (int i = 1; i < steps; i++) {
+        float t = (float)i / (float)steps;
+        // MinJerk quintic easing (10t^3 - 15t^4 + 6t^5) for smooth natural drag/swipe
+        float e = t * t * t * (10.0f + t * (-15.0f + 6.0f * t));
+        double wx = wx0 + (wx1 - wx0) * e;
+        double wy = wy0 + (wy1 - wy0) * e;
+        CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
+        if (drag) {
+            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 3, 1, 0, 0, wx, wy);
+            cua_sl_post_event_to_pid(pid, drag, false);
+            CFRelease(drag);
+        }
+        usleep(step_us);
+    }
+
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
+    if (up) {
+        cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3, 1, 0, 0, wx1, wy1);
+        cua_sl_post_event_to_pid(pid, up, false);
+        CFRelease(up);
+    }
+    return true;
+}
+
+bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
+int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {
+    if (out_text) *out_text = NULL;
+    if (out_html) *out_html = NULL;
+    if (out_html_len) *out_html_len = 0;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return 0;
+        const size_t kMaxBytes = 4 * 1024 * 1024;
+        int32_t text_len = 0;
+        NSString *str = [pb stringForType:NSPasteboardTypeString];
+        if (str && out_text) {
+            NSData *d = [str dataUsingEncoding:NSUTF8StringEncoding];
+            if (d && d.length > 0 && d.length <= kMaxBytes) {
+                uint8_t *buf = (uint8_t *)malloc(d.length);
+                if (buf) {
+                    memcpy(buf, d.bytes, d.length);
+                    *out_text = buf;
+                    text_len = (int32_t)d.length;
+                }
+            }
+        }
+        if (out_html && out_html_len) {
+            NSString *html = [pb stringForType:NSPasteboardTypeHTML];
+            if (html) {
+                NSData *d = [html dataUsingEncoding:NSUTF8StringEncoding];
+                if (d && d.length > 0 && d.length <= kMaxBytes) {
+                    uint8_t *buf = (uint8_t *)malloc(d.length);
+                    if (buf) {
+                        memcpy(buf, d.bytes, d.length);
+                        *out_html = buf;
+                        *out_html_len = (int32_t)d.length;
+                    }
+                }
+            }
+        }
+        return text_len;
+    }
+}
+
+bool cua_hal_clipboard_write(const char *utf8_text) {
+    if (!utf8_text) return false;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return false;
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) return false;
+        [pb clearContents];
+        return [pb setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars) {
+    if (out_text) *out_text = NULL;
+    if (!path_or_url || !path_or_url[0] || !out_text) return 0;
+    @autoreleasepool {
+        static dispatch_once_t once;
+        static Class pdfDocCls = Nil;
+        dispatch_once(&once, ^{
+            dlopen("/System/Library/Frameworks/PDFKit.framework/PDFKit", RTLD_LAZY);
+            pdfDocCls = NSClassFromString(@"PDFDocument");
+        });
+        if (!pdfDocCls) return 0;
+
+        NSString *src = [NSString stringWithUTF8String:path_or_url];
+        if (!src) return 0;
+        NSURL *url = nil;
+        if ([src hasPrefix:@"http://"] || [src hasPrefix:@"https://"] || [src hasPrefix:@"file://"]) {
+            url = [NSURL URLWithString:src];
+        } else {
+            url = [NSURL fileURLWithPath:[src stringByExpandingTildeInPath]];
+        }
+        if (!url) return 0;
+
+        NSData *pdfData = nil;
+        if (url.isFileURL) {
+            pdfData = [NSData dataWithContentsOfURL:url];
+        } else {
+            NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:8.0];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSData *fetched = nil;
+            NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
+                (void)resp;
+                if (!err && d && d.length > 0 && d.length <= 32 * 1024 * 1024) fetched = d;
+                dispatch_semaphore_signal(sem);
+            }];
+            [task resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)));
+            pdfData = fetched;
+        }
+        if (!pdfData || pdfData.length < 8) return 0;
+
+        // Dynamically invoke -[PDFDocument initWithData:], pageCount, pageAtIndex:, string
+        SEL initSel = NSSelectorFromString(@"initWithData:");
+        id alloced = [pdfDocCls alloc];
+        id (*initFn)(id, SEL, NSData *) = (id (*)(id, SEL, NSData *))[alloced methodForSelector:initSel];
+        id doc = initFn ? initFn(alloced, initSel, pdfData) : nil;
+        if (!doc) return 0;
+
+        NSUInteger (*pageCountFn)(id, SEL) = (NSUInteger (*)(id, SEL))[doc methodForSelector:NSSelectorFromString(@"pageCount")];
+        id (*pageAtFn)(id, SEL, NSUInteger) = (id (*)(id, SEL, NSUInteger))[doc methodForSelector:NSSelectorFromString(@"pageAtIndex:")];
+        if (!pageCountFn || !pageAtFn) return 0;
+
+        NSUInteger nPages = pageCountFn(doc, NSSelectorFromString(@"pageCount"));
+        if (nPages == 0) return 0;
+        NSUInteger cap = (max_chars > 0) ? (NSUInteger)max_chars : 32000;
+        NSMutableString *buf = [NSMutableString stringWithCapacity:MIN(cap, (NSUInteger)65536)];
+        for (NSUInteger i = 0; i < nPages; i++) {
+            id page = pageAtFn(doc, NSSelectorFromString(@"pageAtIndex:"), i);
+            if (!page) continue;
+            NSString *(*strFn)(id, SEL) = (NSString *(*)(id, SEL))[page methodForSelector:NSSelectorFromString(@"string")];
+            NSString *ptxt = strFn ? strFn(page, NSSelectorFromString(@"string")) : nil;
+            if (ptxt.length > 0) {
+                [buf appendFormat:@"--- Page %lu/%lu ---\n%@\n", (unsigned long)(i + 1), (unsigned long)nPages, ptxt];
+                if (buf.length >= cap) break;
+            }
+        }
+        if (buf.length == 0) return 0;
+        NSString *outStr = (buf.length > cap) ? [buf substringToIndex:cap] : buf;
+        NSData *utf8 = [outStr dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8 || utf8.length == 0) return 0;
+        uint8_t *raw = (uint8_t *)malloc(utf8.length);
+        if (!raw) return 0;
+        memcpy(raw, utf8.bytes, utf8.length);
+        *out_text = raw;
+        return (int32_t)utf8.length;
+    }
+}

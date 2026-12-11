@@ -1,0 +1,1257 @@
+package diri
+
+import "core:math"
+import "core:strings"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// FLUID FUNCTIONALISM FOUNDATION (fluidfunctionalism.com)
+// - Achromatic 8-level Surface Elevation Ladder (Light #F5F5F5..#FFF / Dark #111..#484848)
+// - Two-Step Size Ladder (Default 36pt / Compact 28pt)
+// - 6-Role Typography Scale (Display, Title, Subtitle, Body, Caption, Micro)
+// - Physics-backed Fluid_Hover (single gliding pill per list, zero blink-out)
+// - Overlay Scrollbar (thin at rest, widens cleanly on hover/scroll)
+// - Zero bold on selected items (strictly Regular weight for active states)
+// ═════════════════════════════════════════════════════════════════════════════
+
+Size_Tier :: enum {
+	Default, // 36pt control/row ladder
+	Compact, // 28pt control/row ladder
+}
+
+Size_Metrics :: struct {
+	control_h: f32, // 36 or 28
+	row_h:     f32, // 34 or 28
+	pad_x:     f32, // 14 or 10
+	gap:       f32, // 8 or 6
+	icon_sz:   f32, // 14 or 12
+	body_pt:   f32, // 13.5 or 12.5
+	cap_pt:    f32, // 12.0 or 11.5
+	micro_pt:  f32, // 11.0 or 10.5
+	code_pt:   f32, // code block text; 0 = 12.0 (composer_quotes.odin sets it smaller)
+}
+
+size_metrics :: proc(tier: Size_Tier) -> Size_Metrics {
+	if tier == .Compact {
+		return Size_Metrics{
+			control_h = 28,
+			row_h     = 29,
+			pad_x     = 10,
+			gap       = 6,
+			icon_sz   = 12,
+			body_pt   = 13.5,
+			cap_pt    = 12.0,
+			micro_pt  = 11.0,
+		}
+	}
+	return Size_Metrics{
+		control_h = 36,
+		row_h     = 35,
+		pad_x     = 14,
+		gap       = 8,
+		icon_sz   = 14,
+		body_pt   = 14.5,
+		cap_pt    = 12.5,
+		micro_pt  = 11.5,
+	}
+}
+
+Type_Role :: enum {
+	Display,  // 24 / 32
+	Title,    // 16 / 22
+	Subtitle, // 14 / 20
+	Body,     // 13.5 / 20
+	Caption,  // 12 / 17
+	Micro,    // 11 / 15
+}
+
+Type_Spec :: struct {
+	size_pt: f32,
+	line_h:  f32,
+	style:   Font_Style,
+}
+
+type_spec :: proc(role: Type_Role, tier: Size_Tier = .Default) -> Type_Spec {
+	shrink: f32 = (tier == .Compact) ? 1.0 : 0.0
+	switch role {
+	case .Display:  return Type_Spec{25.0 - shrink, 33.0, .Medium}
+	case .Title:    return Type_Spec{17.0 - shrink, 24.0, .Medium}
+	case .Subtitle: return Type_Spec{15.0 - shrink, 21.0, .Regular}
+	case .Body:     return Type_Spec{14.5 - shrink, 22.0, .Regular}
+	case .Caption:  return Type_Spec{12.5 - shrink * 0.5, 18.0, .Regular}
+	case .Micro:    return Type_Spec{11.5 - shrink * 0.5, 16.0, .Regular}
+	}
+	return Type_Spec{14.5, 22.0, .Regular}
+}
+
+// 8-level Achromatic Neutral Surface Ladder (pure neutral, zero warm tint!)
+// Light: #F4F4F5 (frame) -> #FAFAFA -> #FCFCFC -> #FFFFFF (levels 3..7 with progressive shadows)
+// Dark:  #111111 (frame) -> #171717 (inset) -> #1F1F1F -> #262626 -> #2E2E2E -> #363636 -> #3F3F3F -> #484848
+Theme :: struct {
+	dark:           bool,
+	surfaces:       [8]Color,
+	border:         Color,
+	border_strong:  Color,
+	hover_fill:     Color, // Fluid hover highlight fill
+	active_fill:    Color, // Selected pill fill (capsule pill!)
+	pressed_fill:   Color,
+	text:           Color,
+	text_secondary: Color,
+	text_muted:     Color,
+	primary_bg:     Color, // High-contrast primary pill button fill
+	primary_fg:     Color,
+	focus_ring:     Color,
+	backdrop:       Color,
+	tooltip_bg:     Color,
+	tooltip_fg:     Color,
+	status_active:  Color,
+	status_waiting: Color,
+	status_ready:   Color,
+	banner_bg:      Color,
+	banner_border:  Color,
+	// Derived (custom) themes only, themes.odin: read through theme_tok, which keeps the
+	// built-ins on their original literals.
+	tok:            [Theme_Tok]Color,
+	term_ansi:      [16]u32,
+	custom:         bool,
+	grain:          f32, // film grain over the window background, 0 = none (themes.odin)
+}
+
+Theme_Preset :: enum {
+	Neutral,
+	Rose_Pine,
+	Catppuccin,
+	Tokyo_Night,
+	Nord,
+	Gruvbox,
+}
+
+// Helper to tint/blend two RGB colors cleanly while preserving alpha
+mix_rgb :: proc(a, b: Color, t: f32, alpha: f32) -> Color {
+	return Color{
+		a[0] + (b[0] - a[0]) * t,
+		a[1] + (b[1] - a[1]) * t,
+		a[2] + (b[2] - a[2]) * t,
+		alpha,
+	}
+}
+
+theme_build :: proc(preset: Theme_Preset, dark: bool, tint_surfaces: bool) -> Theme {
+	th := dark ? theme_dark() : theme_light()
+	if preset == .Neutral do return th
+
+	// Iconic community themes (authentic Dark + Light palettes: Rosé Pine / Dawn, Catppuccin Mocha / Latte, etc.)
+	s0, s1, s2, s3, s5, txt, sub, muted, accent, active_st, wait_st: Color
+	switch preset {
+	case .Neutral:
+		return th
+	case .Rose_Pine:
+		if dark {
+			s0 = rgba_hex(0x13111D); s1 = rgba_hex(0x191724); s2 = rgba_hex(0x211F30)
+			s3 = rgba_hex(0x28253A); s5 = rgba_hex(0x1E1C2C)
+			txt = rgba_hex(0xE6E4F7); sub = rgba_hex(0xB6B2CE); muted = rgba_hex(0x8E89A8)
+			accent = rgba_hex(0xEBBCBA); active_st = rgba_hex(0x9CCFD8); wait_st = rgba_hex(0xF6C177)
+		} else {
+			// Rosé Pine Dawn
+			s0 = rgba_hex(0xEFE6DE); s1 = rgba_hex(0xFAF4ED); s2 = rgba_hex(0xFFFAF3)
+			s3 = rgba_hex(0xFFFAF3); s5 = rgba_hex(0xFAF4ED)
+			txt = rgba_hex(0x454063); sub = rgba_hex(0x5B5678); muted = rgba_hex(0x696484)
+			accent = rgba_hex(0xB4637A); active_st = rgba_hex(0x286983); wait_st = rgba_hex(0xEA9D34)
+		}
+	case .Catppuccin:
+		if dark {
+			// Mocha
+			s0 = rgba_hex(0x13131E); s1 = rgba_hex(0x1A1B29); s2 = rgba_hex(0x242537)
+			s3 = rgba_hex(0x2D2E42); s5 = rgba_hex(0x202132)
+			txt = rgba_hex(0xD6DEF8); sub = rgba_hex(0xAEB6D4); muted = rgba_hex(0x8A90AA)
+			accent = rgba_hex(0xB4BEFE); active_st = rgba_hex(0xA6E3A1); wait_st = rgba_hex(0xF9E2AF)
+		} else {
+			// Latte
+			s0 = rgba_hex(0xE4E7EE); s1 = rgba_hex(0xEFF1F5); s2 = rgba_hex(0xF8F9FB)
+			s3 = rgba_hex(0xFFFFFF); s5 = rgba_hex(0xF6F7FA)
+			txt = rgba_hex(0x3A3D54); sub = rgba_hex(0x51546C); muted = rgba_hex(0x61657C)
+			accent = rgba_hex(0x7287FD); active_st = rgba_hex(0x40A02B); wait_st = rgba_hex(0xDF8E1D)
+		}
+	case .Tokyo_Night:
+		if dark {
+			s0 = rgba_hex(0x12131A); s1 = rgba_hex(0x181A25); s2 = rgba_hex(0x212436)
+			s3 = rgba_hex(0x282D42); s5 = rgba_hex(0x1D2030)
+			txt = rgba_hex(0xCBD5FA); sub = rgba_hex(0xA4AFD8); muted = rgba_hex(0x818CB6)
+			accent = rgba_hex(0x7AA2F7); active_st = rgba_hex(0x9ECE6A); wait_st = rgba_hex(0xE0AF68)
+		} else {
+			s0 = rgba_hex(0xD8DADF); s1 = rgba_hex(0xE6E7EC); s2 = rgba_hex(0xF0F1F6)
+			s3 = rgba_hex(0xF7F8FC); s5 = rgba_hex(0xEFEFF4)
+			txt = rgba_hex(0x292F47); sub = rgba_hex(0x424761); muted = rgba_hex(0x565C76)
+			accent = rgba_hex(0x2E7DE9); active_st = rgba_hex(0x587539); wait_st = rgba_hex(0x8C6C3E)
+		}
+	case .Nord:
+		if dark {
+			s0 = rgba_hex(0x1C2028); s1 = rgba_hex(0x242934); s2 = rgba_hex(0x2E3543)
+			s3 = rgba_hex(0x374050); s5 = rgba_hex(0x292F3C)
+			txt = rgba_hex(0xEFF2F7); sub = rgba_hex(0xC4CDE0); muted = rgba_hex(0x96A3BC)
+			accent = rgba_hex(0x88C0D0); active_st = rgba_hex(0xA3BE8C); wait_st = rgba_hex(0xEBCB8B)
+		} else {
+			s0 = rgba_hex(0xE3E7EF); s1 = rgba_hex(0xECEFF4); s2 = rgba_hex(0xF6F8FA)
+			s3 = rgba_hex(0xFFFFFF); s5 = rgba_hex(0xF3F6FA)
+			txt = rgba_hex(0x242A35); sub = rgba_hex(0x3F485A); muted = rgba_hex(0x56627A)
+			accent = rgba_hex(0x5E81AC); active_st = rgba_hex(0x739360); wait_st = rgba_hex(0xC9973E)
+		}
+	case .Gruvbox:
+		if dark {
+			s0 = rgba_hex(0x17191A); s1 = rgba_hex(0x202020); s2 = rgba_hex(0x2A2827)
+			s3 = rgba_hex(0x34312F); s5 = rgba_hex(0x252322)
+			txt = rgba_hex(0xEFE1BD); sub = rgba_hex(0xC7B89C); muted = rgba_hex(0x9F907E)
+			accent = rgba_hex(0xD79921); active_st = rgba_hex(0xB8BB26); wait_st = rgba_hex(0xFABD2F)
+		} else {
+			s0 = rgba_hex(0xE8D8B0); s1 = rgba_hex(0xFBF1C7); s2 = rgba_hex(0xFBF6DC)
+			s3 = rgba_hex(0xFDF9E8); s5 = rgba_hex(0xF6ECC9)
+			txt = rgba_hex(0x302C2A); sub = rgba_hex(0x504740); muted = rgba_hex(0x645A50)
+			accent = rgba_hex(0xB57614); active_st = rgba_hex(0x79740E); wait_st = rgba_hex(0xD79921)
+		}
+	}
+
+	// Always apply theme accent, status colors & text harmony
+	th.primary_bg = accent
+	th.primary_fg = dark ? s0 : rgba_hex(0xFFFFFF)
+	th.status_active = active_st
+	th.status_waiting = wait_st
+	th.status_ready = muted
+
+	if tint_surfaces {
+		// Full authentic theme-tinted smoked-glass surfaces (deep, velvety, never washed out!)
+		th.surfaces[0] = Color{s0[0], s0[1], s0[2], th.surfaces[0][3]}
+		th.surfaces[1] = Color{s1[0], s1[1], s1[2], th.surfaces[1][3]}
+		th.surfaces[2] = Color{s2[0], s2[1], s2[2], th.surfaces[2][3]}
+		th.surfaces[3] = Color{s3[0], s3[1], s3[2], th.surfaces[3][3]}
+		th.surfaces[4] = Color{s3[0], s3[1], s3[2], th.surfaces[4][3]}
+		th.surfaces[5] = Color{s5[0], s5[1], s5[2], th.surfaces[5][3]}
+		th.surfaces[6] = Color{s3[0], s3[1], s3[2], th.surfaces[6][3]}
+		th.surfaces[7] = Color{s3[0], s3[1], s3[2], th.surfaces[7][3]}
+		th.text = txt
+		th.text_secondary = sub
+		th.text_muted = muted
+		// Tonal ink hairlines (clean, crisp, architectural — never muddy saturated accent outlines!)
+		th.border = Color{txt[0], txt[1], txt[2], dark ? 0.09 : 0.085}
+		th.border_strong = Color{txt[0], txt[1], txt[2], dark ? 0.17 : 0.16}
+		th.hover_fill = Color{txt[0], txt[1], txt[2], dark ? 0.06 : 0.055}
+		th.active_fill = Color{txt[0], txt[1], txt[2], dark ? 0.11 : 0.095}
+		th.pressed_fill = Color{txt[0], txt[1], txt[2], dark ? 0.15 : 0.13}
+		th.tooltip_bg = Color{s3[0], s3[1], s3[2], 0.97}
+		th.tooltip_fg = txt
+		th.banner_bg = Color{s2[0], s2[1], s2[2], 0.96}
+		th.banner_border = th.border
+		th.focus_ring = Color{accent[0], accent[1], accent[2], dark ? 0.40 : 0.35}
+	} else {
+		// Neutral glass surfaces with subtle theme accent tint on active pill & focus!
+		th.active_fill = Color{accent[0], accent[1], accent[2], dark ? 0.14 : 0.13}
+		th.focus_ring = Color{accent[0], accent[1], accent[2], 0.35}
+	}
+	return th
+}
+
+theme_light :: proc() -> Theme {
+	return Theme{
+		dark = false,
+		// Deep calibrated frosted glass: subtle ambient depth without desktop muddiness!
+		surfaces = {
+			0 = rgba_hex(0xF2F2F4, 0.80), // Outer frosted window frame / sidebar
+			1 = rgba_hex(0xFFFFFF, 0.80), // Inset floating workspace sheet (~0.96 combined over the frame)
+			2 = rgba_hex(0xF7F7F9, 0.94), // Code blocks / bubbles / composer
+			3 = rgba_hex(0xFFFFFF, 0.97), // Peeked sidebar / composer / dropdown
+			4 = rgba_hex(0xFFFFFF, 0.98), // Nested select dropdown
+			5 = rgba_hex(0xFFFFFF, 0.97), // Settings Dialog / CommandMenu
+			6 = rgba_hex(0xFFFFFF, 0.98),
+			7 = rgba_hex(0xFFFFFF, 0.99),
+		},
+		border         = Color{0, 0, 0, 0.085},
+		border_strong  = Color{0, 0, 0, 0.16},
+		hover_fill     = Color{0, 0, 0, 0.055},
+		active_fill    = Color{0, 0, 0, 0.095},
+		pressed_fill   = Color{0, 0, 0, 0.13},
+		text           = rgba_hex(0x111111),
+		text_secondary = rgba_hex(0x48484D),
+		text_muted     = rgba_hex(0x63636A),
+		primary_bg     = rgba_hex(0x171717),
+		primary_fg     = rgba_hex(0xFFFFFF),
+		focus_ring     = Color{0, 0, 0, 0.24},
+		backdrop       = Color{0, 0, 0, 0.24},
+		tooltip_bg     = rgba_hex(0x171717),
+		tooltip_fg     = rgba_hex(0xFAFAFA),
+		status_active  = rgba_hex(0x22C55E),
+		status_waiting = rgba_hex(0xF59E0B),
+		status_ready   = rgba_hex(0x8A8A93),
+		banner_bg      = rgba_hex(0xF5F5F7),
+		banner_border  = Color{0, 0, 0, 0.085},
+	}
+}
+
+theme_dark :: proc() -> Theme {
+	return Theme{
+		dark = true,
+		// Deep smoked glass (velvety dark richness matching Diri 1.0, zero milky washout!)
+		surfaces = {
+			0 = rgba_hex(0x0F0F10, 0.82), // Outer smoked window frame / sidebar
+			1 = rgba_hex(0x161617, 0.80), // Inset floating workspace sheet (~0.964 combined over the frame)
+			2 = rgba_hex(0x1E1E20, 0.94), // Code blocks / bubbles / composer
+			3 = rgba_hex(0x252528, 0.97), // Peeked floating sidebar / popover / dropdown
+			4 = rgba_hex(0x2C2C30, 0.98), // Nested select dropdown
+			5 = rgba_hex(0x1B1B1D, 0.97), // Settings Dialog / CommandMenu
+			6 = rgba_hex(0x343438, 0.98),
+			7 = rgba_hex(0x404045, 0.99),
+		},
+		border         = Color{1, 1, 1, 0.09},
+		border_strong  = Color{1, 1, 1, 0.17},
+		hover_fill     = Color{1, 1, 1, 0.06},
+		active_fill    = Color{1, 1, 1, 0.11},
+		pressed_fill   = Color{1, 1, 1, 0.15},
+		text           = rgba_hex(0xF5F5F7),
+		text_secondary = rgba_hex(0xBDBDC2),
+		text_muted     = rgba_hex(0x8E8E93),
+		primary_bg     = rgba_hex(0xF5F5F7),
+		primary_fg     = rgba_hex(0x0F0F10),
+		focus_ring     = Color{1, 1, 1, 0.30},
+		backdrop       = Color{0, 0, 0, 0.62},
+		tooltip_bg     = rgba_hex(0x2A2A2E),
+		tooltip_fg     = rgba_hex(0xF5F5F7),
+		status_active  = rgba_hex(0x4ADE80),
+		status_waiting = rgba_hex(0xFBBF24),
+		status_ready   = rgba_hex(0x787880),
+		banner_bg      = rgba_hex(0x1E1E20),
+		banner_border  = Color{1, 1, 1, 0.09},
+	}
+}
+
+surface_color :: proc(th: ^Theme, level: int) -> Color {
+	return th.surfaces[clamp(level, 0, 7)]
+}
+
+// Draw an Elevated Surface at `level` (0..7) with paired Gaussian shadow & crisp neutral hairline.
+draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Theme, shadow_tier: int = 0) {
+	fill := surface_color(th, level)
+	if shadow_tier == 1 {
+		// Subtle card / composer lift
+		if th.dark {
+			draw_shadow(dl, r, radius, 14.0, 4.0, Color{0, 0, 0, 0.26})
+		} else {
+			draw_shadow(dl, r, radius, 12.0, 3.0, Color{0, 0, 0, 0.04})
+			draw_shadow(dl, r, radius, 2.5, 1.0, Color{0, 0, 0, 0.03})
+		}
+	} else if shadow_tier == 2 {
+		// Popover / Dropdown / Tooltip (offset +2)
+		if th.dark {
+			draw_shadow(dl, r, radius, 20.0, 8.0, Color{0, 0, 0, 0.42})
+			draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.22})
+		} else {
+			draw_shadow(dl, r, radius, 20.0, 6.0, Color{0, 0, 0, 0.08})
+			draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.04})
+		}
+	} else if shadow_tier >= 3 {
+		// Dialog / CommandMenu (offset +4)
+		if th.dark {
+			draw_shadow(dl, r, radius, 32.0, 14.0, Color{0, 0, 0, 0.56})
+			draw_shadow(dl, r, radius, 6.0, 2.0, Color{0, 0, 0, 0.28})
+		} else {
+			draw_shadow(dl, r, radius, 30.0, 12.0, Color{0, 0, 0, 0.11})
+			draw_shadow(dl, r, radius, 5.0, 2.0, Color{0, 0, 0, 0.05})
+		}
+	}
+	draw_rect(dl, r, fill, radius, th.border, 1.0)
+}
+
+concentric_radius :: proc(inner_radius, padding: f32) -> f32 {
+	return inner_radius + padding
+}
+
+// ── Critically-Damped Analytical Spring (120fps, 0 overshoot, 0 Hz idle!) ───
+Spring :: struct {
+	value:  f32,
+	target: f32,
+	vel:    f32,
+}
+
+spring_init :: proc(v: f32) -> Spring {
+	return Spring{value = v, target = v, vel = 0}
+}
+
+spring_step :: proc(s: ^Spring, dt: f32, duration: f32 = 0.16, bounce: f32 = 0.0) -> bool {
+	diff := s.target - s.value
+	if math.abs(diff) < 0.0004 && math.abs(s.vel) < 0.0004 {
+		s.value = s.target
+		s.vel = 0
+		return false
+	}
+	dur := max(duration, 0.05)
+	if bounce <= 0.001 {
+		rate := 5.8 / dur
+		k := 1.0 - math.exp(-rate * dt)
+		s.value += diff * k
+		s.vel = 0
+		if math.abs(s.target - s.value) < 0.0004 {
+			s.value = s.target
+			return false
+		}
+		return true
+	}
+	sub_dt := dt * 0.25
+	omega := (2.0 * math.PI) / dur
+	zeta := clamp(1.0 - bounce, 0.35, 0.99)
+	for _ in 0 ..< 4 {
+		d := s.target - s.value
+		acc := omega * omega * d - 2.0 * zeta * omega * s.vel
+		s.vel += acc * sub_dt
+		s.value += s.vel * sub_dt
+	}
+	return true
+}
+
+// ── Fluid Hover (use-fluid-hover: single physics pill gliding across rows!) ──
+Fluid_Hover :: struct {
+	x, y, w, h: Spring,
+	opacity:    Spring,
+	active:     bool,
+	has_pos:    bool,
+}
+
+fluid_hover_target :: proc(fh: ^Fluid_Hover, r: Rect, active: bool) {
+	if active {
+		if !fh.has_pos || fh.opacity.value < 0.05 {
+			// Snap to first hovered item cleanly so pill doesn't fly in from (0,0)!
+			fh.x = spring_init(r.x)
+			fh.y = spring_init(r.y)
+			fh.w = spring_init(r.w)
+			fh.h = spring_init(r.h)
+			fh.has_pos = true
+		} else {
+			fh.x.target = r.x
+			fh.y.target = r.y
+			fh.w.target = r.w
+			fh.h.target = r.h
+		}
+		fh.opacity.target = 1.0
+		fh.active = true
+	} else {
+		fh.opacity.target = 0.0
+		fh.active = false
+	}
+}
+
+fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
+	anim := false
+	anim |= spring_step(&fh.x, dt, 0.14)
+	anim |= spring_step(&fh.y, dt, 0.14)
+	anim |= spring_step(&fh.w, dt, 0.14)
+	anim |= spring_step(&fh.h, dt, 0.14)
+	anim |= spring_step(&fh.opacity, dt, 0.11)
+	return anim
+}
+
+draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1) {
+	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
+	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
+	rad := pill_radius >= 0 ? pill_radius : (r.h * 0.5)
+	c := Color{color[0], color[1], color[2], color[3] * fh.opacity.value}
+	draw_rect(dl, r, c, rad)
+}
+
+// ── Overlay Scrollbar (Scroll_Area: slim at rest, widens on hover, 1:1 mouse-draggable!) ─
+Scroll_Area :: struct {
+	offset:            f32,
+	content_h:         f32,
+	hover_t:           Spring,
+	dragging:          bool,
+	drag_start_y:      f32,
+	drag_start_offset: f32,
+	// Overlay scroll bars (system "Show scroll bars: When scrolling"): hidden at rest.
+	last_offset:       f32,
+	moved_at:          f32, // app clock of the last scroll movement (0 = never)
+	show_t:            Spring,
+}
+
+SCROLLBAR_LINGER :: f32(1.0) // overlay bar stays this long after scrolling stops, then fades
+
+// Whether a scroll bar shows now, and how long until that changes (0 = no change pending).
+// Legacy style ("Always"): always. Overlay style: while dragged, while the pointer is on its track,
+// and for SCROLLBAR_LINGER after the last scroll.
+scrollbar_visibility :: proc(overlay: bool, now, moved_at: f32, hovering, dragging: bool) -> (show: bool, wake_in: f32) {
+	if !overlay || dragging || hovering do return true, 0
+	if moved_at > 0 {
+		left := SCROLLBAR_LINGER - (now - moved_at)
+		if left > 0 do return true, left
+	}
+	return false, 0
+}
+
+scroll_area_thumb_metrics :: proc(vp: Rect, sa: ^Scroll_Area) -> (track_r, thumb_r: Rect, max_scroll, travel: f32, visible: bool) {
+	if sa.content_h <= vp.h + 1.0 do return
+	max_scroll = sa.content_h - vp.h
+	sa.offset = clamp(sa.offset, 0, max_scroll)
+	track_r = Rect{vp.x + vp.w - 16, vp.y + 4, 16, max(0, vp.h - 8)}
+	usable_h := max(1.0, vp.h - 12.0)
+	thumb_h := clamp((vp.h / sa.content_h) * usable_h, 28.0, usable_h)
+	travel = max(1.0, usable_h - thumb_h)
+	frac := sa.offset / max(max_scroll, 1.0)
+	thumb_y := vp.y + 6.0 + frac * travel
+	thumb_r = Rect{vp.x + vp.w - 14, thumb_y, 14, thumb_h}
+	visible = true
+	return
+}
+
+scroll_area_wheel :: proc(sa: ^Scroll_Area, dy: f32, viewport_h: f32) {
+	max_s := max(0, sa.content_h - viewport_h)
+	sa.offset = clamp(sa.offset - dy, 0, max_s)
+}
+
+scroll_area_pointer_down :: proc(sa: ^Scroll_Area, vp: Rect, mx, my: f32) -> bool {
+	track_r, thumb_r, max_s, travel, vis := scroll_area_thumb_metrics(vp, sa)
+	if !vis || !rect_contains(track_r, mx, my) do return false
+	if rect_contains(thumb_r, mx, my) {
+		sa.dragging = true
+		sa.drag_start_y = my
+		sa.drag_start_offset = sa.offset
+		return true
+	}
+	// Click directly on track: jump thumb center straight to cursor and begin dragging!
+	rel := clamp((my - (vp.y + 6.0 + thumb_r.h * 0.5)) / travel, 0.0, 1.0)
+	sa.offset = rel * max_s
+	sa.dragging = true
+	sa.drag_start_y = my
+	sa.drag_start_offset = sa.offset
+	return true
+}
+
+scroll_area_pointer_move :: proc(sa: ^Scroll_Area, vp: Rect, my: f32) -> bool {
+	if !sa.dragging do return false
+	_, _, max_s, travel, vis := scroll_area_thumb_metrics(vp, sa)
+	if !vis {
+		sa.dragging = false
+		return false
+	}
+	dy := my - sa.drag_start_y
+	sa.offset = clamp(sa.drag_start_offset + (dy / travel) * max_s, 0.0, max_s)
+	return true
+}
+
+scroll_area_pointer_up :: proc(sa: ^Scroll_Area) {
+	sa.dragging = false
+}
+
+draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, my: f32, th: ^Theme, dt: f32) -> bool {
+	track_r, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
+	if !vis {
+		sa.offset = 0
+		sa.dragging = false
+		sa.hover_t.target = 0
+		return spring_step(&sa.hover_t, dt, 0.14)
+	}
+	on_track := rect_contains(track_r, mx, my)
+	sa.hover_t.target = (sa.dragging || on_track) ? 1.0 : 0.0
+	anim := spring_step(&sa.hover_t, dt, 0.14)
+
+	now := g_app.elapsed_sec
+	if abs(sa.offset - sa.last_offset) > 0.25 {
+		sa.last_offset = sa.offset
+		sa.moved_at = max(now, 0.001)
+	}
+	overlay := diri_os_scroller_overlay()
+	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
+	if wake > 0 do diri_os_request_render_after(f64(wake) * 1000.0 + 16.0) // one redraw for the fade-out
+	sa.show_t.target = show ? 1.0 : 0.0
+	if overlay {
+		anim |= spring_step(&sa.show_t, dt, 0.12)
+	} else {
+		sa.show_t.value = 1
+	}
+	if sa.show_t.value < 0.01 do return anim
+
+	w := 2.5 + sa.hover_t.value * 2.5
+	alpha := ((th.dark ? f32(0.16) : f32(0.14)) + sa.hover_t.value * (sa.dragging ? 0.30 : 0.18)) * sa.show_t.value
+	col := th.dark ? Color{1, 1, 1, alpha} : Color{0, 0, 0, alpha}
+	draw_rect(dl, Rect{vp.x + vp.w - w - 2, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
+	return anim
+}
+
+// ── Native Text Input Buffer (UTF-8 + macOS IME + Caret/Selection + Option/Cmd Editing) ──
+// Longest text a field holds. The message box takes pasted logs and specs, so this is generous;
+// anything longer is attached as a file instead of being cut (composer_paste.odin).
+FIELD_CAP :: 64 * 1024
+
+Text_Field :: struct {
+	buf:           [FIELD_CAP]u8,
+	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
+	len:           int,
+	cursor:        int,
+	sel_anchor:    int,
+	cursor_active: bool,
+	marked:        [64]u8,
+	marked_len:    int,
+	select_all:    bool,
+	scroll_y:      f32,
+	stick_bottom:  bool,
+}
+
+field_bytes :: proc(f: ^Text_Field) -> []u8 {
+	return len(f.ext) > 0 ? f.ext : f.buf[:]
+}
+
+field_str :: proc(f: ^Text_Field) -> string {
+	return string(field_bytes(f)[:f.len])
+}
+
+field_marked :: proc(f: ^Text_Field) -> string {
+	return string(f.marked[:f.marked_len])
+}
+
+field_cursor :: proc(f: ^Text_Field) -> int {
+	if f == nil do return 0
+	if !f.cursor_active do return f.len
+	return clamp(f.cursor, 0, f.len)
+}
+
+field_sel_range :: proc(f: ^Text_Field) -> (lo, hi: int, has_sel: bool) {
+	if f == nil || f.len <= 0 do return 0, 0, false
+	if f.select_all do return 0, f.len, true
+	if !f.cursor_active || f.sel_anchor < 0 do return 0, 0, false
+	c := clamp(f.cursor, 0, f.len)
+	a := clamp(f.sel_anchor, 0, f.len)
+	if a == c do return 0, 0, false
+	return min(a, c), max(a, c), true
+}
+
+field_selected_text :: proc(f: ^Text_Field) -> string {
+	lo, hi, ok := field_sel_range(f)
+	if !ok do return ""
+	return string(field_bytes(f)[lo:hi])
+}
+
+field_sync_cursor :: proc(f: ^Text_Field) {
+	if !f.cursor_active {
+		f.cursor = f.len
+		f.sel_anchor = f.select_all ? 0 : -1
+		f.cursor_active = true
+	} else {
+		f.cursor = clamp(f.cursor, 0, f.len)
+		if f.select_all {
+			f.sel_anchor = 0
+			f.cursor = f.len
+		} else if f.sel_anchor > f.len {
+			f.sel_anchor = f.len
+		}
+	}
+}
+
+field_clear :: proc(f: ^Text_Field) {
+	f.len = 0
+	f.cursor = 0
+	f.sel_anchor = -1
+	f.cursor_active = false
+	f.marked_len = 0
+	f.select_all = false
+	f.scroll_y = 0
+	f.stick_bottom = true
+}
+
+@(private = "file")
+field_is_word_byte :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
+}
+
+@(private = "file")
+field_prev_rune :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	if p <= 0 do return 0
+	p -= 1
+	for p > 0 && (s[p] & 0xC0) == 0x80 do p -= 1
+	return p
+}
+
+@(private = "file")
+field_next_rune :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	if p >= len(s) do return len(s)
+	p += 1
+	for p < len(s) && (s[p] & 0xC0) == 0x80 do p += 1
+	return p
+}
+
+@(private = "file")
+field_word_left :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	if p <= 0 do return 0
+	// macOS Cocoa word-left: skip non-word chars (spaces/punctuation), then skip word chars
+	for p > 0 && !field_is_word_byte(s[p - 1]) {
+		if s[p - 1] == '\n' && p < pos do break
+		p = field_prev_rune(s, p)
+	}
+	for p > 0 && field_is_word_byte(s[p - 1]) {
+		p = field_prev_rune(s, p)
+	}
+	return p
+}
+
+@(private = "file")
+field_word_right :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	if p >= len(s) do return len(s)
+	// macOS Cocoa word-right: skip non-word chars, then skip word chars
+	for p < len(s) && !field_is_word_byte(s[p]) {
+		if s[p] == '\n' && p > pos do break
+		p = field_next_rune(s, p)
+	}
+	for p < len(s) && field_is_word_byte(s[p]) {
+		p = field_next_rune(s, p)
+	}
+	return p
+}
+
+@(private = "file")
+field_line_start :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	for p > 0 && s[p - 1] != '\n' do p -= 1
+	return p
+}
+
+@(private = "file")
+field_line_end :: proc(s: string, pos: int) -> int {
+	p := clamp(pos, 0, len(s))
+	for p < len(s) && s[p] != '\n' do p += 1
+	return p
+}
+
+@(private = "file")
+field_move_line_vertical :: proc(s: string, pos: int, dir: int) -> int {
+	p := clamp(pos, 0, len(s))
+	ls := field_line_start(s, p)
+	col := p - ls
+	if dir < 0 {
+		if ls == 0 do return 0
+		prev_end := ls - 1
+		prev_start := field_line_start(s, prev_end)
+		target := min(prev_start + col, prev_end)
+		for target > prev_start && target < len(s) && (s[target] & 0xC0) == 0x80 do target -= 1
+		return target
+	}
+	le := field_line_end(s, p)
+	if le >= len(s) do return len(s)
+	next_start := le + 1
+	next_end := field_line_end(s, next_start)
+	target := min(next_start + col, next_end)
+	for target > next_start && target < len(s) && (s[target] & 0xC0) == 0x80 do target -= 1
+	return target
+}
+
+field_delete_range :: proc(f: ^Text_Field, lo_in, hi_in: int) -> bool {
+	lo := clamp(lo_in, 0, f.len)
+	hi := clamp(hi_in, 0, f.len)
+	if hi <= lo do return false
+	tail := f.len - hi
+	if tail > 0 {
+		b := field_bytes(f)
+		copy(b[lo:lo + tail], b[hi:f.len])
+	}
+	f.len -= (hi - lo)
+	f.cursor = lo
+	f.sel_anchor = -1
+	f.cursor_active = true
+	f.select_all = false
+	if f.len == 0 do f.scroll_y = 0
+	return true
+}
+
+field_delete_selection :: proc(f: ^Text_Field) -> bool {
+	lo, hi, ok := field_sel_range(f)
+	if !ok do return false
+	return field_delete_range(f, lo, hi)
+}
+
+field_move_cursor :: proc(f: ^Text_Field, new_pos: int, extend_sel: bool) {
+	field_sync_cursor(f)
+	if extend_sel {
+		if f.sel_anchor < 0 do f.sel_anchor = f.cursor
+		f.cursor = clamp(new_pos, 0, f.len)
+		f.select_all = (f.sel_anchor == 0 && f.cursor == f.len && f.len > 0) || (f.cursor == 0 && f.sel_anchor == f.len && f.len > 0)
+	} else {
+		f.cursor = clamp(new_pos, 0, f.len)
+		f.sel_anchor = -1
+		f.select_all = false
+	}
+	f.stick_bottom = (f.cursor == f.len)
+}
+
+field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = false) -> bool {
+	if f == nil || len(txt) == 0 do return false
+	field_sync_cursor(f)
+	_ = field_delete_selection(f)
+	f.marked_len = 0
+
+	// Normalize CRLF/LF into a stack buffer first so we can insert cleanly at cursor!
+	norm := make([]u8, len(txt), context.temp_allocator)
+	nn := 0
+	i := 0
+	for i < len(txt) && nn < len(norm) {
+		b := txt[i]
+		if b == '\r' {
+			if i + 1 < len(txt) && txt[i + 1] == '\n' do i += 1
+			norm[nn] = allow_newlines ? '\n' : ' '
+			nn += 1
+		} else if b == '\n' {
+			norm[nn] = allow_newlines ? '\n' : ' '
+			nn += 1
+		} else if b == 0xE2 && i + 2 < len(txt) && txt[i + 1] == 0x80 && (txt[i + 2] == 0xA8 || txt[i + 2] == 0xA9) {
+			// U+2028 / U+2029 line and paragraph separators (some web pages, rich editors)
+			norm[nn] = allow_newlines ? '\n' : ' '
+			nn += 1
+			i += 2
+		} else {
+			norm[nn] = b
+			nn += 1
+		}
+		i += 1
+	}
+	buf := field_bytes(f)
+	avail := len(buf) - f.len
+	if avail <= 0 || nn <= 0 do return false
+	ins := min(nn, avail)
+	for ins > 0 && ins < nn && (norm[ins] & 0xC0) == 0x80 do ins -= 1
+	if ins <= 0 do return false
+
+	c := clamp(f.cursor, 0, f.len)
+	tail := f.len - c
+	if tail > 0 {
+		copy(buf[c + ins:c + ins + tail], buf[c:f.len])
+	}
+	copy(buf[c:c + ins], norm[:ins])
+	f.len += ins
+	f.cursor = c + ins
+	f.sel_anchor = -1
+	f.cursor_active = true
+	f.select_all = false
+	f.stick_bottom = (f.cursor == f.len)
+	return true
+}
+
+field_handle_event :: proc(f: ^Text_Field, ev_in: Event) -> bool {
+	ev := ev_in
+	#partial switch ev.kind {
+	case .Text:
+		n := int(ev.text_len)
+		if n > 0 {
+			return field_append_text(f, string(ev.text[:n]), false)
+		}
+	case .IME_Marked:
+		n := int(ev.text_len)
+		if n < 0 do n = 0
+		if n > len(f.marked) do n = len(f.marked)
+		if n > 0 do copy(f.marked[:n], ev.text[:n])
+		f.marked_len = n
+		f.stick_bottom = (field_cursor(f) == f.len)
+		return true
+	case .Key_Down:
+		has_cmd := (ev.mods & MOD_CMD) != 0
+		has_alt := (ev.mods & MOD_ALT) != 0
+		has_ctrl := (ev.mods & MOD_CTRL) != 0
+		has_shift := (ev.mods & MOD_SHIFT) != 0
+		s := field_str(f)
+
+		// ⌘A: Select all
+		if has_cmd && ev.key == .A {
+			if f.len > 0 {
+				f.cursor_active = true
+				f.sel_anchor = 0
+				f.cursor = f.len
+				f.select_all = true
+			}
+			return true
+		}
+
+		// Native macOS Emacs/Cocoa Ctrl bindings (Ctrl+A, Ctrl+E, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+D, Ctrl+B, Ctrl+F)
+		if has_ctrl && !has_cmd && !has_alt && ev.text_len > 0 {
+			ch := ev.text[0]
+			if ch >= 'A' && ch <= 'Z' do ch += 32
+			switch ch {
+			case 'a':
+				field_move_cursor(f, field_line_start(s, field_cursor(f)), has_shift)
+				return true
+			case 'e':
+				field_move_cursor(f, field_line_end(s, field_cursor(f)), has_shift)
+				return true
+			case 'b':
+				field_move_cursor(f, field_prev_rune(s, field_cursor(f)), has_shift)
+				return true
+			case 'f':
+				field_move_cursor(f, field_next_rune(s, field_cursor(f)), has_shift)
+				return true
+			case 'w':
+				if !field_delete_selection(f) {
+					c := field_cursor(f)
+					_ = field_delete_range(f, field_word_left(s, c), c)
+				}
+				return true
+			case 'u':
+				if !field_delete_selection(f) {
+					c := field_cursor(f)
+					ls := field_line_start(s, c)
+					_ = field_delete_range(f, ls < c ? ls : 0, c)
+				}
+				return true
+			case 'k':
+				if !field_delete_selection(f) {
+					c := field_cursor(f)
+					le := field_line_end(s, c)
+					_ = field_delete_range(f, c, le > c ? le : field_next_rune(s, c))
+				}
+				return true
+			case 'd':
+				if !field_delete_selection(f) {
+					c := field_cursor(f)
+					_ = field_delete_range(f, c, field_next_rune(s, c))
+				}
+				return true
+			}
+		}
+
+		#partial switch ev.key {
+		case .Backspace:
+			if field_delete_selection(f) {
+				f.stick_bottom = (f.cursor == f.len)
+				return true
+			}
+			c := field_cursor(f)
+			if c <= 0 do return true
+			if has_cmd {
+				// ⌘⌫: Delete to start of current line (or preceding newline if at line start!)
+				ls := field_line_start(s, c)
+				del_from := (ls < c) ? ls : field_prev_rune(s, c)
+				_ = field_delete_range(f, del_from, c)
+			} else if has_alt {
+				// ⌥⌫: Delete word left
+				_ = field_delete_range(f, field_word_left(s, c), c)
+			} else {
+				// ⌫: Delete 1 UTF-8 rune left
+				_ = field_delete_range(f, field_prev_rune(s, c), c)
+			}
+			f.stick_bottom = (f.cursor == f.len)
+			return true
+
+		case .Delete:
+			if field_delete_selection(f) {
+				f.stick_bottom = (f.cursor == f.len)
+				return true
+			}
+			c := field_cursor(f)
+			if c >= f.len do return true
+			if has_cmd {
+				// ⌘⌦: Delete to end of current line
+				le := field_line_end(s, c)
+				del_to := (le > c) ? le : field_next_rune(s, c)
+				_ = field_delete_range(f, c, del_to)
+			} else if has_alt {
+				// ⌥⌦: Delete word right
+				_ = field_delete_range(f, c, field_word_right(s, c))
+			} else {
+				// ⌦: Forward delete 1 UTF-8 rune right
+				_ = field_delete_range(f, c, field_next_rune(s, c))
+			}
+			f.stick_bottom = (f.cursor == f.len)
+			return true
+
+		case .Left:
+			lo, _, has_sel := field_sel_range(f)
+			if has_sel && !has_shift && !has_cmd && !has_alt {
+				field_move_cursor(f, lo, false)
+				return true
+			}
+			c := field_cursor(f)
+			tgt := has_cmd ? field_line_start(s, c) : (has_alt ? field_word_left(s, c) : field_prev_rune(s, c))
+			field_move_cursor(f, tgt, has_shift)
+			return true
+
+		case .Right:
+			_, hi, has_sel := field_sel_range(f)
+			if has_sel && !has_shift && !has_cmd && !has_alt {
+				field_move_cursor(f, hi, false)
+				return true
+			}
+			c := field_cursor(f)
+			tgt := has_cmd ? field_line_end(s, c) : (has_alt ? field_word_right(s, c) : field_next_rune(s, c))
+			field_move_cursor(f, tgt, has_shift)
+			return true
+
+		case .Up:
+			c := field_cursor(f)
+			tgt := (has_cmd || has_alt) ? 0 : field_move_line_vertical(s, c, -1)
+			field_move_cursor(f, tgt, has_shift)
+			return true
+
+		case .Down:
+			c := field_cursor(f)
+			tgt := (has_cmd || has_alt) ? f.len : field_move_line_vertical(s, c, 1)
+			field_move_cursor(f, tgt, has_shift)
+			return true
+
+		case .Home:
+			field_move_cursor(f, has_cmd ? 0 : field_line_start(s, field_cursor(f)), has_shift)
+			return true
+
+		case .End:
+			field_move_cursor(f, has_cmd ? f.len : field_line_end(s, field_cursor(f)), has_shift)
+			return true
+		}
+	}
+	return false
+}
+
+contains_ci :: proc(haystack, needle: string) -> bool {
+	if len(needle) == 0 do return true
+	h := strings.to_lower(haystack, context.temp_allocator)
+	n := strings.to_lower(needle, context.temp_allocator)
+	return strings.contains(h, n)
+}
+
+// ── Official Untitled UI Vector Icon Set (@untitledui/icons 24x24 Retina) ────
+// All UI icons in Diri MUST come exclusively from Untitled UI (untitledui.com/free-icons).
+UI_Icon :: enum i32 {
+	Search_Md                 = 0,
+	Plus                      = 1,
+	X_Close                   = 2,
+	Settings_01               = 3,
+	Moon_01                   = 4,
+	Sun                       = 5,
+	Layout_Left               = 6,
+	Layout_Right              = 7,
+	Chevron_Down              = 8,
+	Chevron_Up                = 9,
+	Chevron_Selector_Vertical = 10,
+	Arrow_Up                  = 11,
+	Copy_01                   = 12,
+	Check                     = 13,
+	Bell_01                   = 14,
+	Palette                   = 15,
+	Info_Circle               = 16,
+	Columns_02                = 17,
+	Terminal_Square           = 18,
+	Message_Chat_Circle       = 19,
+	File_06                   = 20,
+	Globe_02                  = 21,
+	Folder                    = 22,
+	Dots_Horizontal           = 23,
+	Git_Branch_02             = 24,
+	Switch_Horizontal_01      = 25,
+	Pin_02                    = 26,
+	Archive                   = 27,
+	Arrow_Left                = 28,
+	Arrow_Right               = 29,
+	Refresh_Cw_01             = 30,
+	Link_External_01          = 31,
+	Chevron_Right             = 32,
+	Edit_03                   = 33,
+	Lightbulb_02              = 34,
+	Alert_Circle              = 35,
+	Microphone_01             = 36,
+	Volume_Max                = 37,
+	Arrow_Down                = 38,
+	Bar_Chart_01              = 39,
+	Chevron_Left              = 40,
+	Calendar                  = 41,
+	// Sidebar triage (sidebar_g.odin)
+	Clock                     = 60,
+	Alarm_Clock               = 61,
+	Alarm_Clock_Off           = 62,
+	Undo_2                    = 63,
+	Filter_Lines              = 64, // sidebar project scope button
+	// Message actions (message_actions.odin)
+	Text_Quote = 70,
+	// Terminal program glyphs (terminal_names.odin)
+	Server        = 80,
+	Hexagon       = 81,
+	Code_Brackets = 82,
+	Package       = 83,
+	Activity      = 84,
+	Book_Open     = 85,
+	// Remote hosts (remote_ui.odin): Server above is shared
+	Laptop        = 86,
+	Mouse_Pointer = 87, // Settings › Computer use
+	Window_Close  = 88, // window_chrome.odin: Windows' thin close cross
+}
+
+draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
+	g: Glyph
+	if !diri_os_ui_icon(i32(icon), size_pt, &g) do return
+	draw_push(dl, Quad{
+		x = math.round(cx - g.w * 0.5), y = math.round(cy - g.h * 0.5), w = g.w, h = g.h,
+		r = color[0], g = color[1], b = color[2], a = color[3],
+		kind = 1,
+		u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
+	})
+}
+
+draw_chevron_down :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, flip_up: bool = false) {
+	draw_ui_icon(dl, flip_up ? .Chevron_Up : .Chevron_Down, cx, cy, 13.0, color)
+}
+
+draw_chevrons_up_down :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Chevron_Selector_Vertical, cx, cy, 13.5, color)
+}
+
+draw_plus_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, half: f32 = 4.5) {
+	draw_ui_icon(dl, .Plus, cx, cy, clamp(half * 3.1, 12.0, 18.0), color)
+}
+
+draw_close_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .X_Close, cx, cy, 13.0, color)
+}
+
+draw_search_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Search_Md, cx, cy, 14.5, color)
+}
+
+draw_sidebar_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, right_side: bool) {
+	draw_ui_icon(dl, right_side ? .Layout_Right : .Layout_Left, cx, cy, 15.5, color)
+}
+
+draw_gear_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Settings_01, cx, cy, 15.0, color)
+}
+
+draw_moon_sun_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, dark: bool) {
+	draw_ui_icon(dl, dark ? .Moon_01 : .Sun, cx, cy, 15.0, color)
+}
+
+draw_arrow_up_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Arrow_Up, cx, cy, 14.5, color)
+}
+
+draw_copy_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Copy_01, cx, cy, 13.5, color)
+}
+
+draw_status_circle :: proc(dl: ^Draw_List, cx, cy: f32, filled: bool, color: Color) {
+	if filled {
+		draw_rect(dl, Rect{cx - 3.2, cy - 3.2, 6.4, 6.4}, color, 3.2)
+	} else {
+		draw_rect(dl, Rect{cx - 3.4, cy - 3.4, 6.8, 6.8}, Color{0, 0, 0, 0}, 3.4, color, 1.25)
+	}
+}
+
+draw_bell_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Bell_01, cx, cy, 14.5, color)
+}
+
+draw_palette_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Palette, cx, cy, 14.5, color)
+}
+
+draw_info_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Info_Circle, cx, cy, 14.5, color)
+}
+
+draw_terminal_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.5) {
+	draw_ui_icon(dl, .Terminal_Square, cx, cy, size_pt, color)
+}
+
+draw_chat_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Message_Chat_Circle, cx, cy, size_pt, color)
+}
+
+draw_notes_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .File_06, cx, cy, size_pt, color)
+}
+
+draw_browser_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Globe_02, cx, cy, size_pt, color)
+}
+
+draw_files_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Folder, cx, cy, size_pt, color)
+}
+
+draw_more_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Dots_Horizontal, cx, cy, size_pt, color)
+}
+
+// Notion / macOS crisp animated pill toggle switch (t: 0.0 = off, 1.0 = on)
+draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
+	t := clamp(t_in, 0.0, 1.0)
+	off_bg := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.16}
+	on_bg := rgba_hex(0x2383E2) // Notion / macOS crisp system blue
+	bg := Color{
+		off_bg[0] + (on_bg[0] - off_bg[0]) * t,
+		off_bg[1] + (on_bg[1] - off_bg[1]) * t,
+		off_bg[2] + (on_bg[2] - off_bg[2]) * t,
+		off_bg[3] + (on_bg[3] - off_bg[3]) * t,
+	}
+	draw_rect(dl, r, bg, r.h * 0.5)
+	knob_d := max(8.0, r.h - 4.0)
+	kx := r.x + 2.0 + (r.w - knob_d - 4.0) * t
+	ky := r.y + (r.h - knob_d) * 0.5
+	draw_rect(dl, Rect{kx, ky, knob_d, knob_d}, Color{1, 1, 1, 0.96}, knob_d * 0.5)
+}
+
+// 3x3 dot loader in one of the mark patterns (mark_patterns.odin), on whole device pixels.
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
+	q0 := dl.count
+	g := mark_geom(cx, cy, dot_sz, gap, diri_os_pixel_scale())
+	u := mark_cycle(pattern, elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it
+	for i in 0 ..< 9 {
+		r := Rect{g.x + f32(i % 3) * (g.dot + g.gap), g.y + f32(i / 3) * (g.dot + g.gap), g.dot, g.dot}
+		draw_rect(dl, r, Color{color[0], color[1], color[2], color[3] * mark_level(pattern, i, u)}, g.dot * MARK_ROUND)
+	}
+	// Core Animation may take it over (ca_marks.odin); under Reduce Motion there is nothing to run.
+	if !g_marks_still do ca_mark_record(dl, q0, g.x + g.size * 0.5, g.y + g.size * 0.5, g.dot, g.gap, speed, color, pattern)
+}
+
+// Official Untitled UI Check icon
+draw_check_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
+	draw_ui_icon(dl, .Check, cx, cy, 13.5, color)
+}
+
+// Crisp Retina CoreGraphics Bezier brand logo for every coding agent:
+// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
+draw_agent_logo :: proc(dl: ^Draw_List, logo_id: i32, cx, cy, size_pt: f32, color: Color) {
+	g: Glyph
+	if !diri_os_agent_logo(logo_id, size_pt, &g) do return
+	draw_push(dl, Quad{
+		x = cx - g.w * 0.5, y = cy - g.h * 0.5, w = g.w, h = g.h,
+		r = color[0], g = color[1], b = color[2], a = color[3],
+		kind = 1,
+		u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
+	})
+}
+
+agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Color {
+	if muted do return th.text_muted
+	switch logo_id {
+	case 0: return rgba_hex(0xD97757) // Claude terracotta
+	case 1: return th.text            // Codex / OpenAI crisp ink
+	case 2: return th.status_active   // Pi emerald
+	case 3: return rgba_hex(0x60A5FA) // Gemini blue
+	case 4: return th.text_secondary  // OpenCode
+	case 5: return th.status_active   // Aider
+	case 6: return rgba_hex(0xF59E0B) // Amp amber
+	}
+	return th.text_secondary
+}
+
+// Official Untitled UI Split Pane icon (LayoutLeft / LayoutRight)
+draw_split_pane_icon :: proc(dl: ^Draw_List, cx, cy: f32, left_side: bool, color: Color) {
+	draw_ui_icon(dl, left_side ? .Layout_Left : .Layout_Right, cx, cy, 20.0, color)
+}
+
+// Subtle dashed outline (for Dia-style Add left/right split drop-zone preview)
+draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, color: Color, dash: f32 = 7.0, gap: f32 = 5.0, thick: f32 = 1.25) {
+	step := dash + gap
+	// Top & bottom edges
+	for x := r.x + 12.0; x < r.x + r.w - 12.0; x += step {
+		w := min(dash, (r.x + r.w - 12.0) - x)
+		if w > 1.0 {
+			draw_rect(dl, Rect{x, r.y, w, thick}, color, thick * 0.5)
+			draw_rect(dl, Rect{x, r.y + r.h - thick, w, thick}, color, thick * 0.5)
+		}
+	}
+	// Left & right edges
+	for y := r.y + 12.0; y < r.y + r.h - 12.0; y += step {
+		h := min(dash, (r.y + r.h - 12.0) - y)
+		if h > 1.0 {
+			draw_rect(dl, Rect{r.x, y, thick, h}, color, thick * 0.5)
+			draw_rect(dl, Rect{r.x + r.w - thick, y, thick, h}, color, thick * 0.5)
+		}
+	}
+}

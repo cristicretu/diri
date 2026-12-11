@@ -374,6 +374,28 @@ note ids.
 | `notes.search.opened` | info | | Search notes page opened (⇧⌘F, ⌘K, To-dos header) |
 | `notes.search.result_opened` | info | `kind` (`live`\|`archived`\|`orphan`) | which notes people go back to, and whether archived and Session-less files matter |
 
+## Diri Odin
+
+Diri Odin (`diri-odin/`, channel `odin`) sends crash and hang reports to the same Worker in the same
+wire format, one batch per report, and nothing else from this catalog. Its daily usage counts go to
+`/v1/analytics`.
+
+| Event | Severity | Fields | Notes |
+|---|---|---|---|
+| `crash.report` | incident | `signature, signal, location, reason, objc_exception, null_pointer, process, role, surface, uptime_s, count, last_t, app_version, build, uuid, incident_id, main_thread, frames[], exception_frames[], thread_count, threads[][], images[]` | the app, daemon or MCP helper (`p` and `role`: `app\|daemon\|mcp`). `location` is a failed runtime check's `file.odin:line` and `reason` a fixed name (`bounds_check`, `assertion`, ...), never its message. Own frames are `diri-odin+0xOFFSET` into the build `uuid` names; system frames are `image!symbol+offset` |
+| `ui.stall` | incident | `code, ms, ongoing, stack[]`, and as above | the app's main thread stood still for 4 s or more; one per hang |
+
+`surface` is a coarse name (`home`, `chat`, `terminal`, `settings`, ...). `count` is how often the same
+stack happened since the last send; at most 10 distinct stacks a day are sent. Written by
+`diri-odin/src/crash_capture.m` into `~/.diri-odin/crashes` (20 files at most) and sent on the next
+launch, or after up to five minutes of use, by `crash_reports.odin`, under the same switch, `DO_NOT_TRACK` and
+`DIRI_TELEMETRY` rules as the usage counts. Reports made while sharing is off are renamed `.kept` and
+never sent.
+
+For functions and lines: `diri-odin/scripts/symbolicate.sh FILE`, with a raw report or the JSON record
+from diri-debug. It needs the build's dSYM, which `diri-odin/scripts/dsym.sh` files under
+`diri-odin/build/symbols/<UUID>` for every `--release` build.
+
 ## Activation
 
 The new-user funnel: six milestones, each recorded **once per install** by

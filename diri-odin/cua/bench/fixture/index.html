@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Journal</title>
+<style>
+  body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0 auto; max-width: 720px; padding: 32px; }
+  nav a { margin-right: 16px; }
+  .post { margin: 12px 0; }
+  .post time { color: #666; margin-left: 8px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<!-- Benchmark fixture for diri-cua: a small blog home page whose post list
+     renders from script after load, like most real sites. The task is to find
+     the post from 2025. -->
+<header>
+  <h1>Fixture Journal</h1>
+  <nav>
+    <a href="/">Home</a>
+    <a href="/writing.html">Writing</a>
+    <a href="/about.html">About</a>
+  </nav>
+  <form action="/search.html" role="search">
+    <label for="q">Search posts</label>
+    <input id="q" name="q" type="search" placeholder="Search">
+    <button type="submit">Go</button>
+  </form>
+</header>
+<main>
+  <p>Notes on terminals, compilers and small tools.</p>
+  <h2>Recent posts</h2>
+  <ul id="posts"><li>Loading…</li></ul>
+  <p class="hidden">Hidden draft from 2025 that must not be reported</p>
+</main>
+<footer><p>Written by a fixture. No tracking.</p></footer>
+<script>
+  const posts = [
+    { title: "Frame pacing at 120 Hz", date: "2026-11-02", slug: "frame-pacing" },
+    { title: "A diff viewer that never blocks", date: "2026-06-18", slug: "diff-viewer" },
+    { title: "Shipping a terminal in Odin", date: "2025-03-14", slug: "terminal-in-odin" },
+    { title: "Why I stopped using tmux", date: "2024-09-30", slug: "no-tmux" },
+    { title: "Hello, world", date: "2023-01-01", slug: "hello" },
+  ];
+  setTimeout(() => {
+    const ul = document.getElementById("posts");
+    ul.innerHTML = "";
+    for (const p of posts) {
+      const li = document.createElement("li");
+      li.className = "post";
+      const a = document.createElement("a");
+      a.href = "/posts/" + p.slug + ".html";
+      a.textContent = p.title;
+      const t = document.createElement("time");
+      t.dateTime = p.date;
+      t.textContent = new Date(p.date + "T12:00:00Z").toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+      li.append(a, t);
+      ul.append(li);
+    }
+  }, 150);
+</script>
+</body>
+</html>

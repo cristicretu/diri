@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Search · Fixture Journal</title></head>
+<body>
+<h1>Search results</h1>
+<p id="out"></p>
+<script>
+  const q = new URLSearchParams(location.search).get("q") || "";
+  document.getElementById("out").textContent = q ? 'Results for "' + q + '": Shipping a terminal in Odin (2025)' : "Type a query.";
+</script>
+<a href="/">Back home</a>
+</body></html>

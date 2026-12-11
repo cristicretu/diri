@@ -1,0 +1,332 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// BROWSER SETUP (`diri-cua browser-setup`, `diri-cua browser-status`)
+//
+// Setup, run by Diri when the person clicks Set up:
+//   1. finds the installed Chromium-family browsers;
+//   2. copies the extension to ~/Library/Application Support/Diri Odin/browser-extension
+//      (a path that survives moving or updating the app);
+//   3. writes the native host manifest (dev.diri.odin.json, pointing at this diri-cua) into
+//      each browser's user-level NativeMessagingHosts folder. User files only: no sudo,
+//      nothing outside the person's Library;
+//   4. with --open, opens the extensions page of the preferred browser (the default
+//      browser when it is one of them) and shows the extension folder in Finder, so
+//      loading it is one drag.
+// It prints one JSON object. Everything is idempotent.
+//
+// DIRI_CUA_SETUP_HOME replaces HOME and DIRI_CUA_APPS_DIRS (":"-separated) replaces the
+// application folders, so tests never touch the person's real browsers.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Ext_Browser :: struct {
+	name:    string, // shown to the person
+	app:     string, // bundle name in /Applications
+	support: string, // under ~/Library/Application Support
+}
+
+@(rodata) EXT_BROWSERS := [?]Ext_Browser{
+	{"Google Chrome", "Google Chrome.app", "Google/Chrome"},
+	{"Helium", "Helium.app", "net.imput.helium"},
+	{"Arc", "Arc.app", "Arc/User Data"},
+	{"Brave", "Brave Browser.app", "BraveSoftware/Brave-Browser"},
+	{"Microsoft Edge", "Microsoft Edge.app", "Microsoft Edge"},
+	{"Chromium", "Chromium.app", "Chromium"},
+	{"Vivaldi", "Vivaldi.app", "Vivaldi"},
+	{"Chrome Canary", "Google Chrome Canary.app", "Google/Chrome Canary"},
+	{"Chrome Beta", "Google Chrome Beta.app", "Google/Chrome Beta"},
+}
+
+ext_setup_home :: proc() -> string {
+	if h := os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator); len(h) > 0 do return h
+	return os.get_env("HOME", context.temp_allocator)
+}
+
+ext_app_dirs :: proc() -> []string {
+	if d := os.get_env("DIRI_CUA_APPS_DIRS", context.temp_allocator); len(d) > 0 do return strings.split(d, ":", context.temp_allocator)
+	out := make([]string, 2, context.temp_allocator)
+	out[0] = "/Applications"
+	out[1] = fmt.tprintf("%s/Applications", ext_setup_home())
+	return out
+}
+
+// Path of the browser's .app, or "" when it is not installed.
+ext_browser_app_path :: proc(b: Ext_Browser) -> string {
+	for d in ext_app_dirs() {
+		p := fmt.tprintf("%s/%s", d, b.app)
+		if os.exists(p) do return p
+	}
+	return ""
+}
+
+ext_host_manifest_dir :: proc(b: Ext_Browser) -> string {
+	return fmt.tprintf("%s/Library/Application Support/%s/NativeMessagingHosts", ext_setup_home(), b.support)
+}
+
+ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, `{"name":"` + EXT_HOST_NAME + `","description":"Diri computer use","path":`)
+	write_json_string(&sb, host_bin)
+	strings.write_string(&sb, `,"type":"stdio","allowed_origins":["` + EXT_ORIGIN + `"]}`)
+	strings.write_byte(&sb, '\n')
+	return strings.to_string(sb)
+}
+
+ext_installed_extension_dir :: proc() -> string {
+	return fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension", ext_setup_home())
+}
+
+// The extension shipped next to this binary (build/cua/browser-extension).
+ext_bundled_extension_dir :: proc() -> string {
+	exe := os.args[0]
+	if p, err := os.get_executable_path(context.temp_allocator); err == nil do exe = p
+	dir := exe
+	if s := strings.last_index_byte(dir, '/'); s >= 0 do dir = dir[:s]
+	return fmt.tprintf("%s/browser-extension", dir)
+}
+
+@(private = "file")
+ext_copy_tree :: proc(src, dst: string) -> bool {
+	if os.make_directory_all(dst, {.Read_User, .Write_User, .Execute_User}) != nil && !os.exists(dst) do return false
+	entries, err := os.read_all_directory_by_path(src, context.temp_allocator)
+	if err != nil do return false
+	for fi in entries {
+		to := fmt.tprintf("%s/%s", dst, fi.name)
+		if fi.type == .Directory {
+			if !ext_copy_tree(fi.fullpath, to) do return false
+			continue
+		}
+		data, rerr := os.read_entire_file_from_path(fi.fullpath, context.temp_allocator)
+		if rerr != nil do return false
+		if os.write_entire_file(to, data) != nil do return false
+	}
+	return true
+}
+
+@(private = "file")
+ext_write_if_changed :: proc(path, content: string) -> bool {
+	if old, err := os.read_entire_file_from_path(path, context.temp_allocator); err == nil && string(old) == content do return true
+	tmp := fmt.tprintf("%s.%d.tmp", path, time.time_to_unix_nano(time.now()))
+	if os.write_entire_file(tmp, transmute([]u8)content) != nil do return false
+	if os.rename(tmp, path) != nil {
+		_ = os.remove(tmp)
+		return false
+	}
+	return true
+}
+
+Ext_Setup_Result :: struct {
+	browsers:  [dynamic]string, // installed, host written
+	failed:    [dynamic]string,
+	preferred: string,
+	ext_dir:   string,
+	error:     string,
+}
+
+// `default_app` is the default browser's .app path ("" when unknown).
+ext_setup :: proc(host_bin, bundled_ext, default_app: string) -> Ext_Setup_Result {
+	r: Ext_Setup_Result
+	r.browsers = make([dynamic]string, context.temp_allocator)
+	r.failed = make([dynamic]string, context.temp_allocator)
+	r.ext_dir = ext_installed_extension_dir()
+	if !os.exists(fmt.tprintf("%s/manifest.json", bundled_ext)) {
+		r.error = "the extension is missing from this copy of Diri"
+		return r
+	}
+	if !ext_copy_tree(bundled_ext, r.ext_dir) {
+		r.error = "could not copy the extension"
+		return r
+	}
+	manifest := ext_host_manifest_json(host_bin)
+	for b in EXT_BROWSERS {
+		app := ext_browser_app_path(b)
+		if len(app) == 0 do continue
+		dir := ext_host_manifest_dir(b)
+		if os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}) != nil && !os.exists(dir) {
+			append(&r.failed, b.name)
+			continue
+		}
+		if !ext_write_if_changed(fmt.tprintf("%s/%s.json", dir, EXT_HOST_NAME), manifest) {
+			append(&r.failed, b.name)
+			continue
+		}
+		append(&r.browsers, b.name)
+		if len(r.preferred) == 0 do r.preferred = b.name
+		if len(default_app) > 0 && strings.trim_right(default_app, "/") == app do r.preferred = b.name
+	}
+	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)"
+	return r
+}
+
+ext_setup_json :: proc(r: Ext_Setup_Result, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, `{"ok":`)
+	strings.write_string(&sb, len(r.error) == 0 ? "true" : "false")
+	strings.write_string(&sb, `,"browsers":[`)
+	for b, i in r.browsers {
+		if i > 0 do strings.write_byte(&sb, ',')
+		write_json_string(&sb, b)
+	}
+	strings.write_string(&sb, `],"preferred":`)
+	write_json_string(&sb, r.preferred)
+	strings.write_string(&sb, `,"extension_dir":`)
+	write_json_string(&sb, r.ext_dir)
+	strings.write_string(&sb, `,"extension_id":"` + EXT_ID + `"`)
+	if len(r.error) > 0 {
+		strings.write_string(&sb, `,"error":`)
+		write_json_string(&sb, r.error)
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+// Whether setup ran for any installed browser (a host manifest exists).
+ext_setup_done :: proc() -> bool {
+	for b in EXT_BROWSERS {
+		if len(ext_browser_app_path(b)) == 0 do continue
+		if os.exists(fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME)) do return true
+	}
+	return false
+}
+
+ext_any_browser_installed :: proc() -> bool {
+	for b in EXT_BROWSERS do if len(ext_browser_app_path(b)) > 0 do return true
+	return false
+}
+
+// "Not now" on the setup card: web tasks stop asking until setup runs from Settings.
+ext_declined_path :: proc() -> string {
+	return fmt.tprintf("%s/declined", ext_bridge_dir())
+}
+
+// Opens the browser's extensions page and shows the extension folder, both in the
+// background apart from the browser window the person is about to use.
+ext_open_install_page :: proc(r: Ext_Setup_Result) {
+	app := ""
+	for b in EXT_BROWSERS {
+		if b.name == r.preferred {
+			app = ext_browser_app_path(b)
+			break
+		}
+	}
+	if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, "chrome://extensions"})
+	_ = ext_run({"/usr/bin/open", "-R", fmt.tprintf("%s/manifest.json", r.ext_dir)})
+}
+
+ext_run :: proc(argv: []string) -> bool {
+	devnull, _ := os.open("/dev/null", {.Read, .Write})
+	defer if devnull != nil do os.close(devnull)
+	p, err := os.process_start(os.Process_Desc{command = argv, stdin = devnull, stdout = devnull, stderr = devnull})
+	if err != nil do return false
+	st, _ := os.process_wait(p, 10 * time.Second)
+	return st.exited && st.exit_code == 0
+}
+
+// Status for Settings & diagnostics: {"connected":bool,"browser":...,"profile":...,"profiles":[...],"set_up":bool}.
+ext_status_json :: proc(allocator := context.temp_allocator) -> string {
+	connected := ext_connect()
+	prof, prof_dir := ext_connected_profile()
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, `{{"connected":%s,"set_up":%s,"browser":`, connected ? "true" : "false", ext_setup_done() ? "true" : "false")
+	write_json_string(&sb, connected ? ext_connected_browser() : "")
+	strings.write_string(&sb, `,"profile":`)
+	write_json_string(&sb, prof)
+	strings.write_string(&sb, `,"profile_dir":`)
+	write_json_string(&sb, prof_dir)
+	strings.write_string(&sb, `,"profiles":[`)
+	emitted := 0
+	for &c in g_ext_pool.conns {
+		if !c.open do continue
+		if emitted > 0 do strings.write_byte(&sb, ',')
+		emitted += 1
+		strings.write_string(&sb, `{"browser":`)
+		write_json_string(&sb, c.browser)
+		strings.write_string(&sb, `,"profile":`)
+		write_json_string(&sb, c.profile)
+		strings.write_string(&sb, `,"profile_dir":`)
+		write_json_string(&sb, c.profile_dir)
+		strings.write_string(&sb, `,"version":`)
+		write_json_string(&sb, c.version)
+		strings.write_string(&sb, `,"outdated":`)
+		strings.write_string(&sb, c.outdated ? "true" : "false")
+		strings.write_string(&sb, `,"host_stale":`)
+		strings.write_string(&sb, c.host_stale ? "true" : "false")
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_string(&sb, `],"expected_ext_version":"` + EXT_EXPECTED_VERSION + `"}`)
+	return strings.to_string(sb)
+}
+
+// Called by cua_open when a web task finds no extension. Asks once per chat whether to set
+// up the person's browser; on yes, Diri runs setup and this waits (up to 5 minutes) for the
+// extension to connect, then the task continues there. Returns true when it connected.
+@(private = "file")
+g_setup_asked: bool
+
+ext_offer_setup :: proc() -> bool {
+	if g_setup_asked || ext_setup_done() || !ext_any_browser_installed() || os.exists(ext_declined_path()) do return false
+	if len(cua_ask_thread()) == 0 do return false
+	g_setup_asked = true
+	trace_scope(.Ask)
+	allow, why := cua_ask("setup", "", "")
+	if !allow {
+		if len(why) == 0 && ext_ensure_dir(ext_bridge_dir()) do _ = os.write_entire_file(ext_declined_path(), transmute([]u8)string("1\n"))
+		return false
+	}
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 300 {
+		if ext_connect() do return true
+		time.sleep(500 * time.Millisecond) // only while a web task waits on the person
+	}
+	return false
+}
+
+// Setup wrote this binary's path into the browsers' files. When that copy of Diri is gone (an old
+// "Diri Odin.app" deleted after the app became diri.app), point them here. Files that still lead
+// to a copy that exists, and browsers that were never set up, are left alone. Returns how many
+// files changed.
+ext_repair :: proc() -> int {
+	host := os.args[0]
+	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
+	return ext_repair_to(host)
+}
+
+ext_repair_to :: proc(host_bin: string) -> (n: int) {
+	for b in EXT_BROWSERS {
+		path := fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME)
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do continue
+		v, perr := json.parse(data, allocator = context.temp_allocator)
+		if perr != .None do continue
+		o := v.(json.Object) or_continue
+		target := o["path"].(json.String) or_continue
+		if target == host_bin || os.exists(target) do continue
+		if ext_write_if_changed(path, ext_host_manifest_json(host_bin)) do n += 1
+	}
+	return
+}
+
+// `diri-cua browser-setup [--open]`
+ext_setup_main :: proc(open_page: bool) -> int {
+	host := os.args[0]
+	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
+	buf: [2048]u8
+	default_app := ""
+	if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 do default_app = string(buf[:n])
+	r := ext_setup(host, ext_bundled_extension_dir(), default_app)
+	if len(r.error) == 0 {
+		_ = os.remove(ext_declined_path())
+		if open_page do ext_open_install_page(r)
+	}
+	fmt.println(ext_setup_json(r))
+	return len(r.error) == 0 ? 0 : 1
+}

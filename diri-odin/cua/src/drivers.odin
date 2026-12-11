@@ -1,0 +1,1149 @@
+package cua
+
+import "core:c"
+import "core:encoding/base64"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// UNIFIED SURFACE REGISTRY & PLATFORM HAL FFI BINDINGS
+//
+// Routes any surface ID transparently to its fastest native backend:
+//   - `tab:b<id>`   -> User's browser extension bridge (background tabs, 0 focus steal)
+//   - `tab:<id>`    -> Pure Odin CDP (headless Chromium, 0 focus steal)
+//   - `win:<wid>`   -> Batched macOS AX + SkyLight + ScreenCaptureKit + Vision ANE OCR
+//   - `mirror:<wid>`-> macOS iPhone Mirroring (SCK + Vision ANE + SkyLight physical keys)
+//   - `sim:<udid>`  -> Headless iOS Simulator (CoreSimulator / simctl + Vision ANE)
+//   - `mock:<id>`   -> Deterministic in-memory surface (tests + 10-agent bench)
+// ═════════════════════════════════════════════════════════════════════════════
+
+when ODIN_OS == .Darwin {
+	foreign import cua_shims "../build/cua_shims.a"
+} else {
+	foreign import cua_shims "../build/cua_shims.a"
+}
+
+CUA_ACT_FAILED         :: i32(0)
+CUA_ACT_OK_VERIFIED    :: i32(1)
+CUA_ACT_OK_UNVERIFIED  :: i32(2)
+CUA_ACT_STALE_REF      :: i32(3)
+CUA_ACT_POLICY_REFUSED :: i32(4)
+CUA_ACT_UNCERTAIN      :: i32(5)
+
+Cua_Permissions :: struct {
+	accessibility:    bool,
+	screen_recording: bool,
+	skylight:         bool,
+}
+
+Cua_Window_Info :: struct {
+	window_id:        u32,
+	pid:              i32,
+	x, y, w, h:       f32,
+	layer:            i32,
+	is_onscreen:      bool,
+	is_iphone_mirror: bool,
+	is_off_space:     bool,
+	is_chromium:      bool,
+	app_name:         [128]u8,
+	title:            [256]u8,
+	bundle_id:        [128]u8,
+}
+
+Cua_Raw_Node :: struct {
+	native_id:  u64,
+	parent_idx: u16,
+	flags:      u16,
+	role:       u8,
+	_pad:       u8,
+	x, y, w, h: f32,
+	label:      [160]u8,
+	value:      [160]u8,
+}
+
+Cua_Sim_Info :: struct {
+	udid:    [64]u8,
+	name:    [128]u8,
+	runtime: [64]u8,
+	booted:  bool,
+}
+
+Cua_Cursor_Overlay_Event :: struct {
+	agent_slot:  u32,
+	kind:        u8,
+	window_id:   u32,
+	win_x:       f32,
+	win_y:       f32,
+	win_w:       f32,
+	win_h:       f32,
+	norm_x:      f32,
+	norm_y:      f32,
+	target_x:    f32,
+	target_y:    f32,
+	target_w:    f32,
+	target_h:    f32,
+	rgba:        u32,
+	agent_label: [32]u8,
+}
+
+Cua_Som_Box :: struct {
+	x, y, w, h: f32,
+	ref:        u16,
+}
+
+Cua_Open_Result :: struct {
+	ok:       bool,
+	pid:      i32,
+	app_name: [128]u8,
+	error:    [160]u8,
+}
+
+Cua_Llama_Result :: struct {
+	ok:         bool,
+	available:  bool,
+	confidence: f32,
+	latency_ms: f32,
+	output:     [128]u8,
+	error:      [160]u8,
+}
+
+@(default_calling_convention = "c")
+foreign cua_shims {
+	cua_hal_check_permissions      :: proc() -> Cua_Permissions ---
+	cua_hal_process_rss_bytes      :: proc() -> u64 ---
+	cua_hal_skylight_available     :: proc() -> bool ---
+	cua_hal_hid_typing_idle_sec    :: proc() -> f64 ---
+	cua_hal_wait_hid_typing_quiet  :: proc(quiet_ms, max_wait_ms: i32) -> bool ---
+	cua_hal_is_security_prompt_pid :: proc(pid: i32) -> bool ---
+	cua_hal_focus_watch_begin      :: proc(prior_pid, target_pid: i32) -> u64 ---
+	cua_hal_focus_watch_end        :: proc(watch_id: u64, out_taken, out_restored: ^bool) ---
+
+	cua_hal_list_windows           :: proc(out: ^Cua_Window_Info, cap: i32) -> i32 ---
+	cua_hal_get_window_info        :: proc(window_id: u32, out: ^Cua_Window_Info) -> bool ---
+	cua_hal_read_ax_tree           :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32) -> i32 ---
+	cua_hal_ax_press               :: proc(pid: i32, native_id: u64) -> bool ---
+	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
+	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_set_value_verified  :: proc(pid: i32, window_id: u32, native_id: u64, value: cstring, clear_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_insert_text         :: proc(pid: i32, window_id: u32, native_id: u64, text: cstring, mode: i32, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
+	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
+	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
+	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
+
+	cua_hal_capture_window_ocr     :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
+	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
+	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
+	cua_hal_extract_pdf_text       :: proc(path_or_url: cstring, out_text: ^[^]u8, max_chars: i32) -> i32 ---
+
+	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
+	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_scroll            :: proc(pid: i32, window_id: u32, norm_x, norm_y, dx, dy: f32) -> bool ---
+	cua_hal_post_key               :: proc(pid: i32, keycode: u16, mods: u32) -> bool ---
+	cua_hal_post_key_named         :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
+	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+
+	cua_hal_cursor_overlay         :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
+	cua_hal_gui_session_available  :: proc() -> bool ---
+	cua_hal_default_browser_path   :: proc(out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_overlay_run_main_loop  :: proc() ---
+	cua_hal_overlay_quit_main_loop :: proc() ---
+	cua_hal_overlay_loop_running   :: proc() -> bool ---
+	cua_hal_overlay_window_count   :: proc() -> i32 ---
+	cua_hal_overlay_describe_lane  :: proc(slot: u32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32, rgba: [^]u32, labels: [^]cstring) -> bool ---
+	cua_hal_frontmost_pid          :: proc() -> i32 ---
+	cua_hal_activate_pid           :: proc(pid: i32) -> bool ---
+	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---
+	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
+	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_app_bundle_info        :: proc(pid: i32, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
+	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
+
+	cua_rec_open                   :: proc(mp4_path: cstring, width, height, fps: i32) -> rawptr ---
+	cua_rec_append_jpeg            :: proc(handle: rawptr, jpeg_bytes: [^]u8, jpeg_len: i32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
+	cua_rec_append_window          :: proc(handle: rawptr, window_id: u32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
+	cua_rec_append_solid_frame     :: proc(handle: rawptr, rgba: u32, pts_ms: i64, poster_path: cstring) -> bool ---
+	cua_rec_close                  :: proc(handle: rawptr, end_pts_ms: i64) -> bool ---
+
+	cua_sim_list                   :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
+	cua_sim_any_booted             :: proc() -> bool ---
+	cua_sim_boot_headless          :: proc(udid: cstring) -> bool ---
+	cua_sim_observe_ocr            :: proc(udid: cstring, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_sim_capture_jpeg           :: proc(udid: cstring, max_dim, quality: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_sim_tap                    :: proc(udid: cstring, norm_x, norm_y: f32) -> bool ---
+	cua_sim_swipe                  :: proc(udid: cstring, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_sim_type_text              :: proc(udid: cstring, utf8_text: cstring) -> bool ---
+	cua_sim_open_url               :: proc(udid: cstring, url: cstring) -> bool ---
+
+	cua_llama_is_available         :: proc() -> bool ---
+	cua_llama_load_model           :: proc(gguf_path: cstring, n_ctx: i32, n_gpu_layers: i32) -> bool ---
+	cua_llama_unload_model         :: proc() ---
+	cua_llama_is_loaded            :: proc() -> bool ---
+	cua_llama_infer_constrained    :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
+}
+
+cstr_buf_to_string :: proc(buf: []u8) -> string {
+	for i := 0; i < len(buf); i += 1 {
+		if buf[i] == 0 do return string(buf[:i])
+	}
+	return string(buf)
+}
+
+// Test hook so unit tests can inject clipboard text/HTML without touching the real macOS pasteboard.
+g_cua_test_clipboard_set:  bool
+g_cua_test_clipboard_text: string
+g_cua_test_clipboard_html: string
+
+cua_clipboard_read :: proc(allocator := context.temp_allocator) -> (text: string, html: string) {
+	if g_cua_test_clipboard_set {
+		return strings.clone(g_cua_test_clipboard_text, allocator), strings.clone(g_cua_test_clipboard_html, allocator)
+	}
+	tptr, hptr: [^]u8
+	hlen: i32
+	tlen := cua_hal_clipboard_read(&tptr, &hptr, &hlen)
+	if tptr != nil {
+		if tlen > 0 do text = strings.clone(string(tptr[:tlen]), allocator)
+		cua_hal_free_bytes(tptr)
+	}
+	if hptr != nil {
+		if hlen > 0 do html = strings.clone(string(hptr[:hlen]), allocator)
+		cua_hal_free_bytes(hptr)
+	}
+	return text, html
+}
+
+cua_clipboard_write :: proc(text: string) -> bool {
+	if g_cua_test_clipboard_set {
+		g_cua_test_clipboard_text = text
+		g_cua_test_clipboard_html = ""
+		return true
+	}
+	return cua_hal_clipboard_write(strings.clone_to_cstring(text, context.temp_allocator))
+}
+
+// Test hook so PDF extraction tests don't require external PDFs.
+g_cua_test_pdf_set:  bool
+g_cua_test_pdf_text: string
+
+cua_extract_pdf_text :: proc(path_or_url: string, max_chars := 32000, allocator := context.temp_allocator) -> string {
+	if g_cua_test_pdf_set do return strings.clone(g_cua_test_pdf_text, allocator)
+	if len(path_or_url) == 0 do return ""
+	ptr: [^]u8
+	n := cua_hal_extract_pdf_text(strings.clone_to_cstring(path_or_url, context.temp_allocator), &ptr, i32(max_chars))
+	if ptr == nil do return ""
+	defer cua_hal_free_bytes(ptr)
+	if n <= 0 do return ""
+	return strings.clone(string(ptr[:n]), allocator)
+}
+
+@(private = "file")
+raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator) -> []Ui_Node {
+	out := make([]Ui_Node, len(raw), allocator)
+	for i := 0; i < len(raw); i += 1 {
+		r := raw[i]
+		out[i] = Ui_Node{
+			parent    = r.parent_idx,
+			role      = Node_Role(min(int(r.role), int(Node_Role.Dialog))),
+			flags     = transmute(Node_Flags)r.flags,
+			bounds    = Rect{r.x, r.y, r.w, r.h},
+			label     = strings.clone(cstr_buf_to_string(r.label[:]), allocator),
+			value     = strings.clone(cstr_buf_to_string(r.value[:]), allocator),
+			native_id = r.native_id,
+		}
+	}
+	return out
+}
+
+// ── Deterministic In-Memory Mock Surface (for Tests & 10-Agent Benchmarks) ───
+
+Mock_Surface_State :: struct {
+	info:       Surface_Info,
+	nodes:      [dynamic]Ui_Node,
+	scroll_y:   f32,
+	action_cnt: int,
+}
+
+Surface_Registry :: struct {
+	cdp_port:  int,
+	mocks:     [dynamic]Mock_Surface_State,
+	mock_only: bool,
+}
+
+registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
+	reg^ = {}
+	reg.cdp_port = cdp_resolve_port()
+	reg.mock_only = mock_only
+	reg.mocks = make([dynamic]Mock_Surface_State, 0, 16)
+}
+
+registry_destroy :: proc(reg: ^Surface_Registry) {
+	if reg == nil do return
+	for &m in reg.mocks {
+		delete(m.info.id)
+		delete(m.info.title)
+		delete(m.info.app_or_url)
+		for n in m.nodes {
+			delete(n.label)
+			delete(n.value)
+		}
+		delete(m.nodes)
+	}
+	delete(reg.mocks)
+	reg^ = {}
+}
+
+registry_add_mock :: proc(
+	reg: ^Surface_Registry,
+	id: string,
+	kind: Surface_Kind,
+	title: string,
+	app_or_url: string,
+	nodes: []Ui_Node,
+) {
+	m := Mock_Surface_State{
+		info = Surface_Info{
+			id         = strings.clone(id),
+			kind       = kind,
+			title      = strings.clone(title),
+			app_or_url = strings.clone(app_or_url),
+			viewport_w = 1280,
+			viewport_h = 800,
+		},
+		nodes = make([dynamic]Ui_Node, 0, len(nodes)),
+	}
+	for n in nodes {
+		c := n
+		c.label = strings.clone(n.label)
+		c.value = strings.clone(n.value)
+		append(&m.nodes, c)
+	}
+	append(&reg.mocks, m)
+}
+
+registry_find_mock :: proc(reg: ^Surface_Registry, id: string) -> ^Mock_Surface_State {
+	for &m in reg.mocks {
+		if m.info.id == id do return &m
+	}
+	return nil
+}
+
+registry_list_surfaces :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	filter := "",
+	allocator := context.temp_allocator,
+	only_prefix := "",
+) -> [dynamic]Surface_Info {
+	out := make([dynamic]Surface_Info, 0, 32, allocator)
+	f_low := strings.to_lower(strings.trim_space(filter), context.temp_allocator)
+
+	matches_filter :: proc(info: Surface_Info, f_low: string) -> bool {
+		if len(f_low) == 0 do return true
+		if strings.contains(strings.to_lower(info.id, context.temp_allocator), f_low) do return true
+		if strings.contains(strings.to_lower(info.title, context.temp_allocator), f_low) do return true
+		if strings.contains(strings.to_lower(info.app_or_url, context.temp_allocator), f_low) do return true
+		if strings.contains(surface_kind_str(info.kind), f_low) do return true
+		return false
+	}
+
+	for m in reg.mocks {
+		info := m.info
+		info.leased_by = sm != nil ? session_owner_of(sm, info.id) : ""
+		if !matches_filter(info, f_low) do continue
+		info.id = strings.clone(info.id, allocator)
+		info.title = strings.clone(info.title, allocator)
+		info.app_or_url = strings.clone(info.app_or_url, allocator)
+		info.leased_by = strings.clone(info.leased_by, allocator)
+		append(&out, info)
+	}
+	if reg.mock_only do return out
+	want :: proc(only, prefix: string) -> bool {
+		return len(only) == 0 || only == prefix
+	}
+
+	tab_port := 0
+	if want(only_prefix, "tab") {
+		tab_port = ab_find_running()
+		if tab_port == 0 && len(os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator)) == 0 {
+			tab_port = reg.cdp_port
+		}
+	}
+	tabs := tab_port > 0 ? cdp_list_tabs(tab_port, context.temp_allocator) : nil
+	for t in tabs {
+		info := t
+		info.leased_by = sm != nil ? session_owner_of(sm, info.id) : ""
+		if !matches_filter(info, f_low) do continue
+		info.id = strings.clone(info.id, allocator)
+		info.title = strings.clone(info.title, allocator)
+		info.app_or_url = strings.clone(info.app_or_url, allocator)
+		info.ws_url = strings.clone(info.ws_url, allocator)
+		info.leased_by = strings.clone(info.leased_by, allocator)
+		append(&out, info)
+	}
+
+	// macOS desktop windows + sheets/dialogs + off-Space + iPhone Mirroring (128 cap)
+	wins: [128]Cua_Window_Info
+	wn: i32 = 0
+	if want(only_prefix, "win") || want(only_prefix, "mirror") {
+		wn = cua_hal_list_windows(&wins[0], i32(len(wins)))
+	}
+	for i := 0; i < int(wn); i += 1 {
+		w := wins[i]
+		kind := w.is_iphone_mirror ? Surface_Kind.Iphone_Mirror : Surface_Kind.Desktop_Window
+		prefix := w.is_iphone_mirror ? "mirror" : "win"
+		sid := fmt.tprintf("%s:%d", prefix, w.window_id)
+		info := Surface_Info{
+			id           = sid,
+			kind         = kind,
+			title        = cstr_buf_to_string(w.title[:]),
+			app_or_url   = cstr_buf_to_string(w.app_name[:]),
+			pid          = w.pid,
+			window_id    = w.window_id,
+			layer        = w.layer,
+			viewport_w   = w.w,
+			viewport_h   = w.h,
+			is_off_space = w.is_off_space,
+			is_chromium  = w.is_chromium,
+			leased_by    = sm != nil ? session_owner_of(sm, sid) : "",
+		}
+		if !matches_filter(info, f_low) do continue
+		info.id = strings.clone(info.id, allocator)
+		info.title = strings.clone(info.title, allocator)
+		info.app_or_url = strings.clone(info.app_or_url, allocator)
+		info.leased_by = strings.clone(info.leased_by, allocator)
+		append(&out, info)
+	}
+
+	sims: [16]Cua_Sim_Info
+	sn: i32 = 0
+	if want(only_prefix, "sim") && cua_sim_any_booted() {
+		sn = cua_sim_list(&sims[0], i32(len(sims)))
+	}
+	for i := 0; i < int(sn); i += 1 {
+		s := sims[i]
+		if !s.booted do continue
+		udid := cstr_buf_to_string(s.udid[:])
+		sid := fmt.tprintf("sim:%s", udid)
+		info := Surface_Info{
+			id         = sid,
+			kind       = .Ios_Simulator,
+			title      = cstr_buf_to_string(s.name[:]),
+			app_or_url = cstr_buf_to_string(s.runtime[:]),
+			udid       = udid,
+			viewport_w = 393,
+			viewport_h = 852,
+			leased_by  = sm != nil ? session_owner_of(sm, sid) : "",
+		}
+		if !matches_filter(info, f_low) do continue
+		info.id = strings.clone(info.id, allocator)
+		info.title = strings.clone(info.title, allocator)
+		info.app_or_url = strings.clone(info.app_or_url, allocator)
+		info.udid = strings.clone(info.udid, allocator)
+		info.leased_by = strings.clone(info.leased_by, allocator)
+		append(&out, info)
+	}
+
+	return out
+}
+
+registry_resolve_surface :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	allocator := context.temp_allocator,
+) -> (Surface_Info, bool) {
+	// Fast O(1) direct lookup for desktop & iPhone Mirroring windows (avoids enumerating all macOS windows!).
+	pref := surface_id_prefix(surface_id)
+	if !reg.mock_only && (pref == "win" || pref == "mirror") {
+		if colon := strings.index_byte(surface_id, ':'); colon > 0 {
+			if wid_i, ok_w := strconv.parse_int(surface_id[colon + 1:]); ok_w && wid_i > 0 {
+				w: Cua_Window_Info
+				if cua_hal_get_window_info(u32(wid_i), &w) {
+					kind := w.is_iphone_mirror || pref == "mirror" ? Surface_Kind.Iphone_Mirror : Surface_Kind.Desktop_Window
+					return Surface_Info{
+						id           = strings.clone(surface_id, allocator),
+						kind         = kind,
+						title        = strings.clone(cstr_buf_to_string(w.title[:]), allocator),
+						app_or_url   = strings.clone(cstr_buf_to_string(w.app_name[:]), allocator),
+						pid          = w.pid,
+						window_id    = w.window_id,
+						layer        = w.layer,
+						viewport_w   = w.w,
+						viewport_h   = w.h,
+						is_off_space = w.is_off_space,
+						is_chromium  = w.is_chromium,
+						leased_by    = sm != nil ? strings.clone(session_owner_of(sm, surface_id), allocator) : "",
+					}, true
+				}
+				return {}, false
+			}
+		}
+	}
+
+	all := registry_list_surfaces(reg, sm, "", context.temp_allocator, only_prefix = pref)
+	for info in all {
+		if info.id == surface_id {
+			res := info
+			res.id = strings.clone(info.id, allocator)
+			res.title = strings.clone(info.title, allocator)
+			res.app_or_url = strings.clone(info.app_or_url, allocator)
+			res.ws_url = strings.clone(info.ws_url, allocator)
+			res.udid = strings.clone(info.udid, allocator)
+			res.leased_by = strings.clone(info.leased_by, allocator)
+			return res, true
+		}
+	}
+	return {}, false
+}
+
+// Captures a Desktop, iPhone Mirroring, or iOS Simulator surface as a base64 JPEG
+// with optional Set-of-Marks `@ref` overlays for visual grounding.
+registry_capture_screenshot :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+	annotate := false,
+	max_dim := 1280,
+	allocator := context.allocator,
+) -> (text: string, image_b64: string, err_msg: string) {
+	sess, lerr := session_acquire(sm, surface_id, agent_id)
+	if lerr != "" do return "", "", lerr
+
+	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+	if !found do return "", "", fmt.tprintf("surface not found: %s", surface_id)
+	trace_app(info.app_or_url)
+
+	tprev := trace_switch_to(.Shot)
+	defer trace_leave(tprev)
+
+	raw_ptr: [^]u8 = nil
+	w, h: i32 = 0, 0
+	n: i32 = 0
+
+	if info.kind == .Ios_Simulator {
+		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
+		n = cua_sim_capture_jpeg(cudid, i32(max_dim), 68, &raw_ptr, &w, &h)
+	} else if info.kind == .Desktop_Window || info.kind == .Iphone_Mirror {
+		som_boxes: [128]Cua_Som_Box
+		som_n: i32 = 0
+		if annotate {
+			if snap := session_curr_snapshot(sess); snap != nil {
+				for node in snap.nodes {
+					if int(som_n) >= len(som_boxes) do break
+					if !node_is_interactive(node) do continue
+					som_boxes[som_n] = Cua_Som_Box{node.bounds.x, node.bounds.y, node.bounds.w, node.bounds.h, node.ref}
+					som_n += 1
+				}
+			}
+		}
+		n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+	} else {
+		return "", "", "screenshot is not supported for this surface"
+	}
+
+	if n <= 0 || raw_ptr == nil {
+		return "", "", "screenshot failed (check Screen Recording permission for desktop/mirroring windows)"
+	}
+	defer cua_hal_free_bytes(raw_ptr)
+	trace_delivery(annotate ? "sck_jpeg_som" : "sck_jpeg")
+
+	b64 := base64.encode(raw_ptr[:n], allocator = allocator)
+	note := annotate ? " annotated" : ""
+	return fmt.aprintf("[%s] screenshot %dx%d jpeg%s | %s", surface_id, w, h, note, info.app_or_url, allocator = allocator), b64, ""
+}
+
+registry_observe_with_stats :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+	mode: Observe_Mode,
+	max_nodes: int,
+	allocator := context.allocator,
+	find := "",
+	interactive_only := false,
+) -> (text: string, stats: Ui_Diff_Stats, err_msg: string) {
+	sess, lerr := session_acquire(sm, surface_id, agent_id)
+	if lerr != "" do return "", {}, lerr
+
+	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+	if !found do return "", {}, fmt.tprintf("surface not found: %s", surface_id)
+	trace_app(info.app_or_url)
+
+	raw_nodes: []Ui_Node
+	switch info.kind {
+	case .Mock_Surface:
+		if m := registry_find_mock(reg, surface_id); m != nil {
+			raw_nodes = m.nodes[:]
+		}
+
+	case .Browser_Tab:
+		cdp_nodes, ok := cdp_observe_tab(info.ws_url, context.temp_allocator)
+		if !ok do return "", {}, "failed to observe Chrome tab via CDP"
+		raw_nodes = cdp_nodes[:]
+
+	case .Desktop_Window:
+		raw_buf: [MAX_NODES]Cua_Raw_Node
+		cnt: i32 = 0
+		if mode != .Vision {
+			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 280)
+		}
+		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
+		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
+		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
+		if mode == .Vision || count_content_nodes(ax_nodes) < 3 {
+			ocr_buf: [MAX_NODES]Cua_Raw_Node
+			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
+			if ocr_cnt > 0 {
+				trace_delivery(len(ax_nodes) > 0 && mode != .Vision ? "hybrid_ax_ocr" : "vision_ocr", false)
+				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+				if mode == .Vision || len(ax_nodes) == 0 {
+					raw_nodes = ocr_nodes
+				} else {
+					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)
+					for n in ax_nodes do append(&merged, n)
+					for n in ocr_nodes {
+						if len(merged) >= MAX_NODES do break
+						append(&merged, n)
+					}
+					raw_nodes = merged[:]
+				}
+			} else {
+				raw_nodes = ax_nodes
+			}
+		} else {
+			trace_delivery("ax_batched", false)
+			raw_nodes = ax_nodes
+		}
+
+	case .Iphone_Mirror:
+		raw_buf: [MAX_NODES]Cua_Raw_Node
+		cnt := cua_hal_capture_window_ocr(info.window_id, 900, 1400, &raw_buf[0], MAX_NODES)
+		trace_delivery("vision_ocr", false)
+		raw_nodes = raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
+
+	case .Ios_Simulator:
+		raw_buf: [MAX_NODES]Cua_Raw_Node
+		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
+		cnt := cua_sim_observe_ocr(cudid, &raw_buf[0], MAX_NODES)
+		trace_delivery("vision_ocr", false)
+		raw_nodes = raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
+
+	case .Remote_Proxy:
+		return "", {}, "remote surface proxy requires an active host connection"
+	}
+
+	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes)
+	if mode == .Diff && prev != nil && len(find) == 0 && !interactive_only {
+		text, stats = format_snapshot_diff(prev, curr, allocator)
+		return text, stats, ""
+	}
+	stats.added = len(curr.nodes)
+	return format_snapshot_tree(curr, allocator, find, interactive_only), stats, ""
+}
+
+registry_observe :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+	mode: Observe_Mode,
+	max_nodes: int,
+	allocator := context.allocator,
+	find := "",
+	interactive_only := false,
+) -> (text: string, err_msg: string) {
+	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only)
+	return t, e
+}
+
+@(private = "file")
+emit_macos_overlay :: proc(sm: ^Session_Manager, info: Surface_Info, ev: Motion_Event) {
+	if !sm.overlay_on do return
+	if info.kind != .Desktop_Window && info.kind != .Iphone_Mirror do return
+	oe := cursor_overlay_event(info, ev)
+	cua_hal_cursor_overlay(&oe)
+}
+
+cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor_Overlay_Event {
+	oe: Cua_Cursor_Overlay_Event
+	oe.agent_slot = ev.agent_slot
+	oe.kind = u8(ev.kind)
+	oe.window_id = info.window_id
+	oe.win_w = info.viewport_w
+	oe.win_h = info.viewport_h
+	oe.norm_x = clamp(ev.to_x, 0, 1)
+	oe.norm_y = clamp(ev.to_y, 0, 1)
+	oe.target_x = ev.target.x
+	oe.target_y = ev.target.y
+	oe.target_w = ev.target.w
+	oe.target_h = ev.target.h
+	oe.rgba = ev.rgba
+	if ev.agent_name != DEFAULT_AGENT_ID {
+		n := min(len(ev.agent_name), len(oe.agent_label) - 1)
+		if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
+	}
+	return oe
+}
+
+@(private = "file")
+resolve_target_node :: proc(snap: ^Ui_Snapshot, ref: u16, role, name: string, nth := 0) -> (node: ^Ui_Node, err: string) {
+	if ref > 0 {
+		if n, nok := snapshot_find_ref(snap, ref); nok do return n, ""
+		return nil, fmt.tprintf("unknown ref @%d (observe again)", ref)
+	}
+	if len(role) > 0 || len(name) > 0 {
+		if n, nok := snapshot_find_semantic(snap, role, name, nth); nok do return n, ""
+		return nil, fmt.tprintf("no element matches role=%q name=%q", role, name)
+	}
+	return nil, ""
+}
+
+registry_exec_action :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	sess: ^Agent_Session,
+	snap: ^Ui_Snapshot,
+	act: Action,
+) -> (ok: bool, err_msg: string) {
+	info, found := registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
+	if !found do return false, fmt.tprintf("surface not found: %s", sess.surface_id)
+	trace_app(info.app_or_url)
+
+	target_node: ^Ui_Node = nil
+	tx: f32 = sess.last_x
+	ty: f32 = sess.last_y
+	trect: Rect
+	mkind := Motion_Kind.Move
+	mlabel := ""
+
+	switch a in act {
+	case Act_Click:
+		mkind = .Click
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		} else {
+			tx, ty = a.x, a.y
+		}
+	case Act_Fill:
+		mkind = .Fill
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		}
+	case Act_Hover:
+		mkind = .Move
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		} else {
+			tx, ty = a.x, a.y
+		}
+	case Act_Clear:
+		mkind = .Fill
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		}
+	case Act_Select:
+		mkind = .Click
+		if a.ref > 0 {
+			if n, nok := snapshot_find_ref(snap, a.ref); nok {
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+				mlabel = n.label
+			} else {
+				return false, fmt.tprintf("unknown ref @%d", a.ref)
+			}
+		}
+	case Act_Scroll:
+		mkind = .Scroll
+		if a.ref > 0 {
+			if n, nok := snapshot_find_ref(snap, a.ref); nok {
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+			}
+		}
+	case Act_Scroll_To:
+		mkind = .Scroll
+		if a.ref > 0 {
+			if n, nok := snapshot_find_ref(snap, a.ref); nok {
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+			} else {
+				return false, fmt.tprintf("unknown ref @%d", a.ref)
+			}
+		}
+	case Act_Swipe:
+		mkind = .Swipe
+		tx, ty = a.x1, a.y1
+	case Act_Drag:
+		mkind = .Drag
+		tx, ty = a.x1, a.y1
+	case Act_Key, Act_Menu:
+		mkind = .Move
+	case Act_Wait_Idle:
+		if len(a.text) > 0 {
+			want := strings.to_lower(a.text, context.temp_allocator)
+			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
+			start := time.tick_now()
+			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
+				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+				if len(oerr) == 0 && strings.contains(strings.to_lower(txt, context.temp_allocator), want) {
+					return true, ""
+				}
+				time.sleep(80 * time.Millisecond)
+			}
+			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+		}
+		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
+		return true, ""
+	case Act_Goto:
+		if info.kind != .Browser_Tab do return false, "goto works in browser tabs; open one with cua_open"
+	case Act_Upload:
+		if info.kind != .Browser_Tab && info.kind != .Desktop_Window && info.kind != .Mock_Surface do return false, "upload applies to browser tabs and desktop file dialogs"
+	case Act_Dialog:
+		if info.kind != .Browser_Tab && info.kind != .Mock_Surface do return false, "dialog applies to browser tabs"
+	}
+
+	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
+	emit_macos_overlay(sm, info, ev)
+
+	switch info.kind {
+	case .Mock_Surface:
+		return mock_exec_action(reg, sess.surface_id, act, target_node)
+
+	case .Browser_Tab:
+		trace_delivery("cdp")
+		return cdp_exec_action(info.ws_url, &ev, act, target_node)
+
+	case .Desktop_Window, .Iphone_Mirror:
+		before := focus_frontmost()
+		watch := cua_hal_focus_watch_begin(before, info.pid)
+		pid_guard := coord_pid_lock(info.pid)
+		ok_d, err_d, method, verified := desktop_exec_action(info, act, target_node, tx, ty)
+		coord_pid_unlock(pid_guard)
+
+		if len(method) > 0 do trace_delivery(method)
+		trace_verified(verified)
+
+		// Event-driven focus guard: 0ms overhead when nothing stole focus!
+		taken, restored: bool
+		cua_hal_focus_watch_end(watch, &taken, &restored)
+		if taken {
+			tname := focus_native_app_name(info.pid, context.temp_allocator)
+			pname := focus_native_app_name(before, context.temp_allocator)
+			note := restored ? fmt.tprintf("%s came to the front during %s; %s was put back in front.", tname, action_name(act), pname) :
+			                   fmt.tprintf("%s came to the front during %s and %s could not be put back in front.", tname, action_name(act), pname)
+			session_note_focus(sess, note)
+		}
+		trace_focus(taken, restored)
+		return ok_d, err_d
+
+	case .Ios_Simulator:
+		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
+		trace_delivery("sim_hid")
+		switch a in act {
+		case Act_Click:
+			return cua_sim_tap(cudid, tx, ty), ""
+		case Act_Fill:
+			_ = cua_sim_tap(cudid, tx, ty)
+			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)), ""
+		case Act_Clear:
+			return cua_sim_tap(cudid, tx, ty), ""
+		case Act_Swipe:
+			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+		case Act_Drag:
+			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+		case Act_Scroll:
+			y0: f32 = a.dy > 0 ? 0.72 : 0.28
+			y1: f32 = a.dy > 0 ? 0.28 : 0.72
+			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
+		case Act_Key:
+			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
+			return true, ""
+		}
+
+	case .Remote_Proxy:
+		return false, "remote surface proxy not connected"
+	}
+	return false, "unsupported surface action"
+}
+
+@(private = "file")
+desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, method: string, verified: bool) {
+	mbuf: [64]u8
+	phys_keys := info.kind == .Iphone_Mirror
+	switch a in act {
+	case Act_Click:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_click(info.pid, info.window_id, target_node.native_id, a.right, a.double, &mbuf[0], i32(len(mbuf)))
+			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+			switch rc {
+			case CUA_ACT_OK_VERIFIED:    return true, "", m, true
+			case CUA_ACT_OK_UNVERIFIED:  return true, "", m, false
+			case CUA_ACT_STALE_REF:      return false, "stale_ref: element changed or disappeared; observe again", "stale_ref", false
+			case CUA_ACT_POLICY_REFUSED: return false, "refused: security/system prompt is protected", m, false
+			}
+		}
+		if cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
+			return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
+		return false, "background click failed", "", false
+
+	case Act_Fill:
+		if a.mode != .Replace {
+			// Insert / Start / End: try Accessibility AXSelectedText / AXSelectedTextRange first
+			// (zero clicking, exact caret preserved, no AXValue overwrite).
+			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+				ax_mode: i32 = 1
+				if a.mode == .Start do ax_mode = 2
+				else if a.mode == .End do ax_mode = 3
+				rc := cua_hal_ax_insert_text(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), ax_mode, &mbuf[0], i32(len(mbuf)))
+				m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+				switch rc {
+				case CUA_ACT_OK_VERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, true
+				case CUA_ACT_OK_UNVERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, false
+				case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed or disappeared; observe again", "stale_ref", false
+				case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected (security prompt or filename)", m, false
+				}
+			}
+			// Fallback: never click center for .Insert when AX already focused the field;
+			// for .Start/.End move caret with Cmd+Up/Down before typing.
+			if target_node != nil && a.mode != .Insert {
+				_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+			}
+			if !phys_keys {
+				if a.mode == .Start do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
+				if a.mode == .End   do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowDown", 8, false, nil, 0)
+			}
+			ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+			if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+			switch rc {
+			case CUA_ACT_OK_VERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, true
+			case CUA_ACT_OK_UNVERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, false
+			case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed or disappeared; observe again", "stale_ref", false
+			case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected (security prompt or filename)", m, false
+			}
+		}
+		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
+		_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		if !phys_keys {
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, false, nil, 0)
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, false, nil, 0)
+		}
+		ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Clear:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, "", true, &mbuf[0], i32(len(mbuf)))
+			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+			}
+			if rc == CUA_ACT_STALE_REF do return false, "stale_ref: element changed; observe again", "stale_ref", false
+		}
+		_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+		ok_c := cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, &mbuf[0], i32(len(mbuf)))
+		return ok_c, ok_c ? "" : "clear failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Select:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+			}
+		}
+		return false, "select failed on desktop control", "", false
+
+	case Act_Key:
+		ok_k := cua_hal_post_key_named(info.pid, info.window_id, strings.clone_to_cstring(a.key, context.temp_allocator), u32(a.mods), phys_keys, &mbuf[0], i32(len(mbuf)))
+		return ok_k, ok_k ? "" : "key press failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Scroll:
+		nid := target_node != nil ? target_node.native_id : 0
+		rc := cua_hal_ax_scroll(info.pid, info.window_id, nid, tx, ty, a.dx, a.dy, &mbuf[0], i32(len(mbuf)))
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+
+	case Act_Scroll_To:
+		if target_node == nil || target_node.native_id == 0 do return false, "scroll_to requires a ref", "", false
+		rc := cua_hal_ax_scroll_to(info.pid, target_node.native_id)
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, rc == CUA_ACT_STALE_REF ? "stale_ref: observe again" : "", "ax_scroll_to", false
+
+	case Act_Hover:
+		nid := target_node != nil ? target_node.native_id : 0
+		rc := cua_hal_ax_hover(info.pid, info.window_id, nid, tx, ty)
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
+
+	case Act_Swipe:
+		ok_s := cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
+		return ok_s, ok_s ? "" : "swipe failed", "skylight_swipe", false
+
+	case Act_Drag:
+		ok_d := cua_hal_post_drag(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
+		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
+
+	case Act_Menu:
+		ebuf: [160]u8
+		rc := cua_hal_ax_invoke_menu(info.pid, strings.clone_to_cstring(a.path, context.temp_allocator), &ebuf[0], i32(len(ebuf)))
+		if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+			return true, "", "ax_menu", true
+		}
+		return false, strings.clone(cstr_buf_to_string(ebuf[:]), context.temp_allocator), "ax_menu", false
+
+	case Act_Upload:
+		if len(a.paths) == 0 do return false, "upload requires paths", "", false
+		// 1-step macOS NSOpenPanel / NSSavePanel sheet handler: Cmd+Shift+G -> path -> Return -> Return.
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "g", 9, phys_keys, nil, 0)
+		time.sleep(120 * time.Millisecond)
+		ok_p := cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.paths[0], context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		if !ok_p do return false, "could not type path into file sheet", "macos_file_sheet", false
+		time.sleep(80 * time.Millisecond)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		time.sleep(150 * time.Millisecond)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		return true, "", "macos_file_sheet", false
+
+	case Act_Wait_Idle, Act_Goto, Act_Dialog:
+		return true, "", "", false
+	}
+	return false, "unsupported action", "", false
+}
+
+action_name :: proc(act: Action) -> string {
+	switch _ in act {
+	case Act_Click:     return "click"
+	case Act_Fill:      return "fill"
+	case Act_Key:       return "key"
+	case Act_Scroll:    return "scroll"
+	case Act_Swipe:     return "swipe"
+	case Act_Drag:      return "drag"
+	case Act_Hover:     return "hover"
+	case Act_Clear:     return "clear"
+	case Act_Select:    return "select"
+	case Act_Scroll_To: return "scroll_to"
+	case Act_Menu:      return "menu"
+	case Act_Wait_Idle: return "wait"
+	case Act_Goto:      return "goto"
+	case Act_Upload:    return "upload"
+	case Act_Dialog:    return "dialog"
+	}
+	return "action"
+}
+
+@(private = "file")
+mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action, node: ^Ui_Node) -> (bool, string) {
+	m := registry_find_mock(reg, surface_id)
+	if m == nil do return false, "mock surface missing"
+	m.action_cnt += 1
+
+	switch a in act {
+	case Act_Fill:
+		if node == nil do return false, "fill requires valid ref"
+		for &mn in m.nodes {
+			if mn.native_id == node.native_id {
+				old := mn.value
+				switch a.mode {
+				case .Replace: mn.value = strings.clone(a.text)
+				case .Start:   mn.value = strings.concatenate({a.text, old})
+				case .Insert, .End: mn.value = strings.concatenate({old, a.text})
+				}
+				delete(old)
+				mn.flags += {.Focused}
+				return true, ""
+			}
+		}
+		return false, "target node not found in mock"
+	case Act_Clear:
+		if node == nil do return false, "clear requires valid ref"
+		for &mn in m.nodes {
+			if mn.native_id == node.native_id {
+				delete(mn.value)
+				mn.value = strings.clone("")
+				return true, ""
+			}
+		}
+		return false, "target node not found in mock"
+	case Act_Click:
+		if node != nil {
+			for &mn in m.nodes {
+				if mn.native_id == node.native_id {
+					if mn.role == .Checkbox || mn.role == .Switch {
+						if .Checked in mn.flags {
+							mn.flags -= {.Checked}
+						} else {
+							mn.flags += {.Checked}
+						}
+					} else if mn.role == .Button {
+						delete(mn.value)
+						mn.value = strings.clone("clicked")
+					}
+					return true, ""
+				}
+			}
+		}
+		return true, ""
+	case Act_Scroll:
+		m.scroll_y += a.dy
+		return true, ""
+	case Act_Swipe, Act_Drag:
+		m.scroll_y += 120.0
+		return true, ""
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
+		return true, ""
+	}
+	return true, ""
+}
+
+surface_id_prefix :: proc(surface_id: string) -> string {
+	if c := strings.index_byte(surface_id, ':'); c > 0 do return surface_id[:c]
+	return ""
+}

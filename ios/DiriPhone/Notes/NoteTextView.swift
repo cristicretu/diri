@@ -9,7 +9,8 @@ final class NoteTextView: UITextView, UITextViewDelegate {
     /// Every text change, after styling.
     var onChange: (String) -> Void = { _ in }
 
-    private static let bodySize: CGFloat = 16
+    private static let bodySize: CGFloat = 17
+    private let boxTaps = BoxTapDelegate()
     private var restyling = false
     /// Ticking a box should not pop the keyboard up for a note being read.
     fileprivate var wasEditingBeforeTap = false
@@ -19,9 +20,8 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         delegate = self
         backgroundColor = .clear
         textColor = UIColor(Tokens.Ink.primary)
-        tintColor = UIColor(Tokens.Ink.clay)
+        tintColor = UIColor(Tokens.Ink.primary)
         font = .systemFont(ofSize: Self.bodySize)
-        keyboardAppearance = .dark
         autocapitalizationType = .sentences
         smartDashesType = .no
         smartQuotesType = .no
@@ -31,7 +31,7 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         accessibilityIdentifier = "note-editor"
         inputAccessoryView = MarkdownAccessoryView(editor: self)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        tap.delegate = self
+        tap.delegate = boxTaps
         addGestureRecognizer(tap)
     }
 
@@ -46,7 +46,8 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         text = markdown
         restyle()
         let length = (markdown as NSString).length
-        selectedRange = NSRange(location: min(selection.location, length), length: 0)
+        // A note being read is continued from its end, not its first letter.
+        selectedRange = NSRange(location: isFirstResponder ? min(selection.location, length) : length, length: 0)
         undoManager?.removeAllActions()
     }
 
@@ -115,7 +116,7 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         case .code, .codeBlock:
             storage.addAttributes([
                 .font: UIFont.monospacedSystemFont(ofSize: Self.bodySize - 2, weight: .regular),
-                .backgroundColor: UIColor.white.withAlphaComponent(0.06),
+                .backgroundColor: UIColor(Tokens.Ink.primary).withAlphaComponent(0.06),
             ], range: range)
         case .bold:
             addTrait(.traitBold, in: range, of: storage)
@@ -227,7 +228,7 @@ final class NoteTextView: UITextView, UITextViewDelegate {
         guard let index = todoBoxIndex(at: gesture.location(in: self)),
               let change = MarkdownEdit.toggleTodo(text, at: index)
         else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.play(.light)
         let selection = selectedRange
         apply(change)
         selectedRange = selection
@@ -257,13 +258,19 @@ final class NoteTextView: UITextView, UITextViewDelegate {
     }
 }
 
-extension NoteTextView: UIGestureRecognizerDelegate {
-    /// Only a touch on a box is ours; every other tap places the caret.
+/// Only a touch on a box is ours; every other tap places the caret. Not the
+/// text view itself: it is already the delegate of its own gestures, and
+/// answering for those stopped a tap from placing the caret at all.
+@MainActor
+private final class BoxTapDelegate: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard todoBoxIndex(at: touch.location(in: self)) != nil else { return false }
-        wasEditingBeforeTap = isFirstResponder
+        guard let editor = gesture.view as? NoteTextView, editor.todoBoxIndex(at: touch.location(in: editor)) != nil else { return false }
+        editor.wasEditingBeforeTap = editor.isFirstResponder
         return true
     }
+
+    /// The text view's own tap goes on working beside this one.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 /// The row above the keyboard while a note is edited: Markdown, not terminal
@@ -289,7 +296,7 @@ final class MarkdownAccessoryView: UIView {
             effect.isInteractive = true
             glass = UIVisualEffectView(effect: effect)
         } else {
-            glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+            glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
         }
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 54))
         autoresizingMask = .flexibleWidth
@@ -361,7 +368,7 @@ final class MarkdownAccessoryView: UIView {
     private func button(for key: Key) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
-        config.baseForegroundColor = UIColor.white.withAlphaComponent(0.82)
+        config.baseForegroundColor = UIColor(Tokens.Ink.primary).withAlphaComponent(0.82)
         if let symbol = key.symbol {
             config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
         }
@@ -375,7 +382,7 @@ final class MarkdownAccessoryView: UIView {
         button.accessibilityIdentifier = key.id
         button.addAction(UIAction { [weak self] _ in
             guard let editor = self?.editor else { return }
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
+            Haptics.play(.key)
             key.action(editor)
         }, for: .primaryActionTriggered)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
@@ -389,6 +396,8 @@ final class MarkdownAccessoryView: UIView {
 struct NoteEditor: UIViewRepresentable {
     let markdown: String
     let revision: Int
+    /// A note just started: the keyboard is up, after the heading mark.
+    var writing = false
     let onChange: (String) -> Void
 
     final class Coordinator {
@@ -400,6 +409,12 @@ struct NoteEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> NoteTextView {
         let view = NoteTextView()
         view.onChange = onChange
+        if writing {
+            DispatchQueue.main.async {
+                view.becomeFirstResponder()
+                view.selectedRange = NSRange(location: (view.text as NSString).length, length: 0)
+            }
+        }
         return view
     }
 

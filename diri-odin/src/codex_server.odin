@@ -1,0 +1,1423 @@
+package diri
+
+// Codex chats over `codex app-server` (JSON-RPC over stdio, protocol v2, codex-cli 0.172), the way
+// T3 Code drives Codex (CodexAdapterV2). `codex exec` could neither stop mid-turn to ask nor take
+// an answer, so Ask ran read-only and MCP tools such as computer use ran unasked. Remote Codex
+// turns (remote_chat.odin) still run `codex exec`.
+//
+// One app-server process per turn, started with the turn and closed when it ends, so nothing stays
+// resident while a chat is idle and Stop, steering, queueing, the daemon handoff and app quit work
+// as for the other drivers:
+//   initialize -> initialized -> thread/resume (saved id, exec ids too) | thread/start
+//   -> turn/start -> notifications -> turn/completed -> close stdin (kill after a grace period).
+// A saved thread Codex no longer has gets a new thread with the recent turns (build_effective_prompt).
+//
+// Modes (approvals.odin) become the thread's approval policy and sandbox:
+//   Ask        untrusted   + read-only
+//   Auto-edit  on-request  + workspace-write
+//   Full       never       + danger-full-access
+//   Plan       on-request  + read-only (every escalation is denied by the approval seam)
+// Diri's own MCP servers (diri, diri_computer_use) get default_tools_approval_mode "prompt"
+// ("approve" in Full), so each MCP call asks like any other tool.
+//
+// Server requests -> the approval card (approval_hook.odin, approvals_acp.odin):
+//   item/commandExecution/requestApproval  "Bash" + {command}: no Always for destructive or
+//                                          chained commands (approval_rule_for)
+//   item/fileChange/requestApproval        "Edit" + {file_path}
+//   mcpServer/elicitation/request          codex_approval_kind "mcp_tool_call": mcp__<server>__<tool>,
+//                                          Always per tool; other forms: Allow once / Deny
+//   item/permissions/requestApproval       extra sandbox access for this turn: Allow once / Deny
+// A denial with a note sends the note into the running turn with turn/steer.
+// item/tool/requestUserInput is declined, as `exec` did: the model asks with
+// request_user_input_async and its questions arrive on the agentMessage item (ask_user.odin).
+//
+// Notifications -> the thread: agentMessage deltas are the reply; reasoning summaries, commands,
+// file changes, MCP calls and searches are steps (relabelled "Failed:" / "Denied:" in place);
+// turn/plan/updated is the todos card; thread/tokenUsage/updated the context gauge;
+// account/rateLimits/updated the limits display; `error` and a failed turn feed usage_limit.odin.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:time"
+
+CODEX_SERVER_CANCEL_GRACE_MS :: 4000
+CODEX_SERVER_CLOSE_GRACE_MS  :: 2000
+CODEX_SERVER_MAX_ITEMS       :: 128
+CODEX_SERVER_THOUGHT_LABEL   :: 72
+CODEX_CUA_SERVER             :: "diri_computer_use" // computer_use_codex_cli_flags
+CODEX_DIRI_SERVER            :: "diri"              // mcp_build_codex_override_args
+
+Codex_Phase :: enum u8 {
+	Init,    // initialize sent
+	Resume,  // thread/resume sent
+	Start,   // thread/start sent
+	Turn,    // turn/start sent: notifications are the turn
+	Closing, // turn over, stdin closed
+}
+
+Codex_Item :: struct {
+	id, kind, base, path: string, // base: the step label without "Failed:" / "Denied:"
+	adds, dels, files:    int,
+	streamed:             bool, // agentMessage text arrived as deltas
+	failed, denied:       bool,
+}
+
+Codex_Ask_Kind :: enum u8 {
+	Command,
+	File_Change,
+	Mcp,
+	Permissions,
+}
+
+Codex_Pending :: struct {
+	rpc_id:     string, // the server's request id, as raw JSON
+	request_id: string, // Diri's id for the approval seam
+	item_id:    string,
+	echo:       string, // MCP form content / requested permissions, sent back on allow
+	kind:       Codex_Ask_Kind,
+}
+
+Codex_Run :: struct {
+	phase:         Codex_Phase,
+	next_id:       int,
+	init_id:       int,
+	thread_req_id: int,
+	turn_req_id:   int,
+	thread_id:     string, // Codex's thread id (Store_Thread.codex_sid)
+	turn_id:       string,
+	load_sid:      string, // saved thread to resume; "" = new
+	cwd:           string,
+	model:         string, // "" = Codex's default
+	effort:        string,
+	prompt:        string, // for a resumed thread
+	fresh_prompt:  string, // for a new thread (carries the recent turns when resuming failed)
+	images:        string, // image attachments, one path per line
+	error:         string,
+	mode:          Perm_Mode,
+	use_fresh:     bool,
+	completed:     bool, // turn/completed seen
+	killed:        bool,
+	denied:        bool, // a request was refused this turn
+	cancel_at_ms:  i64,
+	close_at_ms:   i64,
+	thought_item:  string,
+	thought_step:  int, // step index of the open reasoning summary, -1 = none
+	thought:       [dynamic]u8,
+	items:         [dynamic]Codex_Item,
+	perms:         [dynamic]Codex_Pending,
+	perm_seq:      int,
+	ask_id:        string, // async question item (request_user_input_async)
+	ask_json:      string, // its questions array
+	turn_open:     bool, // a turn runs on the main thread
+	steer_ids:     [dynamic]int, // turn/steer requests waiting for an answer (live_turns.odin)
+	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
+}
+
+@(private = "file")
+cx_now_ms :: proc() -> i64 {
+	return time.to_unix_nanoseconds(time.now()) / 1_000_000
+}
+
+// ── Lifetime ─────────────────────────────────────────────────────────────────
+
+@(private = "file")
+cx_item_destroy :: proc(it: ^Codex_Item) {
+	delete(it.id); delete(it.kind); delete(it.base); delete(it.path)
+	it^ = {}
+}
+
+@(private = "file")
+cx_pending_destroy :: proc(p: ^Codex_Pending) {
+	delete(p.rpc_id); delete(p.request_id); delete(p.item_id); delete(p.echo)
+	p^ = {}
+}
+
+codex_server_run_free :: proc(j: ^Daemon_Job) {
+	r := j.codex
+	if r == nil do return
+	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
+	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
+	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json)
+	for &it in r.items do cx_item_destroy(&it)
+	delete(r.items)
+	for &p in r.perms do cx_pending_destroy(&p)
+	delete(r.perms)
+	delete(r.steer_ids)
+	free(r)
+	j.codex = nil
+}
+
+@(private = "file")
+cx_set :: proc(dst: ^string, v: string) {
+	if dst^ == v do return
+	delete(dst^)
+	dst^ = strings.clone(v)
+}
+
+// ── Launch ───────────────────────────────────────────────────────────────────
+
+// Before a turn's prompt is built (acp_launch_prepare): the prompt to use if the saved thread
+// cannot be resumed ("" = same as the normal prompt).
+codex_server_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, attachments: []string) -> string {
+	if len(th.host) > 0 || len(th.codex_sid) == 0 do return ""
+	saved := th.codex_sid
+	th.codex_sid = ""
+	fresh := build_effective_prompt(th, .Codex, prompt, context.temp_allocator, attachments)
+	th.codex_sid = saved
+	return fresh
+}
+
+// `codex app-server` with the MCP servers the daemon injects (`-c mcp_servers.…`) and their
+// approval mode. Temp-allocated, nil-terminated.
+codex_server_argv :: proc(extra: []string, mode: Perm_Mode) -> [dynamic]cstring {
+	argv := make([dynamic]cstring, 0, len(extra) + 8, context.temp_allocator)
+	append(&argv, cstring("codex"), cstring("app-server"))
+	has_diri, has_cua := false, false
+	for ea in extra {
+		if len(ea) == 0 do continue
+		if strings.has_prefix(ea, CODEX_CUA_SERVER + ".") || strings.has_prefix(ea, "mcp_servers." + CODEX_CUA_SERVER + ".") do has_cua = true
+		if strings.has_prefix(ea, "mcp_servers." + CODEX_DIRI_SERVER + ".") do has_diri = true
+		append(&argv, strings.clone_to_cstring(ea, context.temp_allocator))
+	}
+	am := perm_mode_effective(.Codex, mode) == .Full ? "approve" : "prompt"
+	if has_diri do append(&argv, cstring("-c"), strings.clone_to_cstring(fmt.tprintf(`mcp_servers.%s.default_tools_approval_mode="%s"`, CODEX_DIRI_SERVER, am), context.temp_allocator))
+	if has_cua do append(&argv, cstring("-c"), strings.clone_to_cstring(fmt.tprintf(`mcp_servers.%s.default_tools_approval_mode="%s"`, CODEX_CUA_SERVER, am), context.temp_allocator))
+	append(&argv, nil)
+	return argv
+}
+
+// The approval policy and sandbox for a mode (see the table at the top).
+codex_server_policy :: proc(m: Perm_Mode) -> (approval, sandbox: string) {
+	switch perm_mode_effective(.Codex, m) {
+	case .Ask:               return "untrusted", "read-only"
+	case .Full, .Auto:       return "never", "danger-full-access"
+	case .Plan:              return "on-request", "read-only"
+	case .Unset, .Auto_Edit: return "on-request", "workspace-write"
+	}
+	return "on-request", "workspace-write"
+}
+
+// ── Wire ─────────────────────────────────────────────────────────────────────
+
+@(private = "file")
+cx_send :: proc(job: ^Daemon_Job, line: string) -> bool {
+	if job.stdin_fd <= 0 do return false
+	if !daemon_send_line(job.stdin_fd, line) {
+		diri_fd_close(job.stdin_fd)
+		job.stdin_fd = -1
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+cx_request :: proc(job: ^Daemon_Job, method, params: string) -> int {
+	r := job.codex
+	r.next_id += 1
+	_ = cx_send(job, fmt.tprintf(`{{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}}`, r.next_id, method, params))
+	return r.next_id
+}
+
+@(private = "file")
+cx_reply :: proc(job: ^Daemon_Job, raw_id, result: string) {
+	_ = cx_send(job, fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, raw_id, result))
+}
+
+@(private = "file")
+cx_reply_error :: proc(job: ^Daemon_Job, raw_id: string, code: int, msg: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"jsonrpc":"2.0","id":%s,"error":{{"code":%d,"message":`, raw_id, code)
+	json_write_str(&sb, msg)
+	strings.write_string(&sb, "}}")
+	_ = cx_send(job, strings.to_string(sb))
+}
+
+@(private = "file")
+cx_raw_id :: proc(v: json.Value) -> (string, bool) {
+	#partial switch x in v {
+	case json.Integer: return fmt.tprintf("%d", x), true
+	case json.Float:   return fmt.tprintf("%d", i64(x)), true
+	case json.String:
+		sb := strings.builder_make(context.temp_allocator)
+		json_write_str(&sb, x)
+		return strings.to_string(sb), true
+	}
+	return "", false
+}
+
+@(private = "file")
+cx_obj :: proc(o: json.Object, key: string) -> (json.Object, bool) {
+	v, has := o[key]
+	if !has do return nil, false
+	r, ok := v.(json.Object)
+	return r, ok
+}
+
+@(private = "file")
+cx_arr :: proc(o: json.Object, key: string) -> (json.Array, bool) {
+	v, has := o[key]
+	if !has do return nil, false
+	r, ok := v.(json.Array)
+	return r, ok
+}
+
+@(private = "file")
+cx_marshal :: proc(v: json.Value, fallback := "{}") -> string {
+	b, err := json.marshal(v, allocator = context.temp_allocator)
+	if err != nil do return fallback
+	return string(b)
+}
+
+// ── Turn ─────────────────────────────────────────────────────────────────────
+
+// Starts the handshake on a freshly spawned `codex app-server`. `fresh_prompt` (may be "") is the
+// prompt to use if the saved thread cannot be resumed.
+codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, prompt, fresh_prompt, cwd: string, attachments: []string, mode: Perm_Mode) {
+	r := new(Codex_Run)
+	job.codex = r
+	r.thought_step = -1
+	r.cwd = strings.clone(cwd)
+	r.prompt = strings.clone(prompt)
+	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
+	if len(spec.id) > 0 && spec.id != "codex" do r.model = strings.clone(spec.id)
+	if spec.effort != .Default do r.effort = strings.clone(effort_wire(spec.effort))
+	r.mode = perm_mode_effective(.Codex, mode)
+	r.images = codex_server_images(attachments)
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do r.load_sid = strings.clone(d.state.threads[tidx].codex_sid)
+	// Output deltas are for terminals; the thread shows commands as steps.
+	r.init_id = cx_request(job, "initialize", fmt.tprintf(
+		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"optOutNotificationMethods":["item/commandExecution/outputDelta","item/fileChange/outputDelta","command/exec/outputDelta","process/outputDelta","item/reasoning/textDelta","remoteControl/status/changed"]}}}}`,
+		len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+	))
+}
+
+@(private = "file")
+cx_thread_params :: proc(r: ^Codex_Run, resume: bool) -> string {
+	approval, sandbox := codex_server_policy(r.mode)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&sb, '{')
+	if resume {
+		strings.write_string(&sb, `"threadId":`)
+		json_write_str(&sb, r.load_sid)
+		strings.write_string(&sb, `,"excludeTurns":true,`)
+	}
+	if len(r.cwd) > 0 {
+		strings.write_string(&sb, `"cwd":`)
+		json_write_str(&sb, r.cwd)
+		strings.write_byte(&sb, ',')
+	}
+	if len(r.model) > 0 {
+		strings.write_string(&sb, `"model":`)
+		json_write_str(&sb, r.model)
+		strings.write_byte(&sb, ',')
+	}
+	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"user","sandbox":"%s"}}`, approval, sandbox)
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+cx_start_thread :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	r.phase = .Start
+	r.use_fresh = true
+	r.thread_req_id = cx_request(job, "thread/start", cx_thread_params(r, false))
+}
+
+// Image attachments, one path per line.
+codex_server_images :: proc(attachments: []string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for p in attachments do if attachment_is_image(p) {
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, p)
+	}
+	return strings.clone(strings.to_string(sb))
+}
+
+@(private = "file")
+cx_start_turn :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	job.live.ready = true
+	for &m in job.live.msgs do m.taken = true
+	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images)
+}
+
+// turn/start, or turn/steer into the turn that is running.
+@(private = "file")
+cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
+	r := job.codex
+	steer := method == "turn/steer"
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	if steer {
+		strings.write_string(&sb, `,"expectedTurnId":`)
+		json_write_str(&sb, r.turn_id)
+	}
+	strings.write_string(&sb, `,"input":[{"type":"text","text":`)
+	json_write_str(&sb, text)
+	strings.write_byte(&sb, '}')
+	rest := images
+	for p in strings.split_lines_iterator(&rest) {
+		if len(p) == 0 do continue
+		strings.write_string(&sb, `,{"type":"localImage","path":`)
+		json_write_str(&sb, p)
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, ']')
+	if !steer && len(r.effort) > 0 {
+		strings.write_string(&sb, `,"effort":`)
+		json_write_str(&sb, r.effort)
+	}
+	if !steer && len(r.model) > 0 {
+		strings.write_string(&sb, `,"model":`)
+		json_write_str(&sb, r.model)
+	}
+	strings.write_byte(&sb, '}')
+	id := cx_request(job, method, strings.to_string(sb))
+	if job.stdin_fd <= 0 do return false
+	if steer {
+		append(&r.steer_ids, id)
+	} else {
+		r.phase = .Turn
+		r.turn_open = true
+		r.turn_req_id = id
+	}
+	return true
+}
+
+// ── Messages into the running process (live_turns.odin) ──────────────────────
+
+codex_server_takes_input :: proc(job: ^Daemon_Job) -> bool {
+	return job.codex != nil && job.codex.phase == .Turn && (!job.codex.turn_open || len(job.codex.turn_id) > 0)
+}
+
+codex_server_live_send :: proc(job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bool {
+	r := job.codex
+	if r.turn_open && len(r.turn_id) > 0 {
+		m.key = strings.clone("steer")
+		return cx_send_input(job, "turn/steer", m.text, m.images)
+	}
+	if busy do return false // between turns: the message before this one is starting it
+	return cx_live_start(job, m)
+}
+
+@(private = "file")
+cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
+	cx_set(&m.key, "start")
+	cx_set(&job.codex.model, m.model == "codex" ? "" : m.model)
+	cx_set(&job.codex.effort, effort_wire(m.effort))
+	return cx_send_input(job, "turn/start", m.text, m.images)
+}
+
+// Messages the ended turn never read start the next one.
+@(private = "file")
+cx_resend_unread :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	r.resend_at_ms = 0
+	for &m in job.live.msgs {
+		if m.taken do continue
+		if !cx_live_start(job, &m) do return
+		return
+	}
+}
+
+// What belongs to one reply (live_point_at).
+codex_server_new_turn :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	if r == nil do return
+	cx_set(&r.error, "")
+	r.completed, r.denied = false, false
+	cx_end_thought(r)
+}
+
+codex_server_close :: proc(job: ^Daemon_Job) {
+	if job.codex != nil do cx_close(job)
+}
+
+// A subagent is its own thread in the same server: its turns say whether it runs.
+@(private = "file")
+cx_on_child :: proc(job: ^Daemon_Job, tid, method: string, params: json.Object) {
+	set := &job.live.children
+	switch method {
+	case "turn/started": live_set_add(set, tid)
+	case "turn/completed", "thread/closed", "thread/archived": live_set_remove(set, tid)
+	case "thread/status/changed":
+		st, _ := cx_obj(params, "status")
+		if json_obj_str(st, "type", "") == "active" do live_set_add(set, tid)
+		else do live_set_remove(set, tid)
+	case:
+		return
+	}
+	job.live.idle_ms = 0
+}
+
+@(private = "file")
+cx_close :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	if r.phase == .Closing do return
+	r.phase = .Closing
+	r.close_at_ms = cx_now_ms()
+	ask_job_close_stdin(job)
+}
+
+@(private = "file")
+cx_fail :: proc(job: ^Daemon_Job, msg: string) {
+	r := job.codex
+	if len(r.error) == 0 do r.error = strings.clone(msg)
+	cx_close(job)
+}
+
+@(private = "file")
+cx_error_text :: proc(eo: json.Object) -> string {
+	msg := strings.trim_space(json_obj_str(eo, "message", ""))
+	low := strings.to_lower(msg, context.temp_allocator)
+	if strings.contains(low, "not logged in") || strings.contains(low, "unauthorized") || strings.contains(low, "sign in") {
+		return "Sign in to Codex in its own CLI first (codex login), then send again."
+	}
+	return len(msg) > 0 ? msg : "Codex returned an error"
+}
+
+@(private = "file")
+cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object) -> bool {
+	r := job.codex
+	t, _ := cx_obj(res, "thread")
+	id := json_obj_str(t, "id", "")
+	if len(id) == 0 do return false
+	cx_set(&r.thread_id, id)
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do thread_set_provider_sid(&d.state.threads[tidx], .Codex, id)
+	return true
+}
+
+@(private = "file")
+cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) {
+	r := job.codex
+	eo, is_err := cx_obj(obj, "error")
+	res, _ := cx_obj(obj, "result")
+	switch {
+	case id == r.init_id && r.phase == .Init:
+		if is_err {
+			cx_fail(job, cx_error_text(eo))
+			return
+		}
+		_ = cx_send(job, `{"jsonrpc":"2.0","method":"initialized"}`)
+		if len(r.load_sid) > 0 {
+			r.phase = .Resume
+			r.thread_req_id = cx_request(job, "thread/resume", cx_thread_params(r, true))
+		} else {
+			cx_start_thread(job)
+		}
+	case id == r.thread_req_id && r.phase == .Resume:
+		// The saved thread is gone: a new one, with the recent turns as context.
+		if is_err || !cx_adopt_thread(d, job, res) {
+			cx_start_thread(job)
+			return
+		}
+		cx_start_turn(job)
+	case id == r.thread_req_id && r.phase == .Start:
+		if is_err {
+			cx_fail(job, cx_error_text(eo))
+			return
+		}
+		if !cx_adopt_thread(d, job, res) {
+			cx_fail(job, "Codex did not start a thread.")
+			return
+		}
+		cx_start_turn(job)
+	case id == r.turn_req_id && r.phase == .Turn:
+		if is_err {
+			live_take_all(d, job) // the error is this message's
+			cx_note_error(d, job, cx_error_text(eo), false)
+			r.completed = true
+			r.turn_open = false
+			cx_close(job)
+			return
+		}
+		if t, ok := cx_obj(res, "turn"); ok do if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.turn_id, tid)
+	case:
+		for s, i in r.steer_ids {
+			if s != id do continue
+			ordered_remove(&r.steer_ids, i)
+			if is_err && r.phase == .Turn do r.resend_at_ms = cx_now_ms() // the turn had just ended
+			break
+		}
+	}
+}
+
+// One line from app-server. Anything that is not a JSON-RPC object is ignored.
+codex_server_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
+	r := job.codex
+	if r == nil do return
+	trimmed := strings.trim_space(line)
+	if len(trimmed) < 2 || trimmed[0] != '{' do return
+	val, err := json.parse(transmute([]u8)trimmed, allocator = context.temp_allocator)
+	if err != .None do return
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return
+	method := json_obj_str(obj, "method", "")
+	idv, has_id := obj["id"]
+	if len(method) == 0 {
+		if !has_id do return
+		id := -1
+		#partial switch x in idv {
+		case json.Integer: id = int(x)
+		case json.Float:   id = int(x)
+		}
+		if id >= 0 do cx_on_response(d, job, id, obj)
+		return
+	}
+	params, _ := cx_obj(obj, "params")
+	if has_id {
+		raw, ok := cx_raw_id(idv)
+		if !ok do return
+		cx_on_server_request(d, job, raw, method, params)
+		return
+	}
+	// Notifications of other threads (subagents) and of the resumed history are not this turn's.
+	if tid := json_obj_str(params, "threadId", ""); len(tid) > 0 && len(r.thread_id) > 0 && tid != r.thread_id {
+		cx_on_child(job, tid, method, params)
+		return
+	}
+	if r.phase == .Turn || r.phase == .Closing do cx_on_notification(d, job, method, params)
+}
+
+// ── Notifications ────────────────────────────────────────────────────────────
+
+@(private = "file")
+cx_clip :: proc(s: string, max_len: int) -> string {
+	tr := strings.trim_space(s)
+	if nl := strings.index_byte(tr, '\n'); nl >= 0 do tr = strings.trim_space(tr[:nl])
+	if len(tr) <= max_len do return tr
+	k := max_len
+	for k > 0 && (tr[k] & 0xC0) == 0x80 do k -= 1
+	return tr[:k]
+}
+
+@(private = "file")
+cx_short_path :: proc(path: string) -> string {
+	p := strings.trim_space(path)
+	last := strings.last_index_byte(p, '/')
+	if last < 0 do return p
+	if prev := strings.last_index_byte(p[:last], '/'); prev >= 0 && prev + 1 < len(p) do return p[prev + 1:]
+	return p[last + 1:]
+}
+
+// `/bin/zsh -lc 'git status'` -> `git status`: the command the model wrote.
+codex_server_unwrap_command :: proc(cmd: string) -> string {
+	c := strings.trim_space(cmd)
+	for flag in ([?]string{" -lc ", " -c "}) {
+		i := strings.index(c, flag)
+		if i <= 0 do continue
+		shell := c[:i]
+		if strings.contains_any(shell, " '\"") do continue
+		base := shell
+		if s := strings.last_index_byte(base, '/'); s >= 0 do base = base[s + 1:]
+		if base != "bash" && base != "zsh" && base != "sh" && base != "fish" do continue
+		inner := strings.trim_space(c[i + len(flag):])
+		if len(inner) >= 2 && (inner[0] == '\'' || inner[0] == '"') && inner[len(inner) - 1] == inner[0] {
+			inner = inner[1:len(inner) - 1]
+			if c[i + len(flag)] == '\'' {
+				out, _ := strings.replace_all(inner, `'\''`, "'", context.temp_allocator)
+				inner = out
+			}
+		}
+		return inner
+	}
+	return c
+}
+
+@(private = "file")
+cx_diff_counts :: proc(diff: string) -> (adds, dels: int) {
+	rest := diff
+	for l in strings.split_lines_iterator(&rest) {
+		if strings.has_prefix(l, "+++") || strings.has_prefix(l, "---") do continue
+		if strings.has_prefix(l, "+") do adds += 1
+		else if strings.has_prefix(l, "-") do dels += 1
+	}
+	return
+}
+
+@(private = "file")
+cx_mcp_server :: proc(name: string) -> string {
+	return name == CODEX_CUA_SERVER ? CUA_MCP_SERVER_NAME : name
+}
+
+// The step label for a tool-like item, worded like the other drivers ("" = not a step).
+@(private = "file")
+cx_item_label :: proc(it: ^Codex_Item, item: json.Object) -> string {
+	switch it.kind {
+	case "commandExecution":
+		if acts, ok := cx_arr(item, "commandActions"); ok && len(acts) == 1 {
+			if a, is_o := acts[0].(json.Object); is_o {
+				switch json_obj_str(a, "type", "") {
+				case "read":
+					if p := cx_short_path(json_obj_str(a, "path", json_obj_str(a, "name", ""))); len(p) > 0 do return fmt.tprintf("Read %s", p)
+				case "search":
+					if q := cx_clip(json_obj_str(a, "query", ""), 56); len(q) > 0 do return fmt.tprintf("Search %s", q)
+				case "listFiles":
+					if p := cx_short_path(json_obj_str(a, "path", "")); len(p) > 0 do return fmt.tprintf("List %s", p)
+				}
+			}
+		}
+		cmd := cx_clip(codex_server_unwrap_command(json_obj_str(item, "command", "")), 66)
+		return len(cmd) > 0 ? fmt.tprintf("Run %s", cmd) : "Run command"
+	case "fileChange":
+		changes, _ := cx_arr(item, "changes")
+		adds, dels, verb := 0, 0, "Edited"
+		path := ""
+		for cv in changes {
+			co := cv.(json.Object) or_continue
+			if len(path) == 0 do path = json_obj_str(co, "path", "")
+			a, dd := cx_diff_counts(json_obj_str(co, "diff", ""))
+			adds += a
+			dels += dd
+			if k, ok := cx_obj(co, "kind"); ok {
+				switch json_obj_str(k, "type", "") {
+				case "add":    verb = len(changes) == 1 ? "Wrote" : verb
+				case "delete": verb = len(changes) == 1 ? "Deleted" : verb
+				}
+			}
+		}
+		if len(changes) > 0 {
+			cx_set(&it.path, path)
+			it.adds, it.dels, it.files = adds, dels, len(changes)
+		}
+		if len(changes) > 1 do return fmt.tprintf("Edited %d files", len(changes))
+		if p := cx_short_path(it.path); len(p) > 0 do return fmt.tprintf("%s %s", verb, p)
+		return "Edited files"
+	case "mcpToolCall":
+		return mcp_tool_display(cx_mcp_server(json_obj_str(item, "server", "")), json_obj_str(item, "tool", ""))
+	case "webSearch":
+		if q := cx_clip(json_obj_str(item, "query", ""), 58); len(q) > 0 do return fmt.tprintf("Web search: %s", q)
+		return "Web search"
+	case "imageView":
+		if p := cx_short_path(json_obj_str(item, "path", "")); len(p) > 0 do return fmt.tprintf("Viewed %s", p)
+		return "Viewed an image"
+	case "dynamicToolCall":
+		return fmt.tprintf("Using %s", json_obj_str(item, "tool", "a tool"))
+	case "collabAgentToolCall":
+		return "Subagent task"
+	case "imageGeneration":
+		return "Generated an image"
+	case "contextCompaction":
+		return "Compacted context"
+	}
+	return ""
+}
+
+@(private = "file")
+cx_item_find :: proc(r: ^Codex_Run, id: string) -> ^Codex_Item {
+	for &it in r.items do if it.id == id do return &it
+	if len(r.items) >= CODEX_SERVER_MAX_ITEMS {
+		cx_item_destroy(&r.items[0])
+		ordered_remove(&r.items, 0)
+	}
+	append(&r.items, Codex_Item{id = strings.clone(id)})
+	return &r.items[len(r.items) - 1]
+}
+
+@(private = "file")
+cx_item_step :: proc(it: ^Codex_Item) -> string {
+	if it.denied do return fmt.tprintf("Denied: %s", it.base)
+	if it.failed do return fmt.tprintf("Failed: %s", it.base)
+	return it.base
+}
+
+@(private = "file")
+cx_turn_msg :: proc(d: ^Daemon, job: ^Daemon_Job) -> (^Store_Thread, ^Store_Message) {
+	tidx := store_find_thread(&d.state, job.thread_id)
+	if tidx < 0 do return nil, nil
+	th := &d.state.threads[tidx]
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return th, nil
+	return th, &th.messages[job.msg_idx]
+}
+
+@(private = "file")
+cx_show_item :: proc(d: ^Daemon, job: ^Daemon_Job, it: ^Codex_Item) {
+	th, msg := cx_turn_msg(d, job)
+	if msg == nil || len(it.base) == 0 do return
+	job.had_tool_steps = true
+	if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = it.id, label = cx_item_step(it)})
+}
+
+@(private = "file")
+cx_append_text :: proc(d: ^Daemon, job: ^Daemon_Job, txt: string) {
+	th, msg := cx_turn_msg(d, job)
+	if msg == nil || len(txt) == 0 do return
+	job.got_text_delta = true
+	delta := txt
+	if job.need_para_break && len(msg.text) > 0 && msg.text[len(msg.text) - 1] != '\n' && txt[0] != '\n' {
+		delta = fmt.tprintf("\n\n%s", txt)
+		job.turn_text_start = len(msg.text) + 2
+	} else if job.need_para_break {
+		job.turn_text_start = len(msg.text)
+	}
+	job.need_para_break = false
+	combined := strings.concatenate({msg.text, delta})
+	delete(msg.text)
+	msg.text = combined
+	daemon_broadcast_delta(d, th.id, job.msg_idx, delta)
+}
+
+@(private = "file")
+cx_end_thought :: proc(r: ^Codex_Run) {
+	r.thought_step = -1
+	clear(&r.thought)
+}
+
+@(private = "file")
+cx_thought_delta :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, txt: string) {
+	r := job.codex
+	th, msg := cx_turn_msg(d, job)
+	if msg == nil || len(txt) == 0 do return
+	if r.thought_item != item_id {
+		cx_set(&r.thought_item, item_id)
+		cx_end_thought(r)
+	}
+	if len(msg.text) > 0 do job.need_para_break = true
+	if r.thought_step >= 0 && len(r.thought) >= CODEX_SERVER_THOUGHT_LABEL * 2 do return // label is settled
+	append(&r.thought, ..transmute([]u8)txt)
+	s, _ := strings.remove_all(string(r.thought[:]), "**", context.temp_allocator)
+	label := cx_clip(s, CODEX_SERVER_THOUGHT_LABEL)
+	if len(label) == 0 do return
+	if r.thought_step >= 0 && r.thought_step < len(msg.steps) {
+		if msg.steps[r.thought_step] != label {
+			delete(msg.steps[r.thought_step])
+			msg.steps[r.thought_step] = strings.clone(label)
+			daemon_broadcast_replace_step(d, th.id, job.msg_idx, r.thought_step, label)
+		}
+	} else {
+		r.thought_step = len(msg.steps)
+		append(&msg.steps, strings.clone(label))
+		daemon_broadcast_step(d, th.id, job.msg_idx, label)
+	}
+}
+
+// The item in `exec --json` form, for the computer-use trace (cua_trace.odin).
+@(private = "file")
+cx_trace_item :: proc(job: ^Daemon_Job, it: ^Codex_Item, item: json.Object, completed: bool) {
+	kind := ""
+	switch it.kind {
+	case "commandExecution": kind = "command_execution"
+	case "mcpToolCall":      kind = "mcp_tool_call"
+	case "fileChange":       kind = "file_change"
+	case "webSearch":        kind = "web_search"
+	case:                    return
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, completed ? `{"type":"item.completed","item":{"id":` : `{"type":"item.started","item":{"id":`)
+	json_write_str(&sb, it.id)
+	fmt.sbprintf(&sb, `,"type":"%s","tool":`, kind)
+	json_write_str(&sb, json_obj_str(item, "tool", ""))
+	strings.write_string(&sb, "}}")
+	cua_turn_line(job, strings.to_string(sb))
+}
+
+@(private = "file")
+cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed: bool) {
+	r := job.codex
+	item, ok := cx_obj(params, "item")
+	if !ok do return
+	id := json_obj_str(item, "id", "")
+	kind := json_obj_str(item, "type", "")
+	if len(id) == 0 do return
+	switch kind {
+	case "userMessage":
+		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent
+		return
+	case "hookPrompt", "plan", "subAgentActivity", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+		return
+	case "reasoning":
+		if completed && r.thought_item == id do cx_end_thought(r)
+		return
+	case "agentMessage":
+		it := cx_item_find(r, id)
+		cx_set(&it.kind, kind)
+		if !completed {
+			_, msg := cx_turn_msg(d, job)
+			if msg != nil && len(msg.text) > 0 do job.need_para_break = true
+			return
+		}
+		if !it.streamed do cx_append_text(d, job, json_obj_str(item, "text", ""))
+		if json_obj_str(item, "delivery", "") == "async" {
+			if qs, has := cx_arr(item, "questions"); has && len(qs) > 0 {
+				cx_set(&r.ask_id, id)
+				cx_set(&r.ask_json, cx_marshal(qs, "[]"))
+			}
+		}
+		return
+	}
+	if r.thought_step >= 0 do cx_end_thought(r)
+	it := cx_item_find(r, id)
+	cx_set(&it.kind, kind)
+	if label := cx_item_label(it, item); len(label) > 0 do cx_set(&it.base, label)
+	switch json_obj_str(item, "status", "") {
+	case "failed":   it.failed = true
+	case "declined": it.denied = true
+	}
+	cx_show_item(d, job, it)
+	cx_trace_item(job, it, item, completed)
+}
+
+// An error the turn reports: a usage limit pauses the session (usage_limit.odin), anything else
+// becomes the turn's error line.
+@(private = "file")
+cx_note_error :: proc(d: ^Daemon, job: ^Daemon_Job, msg: string, is_limit: bool) {
+	r := job.codex
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"type":"error","message":`)
+	json_write_str(&sb, msg)
+	strings.write_byte(&sb, '}')
+	_ = limit_daemon_on_line(d, job, strings.to_string(sb))
+	if is_limit do job.limit.hit = true
+	if !job.limit.hit && len(r.error) == 0 && len(msg) > 0 do r.error = strings.clone(msg)
+}
+
+@(private = "file")
+cx_error_is_limit :: proc(eo: json.Object) -> bool {
+	v, has := eo["codexErrorInfo"]
+	if !has do return false
+	s, is_s := v.(json.String)
+	return is_s && (s == "usageLimitExceeded" || s == "rateLimitExceeded")
+}
+
+@(private = "file")
+cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params: json.Object) {
+	r := job.codex
+	switch method {
+	case "turn/started":
+		r.turn_open = true
+		_ = live_taken(d, job, "start")
+		if t, ok := cx_obj(params, "turn"); ok do if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.turn_id, tid)
+	case "item/agentMessage/delta":
+		it := cx_item_find(r, json_obj_str(params, "itemId", ""))
+		it.streamed = true
+		if r.thought_step >= 0 do cx_end_thought(r)
+		cx_append_text(d, job, json_obj_str(params, "delta", ""))
+	case "item/reasoning/summaryTextDelta":
+		cx_thought_delta(d, job, json_obj_str(params, "itemId", ""), json_obj_str(params, "delta", ""))
+	case "item/reasoning/summaryPartAdded":
+		cx_end_thought(r)
+	case "item/started":
+		cx_on_item(d, job, params, false)
+	case "item/completed":
+		cx_on_item(d, job, params, true)
+	case "turn/plan/updated":
+		th, msg := cx_turn_msg(d, job)
+		if th == nil do return
+		// The todos card reads Codex todo_list items (agent_events.odin).
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"type":"item.updated","item":{"id":"plan","type":"todo_list","items":[`)
+		steps, _ := cx_arr(params, "plan")
+		n := 0
+		for sv in steps {
+			so := sv.(json.Object) or_continue
+			if n > 0 do strings.write_byte(&sb, ',')
+			n += 1
+			strings.write_string(&sb, `{"text":`)
+			json_write_str(&sb, json_obj_str(so, "step", ""))
+			fmt.sbprintf(&sb, `,"completed":%v}}`, json_obj_str(so, "status", "") == "completed")
+		}
+		strings.write_string(&sb, "]}}")
+		agent_events_ingest_daemon(d, th.id, .Codex, strings.to_string(sb))
+		if msg != nil && (len(msg.steps) == 0 || msg.steps[len(msg.steps) - 1] != "Updated plan") {
+			append(&msg.steps, strings.clone("Updated plan"))
+			daemon_broadcast_step(d, th.id, job.msg_idx, "Updated plan")
+		}
+	case "thread/tokenUsage/updated":
+		th, _ := cx_turn_msg(d, job)
+		tu, ok := cx_obj(params, "tokenUsage")
+		if th == nil || !ok do return
+		last, _ := cx_obj(tu, "last")
+		used := json_obj_i64(last, "totalTokens", 0)
+		window := json_obj_i64(tu, "modelContextWindow", 0)
+		if used <= 0 do return
+		th.ctx_used_tokens = used
+		if window > 0 do th.ctx_window_tokens = window
+		if th.ctx_model != "codex" {
+			delete(th.ctx_model)
+			th.ctx_model = strings.clone("codex")
+		}
+		daemon_broadcast_context(d, th)
+	case "account/rateLimits/updated":
+		rl, ok := cx_obj(params, "rateLimits")
+		if !ok do return
+		// The limits display reads Codex's token_count rate_limits (limits.odin); a sparse update
+		// without a full window is left for the next probe.
+		tmp: Provider_Limits
+		if !limits_apply_codex_snapshot(&tmp, rl, diri_now_unix()) || tmp.count == 0 do return
+		daemon_broadcast_rate_limit_line(d, "codex", fmt.tprintf(`{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":%s}}}}`, cx_marshal(rl)))
+	case "error":
+		if json_obj_bool(params, "willRetry", false) do return
+		if eo, ok := cx_obj(params, "error"); ok do cx_note_error(d, job, strings.trim_space(json_obj_str(eo, "message", "")), cx_error_is_limit(eo))
+	case "turn/completed":
+		t, _ := cx_obj(params, "turn")
+		if tid := json_obj_str(t, "id", ""); len(tid) > 0 && len(r.turn_id) > 0 && tid != r.turn_id do return
+		r.completed = true
+		r.turn_open = false
+		if ms := json_obj_i64(t, "durationMs", 0); ms > 0 do job.duration_ms = ms
+		if json_obj_str(t, "status", "") == "failed" {
+			eo, _ := cx_obj(t, "error")
+			msg := strings.trim_space(json_obj_str(eo, "message", ""))
+			if len(msg) == 0 do msg = "Codex could not finish this turn."
+			cx_note_error(d, job, msg, cx_error_is_limit(eo))
+		}
+		switch {
+		case job.stopped_by_user || len(r.error) > 0 || job.limit.hit:
+			cx_close(job)
+		case live_unread(job) > 0:
+			// A steer that came too late for this turn. Its refusal sends it again at once.
+			if r.resend_at_ms == 0 do r.resend_at_ms = cx_now_ms() + (len(r.steer_ids) > 0 ? 2000 : 500)
+		case len(job.live.children) > 0:
+			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do cx_raise_async_question(&d.state.threads[tidx], job)
+			live_settle(d, job, true) // live_turns.odin: its subagents run on
+		case:
+			cx_close(job)
+		}
+	case "serverRequest/resolved":
+		// Codex settled a request on its own (the turn ended or moved on): drop its card.
+		raw, ok := cx_raw_id(params["requestId"] or_else nil)
+		if !ok do return
+		for &p, i in r.perms {
+			if p.rpc_id != raw do continue
+			if g_approval_hooks.withdraw != nil do g_approval_hooks.withdraw(d, job.thread_id, p.request_id)
+			cx_pending_destroy(&p)
+			ordered_remove(&r.perms, i)
+			return
+		}
+	}
+}
+
+// ── Approvals (approval_hook.odin) ───────────────────────────────────────────
+
+@(private = "file")
+cx_answer_line :: proc(kind: Codex_Ask_Kind, echo: string, allow, cancel: bool) -> string {
+	switch kind {
+	case .Command, .File_Change:
+		if cancel do return `{"decision":"cancel"}`
+		return allow ? `{"decision":"accept"}` : `{"decision":"decline"}`
+	case .Mcp:
+		if cancel do return `{"action":"cancel"}`
+		if !allow do return `{"action":"decline"}`
+		return fmt.tprintf(`{{"action":"accept","content":%s}}`, len(echo) > 0 ? echo : "{}")
+	case .Permissions:
+		if allow && len(echo) > 0 do return fmt.tprintf(`{{"permissions":%s,"scope":"turn"}}`, echo)
+		return `{"permissions":{},"scope":"turn"}`
+	}
+	return `{"decision":"cancel"}`
+}
+
+@(private = "file")
+cx_mark_denied :: proc(d: ^Daemon, job: ^Daemon_Job, item_id: string) {
+	r := job.codex
+	r.denied = true
+	if len(item_id) == 0 do return
+	for &it in r.items {
+		if it.id != item_id || it.denied do continue
+		it.denied = true
+		cx_show_item(d, job, &it)
+		return
+	}
+}
+
+Cx_Ask :: struct {
+	kind:       Codex_Ask_Kind,
+	item_id:    string,
+	echo:       string,
+	tool_kind:  string,
+	title:      string,
+	detail:     string,
+	reason:     string,
+	rule_tool:  string,
+	rule_input: string,
+	no_always:  bool,
+}
+
+@(private = "file")
+cx_ask :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, a: Cx_Ask) {
+	r := job.codex
+	r.perm_seq += 1
+	req_id := fmt.tprintf("codex-%d", r.perm_seq)
+	if g_approval_hooks.ask != nil {
+		opts := make([dynamic]Approval_Hook_Option, 0, 3, context.temp_allocator)
+		append(&opts, Approval_Hook_Option{id = "accept", label = "Allow once", choice = .Allow_Once})
+		if !a.no_always do append(&opts, Approval_Hook_Option{id = "always", label = "Always allow", choice = .Allow_Always})
+		append(&opts, Approval_Hook_Option{id = "decline", label = "Deny", choice = .Reject_Once})
+		req := Approval_Hook_Request{
+			thread_id = job.thread_id, request_id = req_id, provider = .Codex, agent = "Codex",
+			tool_kind = a.tool_kind, title = a.title, detail = a.detail, options = opts[:],
+			rule_tool = a.rule_tool, rule_input = a.rule_input, reason = a.reason, no_always = a.no_always,
+		}
+		if g_approval_hooks.ask(d, &req) {
+			append(&r.perms, Codex_Pending{rpc_id = strings.clone(raw_id), request_id = strings.clone(req_id), item_id = strings.clone(a.item_id), echo = strings.clone(a.echo), kind = a.kind})
+			return
+		}
+		if req.decided {
+			allow := req.choice == .Allow_Once || req.choice == .Allow_Always
+			if !allow do cx_mark_denied(d, job, a.item_id)
+			cx_reply(job, raw_id, cx_answer_line(a.kind, a.echo, allow, false))
+			return
+		}
+	}
+	// No approval UI took it (tests without hooks): allow once, as `exec` ran.
+	cx_reply(job, raw_id, cx_answer_line(a.kind, a.echo, true, false))
+}
+
+// The content an MCP form accepts with its defaults. ok=false: a required field has no default.
+@(private = "file")
+cx_form_content :: proc(schema: json.Object) -> (string, bool) {
+	props, _ := cx_obj(schema, "properties")
+	content := make(json.Object, len(props), context.temp_allocator)
+	for k, v in props {
+		f := v.(json.Object) or_continue
+		if dv, has := f["default"]; has {
+			if _, is_null := dv.(json.Null); !is_null do content[k] = dv
+		}
+	}
+	if req, ok := cx_arr(schema, "required"); ok {
+		for kv in req {
+			k := kv.(json.String) or_continue
+			if _, has := content[k]; !has do return "", false
+		}
+	}
+	return cx_marshal(content), true
+}
+
+@(private = "file")
+cx_on_server_request :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id, method: string, params: json.Object) {
+	r := job.codex
+	sb := strings.builder_make(context.temp_allocator)
+	switch method {
+	case "item/commandExecution/requestApproval":
+		item_id := json_obj_str(params, "itemId", "")
+		cmd := codex_server_unwrap_command(json_obj_str(params, "command", ""))
+		a := Cx_Ask{kind = .Command, item_id = item_id, tool_kind = "execute", reason = strings.trim_space(json_obj_str(params, "reason", ""))}
+		if len(cmd) == 0 {
+			nac, _ := cx_obj(params, "networkApprovalContext")
+			a.title, a.detail, a.rule_tool, a.no_always = "Reach the network", json_obj_str(nac, "host", ""), "Network", true
+		} else {
+			strings.write_string(&sb, `{"command":`)
+			json_write_str(&sb, cmd)
+			strings.write_byte(&sb, '}')
+			a.title, a.detail, a.rule_tool, a.rule_input = "Run a command", cmd, "Bash", strings.to_string(sb)
+			it := cx_item_find(r, item_id)
+			if len(it.kind) == 0 do cx_set(&it.kind, "commandExecution")
+			if len(it.base) == 0 do cx_set(&it.base, fmt.tprintf("Run %s", cx_clip(cmd, 66)))
+			cx_show_item(d, job, it)
+		}
+		cx_ask(d, job, raw_id, a)
+
+	case "item/fileChange/requestApproval":
+		item_id := json_obj_str(params, "itemId", "")
+		it := cx_item_find(r, item_id)
+		root := json_obj_str(params, "grantRoot", "")
+		a := Cx_Ask{kind = .File_Change, item_id = item_id, tool_kind = "edit", reason = strings.trim_space(json_obj_str(params, "reason", ""))}
+		switch {
+		case len(root) > 0:
+			a.title, a.detail, a.rule_tool, a.no_always = "Allow edits in a folder", root, "Edit", true
+		case it.files > 1:
+			a.title = fmt.tprintf("Edit %d files", it.files)
+			a.detail = fmt.tprintf("%s and %d more  +%d −%d", it.path, it.files - 1, it.adds, it.dels)
+		case:
+			base := it.path
+			if i := strings.last_index_byte(base, '/'); i >= 0 do base = base[i + 1:]
+			a.title = len(base) > 0 ? fmt.tprintf("Edit %s", base) : "Edit files"
+			a.detail = len(it.path) > 0 ? fmt.tprintf("%s  +%d −%d", it.path, it.adds, it.dels) : ""
+		}
+		if len(a.rule_tool) == 0 {
+			strings.write_string(&sb, `{"file_path":`)
+			json_write_str(&sb, it.path)
+			strings.write_byte(&sb, '}')
+			a.rule_tool, a.rule_input = "Edit", strings.to_string(sb)
+		}
+		cx_ask(d, job, raw_id, a)
+
+	case "mcpServer/elicitation/request":
+		if json_obj_str(params, "mode", "") == "url" {
+			// A sign-in page Diri cannot open for the server: cancelled, never a saved denial.
+			cx_reply(job, raw_id, `{"action":"cancel"}`)
+			return
+		}
+		schema, _ := cx_obj(params, "requestedSchema")
+		content, fillable := cx_form_content(schema)
+		if !fillable {
+			cx_reply(job, raw_id, `{"action":"cancel"}`)
+			return
+		}
+		meta, _ := cx_obj(params, "_meta")
+		server := cx_mcp_server(json_obj_str(params, "serverName", ""))
+		a := Cx_Ask{kind = .Mcp, echo = content, tool_kind = "other"}
+		if json_obj_str(meta, "codex_approval_kind", "") == "mcp_tool_call" {
+			tool := json_obj_str(meta, "tool_name", "")
+			args, _ := cx_obj(meta, "tool_params")
+			a.rule_tool = mcp_claude_name(server, tool)
+			a.rule_input = cx_marshal(args)
+			title, detail, _ := approval_describe(a.rule_tool, args, nil)
+			a.title, a.detail = title, detail
+		} else {
+			a.title = cx_clip(json_obj_str(params, "message", ""), 120)
+			a.detail = mcp_server_display(server)
+			a.rule_tool = mcp_claude_name(server, "form")
+			a.no_always = true
+		}
+		cx_ask(d, job, raw_id, a)
+
+	case "item/permissions/requestApproval":
+		perms, _ := cx_obj(params, "permissions")
+		parts := make([dynamic]string, 0, 4, context.temp_allocator)
+		if net, ok := cx_obj(perms, "network"); ok && json_obj_bool(net, "enabled", false) do append(&parts, "network access")
+		if fs, ok := cx_obj(perms, "fileSystem"); ok {
+			for key in ([2]string{"write", "read"}) {
+				paths, _ := cx_arr(fs, key)
+				for pv in paths do if p, is_s := pv.(json.String); is_s do append(&parts, fmt.tprintf("%s %s", key, p))
+			}
+		}
+		a := Cx_Ask{
+			kind = .Permissions, item_id = json_obj_str(params, "itemId", ""), echo = cx_marshal(perms), tool_kind = "other",
+			title = "Allow more access for this turn", detail = strings.join(parts[:], ", ", context.temp_allocator),
+			reason = strings.trim_space(json_obj_str(params, "reason", "")), rule_tool = "Permissions", no_always = true,
+		}
+		cx_ask(d, job, raw_id, a)
+
+	case "item/tool/requestUserInput":
+		cx_reply_error(job, raw_id, -32601, "Diri takes answers after the turn: use request_user_input_async.")
+
+	case:
+		cx_reply_error(job, raw_id, -32601, fmt.tprintf("Method not found: %s", method))
+	}
+}
+
+// The person's answer from the approval card. False when the request is not this driver's.
+codex_server_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice: Approval_Hook_Choice, note := "") -> bool {
+	ji := daemon_find_job(d, thread_id)
+	if ji < 0 || d.jobs[ji].codex == nil do return false
+	job := &d.jobs[ji]
+	r := job.codex
+	for &p, i in r.perms {
+		if p.request_id != request_id do continue
+		allow := choice == .Allow_Once || choice == .Allow_Always
+		if !allow do cx_mark_denied(d, job, p.item_id)
+		cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, allow, false))
+		// A denial's note goes into the running turn, as the person's next words.
+		if n := strings.trim_space(note); !allow && len(n) > 0 && len(r.turn_id) > 0 && r.phase == .Turn {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"threadId":`)
+			json_write_str(&sb, r.thread_id)
+			strings.write_string(&sb, `,"expectedTurnId":`)
+			json_write_str(&sb, r.turn_id)
+			strings.write_string(&sb, `,"input":[{"type":"text","text":`)
+			json_write_str(&sb, fmt.tprintf("The user denied this. Their note: %s", n))
+			strings.write_string(&sb, "}]}")
+			_ = cx_request(job, "turn/steer", strings.to_string(sb))
+		}
+		cx_pending_destroy(&p)
+		ordered_remove(&r.perms, i)
+		return true
+	}
+	return false
+}
+
+// Every open request ends without an answer: Codex is told "cancel", the card is dropped.
+codex_server_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	r := job.codex
+	if r == nil do return
+	for &p in r.perms {
+		cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, false, true))
+		if g_approval_hooks.withdraw != nil do g_approval_hooks.withdraw(d, job.thread_id, p.request_id)
+		cx_pending_destroy(&p)
+	}
+	clear(&r.perms)
+}
+
+// ── Stop, timers, exit ───────────────────────────────────────────────────────
+
+// Stop: interrupt the turn. False when there is no turn to interrupt (kill instead).
+codex_server_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
+	r := job.codex
+	if r == nil || r.phase != .Turn || len(r.turn_id) == 0 || !r.turn_open || job.stdin_fd <= 0 do return false
+	codex_server_job_withdraw(d, job)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"turnId":`)
+	json_write_str(&sb, r.turn_id)
+	strings.write_byte(&sb, '}')
+	_ = cx_request(job, "turn/interrupt", strings.to_string(sb))
+	if job.stdin_fd <= 0 do return false
+	r.cancel_at_ms = cx_now_ms()
+	return true
+}
+
+// Daemon loop: an interrupt or a closed turn the server does not finish in time is killed.
+codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	r := job.codex
+	if r == nil || job.exited || job.pid <= 0 || r.killed do return
+	now := cx_now_ms()
+	if r.resend_at_ms > 0 && now >= r.resend_at_ms && r.phase == .Turn && !r.turn_open {
+		if live_unread(job) > 0 do cx_resend_unread(job)
+		else do r.resend_at_ms = 0
+	}
+	late := (r.phase == .Closing && now - r.close_at_ms > CODEX_SERVER_CLOSE_GRACE_MS) ||
+		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > CODEX_SERVER_CANCEL_GRACE_MS)
+	if late {
+		r.killed = true
+		diri_proc_kill_group(job.pid)
+	}
+}
+
+// Before daemon_finish_job reads the exit status: a completed turn ended well even if the server
+// was killed after it; one that never got going says why.
+codex_server_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	r := job.codex
+	if r == nil do return
+	codex_server_job_withdraw(d, job)
+	tidx := store_find_thread(&d.state, job.thread_id)
+	if tidx < 0 do return
+	th := &d.state.threads[tidx]
+	if job.stopped_by_user {
+		job.exit_code = 0
+		return
+	}
+	if job.limit.hit {
+		if job.exit_code == 0 do job.exit_code = 1
+		return // usage_limit.odin pauses the session; not an error
+	}
+	msg := ""
+	switch {
+	case len(r.error) > 0:
+		msg = r.error
+	case r.completed:
+		job.exit_code = 0
+		cx_raise_async_question(th, job)
+		// A refused call and nothing said after it: not a silent success. A denial the person
+		// made on the card already shows in history.
+		if r.denied && job.msg_idx >= 0 && job.msg_idx < len(th.messages) && len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 && len(th.last_error) == 0 {
+			shown := false
+			for &a in th.messages[job.msg_idx].asked do if a.denied do shown = true
+			if !shown do th.last_error = strings.clone(tool_denied_line("Codex"))
+		}
+		return
+	case job.exit_code == 127:
+		msg = "Install the Codex CLI (npm install -g @openai/codex) to chat with Codex."
+	case len(strings.trim_space(string(job.err_buf[:]))) == 0:
+		msg = "Codex stopped before it answered."
+	}
+	if len(msg) > 0 && len(th.last_error) == 0 {
+		delete(th.last_error)
+		th.last_error = strings.clone(msg)
+	}
+	if job.exit_code == 0 do job.exit_code = 1
+}
+
+// A request_user_input_async question becomes the thread's pending question (ask_user.odin); its
+// answer is the next turn.
+@(private = "file")
+cx_raise_async_question :: proc(th: ^Store_Thread, job: ^Daemon_Job) {
+	r := job.codex
+	if len(r.ask_id) == 0 || len(r.ask_json) == 0 do return
+	v, err := json.parse(transmute([]u8)r.ask_json, allocator = context.temp_allocator)
+	if err != .None do return
+	arr, ok := v.(json.Array)
+	if !ok do return
+	qs := ask_questions_from_json(arr)
+	if len(qs) == 0 {
+		delete(qs)
+		return
+	}
+	pending_ask_destroy(&th.pending_ask)
+	th.pending_ask = Pending_Ask{id = strings.clone(r.ask_id), provider = strings.clone("codex"), msg_idx = job.msg_idx, questions = qs}
+}
+
+// ── Daemon upgrade handoff (daemon_handoff.odin) ─────────────────────────────
+
+codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
+	r := j.codex
+	if r == nil do return
+	fmt.sbprintf(sb, `,"codex_server":{{"phase":%d,"next_id":%d,"init_id":%d,"thread_req_id":%d,"turn_req_id":%d,"mode":%d`, int(r.phase), r.next_id, r.init_id, r.thread_req_id, r.turn_req_id, int(r.mode))
+	fmt.sbprintf(sb, `,"use_fresh":%v,"completed":%v,"killed":%v,"denied":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.use_fresh, r.completed, r.killed, r.denied, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
+	fmt.sbprintf(sb, `,"turn_open":%v`, r.turn_open)
+	kv := [?][2]string{
+		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
+		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
+		{"ask_id", r.ask_id}, {"ask_json", r.ask_json},
+	}
+	for p in kv {
+		fmt.sbprintf(sb, `,"%s":`, p[0])
+		json_write_str(sb, p[1])
+	}
+	strings.write_string(sb, `,"items":[`)
+	for &it, i in r.items {
+		if i > 0 do strings.write_byte(sb, ',')
+		strings.write_string(sb, `{"id":`)
+		json_write_str(sb, it.id)
+		strings.write_string(sb, `,"kind":`)
+		json_write_str(sb, it.kind)
+		strings.write_string(sb, `,"base":`)
+		json_write_str(sb, it.base)
+		strings.write_string(sb, `,"path":`)
+		json_write_str(sb, it.path)
+		fmt.sbprintf(sb, `,"adds":%d,"dels":%d,"files":%d,"streamed":%v,"failed":%v,"denied":%v}}`, it.adds, it.dels, it.files, it.streamed, it.failed, it.denied)
+	}
+	strings.write_string(sb, `],"perms":[`)
+	for &p, i in r.perms {
+		if i > 0 do strings.write_byte(sb, ',')
+		strings.write_string(sb, `{"rpc_id":`)
+		json_write_str(sb, p.rpc_id)
+		strings.write_string(sb, `,"request_id":`)
+		json_write_str(sb, p.request_id)
+		strings.write_string(sb, `,"item_id":`)
+		json_write_str(sb, p.item_id)
+		strings.write_string(sb, `,"echo":`)
+		json_write_str(sb, p.echo)
+		fmt.sbprintf(sb, `,"kind":%d}}`, int(p.kind))
+	}
+	strings.write_string(sb, "]}")
+}
+
+codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
+	a, ok := cx_obj(o, "codex_server")
+	if !ok do return
+	r := new(Codex_Run)
+	j.codex = r
+	r.thought_step = -1
+	r.phase = Codex_Phase(clamp(json_obj_int(a, "phase", 0), 0, int(max(Codex_Phase))))
+	r.mode = Perm_Mode(clamp(json_obj_int(a, "mode", 0), 0, int(max(Perm_Mode))))
+	r.next_id = json_obj_int(a, "next_id", 0)
+	r.init_id = json_obj_int(a, "init_id", 0)
+	r.thread_req_id = json_obj_int(a, "thread_req_id", 0)
+	r.turn_req_id = json_obj_int(a, "turn_req_id", 0)
+	r.use_fresh = json_obj_bool(a, "use_fresh", false)
+	r.completed = json_obj_bool(a, "completed", false)
+	r.killed = json_obj_bool(a, "killed", false)
+	r.denied = json_obj_bool(a, "denied", false)
+	r.turn_open = json_obj_bool(a, "turn_open", r.phase == .Turn && !r.completed)
+	if r.phase == .Turn && !r.turn_open do r.resend_at_ms = cx_now_ms() + 2000 // in case a steer's refusal was on its way
+	r.cancel_at_ms = json_obj_i64(a, "cancel_at", 0)
+	r.close_at_ms = json_obj_i64(a, "close_at", 0)
+	r.perm_seq = json_obj_int(a, "perm_seq", 0)
+	str :: proc(a: json.Object, k: string) -> string { return strings.clone(json_obj_str(a, k, "")) }
+	r.thread_id = str(a, "thread_id"); r.turn_id = str(a, "turn_id"); r.load_sid = str(a, "load_sid")
+	r.cwd = str(a, "cwd"); r.model = str(a, "model"); r.effort = str(a, "effort"); r.prompt = str(a, "prompt")
+	r.fresh_prompt = str(a, "fresh_prompt"); r.images = str(a, "images"); r.error = str(a, "error")
+	r.ask_id = str(a, "ask_id"); r.ask_json = str(a, "ask_json")
+	if iv, has := cx_arr(a, "items"); has {
+		for v in iv {
+			io := v.(json.Object) or_continue
+			append(&r.items, Codex_Item{
+				id = str(io, "id"), kind = str(io, "kind"), base = str(io, "base"), path = str(io, "path"),
+				adds = json_obj_int(io, "adds", 0), dels = json_obj_int(io, "dels", 0), files = json_obj_int(io, "files", 0),
+				streamed = json_obj_bool(io, "streamed", false), failed = json_obj_bool(io, "failed", false), denied = json_obj_bool(io, "denied", false),
+			})
+		}
+	}
+	if pv, has := cx_arr(a, "perms"); has {
+		for v in pv {
+			po := v.(json.Object) or_continue
+			append(&r.perms, Codex_Pending{
+				rpc_id = str(po, "rpc_id"), request_id = str(po, "request_id"), item_id = str(po, "item_id"), echo = str(po, "echo"),
+				kind = Codex_Ask_Kind(clamp(json_obj_int(po, "kind", 0), 0, int(max(Codex_Ask_Kind)))),
+			})
+		}
+	}
+}

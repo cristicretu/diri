@@ -1,0 +1,462 @@
+package diri
+
+// New-session drafts: the ⌘T view as a sidebar row ("New session") at the top of its project folder.
+//
+// A draft is client-side only (no daemon thread). Every entry point (⌘T, ⌘N, the sidebar New row, a
+// project's '+', ⌘P, the command palette, a launcher's Chat item) goes through start_new_chat_home, which
+// stashes the draft being left and enters this project's draft: the existing one (its composer text,
+// model, branch / worktree choice restored), the project's ⌘D draft pane if it has one, or a new one.
+// So there is at most one draft per project.
+//
+// The first send / terminal / note / browser started from a draft marks it pending; as soon as the new
+// session is selected the draft row is dropped in that same frame. New sessions land at the top of their
+// project folder, exactly where the draft row was, and the selection moves with them.
+//
+// Drafts persist in ~/.diri-odin/layout.json ("drafts": [{"project","text","model","wt","branch"}]).
+// Cost: per frame, one pass over the used drafts (path compare) and a byte compare of the composer.
+
+import "core:encoding/json"
+import "core:strings"
+
+MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (72 KB each, only touched when used)
+HOME_DRAFT_TEXT :: FIELD_CAP + 8192 // typed text plus quotes as markdown (composer_quotes.odin)
+
+Home_Draft :: struct {
+	used:       bool,
+	pending:    bool, // sent / launched: dropped once the session it started is selected
+	group:      int,  // -1 = no project
+	path_buf:   [256]u8,
+	path_len:   int,
+	text_buf:   [HOME_DRAFT_TEXT]u8,
+	text_len:   int,
+	model_buf:  [96]u8,
+	model_len:  int,
+	worktree:   bool,
+	branch_buf: [96]u8,
+	branch_len: int,
+}
+
+Home_Drafts :: struct {
+	d:    [MAX_HOME_DRAFTS]Home_Draft,
+	cur1: int, // draft bound to the plain ⌘T view, + 1 (0 = none)
+	rev:  u32, // bumped on any change (layout.json signature)
+	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
+	gone_c0: int,        // closed sessions on the undo stack then
+}
+
+// ── Lookup ──────────────────────────────────────────────────────────────────
+
+@(private = "file")
+hd_group_path :: proc(app: ^App_State, g: int) -> string {
+	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
+	return strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/")
+}
+
+hd_text :: proc(d: ^Home_Draft) -> string {return string(d.text_buf[:d.text_len])}
+
+// The plain ⌘T view (not a ⌘D draft pane).
+hd_on_home :: proc(app: ^App_State) -> bool {
+	return (app.active_agent < 0 || app.active_agent >= app.agent_count) && app.split_home_draft == 0
+}
+
+home_draft_find :: proc(app: ^App_State, group: int) -> int {
+	for i in 0 ..< MAX_HOME_DRAFTS {
+		if app.home_drafts.d[i].used && app.home_drafts.d[i].group == group do return i
+	}
+	return -1
+}
+
+home_draft_count :: proc(app: ^App_State) -> int {
+	n := 0
+	for i in 0 ..< MAX_HOME_DRAFTS do if app.home_drafts.d[i].used do n += 1
+	return n
+}
+
+hd_current :: proc(app: ^App_State) -> int {
+	i := app.home_drafts.cur1 - 1
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return -1
+	return i
+}
+
+// Selected = it is what the workspace shows.
+home_draft_selected :: proc(app: ^App_State, i: int) -> bool {
+	return hd_on_home(app) && hd_current(app) == i
+}
+
+// Group indices move when projects are reordered: re-resolve by path. False = its project is gone.
+@(private = "file")
+hd_resolve :: proc(app: ^App_State, d: ^Home_Draft) -> bool {
+	if d.group < 0 do return true
+	want := string(d.path_buf[:d.path_len])
+	if d.group < app.group_count && (d.path_len == 0 || hd_group_path(app, d.group) == want) do return true
+	if d.path_len == 0 do return false
+	for gi in 0 ..< app.group_count {
+		if hd_group_path(app, gi) == want {
+			d.group = gi
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+hd_set_group :: proc(app: ^App_State, d: ^Home_Draft, g: int) {
+	d.group = g
+	ws_set(d.path_buf[:], &d.path_len, hd_group_path(app, g))
+}
+
+@(private = "file")
+hd_alloc :: proc(app: ^App_State, g: int) -> int {
+	for i in 0 ..< MAX_HOME_DRAFTS {
+		d := &app.home_drafts.d[i]
+		if d.used do continue
+		d^ = Home_Draft{used = true}
+		hd_set_group(app, d, g)
+		app.home_drafts.rev += 1
+		return i
+	}
+	return -1
+}
+
+home_draft_remove :: proc(app: ^App_State, i: int) {
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	app.home_drafts.d[i] = {}
+	if app.home_drafts.cur1 == i + 1 do app.home_drafts.cur1 = 0
+	app.home_drafts.rev += 1
+}
+
+// ── Composer <-> draft ──────────────────────────────────────────────────────
+
+// Copies the composer, model and checkout choice into draft `i` (only what changed).
+@(private = "file")
+hd_store :: proc(app: ^App_State, i: int) {
+	d := &app.home_drafts.d[i]
+	txt := composer_quotes_compose(field_str(&app.composer_field)) // no copy without quotes
+	if len(txt) > HOME_DRAFT_TEXT do txt = txt[:HOME_DRAFT_TEXT]
+	if txt != hd_text(d) {
+		d.text_len = copy(d.text_buf[:], txt)
+		app.home_drafts.rev += 1
+	}
+	mid := model_selected_id()
+	if mid != string(d.model_buf[:d.model_len]) {
+		ws_set(d.model_buf[:], &d.model_len, mid)
+		app.home_drafts.rev += 1
+	}
+	// The checkout pill describes the project it last loaded; only record it for this draft's project.
+	c := &app.checkout
+	if d.group >= 0 && c.loaded_path_len > 0 && string(c.loaded_path_buf[:c.loaded_path_len]) == hd_group_path(app, d.group) {
+		wt := c.mode == .New_Worktree
+		br := c.selected_branch_len > 0 ? string(c.selected_branch_buf[:c.selected_branch_len]) : ""
+		if wt != d.worktree || br != string(d.branch_buf[:d.branch_len]) {
+			d.worktree = wt
+			ws_set(d.branch_buf[:], &d.branch_len, br)
+			app.home_drafts.rev += 1
+		}
+	}
+}
+
+// Loads draft `i` into the composer, model picker and checkout pill.
+@(private = "file")
+hd_apply :: proc(app: ^App_State, i: int) {
+	d := &app.home_drafts.d[i]
+	field_clear(&app.composer_field)
+	if d.text_len > 0 do _ = field_append_text(&app.composer_field, hd_text(d), true)
+	composer_quotes_absorb(app)
+	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
+	if p := hd_group_path(app, d.group); len(p) > 0 {
+		checkout_sync_for_path(&app.checkout, p)
+		app.checkout.mode = d.worktree ? .New_Worktree : .Local
+		if d.branch_len > 0 do checkout_set_selected_branch(&app.checkout, string(d.branch_buf[:d.branch_len]))
+	}
+}
+
+// Drafts whose project is gone, and pending drafts whose session is now shown, are dropped.
+@(private = "file")
+hd_reap :: proc(app: ^App_State) {
+	for i in 0 ..< MAX_HOME_DRAFTS {
+		d := &app.home_drafts.d[i]
+		if !d.used do continue
+		if !hd_resolve(app, d) || (d.pending && !hd_on_home(app)) do home_draft_remove(app, i)
+	}
+}
+
+// The ⌘T view moved to another project (project pill): the draft follows unless that project already
+// has one, in which case the non-empty draft wins and an empty one is dropped.
+@(private = "file")
+hd_rehome :: proc(app: ^App_State, i: int) {
+	g := app.new_chat_group
+	other := home_draft_find(app, g)
+	d := &app.home_drafts.d[i]
+	if other < 0 || app.home_drafts.d[other].text_len == 0 {
+		if other >= 0 do home_draft_remove(app, other)
+		hd_set_group(app, d, g)
+		app.home_drafts.rev += 1
+		return
+	}
+	if d.text_len == 0 && app.composer_field.len == 0 do home_draft_remove(app, i)
+	app.home_drafts.cur1 = other + 1
+	hd_apply(app, other)
+}
+
+// ── Entry points (main.odin call sites) ─────────────────────────────────────
+
+// Once per frame, before the sidebar is laid out.
+home_draft_frame_sync :: proc(app: ^App_State) {
+	hd_reap(app)
+	if !hd_on_home(app) {
+		app.home_drafts.cur1 = 0
+		return
+	}
+	i := hd_current(app)
+	if i < 0 do return
+	d := &app.home_drafts.d[i]
+	if d.group != app.new_chat_group {
+		hd_rehome(app, i)
+		i = hd_current(app)
+		if i < 0 do return
+		d = &app.home_drafts.d[i]
+	}
+	if d.pending {
+		if app.composer_field.len == 0 do return // sent: keep showing what was sent until it lands
+		d.pending = false
+	}
+	hd_store(app, i)
+}
+
+// start_new_chat_home, before it changes anything: keep what the current draft holds.
+home_draft_stash :: proc(app: ^App_State) {
+	hd_reap(app)
+	defer composer_quotes_clear() // the caller clears the composer text next
+	if !hd_on_home(app) do return
+	if i := hd_current(app); i >= 0 && !app.home_drafts.d[i].pending do hd_store(app, i)
+}
+
+// Leaving the ⌘T view for a session: the typed text stays with the draft, not the session's composer.
+home_draft_leave :: proc(app: ^App_State) {
+	if !hd_on_home(app) do return
+	i := hd_current(app)
+	if i < 0 do return
+	if !app.home_drafts.d[i].pending do hd_store(app, i)
+	app.home_drafts.cur1 = 0
+	field_clear(&app.composer_field)
+	composer_quotes_clear()
+}
+
+// start_new_chat_home, after new_chat_group is resolved: enter this project's single draft.
+home_draft_enter :: proc(app: ^App_State) {
+	g := app.new_chat_group
+	i := home_draft_find(app, g)
+	if i >= 0 && app.home_drafts.d[i].pending {
+		home_draft_remove(app, i) // already sent: it is becoming its session; start a fresh one
+		i = -1
+	}
+	if i < 0 {
+		// The project's draft is a ⌘D pane: focus that pane.
+		for s in 0 ..< MAX_SPLITS {
+			sp := &app.splits[s]
+			if !sp.active do continue
+			for p in 0 ..< sp.pane_count {
+				if split_is_draft(sp, p) && sp.draft_group[p] == g {
+					split_focus_draft(app, s, p)
+					return
+				}
+			}
+		}
+		i = hd_alloc(app, g)
+		if i < 0 do return
+		hd_store(app, i)
+	} else {
+		hd_apply(app, i)
+	}
+	app.home_drafts.cur1 = i + 1
+}
+
+// A send, terminal, note or browser is starting from the ⌘T view: the draft becomes that session.
+home_draft_note_start :: proc(app: ^App_State) {
+	if !hd_on_home(app) do return
+	i := hd_current(app)
+	if i < 0 do return
+	hd_store(app, i)
+	app.home_drafts.d[i].pending = true
+}
+
+// Sidebar row click.
+home_draft_select :: proc(app: ^App_State, i: int) {
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	if home_draft_selected(app, i) {
+		app.beh.focused_id = ID_COMPOSER_INPUT
+		return
+	}
+	start_new_chat_home(app, app.home_drafts.d[i].group)
+}
+
+// Sidebar ✕, ⌘W, middle-click: drop the draft; if it was on screen, go back to the previous session.
+home_draft_discard :: proc(app: ^App_State, i: int) {
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	shown := home_draft_selected(app, i)
+	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
+		app.home_drafts.gone = app.home_drafts.d[i]
+		app.home_drafts.gone_c0 = app.undo_closed_count
+	}
+	home_draft_remove(app, i)
+	if !shown do return
+	field_clear(&app.composer_field)
+	composer_quotes_clear()
+	next := sbc_next(app, nil) // sidebar_close.odin
+	sbc_land(app, &next)
+}
+
+// ⌘Z / ⇧⌘T: the draft discarded last comes back, unless a session was closed after it or its project
+// has a new draft with text.
+home_draft_undo :: proc(app: ^App_State) -> bool {
+	h := &app.home_drafts
+	if !h.gone.used || app.undo_closed_count > h.gone_c0 do return false
+	back := h.gone
+	h.gone.used = false
+	if !hd_resolve(app, &back) do return false
+	home_draft_stash(app)
+	if hd_on_home(app) do field_clear(&app.composer_field)
+	h.cur1 = 0
+	i := home_draft_find(app, back.group)
+	if i >= 0 && h.d[i].text_len > 0 do return false
+	if i < 0 do i = hd_alloc(app, back.group)
+	if i < 0 do return false
+	back.pending = false
+	h.d[i] = back
+	h.rev += 1
+	start_new_chat_home(app, back.group)
+	return true
+}
+
+// ── Sidebar rows (sidebar_g.odin layout, main.odin draw / click) ────────────
+
+// Does project `grp`'s folder need to show for its draft alone?
+home_draft_shows_folder :: proc(app: ^App_State, grp: int) -> bool {
+	return app.sbg.scope == 0 && home_draft_find(app, grp) >= 0
+}
+
+// Emits the draft row of `grp` (-1 = no project) at `y`. Returns the new y.
+home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collapsed: bool, x, w, y, row_h, row_step: f32) -> f32 {
+	i := home_draft_find(app, grp)
+	if i < 0 || sg.row_count >= len(sg.rows) do return y
+	d := &app.home_drafts.d[i]
+	if d.pending && !hd_on_home(app) do return y // already became its session this frame
+	if grp >= 0 && app.sbg.scope != 0 && app.sbg.scope != grp + 1 do return y
+	if grp < 0 && app.sbg.scope != 0 do return y
+	if collapsed && !home_draft_selected(app, i) do return y
+	ri := sg.row_count
+	rr := Rect{x, y, w, row_h}
+	sg.rows[ri] = Sidebar_Hit_Row{.Draft, i, -1, rr}
+	sg.row_close_r[ri] = Rect{rr.x + rr.w - 8 - 22, rr.y + (rr.h - 22) * 0.5, 22, 22}
+	sg.sbg.meta[ri] = Sbg_Row_Meta{section = grp < 0 ? .Ungrouped : .Active, in_folder = grp >= 0}
+	sg.sbg.act_r[ri] = {}
+	sg.row_count += 1
+	return y + row_step
+}
+
+// Draft row label: the composer's first line, else "Untitled".
+home_draft_label :: proc(app: ^App_State, i: int) -> string {
+	d := &app.home_drafts.d[i]
+	s := strings.trim_space(user_bubble_body(hd_text(d))) // typed text, not its quotes
+	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
+	return len(s) > 0 ? s : tr(app.locale, .Draft_Untitled)
+}
+
+home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
+	row := sg.rows[ri]
+	i := row.agent_idx
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	g := app.home_drafts.d[i].group
+	if is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx do return
+	rr := row.r
+	if g >= 0 && g < app.group_count do rr.y += app.groups[g].y_off_sp.value
+	if rr.y + rr.h < vp_top || rr.y > vp_bot do return
+	sel := home_draft_selected(app, i)
+	hov := !blocked && !is_floating && rect_contains(rr, mx, my)
+	if sel do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
+	mid := rr.y + rr.h * 0.5
+	// An entry, not a button: the chosen model's logo, faded because nothing has been sent yet.
+	d := &app.home_drafts.d[i]
+	lid := sel ? model_current(app).logo_id : model_spec_by_id(string(d.model_buf[:d.model_len])).logo_id
+	logo_col := agent_logo_tint(lid, th)
+	logo_col[3] *= 0.45
+	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
+	typed := d.text_len > 0
+	tcol := typed ? th.text : th.text_muted
+	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
+	tx := rr.x + 32
+	draw_text_ellipsized(dl, home_draft_label(app, i), tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
+	if hov {
+		cr := sg.row_close_r[ri]
+		cr.y = rr.y + (rr.h - cr.h) * 0.5
+		ch := rect_contains(cr, mx, my)
+		if ch do draw_rect(dl, cr, th.hover_fill, 6.0)
+		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, ch ? th.text : th.text_secondary)
+		tip_hov(ch, cr, tr(app.locale, .Tip_Discard_Draft), "", i)
+	} else {
+		col := th.text_muted
+		col[3] *= 0.8
+		draw_text_right(dl, tr(app.locale, .Draft_Label), rr, 14, sm.cap_pt - 1.0, col, .Regular)
+	}
+}
+
+home_draft_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int, x, y: f32) {
+	i := sg.rows[ri].agent_idx
+	if rect_contains(sg.row_close_r[ri], x, y) {
+		sbc_close_draft(app, i)
+	} else {
+		home_draft_select(app, i)
+	}
+}
+
+// ── layout.json ─────────────────────────────────────────────────────────────
+
+home_draft_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
+	n := 0
+	for i in 0 ..< MAX_HOME_DRAFTS {
+		d := &app.home_drafts.d[i]
+		if !d.used || d.pending do continue
+		strings.write_string(sb, n == 0 ? `,"drafts":[` : ",")
+		n += 1
+		strings.write_string(sb, `{"project":`)
+		json_write_str(sb, string(d.path_buf[:d.path_len]))
+		strings.write_string(sb, `,"text":`)
+		json_write_str(sb, hd_text(d))
+		strings.write_string(sb, `,"model":`)
+		json_write_str(sb, string(d.model_buf[:d.model_len]))
+		strings.write_string(sb, d.worktree ? `,"wt":true` : `,"wt":false`)
+		strings.write_string(sb, `,"branch":`)
+		json_write_str(sb, string(d.branch_buf[:d.branch_len]))
+		strings.write_byte(sb, '}')
+	}
+	if n > 0 do strings.write_byte(sb, ']')
+}
+
+home_draft_read_json :: proc(app: ^App_State, root: json.Object) {
+	arr, ok := root["drafts"].(json.Array)
+	if !ok do return
+	for v in arr {
+		o, is_obj := v.(json.Object)
+		if !is_obj do continue
+		path := strings.trim_right(json_obj_str(o, "project", ""), "/")
+		g := -1
+		if len(path) > 0 {
+			for gi in 0 ..< app.group_count {
+				if hd_group_path(app, gi) == path {
+					g = gi
+					break
+				}
+			}
+			if g < 0 do continue // project removed
+		}
+		if home_draft_find(app, g) >= 0 do continue
+		i := hd_alloc(app, g)
+		if i < 0 do break
+		d := &app.home_drafts.d[i]
+		txt := json_obj_str(o, "text", "")
+		d.text_len = copy(d.text_buf[:], txt)
+		ws_set(d.model_buf[:], &d.model_len, json_obj_str(o, "model", ""))
+		d.worktree = json_obj_bool(o, "wt", false)
+		ws_set(d.branch_buf[:], &d.branch_len, json_obj_str(o, "branch", ""))
+	}
+}

@@ -1,0 +1,426 @@
+package cua
+
+import "core:fmt"
+import "core:strings"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DIRI CUA — UNIFIED CORE TYPES
+//
+// One unified representation across Browser tabs (Extension + Headless CDP),
+// macOS apps (Batched AX + SkyLight + ScreenCaptureKit + Vision ANE OCR),
+// iOS Simulators, iPhone Mirroring, and remote surfaces.
+// ═════════════════════════════════════════════════════════════════════════════
+
+DIRI_CUA_VERSION :: "0.2.0"
+MAX_SESSIONS     :: 16
+DEFAULT_AGENT_ID :: "agent-0"
+MAX_NODES        :: 256
+SESSION_ARENA_KB :: 2048 // 2 MiB per ping-pong half => 4 MiB hard cap per agent
+
+Surface_Kind :: enum u8 {
+	Browser_Tab,
+	Desktop_Window,
+	Ios_Simulator,
+	Iphone_Mirror,
+	Remote_Proxy,
+	Mock_Surface,
+}
+
+surface_kind_str :: proc(k: Surface_Kind) -> string {
+	switch k {
+	case .Browser_Tab:    return "browser_tab"
+	case .Desktop_Window: return "desktop_window"
+	case .Ios_Simulator:  return "ios_simulator"
+	case .Iphone_Mirror:  return "iphone_mirror"
+	case .Remote_Proxy:   return "remote_proxy"
+	case .Mock_Surface:   return "mock"
+	}
+	return "unknown"
+}
+
+Node_Role :: enum u8 {
+	Generic     = 0,
+	Button      = 1,
+	Link        = 2,
+	Text_Field  = 3,
+	Checkbox    = 4,
+	Select      = 5,
+	Tab         = 6,
+	Menu_Item   = 7,
+	Image       = 8,
+	Static_Text = 9,
+	Scroll_Area = 10,
+	Slider      = 11,
+	Switch      = 12,
+	Table       = 13,
+	Row         = 14,
+	Cell        = 15,
+	Menu        = 16,
+	Disclosure  = 17,
+	Dialog      = 18,
+}
+
+node_role_short :: proc(r: Node_Role) -> string {
+	switch r {
+	case .Generic:     return "el"
+	case .Button:      return "btn"
+	case .Link:        return "link"
+	case .Text_Field:  return "input"
+	case .Checkbox:    return "check"
+	case .Select:      return "select"
+	case .Tab:         return "tab"
+	case .Menu_Item:   return "menu"
+	case .Image:       return "img"
+	case .Static_Text: return "text"
+	case .Scroll_Area: return "scroll"
+	case .Slider:      return "slider"
+	case .Switch:      return "switch"
+	case .Table:       return "table"
+	case .Row:         return "row"
+	case .Cell:        return "cell"
+	case .Menu:        return "menugrp"
+	case .Disclosure:  return "toggle"
+	case .Dialog:      return "dialog"
+	}
+	return "el"
+}
+
+parse_role_filter :: proc(s: string) -> (Node_Role, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "btn", "button":                               return .Button, true
+	case "link", "a":                                   return .Link, true
+	case "input", "textfield", "textbox", "searchbox", "textarea": return .Text_Field, true
+	case "check", "checkbox", "radio", "radiobutton":   return .Checkbox, true
+	case "select", "combobox", "dropdown":              return .Select, true
+	case "tab":                                         return .Tab, true
+	case "menu", "menuitem":                            return .Menu_Item, true
+	case "img", "image":                                return .Image, true
+	case "text", "statictext":                          return .Static_Text, true
+	case "scroll", "scrollarea":                        return .Scroll_Area, true
+	case "slider", "spinbutton":                        return .Slider, true
+	case "switch":                                      return .Switch, true
+	case "table", "outline", "list":                    return .Table, true
+	case "row":                                         return .Row, true
+	case "cell", "gridcell":                            return .Cell, true
+	case "toggle", "disclosure":                        return .Disclosure, true
+	case "dialog", "sheet", "popover":                  return .Dialog, true
+	}
+	return .Generic, false
+}
+
+Node_Flag :: enum u16 {
+	Focusable     = 0,
+	Focused       = 1,
+	Enabled       = 2,
+	Checked       = 3,
+	Editable      = 4,
+	Scrollable    = 5,
+	Ocr_Derived   = 6,
+	Expanded      = 7,
+	Selected      = 8,
+	Secure        = 9,
+	Window_Chrome = 10,
+}
+
+Node_Flags :: bit_set[Node_Flag; u16]
+
+Rect :: struct {
+	x, y, w, h: f32, // Normalized 0..1 relative to surface viewport
+}
+
+rect_center :: proc(r: Rect) -> (f32, f32) {
+	return r.x + r.w * 0.5, r.y + r.h * 0.5
+}
+
+Ui_Node :: struct {
+	ref:       u16, // Ephemeral @1..@N assigned after compaction
+	parent:    u16,
+	role:      Node_Role,
+	flags:     Node_Flags,
+	bounds:    Rect,
+	label:     string,
+	value:     string,
+	native_id: u64, // CDP backendNodeId, AX element token, or synthetic hash
+}
+
+Ui_Snapshot :: struct {
+	seq:        u64,
+	surface_id: string,
+	kind:       Surface_Kind,
+	title:      string,
+	url_or_app: string,
+	nodes:      []Ui_Node,
+	hash:       u64,
+}
+
+Surface_Info :: struct {
+	id:           string, // e.g. "tab:A1B2", "win:4201", "sim:UDID", "mirror:982"
+	kind:         Surface_Kind,
+	title:        string,
+	app_or_url:   string,
+	pid:          i32,
+	window_id:    u32,
+	layer:        i32,
+	viewport_w:   f32,
+	viewport_h:   f32,
+	is_off_space: bool,
+	is_chromium:  bool,
+	leased_by:    string, // Empty when free
+	ws_url:       string, // CDP websocket URL for browser tabs
+	udid:         string, // Simulator UDID for iOS Simulators
+}
+
+Observe_Mode :: enum u8 {
+	Tree,       // Full compact @ref snapshot
+	Diff,       // Only +added / -removed / ~changed since previous observe
+	Vision,     // Force ScreenCaptureKit + Neural Engine OCR / visual capture
+	Screenshot, // JPEG image capture (with optional Set-of-Marks boxes)
+}
+
+// ── Atomic Action Batch Types ────────────────────────────────────────────────
+
+Act_Click :: struct {
+	ref:    u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
+	x, y:   f32,
+	double: bool,
+	right:  bool,
+	sref:   string, // browser ref ("e12")
+	role:   string, // optional semantic fallback: role ("button", "link", ...)
+	name:   string, // optional semantic fallback: label substring ("Save")
+	nth:    int,    // 0-based match index for semantic fallback
+}
+
+Fill_Mode :: enum u8 {
+	Replace = 0, // clear / select-all then insert (default for "fill")
+	Insert  = 1, // insert at current caret without replacing existing content (default for "type")
+	Start   = 2, // move caret to start of field, then insert
+	End     = 3, // move caret to end of field, then insert
+}
+
+parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "replace", "overwrite":          return .Replace
+	case "insert", "caret", "cursor":     return .Insert
+	case "start", "prepend", "beginning": return .Start
+	case "end", "append":                 return .End
+	}
+	return default_insert ? .Insert : .Replace
+}
+
+Act_Fill :: struct {
+	ref:    u16,
+	text:   string,
+	submit: bool,
+	mode:   Fill_Mode,
+	sref:   string,
+	role:   string,
+	name:   string,
+	nth:    int,
+}
+
+Act_Key :: struct {
+	key:  string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
+	mods: u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+}
+
+Act_Scroll :: struct {
+	ref:    u16,
+	dx, dy: f32,
+	sref:   string,
+}
+
+Act_Swipe :: struct {
+	x0, y0:      f32,
+	x1, y1:      f32,
+	duration_ms: u16,
+}
+
+Act_Drag :: struct {
+	x0, y0:      f32,
+	x1, y1:      f32,
+	duration_ms: u16,
+}
+
+Act_Hover :: struct {
+	ref:  u16,
+	x, y: f32,
+	sref: string,
+	role: string,
+	name: string,
+}
+
+Act_Clear :: struct {
+	ref:  u16,
+	sref: string,
+	role: string,
+	name: string,
+}
+
+Act_Select :: struct {
+	ref:  u16,
+	text: string,
+	sref: string,
+}
+
+Act_Scroll_To :: struct {
+	ref:  u16,
+	sref: string,
+}
+
+Act_Menu :: struct {
+	path: string, // "File > Export > PDF..."
+}
+
+Act_Wait_Idle :: struct {
+	timeout_ms: u16,
+	text:       string, // wait until this text appears on the surface
+}
+
+Act_Goto :: struct {
+	url: string,
+}
+
+Act_Upload :: struct {
+	ref:   u16,
+	sref:  string,
+	role:  string,
+	name:  string,
+	paths: []string,
+}
+
+Act_Dialog :: struct {
+	accept: bool,
+	text:   string, // optional prompt text
+}
+
+Action :: union {
+	Act_Click,
+	Act_Fill,
+	Act_Key,
+	Act_Scroll,
+	Act_Swipe,
+	Act_Drag,
+	Act_Hover,
+	Act_Clear,
+	Act_Select,
+	Act_Scroll_To,
+	Act_Menu,
+	Act_Wait_Idle,
+	Act_Goto,
+	Act_Upload,
+	Act_Dialog,
+}
+
+// ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────
+
+Motion_Kind :: enum u8 {
+	Move   = 0,
+	Click  = 1,
+	Fill   = 2,
+	Scroll = 3,
+	Swipe  = 4,
+	Hide   = 5,
+	Drag   = 6,
+}
+
+Motion_Event :: struct {
+	agent_slot: u32,
+	kind:       Motion_Kind,
+	from_x:     f32,
+	from_y:     f32,
+	to_x:       f32,
+	to_y:       f32,
+	target:     Rect,
+	rgba:       u32,
+	surface_id: string,
+	agent_name: string,
+	label:      string,
+}
+
+// High-contrast, grounded palette for 10+ simultaneous agents (no neon purple slop).
+AGENT_PALETTE :: [10]u32{
+	0x2563EBFF, // Cobalt
+	0x059669FF, // Emerald
+	0xD97706FF, // Amber
+	0xDC2626FF, // Crimson
+	0x0891B2FF, // Cyan
+	0x4F46E5FF, // Indigo
+	0xEA580CFF, // Rust
+	0x16A34AFF, // Forest
+	0x0284C7FF, // Sky
+	0xB45309FF, // Ochre
+}
+
+TINT_ENV :: "DIRI_CUA_TINT"
+CURSOR_NEUTRAL_RGBA :: 0x059669FF
+
+parse_tint_hex :: proc(s: string) -> u32 {
+	h := s
+	if len(h) > 0 && h[0] == '#' do h = h[1:]
+	if len(h) != 6 do return 0
+	v: u32 = 0
+	for c in transmute([]u8)h {
+		d: u32
+		switch c {
+		case '0'..='9': d = u32(c - '0')
+		case 'a'..='f': d = u32(c - 'a' + 10)
+		case 'A'..='F': d = u32(c - 'A' + 10)
+		case: return 0
+		}
+		v = v << 4 | d
+	}
+	return v << 8 | 0xFF
+}
+
+agent_color_for_slot :: proc(slot: u32) -> u32 {
+	pal := AGENT_PALETTE
+	return pal[slot % u32(len(pal))]
+}
+
+motion_event_to_json :: proc(ev: ^Motion_Event, sb: ^strings.Builder) {
+	kind_s := "move"
+	switch ev.kind {
+	case .Move:   kind_s = "move"
+	case .Click:  kind_s = "click"
+	case .Fill:   kind_s = "fill"
+	case .Scroll: kind_s = "scroll"
+	case .Swipe:  kind_s = "swipe"
+	case .Hide:   kind_s = "hide"
+	case .Drag:   kind_s = "drag"
+	}
+	strings.write_string(sb, `{"ev":"cursor","slot":`)
+	fmt.sbprintf(sb, `%d,"kind":"%s","rgba":%d,"from":[%.4f,%.4f],"to":[%.4f,%.4f],"rect":[%.4f,%.4f,%.4f,%.4f],"surface":`,
+		ev.agent_slot, kind_s, ev.rgba,
+		ev.from_x, ev.from_y, ev.to_x, ev.to_y,
+		ev.target.x, ev.target.y, ev.target.w, ev.target.h,
+	)
+	write_json_string(sb, ev.surface_id)
+	strings.write_string(sb, `,"agent":`)
+	write_json_string(sb, ev.agent_name)
+	if len(ev.label) > 0 {
+		strings.write_string(sb, `,"label":`)
+		write_json_string(sb, ev.label)
+	}
+	strings.write_byte(sb, '}')
+}
+
+write_json_string :: proc(sb: ^strings.Builder, s: string) {
+	strings.write_byte(sb, '"')
+	for i := 0; i < len(s); i += 1 {
+		b := s[i]
+		switch b {
+		case '"':  strings.write_string(sb, `\"`)
+		case '\\': strings.write_string(sb, `\\`)
+		case '\n': strings.write_string(sb, `\n`)
+		case '\r': strings.write_string(sb, `\r`)
+		case '\t': strings.write_string(sb, `\t`)
+		case:
+			if b < 0x20 {
+				fmt.sbprintf(sb, "\\u%04x", b)
+			} else {
+				strings.write_byte(sb, b)
+			}
+		}
+	}
+	strings.write_byte(sb, '"')
+}

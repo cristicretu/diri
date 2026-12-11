@@ -1,0 +1,267 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import "core:time"
+
+// Settings › Computer use: what macOS lets agents do, and the person's browser (state in
+// cua_ask.odin). diri-cua answers for macOS: everything the app and the daemon start counts as
+// Diri there, and a process that just started sees a permission the running app does not see yet.
+
+SETTINGS_TAB_CUA :: 9
+
+CUA_SET_PITCH :: f32(68.0)
+CUA_SET_LOOK_MS :: 2000.0 // how often an open page looks again while something is off
+
+@(private = "file")
+Cstr :: enum {
+	Helper,
+	Ax,
+	Ax_Why,
+	Sr,
+	Sr_Why,
+	Allow,
+	Allowed,
+	Browser,
+	Browser_Why,
+	Set_Up,
+	Setting_Up,
+	Load,
+	Your_Browser,
+	Open_Again,
+	Connected,
+}
+
+@(private = "file")
+cstr :: proc(loc: Locale, s: Cstr) -> string {
+	en := [Cstr]string{
+		.Helper = "Not installed",
+		.Ax = "Accessibility", .Ax_Why = "Lets agents click and type in apps",
+		.Sr = "Screen recording", .Sr_Why = "Lets agents see app windows",
+		.Allow = "Allow", .Allowed = "Allowed",
+		.Browser = "Your browser", .Browser_Why = "Lets agents open background tabs where you're signed in",
+		.Set_Up = "Set up", .Setting_Up = "Setting up…",
+		.Load = "Load the Diri extension in %s", .Your_Browser = "your browser",
+		.Open_Again = "Open again", .Connected = "Connected",
+	}
+	es := [Cstr]string{
+		.Helper = "No instalado",
+		.Ax = "Accesibilidad", .Ax_Why = "Permite a los agentes hacer clic y escribir en las apps",
+		.Sr = "Grabación de pantalla", .Sr_Why = "Permite a los agentes ver las ventanas de las apps",
+		.Allow = "Permitir", .Allowed = "Permitido",
+		.Browser = "Tu navegador", .Browser_Why = "Permite a los agentes abrir pestañas en segundo plano con tus sesiones",
+		.Set_Up = "Configurar", .Setting_Up = "Configurando…",
+		.Load = "Carga la extensión de Diri en %s", .Your_Browser = "tu navegador",
+		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
+	}
+	zh := [Cstr]string{
+		.Helper = "未安装",
+		.Ax = "辅助功能", .Ax_Why = "让智能体在应用中点击和输入",
+		.Sr = "屏幕录制", .Sr_Why = "让智能体看到应用窗口",
+		.Allow = "允许", .Allowed = "已允许",
+		.Browser = "你的浏览器", .Browser_Why = "让智能体在你已登录的浏览器中打开后台标签页",
+		.Set_Up = "设置", .Setting_Up = "正在设置…",
+		.Load = "在 %s 中加载 Diri 扩展", .Your_Browser = "浏览器",
+		.Open_Again = "再次打开", .Connected = "已连接",
+	}
+	switch loc {
+	case .EN: return en[s]
+	case .ES: return es[s]
+	case .ZH: return zh[s]
+	}
+	return ""
+}
+
+Cua_Settings_View :: struct {
+	ax, sr:     Permission_Grant,
+	looking:    bool,
+	looked_at:  time.Tick,
+	last_draw:  time.Tick,
+	install_r, ax_r, sr_r, browser_r: Rect,
+}
+
+g_cua_set: Cua_Settings_View
+
+// ── What macOS allows ────────────────────────────────────────────────────────
+
+@(private = "file") g_look_ax: Permission_Grant
+@(private = "file") g_look_sr: Permission_Grant
+
+@(private = "file")
+look_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_look_ax, g_look_sr = .Unknown, .Unknown
+	bin, found := computer_use_discover_binary("", context.temp_allocator)
+	if !found do return
+	st, stdout, _, err := proc_exec(os.Process_Desc{command = {bin, "call", "check_permissions", "{}"}}, context.temp_allocator)
+	if err != nil || !st.exited do return
+	if ax, sr, ok := computer_use_parse_grants_json(string(stdout)); ok do g_look_ax, g_look_sr = ax, sr
+}
+
+@(private = "file")
+look_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	v := &g_cua_set
+	v.looking = false
+	v.looked_at = time.tick_now()
+	if g_look_ax != .Unknown do v.ax, v.sr = g_look_ax, g_look_sr
+	diri_os_request_render()
+}
+
+// The page just opened: look. Something is still off: look again every two seconds, so
+// allowing it in System Settings shows here.
+@(private = "file")
+look_if_due :: proc(v: ^Cua_Settings_View, opened: bool) {
+	if v.looking do return
+	if !opened {
+		if v.ax == .Granted && v.sr == .Granted do return
+		if left := CUA_SET_LOOK_MS - time.duration_milliseconds(time.tick_since(v.looked_at)); left > 0 {
+			diri_os_request_render_after(left + 10)
+			return
+		}
+	}
+	v.looking = true
+	diri_os_dispatch_async_bg(look_work, look_done, nil)
+}
+
+// ── The page ─────────────────────────────────────────────────────────────────
+
+// What the browser row says: the line under its name, the state on the right, and the button.
+@(private = "file")
+browser_row :: proc(s: ^Bext_State, loc: Locale) -> (line, value, button: string, is_error: bool) {
+	line = cstr(loc, .Browser_Why)
+	name := string(s.browser_buf[:s.browser_len])
+	if s.setting_up do return line, "", cstr(loc, .Setting_Up), false
+	switch s.status {
+	case .Unknown:
+	case .Not_Set_Up: button = cstr(loc, .Set_Up)
+	case .Waiting:
+		line = fmt.tprintf(cstr(loc, .Load), len(name) > 0 ? name : cstr(loc, .Your_Browser))
+		button = cstr(loc, .Open_Again)
+	case .Connected:  value = len(name) > 0 ? name : cstr(loc, .Connected)
+	case .Error:      return string(s.error_buf[:s.error_len]), "", tr(loc, .Cu_Try_Again), true
+	}
+	return
+}
+
+@(private = "file")
+row :: proc(dl: ^Draw_List, x, y, w: f32, title, line, value, button: string, line_col: Color, th: ^Theme, mx, my: f32, live: bool) -> (btn: Rect) {
+	right := w
+	if len(button) > 0 {
+		bw := measure_text(button, 12.5, .Regular) + 28
+		btn = Rect{x + w - bw, y + 6, bw, 30}
+		draw_ff_button(dl, btn, button, .Outline, th, .Compact, live && rect_contains(btn, mx, my), false, false)
+		right -= bw + 16
+	} else if len(value) > 0 {
+		draw_text_right(dl, value, Rect{x, y + 11, w, 20}, 0, 12.5, th.text_muted, .Regular)
+		right -= measure_text(value, 12.5, .Regular) + 16
+	}
+	draw_text_ellipsized(dl, title, x, Rect{x, y, right, 20}, right, 13.5, th.text, .Regular)
+	draw_text_ellipsized(dl, line, x, Rect{x, y + 21, right, 18}, right, 12.5, line_col, .Regular)
+	return
+}
+
+cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
+	v := &g_cua_set
+	loc := app.locale
+	sa := &app.settings_scroll
+	vp := settings_general_vp(pane)
+	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
+	x, w := pane.x + 28, max(f32(260), pane.w - 56)
+	y := pane.y + 72 - sa.offset
+	v.install_r, v.ax_r, v.sr_r, v.browser_r = {}, {}, {}, {}
+
+	if button := settings_cua_action(app); len(button) > 0 {
+		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
+		if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, rgba_hex(0xEF4444)
+		v.install_r = row(dl, x, y, w, cstr(loc, .Helper), line, "", button, col, th, mx, my, live)
+		cua_skills_settings_hide()
+		return
+	}
+
+	old_clip := dl.clip
+	_ = clip_push(dl, vp)
+	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
+
+	opened := v.last_draw == {} || time.duration_seconds(time.tick_since(v.last_draw)) > 2.5
+	v.last_draw = time.tick_now()
+	look_if_due(v, opened)
+
+	line_at :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) {draw_rect(dl, Rect{x, y + 53, w, 1}, th.border)}
+	state :: proc(loc: Locale, g: Permission_Grant) -> (value, button: string) {
+		switch g {
+		case .Unknown:
+		case .Granted: value = cstr(loc, .Allowed)
+		case .Denied:  button = cstr(loc, .Allow)
+		}
+		return
+	}
+	value, button := state(loc, v.ax)
+	v.ax_r = row(dl, x, y, w, cstr(loc, .Ax), cstr(loc, .Ax_Why), value, button, th.text_muted, th, mx, my, live)
+	line_at(dl, x, y, w, th)
+	y += CUA_SET_PITCH
+	value, button = state(loc, v.sr)
+	v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
+	line_at(dl, x, y, w, th)
+	y += CUA_SET_PITCH
+
+	bext_poll(opened)
+	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
+	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
+	y += CUA_SET_PITCH
+
+	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
+	dl.fade = old_fade
+	dl.clip = old_clip
+	sa.content_h = end - vp.y + sa.offset
+	if over := max(0, sa.content_h - vp.h); sa.offset > over { // a task was removed, or the window grew
+		sa.offset = over
+		anim = true
+	}
+	return draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt) || anim
+}
+
+cua_settings_click :: proc(x, y: f32) -> bool {
+	v := &g_cua_set
+	hit :: proc(r: Rect, x, y: f32) -> bool {return r.w > 0 && rect_contains(r, x, y)}
+	switch {
+	case hit(v.install_r, x, y): trigger_bg_cua_install()
+	case hit(v.ax_r, x, y):      diri_os_allow_computer_use(0)
+	case hit(v.sr_r, x, y):      diri_os_allow_computer_use(1)
+	case hit(v.browser_r, x, y): if !g_bext.setting_up do bext_trigger_setup()
+	case:                        return cua_skills_settings_click(x, y)
+	}
+	return true
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_cua_settings_strings_complete :: proc(t: ^testing.T) {
+	for l in Locale do for s in Cstr do testing.expect(t, len(cstr(l, s)) > 0)
+}
+
+@(test)
+test_cua_settings_browser_row :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Bext_State
+	why := cstr(.EN, .Browser_Why)
+	bext_apply_status(&s, `{"connected":false,"set_up":false,"browser":""}`)
+	line, value, button, bad := browser_row(&s, .EN)
+	testing.expect(t, line == why && value == "" && button == "Set up" && !bad)
+	bext_apply_setup(&s, `{"ok":true,"browsers":["Helium"],"preferred":"Helium"}`)
+	line, value, button, bad = browser_row(&s, .EN)
+	testing.expect(t, line == "Load the Diri extension in Helium" && button == "Open again" && !bad)
+	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"Helium"}`)
+	line, value, button, bad = browser_row(&s, .EN)
+	testing.expect(t, line == why && value == "Helium" && button == "" && !bad)
+	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"{\"op\":"}`)
+	_, value, _, _ = browser_row(&s, .EN)
+	testing.expect_value(t, value, "Connected")
+	bext_apply_setup(&s, `{"ok":false,"error":"no supported browser found"}`)
+	line, _, button, bad = browser_row(&s, .EN)
+	testing.expect(t, line == "No supported browser found" && button == "Try again" && bad)
+}

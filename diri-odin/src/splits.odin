@@ -1,0 +1,965 @@
+package diri
+
+import "core:fmt"
+import "core:math"
+import "core:strings"
+
+MAX_SPLITS      :: 32
+MAX_SPLIT_PANES :: 6
+MAX_SPLIT_NODES :: MAX_SPLIT_PANES * 2 - 1
+
+Split_Drop_Side :: enum {
+	None,
+	Left,
+	Right,
+}
+
+// A split tab is a small binary tree. Row puts `a` left of `b`; Column puts `a` above `b`.
+// Leaves index the flat pane arrays, which are kept in visual (in-order) order.
+Split_Dir :: enum u8 {
+	Leaf,
+	Row,
+	Column,
+}
+
+Split_Node :: struct {
+	dir:   Split_Dir,
+	pane:  i8,  // Leaf: index into panes
+	a, b:  i8,  // Row/Column: child node indices (always greater than the parent's)
+	ratio: f32, // Share of `a` along the split axis
+}
+
+Split_Tab :: struct {
+	active:       bool,
+	pane_ids:     [MAX_SPLIT_PANES][64]u8,
+	pane_id_len:  [MAX_SPLIT_PANES]int,
+	panes:        [MAX_SPLIT_PANES]int, // Live indices into app.agents; -1 = new-session draft pane
+	weights:      [MAX_SPLIT_PANES]f32, // Seed widths when a flat row tree is built
+	pane_count:   int,
+	focused:      int,                  // Active pane [0 ..< pane_count]
+	nodes:        [MAX_SPLIT_NODES]Split_Node, // Pre-order; nodes[0] is the root
+	node_count:   int,
+	draft_group:  [MAX_SPLIT_PANES]int, // Draft pane's project (-1 = none)
+	draft_serial: [MAX_SPLIT_PANES]u32, // Nonzero marks a draft pane; stable across reorders
+}
+
+Split_Visual_State :: struct {
+	morph_sp:        Spring,          // 0.0 = sidebar pill -> 1.0 = mini floating preview card
+	drop_side:       Split_Drop_Side, // Active drop half over workspace sheet
+	zone_x_sp:       Spring,          // Slides smoothly between Left and Right halves
+	zone_w_sp:       Spring,
+	zone_alpha_sp:   Spring,
+	zone_has_pos:    bool,
+	lag_x_sp:        Spring,          // Follow-through inner lag (Dia / Raphael Salaja feel!)
+	lag_y_sp:        Spring,
+	pane_scrolls:    [MAX_SPLIT_PANES]Scroll_Area,
+	pane_auto_scroll:[MAX_SPLIT_PANES]bool,
+	pane_close_r:    [MAX_SPLIT_PANES]Rect,
+	pane_rects:      [MAX_SPLIT_PANES]Rect,
+	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
+	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
+	pane_seam_r:     [MAX_SPLIT_PANES]Rect, // Where the divider can be grabbed (seams.odin)
+	resize_off:      [2]f32,                // pointer to divider when grabbed, so it doesn't jump
+	resizing_div:    int,                   // -1 when idle, else divider index [0 ..< pane_count - 1]
+	hover_split_idx: int,                   // Split pill currently hovered in sidebar (-1 = none)
+	hover_split_r:   Rect,
+	hover_card_sp:   Spring,
+	seam_line:       [MAX_SPLIT_PANES]Rect, // 1pt divider line per divider
+	seam_col:        [MAX_SPLIT_PANES]bool, // Divider splits a Column (horizontal line, vertical drag)
+}
+
+// ── Split tree ───────────────────────────────────────────────────────────────
+
+split_is_draft :: proc(sp: ^Split_Tab, pi: int) -> bool {
+	return pi >= 0 && pi < sp.pane_count && sp.panes[pi] < 0 && sp.draft_serial[pi] != 0
+}
+
+// Panes spanned along `dir`: panes stacked across the other axis share one slot.
+split_tree_span :: proc(sp: ^Split_Tab, n: int, dir: Split_Dir) -> int {
+	if n < 0 || n >= sp.node_count do return 1
+	nd := sp.nodes[n]
+	if nd.dir == .Leaf do return 1
+	sa := split_tree_span(sp, int(nd.a), dir)
+	sb := split_tree_span(sp, int(nd.b), dir)
+	return nd.dir == dir ? sa + sb : max(sa, sb)
+}
+
+split_tree_valid :: proc(sp: ^Split_Tab) -> bool {
+	if sp.pane_count <= 0 || sp.node_count != sp.pane_count * 2 - 1 do return false
+	seen: [MAX_SPLIT_PANES]bool
+	refs: [MAX_SPLIT_NODES]int
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		switch nd.dir {
+		case .Leaf:
+			p := int(nd.pane)
+			if p < 0 || p >= sp.pane_count || seen[p] do return false
+			seen[p] = true
+		case .Row, .Column:
+			a, b := int(nd.a), int(nd.b)
+			if a <= i || b <= i || a >= sp.node_count || b >= sp.node_count || a == b do return false
+			refs[a] += 1
+			refs[b] += 1
+		}
+	}
+	for i in 1 ..< sp.node_count {
+		if refs[i] != 1 do return false
+	}
+	return true
+}
+
+// Flat left-to-right row seeded from `weights` (legacy splits and drag-to-split pairs).
+split_tree_build_row :: proc(sp: ^Split_Tab) {
+	n := sp.pane_count
+	sp.node_count = 0
+	if n <= 0 do return
+	split_normalize_weights(sp)
+	rest: f32 = 1
+	for i in 0 ..< n - 1 {
+		w := sp.weights[i]
+		sp.nodes[2 * i] = Split_Node{dir = .Row, a = i8(2 * i + 1), b = i8(2 * i + 2), ratio = rest > 0.001 ? clamp(w / rest, 0.05, 0.95) : 0.5}
+		sp.nodes[2 * i + 1] = Split_Node{dir = .Leaf, pane = i8(i)}
+		rest -= w
+	}
+	sp.nodes[2 * (n - 1)] = Split_Node{dir = .Leaf, pane = i8(n - 1)}
+	sp.node_count = 2 * n - 1
+}
+
+split_tree_ensure :: proc(sp: ^Split_Tab) {
+	if !split_tree_valid(sp) do split_tree_build_row(sp)
+}
+
+@(private = "file")
+split_tree_copy :: proc(src: ^[MAX_SPLIT_NODES]Split_Node, src_count, n: int, dst: ^[MAX_SPLIT_NODES]Split_Node, cnt: ^int) -> int {
+	if n < 0 || n >= src_count || cnt^ >= MAX_SPLIT_NODES do return -1
+	me := cnt^
+	cnt^ += 1
+	nd := src[n]
+	dst[me] = nd
+	if nd.dir != .Leaf {
+		a := split_tree_copy(src, src_count, int(nd.a), dst, cnt)
+		b := split_tree_copy(src, src_count, int(nd.b), dst, cnt)
+		dst[me].a = i8(a)
+		dst[me].b = i8(b)
+	}
+	return me
+}
+
+// Rewrites the reachable tree from `root` into pre-order, dropping orphans.
+split_tree_compact :: proc(sp: ^Split_Tab, root: int = 0) {
+	src := sp.nodes
+	cnt := 0
+	sp.nodes = {}
+	_ = split_tree_copy(&src, MAX_SPLIT_NODES, root, &sp.nodes, &cnt)
+	sp.node_count = cnt
+}
+
+split_tree_find_leaf :: proc(sp: ^Split_Tab, pane: int) -> (node, parent: int) {
+	node, parent = -1, -1
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf && int(sp.nodes[i].pane) == pane {
+			node = i
+			break
+		}
+	}
+	if node < 0 do return
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir != .Leaf && (int(nd.a) == node || int(nd.b) == node) {
+			parent = i
+			break
+		}
+	}
+	return
+}
+
+// Splits the leaf of pane `target` in `dir`, adding leaf `new_pane` after it (or before).
+split_tree_insert :: proc(sp: ^Split_Tab, target, new_pane: int, dir: Split_Dir, before: bool = false) -> bool {
+	if dir == .Leaf || sp.node_count + 2 > MAX_SPLIT_NODES do return false
+	leaf, _ := split_tree_find_leaf(sp, target)
+	if leaf < 0 do return false
+	ia, ib := sp.node_count, sp.node_count + 1
+	sp.nodes[ia] = sp.nodes[leaf]
+	sp.nodes[ib] = Split_Node{dir = .Leaf, pane = i8(new_pane)}
+	if before do ia, ib = ib, ia
+	sp.nodes[leaf] = Split_Node{dir = dir, a = i8(ia), b = i8(ib), ratio = 0.5}
+	sp.node_count += 2
+	split_tree_compact(sp)
+	return true
+}
+
+// Adds leaf `new_pane` beside the whole tree, sized like one more pane along `dir`.
+split_tree_wrap_root :: proc(sp: ^Split_Tab, new_pane: int, dir: Split_Dir, before: bool) -> bool {
+	if dir == .Leaf || sp.node_count <= 0 || sp.node_count + 2 > MAX_SPLIT_NODES do return false
+	old_root := sp.node_count
+	leaf := old_root + 1
+	sp.nodes[old_root] = sp.nodes[0]
+	sp.nodes[leaf] = Split_Node{dir = .Leaf, pane = i8(new_pane)}
+	sp.node_count += 2
+	span := f32(split_tree_span(sp, old_root, dir))
+	a, b := old_root, leaf
+	ratio := span / (span + 1)
+	if before {
+		a, b = leaf, old_root
+		ratio = 1 / (span + 1)
+	}
+	sp.nodes[0] = Split_Node{dir = dir, a = i8(a), b = i8(b), ratio = ratio}
+	split_tree_compact(sp)
+	return true
+}
+
+// Removes pane `pane`'s leaf (its sibling takes the parent's space) and renumbers later panes.
+split_tree_remove_pane :: proc(sp: ^Split_Tab, pane: int) {
+	leaf, parent := split_tree_find_leaf(sp, pane)
+	if leaf < 0 do return
+	if parent < 0 {
+		sp.node_count = 0
+	} else {
+		p := sp.nodes[parent]
+		sib := int(p.a) == leaf ? int(p.b) : int(p.a)
+		sp.nodes[parent] = sp.nodes[sib]
+		split_tree_compact(sp)
+	}
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf && int(sp.nodes[i].pane) > pane do sp.nodes[i].pane -= 1
+	}
+}
+
+split_tree_inorder :: proc(sp: ^Split_Tab, n: int, out: ^[MAX_SPLIT_PANES]int, cnt: ^int) {
+	if n < 0 || n >= sp.node_count do return
+	nd := sp.nodes[n]
+	if nd.dir == .Leaf {
+		if cnt^ < MAX_SPLIT_PANES {
+			out[cnt^] = int(nd.pane)
+			cnt^ += 1
+		}
+		return
+	}
+	split_tree_inorder(sp, int(nd.a), out, cnt)
+	split_tree_inorder(sp, int(nd.b), out, cnt)
+}
+
+// Reorders the pane arrays into visual order (left-to-right, top-to-bottom), so pane cycling,
+// the sidebar pill and persistence all follow what is on screen.
+split_tree_canonicalize :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State) {
+	order: [MAX_SPLIT_PANES]int
+	cnt := 0
+	split_tree_inorder(sp, 0, &order, &cnt)
+	if cnt != sp.pane_count do return
+	identity := true
+	for i in 0 ..< cnt {
+		if order[i] != i do identity = false
+	}
+	if identity do return
+	old := sp^
+	old_scr: [MAX_SPLIT_PANES]Scroll_Area
+	old_auto: [MAX_SPLIT_PANES]bool
+	if vis != nil {
+		old_scr = vis.pane_scrolls
+		old_auto = vis.pane_auto_scroll
+	}
+	new_of: [MAX_SPLIT_PANES]int
+	for k in 0 ..< cnt {
+		o := order[k]
+		new_of[o] = k
+		sp.panes[k] = old.panes[o]
+		sp.pane_ids[k] = old.pane_ids[o]
+		sp.pane_id_len[k] = old.pane_id_len[o]
+		sp.weights[k] = old.weights[o]
+		sp.draft_group[k] = old.draft_group[o]
+		sp.draft_serial[k] = old.draft_serial[o]
+		if vis != nil {
+			vis.pane_scrolls[k] = old_scr[o]
+			vis.pane_auto_scroll[k] = old_auto[o]
+		}
+	}
+	sp.focused = new_of[clamp(old.focused, 0, cnt - 1)]
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf do sp.nodes[i].pane = i8(new_of[int(sp.nodes[i].pane)])
+	}
+}
+
+// Divider `di` is the di-th internal node in pre-order (the node array order).
+split_tree_internal_node :: proc(sp: ^Split_Tab, di: int) -> int {
+	k := 0
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir == .Leaf do continue
+		if k == di do return i
+		k += 1
+	}
+	return -1
+}
+
+split_tree_rects :: proc(sp: ^Split_Tab, sheet: Rect, out: ^[MAX_SPLIT_NODES]Rect) {
+	if sp.node_count <= 0 do return
+	out[0] = sheet
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir == .Leaf do continue
+		r := out[i]
+		t := clamp(nd.ratio, 0.05, 0.95)
+		if nd.dir == .Row {
+			wa := math.round(r.w * t)
+			out[nd.a] = Rect{r.x, r.y, wa, r.h}
+			out[nd.b] = Rect{r.x + wa, r.y, r.w - wa, r.h}
+		} else {
+			ha := math.round(r.h * t)
+			out[nd.a] = Rect{r.x, r.y, r.w, ha}
+			out[nd.b] = Rect{r.x, r.y + ha, r.w, r.h - ha}
+		}
+	}
+}
+
+// Equal shares: every internal node splits by how many panes each side spans along its axis.
+split_reset_weights :: proc(sp: ^Split_Tab) {
+	if sp.pane_count <= 0 do return
+	w := 1.0 / f32(sp.pane_count)
+	for i in 0 ..< sp.pane_count {
+		sp.weights[i] = w
+	}
+	if !split_tree_valid(sp) {
+		split_tree_build_row(sp)
+		return
+	}
+	for i in 0 ..< sp.node_count {
+		nd := &sp.nodes[i]
+		if nd.dir == .Leaf do continue
+		sa := f32(split_tree_span(sp, int(nd.a), nd.dir))
+		sb := f32(split_tree_span(sp, int(nd.b), nd.dir))
+		nd.ratio = sa / (sa + sb)
+	}
+}
+
+split_normalize_weights :: proc(sp: ^Split_Tab) {
+	if sp.pane_count <= 0 do return
+	sum: f32 = 0
+	for i in 0 ..< sp.pane_count {
+		if sp.weights[i] <= 0.01 {
+			w := 1.0 / f32(sp.pane_count)
+			for j in 0 ..< sp.pane_count do sp.weights[j] = w
+			return
+		}
+		sum += sp.weights[i]
+	}
+	if sum <= 0.001 do return
+	for i in 0 ..< sp.pane_count {
+		sp.weights[i] /= sum
+	}
+}
+
+split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32, right_reserve: f32 = -1) {
+	if !sp.active || sp.pane_count <= 0 do return
+	// The top-right pane's close button steps left of the global sidebar toggle (right-side sidebar).
+	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side, sheet, g_app.win_w)
+	split_tree_ensure(sp)
+	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
+
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, sheet, &rects)
+	di := 0
+	for i in 0 ..< sp.node_count {
+		nd := sp.nodes[i]
+		if nd.dir != .Leaf {
+			if di >= MAX_SPLIT_PANES do continue
+			r, ra := rects[i], rects[nd.a]
+			if nd.dir == .Row {
+				x := ra.x + ra.w
+				vis.pane_seam_r[di] = seam_grab_x(x, r.y, r.h)
+				vis.seam_line[di] = Rect{x, r.y, 1.0, r.h}
+			} else {
+				y := ra.y + ra.h
+				vis.pane_seam_r[di] = seam_grab_y(y, r.x, r.w)
+				vis.seam_line[di] = Rect{r.x, y, r.w, 1.0}
+			}
+			vis.seam_col[di] = nd.dir == .Column
+			di += 1
+			continue
+		}
+		pi := int(nd.pane)
+		pr := rects[i]
+		vis.pane_rects[pi] = pr
+		top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
+		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (top_right ? reserve : 0), pr.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
+		col_x, col_w := chat_lane_column(pr.x, pr.w, CHAT_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // chat_column.odin
+		pcr := Rect{col_x, pr.y + pr.h - comp_h - 16.0, col_w, comp_h}
+		vis.pane_comp_rects[pi] = pcr
+		vis.pane_vp_rects[pi] = Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pcr.y - (pr.y + hdr_h + 1.0) - 10.0)}
+	}
+}
+
+// Drags divider `div_idx` 1:1 with the pointer (x for side-by-side, y for stacked panes).
+split_resize_divider :: proc(sp: ^Split_Tab, sheet: Rect, div_idx: int, mouse_x: f32, mouse_y: f32 = -1) {
+	if !sp.active || sheet.w < 100.0 do return
+	split_tree_ensure(sp)
+	node := split_tree_internal_node(sp, div_idx)
+	if node < 0 do return
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, sheet, &rects)
+	r := rects[node]
+	nd := &sp.nodes[node]
+	if nd.dir == .Row {
+		if r.w < 40.0 do return
+		min_frac := min(f32(0.45), max(0.16, 210.0 / r.w))
+		nd.ratio = clamp((mouse_x - r.x) / r.w, min_frac, 1.0 - min_frac)
+	} else {
+		if mouse_y < 0 || r.h < 40.0 do return
+		min_frac := min(f32(0.45), max(0.16, 160.0 / r.h))
+		nd.ratio = clamp((mouse_y - r.y) / r.h, min_frac, 1.0 - min_frac)
+	}
+}
+
+split_pane_id :: proc(sp: ^Split_Tab, pi: int) -> string {
+	if pi < 0 || pi >= sp.pane_count do return ""
+	n := sp.pane_id_len[pi]
+	if n <= 0 do return ""
+	return string(sp.pane_ids[pi][:n])
+}
+
+split_set_pane_id :: proc(sp: ^Split_Tab, pi: int, id: string) {
+	if pi < 0 || pi >= MAX_SPLIT_PANES do return
+	n := min(len(id), len(sp.pane_ids[pi]))
+	if n > 0 do copy(sp.pane_ids[pi][:n], id[:n])
+	sp.pane_id_len[pi] = n
+}
+
+split_pane_copy :: proc(sp: ^Split_Tab, dst, src: int) {
+	sp.panes[dst] = sp.panes[src]
+	sp.pane_ids[dst] = sp.pane_ids[src]
+	sp.pane_id_len[dst] = sp.pane_id_len[src]
+	sp.weights[dst] = sp.weights[src]
+	sp.draft_group[dst] = sp.draft_group[src]
+	sp.draft_serial[dst] = sp.draft_serial[src]
+}
+
+// Drops pane `pi` from the tree and the pane arrays. No dissolve and no selection change.
+split_drop_pane :: proc(sp: ^Split_Tab, pi: int, vis: ^Split_Visual_State) {
+	if pi < 0 || pi >= sp.pane_count do return
+	split_tree_ensure(sp)
+	split_tree_remove_pane(sp, pi)
+	for j := pi; j < sp.pane_count - 1; j += 1 {
+		split_pane_copy(sp, j, j + 1)
+		if vis != nil {
+			vis.pane_scrolls[j] = vis.pane_scrolls[j + 1]
+			vis.pane_auto_scroll[j] = vis.pane_auto_scroll[j + 1]
+		}
+	}
+	sp.pane_count -= 1
+	if sp.pane_count >= 0 && sp.pane_count < MAX_SPLIT_PANES {
+		sp.panes[sp.pane_count] = 0
+		sp.pane_id_len[sp.pane_count] = 0
+		sp.draft_serial[sp.pane_count] = 0
+	}
+	if sp.focused > pi do sp.focused -= 1
+	sp.focused = clamp(sp.focused, 0, max(0, sp.pane_count - 1))
+}
+
+find_split_for_agent :: proc(app: ^App_State, agent_idx: int) -> (split_idx: int, pane_pos: int) {
+	if agent_idx < 0 || agent_idx >= app.agent_count do return -1, -1
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		for pi in 0 ..< sp.pane_count {
+			if sp.panes[pi] == agent_idx do return si, pi
+		}
+	}
+	return -1, -1
+}
+
+split_primary_group :: proc(app: ^App_State, si: int) -> int {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active || app.splits[si].pane_count == 0 do return 0
+	p0 := split_first_agent(app, si)
+	if p0 >= 0 && p0 < app.agent_count do return app.agents[p0].group
+	return 0
+}
+
+// First pane that holds a session (draft panes hold none). -1 when every pane is a draft.
+split_first_agent :: proc(app: ^App_State, si: int) -> int {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return -1
+	sp := &app.splits[si]
+	for pi in 0 ..< sp.pane_count {
+		if sp.panes[pi] >= 0 && sp.panes[pi] < app.agent_count do return sp.panes[pi]
+	}
+	return -1
+}
+
+split_sync_ids_from_agents :: proc(app: ^App_State) {
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		for pi in 0 ..< sp.pane_count {
+			ai := sp.panes[pi]
+			if ai >= 0 && ai < app.agent_count {
+				split_set_pane_id(sp, pi, agent_id(&app.agents[ai]))
+			}
+		}
+	}
+}
+
+split_resolve_after_daemon_sync :: proc(app: ^App_State) {
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		split_tree_ensure(sp)
+		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
+			if split_is_draft(sp, pi) do continue
+			pid := split_pane_id(sp, pi)
+			found := -1
+			if len(pid) > 0 {
+				found = find_agent_idx_by_id(app, pid)
+			} else if sp.panes[pi] >= 0 && sp.panes[pi] < app.agent_count {
+				found = sp.panes[pi]
+			}
+			if found >= 0 {
+				sp.panes[pi] = found
+				split_set_pane_id(sp, pi, agent_id(&app.agents[found]))
+			} else {
+				split_drop_pane(sp, pi, nil)
+			}
+		}
+		if sp.pane_count < 2 do sp^ = Split_Tab{}
+	}
+}
+
+split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		split_tree_ensure(sp)
+		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
+			if split_is_draft(sp, pi) do continue
+			p := sp.panes[pi]
+			if p == closed_idx {
+				split_drop_pane(sp, pi, nil)
+			} else if p > closed_idx {
+				sp.panes[pi] = p - 1
+			}
+		}
+		if sp.pane_count < 2 do sp^ = Split_Tab{}
+	}
+}
+
+split_on_agent_reordered :: proc(app: ^App_State, src_idx, ins_idx: int) {
+	for si in 0 ..< MAX_SPLITS {
+		sp := &app.splits[si]
+		if !sp.active do continue
+		for pi in 0 ..< sp.pane_count {
+			p := sp.panes[pi]
+			if p < 0 do continue
+			if p == src_idx {
+				p = ins_idx
+			} else {
+				if p > src_idx do p -= 1
+				if p >= ins_idx do p += 1
+			}
+			sp.panes[pi] = p
+		}
+	}
+}
+
+split_remove_pane :: proc(app: ^App_State, si, pi: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	if pi < 0 || pi >= sp.pane_count do return
+	shown := split_active_index(app) == si
+	focus_removed := shown && sp.focused == pi
+	save_current_scroll_positions(app)
+
+	split_drop_pane(sp, pi, &app.split_vis)
+
+	if sp.pane_count < 2 {
+		rem := (sp.pane_count == 1) ? sp.panes[0] : -1
+		rem_draft := sp.pane_count == 1 && split_is_draft(sp, 0)
+		rem_group := sp.draft_group[0]
+		sp^ = Split_Tab{}
+		if !shown do return
+		if rem >= 0 && rem < app.agent_count {
+			if focus_removed do select_agent(app, rem)
+		} else if rem_draft {
+			start_new_chat_home(app, rem_group)
+		}
+		return
+	}
+	if focus_removed do focus_split_pane(app, si, sp.focused)
+}
+
+// Add `dragged_idx` onto the Left or Right side of the current active workspace (forming or extending a Dia Split Tab!)
+split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Side) -> bool {
+	if side == .None || dragged_idx < 0 || dragged_idx >= app.agent_count do return false
+	anchor := app.active_agent
+	if anchor < 0 || anchor >= app.agent_count || anchor == dragged_idx do return false
+	save_current_scroll_positions(app)
+
+	// Check if anchor already lives in a split
+	asi, _ := find_split_for_agent(app, anchor)
+	dsi, dpi := find_split_for_agent(app, dragged_idx)
+
+	// If dragged session was in a DIFFERENT split, detach it from there first
+	if dsi >= 0 && dsi != asi {
+		split_remove_pane(app, dsi, dpi)
+		asi, _ = find_split_for_agent(app, anchor)
+		dsi, dpi = -1, -1
+	}
+
+	if asi >= 0 {
+		sp := &app.splits[asi]
+		split_tree_ensure(sp)
+		// Already in this split -> move to the far Left or Right edge
+		if dsi == asi && dpi >= 0 do split_drop_pane(sp, dpi, &app.split_vis)
+		if sp.pane_count >= MAX_SPLIT_PANES || sp.pane_count <= 0 do return false
+		ni := sp.pane_count
+		sp.panes[ni] = dragged_idx
+		split_set_pane_id(sp, ni, agent_id(&app.agents[dragged_idx]))
+		sp.draft_serial[ni] = 0
+		app.split_vis.pane_scrolls[ni] = {}
+		app.split_vis.pane_auto_scroll[ni] = true
+		if !split_tree_wrap_root(sp, ni, .Row, side == .Left) do return false
+		sp.pane_count += 1
+		sp.focused = ni
+		split_tree_canonicalize(sp, &app.split_vis)
+		split_reset_weights(sp)
+		select_agent(app, dragged_idx)
+		return true
+	}
+
+	// Create a new Split_Tab pairing `dragged_idx` and `anchor`!
+	free_si := -1
+	for si in 0 ..< MAX_SPLITS {
+		if !app.splits[si].active {
+			free_si = si
+			break
+		}
+	}
+	if free_si < 0 do return false
+
+	sp := &app.splits[free_si]
+	sp^ = Split_Tab{active = true, pane_count = 2}
+	if side == .Left {
+		sp.panes[0] = dragged_idx
+		sp.panes[1] = anchor
+		sp.focused = 0
+	} else {
+		sp.panes[0] = anchor
+		sp.panes[1] = dragged_idx
+		sp.focused = 1
+	}
+	split_reset_weights(sp)
+	split_sync_ids_from_agents(app)
+	app.split_vis.pane_scrolls = {}
+	restore_split_scroll_positions(app, free_si)
+	select_agent(app, dragged_idx)
+	return true
+}
+
+// Helper: find Store_Thread for any sidebar agent index (returns nil for .Terminal panes!)
+app_store_thread_for_agent :: proc(app: ^App_State, agent_idx: int) -> ^Store_Thread {
+	if !app.client.has_state || agent_idx < 0 || agent_idx >= app.agent_count do return nil
+	if app.agents[agent_idx].kind != .Chat do return nil
+	aid := agent_id(&app.agents[agent_idx])
+	if len(aid) > 0 {
+		if ti := store_find_thread(&app.client.state, aid); ti >= 0 {
+			return &app.client.state.threads[ti]
+		}
+		return nil
+	}
+	if agent_idx < len(app.client.state.threads) {
+		return &app.client.state.threads[agent_idx]
+	}
+	return nil
+}
+
+// ── Dia-Style Unified Split Pill in Sidebar (Screenshots #2 & #3!) ───────────
+
+split_segment_rect :: proc(pill_r: Rect, pane_count, pi: int) -> Rect {
+	cnt := max(1, pane_count)
+	pad: f32 = 2.0
+	inner_w := max(20.0, pill_r.w - pad * 2)
+	seg_w := inner_w / f32(cnt)
+	return Rect{pill_r.x + pad + f32(pi) * seg_w, pill_r.y + pad, seg_w, max(16.0, pill_r.h - pad * 2)}
+}
+
+split_segment_close_rect :: proc(seg_r: Rect) -> Rect {
+	return Rect{seg_r.x + seg_r.w - 18.0, seg_r.y + (seg_r.h - 16.0) * 0.5, 16.0, 16.0}
+}
+
+draw_sidebar_split_pill :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	si: int,
+	app: ^App_State,
+	th: ^Theme,
+	sm: Size_Metrics,
+	mx, my: f32,
+	blocked: bool,
+) -> bool {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return false
+	sp := &app.splits[si]
+	anim := false
+
+	// Is this split currently active in the workspace?
+	is_active_split := split_active_index(app) == si
+	pill_hov := !blocked && !app.sb_drag.active && rect_contains(r, mx, my)
+
+	// Outer unified Dia container pill
+	rad := r.h * 0.5
+	bg := is_active_split ? th.active_fill : (pill_hov ? th.hover_fill : Color{th.hover_fill[0], th.hover_fill[1], th.hover_fill[2], th.hover_fill[3] * 0.72})
+	bdr := is_active_split ? th.border_strong : th.border
+	if sbsel_split_marked(app, si) { // sidebar_select.odin: in the selection
+		draw_rect(dl, r, sbsel_tint(th, is_active_split), rad)
+		bg = {}
+	}
+	draw_rect(dl, r, bg, rad, bdr, 1.0)
+
+	if rename_active() { // session_rename.odin: the name gets the whole row
+		for pi in 0 ..< sp.pane_count {
+			ai := sp.panes[pi]
+			if split_is_draft(sp, pi) || ai < 0 || ai >= app.agent_count || !rename_is(&app.agents[ai]) do continue
+			draw_pane_icon(dl, app, ai, r.x + 16, r.y + r.h * 0.5, 12.0, true, th)
+			rename_draw(dl, app, r, r.x + 32, th)
+			return false
+		}
+	}
+
+	for pi in 0 ..< sp.pane_count {
+		ai := sp.panes[pi]
+		if split_is_draft(sp, pi) {
+			// New-session pane (⌘D): plus glyph + label, no session behind it yet.
+			seg := split_segment_rect(r, sp.pane_count, pi)
+			if pi > 0 do draw_rect(dl, Rect{seg.x, r.y + 8.0, 1.0, max(4.0, r.h - 16.0)}, th.border)
+			draw_plus_icon(dl, seg.x + 12.0, seg.y + seg.h * 0.5, th.text_muted, 4.0)
+			tmax := max(0, (seg.x + seg.w - 6.0) - (seg.x + 22.0))
+			if tmax > 12.0 do draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), seg.x + 22.0, seg, tmax, sm.cap_pt, th.text_muted, .Regular)
+			continue
+		}
+		if ai < 0 || ai >= app.agent_count do continue
+		a := &app.agents[ai]
+		seg := split_segment_rect(r, sp.pane_count, pi)
+		seg_focused := is_active_split && (pi == sp.focused)
+		seg_hov := pill_hov && rect_contains(seg, mx, my)
+
+		if seg_focused {
+			draw_rect(dl, seg, th.hover_fill, seg.h * 0.5)
+		} else if seg_hov {
+			draw_rect(dl, seg, Color{th.hover_fill[0], th.hover_fill[1], th.hover_fill[2], th.hover_fill[3] * 0.65}, seg.h * 0.5)
+		}
+
+		// Subtle vertical divider between segments
+		if pi > 0 {
+			draw_rect(dl, Rect{seg.x, r.y + 8.0, 1.0, max(4.0, r.h - 16.0)}, th.border)
+		}
+
+		mid_y := seg.y + seg.h * 0.5
+		icon_cx := seg.x + 12.0
+		// Status indicator while busy; otherwise the icon for this pane's own kind.
+		if seg_st := resolve_agent_status(a); seg_st != .Idle {
+			anim |= draw_status_indicator(dl, seg_st, icon_cx, mid_y, th, app.elapsed_sec, seg_focused, 0.85)
+		} else {
+			draw_pane_icon(dl, app, ai, icon_cx, mid_y, 12.0, seg_focused, th) // pane_icons.odin: this pane's own kind
+		}
+
+		// When hovering the split pill, show compact 'x' button per segment (just like Dia screenshot #3!)
+		if pill_hov {
+			cr := split_segment_close_rect(seg)
+			c_hov := rect_contains(cr, mx, my)
+			if c_hov do draw_rect(dl, cr, th.active_fill, 8.0)
+			draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, c_hov ? th.text : th.text_muted)
+			tip_hov(c_hov, cr, tr(app.locale, .Tip_Close_Pane), "", pi)
+			// Only draw title if segment still has room beside icon + close button
+			tx := seg.x + 22.0
+			tmax := (cr.x - 2.0) - tx
+			if tmax > 18.0 {
+				draw_text_ellipsized(dl, agent_title(a, app.locale), tx, seg, tmax, sm.cap_pt, seg_focused ? th.text : th.text_secondary, .Regular)
+			}
+		} else {
+			tx := seg.x + 22.0
+			tmax := max(0, (seg.x + seg.w - 6.0) - tx)
+			if tmax > 12.0 {
+				draw_text_ellipsized(dl, agent_title(a, app.locale), tx, seg, tmax, sm.cap_pt, seg_focused ? th.text : th.text_secondary, .Regular)
+			}
+		}
+	}
+	return anim
+}
+
+// ── Dia-Style Dashed Left / Right Split Drop-Zone Preview (CleanShot 00:02!) ─
+
+draw_split_drop_zone_preview :: proc(
+	dl: ^Draw_List,
+	sheet: Rect,
+	app: ^App_State,
+	th: ^Theme,
+) {
+	alpha := clamp(app.split_vis.zone_alpha_sp.value, 0.0, 1.0)
+	if alpha < 0.015 do return
+
+	pad: f32 = 10.0
+	zr := Rect{
+		app.split_vis.zone_x_sp.value,
+		sheet.y + pad,
+		max(40.0, app.split_vis.zone_w_sp.value),
+		max(40.0, sheet.h - pad * 2),
+	}
+	fill := surface_color(th, 2)
+	fill[3] = (th.dark ? 0.62 : 0.72) * alpha
+	draw_rect(dl, zr, fill, 12.0)
+
+	dash_col := th.border_strong
+	dash_col[3] = clamp(dash_col[3] * 1.4, 0.25, 0.65) * alpha
+	draw_dashed_outline(dl, zr, dash_col, 7.0, 5.0, 1.25)
+
+	// Centered split-pane glyph + "Add left split" / "Add right split"
+	cx := zr.x + zr.w * 0.5
+	cy := zr.y + zr.h * 0.5
+	left_side := (app.split_vis.drop_side != .Right)
+	icol := th.text_secondary; icol[3] *= alpha
+	draw_split_pane_icon(dl, cx, cy - 12.0, left_side, icol)
+	lbl := tr(app.locale, left_side ? .Split_Add_Left : .Split_Add_Right)
+	tcol := th.text_secondary; tcol[3] *= alpha
+	draw_text_center(dl, lbl, Rect{zr.x + 12.0, cy + 4.0, zr.w - 24.0, 22.0}, 12.5, tcol, .Regular)
+}
+
+// ── Dia Miniature Floating Tab Preview Card (CleanShot 00:08 + Follow-Through!)
+
+draw_mini_tab_preview_card :: proc(
+	dl: ^Draw_List,
+	agent_idx: int,
+	mx, my: f32,
+	pill_x, pill_y, pill_w, pill_h: f32,
+	morph: f32,
+	lift: f32,
+	app: ^App_State,
+	th: ^Theme,
+	sm: Size_Metrics,
+) -> bool {
+	if agent_idx < 0 || agent_idx >= app.agent_count do return false
+	a := &app.agents[agent_idx]
+	m := clamp(morph, 0.0, 1.0)
+
+	// Smoothly morph geometry from sidebar pill -> crisp 196x124 mini preview window centered on cursor!
+	card_w: f32 = 196.0
+	card_h: f32 = 124.0
+	card_x := mx - card_w * 0.5
+	card_y := my - card_h * 0.32
+
+	rx := pill_x + (card_x - pill_x) * m
+	ry := pill_y + (card_y - pill_y) * m
+	rw := pill_w + (card_w - pill_w) * m
+	rh := pill_h + (card_h - pill_h) * m
+	rad := (pill_h * 0.5) * (1.0 - m) + 12.0 * m
+	r := Rect{rx, ry, rw, rh}
+
+	// Follow-through inner displacement (Raphael Salaja's Dia Split Tabs principle!)
+	lx := app.split_vis.lag_x_sp.value * m
+	ly := app.split_vis.lag_y_sp.value * m
+
+	// Deep tactile floating shadow + elevated translucent window card
+	eff := max(lift, m)
+	sh_a := (th.dark ? f32(0.50) : f32(0.18)) * eff
+	draw_shadow(dl, r, rad, 16.0 + 10.0 * m, 6.0 + 6.0 * m, Color{0, 0, 0, sh_a})
+	surf := surface_color(th, 3)
+	bdr := th.border_strong
+	bdr[3] = clamp(bdr[3] * (0.8 + 0.4 * m), 0.12, 0.55) * eff
+	draw_rect(dl, r, surf, rad, bdr, 1.0)
+
+	old := clip_push(dl, r)
+	defer dl.clip = old
+
+	anim := false
+	if m < 0.35 {
+		// Still mostly sidebar pill
+		anim |= draw_sidebar_agent_row(dl, r, a, agent_idx == app.active_agent, false, 0.0, app, th, sm, mx, my)
+		return anim
+	}
+
+	// Crossfade into miniature macOS-style tab preview card!
+	ca := clamp((m - 0.25) / 0.75, 0.0, 1.0)
+	dt := app_store_thread_for_agent(app, agent_idx)
+
+	// Mini header bar (with follow-through lag!)
+	hdr_h: f32 = 28.0
+	hx := r.x + lx * 0.45
+	hy := r.y + ly * 0.45
+	// Subtle macOS traffic dots on top-left like Raphael Salaja's Dia window preview!
+	dot_y := hy + 14.0
+	draw_rect(dl, Rect{hx + 10.0, dot_y - 2.5, 5.0, 5.0}, Color{0.96, 0.38, 0.36, 0.85 * ca}, 2.5)
+	draw_rect(dl, Rect{hx + 18.0, dot_y - 2.5, 5.0, 5.0}, Color{0.97, 0.74, 0.24, 0.85 * ca}, 2.5)
+	draw_rect(dl, Rect{hx + 26.0, dot_y - 2.5, 5.0, 5.0}, Color{0.28, 0.80, 0.40, 0.85 * ca}, 2.5)
+
+	// Mini tab chip inside header
+	draw_pane_icon(dl, app, agent_idx, hx + 43.0, dot_y, 11.0, false, th) // pane_icons.odin
+	tcol := th.text; tcol[3] *= ca
+	draw_text_ellipsized(dl, agent_title(a, app.locale), hx + 52.0, Rect{hx + 52.0, hy + 4.0, max(20.0, r.w - 62.0), 20.0}, max(20.0, r.w - 62.0), 10.5, tcol, .Regular)
+
+	div_c := th.border; div_c[3] *= ca
+	draw_rect(dl, Rect{r.x, hy + hdr_h, r.w, 1.0}, div_c)
+
+	// Miniature preview body (lags slightly more than header -> authentic overlapping action!)
+	bx := r.x + 12.0 + lx
+	by := hy + hdr_h + 10.0 + ly
+	bw := max(40.0, r.w - 24.0)
+
+	if a.kind == .Terminal {
+		ts := app_term_for_agent(app, agent_idx)
+		mcol := th.text_secondary; mcol[3] *= ca
+		shown := 0
+		if ts != nil {
+			sc := term_active_screen(ts)
+			for row_i in 0 ..< sc.rows {
+				if shown >= 5 do break
+				base := row_i * sc.cols
+				end_c := sc.cols
+				for end_c > 0 && (sc.cells[base + end_c - 1].ch == ' ' || sc.cells[base + end_c - 1].ch == 0) {
+					end_c -= 1
+				}
+				if end_c == 0 do continue
+				line_buf: [64]u8
+				line_len := 0
+				for ci in 0 ..< min(end_c, 42) {
+					ch := sc.cells[base + ci].ch
+					if ch >= 0x20 && ch <= 0x7E && line_len < len(line_buf) {
+						line_buf[line_len] = u8(ch)
+						line_len += 1
+					} else if ch > 0x7E && line_len < len(line_buf) {
+						line_buf[line_len] = ' '
+						line_len += 1
+					}
+				}
+				if line_len > 0 {
+					draw_text_ellipsized(dl, string(line_buf[:line_len]), bx, Rect{bx, by + f32(shown) * 14.0, bw, 14.0}, bw, 8.5, mcol, .Mono)
+					shown += 1
+				}
+			}
+		}
+		if shown == 0 {
+			draw_text_ellipsized(dl, "$ _", bx, Rect{bx, by, bw, 14.0}, bw, 9.0, mcol, .Mono)
+		}
+		return anim
+	}
+
+	// Tiny user bubble on top right
+	u_w := bw * 0.56
+	u_bg := surface_color(th, 2); u_bg[3] *= ca
+	draw_rect(dl, Rect{bx + bw - u_w, by, u_w, 16.0}, u_bg, 8.0, div_c, 1.0)
+	if dt != nil && len(dt.messages) > 0 {
+		mcol := th.text_secondary; mcol[3] *= ca
+		draw_text_ellipsized(dl, dt.messages[0].text, bx + bw - u_w + 6.0, Rect{bx + bw - u_w + 6.0, by, u_w - 12.0, 16.0}, u_w - 12.0, 8.5, mcol, .Regular)
+	}
+	by += 24.0
+
+	// Tiny assistant reply skeleton / preview snippet
+	if a.is_thinking {
+		draw_working_mark(dl, bx + 8.0, by + 6.0, app.elapsed_sec, tcol, 1.0, true)
+		anim = true
+		mcol := th.text_muted; mcol[3] *= ca
+		draw_text_ellipsized(dl, agent_activity(app, agent_idx).label, bx + 20.0, Rect{bx + 20.0, by - 2.0, bw - 22.0, 16.0}, bw - 22.0, 9.0, mcol, .Regular)
+	} else {
+		line_c := Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], 0.32 * ca}
+		draw_rect(dl, Rect{bx, by, bw * 0.92, 4.5}, line_c, 2.25)
+		draw_rect(dl, Rect{bx, by + 10.0, bw * 0.78, 4.5}, line_c, 2.25)
+		draw_rect(dl, Rect{bx, by + 20.0, bw * 0.58, 4.5}, line_c, 2.25)
+	}
+
+	// Tiny bottom composer pill
+	comp_bg := surface_color(th, 2); comp_bg[3] *= 0.85 * ca
+	draw_rect(dl, Rect{bx, r.y + r.h - 22.0 + ly * 0.5, bw, 14.0}, comp_bg, 7.0, div_c, 1.0)
+	return anim
+}

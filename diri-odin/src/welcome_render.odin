@@ -1,0 +1,232 @@
+package diri
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "../sysport/posix"
+import "core:time"
+
+// `diri-odin --render-welcome OUT`: headless PNGs of the first run, through the real app_frame.
+// HOME is pointed at OUT/home, a made-up home with something from every import source, before
+// anything reads it, so ~/.diri-odin and the person's own files are never touched.
+//
+//   intro-*.png        the intro at a few moments
+//   chapter-NN-*.png   every chapter, as a first run sees it
+//   look-*.png         a preset, then "Your theme" with its editor
+//   after-done.png     the app right after Done (imports in, the choices applied)
+//   settings-*.png     Settings after Done
+//   replay-*.png       Help › Welcome to Diri on top of that
+//
+// DIRI_RENDER_HOME=<folder> uses that home as it is instead of the made-up one, to see what a
+// first launch makes of it (scripts/rehearse_cutover.sh). Never the person's own home.
+
+WL_RENDER_W :: f32(1280)
+WL_RENDER_H :: f32(800)
+
+@(private = "file")
+WL_R :: struct {
+	quads: [^]Quad,
+	cap:   i32,
+	qc:    i32,
+	bg:    [4]f32,
+	out:   string,
+}
+
+@(private = "file")
+wl_r: WL_R
+
+@(private = "file")
+wl_r_frame :: proc(events: []Event, dt: f32) -> bool {
+	dark: bool
+	ime: [4]f32
+	diri_os_headless_frame_tick()
+	return app_frame(raw_data(events), i32(len(events)), WL_RENDER_W, WL_RENDER_H, dt, wl_r.quads, wl_r.cap, &wl_r.qc, &wl_r.bg, &dark, &ime)
+}
+
+@(private = "file")
+wl_r_png :: proc(name: string) {
+	path := fmt.tprintf("%s/%s.png", wl_r.out, name)
+	bg := wl_r.bg
+	bg[3] = 1
+	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), wl_r.qc, WL_RENDER_W, WL_RENDER_H, &bg[0]) {
+		fmt.eprintln("render failed:", path)
+	}
+}
+
+@(private = "file")
+wl_r_settle :: proc(n := 60) {
+	for _ in 0 ..< n do _ = wl_r_frame(nil, 1.0 / 60)
+	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+wl_r_shot :: proc(name_tmp: string) {
+	name := strings.clone(name_tmp) // app_frame frees the temp allocator
+	defer delete(name)
+	_ = wl_r_frame(nil, 0.0001)
+	wl_r_png(name)
+	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+wl_r_phone :: proc(state: string) {
+	v, _ := json.parse(transmute([]u8)state, allocator = context.temp_allocator)
+	phone_settings_event("phone_state", v.(json.Object))
+}
+
+wl_render_main :: proc(out: string) -> int {
+	os.make_directory(out)
+	home := fmt.aprintf("%s/home", strings.trim_right(out, "/"))
+	if !strings.has_prefix(home, "/") || strings.has_prefix(home, "/tmp") || strings.has_prefix(home, "/private/tmp") {
+		fmt.eprintln("render-welcome: give an absolute OUT outside /tmp (history discovery skips /tmp)")
+		return 2
+	}
+	if given := strings.trim_right(os.get_env("DIRI_RENDER_HOME", context.temp_allocator), "/"); len(given) > 0 {
+		pw := posix.getpwuid(posix.getuid())
+		if given[0] != '/' || pw == nil || given == strings.trim_right(string(pw.pw_dir), "/") {
+			fmt.eprintln("render-welcome: DIRI_RENDER_HOME must be a scratch folder")
+			return 2
+		}
+		home = strings.clone(given)
+		os.set_env("HOME", home)
+	} else {
+		wl_mkdir_all(home)
+		os.set_env("HOME", home)
+		wl_make_fixture(home)
+	}
+
+	if !diri_os_headless_init(2.0, 1.0) {
+		fmt.eprintln("render-welcome: Metal unavailable")
+		return 1
+	}
+	wl_r.quads = diri_os_headless_quad_buf(&wl_r.cap)
+	wl_r.out = out
+	g_welcome_headless = true
+	app_init()
+	perf_init(replay = true)
+	themes_store_init(themes_default_path())
+
+	// A first run: no saved state, so the welcome opens from frame 0 with the intro.
+	welcome_open(&g_app, false)
+	for t in ([4]f32{0.5, 1.4, 2.4, WL_INTRO_LOCK + 0.9}) {
+		wl.intro_t = t
+		wl_r_shot(fmt.tprintf("intro-%.1fs", t))
+	}
+	wl.intro_on = false
+	wl_r_settle()
+
+	for s in Wl_Section {
+		if !wl_section_here(s) do continue
+		wl_set_section(s)
+		wl_r_settle()
+		sc := wl_scene_for(s)
+		wl.scene_t = WL_SCENE_LEN[sc] > 0 ? WL_SCENE_KEYS[sc][2] : 3
+		wl.fade_t = 10
+		wl_r_shot(fmt.tprintf("chapter-%02d-%s", int(s) + 1, WL_SECTION_NAME[s]))
+	}
+
+	// Look: a preset, then "Your theme".
+	wl_set_section(.Look)
+	wl_look_pick_preset(.Rose_Pine)
+	wl_r_settle()
+	wl_r_shot("look-preset-rose-pine")
+	wl_activate(WL_ID_SWATCH_CUSTOM)
+	wl_r_settle()
+	wl_r_shot("look-your-theme")
+	wl_look_pick_preset(.Tokyo_Night)
+	wl.choices.mode = .Dark
+	wl.choices.sidebar_right = true
+	wl.choices.start_in = .Chat
+	wl_r_settle()
+
+	// Done: the app takes over, the imports run.
+	wl_activate(WL_ID_DONE)
+	wl_r_settle(90)
+	wl_r_shot("after-done")
+
+	// Settings shows the choices: General (sidebar, language, new sessions), then Appearance.
+	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
+	// What a person who has used it for a while always allows.
+	for tool in ([]string{"mcp__plugin_slack_slack__slack_get_file_upload_url", "mcp__plugin_slack_slack__slack_read_channel", "mcp__diri-computer-use__cua_open"}) {
+		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
+	}
+	g_app.settings_tab = 0
+	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
+	wl_r_settle()
+	wl_r_shot("settings-general")
+	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -900}}, 1.0 / 60)
+	wl_r_settle()
+	wl_r_shot("settings-general-end")
+	g_app.settings_tab = 1
+	wl_r_settle()
+	wl_r_shot("settings-appearance")
+	// Computer use: one permission still off, then everything set up. No real checks here.
+	g_app.settings_tab = SETTINGS_TAB_CUA
+	g_app.computer_use.status = .Ready
+	g_cua_set.looking, g_bext.in_flight = true, true
+	g_cua_set.ax, g_cua_set.sr, g_bext.status = .Granted, .Denied, .Not_Set_Up
+	wl_r_settle()
+	wl_r_shot("settings-computer-use")
+	g_cua_set.sr, g_bext.status = .Granted, .Connected
+	g_bext.browser_len = copy(g_bext.browser_buf[:], "Helium")
+	wl_r_settle()
+	wl_r_shot("settings-computer-use-ready")
+	for sk, i in ([][3]string{{"Weather", "check_city", "verified"}, {"Weather", "set_units", "broken"}, {"Linear", "file_an_issue", "verified"}, {"Linear", "close_cycle", "unverified"}}) {
+		append(&g_cua_skills_ui.items, Cua_Skill_Item{bundle_id = strings.clone(sk[0]), app_name = strings.clone(sk[0]), name = strings.clone(sk[1]), goal = strings.clone("Look up a city"), status = strings.clone(sk[2]), version = i + 1})
+	}
+	g_cua_skills_ui.has_scanned = true
+	g_cua_skills_ui.last_scan = time.tick_now()
+	_ = wl_r_frame(nil, 1.0 / 60)
+	wl_r_shot("settings-computer-use-learned")
+	// Phone access: off, the app's code, then a made-up pairing code.
+	g_app.settings_tab = SETTINGS_TAB_PHONE
+	wl_r_phone(`{"enabled":false,"state":"off","link":""}`)
+	wl_r_settle()
+	wl_r_shot("settings-phone-off")
+	_ = phone_settings_click(&g_app, g_phone_set.app_r.x + 4, g_phone_set.app_r.y + 4)
+	wl_r_settle()
+	wl_r_shot("settings-phone-app")
+	_ = phone_settings_click(&g_app, g_phone_set.app_r.x + 4, g_phone_set.app_r.y + 4)
+	wl_r_phone(`{"enabled":true,"state":"on","link":"http://100.64.0.1:8791/?token=made-up-for-a-screenshot"}`)
+	wl_r_settle()
+	wl_r_shot("settings-phone-on")
+	wl_r_phone(`{"enabled":true,"state":"no_tailscale","link":""}`)
+	g_phone_set.has_app = false
+	wl_r_settle()
+	wl_r_shot("settings-phone-no-tailscale")
+	for l in ([]Locale{.ES, .ZH}) {
+		g_app.locale = l
+		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_cua_set.sr, g_bext.status = .Denied, .Not_Set_Up
+		wl_r_settle()
+		wl_r_shot(fmt.tprintf("settings-computer-use-%v", l))
+		g_app.settings_tab = SETTINGS_TAB_PHONE
+		g_phone_set.show_app = true
+		wl_r_settle()
+		wl_r_shot(fmt.tprintf("settings-phone-app-%v", l))
+	}
+	// About in the build that replaced Diri 1.0 (go_back.odin), in each language, light and dark.
+	go_back_init(wl_r.out, wl_r.out)
+	g_app.settings_tab = SETTINGS_TAB_ABOUT
+	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
+		g_app.locale, g_app.dark_mode = l, dark
+		for p in ([]Go_Back_Phase{.Idle, .Ask, .Offline}) {
+			g_go_back.phase = p
+			wl_r_settle()
+			wl_r_shot(fmt.tprintf("settings-go-back-%v-%v-%s", p, l, dark ? "dark" : "light"))
+		}
+	}
+	g_go_back = {checked = true}
+	g_app.locale = .EN
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	wl_r_settle()
+
+	// Help › Welcome to Diri, over the imported app.
+	_ = wl_r_frame({Event{kind = .Key_Down, key = .Menu_Welcome}}, 1.0 / 60)
+	wl_r_settle()
+	wl_r_shot("replay-import")
+
+	fmt.printf("rendered into %s (sessions %d, projects %d)\n", out, g_app.agent_count, g_app.group_count)
+	return 0
+}

@@ -9,14 +9,13 @@ struct DiriPhoneApp: App {
         WindowGroup {
             Group {
                 if !model.hasGateways {
-                    ConnectView()
+                    ConnectView(model: model).ignoresSafeArea()
                 } else {
-                    RootView()
+                    ShellView(model: model).ignoresSafeArea()
                 }
             }
             .environment(model)
-            .preferredColorScheme(.dark)
-            .tint(Tokens.Ink.clay)
+            .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
         }
     }

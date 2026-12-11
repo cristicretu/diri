@@ -1,0 +1,61 @@
+@testable import DiriPhone
+import XCTest
+
+/// The sidebar's rows, against what `sidebar_g.odin` draws.
+final class SidebarOutlineTests: XCTestCase {
+    private func session(_ id: String, project: String = "/repo", updated: Double = 0, kind: String = "claudeCode", extra: [String: Any] = [:]) throws -> SessionRecord {
+        var row: [String: Any] = [
+            "id": id, "kind": [kind: [String: String]()], "cwd": project, "projectID": project, "title": id,
+            "status": ["idle": [String: String]()], "createdAt": 0, "updatedAt": updated, "lastSeenAt": updated, "pinned": false,
+        ]
+        row.merge(extra) { $1 }
+        return try JSONDecoder().decode(SessionRecord.self, from: JSONSerialization.data(withJSONObject: row))
+    }
+
+    private func rows(_ sessions: [SessionRecord], _ state: SidebarOutline.State = .init()) -> [SidebarOutline.Row] {
+        SidebarOutline.build(sessions, projects: [:], state: state).compactMap { if case let .session(row) = $0 { row } else { nil } }
+    }
+
+    func testNewestFirstAndPinnedOnTop() throws {
+        let list = try [session("old", updated: 1), session("new", updated: 3), session("pin", updated: 2, extra: ["pinned": true])]
+        XCTAssertEqual(rows(list).map(\.id), ["pin", "new", "old"])
+    }
+
+    func testNestsByParentID() throws {
+        // Odin gives a plain shell `parentID` alone: with `parent` it would be
+        // a 1.0 workbench terminal, which has no row.
+        let list = try [
+            session("top", updated: 1), session("other", updated: 5),
+            session("shell", updated: 9, kind: "shell", extra: ["parentID": "top"]),
+            session("agent", updated: 8, extra: ["parentID": "top", "parent": "top"]),
+            session("hidden", updated: 7, kind: "shell", extra: ["parent": "top"]),
+        ]
+        XCTAssertEqual(rows(list).map { "\($0.id) \($0.depth)" }, ["other 0", "top 0", "shell 1", "agent 1"])
+    }
+
+    func testAParentElsewhereLeavesTheRowOnTop() throws {
+        let list = try [
+            session("missing", updated: 3, extra: ["parentID": "gone"]),
+            session("away", project: "/two", updated: 2, extra: ["parentID": "missing"]),
+        ]
+        XCTAssertEqual(rows(list).map(\.depth), [0, 0])
+    }
+
+    func testALoopOfParentsIsStillListed() throws {
+        let list = try [session("a", updated: 2, extra: ["parentID": "b"]), session("b", updated: 1, extra: ["parentID": "a"])]
+        XCTAssertEqual(Set(rows(list).map(\.id)), ["a", "b"])
+    }
+
+    func testOverAThousandSettledSessionsStayQuick() throws {
+        let settled = try (0 ..< 1500).map { try session("d1_\($0)", project: "/p\($0 % 12)", updated: Double($0), extra: ["settled": true]) }
+        let live = try (0 ..< 40).map { try session("s\($0)", project: "/p\($0 % 12)", updated: Double($0)) }
+        var state = SidebarOutline.State()
+        state.settledOpen = true
+        let start = Date()
+        let items = SidebarOutline.build(settled + live, projects: [:], state: state)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.25)
+        XCTAssertTrue(items.contains(.settled(count: 1500, open: true)))
+        XCTAssertEqual(items.filter { if case let .session(row) = $0 { row.settled } else { false } }.count, 10)
+        XCTAssertEqual(items.last, .moreSettled)
+    }
+}

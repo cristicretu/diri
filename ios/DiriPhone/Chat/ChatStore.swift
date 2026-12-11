@@ -1,0 +1,210 @@
+import Foundation
+import Observation
+
+/// One chat as the phone holds it: what the Mac last said, plus what this
+/// phone has sent that the Mac has not confirmed yet.
+@MainActor
+@Observable
+final class ChatStore {
+    enum Phase: Equatable {
+        case loading
+        case ready
+        /// This session has no readable conversation; show its terminal.
+        case terminalOnly
+        case failed(String)
+    }
+
+    struct Entry: Identifiable, Equatable {
+        var message: ChatMessage
+        var blocks: [MarkdownBlock]
+        var id: String { message.id }
+    }
+
+    struct Outgoing: Identifiable, Equatable {
+        enum State: Equatable { case sending, waiting, uncertain, refused(String) }
+        let id: String
+        let text: String
+        var attachments: [String] = []
+        var steer = false
+        var state: State
+    }
+
+    let sessionID: String
+    private(set) var phase: Phase = .loading
+    private(set) var entries: [Entry] = []
+    private(set) var outbox: [Outgoing] = []
+    private(set) var features: Set<String> = []
+    private(set) var hasEarlier = false
+    private var loadingEarlier = false
+    var draft = ""
+
+    private unowned let model: AppModel
+    private var seq: UInt64 = 0
+
+    init(sessionID: String, model: AppModel) {
+        self.sessionID = sessionID
+        self.model = model
+    }
+
+    // MARK: - Reading
+
+    /// Runs while the chat is on screen.
+    func run() async {
+        // Opened before any Mac answered (a cold launch into a chat).
+        while model.client(for: sessionID) == nil || model.session(sessionID) == nil {
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        features = await model.features(for: sessionID)
+        var delay: Duration = .seconds(1)
+        while !Task.isCancelled {
+            guard let client = model.client(for: sessionID) else { return }
+            if await load(client) { delay = .seconds(1) }
+            if phase == .terminalOnly { return }
+            if features.contains("messages"), phase == .ready {
+                for await event in await client.messageStream(sessionID: sessionID, after: seq) { apply(event) }
+            }
+            try? await Task.sleep(for: features.contains("messages") ? delay : .seconds(3))
+            delay = min(delay * 2, .seconds(15))
+        }
+    }
+
+    private func load(_ client: DiriClient) async -> Bool {
+        do {
+            if features.contains("messages") {
+                let page = try await client.messages(sessionID: sessionID)
+                seq = page.seq ?? 0
+                hasEarlier = page.hasMore ?? false
+                replace(page.messages)
+            } else {
+                // A Diri 1.0 Mac: the plain transcript of the terminal agent.
+                let turns = try await client.transcript(sessionID: sessionID, limit: 40)
+                guard !turns.isEmpty else { phase = .terminalOnly; return true }
+                replace(turns.enumerated().map { index, turn in
+                    ChatMessage(id: "t\(turn.turn ?? index)-\(turn.role)-\(index)", role: turn.isAgent ? "agent" : "user", text: turn.text)
+                })
+            }
+            phase = .ready
+            return true
+        } catch DiriClient.Failure.http(404, _) {
+            phase = .terminalOnly
+            return true
+        } catch {
+            // What is already on screen stays; only an empty chat says so.
+            if entries.isEmpty { phase = .failed(error.localizedDescription) }
+            return false
+        }
+    }
+
+    private func replace(_ messages: [ChatMessage]) {
+        let known = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        entries = messages.map { message in
+            if let old = known[message.id], old.message.text == message.text {
+                return Entry(message: message, blocks: old.blocks)
+            }
+            return Entry(message: message, blocks: MarkdownBlock.parse(message.text))
+        }
+        confirmSent()
+    }
+
+    private func apply(_ event: DiriClient.ChatEvent) {
+        switch event {
+        case let .message(message):
+            // Reconnecting with the highest number brings exactly what was missed.
+            seq = max(seq, message.seq ?? 0)
+            let entry = Entry(message: message, blocks: MarkdownBlock.parse(message.text))
+            if let index = entries.lastIndex(where: { $0.id == message.id }) {
+                entries[index] = entry
+            } else {
+                entries.append(entry)
+            }
+            confirmSent()
+        case let .removed(id):
+            entries.removeAll { $0.id == id }
+        case .session:
+            Task { await model.refreshOwner(of: sessionID) }
+        case .reset:
+            seq = 0
+        }
+    }
+
+    /// Drops outbox rows the Mac now shows as messages of its own.
+    private func confirmSent() {
+        let recent = entries.suffix(6).filter(\.message.isUser).map(\.message.text)
+        outbox.removeAll {
+            switch $0.state {
+            case .sending, .uncertain: recent.contains($0.text)
+            case .waiting, .refused: false
+            }
+        }
+    }
+
+    // MARK: - Sending
+
+    /// Older turns, when the top of the chat comes near.
+    func loadEarlier() async {
+        guard hasEarlier, !loadingEarlier, let first = entries.first, let client = model.client(for: sessionID) else { return }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        guard let page = try? await client.messages(sessionID: sessionID, before: first.id) else { return }
+        let known = Set(entries.map(\.id))
+        entries.insert(contentsOf: page.messages.filter { !known.contains($0.id) }
+            .map { Entry(message: $0, blocks: MarkdownBlock.parse($0.text)) }, at: 0)
+        hasEarlier = page.hasMore ?? false
+    }
+
+    func send(attachments: [String] = [], steer: Bool = false) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return }
+        draft = ""
+        let item = Outgoing(id: UUID().uuidString, text: text, attachments: attachments, steer: steer, state: .sending)
+        outbox.append(item)
+        Task { await deliver(item.id) }
+    }
+
+    /// With a Mac that delivers each id once, a lost reply is simply retried.
+    /// Without that promise the person decides: it may have arrived.
+    func deliver(_ id: String) async {
+        while let index = outbox.firstIndex(where: { $0.id == id }) {
+            outbox[index].state = .sending
+            guard let client = model.client(for: sessionID) else { return }
+            do {
+                try await client.sendMessage(
+                    outbox[index].text, to: sessionID, id: id, steer: outbox[index].steer, attachments: outbox[index].attachments
+                )
+                return
+            } catch {
+                guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+                // The Mac answered, and the answer was no. Trying again every
+                // few seconds would only hide the reason.
+                if let sentence = (error as? DiriClient.Failure)?.sentence {
+                    outbox[index].state = .refused(sentence)
+                    return
+                }
+                guard features.contains("sendOnce") else { outbox[index].state = .uncertain; return }
+                outbox[index].state = .waiting
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func discard(_ id: String) {
+        guard let item = outbox.first(where: { $0.id == id }) else { return }
+        outbox.removeAll { $0.id == id }
+        if draft.isEmpty { draft = item.text }
+    }
+}
+
+/// Chats stay in memory so going back to one shows it at once.
+@MainActor
+final class ChatRegistry {
+    static let shared = ChatRegistry()
+    private var stores: [String: ChatStore] = [:]
+
+    func store(for sessionID: String, model: AppModel) -> ChatStore {
+        if let store = stores[sessionID] { return store }
+        let store = ChatStore(sessionID: sessionID, model: model)
+        stores[sessionID] = store
+        return store
+    }
+}
