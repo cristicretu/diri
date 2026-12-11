@@ -8,7 +8,7 @@ Each page is available as Markdown at the URL below. The docs are concatenated i
 ## Getting started
 
 - [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
-- [Install Diri](https://diri.sh/docs/install.md): Install Diri on a Mac with Apple silicon, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
+- [Install Diri](https://diri.sh/docs/install.md): Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
 - [Quickstart](https://diri.sh/docs/quickstart.md): Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.
 - [Keyboard shortcuts](https://diri.sh/docs/keyboard-shortcuts.md): Every keyboard shortcut in Diri, grouped by what you are doing, from starting sessions, moving around, writing messages, terminals, notes and reviewing.
 

@@ -7,7 +7,7 @@ cmux is a free, open-source macOS terminal built on libghostty, with vertical ta
 ## At a glance
 | | Diri | cmux |
 | --- | --- | --- |
-| Platforms | Mac with Apple silicon, macOS 14 or newer; iPhone app in TestFlight beta. Intel Macs and Linux use Diri 1.0 | macOS only for now; iOS app in TestFlight beta |
+| Platforms | macOS 14 or newer; iPhone app in TestFlight beta. Linux uses Diri 1.0 | macOS only for now; iOS app in TestFlight beta |
 | Price | Free | Free; a Founder's Edition offers early access features |
 | License | AGPL-3.0 | GPL-3.0-or-later for the client; server components under BSL 1.1 |
 | Built with | Its own native interface, drawn with Metal | Swift and AppKit on libghostty |

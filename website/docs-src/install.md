@@ -1,8 +1,8 @@
 ---
 title: Install Diri
 nav: Install
-description: Install Diri on a Mac with Apple silicon, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
-lead: Diri runs on Macs with Apple silicon and macOS 14 or newer.
+description: Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
+lead: Diri runs on macOS 14 or newer, on Apple silicon and Intel Macs.
 ---
 
 ## Install
@@ -13,7 +13,7 @@ lead: Diri runs on Macs with Apple silicon and macOS 14 or newer.
 
 Diri runs agents you already have, such as Claude Code and Codex. Install at least one and sign in to it. [Agents](/docs/agents/) lists the ones Diri knows.
 
-On an Intel Mac, Linux or Windows, use Diri 1.0. It has its own [install page](/docs/1.0/install/).
+On Linux or Windows, use Diri 1.0. It has its own [install page](/docs/1.0/install/).
 
 ## Update
 
