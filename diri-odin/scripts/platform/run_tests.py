@@ -6,6 +6,7 @@ import glob, os, re, subprocess, sys, tempfile
 
 MISSING = "test_(d1|diri1|crash|favicon|phone_qr|ca_marks)|wave_test_run"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation
 HELPER = ("fixture_make(", "storm_make(")  # files whose tests need the remote helper built for every system (host/build.sh)
+POSIX = ("test_accounts_claude_store_with_fake_home", "test_accounts_codex_switch_swaps_auth_file", "test_composer_attachment_rejects_root_and_parses_paths")  # on Windows: file modes, /etc/hosts (and the phone, which needs both)
 SHELL = ("#!/bin/", '"/bin/sh"', '"/bin/cat"')  # on Windows, files whose tests run a made-up agent written as a shell script
 
 binary, system = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -15,7 +16,7 @@ for f in sorted(glob.glob(os.path.join(src, "*.odin"))):
     text = open(f, encoding="utf-8").read()
     skip = any(s in text for s in HELPER + (SHELL if system == "windows" else ()))
     for n in re.findall(r"^@\(test\)\s*\n(?:@.*\n)*(\w+) ::", text, re.M):
-        if skip or re.match(MISSING, n): left += 1
+        if skip or re.match(MISSING, n) or (system == "windows" and (n in POSIX or n.startswith("test_phone_"))): left += 1
         else: names.append(n)
 
 
