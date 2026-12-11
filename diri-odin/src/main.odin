@@ -5325,7 +5325,6 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
 				continue
 			}
-			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5360,6 +5359,7 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
+				if !is_home && ask_ui_handle_text(&g_app, ev) do continue // a digit or Space answers the open question (ask_ui.odin)
 				if voice_on_user_typing(&g_app.voice) {
 					diri_os_tts_stop()
 				}

@@ -54,8 +54,9 @@ approval_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Tool_Approval) 
 approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
+	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
+	if !app.client.connected || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
-	if app.client.connected do _ = daemon_client_approval_decide(&app.client, live.id, a.id, decision, note)
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 }
 

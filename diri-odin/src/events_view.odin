@@ -224,9 +224,10 @@ draw_composer_approval_card :: proc(
 	ed_lbl := is_editing ? "Cancel" : "Edit"
 	app_lbl := (pa.status == .Failed) ? "Try again" : "Approve and send"
 
-	dis_w := measure_text(dis_lbl, 11.0, .Regular) + 16.0
-	ed_w := measure_text(ed_lbl, 11.0, .Regular) + 16.0
-	app_w := measure_text(app_lbl, 11.0, .Medium) + 20.0
+	bpt := size_metrics(.Compact).body_pt - 0.5 // what draw_ff_button draws them at: measured smaller, "Approve and send" was cut off
+	dis_w := measure_text(dis_lbl, bpt, .Regular) + 20.0
+	ed_w := measure_text(ed_lbl, bpt, .Regular) + 20.0
+	app_w := measure_text(app_lbl, bpt, .Regular) + 24.0
 
 	dis_r := Rect{card_r.x + card_r.w - 10.0 - dis_w, hdr_y, dis_w, hdr_h}
 	ed_r := Rect{dis_r.x - 6.0 - ed_w, hdr_y, ed_w, hdr_h}

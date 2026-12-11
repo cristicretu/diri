@@ -6,6 +6,11 @@ package diri
 // moves on after 200 ms; multi-select uses Next / Submit. Text typed in the composer while the card
 // is up is the free-text answer to the current question. Esc dismisses. Answered questions stay in
 // the thread as compact rows under the reply that asked them (ask_answered_rows).
+//
+// Digits and Space reach the app only as Text events: every platform layer (platform_macos.m
+// keyDown:, plat_linux.c key_press, plat_win32.c key_down) sends printable keys without a modifier
+// as text, never as Key_Down. So the shortcuts are read from the text, before it would land in the
+// composer (ask_ui_handle_text), and only while the composer is empty; the badges show only then.
 
 import "core:fmt"
 import "core:strings"
@@ -22,7 +27,6 @@ Ask_UI :: struct {
 	highlight:  int, // keyboard row, -1 = none
 	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
-	swallow:    u8, // digit whose Text event follows a consumed Key_Down
 	// Last frame's hit rects.
 	card_r:     Rect,
 	opt_r:      [ASK_MAX_OPTIONS]Rect,
@@ -45,7 +49,6 @@ ask_ui_reset :: proc(u: ^Ask_UI) {
 	u.highlight = -1
 	u.advance_at = 0
 	u.sent = false
-	u.swallow = 0
 }
 
 // Binds the UI state to the thread's current request; a new request starts fresh.
@@ -112,9 +115,9 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	u := &g_ask_ui
 	answers := make([]string, len(p.questions), context.temp_allocator)
 	for &q, qi in p.questions do answers[qi] = ask_ui_answer_for(u, &q, qi)
-	if app.client.connected do _ = daemon_client_ask_answer(&app.client, live.id, p.id, answers)
-	u.sent = true
 	u.advance_at = 0
+	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
+	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) do u.sent = true
 }
 
 // Next question, or submit after the last one. Needs an answer for the current question.
@@ -149,8 +152,7 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 }
 
 ask_ui_dismiss :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
-	if app.client.connected do _ = daemon_client_ask_dismiss(&app.client, live.id, p.id)
-	g_ask_ui.sent = true
+	if app.client.connected && daemon_client_ask_dismiss(&app.client, live.id, p.id) do g_ask_ui.sent = true
 }
 
 // Runs a due auto-advance. Returns true while one is pending (keep frames coming).
@@ -190,8 +192,8 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 	return tr(app.locale, .Ask_Own_Answer), true
 }
 
-// Keys for the card while the composer is empty: 1-9 pick, Up/Down move, Enter confirms, Esc
-// dismisses. With text in the composer only Esc belongs to the card.
+// Keys for the card while the composer is empty: Up/Down move, Enter confirms, Esc dismisses.
+// With text in the composer only Esc belongs to the card. Digits and Space: ask_ui_handle_text.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
@@ -205,16 +207,9 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Escape:
 		ask_ui_dismiss(app, live, p)
 		return true
-	case .Num_1 ..= .Num_9:
-		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
-		oi := int(ev.key) - int(Key_Code.Num_1)
-		if oi >= len(q.options) do return false
-		ask_ui_pick(app, live, p, oi)
-		u.swallow = u8('1' + oi)
-		return true
 	case .Up, .Down:
 		if !empty || len(q.options) == 0 do return false
-		n := len(q.options)
+		n := min(len(q.options), ASK_MAX_OPTIONS)
 		if u.highlight < 0 {
 			u.highlight = ev.key == .Down ? 0 : n - 1
 		} else {
@@ -240,13 +235,37 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Drops the Text event of a digit the card already consumed as a shortcut.
-ask_ui_swallow_text :: proc(ev: Event) -> bool {
+// Typed text while the card is up and the composer is empty: a digit shown on an option picks it
+// (single choice answers, multiple choice toggles), Space picks the highlighted row. Anything else,
+// and every key once the composer has text, stays text. Called where text would reach the composer.
+ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	if ev.kind != .Text || ev.text_len != 1 || app.beh.overlay_count > 0 || app.composer_field.len > 0 do return false
+	if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+	live, p := ask_ui_pending(app)
+	if p == nil do return false
+	return ask_ui_key_char(app, live, p, ev.text[0])
+}
+
+ask_ui_key_char :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, c: u8) -> bool {
 	u := &g_ask_ui
-	if u.swallow == 0 do return false
-	c := u.swallow
-	u.swallow = 0
-	return ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c
+	q := &p.questions[clamp(u.q_index, 0, len(p.questions) - 1)]
+	switch c {
+	case '1' ..= '9':
+		oi := int(c - '1')
+		if oi >= len(q.options) || oi >= ASK_MAX_OPTIONS do return false // no badge, so it is text
+		ask_ui_pick(app, live, p, oi)
+		return true
+	case ' ':
+		if u.highlight < 0 || u.highlight >= len(q.options) do return false
+		ask_ui_pick(app, live, p, u.highlight)
+		return true
+	}
+	return false
+}
+
+// The digit badges: only while a digit would pick (composer empty, nothing open over the chat).
+ask_ui_shortcuts_live :: proc(app: ^App_State) -> bool {
+	return app.composer_field.len == 0 && app.beh.overlay_count == 0
 }
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
@@ -381,6 +400,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	// Options
 	oy := qy + qh + 8.0
 	mask := u.selected[qi]
+	keys_live := !blocked && ask_ui_shortcuts_live(app)
 	has_custom := len(strings.trim_space(u.custom[qi])) > 0
 	for &o, oi in q.options {
 		if oi >= ASK_MAX_OPTIONS do break
@@ -394,13 +414,14 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 		line1 := Rect{row.x, row.y + (len(o.description) > 0 ? 5.0 : 0.0), row.w, len(o.description) > 0 ? 20.0 : row.h}
 		ask_draw_choice_mark(dl, x + 8.0, line1.y + line1.h * 0.5, q.multi_select, on, th)
 		lx := x + 26.0
-		kw: f32 = oi < 9 ? 22.0 : 0.0
+		badge := keys_live && oi < 9
+		kw: f32 = badge ? 22.0 : 0.0
 		draw_text_ellipsized(dl, o.label, lx, line1, row.x + row.w - kw - 8.0 - lx, 13.0, on || hov ? th.text : th.text_secondary, .Regular)
 		if len(o.description) > 0 {
 			dr := Rect{row.x, line1.y + 18.0, row.w, 18.0}
 			draw_text_ellipsized(dl, o.description, lx, dr, row.x + row.w - kw - 8.0 - lx, 11.5, th.text_muted, .Regular)
 		}
-		if oi < 9 {
+		if badge {
 			kr := Rect{row.x + row.w - 8.0 - 18.0, line1.y + line1.h * 0.5 - 9.0, 18.0, 18.0}
 			draw_rect(dl, kr, Color{0, 0, 0, 0}, 5.0, th.border, 1.0)
 			draw_text_center(dl, fmt.tprintf("%d", oi + 1), kr, 10.5, th.text_muted, .Regular)
@@ -475,6 +496,8 @@ test_ask_ui_select_flows :: proc(t: ^testing.T) {
 	defer store_thread_destroy(&th)
 	app := new(App_State)
 	defer free(app)
+	peer := ac_connect(&app.client) // answer_cards_tests.odin: an answer is sent before the card hides
+	defer ac_disconnect(&app.client, peer)
 	u := &g_ask_ui
 	ask_ui_bind(u, th.id, &th.pending_ask)
 	ask_ui_reset(u)

@@ -1,0 +1,300 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+import "core:unicode/utf8"
+import "../sysport/posix"
+
+// The cards an agent waits on (ask_ui.odin questions, approvals_ui.odin tool approvals) driven
+// through the real app_frame (headless Metal) with the keys a person presses. The app's daemon
+// connection is a socketpair: cards arrive as `state` lines, and the test reads the answer lines
+// the app writes, the same lines the daemon tests (ask_user_tests.odin) feed to fake agents.
+// DIRI_CARDS_PNG=<dir> also writes the frames.
+
+// Connects a client to one end of a socketpair; returns the "daemon" end.
+ac_connect :: proc(c: ^Daemon_Client) -> i32 {
+	sv: [2]posix.FD
+	if posix.socketpair(.UNIX, .STREAM, .IP, &sv) != .OK do return -1
+	diri_fd_set_blocking(i32(sv[0]), 0)
+	diri_fd_set_blocking(i32(sv[1]), 0)
+	c.fd, c.connected = i32(sv[0]), true
+	return i32(sv[1])
+}
+
+ac_disconnect :: proc(c: ^Daemon_Client, peer: i32) {
+	if c.fd >= 0 do posix.close(posix.FD(c.fd))
+	if peer >= 0 do posix.close(posix.FD(peer))
+	c.fd, c.connected = -1, false
+}
+
+// Every line the app wrote since the last call. Temp-allocated.
+ac_drain :: proc(peer: i32) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	buf: [4096]u8
+	for {
+		n := diri_fd_read_nonblock(peer, raw_data(buf[:]), i32(len(buf)))
+		if n <= 0 do break
+		strings.write_string(&b, string(buf[:n]))
+	}
+	return strings.to_string(b)
+}
+
+// The app's answer lines only (it may also ask the daemon for history and the like).
+@(private = "file")
+ac_answers :: proc(peer: i32) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	rest := ac_drain(peer)
+	for line in strings.split_lines_iterator(&rest) {
+		if strings.contains(line, `"op":"ask_`) || strings.contains(line, `"op":"approval_decide"`) || strings.contains(line, `"op":"events_approve_action"`) {
+			if strings.builder_len(b) > 0 do strings.write_byte(&b, '\n')
+			strings.write_string(&b, line)
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+AC_GMAIL :: `{"question":"gwscli needs approval to read Gmail. Which access should it get?","header":"Gmail read","multiSelect":false,"options":[{"label":"Allow all reads (Recommended)","description":"Search, list and open messages"},{"label":"Allow search only","description":"Find messages without opening them"},{"label":"Deny","description":"Do it another way"}]}`
+@(private = "file")
+AC_CHECKS :: `{"question":"Which checks should run before the release?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Tests","description":"Unit and integration"},{"label":"Typecheck"},{"label":"Build"}]}`
+@(private = "file")
+AC_WHEN :: `{"question":"When should it ship?","header":"Release","multiSelect":false,"options":[{"label":"Today"},{"label":"Tomorrow"}]}`
+@(private = "file")
+AC_BASH :: `{"id":"ap-@N@","tool":"Bash","title":"Run a command","detail":"npm test -- --watch=false","reason":"Runs the test suite","rule":"Always allow npm test …","msg_idx":1,"at":1}`
+
+@(private = "file")
+AC_OUTBOUND :: `{"id":"pa-1","thread_id":"s-a","source_name":"Slack","action_kind":"slack_reply","target_label":"Reply in #releases","draft_text":"Ship moved to tomorrow: the typecheck is still red.","status":"pending","created_ms":1}`
+
+@(private = "file")
+ac_bash :: proc(n: int) -> string {
+	out, _ := strings.replace_all(AC_BASH, "@N@", fmt.tprintf("%d", n), context.temp_allocator)
+	return out
+}
+
+// Sends the chat as the daemon would: `ask` is the pending question's questions array ("" = none),
+// `approvals` the tool_approvals array ("" = none).
+@(private = "file")
+ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "") {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"ev":"state","state":{{"groups":[{{"name":"mail","path":"%s/mail"}}],"threads":[{{"id":"s-a","group_idx":0,"title":"Gmail triage","cwd":"%s/mail","model_id":"claude-opus-5-5","last_provider":"claude","running":true,"updated_at":%d,"messages":[{{"from_user":true,"text":"Summarise my unread mail"}},{{"text":"I need to read your Gmail first."}}]`, home, home, diri_now_unix())
+	if len(ask) > 0 do fmt.sbprintf(&b, `,"pending_ask":{{"id":"%s","provider":"claude","tool_use_id":"tu","msg_idx":1,"questions":[%s]}}`, ask_id, ask)
+	if len(approvals) > 0 do fmt.sbprintf(&b, `,"tool_approvals":[%s]`, approvals)
+	strings.write_string(&b, "}]")
+	if len(outbound) > 0 do fmt.sbprintf(&b, `,"pending_approvals":[%s]`, outbound)
+	strings.write_string(&b, "}}\n")
+	s := strings.to_string(b)
+	posix.write(posix.FD(peer), raw_data(s), uint(len(s)))
+	sc_settle(4)
+}
+
+@(private = "file")
+ac_type :: proc(s: string) {
+	for r in s {
+		ev := Event{kind = .Text}
+		buf, n := utf8.encode_rune(r)
+		copy(ev.text[:], buf[:n])
+		ev.text_len = i32(n)
+		sc_frame(ev)
+	}
+	sc_settle(3)
+}
+
+// A single choice moves on 200 ms after the pick (ASK_UI_ADVANCE_DELAY, wall clock).
+@(private = "file")
+ac_wait_advance :: proc() {
+	time.sleep(350 * time.Millisecond)
+	sc_settle(3)
+}
+
+@(private = "file")
+ac_composer :: proc() -> string {return field_str(&g_app.composer_field)}
+
+@(test)
+test_answer_cards_keys_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/answer-cards-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/mail", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_CARDS_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	peer: i32 = -1
+	defer {
+		ac_disconnect(&g_app.client, peer)
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.dark_mode = true
+		field_clear(&g_app.composer_field)
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+	peer = ac_connect(&g_app.client)
+	if !testing.expect(t, peer >= 0, "socketpair") do return
+	ac_push(peer, home, "", "", "")
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle()
+	if !testing.expect_value(t, app_active_thread_id(&g_app), "s-a") do return
+	_ = ac_drain(peer)
+
+	// 1. The reported card: "1" with an empty composer answers option 1, and nothing is typed.
+	ac_push(peer, home, "r-1", AC_GMAIL, "")
+	sc_shot("01-single-dark")
+	testing.expect(t, ask_ui_shortcuts_live(&g_app), "badges show with an empty composer")
+	ac_type("1")
+	testing.expect_value(t, ac_composer(), "")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-1","answers":["Allow all reads (Recommended)"]}`)
+	_, gone := ask_ui_pending(&g_app)
+	testing.expect(t, gone == nil, "the card goes away once answered")
+	sc_shot("02-single-answered")
+
+	// 2. A card arriving while the person is typing: digits stay text, badges hide.
+	ac_push(peer, home, "", "", "")
+	ac_type("re")
+	ac_push(peer, home, "r-2", AC_GMAIL, "")
+	ac_type("1")
+	testing.expect_value(t, ac_composer(), "re1")
+	testing.expect(t, !ask_ui_shortcuts_live(&g_app), "no badges while there is text")
+	sc_shot("03-typing-no-badges")
+	testing.expect_value(t, ac_answers(peer), "")
+	field_clear(&g_app.composer_field)
+	// A digit no option shows is text too.
+	ac_type("7")
+	testing.expect_value(t, ac_composer(), "7")
+	field_clear(&g_app.composer_field)
+	sc_settle(3)
+	// Arrows + Enter.
+	sc_key(.Down)
+	sc_key(.Down)
+	sc_shot("04-arrow-highlight")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-2","answers":["Allow search only"]}`)
+
+	// 3. Two questions, the first multiple choice: digits toggle, Enter moves on, a digit answers.
+	ac_push(peer, home, "r-3", AC_CHECKS + "," + AC_WHEN, "")
+	sc_shot("05-multi-dark")
+	ac_type("1")
+	ac_type("3")
+	ac_type("2")
+	ac_type("2") // toggled back off
+	testing.expect_value(t, ac_composer(), "")
+	sc_shot("06-multi-picked")
+	testing.expect_value(t, ac_answers(peer), "")
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	sc_shot("07-multi-second")
+	ac_type("2")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-3","answers":["Lint, Typecheck","Tomorrow"]}`)
+
+	// Space toggles the highlighted row; Enter submits the last multiple-choice question.
+	ac_push(peer, home, "r-4", AC_CHECKS, "")
+	sc_key(.Down)
+	sc_key(.Down)
+	ac_type(" ")
+	testing.expect_value(t, ac_composer(), "")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-4","answers":["Tests"]}`)
+
+	// 4. A typed answer ("Other"): the composer text answers the question.
+	ac_push(peer, home, "r-5", AC_GMAIL, "")
+	ac_type("Only the newsletters label")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_composer(), "")
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-5","answers":["Only the newsletters label"]}`)
+
+	// 5. Esc dismisses.
+	ac_push(peer, home, "r-6", AC_GMAIL, "")
+	sc_key(.Escape)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_dismiss","thread_id":"s-a","id":"r-6"}`)
+
+	// 6. A tool approval: no number badges, so digits are text; Enter allows once.
+	ac_push(peer, home, "", "", ac_bash(1))
+	sc_shot("08-approval-dark")
+	ac_type("1")
+	testing.expect_value(t, ac_composer(), "1")
+	testing.expect_value(t, ac_answers(peer), "")
+	field_clear(&g_app.composer_field)
+	sc_settle(3)
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-1","decision":"allow"}`)
+
+	// 7. Both at once: digits answer the question, Enter the approval nearest the composer.
+	ac_push(peer, home, "r-7", AC_GMAIL, ac_bash(2))
+	sc_shot("09-both-dark")
+	ac_type("3")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-7","answers":["Deny"]}`)
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-2","decision":"allow"}`)
+
+	// 8. The chat reloads with the same card (daemon restart, reconnect): it can still be answered.
+	ac_push(peer, home, "r-8", AC_GMAIL, "")
+	ac_push(peer, home, "r-8", AC_GMAIL, "")
+	ac_type("2")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-8","answers":["Allow search only"]}`)
+
+	// 9. Offline: the pick cannot be sent, so the card stays up to be answered again.
+	ac_push(peer, home, "r-9", AC_GMAIL, "")
+	g_app.client.connected = false
+	ac_type("1")
+	ac_wait_advance()
+	_, still := ask_ui_pending(&g_app)
+	testing.expect(t, still != nil, "offline: the card stays")
+	g_app.client.connected = true
+
+	// Light theme.
+	g_app.dark_mode = false
+	ac_push(peer, home, "r-10", AC_GMAIL, "")
+	sc_shot("10-single-light")
+	ac_push(peer, home, "r-11", AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("2")
+	sc_shot("11-multi-light")
+	ac_push(peer, home, "r-12", AC_GMAIL, ac_bash(3))
+	sc_shot("12-both-light")
+	ac_push(peer, home, "", "", ac_bash(4))
+	sc_shot("13-approval-light")
+
+	g_app.dark_mode = true
+
+	// 10. An outbound message waiting for approval (events): clicks only, no keys to advertise.
+	ac_push(peer, home, "", "", "", AC_OUTBOUND)
+	sc_shot("14-outbound-dark")
+	ac_type("1")
+	testing.expect_value(t, ac_composer(), "1")
+	field_clear(&g_app.composer_field)
+	ac_push(peer, home, "r-13", AC_GMAIL, ac_bash(5), AC_OUTBOUND)
+	sc_shot("15-all-three-dark")
+	ac_type("2") // the question still takes its digit with the other cards up
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-13","answers":["Allow search only"]}`)
+	ar := g_app.events_view.approval_hit.approve_r
+	if testing.expect(t, ar.w > 0, "outbound card drawn") {
+		sc_frame(Event{kind = .Mouse_Move, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5})
+		sc_frame(Event{kind = .Mouse_Down, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5, key = Key_Code(1)})
+		sc_frame(Event{kind = .Mouse_Up, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5})
+		sc_settle(3)
+		testing.expect(t, strings.contains(ac_answers(peer), `"op":"events_approve_action","approval_id":"pa-1"`), "Approve and send")
+	}
+}
