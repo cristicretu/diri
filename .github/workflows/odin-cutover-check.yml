@@ -1,0 +1,45 @@
+name: Diri 1.0 to Diri 2, published builds
+
+# A clean Mac: the published Diri 1.0 0.12.0 with agents running, its own updater
+# installing the published Diri 2.0.0 from the beta channel, then back, twice.
+on:
+  push:
+    branches: [odin/cutover-check]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cutover:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Published builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/one" "$RUNNER_TEMP/pkg"
+          gh release download v0.12.0 -R "$GITHUB_REPOSITORY" -p 'diri-0.12.0-universal.dmg' -D "$RUNNER_TEMP"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" "$RUNNER_TEMP/diri-0.12.0-universal.dmg"
+          ditto "$RUNNER_TEMP/mnt/diri.app" "$RUNNER_TEMP/one/diri.app"
+          hdiutil detach "$RUNNER_TEMP/mnt"
+          gh release download odin-v2.0.0 -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/pkg"
+          gh release download updates -R "$GITHUB_REPOSITORY" -p 'appcast-diri2-beta.json' -D "$RUNNER_TEMP/pkg"
+          (cd "$RUNNER_TEMP/pkg" && shasum -a 256 -c SHA256SUMS --ignore-missing)
+          python3 - "$RUNNER_TEMP/pkg" <<'PY'
+          import hashlib, json, sys
+          d = sys.argv[1]
+          row = json.load(open(d + "/appcast-diri2-beta.json"))["releases"][0]
+          z = d + "/" + row["url"].rsplit("/", 1)[1]
+          assert hashlib.sha256(open(z, "rb").read()).hexdigest() == row["sha256"], "the feed names another zip"
+          print("feed row", row["version"], "matches", z)
+          PY
+          spctl -a -vv "$RUNNER_TEMP/one/diri.app"
+          ls -la "$RUNNER_TEMP/pkg"
+      - name: There and back
+        env:
+          DIRI_UPDATER_SRC: ${{ github.workspace }}
+        run: python3 diri-odin/scripts/go_back_e2e.py "$RUNNER_TEMP/one/diri.app" "$RUNNER_TEMP/pkg"
