@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From the Mac icon, diri/assets/diri.icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:scaleX="0.62" android:scaleY="0.62" android:pivotX="512" android:pivotY="512">
+        <path android:pathData="M582,224 C584,424 590,604 574,694 C554,794 462,810 400,796 C298,774 268,680 284,602 C302,516 394,474 474,496 C572,524 642,644 754,724"
+            android:strokeColor="#FFFFFF" android:strokeWidth="78" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

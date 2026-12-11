@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From the Mac icon, diri/assets/diri.icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:pathData="M0,0h1024v1024h-1024z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="171.008" android:endX="0" android:endY="854.016">
+                <item android:offset="0" android:color="#1F1B2E" />
+                <item android:offset="0.3" android:color="#3C2F55" />
+                <item android:offset="0.58" android:color="#8A6F9A" />
+                <item android:offset="0.82" android:color="#C99AA6" />
+                <item android:offset="1" android:color="#E3A99C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h1024v1024h-1024z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="225.649" android:centerY="703.754" android:gradientRadius="340.992">
+                <item android:offset="0" android:color="#BFDC9387" />
+                <item android:offset="1" android:color="#00DC9387" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h1024v1024h-1024z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="826.696" android:centerY="594.473" android:gradientRadius="340.992">
+                <item android:offset="0" android:color="#99A8C2E8" />
+                <item android:offset="1" android:color="#00A8C2E8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h1024v1024h-1024z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="512.512" android:centerY="867.676" android:gradientRadius="422.912">
+                <item android:offset="0" android:color="#F2F6CDB2" />
+                <item android:offset="0.55" android:color="#40F6CDB2" />
+                <item android:offset="1" android:color="#00F6CDB2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
