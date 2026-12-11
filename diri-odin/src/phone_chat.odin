@@ -740,6 +740,7 @@ Phone_Chat_Op :: enum u8 {
 	Dismiss,
 	Unqueue,
 	Close,
+	Model, // text: the model id
 }
 
 Phone_Chat_Do :: struct {
@@ -856,6 +857,15 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			op_run(d, &sb)
 		}
 		sb := op_open("delete_thread", q.tid)
+		op_run(d, &sb)
+		q.done = true
+	case .Model:
+		// One the Mac lists with its agent there, as its own picker offers, or the chat's own.
+		ok := len(q.text) > 0 && q.text == th.model_id
+		for &m in model_catalog_slice() do if m.id == q.text && model_provider_status(m.provider) != .Unavailable do ok = true
+		if !ok do return
+		sb := op_open("set_thread_model", q.tid)
+		op_str(&sb, "model_id", q.text)
 		op_run(d, &sb)
 		q.done = true
 	}

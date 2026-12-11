@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -1351,10 +1352,10 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 words_span_font :: proc(flags: Words_Inline_Flags, base_style: Font_Style) -> Font_Style {
 	if .Code in flags do return .Mono
-	bold := (.Bold in flags) || base_style == .Semibold
+	bold := (.Bold in flags) || base_style == .Semibold || base_style == .Bold
 	ital := .Italic in flags
 	if bold && ital do return .Bold_Italic
-	if bold do return .Semibold
+	if bold do return base_style == .Bold ? .Bold : .Semibold
 	if ital do return .Italic
 	return base_style
 }
@@ -1372,6 +1373,8 @@ words_layout_or_draw_spans :: proc(
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
 	out_used_w: ^f32 = nil, // widest line, without trailing spaces (bubble_text.odin)
+	typeset: bool = false,  // Fluid Functionalism .typeset inline rules (notes)
+	caption_pt: f32 = 0,    // Caption role size for inline code/kbd when `typeset` is true
 ) -> f32 {
 	if len(spans) == 0 || max_w <= 10 do return 0
 	used_w: f32 = 0
@@ -1432,16 +1435,19 @@ words_layout_or_draw_spans :: proc(
 		is_link := .Link in sp.flags
 		is_strike := .Strike in sp.flags
 		fstyle := words_span_font(sp.flags, base_style)
-		fpt := is_code ? max(11.0, size_pt - 1.0) : size_pt
+		ts_cap := caption_pt > 0 ? caption_pt : max(11.0, size_pt - 1.0)
+		in_heading := typeset && size_pt > ts_cap + 2.0
+		fpt := is_code ? (typeset ? (in_heading ? math.round(size_pt * 0.875) : ts_cap) : max(11.0, size_pt - 1.0)) : size_pt
 		col := base_col
-		if is_link do col = theme_tok(th, .Link)
-		else if is_strike do col = th.text_muted
+		if is_link do col = typeset ? th.text : theme_tok(th, .Link)
+		else if is_strike do col = typeset ? base_col : th.text_muted
 
 		// 1. <kbd>Keycap</kbd> pill (subtle elevated surface + hairline + bottom bevel!)
 		if is_kbd {
-			kpt := max(11.0, size_pt - 1.5)
-			tw := measure_text(sp.text, kpt, .Medium)
-			pw := min(max_w, max(20.0, tw + 12.0))
+			kpt := typeset ? (in_heading ? math.round(size_pt * 0.875) : ts_cap) : max(11.0, size_pt - 1.5)
+			kstyle: Font_Style = typeset ? .Regular : .Medium
+			tw := measure_text(sp.text, kpt, kstyle)
+			pw := min(max_w, max(typeset ? 18.0 : 20.0, tw + (typeset ? 10.0 : 12.0)))
 			if cx > x && (cx - x) + pw > max_w {
 				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
 				line_has_sel = false
@@ -1451,11 +1457,11 @@ words_layout_or_draw_spans :: proc(
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
 			if dl != nil {
-				kh := max(18.0, line_h - 2.0)
+				kh := max(typeset ? 16.0 : 18.0, line_h - 2.0)
 				ky := cy + (line_h - kh) * 0.5 - 0.5
 				kr := Rect{cx, ky, pw, kh}
 				if can_sel {
-					if _, _, hx0, hx1, hit := words_run_selection_slice(Rect{cx, cy, pw, line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, kpt, .Medium, sel); hit {
+					if _, _, hx0, hx1, hit := words_run_selection_slice(Rect{cx, cy, pw, line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, kpt, kstyle, sel); hit {
 						if !line_has_sel {
 							line_sel_x0 = hx0
 							line_sel_x1 = hx1
@@ -1466,10 +1472,15 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
-				draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border_strong, 5.5)
-				draw_rect(dl, kr, surface_color(th, th.dark ? 3 : 2), 5.5, th.border_strong, 1.0)
-				draw_text_center(dl, sp.text, kr, kpt, th.text, .Medium)
-				words_record_run(wi, kr, sp.text, kpt, .Medium)
+				if typeset {
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border, 4.0)
+					draw_rect(dl, kr, surface_color(th, 1), 4.0, th.border, 1.0)
+				} else {
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border_strong, 5.5)
+					draw_rect(dl, kr, surface_color(th, th.dark ? 3 : 2), 5.5, th.border_strong, 1.0)
+				}
+				draw_text_center(dl, sp.text, kr, kpt, th.text, kstyle)
+				words_record_run(wi, kr, sp.text, kpt, kstyle)
 			}
 			cx += pw + 2.0
 			used_w = max(used_w, cx - x)
@@ -1542,7 +1553,7 @@ words_layout_or_draw_spans :: proc(
 		// 4. Inline code pill `` `code` ``
 		if is_code {
 			tw := measure_text(sp.text, fpt, .Mono)
-			pad_x: f32 = 3.5
+			pad_x: f32 = typeset ? max(3.0, math.round(fpt * 0.3)) : 3.5
 			pw := min(max_w, tw + pad_x * 2.0)
 			if cx > x && (cx - x) + pw > max_w {
 				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
@@ -1553,10 +1564,15 @@ words_layout_or_draw_spans :: proc(
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
 			if dl != nil {
-				pill_h := max(17.0, line_h - 3.0)
-				pill_y := cy + (line_h - pill_h) * 0.5 - 0.5
+				pill_h := typeset ? min(line_h - 2.0, fpt + max(2.0, math.round(fpt * 0.2))) : max(17.0, line_h - 3.0)
+				pill_y := cy + math.round((line_h - pill_h) * 0.5)
 				pill_r := Rect{cx, pill_y, pw, pill_h}
-				draw_rect(dl, pill_r, th.hover_fill, 4.5, th.border, 1.0)
+				if typeset {
+					code_bg := Color{th.text[0], th.text[1], th.text[2], 0.07}
+					draw_rect(dl, pill_r, code_bg, 4.0)
+				} else {
+					draw_rect(dl, pill_r, th.hover_fill, 4.5, th.border, 1.0)
+				}
 				if can_sel {
 					if b0, b1, hx0, hx1, hit := words_run_selection_slice(Rect{cx + pad_x, cy, max(0, pw - pad_x * 2.0), line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, fpt, .Mono, sel); hit {
 						// Expand to full pill edges when selection reaches the pill boundary so no 3.5px gap forms!
@@ -1637,11 +1653,14 @@ words_layout_or_draw_spans :: proc(
 				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
 				if !is_ws do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, col, fstyle)
 				if is_link {
-					draw_rect(dl, Rect{cx, cy + line_h - 3.0, min(tw, avail), 1.0}, Color{col.r, col.g, col.b, 0.48})
+					u_alpha: f32 = typeset ? 0.35 : 0.48
+					u_y := typeset ? (cy + line_h - 2.0) : (cy + line_h - 3.0)
+					draw_rect(dl, Rect{cx, u_y, min(tw, avail), 1.0}, Color{col.r, col.g, col.b, u_alpha})
 					words_record_link(wi, tr_r, sp.url)
 				}
 				if is_strike {
-					draw_rect(dl, Rect{cx, cy + line_h * 0.52, min(tw, avail), 1.0}, th.text_muted)
+					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)
+					draw_rect(dl, Rect{cx, s_y, min(tw, avail), 1.0}, typeset ? base_col : th.text_muted)
 				}
 				words_record_run(wi, tr_r, tok, fpt, fstyle)
 			}
@@ -1668,8 +1687,9 @@ is_code_keyword :: proc(tok: string) -> bool {
 	return false
 }
 
-draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0) {
+draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0, lh: f32 = 0) {
 	if len(line) == 0 do return
+	row_h := lh > 0 ? lh : (pt + 6.0)
 	col_kw  := theme_tok(th, .Kw)
 	col_str := theme_tok(th, .Str)
 	col_num := theme_tok(th, .Num)
@@ -1687,7 +1707,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 		   (b == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) ||
 		   (b == '-' && i + 1 < len(line) && line[i + 1] == '-' && (i + 2 == len(line) || line[i + 2] == ' ')) {
 			seg := line[i:]
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_cmt, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_cmt, .Mono)
 			return
 		}
 		// String literals (`"..."`, `'...'`, `` `...` ``)
@@ -1707,7 +1727,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 			}
 			seg := line[i:j]
 			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_str, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_str, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1720,7 +1740,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 			}
 			seg := line[i:j]
 			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_num, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_num, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1734,7 +1754,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 			if is_code_keyword(seg) do c = col_kw
 			else if seg[0] >= 'A' && seg[0] <= 'Z' && len(seg) > 1 do c = col_typ
 			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, c, .Mono)
+			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, c, .Mono)
 			cx += tw
 			i = j
 			continue
@@ -1750,7 +1770,7 @@ draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th
 		}
 		seg := line[i:j]
 		tw := measure_text(seg, pt, .Mono)
-		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, pt + 6.0}, limit - cx, pt, col_def, .Mono)
+		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_def, .Mono)
 		cx += tw
 		i = j
 	}

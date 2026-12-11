@@ -12,9 +12,8 @@ Each one includes a starting point, a bounded scope, and verification steps.
   in a [bug report](https://github.com/cristicretu/diri/issues/new?template=bug_report.yml).
 - **Fixes and docs:** open a focused PR. An issue is useful context, not a
   prerequisite for a small change.
-- **Agent support:** start with the [manifest guide](docs/AGENT-MANIFESTS.md).
-  Launch commands and status rules live in JSON under
-  [`diri-engine/manifests`](diri/crates/diri-engine/manifests/).
+- **Agent support:** launch commands and status rules live in
+  [`diri-odin/src/terminal_manifests.odin`](diri-odin/src/terminal_manifests.odin).
 - **Larger changes:** discuss the problem first, especially when adding a new
   trust boundary, persistent format, dependency, or compatibility commitment.
   Use [Discussions](https://github.com/cristicretu/diri/discussions) for early
@@ -23,62 +22,28 @@ Each one includes a starting point, a bounded scope, and verification steps.
 
 ## Set up
 
-Fork and clone the repository. Install Rust through rustup; the workspace's
-[`rust-toolchain.toml`](diri/rust-toolchain.toml) selects the compiler.
+Fork and clone the repository. Diri is written in [Odin](https://odin-lang.org) and
+lives in [`diri-odin/`](diri-odin/). Read [its instructions](diri-odin/AGENTS.md)
+before changing it.
 
-On macOS, use macOS 15 or newer with the Xcode command-line tools. On Linux,
-follow the [native dependency setup](diri/LINUX.md#build-from-source).
-Node.js 20 or newer is needed for browser-sidecar work and packaging.
+- **macOS:** macOS 14 or newer with Xcode. Run `./build.sh` from `diri-odin/`.
+- **Linux:** run `./build_linux.sh`; its first lines list the packages it needs.
+- **Windows:** run `./build_windows.ps1` with the Visual Studio C++ tools.
 
-```sh
-cd diri
-cargo build --workspace
-cargo test -p diri-engine    # choose the package you changed
-```
-
-The first build compiles GPUI from a pinned Zed revision. Subsequent builds
-are incremental. On macOS, run `./scripts/dev.sh` from `diri/` to try your change
-in an app bundle. The dev app shares sessions and preferences with the installed
-app; see the [development guide](diri/README.md#build-and-run).
-
-## Find the code
-
-All desktop behavior lives in the Rust workspace under [`diri/`](diri/).
-Read [AGENTS.md](AGENTS.md) before changing it.
-
-| Area | Crate under `diri/crates/` |
-| :--- | :--- |
-| Desktop interface | `diri-app` |
-| Sessions, worktrees, status, and orchestration | `diri-engine` |
-| Wire types and local client | `diri-proto`, `diri-client` |
-| Terminal rendering and shared parsing | `diri-term`, `diri-terminal-state` |
-| Remote Helper | `diri-remote` |
-| Automation CLI and MCP server | `dirijor-mcp` |
-
-The Engine owns session records; Holders keep the PTYs and agent processes
-alive. Read the [remote architecture](diri/REMOTE_PORT.md) before changing
-remote sessions, SSH, Holders, terminal state, or packaging.
+Diri 1.0, the earlier Rust app, was removed after 0.12.0. Its source and docs
+are at the [`v0.12.0`](https://github.com/cristicretu/diri/tree/v0.12.0) tag.
 
 ## Verify
 
-Start with the narrowest relevant package or test. Before handing off Rust
-changes, run these from `diri/`:
+Start with the narrowest relevant test. Before handing off, run the tests on the
+platform you changed: `./build_linux.sh --test` on Linux and
+`./build_windows.ps1 -Test` on Windows. On macOS, run `odin test src` from
+`diri-odin/` with the flags CI uses (see
+[`odin-platforms.yml`](.github/workflows/odin-platforms.yml)). CI builds and
+tests all three platforms.
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --workspace --release
-```
-
-From the repository root, `./scripts/check.sh` runs formatting, Clippy, tests,
-shell/release guards, and the dependency-license policy. Add `--browser` for
-sidecar integration tests; this also installs sidecar dependencies and
-Playwright browsers. The release build above is a separate check.
-
-Engine tests create real PTYs, processes, and Git repositories. On a loaded
-machine, `DIRIJOR_TEST_TIMEOUT_SCALE` can extend their liveness waits. Tests
-against a real SSH host must be opt-in and document setup and cleanup.
+From the repository root, `./scripts/check.sh` runs the shell, release-feed and
+dependency-license checks.
 
 For documentation-only changes, check links and rendered output. Explain any
 checks you could not run. Never include private prompts, credentials, or raw

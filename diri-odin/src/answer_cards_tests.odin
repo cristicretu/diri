@@ -159,7 +159,7 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 	// 1. The reported card: "1" with an empty composer answers option 1, and nothing is typed.
 	ac_push(peer, home, "r-1", AC_GMAIL, "")
 	sc_shot("01-single-dark")
-	testing.expect(t, ask_ui_shortcuts_live(&g_app), "badges show with an empty composer")
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Question) // numbers show
 	ac_type("1")
 	testing.expect_value(t, ac_composer(), "")
 	ac_wait_advance()
@@ -174,7 +174,7 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 	ac_push(peer, home, "r-2", AC_GMAIL, "")
 	ac_type("1")
 	testing.expect_value(t, ac_composer(), "re1")
-	testing.expect(t, !ask_ui_shortcuts_live(&g_app), "no badges while there is text")
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.None) // no numbers while there is text
 	sc_shot("03-typing-no-badges")
 	testing.expect_value(t, ac_answers(peer), "")
 	field_clear(&g_app.composer_field)
@@ -228,25 +228,33 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 	sc_key(.Escape)
 	testing.expect_value(t, ac_answers(peer), `{"op":"ask_dismiss","thread_id":"s-a","id":"r-6"}`)
 
-	// 6. A tool approval: no number badges, so digits are text; Enter allows once.
+	// 6. A tool approval: 1 Allow once, 2 Always, 3 Deny; Enter allows once.
 	ac_push(peer, home, "", "", ac_bash(1))
 	sc_shot("08-approval-dark")
-	ac_type("1")
-	testing.expect_value(t, ac_composer(), "1")
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Approval)
+	ac_type("3")
+	testing.expect_value(t, ac_composer(), "")
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-1","decision":"deny"}`)
+	ac_push(peer, home, "", "", ac_bash(11))
+	ac_type("x1") // with text in the composer digits are text
+	testing.expect_value(t, ac_composer(), "x1")
 	testing.expect_value(t, ac_answers(peer), "")
 	field_clear(&g_app.composer_field)
 	sc_settle(3)
 	sc_key(.Enter)
-	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-1","decision":"allow"}`)
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-11","decision":"allow"}`)
 
-	// 7. Both at once: digits answer the question, Enter the approval nearest the composer.
+	// 7. Both at once: the approval nearest the composer owns the keys and alone shows numbers;
+	// once it is answered, the question takes them.
 	ac_push(peer, home, "r-7", AC_GMAIL, ac_bash(2))
 	sc_shot("09-both-dark")
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Approval)
+	ac_type("1")
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-2","decision":"allow"}`)
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Question)
 	ac_type("3")
 	ac_wait_advance()
 	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-7","answers":["Deny"]}`)
-	sc_key(.Enter)
-	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-2","decision":"allow"}`)
 
 	// 8. The chat reloads with the same card (daemon restart, reconnect): it can still be answered.
 	ac_push(peer, home, "r-8", AC_GMAIL, "")
@@ -278,23 +286,19 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 
 	g_app.dark_mode = true
 
-	// 10. An outbound message waiting for approval (events): clicks only, no keys to advertise.
+	// 10. An outbound message waiting for approval (events): 1 Approve and send, 2 Edit, 3 Dismiss.
 	ac_push(peer, home, "", "", "", AC_OUTBOUND)
 	sc_shot("14-outbound-dark")
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Outbound)
 	ac_type("1")
-	testing.expect_value(t, ac_composer(), "1")
-	field_clear(&g_app.composer_field)
+	testing.expect_value(t, ac_composer(), "")
+	testing.expect(t, strings.contains(ac_answers(peer), `"op":"events_approve_action","approval_id":"pa-1"`), "1 approves and sends")
 	ac_push(peer, home, "r-13", AC_GMAIL, ac_bash(5), AC_OUTBOUND)
 	sc_shot("15-all-three-dark")
-	ac_type("2") // the question still takes its digit with the other cards up
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Approval)
+	ac_push(peer, home, "r-14", AC_GMAIL, "", AC_OUTBOUND)
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Question) // the question before the outbound card
+	ac_type("2")
 	ac_wait_advance()
-	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-13","answers":["Allow search only"]}`)
-	ar := g_app.events_view.approval_hit.approve_r
-	if testing.expect(t, ar.w > 0, "outbound card drawn") {
-		sc_frame(Event{kind = .Mouse_Move, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5})
-		sc_frame(Event{kind = .Mouse_Down, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5, key = Key_Code(1)})
-		sc_frame(Event{kind = .Mouse_Up, x = ar.x + ar.w * 0.5, y = ar.y + ar.h * 0.5})
-		sc_settle(3)
-		testing.expect(t, strings.contains(ac_answers(peer), `"op":"events_approve_action","approval_id":"pa-1"`), "Approve and send")
-	}
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-14","answers":["Allow search only"]}`)
 }

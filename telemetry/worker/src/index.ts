@@ -1,5 +1,5 @@
 // Diri telemetry Worker: ingest, admin API, retention. See README.md and
-// diri/TELEMETRY.md (Upload, Worker) for the contract.
+// telemetry/TELEMETRY.md (Upload, Worker) for the contract.
 
 import { handleAdmin } from "./admin";
 import { type Env, error, json } from "./env";

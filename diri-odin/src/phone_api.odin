@@ -15,7 +15,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons"]`
+PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -81,6 +81,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "input":      if post {input(r, res, id, surface); return}
 		case "key":        if post {key(r, res, id, surface); return}
 		case "send":       if post {send(r, res, id, surface); return}
+		case "model":      if post {chat_model(r, res, id, surface); return}
 		case "resize":     if post {resize_(r, res, id, surface); return}
 		case "refit":      if post {refit(res, id, surface); return}
 		case "scroll":     if post {scroll(r, res, id, surface); return}
@@ -629,6 +630,27 @@ key :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_
 		return
 	}
 	type_into(res, id, surface, transmute([]u8)b, "")
+}
+
+// The chat's model, as the Mac's own picker sets it: the next message goes to it.
+@(private = "file")
+chat_model :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	if surface != .Chat {
+		phone_error(res, 400, "only a chat has a model to change")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", "")}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	switch {
+	case !q.found: phone_error(res, 404, "no such session")
+	case !q.done:  phone_error(res, 400, "that model isn't available on your Mac")
+	case:          phone_ok(res)
+	}
 }
 
 @(private = "file")

@@ -92,9 +92,9 @@
 <h2 id="advanced-diri-node"><a class="anchor" href="#advanced-diri-node" aria-hidden="true" tabindex="-1">#</a>Advanced: diri-node</h2>
 <p><code>diri-node</code> is an optional per-user service for a VPS that you run on purpose. It adds per-machine account logins, fleet usage totals and moving Claude or Codex conversations between machines. It is not needed for ordinary remote sessions, and SSH stays configured as the install and recovery path.</p>
 <ul><li>Run it as an ordinary user, never as root, under a systemd user service.</li><li>Bind it only to loopback or a Tailscale address. Public TCP is unsupported.</li><li>Enrollment gives you a token. Store it in an owner-only file on your Mac.</li></ul>
-<p>In <strong>Settings → Remote</strong>, edit the host and fill in the <strong>First-party node (optional)</strong> fields: <strong>Node endpoint</strong> (for example <code>tcp://100.64.0.2:7337</code>), <strong>Local token file</strong> and <strong>Pinned node ID</strong>. The token stays in that file. Setup steps are in <a href="https://github.com/cristicretu/diri/blob/main/diri/NODE.md" rel="noopener">diri/NODE.md</a>.</p>
+<p>In <strong>Settings → Remote</strong>, edit the host and fill in the <strong>First-party node (optional)</strong> fields: <strong>Node endpoint</strong> (for example <code>tcp://100.64.0.2:7337</code>), <strong>Local token file</strong> and <strong>Pinned node ID</strong>. The token stays in that file. Setup steps are in <a href="https://github.com/cristicretu/diri/blob/v0.12.0/diri/NODE.md" rel="noopener">diri/NODE.md</a>.</p>
 <h2 id="learn-more"><a class="anchor" href="#learn-more" aria-hidden="true" tabindex="-1">#</a>Learn more</h2>
-<ul><li><a href="/docs/1.0/security/">Security model</a></li><li><a href="https://github.com/cristicretu/diri/blob/main/diri/REMOTE_PORT.md" rel="noopener">Remote architecture</a></li></ul>
+<ul><li><a href="/docs/1.0/security/">Security model</a></li><li><a href="https://github.com/cristicretu/diri/blob/v0.12.0/diri/REMOTE_PORT.md" rel="noopener">Remote architecture</a></li></ul>
         </article>
         <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/1.0/agents/"><span>Previous</span>Supported agents</a><a class="next" href="/docs/1.0/security/"><span>Next</span>Security model</a></nav>
       </main>

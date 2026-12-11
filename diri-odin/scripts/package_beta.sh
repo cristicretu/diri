@@ -71,7 +71,7 @@ sign "${FW}"
 for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-cua"; do
     if file -b "${f}" | grep -q '^Mach-O'; then sign "${f}"; fi
 done
-sign --entitlements ../diri/assets/diri.entitlements "${APP}"
+sign --entitlements assets/diri.entitlements "${APP}"
 codesign --verify --deep --strict "${APP}"
 
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then

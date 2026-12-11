@@ -41,12 +41,12 @@ The updater downloads a versioned ZIP from GitHub Releases, checks its SHA-256
 from the release feed, verifies the code signature, requires the running app's
 Team ID and bundle identifier, validates notarization, and refuses downgrades.
 Published release assets are treated as immutable. Details are in
-[UPDATING.md](../diri/UPDATING.md).
+[UPDATING.md](https://github.com/cristicretu/diri/blob/v0.12.0/diri/UPDATING.md).
 
 Linux packages do not update in place. Each Linux release file carries a
 Sigstore signature made keylessly by the repository's `nightly.yml` workflow on
 `main`; users verify it with `cosign verify-blob` as described in
-[LINUX.md](../diri/LINUX.md#install).
+[LINUX.md](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md#install).
 
 ## Sensitive data
 

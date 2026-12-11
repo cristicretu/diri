@@ -40,7 +40,7 @@ typedef struct {
 #define MAX_FACES 256
 static Face g_faces[MAX_FACES];
 static int32_t g_face_n;
-static Style g_styles[8];
+static Style g_styles[16];
 static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
@@ -55,7 +55,7 @@ static int32_t face_add(FcPattern *p, int32_t style) {
     FcPatternGetBool(p, FC_VARIABLE, 0, &variable);
     FcPatternGetInteger(p, FC_WEIGHT, 0, &weight);
     FcPatternGetInteger(p, FC_SLANT, 0, &slant);
-    bool embolden = (style == 2 || style == 5) && weight < FC_WEIGHT_MEDIUM && !variable && !color;
+    bool embolden = (style == 2 || style == 5 || style == 8) && weight < FC_WEIGHT_MEDIUM && !variable && !color;
     bool slanted = (style == 4 || style == 5 || style == 7) && slant == FC_SLANT_ROMAN && !color;
     for (int32_t i = 0; i < g_face_n; i++) {
         Face *f = &g_faces[i];
@@ -102,7 +102,7 @@ static FcPattern *style_pattern(int32_t style) {
         for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)known[i]);
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"sans-serif");
     }
-    int weight = style == 1 ? FC_WEIGHT_MEDIUM : style == 2 || style == 5 ? FC_WEIGHT_DEMIBOLD : FC_WEIGHT_REGULAR;
+    int weight = style == 8 ? FC_WEIGHT_BOLD : style == 1 ? FC_WEIGHT_MEDIUM : style == 2 || style == 5 ? FC_WEIGHT_DEMIBOLD : FC_WEIGHT_REGULAR;
     FcPatternAddInteger(p, FC_WEIGHT, weight);
     FcPatternAddInteger(p, FC_SLANT, style == 4 || style == 5 || style == 7 ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
     FcPatternAddBool(p, FC_SCALABLE, FcTrue);
@@ -112,7 +112,7 @@ static FcPattern *style_pattern(int32_t style) {
 }
 
 static Style *style_get(int32_t style) {
-    style &= 7;
+    if (style < 0 || style >= 10) style = 0;
     Style *s = &g_styles[style];
     if (s->ready) return s;
     if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
@@ -218,7 +218,8 @@ int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph
         hb_buffer_clear_contents(buf);
         hb_buffer_add_utf8(buf, s, len, (unsigned)start, i - start);
         hb_buffer_guess_segment_properties(buf);
-        hb_shape(f->hb, buf, NULL, 0);
+        static const hb_feature_t tnum = { HB_TAG('t', 'n', 'u', 'm'), 1, 0, (unsigned)-1 };
+        hb_shape(f->hb, buf, style == 9 ? &tnum : NULL, style == 9 ? 1 : 0);
         unsigned n;
         hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
         hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &n);

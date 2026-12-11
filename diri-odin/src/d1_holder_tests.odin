@@ -724,7 +724,7 @@ test_d1h_resumes_paused :: proc(t: ^testing.T) {
 	h := fh_start(r.dir, "s1", pid, 80, 24, "idle\r\n")
 	defer fh_stop(h)
 	stopped :: proc(pid: i32, want: bool) -> bool {
-		for _ in 0 ..< 400 {
+		for _ in 0 ..< 2500 { // 5 s: CI's Macs are slow to deliver signals
 			if _, s, _ := d1h_pid_birth(pid); s == want do return true
 			time.sleep(2 * time.Millisecond)
 		}

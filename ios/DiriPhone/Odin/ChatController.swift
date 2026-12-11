@@ -35,6 +35,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var lastAttention: AttentionLevel?
     private var refused: Set<String> = []
     private var stopping = false
+    /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
+    private var models: [DiriClient.Model]?
+    private var picked: String?
     private var quietUntil = Date.distantPast
 
     init(sessionID: String, model: AppModel) {
@@ -53,6 +56,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = Odin.Ink.surface1
         scroll.delegate = self
+        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
         scroll.alwaysBounceVertical = true
         scroll.keyboardDismissMode = .interactive
         scroll.contentInsetAdjustmentBehavior = .never
@@ -190,11 +194,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         feel(session, outbox)
         showCard(session)
         let working = session?.attention == .working
+        if picked != nil, picked == session?.model?.id { picked = nil }
         composer.setModel(session)
         composer.working = working
         composer.canStop = features.contains("stop")
         composer.canSteer = features.contains("messages")
         composer.canAttach = features.contains("upload")
+        composer.canPickModel = features.contains("chatModel")
+        if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
             : session?.ask != nil ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
         if composer.text != store.draft { composer.text = store.draft }
@@ -302,6 +309,49 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func clearDraft() {
         store.draft = ""
         composer.text = ""
+    }
+
+    // MARK: - Model
+
+    private func loadModels() {
+        models = []
+        Task { [weak self, model] in
+            let list = (try? await model.models())?.models.filter { $0.available != false }
+            guard let self else { return }
+            if let list { models = list } else { models = nil }
+        }
+    }
+
+    private func modelMenu() -> UIMenu {
+        let current = picked ?? session?.model?.id
+        var order: [String] = []
+        for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
+        return UIMenu(children: order.map { provider in
+            UIMenu(options: .displayInline, children: (models ?? []).filter { $0.provider == provider }.map { item in
+                let logo = OdinLogo(kind: provider)
+                let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
+                return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
+                    self?.pick(item)
+                }
+            })
+        })
+    }
+
+    private func pick(_ item: DiriClient.Model) {
+        guard item.id != (picked ?? session?.model?.id) else { return }
+        Haptics.play(.pick)
+        picked = item.id
+        composer.show(picked: item)
+        Task { [weak self, model, sessionID] in
+            do {
+                try await model.setModel(item.id, for: sessionID)
+            } catch {
+                guard let self, picked == item.id else { return }
+                picked = nil
+                composer.show(picked: nil)
+                say(error)
+            }
+        }
     }
 
     private func takeBack(_ id: String) {

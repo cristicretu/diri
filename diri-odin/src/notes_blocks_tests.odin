@@ -2,6 +2,7 @@ package diri
 
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -91,7 +92,7 @@ test_note_table_rows_are_as_tall_as_their_wrapped_cells :: proc(t: ^testing.T) {
 		for line in strings.split_lines_iterator(&s) {
 			n := note_table_cells(line, cells[:])
 			want := lh
-			for c in 0 ..< n do want = max(want, note_table_cell_text_h(cells[c], tg.col_w[c] - NOTE_TBL_PAD_X * 2.0, pt, lh, r == 0, &th))
+			for c in 0 ..< n do want = max(want, note_table_cell_text_h(cells[c], note_table_cell_inner_w(c, tg.col_w[c]), pt, lh, r == 0, &th))
 			testing.expect_value(t, tg.row_h[r], math.ceil(want + NOTE_TBL_PAD_Y * 2.0))
 			sum += tg.row_h[r]
 			r += 1
@@ -404,4 +405,187 @@ test_note_long_note_frame_cost :: proc(t: ^testing.T) {
 	testing.expectf(t, median_ms < budget, "long note frame median %.3f ms (budget %.1f)", median_ms, budget)
 	if perf_tests_strict() do testing.expectf(t, per_ms < budget, "long note frame %.3f ms (budget %.1f)", per_ms, budget)
 	fmt.printf("NT long note (600 blocks, 60 tables): %.3f ms median, %.3f ms mean per frame\n", median_ms, per_ms)
+}
+
+@(test)
+test_note_fluid_typography_scale_and_spacing :: proc(t: ^testing.T) {
+	// Exact Fluid Functionalism 5-role scale (default + compact).
+	sm_def := size_metrics(.Default)
+	sm_cmp := size_metrics(.Compact)
+	ts_def := note_typeset_from_sm(sm_def)
+	ts_cmp := note_typeset_from_sm(sm_cmp)
+
+	testing.expect(t, ts_def.display_pt == 28 && ts_def.display_lh == 34, "default display 28/34")
+	testing.expect(t, ts_def.title_pt == 16 && ts_def.title_lh == 22, "default title 16/22")
+	testing.expect(t, ts_def.subtitle_pt == 14 && ts_def.subtitle_lh == 20, "default subtitle 14/20")
+	testing.expect(t, ts_def.body_pt == 13 && ts_def.body_lh == 20, "default body 13/20")
+	testing.expect(t, ts_def.caption_pt == 12 && ts_def.caption_lh == 16, "default caption 12/16")
+
+	testing.expect(t, ts_cmp.display_pt == 24 && ts_cmp.display_lh == 30, "compact display 24/30")
+	testing.expect(t, ts_cmp.title_pt == 15 && ts_cmp.title_lh == 20, "compact title 15/20")
+	testing.expect(t, ts_cmp.subtitle_pt == 13 && ts_cmp.subtitle_lh == 18, "compact subtitle 13/18")
+	testing.expect(t, ts_cmp.body_pt == 12 && ts_cmp.body_lh == 18, "compact body 12/18")
+	testing.expect(t, ts_cmp.caption_pt == 11 && ts_cmp.caption_lh == 14, "compact caption 11/14")
+
+	// Weights: Bold for H1/Display, Semibold for H2/H3, Regular for Body/Quote, Mono for Code.
+	pt, lh, st := note_block_typography(.Heading_1, sm_def)
+	testing.expect(t, pt == 28 && lh == 34 && st == .Bold, "H1 = Display Bold")
+	pt, lh, st = note_block_typography(.Heading_2, sm_def)
+	testing.expect(t, pt == 16 && lh == 22 && st == .Semibold, "H2 = Title Semibold")
+	pt, lh, st = note_block_typography(.Heading_3, sm_def)
+	testing.expect(t, pt == 14 && lh == 20 && st == .Semibold, "H3 = Subtitle Semibold")
+	pt, lh, st = note_block_typography(.Paragraph, sm_def)
+	testing.expect(t, pt == 13 && lh == 20 && st == .Regular, "Paragraph = Body Regular")
+	pt, lh, st = note_block_typography(.Quote, sm_def)
+	testing.expect(t, pt == 13 && lh == 20 && st == .Regular, "Quote = Body Regular")
+	pt, lh, st = note_block_typography(.Code_Block, sm_def)
+	testing.expect(t, pt == 12 && lh == 16 && st == .Mono, "Code_Block = Caption Mono")
+	tpt, tlh := note_table_text_metrics(sm_def)
+	testing.expect(t, tpt == 13 && tlh == 20, "Table = Body 13/20")
+	tpt, tlh = note_table_text_metrics(sm_cmp)
+	testing.expect(t, tpt == 12 && tlh == 18, "Compact table = Body 12/18")
+
+	// Spacing only above blocks: exact default & compact gap ladder.
+	testing.expect_value(t, note_block_gap_before(.Paragraph, false, .Paragraph, ts_def), f32(8))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Heading_1, ts_def), f32(24))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Heading_2, ts_def), f32(24))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Heading_3, ts_def), f32(20))
+	testing.expect_value(t, note_block_gap_before(.Heading_2, true, .Paragraph, ts_def), f32(8))
+	testing.expect_value(t, note_block_gap_before(.Heading_3, true, .Heading_3, ts_def), f32(8))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Paragraph, ts_def), f32(12))
+	testing.expect_value(t, note_block_gap_before(.Bulleted_List, true, .Bulleted_List, ts_def), f32(4))
+	testing.expect_value(t, note_block_gap_before(.Todo_Item, true, .Todo_Item, ts_def), f32(4))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Divider, ts_def), f32(24))
+	testing.expect_value(t, note_block_gap_before(.Divider, true, .Paragraph, ts_def), f32(24))
+
+	testing.expect_value(t, note_block_gap_before(.Paragraph, false, .Paragraph, ts_cmp), f32(4))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Heading_2, ts_cmp), f32(16))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Heading_3, ts_cmp), f32(12))
+	testing.expect_value(t, note_block_gap_before(.Heading_2, true, .Paragraph, ts_cmp), f32(4))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Paragraph, ts_cmp), f32(8))
+	testing.expect_value(t, note_block_gap_before(.Bulleted_List, true, .Bulleted_List, ts_cmp), f32(4))
+	testing.expect_value(t, note_block_gap_before(.Paragraph, true, .Divider, ts_cmp), f32(16))
+	testing.expect_value(t, note_block_gap_before(.Divider, true, .Paragraph, ts_cmp), f32(16))
+
+	// Ordered list markers cycle decimal -> lower-alpha -> lower-roman.
+	buf: [16]u8
+	testing.expect_value(t, note_ordered_marker(buf[:], 3, 0), "3.")
+	testing.expect_value(t, note_ordered_marker(buf[:], 2, 1), "b.")
+	testing.expect_value(t, note_ordered_marker(buf[:], 4, 2), "iv.")
+
+	// Two solid opaque text colors (never translucent opacity steps).
+	for dark in ([]bool{false, true}) {
+		th := theme_build(.Neutral, dark, false)
+		muted := note_muted_color(&th)
+		testing.expect_value(t, muted[3], f32(1.0))
+	}
+
+	// Steady tabular digits: "1111" and "8888" share identical width in .Tabular.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if diri_os_headless_init(2.0, 1.0) {
+		w1 := measure_text("1111", 13.0, .Tabular)
+		w8 := measure_text("8888", 13.0, .Tabular)
+		testing.expectf(t, math.abs(w1 - w8) < 0.25, "tabular digits steady: 1111=%.2f vs 8888=%.2f", w1, w8)
+	}
+}
+
+@(test)
+test_note_typography_rendered_screenshots :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+
+	// Exact 1-to-1 document from https://www.fluidfunctionalism.com/docs/typography (Markdown demo).
+	ed: Note_Editor_State
+	ed = Note_Editor_State{
+		active_block_idx  = -1,
+		hovered_block_idx = -1,
+		drag_src_idx      = -1,
+		drag_drop_idx     = -1,
+		copied_code_idx   = -1,
+	}
+	note_doc_init(&ed.doc, "nt-typo", "Getting started with Fluid Functionalism", "")
+	defer nt_free(&ed)
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Paragraph, "**Flavors** Radix and Base UI · **Stack** React and Tailwind v4 · **License** MIT")                                                                                                                // 0
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_2, "Setup")                                                                                                                                                                                        // 1
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Install the type scale and the markdown styles", checked = true)                                                                                                                               // 2
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Add a dropdown and a dialog", checked = true)                                                                                                                                                  // 3
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Move every list to fluid hover")                                                                                                                                                               // 4
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Sidebar", checked = true, indent = 1)                                                                                                                                                          // 5
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Command menu", indent = 1)                                                                                                                                                                     // 6
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Todo_Item, "Switch dense screens to compact")                                                                                                                                                              // 7
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_2, "How it moves")                                                                                                                                                                                 // 8
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Paragraph, "Every component animates with **3 spring speeds**, and hover *glides* to the item under your cursor instead of blinking. A label turns `semibold` without moving its neighbors, since `fontWeights` pairs each weight with an optical size. The [motion page](https://fluidfunctionalism.com/docs/motion) has every value.") // 9
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Quote, "No component invents its own timing, so everything moves at the same pace.")                                                                                                                       // 10
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_3, "What you get")                                                                                                                                                                                 // 11
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Bulleted_List, "Components in 2 flavors")                                                                                                                                                                  // 12
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Bulleted_List, "Radix", indent = 1)                                                                                                                                                                        // 13
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Bulleted_List, "Base UI", indent = 1)                                                                                                                                                                      // 14
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Bulleted_List, "A size ladder of 36px and 28px rows")                                                                                                                                                      // 15
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Bulleted_List, "A skill for your coding agent")                                                                                                                                                            // 16
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_3, "Spring speeds")                                                                                                                                                                                // 17
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Table, "Speed | Duration | Used for\nfast | 0.08s | Hover, tooltips, focus rings\nmoderate | 0.16s | Dropdowns and tabs\nslow | 0.24s | Dialogs and drawers")                                             // 18
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_2, "Install")                                                                                                                                                                                      // 19
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Paragraph, "Each piece installs with the shadcn CLI. We planned to ~~ship one big bundle~~ ship one item per component, so you only add what you use:")                                                   // 20
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Code_Block, "# One component\nnpx shadcn@latest add https://www.fluidfunctionalism.com/r/dropdown.json\n\n# The skill for your coding agent\nnpx skills add mickadesign/fluid-functionalism", lang = "bash") // 21
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Heading_3, "Next steps")                                                                                                                                                                                   // 22
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Numbered_List, "Read the craft notes for each component")                                                                                                                                                  // 23
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Numbered_List, "Install the skill")                                                                                                                                                                        // 24
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Numbered_List, "Let it read your stack", indent = 1)                                                                                                                                                       // 25
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Numbered_List, "Fix what it flags", indent = 1)                                                                                                                                                            // 26
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Numbered_List, "Ship it")                                                                                                                                                                                  // 27
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Divider, "")                                                                                                                                                                                               // 28
+	_ = note_insert_block(&ed.doc, len(ed.doc.blocks), .Paragraph, "Found a bug? Open an issue on **GitHub**.")                                                                                                                                                    // 29
+	ed.loaded = true
+
+	dir := os.get_env("DIRI_NOTES_PNG", context.temp_allocator)
+	W :: 792
+	H :: 1480
+	vp := Rect{0, 0, W, H}
+	Variant :: struct { name: string, dark: bool, tier: Size_Tier }
+	variants := [?]Variant{
+		{"notes-default-dark", true, .Default},
+		{"notes-default-light", false, .Default},
+		{"notes-compact-light", false, .Compact},
+		{"notes-compact-dark", true, .Compact},
+	}
+	for v in variants {
+		diri_os_headless_frame_tick()
+		qcap: i32
+		qp := diri_os_headless_quad_buf(&qcap)
+		dl := Draw_List{quads = qp, cap = qcap}
+		th := theme_build(.Neutral, v.dark, false)
+		sm := size_metrics(v.tier)
+		ts := note_typeset_from_sm(sm)
+		_, _ = draw_note_editor(&dl, &ed, vp, &th, sm, -1, -1, false, true, 1.0 / 120.0, nil)
+
+		// Verify EVERY single gap in the rendered layout matches Fluid Functionalism 1-to-1!
+		testing.expect_value(t, ed.geom[0].block.y - (ed.title_r.y + ed.title_r.h), ts.space_heading)         // H1 -> p: 8 / 4
+		testing.expect_value(t, ed.geom[1].block.y - (ed.geom[0].block.y + ed.geom[0].block.h), ts.space_section)    // p -> H2: 24 / 16
+		testing.expect_value(t, ed.geom[2].block.y - (ed.geom[1].block.y + ed.geom[1].block.h), ts.space_heading)    // H2 -> todo: 8 / 4
+		testing.expect_value(t, ed.geom[3].block.y - (ed.geom[2].block.y + ed.geom[2].block.h), ts.space_item)       // todo -> todo: 4 / 4
+		testing.expect_value(t, ed.geom[5].block.y - (ed.geom[4].block.y + ed.geom[4].block.h), ts.space_item)       // todo -> nested todo: 4 / 4
+		testing.expect_value(t, ed.geom[8].block.y - (ed.geom[7].block.y + ed.geom[7].block.h), ts.space_section)    // todo -> H2: 24 / 16
+		testing.expect_value(t, ed.geom[10].block.y - (ed.geom[9].block.y + ed.geom[9].block.h), ts.space_block)     // p -> quote: 12 / 8
+		testing.expect_value(t, ed.geom[11].block.y - (ed.geom[10].block.y + ed.geom[10].block.h), ts.space_subsection) // quote -> H3: 20 / 12
+		testing.expect_value(t, ed.geom[12].block.y - (ed.geom[11].block.y + ed.geom[11].block.h), ts.space_heading)  // H3 -> ul: 8 / 4
+		testing.expect_value(t, ed.geom[13].block.y - (ed.geom[12].block.y + ed.geom[12].block.h), ts.space_item)    // ul -> nested ul: 4 / 4
+		testing.expect_value(t, ed.geom[17].block.y - (ed.geom[16].block.y + ed.geom[16].block.h), ts.space_subsection) // ul -> H3: 20 / 12
+		testing.expect_value(t, ed.geom[18].block.y - (ed.geom[17].block.y + ed.geom[17].block.h), ts.space_heading) // H3 -> table: 8 / 4
+		testing.expect_value(t, ed.geom[19].block.y - (ed.geom[18].block.y + ed.geom[18].block.h), ts.space_section) // table -> H2: 24 / 16
+		testing.expect_value(t, ed.geom[21].block.y - (ed.geom[20].block.y + ed.geom[20].block.h), ts.space_block)   // p -> pre: 12 / 8
+		testing.expect_value(t, ed.geom[22].block.y - (ed.geom[21].block.y + ed.geom[21].block.h), ts.space_subsection) // pre -> H3: 20 / 12
+		testing.expect_value(t, ed.geom[28].block.y - (ed.geom[27].block.y + ed.geom[27].block.h), ts.space_rule)    // ol -> hr: 24 / 16
+		testing.expect_value(t, ed.geom[29].block.y - (ed.geom[28].block.y + ed.geom[28].block.h), ts.space_rule)    // hr -> p: 24 / 16
+
+		path := len(dir) > 0 ? fmt.tprintf("%s/%s.png", dir, v.name) : fmt.tprintf("/tmp/diri-%d-%s.png", os.get_pid(), v.name)
+		bg := surface_color(&th, 1)
+		bg4 := [4]f32{bg[0], bg[1], bg[2], 1.0}
+		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg4[0]), v.name)
+		data, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+		testing.expect(t, len(data) > 1000, "rendered note png")
+		if len(dir) == 0 do _ = os.remove(path)
+	}
 }

@@ -1,5 +1,0 @@
-  Cursor Agent
-  v2026.10.01-14929f9
-  → Plan, search, build anything
-  Diri Fake
-  /private/tmp/cursor-fixture/project
