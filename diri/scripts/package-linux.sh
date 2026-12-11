@@ -77,6 +77,21 @@ packager_config="$(python3 "${script_dir}/linux-packager-config.py" \
     --version "${version}" \
     --license-inventory "${license_inventory}")"
 
+if [[ "${formats}" == *appimage* ]]; then
+    # cargo-packager saves AppRun as 0764 and copies it into the AppDir; appimagetool now
+    # refuses an AppRun others can't run. Fetched here first (the URL cargo-packager uses),
+    # it is reused as is.
+    appimage_tools="${XDG_CACHE_HOME:-${HOME}/.cache}/.cargo-packager/AppImage"
+    apprun="${appimage_tools}/AppRun-$(uname -m)"
+    mkdir -p "${appimage_tools}"
+    if [[ ! -s "${apprun}" ]]; then
+        curl --fail --silent --show-error --location --output "${apprun}.part" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$(uname -m)"
+        mv "${apprun}.part" "${apprun}"
+    fi
+    chmod 0755 "${apprun}"
+fi
+
 echo "==> Creating ${formats} packages"
 cargo-packager --config "${packager_config}" --formats "${formats}"
 
