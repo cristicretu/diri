@@ -319,6 +319,19 @@ static void password(void) {
     STATE(DIRI_UPDATE_ON_QUIT);
 }
 
+// The app was replaced while it ran: say so instead of downloading what can't be installed.
+extern bool diri_updater_fake_replaced;
+static void replaced(void) {
+    fresh();
+    diri_updater_fake_replaced = true;
+    diri_os_updater_check_for_updates();
+    diri_updater_fake_replaced = false;
+    STATE(DIRI_UPDATE_REOPEN);
+    EXPECT(u.loud, 0);
+    diri_os_updater_check_for_updates();
+    STATE(DIRI_UPDATE_CHECKING);
+}
+
 static void the_rest(void) {
     fresh();
     __block int permission = 0, retries = 0, ends = 0, stops = 0;
@@ -343,7 +356,7 @@ static void the_rest(void) {
 int32_t diri_updater_selftest(int32_t part, char *out, int32_t cap) {
     @autoreleasepool {
         bad = [NSMutableString string];
-        void (*parts[])(void) = {checks, stages, scheduled, password, the_rest};
+        void (*parts[])(void) = {checks, stages, scheduled, password, replaced, the_rest};
         int32_t n = (int32_t)(sizeof(parts) / sizeof(parts[0]));
         if (part < n) parts[part]();
         diri_updater_adopt(nil, nil, nil);
@@ -375,6 +388,11 @@ void diri_updater_fake(int32_t state, const char *version) {
         (void)failed(2001);
         break;
     case DIRI_UPDATE_MOVE_APP: (void)failed(1003); break;
+    case DIRI_UPDATE_REOPEN:
+        diri_updater_fake_replaced = true;
+        diri_os_updater_check_for_updates();
+        diri_updater_fake_replaced = false;
+        break;
     case DIRI_UPDATE_OLD_MACOS: (void)not_found(@{@"SUNoUpdateFoundReason" : @3, @"SULatestAppcastItemFound" : item}); break;
     }
 }

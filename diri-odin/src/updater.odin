@@ -38,6 +38,7 @@ Updater_Status :: enum i32 {
 	Install_Failed,
 	Move_App,
 	Old_Macos,
+	Reopen,
 }
 
 Semver :: struct {

@@ -16,6 +16,7 @@ typedef enum {
     DIRI_UPDATE_INSTALL_FAILED,
     DIRI_UPDATE_MOVE_APP,       // running from a disk image or the downloads quarantine
     DIRI_UPDATE_OLD_MACOS,
+    DIRI_UPDATE_REOPEN, // the app was replaced while it ran: macOS lets it install nothing
 } DiriUpdateState;
 
 @interface DiriSparkleDelegate : NSObject

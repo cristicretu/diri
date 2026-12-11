@@ -59,6 +59,8 @@ updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) 
 		row.label, show_for = tr(loc, .Updates_Move), UPD_BAD_FOR
 	case .Old_Macos:
 		row.label, show_for = say(loc, .Updates_Macos, ver), UPD_BAD_FOR
+	case .Reopen:
+		row.label, show_for = tr(loc, .Updates_Reopen), UPD_BAD_FOR
 	}
 	left := u.seen_at + show_for - now
 	if show_for > 0 && left > 0.002 {
@@ -70,6 +72,8 @@ updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) 
 
 // Once per frame: takes over what Sparkle last said. Two compares when nothing changed.
 updater_sync :: proc(u: ^Updater_State) {
+	// Sparkle loads with the menu bar, after the app's own state is set up.
+	if diri_os_updater_has_sparkle() do u.sparkle_available = true
 	if !u.sparkle_available do return
 	buf: [64]u8
 	s := Updater_Status(diri_os_updater_state(raw_data(buf[:]), i32(len(buf))))

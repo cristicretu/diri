@@ -186,7 +186,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	}
 	say :: proc(s: Updater_Status) {
 		diri_updater_fake(s, "2.1.0")
-		updater_init(&g_app.updater, "2.0.0", "200", DEFAULT_APPCAST_URL, true)
+		updater_init(&g_app.updater, "2.0.0", "200", DEFAULT_APPCAST_URL, false) // as at launch: Sparkle loads later
 	}
 	f := F{w = 1100, h = 760}
 	f.quads = diri_os_headless_quad_buf(&f.cap)

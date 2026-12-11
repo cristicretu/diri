@@ -13,6 +13,7 @@
 #import <mach-o/dyld.h>
 #include <dlfcn.h>
 #include <libgen.h>
+#include <libproc.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -112,6 +113,14 @@ static void set_state(DiriUpdateState s, NSString *version) {
 static void settle(DiriUpdateState s, NSString *version) {
     g_asked = g_stage = g_install = false;
     set_state(s, version);
+}
+
+// Another copy was put in place of the running app. macOS can't tell who is asking any more, so
+// starting Sparkle's installer fails after every download until the app is opened again.
+bool diri_updater_fake_replaced = false; // tests
+static bool app_replaced(void) {
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    return diri_updater_fake_replaced || proc_pidpath(getpid(), path, sizeof(path)) <= 0;
 }
 
 static void settle_error(NSError *error) {
@@ -435,6 +444,10 @@ bool diri_os_updater_has_sparkle(void) {
 // Main thread. During a check, or with an update already waiting, there's nothing to start.
 void diri_os_updater_check_for_updates(void) {
     if (!g_updater || g_asked || g_update_staged || g_state == DIRI_UPDATE_ON_QUIT) return;
+    if (app_replaced()) {
+        settle(DIRI_UPDATE_REOPEN, @"");
+        return;
+    }
     g_asked = true;
     if (g_state != DIRI_UPDATE_DOWNLOADING) set_state(DIRI_UPDATE_CHECKING, @"");
     pump();
