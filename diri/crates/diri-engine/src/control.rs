@@ -39,6 +39,7 @@ mod message_delivery;
 mod operations;
 mod orchestration;
 mod schedules;
+pub(crate) use schedules::reclaim_from_successor as reclaim_schedules;
 mod tasks;
 mod workspaces;
 

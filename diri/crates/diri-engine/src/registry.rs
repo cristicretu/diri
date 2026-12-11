@@ -239,7 +239,7 @@ pub struct Registry {
     /// Test-only fault injection: the next `persist_now` fails as a full
     /// disk would, after any lifecycle work before it already ran.
     #[cfg(test)]
-    fail_next_persist: bool,
+    pub(crate) fail_next_persist: bool,
     /// Owner-only directory of immutable completed-terminal artifacts.
     completed_dir: PathBuf,
     /// Runs already bound on disk, so the watcher writes each binding once.
@@ -2641,6 +2641,48 @@ impl Registry {
         self.records
             .values()
             .any(|r| r.host.is_none() && !r.is_archived() && r.can_resume())
+    }
+
+    pub(crate) fn has_record(&self, id: &str) -> bool {
+        self.records.contains_key(id)
+    }
+
+    pub(crate) fn knows_agent(&self, kind: &str) -> bool {
+        self.engine.manifest(kind).is_some()
+    }
+
+    pub(crate) fn set_parent(&mut self, id: &str, parent: diri_proto::SessionId) {
+        if let Some(record) = self.records.get_mut(id) {
+            record.parent = Some(parent);
+        }
+    }
+
+    /// Points a stopped local session at the conversation Diri 2 carried it
+    /// on in. Whether anything changed.
+    pub(crate) fn carry_on(
+        &mut self,
+        id: &str,
+        session: &diri_proto::hand_back::HandedSession,
+    ) -> bool {
+        let Some(record) = self
+            .records
+            .get_mut(id)
+            .filter(|record| record.host.is_none() && record.kind.id() == session.kind)
+        else {
+            return false;
+        };
+        let before = record.clone();
+        if record.agent_session_id != session.conversation {
+            record.agent_session_id = session.conversation.clone();
+            record.transcript_path = None;
+            record.resumability = diri_proto::Resumability::Live;
+        }
+        if session.named && !session.title.trim().is_empty() {
+            record.title = session.title.trim().to_owned();
+            record.title_source = diri_proto::TitleSource::UserRename;
+        }
+        record.updated_at.0 = record.updated_at.0.max(session.updated_at);
+        *record != before
     }
 
     pub fn record_count(&self) -> usize {

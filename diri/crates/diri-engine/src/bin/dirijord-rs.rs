@@ -255,6 +255,33 @@ fn main() {
         "dirijord-rs: adopted {} live holder session(s): {adopted:?}",
         adopted.len()
     );
+    // After the live sessions are known, so none of them is touched, and
+    // before the scheduler reads its table.
+    if let Some(dir) = diri_proto::hand_back::source_dir(Path::new(&home))
+        && state_loaded
+    {
+        match diri_engine::hand_back::take_in(&mut registry, &dir, &state_dir) {
+            Ok(None) => {}
+            Ok(Some(taken)) => {
+                eprintln!("dirijord-rs: took in what Diri 2 handed back: {taken:?}");
+                diri_telemetry::event!(
+                    "engine.hand_back",
+                    added = taken.added,
+                    updated = taken.updated,
+                    skipped = taken.skipped,
+                    schedules = taken.schedules,
+                );
+            }
+            // Left for the next start; the ledger was not written.
+            Err(error) => {
+                eprintln!("dirijord-rs: could not take in Diri 2's hand-back: {error}");
+                diri_telemetry::incident!(
+                    "engine.hand_back_failed",
+                    io = diri_telemetry::io_error(&error),
+                );
+            }
+        }
+    }
     // Check in with a manager this Engine adopted sessions from, so one that
     // retires abandoned sessions (development builds) knows they are not.
     let _ = diri_engine::holder::HolderManagerClient::new(

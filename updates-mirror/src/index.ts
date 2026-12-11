@@ -2,9 +2,10 @@
 // for networks that cannot reach GitHub (see diri/crates/diri-updater/src/
 // mirror.rs for the client side and its trust model).
 //
-// It proxies exactly two things from the public GitHub release, byte for byte:
+// It proxies exactly three things from the public GitHub release, byte for byte:
 //
 //   GET /appcast.json                         -> releases/latest/download/appcast.json
+//   GET /appcast-v2.json                      -> releases/download/updates/appcast-v2.json
 //   GET /releases/download/<tag>/<diri-*.zip> -> releases/download/<tag>/<file>
 //
 // Nothing else is served, so this is not an open proxy. The mirror is not
@@ -71,6 +72,13 @@ function upstreamFor(path: string): { url: string; ttl: number; contentType: str
   if (path === "/appcast.json") {
     return {
       url: `${GITHUB}/latest/download/appcast.json`,
+      ttl: FEED_TTL_SECONDS,
+      contentType: "application/json",
+    };
+  }
+  if (path === "/appcast-v2.json") {
+    return {
+      url: `${GITHUB}/download/updates/appcast-v2.json`,
       ttl: FEED_TTL_SECONDS,
       contentType: "application/json",
     };
