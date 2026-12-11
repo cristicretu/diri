@@ -1,55 +1,48 @@
 # Run Pi in parallel
 
-> Run several Pi sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Pi sessions side by side in Diri, in terminals. How to install it, start it, and see when one is done.
 
-diri runs `pi` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Pi sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for Pi
+Pi runs in a terminal in Diri, with its own interface. Diri starts the `pi` you installed and uses the account you signed in to.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when Pi asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Yes. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | No. Answer permission prompts in the terminal. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start Pi sessions for you. |
+| Chat in Diri | No. Run it in a terminal |
+| Command Diri looks for | `pi` |
+| Status in a terminal | Working and done. Diri can’t tell when it is waiting for you |
+| Can start other agents | No. Chats with other agents can start Pi for you |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Follow Pi's coding-agent installation guide. See the [Pi install guide](https://github.com/earendil-works/pi).
+1. Install Pi with the [official guide](https://github.com/earendil-works/pi).
+2. [Install Diri](/docs/install/) if you haven’t.
 
-2. Start `pi` once and sign in.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Pi**. If you installed Pi while diri was open, click **Refresh** in **Settings → Agents** first.
+Diri finds Pi by itself. There is nothing to turn on.
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+## Start Pi
 
-## Run several at once
+### In a terminal
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start Pi sessions (kind `pi`). Ask one of them:
-
-> Start two Pi agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
-
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Pi** under the message box. If you don’t see it, look under **More**.
 
 ## Questions
 
-### Does diri need its own Pi account?
-No. diri starts the `pi` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Pi account?
 
-### Can I pick a Pi session up again later?
-Yes. diri gives each session its own storage folder, so continuing picks the right conversation. Quitting diri never ends a session in the first place.
+No. Pi uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Pi run on a server?
-Yes. Install and sign in to Pi on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Pi as you do today.
+Pi keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Pi run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with Pi installed. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Amp](/agents/amp/) · [All agents](/agents/)

@@ -3,65 +3,74 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191724">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Let agents work as a team · Diri</title>
-  <meta name="description" content="Let one AI agent in diri start and direct other agents: split a big job across helpers, watch them work, step in any time, and get one combined result back.">
+  <meta name="description" content="Ask one agent in Diri to split a big job and start a session for each part. Follow them in the sidebar, step in when you want, and get one result back.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/guides/agent-teams/">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Let agents work as a team">
-  <meta property="og:description" content="Let one AI agent in diri start and direct other agents: split a big job across helpers, watch them work, step in any time, and get one combined result back.">
+  <meta property="og:description" content="Ask one agent in Diri to split a big job and start a session for each part. Follow them in the sidebar, step in when you want, and get one result back.">
   <meta property="og:url" content="https://diri.sh/guides/agent-teams/">
   <meta property="og:image" content="https://diri.sh/og/guides-agent-teams.jpg">
   <meta property="og:image:alt" content="Diri: the best way to work with coding agents.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <script src="/guides.js" defer></script>
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Let agents work as a team", "description": "Let one AI agent in diri start and direct other agents: split a big job across helpers, watch them work, step in any time, and get one combined result back.", "url": "https://diri.sh/guides/agent-teams/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-10-01", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Let agents work as a team", "description": "Ask one agent in Diri to split a big job and start a session for each part. Follow them in the sidebar, step in when you want, and get one result back.", "url": "https://diri.sh/guides/agent-teams/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-12-11", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page">
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="site-wrap">
     <header class="site-header">
-      <a class="wordmark" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-      <nav class="site-nav" aria-label="Main"><a href="/#features">Features</a><a href="/guides/" aria-current="page">Guides</a><a href="/docs/">Docs</a></nav>
-      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub" title="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/" aria-current="page">Guides</a><a href="/docs/">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Work with many agents</a><h1>Let agents work as a team</h1><p>Ask one agent to split a big job, start helpers, keep them on track and bring you the result. You just describe the goal.</p>
-        <div class="guide-meta"><span>7 min read</span><span>Everyone</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#how-it-works">1. How it works</a><a href="#ask-for-a-team">2. Ask for a team</a><a href="#watch-them-work">3. Watch them work</a><a href="#step-in">4. Step in any time</a><a href="#tips">5. Tips for good teams</a><a href="#clean-up">6. Clean up</a></nav>
-        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How one agent can start and direct others</li><li>What to ask for, with examples</li><li>How to step in and keep the team on track</li></ul></div><section id="how-it-works" class="step"><h2><span class="step-n">1</span>How it works</h2>
-<p>Claude Code, Codex and Cursor sessions started in diri come with a set of team tools built in. With them, an agent can start other agents, hand them tasks, read what they write, answer their questions, and collect their results. There is nothing to set up.</p>
-<p>You talk to one agent, the <strong>lead</strong>. The lead talks to its <strong>helpers</strong>.</p></section><section id="ask-for-a-team" class="step"><h2><span class="step-n">2</span>Ask for a team</h2>
-<p>Describe the goal, how to split it, and what “done” looks like. Start with <strong>“Use diri to…”</strong> so the agent reaches for its team tools instead of trying to do everything itself.</p>
-<div class="prompt"><span class="prompt-label">Try saying</span><p>Use diri to start three agents. One researches our top five competitors’ pricing pages, one collects customer quotes from the interviews folder, and one drafts a positioning one-pager. Wait for all three, then combine their work into launch-brief.md and tell me what is still missing.</p><button class="prompt-copy" type="button">Copy</button></div>
-<div class="prompt"><span class="prompt-label">Try saying</span><p>Use diri to split this release checklist across three agents: one writes the release notes, one checks every link in the docs, one tests the sign-up flow. Report back with a short status for each.</p><button class="prompt-copy" type="button">Copy</button></div>
-<div class="prompt"><span class="prompt-label">Try saying</span><p>Use diri to refactor the settings module. Give each sub-task its own agent in a separate worktree, review their changes, and merge only the ones whose tests pass.</p><button class="prompt-copy" type="button">Copy</button></div></section><section id="watch-them-work" class="step"><h2><span class="step-n">3</span>Watch them work</h2>
-<p>Each helper appears in the sidebar as its own session, nested under the lead. Selecting a session highlights its lead and helpers so you can see who belongs to which team.</p>
-<figure class="shot"><img src="/assets/guides/sidebar.webp" width="248" height="370" alt="The diri sidebar: a project with sessions, one needing input, one working with two helper agents nested under it." loading="lazy" decoding="async"><figcaption>Every session is a row. The logo on the right shows which agent it is; the mark on the left shows what it is doing.</figcaption></figure>
-<p>The lead waits for helpers to finish, reads their output, sends follow-ups, and answers their questions for you when it can. When something truly needs a human, the helper turns <span class="tone amber">amber</span> like any other session.</p></section><section id="step-in" class="step"><h2><span class="step-n">4</span>Step in any time</h2>
-<p>Helpers are normal sessions. Click one to read exactly what it is doing, or type to it directly to correct course. You can also tell the lead:</p>
-<div class="prompt"><span class="prompt-label">Try saying</span><p>Use diri to tell the agent working on quotes that the interviews folder is out of date. It should use interviews-2026 instead.</p><button class="prompt-copy" type="button">Copy</button></div></section><section id="tips" class="step"><h2><span class="step-n">5</span>Tips for good teams</h2>
+      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Work with many agents</a><h1>Let agents work as a team</h1><p>Ask one agent to split a big job, start a session for each part, and bring the results back to you.</p>
+        <div class="guide-meta"><span>5 min read</span><span>Everyone</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#ask-for-a-team">1. Ask for a team</a><a href="#watch-them-work">2. Watch them work</a><a href="#step-in">3. Step in</a><a href="#second-opinion">4. Bring another agent into the chat</a><a href="#split-work-well">5. Split the work well</a><a href="#clean-up">6. Finish up</a></nav>
+        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How to ask an agent to split up work</li><li>Where the sessions it starts appear</li><li>How to step in and how to stop a helper</li></ul></div><section id="ask-for-a-team" class="step"><h2><span class="step-n">1</span>Ask for a team</h2>
+<p>Agents in Diri can start other sessions, send them tasks, read what they write and wait for them to finish. You ask for this in an ordinary message. Say what the parts are and what you want back.</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Move storefront to version 3 of the shop API. Start one Diri session each for search, sync and settings. Each should edit only its own folder and run its own tests. When all three finish, run the full test suite and tell me what is left.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>You can choose the agents too:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Start a Codex session and a Gemini session in Diri. Ask both why tidepool’s map loads slowly. Compare their answers and tell me which cause you believe, with the evidence.</p><button class="prompt-copy" type="button">Copy</button></div>
+<aside class="note"><strong>Say “Diri session”</strong><p>Some agents also have helpers of their own, which stay inside the chat. Naming Diri sessions gets you helpers you can open and type to.</p></aside></section><section id="watch-them-work" class="step"><h2><span class="step-n">2</span>Watch them work</h2>
+<p>Each session the agent starts appears under it in the sidebar, set in a little from the left. It opens in the same project unless the agent was told otherwise.</p>
+<figure class="shot"><picture><source srcset="/assets/docs/helpers-light-1x.webp 1x, /assets/docs/helpers-light-2x.webp 2x, /assets/docs/helpers-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/helpers-dark-2x.webp" srcset="/assets/docs/helpers-dark-1x.webp 1x, /assets/docs/helpers-dark-2x.webp 2x, /assets/docs/helpers-dark-3x.webp 3x" width="272" height="184" loading="lazy" decoding="async" alt="The sidebar with Move the app to the new API and three sessions set in under it: Search, Sync and Settings."></picture></figure>
+<p>Hover the lead session and click the arrow on its icon to fold its helpers away. Click again to show them.</p>
+<p>Helpers can report back when they finish or get stuck. Their reports appear in the lead’s conversation, and the lead decides what to do next.</p></section><section id="step-in" class="step"><h2><span class="step-n">3</span>Step in</h2>
+<p>Helpers are ordinary sessions. Open one to read what it is doing, type to change its course, or stop it. If it asks for approval, you can answer there.</p>
+<p>You can also go through the lead:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Tell the settings session to leave the old config format alone. Other projects still read it.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>Each helper uses the project’s access mode, whatever you picked for the lead. Check it before you start a team that will run commands while you are away. <a href="/docs/security/">Security</a> explains the modes.</p></section><section id="second-opinion" class="step"><h2><span class="step-n">4</span>Bring another agent into the chat</h2>
+<p>For a quick second opinion you don’t need a team. Type <kbd>@</kbd> in a chat and pick an agent. It reads the conversation and answers in it.</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>@Codex review this change. Look for rounding errors in the cart total.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>It gets a session of its own in the sidebar as well, under the chat.</p></section><section id="split-work-well" class="step"><h2><span class="step-n">5</span>Split the work well</h2>
 <ul>
-<li><strong>Split by output, not by step.</strong> “One agent per section of the report” works better than “one agent researches, then another writes”.</li>
-<li><strong>Say where results go.</strong> A file name per helper avoids two agents writing the same file.</li>
-<li><strong>Ask for a report.</strong> “Report back with one line per helper” gives you a quick summary to read.</li>
-<li><strong>Keep it small at first.</strong> Two or three helpers is plenty. A lead can run up to 16 helpers, and helpers can start their own, up to three levels deep.</li>
+<li><strong>Give each helper its own files.</strong> Helpers share the lead’s folder, so two of them in one file will overwrite each other.</li>
+<li><strong>Say how to check the result.</strong> Name the tests to run or the file to write.</li>
+<li><strong>Put the background in the task.</strong> A helper starts with the message the lead sends it, so ask the lead to include the decisions you have already made.</li>
+<li><strong>Start with two or three.</strong> Each helper uses your account’s limits like any other session.</li>
 </ul>
-<aside class="note"><strong>If the agent asks for permission</strong><p>Depending on its settings, the lead may ask you to approve diri’s team tools the first time it uses them. Approve them once and it carries on.</p></aside></section><section id="clean-up" class="step"><h2><span class="step-n">6</span>Clean up</h2>
-<p>When the work is done, ask the lead to release its helpers, or archive them yourself: select several rows, right-click, and choose <strong>Archive</strong>. The files they made stay in your folder.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/parallel-agents/"><span>Previous</span>Run several agents at once</a><a class="next" href="/guides/review-changes/"><span>Next</span>Review what changed</a></nav></article>
+<p>If the parts do touch the same files, ask for separate copies:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Create a Git worktree for each part first, and start each Diri session in its own worktree folder. Show me the branches when they finish.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>A <a href="/docs/notes/">note</a> works well as a shared checklist. Ask the lead to write one and have each helper tick off its part.</p></section><section id="clean-up" class="step"><h2><span class="step-n">6</span>Finish up</h2>
+<p>Read the changes before you merge them, as you would for one agent. <a href="/guides/review-changes/">Review what changed</a> shows how.</p>
+<p>Then close the helpers with <kbd>⌘</kbd><kbd>W</kbd>, or ask the lead to close them. The files they changed stay, and so do any worktrees.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/parallel-agents/"><span>Previous</span>Run several agents at once</a><a class="next" href="/guides/review-changes/"><span>Next</span>Review what changed</a></nav></article>
       </div>
     </main>
     <footer class="site-footer">
-      <div class="footer-main">
-        <a class="footer-brand" href="/" aria-label="Diri home"><img class="app-mark" src="/assets/brand/diri-icon.svg" width="26" height="26" alt="">diri</a>
-        <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="/whats-new/">What's new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">AGPL-3.0</a></nav>
-      </div>
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
     </footer>
   </div>
 </body>

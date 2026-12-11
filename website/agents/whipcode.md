@@ -1,59 +1,53 @@
 # Run WhipCode in parallel
 
-> Run several WhipCode sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
 
-diri runs `whipcode` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several WhipCode sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for WhipCode
+Diri 2.0 has no built-in support for WhipCode. You can run it in a plain terminal, where it works as it does anywhere else, but the sidebar doesn’t show when it needs you. If you want its status in the sidebar, use [Diri 1.0](/docs/1.0/agents/).
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when WhipCode asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Not automatically. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | Yes. Permission prompts get an Approve button on the notification. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start WhipCode sessions for you. |
+| Chat in Diri | No. Run it in a terminal |
+| Command | `whipcode` |
+| Status in a terminal | Not shown |
+| Can start other agents | No. Another agent can start a terminal for you and run it there |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Install WhipCode with its official installer (needs Python 3). diri can also run this for you: **Settings → Agents → Install** shows the command and runs it only after you confirm.
+1. Install WhipCode (it needs Python 3):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/context-labs/whip/main/install.sh | sh
 ```
 
-2. Run whipcode and pick a provider, or run whipcode auth.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **WhipCode**. If you installed WhipCode while diri was open, click **Refresh** in **Settings → Agents** first.
+2. Run `whipcode` and pick a provider, or run `whipcode auth`.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
 
-## Run several at once
+## Start WhipCode
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start WhipCode sessions (kind `whipcode`). Ask one of them:
+### In a terminal
 
-> Start two WhipCode agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
-
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `whipcode`.
 
 ## Questions
 
-### Does diri need its own WhipCode account?
-No. diri starts the `whipcode` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own WhipCode account?
 
-### Can I pick a WhipCode session up again later?
-Not automatically. The terminal and its history survive restarts, but a session that exits starts a fresh conversation. Quitting diri never ends a session in the first place.
+No. WhipCode uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can WhipCode run on a server?
-Yes. Install and sign in to WhipCode on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for WhipCode as you do today.
+WhipCode keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can WhipCode run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with WhipCode installed. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [All agents](/agents/)

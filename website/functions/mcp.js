@@ -13,17 +13,17 @@ const CORS = {
 const TOOLS = [
   {
     name: 'search_docs',
-    description: 'Search the diri documentation (install, sessions, worktrees, notes, MCP server, dirijor CLI, remote hosts, troubleshooting). Returns matching pages and sections with URLs. Read a hit with read_doc.',
+    description: 'Search the Diri documentation (install, chats, terminals, changes, notes, schedules, computer use, iPhone, MCP tools, remote hosts, troubleshooting). Returns matching pages and sections with URLs. Read a hit with read_doc.',
     inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1 }, limit: { type: 'number', minimum: 1, maximum: 20, default: 8 } }, required: ['query'] },
   },
   {
     name: 'read_doc',
-    description: 'Read one diri documentation page as Markdown. page is a slug from list_docs (e.g. "mcp", "cli", "remote-hosts") or a diri.sh/docs URL; "index" is the overview.',
+    description: 'Read one Diri documentation page as Markdown. page is a slug from list_docs (e.g. "mcp", "remote-hosts") or a diri.sh/docs URL; "index" is the overview. Pages for the older Diri 1.0 start with "1.0/", e.g. "1.0/cli".',
     inputSchema: { type: 'object', properties: { page: { type: 'string', minLength: 1 } }, required: ['page'] },
   },
   {
     name: 'list_docs',
-    description: 'List every diri documentation page with its slug, section and one-line description.',
+    description: 'List every Diri documentation page with its slug, section and one-line description.',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -54,8 +54,8 @@ async function call(name, args, env, request) {
     return text(hits.length ? hits : `No docs match "${query}". Try list_docs.`);
   }
   if (name === 'read_doc') {
-    const page = String(args.page || '').trim().replace(/^https?:\/\/[^/]+/, '').replace(/^\/?docs\/?/, '').replace(/\.md$/, '').replace(/[#?].*$/, '').replace(/\/$/, '') || 'index';
-    if (!/^[a-z0-9-]+$/.test(page)) return text(`Unknown page "${args.page}". Use list_docs.`, true);
+    const page = String(args.page || '').trim().replace(/^https?:\/\/[^/]+/, '').replace(/^\/?docs\/?/, '').replace(/\.md$/, '').replace(/[#?].*$/, '').replace(/\/$/, '').replace(/^1\.0$/, '1.0/index') || 'index';
+    if (!/^(1\.0\/)?[a-z0-9-]+$/.test(page)) return text(`Unknown page "${args.page}". Use list_docs.`, true);
     const markdown = await asset(env, request, `/docs/${page}.md`);
     return markdown ? text(markdown) : text(`Unknown page "${args.page}". Use list_docs.`, true);
   }
@@ -73,7 +73,7 @@ async function handle(message, env, request) {
         protocolVersion: version,
         capabilities: { tools: {} },
         serverInfo: { name: 'diri-docs', version: '1.0.0' },
-        instructions: 'Read-only access to the diri documentation at https://diri.sh/docs/. Use search_docs to find a topic, then read_doc for the full page. This server cannot control diri; the dirijor MCP server inside the app does that.',
+        instructions: 'Read-only access to the Diri documentation at https://diri.sh/docs/. Use search_docs to find a topic, then read_doc for the full page. This server cannot control Diri; the diri MCP server inside the app does that.',
       });
     }
     case 'ping': return notification ? null : ok(id, {});

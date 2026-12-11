@@ -1,55 +1,54 @@
 # Run Cline CLI in parallel
 
-> Run several Cline CLI sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Cline CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `cline` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Cline CLI sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for Cline CLI
+Cline CLI runs in a terminal in Diri, with its own interface. Diri starts the `cline` you installed and uses the account you signed in to.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when Cline CLI asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Not automatically. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | Yes. Permission prompts get an Approve button on the notification. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start Cline CLI sessions for you. |
+| Chat in Diri | No. Run it in a terminal |
+| Command Diri looks for | `cline` |
+| Status in a terminal | Working, done, and when it needs you |
+| Can start other agents | No. Another agent can start a terminal for you and run it there |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Install Cline CLI with npm install -g cline. See the [Cline CLI install guide](https://docs.cline.bot/getting-started/installing-cline).
+1. Install Cline CLI:
 
-2. Run cline auth and choose a provider or API key.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Cline CLI**. If you installed Cline CLI while diri was open, click **Refresh** in **Settings → Agents** first.
+```sh
+npm install -g cline
+```
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+2. Run `cline auth` and pick a provider or enter an API key.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-## Run several at once
+Diri finds Cline CLI by itself. There is nothing to turn on.
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start Cline CLI sessions (kind `cline`). Ask one of them:
+## Start Cline CLI
 
-> Start two Cline CLI agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
+### In a terminal
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `cline`. Diri recognises Cline CLI and shows its status in the sidebar.
 
 ## Questions
 
-### Does diri need its own Cline CLI account?
-No. diri starts the `cline` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Cline CLI account?
 
-### Can I pick a Cline CLI session up again later?
-Not automatically. The terminal and its history survive restarts, but a session that exits starts a fresh conversation. Quitting diri never ends a session in the first place.
+No. Cline CLI uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Cline CLI run on a server?
-Yes. Install and sign in to Cline CLI on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Cline CLI as you do today.
+Cline CLI keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Cline CLI run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with Cline CLI installed. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Copilot CLI](/agents/copilot/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [All agents](/agents/)

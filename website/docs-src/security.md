@@ -1,98 +1,77 @@
 ---
-title: Security model
-description: What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
+title: Privacy and security
+nav: Security
+description: What Diri sends from your Mac and what stays there, how to turn off usage and crash reports, and how to control what agents can do.
+lead: Your sessions, notes and code stay on your Mac. Diri sends a daily usage count and crash reports, and you can turn both off.
 ---
-diri is a local developer tool that launches other powerful developer tools. It helps you avoid orchestration mistakes. It is not a sandbox.
+
+## What leaves your Mac
+
+| What | Where it goes |
+| --- | --- |
+| Your prompts and the code an agent reads | The agent's own provider, under your account with them. Diri doesn't see them in between. |
+| Usage counts and crash reports | Diri's server, unless you turn them off. |
+| Update checks, and a list of model prices used to work out cost | Downloaded from GitHub. |
+| Pictures linked in a chat or note, and pages you open in the browser | Loaded from the site they are on. |
+| Events and replies for Slack, GitHub or Linear | Straight to that service, if you connect it. |
+
+Dictation uses Apple's speech recognition. It runs on your Mac when macOS supports that for your language. Otherwise Apple's servers do the work.
+
+## Usage and crash reports
+
+At most once a day, Diri sends:
+
+- a random number for this install
+- which days you used Diri and how often it was opened
+- how many chats and terminals were started, and with which agents
+- the version of Diri and macOS, and the type of processor
+
+After a crash or a freeze, it sends which part of Diri's own code was running, the version, and which kind of screen was open, such as a chat or a note.
+
+Neither includes prompts, output, code, file paths, or the names of projects and machines.
+
+To turn both off, open Settings, then **General**, and switch off **Share usage and crash reports**. Anything that was waiting to be sent is not sent later either.
 
 ## What agents can do
-Shells, coding agents, hooks, MCP servers and browser automation run as your user. They can read any file your account and the operating system allow, use inherited environment variables and configured credentials, and reach the network. diri does not inspect or approve each action they take. Each agent's own permission settings still apply.
 
-- Worktrees keep agents from editing the same files by accident. They are not a security boundary.
-- For untrusted code, use a separate OS account, VM or container, with limited credentials and network access.
-- Only run agents and MCP servers you trust.
+An agent runs as you, with your files and your network. You choose how much it does before asking, next to the message box.
 
-### The Engine and its socket
-The app, the CLI and agents talk to the background Engine over a Unix socket. The socket and state files are scoped to your user. Any process already running as your user is inside the same trust boundary and can drive diri.
-
-The [`dirijor` CLI](/docs/cli/) acts with your full authority. It is a tool for you and your scripts.
-
-## MCP authority and lineage
-Agents that diri starts can use its [MCP server](/docs/mcp/) to start and coordinate other agents. Writes through MCP are limited by where the calling agent sits in the session tree:
-
-| Caller | Reads | Messages | Stop, wake, resume, fork, integrate |
-| --- | --- | --- | --- |
-| Root agent (started by you, or from a note) | All sessions | Sessions in its project, and its direct children on any host | Sessions in its project |
-| Delegated agent (started by another agent) | All sessions | Only its parent and direct children | Only its direct children |
-
-More rules:
-
-- Every write needs a live diri session identity. A stale or unhosted MCP process is refused.
-- An agent cannot target itself, and cannot stop the session waiting on its result.
-- Worktree writes must stay inside the caller's project.
-- Messages to a session outside the caller's own line are labelled with who sent them.
-- A delegated agent can add only to the note it was started from, or to notes that mention it or one of its ancestors.
-- Delegation is capped at 3 levels deep and 16 live children per session. Set `DIRIJOR_MAX_SPAWN_DEPTH` and `DIRIJOR_MAX_LIVE_CHILDREN` in diri's environment to change the caps.
-
-Every tool and its arguments are in the [MCP tool reference](/docs/mcp-tools/).
-
-## Remote hosts
-Remote sessions run under the account you connect as. diri relies on SSH for host verification, keys and encryption. It does not add its own relay or authorization layer.
-
-- Prefer a dedicated non-admin account with narrowly scoped credentials.
-- diri never runs `sudo` and never changes host-wide configuration.
-- The remote helper is verified by length, SHA-256, build ID and protocol before use. Its folders are `0700`, its files and sockets `0600`.
-- Your local environment, local sockets and credentials are not copied to the server.
-- SSH password and host-key prompts are shown by a separate helper with no logging, so answers never reach diri's state or diagnostics.
-
-Details are in [Remote hosts](/docs/remote-hosts/).
-
-## Secrets in terminals
-Terminal replay logs and scrollback can contain prompts, output, paths and secrets a program printed. Treat them as sensitive.
-
-A password typed at a prompt that turns echo off, such as `sudo`, `ssh` or `read -s`, is never echoed, so it never reaches the replay log, scrollback or exports. While a local session sits at such a prompt, diri does not use your typing to name the session, hides clipboard text in the paste review, and on macOS turns on Secure Keyboard Entry for that terminal. Remote sessions do not report this state yet. A program that reads a secret in raw mode and draws its own mask looks like any other full-screen program.
-
-## Account credentials
-Saved Claude and Codex logins are stored in owner-only files beside the Engine's state. They are never returned in responses, logged or passed as command-line arguments. See [Accounts and usage](/docs/accounts/).
-
-## Updates
-On macOS the updater downloads a versioned ZIP from GitHub Releases, checks its SHA-256 against the release feed, verifies the code signature, Team ID, bundle identifier and notarization, and refuses downgrades. Linux packages do not update in place. Each Linux release file has a Sigstore signature you can check with `cosign verify-blob`, as described in [diri/LINUX.md](https://github.com/cristicretu/diri/blob/main/diri/LINUX.md).
-
-## Diagnostics and privacy
-diri has no account system and no advertising. It records diagnostics so bugs can be fixed from a report, and shares them with the project unless you turn sharing off.
-
-Every diri process keeps a local log in `~/Library/Application Support/Dirijor/telemetry/spool`, capped at 64 MiB.
-
-| Recorded | Never recorded |
+| Access | What happens |
 | --- | --- |
-| App, OS and CPU versions | Terminal output or input |
-| Crashes with stack frames, hangs, slow frames | Prompts, pasted or copied text |
-| Memory, CPU and open-file counts | File contents |
-| Session start, attach and first-draw times | Environment variables |
-| Error codes and classes | Command lines |
-| Whether copy, paste, file drops and updates worked, with size classes | URLs you open |
-| Command names, session ids, agent names, conversation ids | Passwords or keys |
-| Folders, only as a one-way hash | Free-form error messages and stderr |
+| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as Full access. |
+| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
+| **Full access** | Runs everything without asking. |
+| **Plan** | Reads and plans, changes nothing. |
 
-Unless you turn sharing off, the Engine uploads the log about once an hour, or within a minute after a crash, to a Cloudflare Worker run by the project. Uploads carry a random install id, your short Support ID and a name, which defaults to your macOS login name. They are kept for 30 days and readable only by the maintainers.
+When an agent asks, you can refuse, allow it once, or always allow that kind of action in this project. A request nobody answers within an hour is refused. Settings, then **General**, lists what you have always allowed, so you can remove it.
 
-### Your controls
-Open **Settings → General → Privacy**:
+> [!WARNING]
+> Auto is the default. If you use Codex or Gemini and want to be asked, choose **Ask first**.
 
-| Control | What it does |
-| --- | --- |
-| **Share diagnostics to help fix bugs** | Turns uploads on or off. Off stops uploads at the next cycle. Recording stays local. |
-| Name | Change or clear the name sent with uploads. |
-| Support ID | The id to quote in a bug report. |
-| **Send now** | Uploads what has been recorded so far, once, even with sharing off. |
-| **Show in Finder** | Opens the local log folder. |
+An agent in its own terminal follows that agent's permission settings.
 
-To turn recording off entirely, set `DIRI_TELEMETRY=off` in diri's environment. Missing or unreadable privacy settings turn uploads off.
+## Where your data is kept
 
-diri also connects to GitHub Releases for updates, and makes network connections when you use remote hosts, pull request monitoring, browser automation, or an agent that uses the network. diri does not proxy that traffic. The full policy is in [PRIVACY.md](https://github.com/cristicretu/diri/blob/main/PRIVACY.md).
+Diri keeps sessions, notes and settings in `~/.diri-odin`, a folder only your Mac user can open. The worktrees it makes are there too.
 
-## Report a vulnerability
-Use [GitHub private vulnerability reporting](https://github.com/cristicretu/diri/security/advisories/new). Do not put exploits, private terminal output, tokens or personal paths in a public issue.
+Extra Claude sign-ins are stored by Claude Code itself. Extra Codex sign-ins are in Diri's folder. Diri never shows or sends them. Your agents keep their conversations in their own folders.
 
-Include the diri and OS versions, a minimal reproduction, the impact you believe is possible, and any suggested fix. You should get an acknowledgement within seven days. Fixes go into the latest release.
+## iPhone
 
-In scope: permission-boundary bypasses, unsafe update or IPC behaviour, credential disclosure, session isolation failures and unintended remote execution. A tool doing something you explicitly allowed is not a diri vulnerability.
+[Phone access](/docs/iphone/) is off until you turn it on. Your iPhone talks to your Mac through Tailscale, which encrypts the connection. No Diri server is involved, and the Mac doesn't accept connections from outside your Tailscale network.
+
+The pairing code gives full control of your sessions. If someone else may have seen it, click **Disconnect all iPhones** to get a new one. On a Tailscale network you share, turn on **Pair each iPhone on its own**. Then Diri also checks that the phone belongs to you.
+
+## Remote machines
+
+Diri connects with your Mac's own SSH. It never asks for your password, and your agent sign-ins are not copied. On the [remote machine](/docs/remote-hosts/) it keeps a small helper in your home folder, which runs as your user there.
+
+## Computer use
+
+Computer use is off until you install it from Settings. It needs two macOS permissions, **Accessibility** and **Screen Recording**. You can take them back in System Settings, under Privacy & Security.
+
+An agent always asks before it uses a tab you have open in your own browser, whatever its access level. [Browser and computer use](/docs/computer-use/) has the details.
+
+## Report a security problem
+
+Please don't open a public issue. Send a [private report on GitHub](https://github.com/cristicretu/diri/security/advisories/new).

@@ -1,0 +1,259 @@
+{
+  "about": "Agents in Diri 2.0, checked against the app. scripts/pages.mjs builds /agents/ from this. chat: main (models, reasoning and approvals), other (the agent's own model, runs on this Mac only) or none. command: what Diri looks for, chatCommand when a chat needs a different one. start: has a button on the new-session page. status: what Diri reads in a terminal (full, partial = working and done only, none). tools: gets Diri's tools in a terminal too. chatOnly: agents Diri chats with but has no page for.",
+  "agents": [
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "command": "claude",
+      "chat": "main",
+      "status": "full",
+      "start": true,
+      "tools": true,
+      "install": "curl -fsSL https://claude.ai/install.sh | bash",
+      "url": "https://docs.anthropic.com/en/docs/claude-code/getting-started",
+      "signIn": "Run `claude` and sign in with a Claude or Anthropic Console account.",
+      "chatName": "Claude"
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "command": "codex",
+      "chat": "main",
+      "status": "full",
+      "start": true,
+      "tools": true,
+      "install": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+      "url": "https://developers.openai.com/codex/cli/",
+      "signIn": "Run `codex` and sign in with ChatGPT or another method it offers."
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "command": "cursor-agent",
+      "chat": "other",
+      "status": "full",
+      "start": true,
+      "install": "curl https://cursor.com/install -fsS | bash",
+      "url": "https://docs.cursor.com/en/cli/installation",
+      "signIn": "Run `cursor-agent` and finish signing in when it asks."
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "command": "agy",
+      "chat": "main",
+      "status": "full",
+      "start": true,
+      "chatName": "Gemini",
+      "startName": "Gemini",
+      "url": "https://antigravity.google/docs/cli/install/",
+      "signIn": "Run `agy` and sign in with Google.",
+      "note": "Antigravity is Google's command-line agent. Diri uses it for Gemini chats, so it appears under the name Gemini in the app."
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "command": "gemini",
+      "chat": "other",
+      "status": "full",
+      "start": true,
+      "chatName": "Gemini CLI",
+      "install": "npm install -g @google/gemini-cli",
+      "installRequirement": "Node.js",
+      "url": "https://github.com/google-gemini/gemini-cli",
+      "signIn": "Run `gemini` and pick one of the sign-in methods it offers.",
+      "note": "Google has two command-line agents, and Diri works with both. The **Gemini** entry in the model picker, and the Gemini terminal button, run [Antigravity](/agents/antigravity/) (`agy`). **Gemini CLI** (`gemini`) is a separate entry among the other agents, and is what this page covers.",
+      "startNote": "The Gemini button starts `agy`. To use Gemini CLI in a terminal, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `gemini`."
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "command": "opencode",
+      "chat": "other",
+      "status": "full",
+      "start": true,
+      "tools": true,
+      "steer": true,
+      "install": "brew install sst/tap/opencode",
+      "url": "https://opencode.ai/docs/",
+      "signIn": "Run `opencode`, then use `/connect` to set up a provider."
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot CLI",
+      "command": "copilot",
+      "chat": "other",
+      "status": "full",
+      "chatName": "GitHub Copilot",
+      "install": "npm install -g @github/copilot",
+      "url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+      "signIn": "Run `copilot login` and sign in with GitHub."
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "command": "pi",
+      "chat": "none",
+      "status": "partial",
+      "start": true,
+      "url": "https://github.com/earendil-works/pi"
+    },
+    {
+      "id": "amp",
+      "name": "Amp",
+      "command": "amp",
+      "chat": "other",
+      "status": "full",
+      "start": true,
+      "chatCommand": "amp-acp",
+      "url": "https://ampcode.com/manual",
+      "signIn": "Sign in at ampcode.com, then run `amp`.",
+      "note": "Chats with Amp need a second program, `amp-acp`, which is listed in the ACP registry. Terminals need only `amp`."
+    },
+    {
+      "id": "aider",
+      "name": "Aider",
+      "command": "aider",
+      "chat": "none",
+      "status": "full",
+      "url": "https://aider.chat/docs/install.html",
+      "signIn": "Set an API key for the model provider you use."
+    },
+    {
+      "id": "cline",
+      "name": "Cline CLI",
+      "command": "cline",
+      "chat": "none",
+      "status": "full",
+      "install": "npm install -g cline",
+      "url": "https://docs.cline.bot/getting-started/installing-cline",
+      "signIn": "Run `cline auth` and pick a provider or enter an API key."
+    },
+    {
+      "id": "devin",
+      "name": "Devin",
+      "command": "devin",
+      "chat": "other",
+      "status": "full",
+      "install": "curl -fsSL https://cli.devin.ai/install.sh | bash",
+      "url": "https://docs.devin.ai/cli",
+      "signIn": "Run `devin auth login`."
+    },
+    {
+      "id": "droid",
+      "name": "Droid",
+      "command": "droid",
+      "chat": "other",
+      "status": "full",
+      "chatName": "Factory Droid",
+      "install": "npm install -g droid",
+      "url": "https://docs.factory.ai/cli/getting-started/quickstart",
+      "signIn": "Run `droid`, then use `/login` if it asks."
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "command": "grok",
+      "chat": "other",
+      "status": "full",
+      "install": "npm install -g @xai-official/grok",
+      "url": "https://docs.x.ai/build/overview",
+      "signIn": "Run `grok login`."
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "command": "hermes",
+      "chat": "other",
+      "status": "full",
+      "install": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+      "url": "https://github.com/NousResearch/hermes-agent/blob/main/website/docs/getting-started/quickstart.md",
+      "signIn": "Run `hermes setup --portal` or `hermes model` to set up a provider."
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo Code",
+      "command": "kilo",
+      "chat": "other",
+      "status": "full",
+      "chatName": "Kilo",
+      "install": "npm install -g @kilocode/cli",
+      "url": "https://kilo.ai/docs/code-with-ai/platforms/cli",
+      "signIn": "Run `kilo`, then use `/connect` to add your credentials."
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi",
+      "command": "kimi",
+      "chat": "other",
+      "status": "full",
+      "chatName": "Kimi Code",
+      "chatCommand": "kimi-code",
+      "install": "npm install -g @moonshot-ai/kimi-code",
+      "url": "https://moonshotai.github.io/kimi-code/en/guides/getting-started.html",
+      "signIn": "Start Kimi in a terminal, then use `/login`.",
+      "note": "Chats look for a command called `kimi-code`. In a terminal, Diri recognises `kimi`."
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro",
+      "command": "kiro-cli",
+      "chat": "other",
+      "status": "full",
+      "install": "curl -fsSL https://cli.kiro.dev/install | bash",
+      "url": "https://kiro.dev/docs/cli/installation/",
+      "signIn": "Run `kiro-cli login`."
+    },
+    {
+      "id": "maki",
+      "name": "Maki",
+      "command": "maki",
+      "chat": "none",
+      "status": "full",
+      "url": "https://github.com/tontinton/maki#installation",
+      "signIn": "Set an API key for a provider it supports. With OpenAI you can run `maki auth login openai`."
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CLI",
+      "command": "qodercli",
+      "chat": "none",
+      "status": "full",
+      "url": "https://docs.qoder.com/en/cli/quick-start",
+      "signIn": "Run `qodercli`, then use `/login`."
+    },
+    {
+      "id": "whipcode",
+      "name": "WhipCode",
+      "command": "whipcode",
+      "chat": "none",
+      "status": "none",
+      "install": "curl -fsSL https://raw.githubusercontent.com/context-labs/whip/main/install.sh | sh",
+      "installRequirement": "Python 3",
+      "url": "https://github.com/context-labs/whip#quickstart",
+      "signIn": "Run `whipcode` and pick a provider, or run `whipcode auth`."
+    }
+  ],
+  "chatOnly": [
+    {
+      "name": "Goose",
+      "command": "goose",
+      "install": "brew install block-goose-cli"
+    },
+    {
+      "name": "Qwen Code",
+      "command": "qwen",
+      "install": "npm install -g @qwen-code/qwen-code"
+    },
+    {
+      "name": "Auggie",
+      "command": "auggie",
+      "install": "npm install -g @augmentcode/auggie"
+    },
+    {
+      "name": "Mistral Vibe",
+      "command": "vibe-acp",
+      "install": "uv tool install mistral-vibe"
+    }
+  ]
+}

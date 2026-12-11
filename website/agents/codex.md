@@ -1,59 +1,68 @@
 # Run Codex in parallel
 
-> Run several Codex sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `codex` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Codex sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for Codex
+You can use Codex in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `codex` you installed and the account you signed in to.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen, plus a callback when each turn finishes. |
-| Needs-you alerts | A notification and an amber mark when Codex asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Yes, the exact conversation. |
-| Fork a conversation | Yes. Branch a conversation to try another approach. |
-| Approve from a notification | Yes. Permission prompts get an Approve button on the notification. |
-| Starts other agents | Yes. diri's MCP server is added at launch. |
+| Chat in Diri | Yes, as **Codex** in the model picker |
+| Command Diri looks for | `codex` |
+| Status in a terminal | Working, done, and when it needs you |
+| Models | The ones your installed version offers, with a reasoning setting where the model has one |
+| Permission modes | Full access, Ask first and Plan. Auto works the same as Full access |
+| Can start other agents | Yes, from chats and terminals |
+| Remote machines | Chats and terminals |
 
 ## Set up
 
-1. Install Codex with its official installer. diri can also run this for you: **Settings → Agents → Install** shows the command and runs it only after you confirm.
+1. Install Codex:
 
 ```sh
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
 ```
 
-2. Run codex and choose Sign in with ChatGPT or another offered method.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Codex**. If you installed Codex while diri was open, click **Refresh** in **Settings → Agents** first.
+2. Run `codex` and sign in with ChatGPT or another method it offers.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+Diri finds Codex by itself. There is nothing to turn on.
 
-## Run several at once
+## Start Codex
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Codex gets diri's [MCP server](/docs/mcp/) automatically, so you can ask it in plain words:
+### In a chat
 
-> Split this into three parts and start a Codex agent for each, in its own worktree. Wait for them, review each diff, and merge the ones that pass the tests.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Codex** in the model picker. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+### In a terminal
+
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Codex** under the message box. If you don’t see it, look under **More**.
+
+## Let it start others
+
+Codex chats can open more sessions, wait for them and read their answers. Ask in plain words:
+
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
+
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
 
 ## Questions
 
-### Does diri need its own Codex account?
-No. diri starts the `codex` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Codex account?
 
-### Can I pick a Codex session up again later?
-Yes, the exact conversation. diri records its id at launch and reopens that one. Quitting diri never ends a session in the first place.
+No. Codex uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Codex run on a server?
-Yes. Install and sign in to Codex on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Codex as you do today.
+Codex keeps working. Open Diri again and the session is where you left it. Press <kbd>⌘</kbd><kbd>Y</kbd> for older Codex conversations, including ones you had outside Diri.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Codex run on another machine?
+
+Yes. Connect a machine you can reach over SSH and pick it when you start the session. Codex has to be installed and signed in there. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [Copilot CLI](/agents/copilot/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [Amp](/agents/amp/) · [All agents](/agents/)

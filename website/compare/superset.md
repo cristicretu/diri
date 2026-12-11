@@ -1,55 +1,55 @@
-# diri vs Superset
+# Diri vs Superset
 
-> Both run many terminal agents in parallel; Superset adds an in-app browser, a hosted MCP and paid remote access, while diri is native, AGPL-3.0 and uses plain SSH.
+> Both run many coding agents in parallel. Superset adds a hosted MCP, an SDK and paid remote access. Diri is a native Mac app, AGPL-3.0, and uses plain SSH.
 
-Superset is a desktop workspace for running many coding agents in parallel, each in its own git worktree, with a diff viewer, in-app browser, CLI, SDK, hosted MCP server and paid remote access and automations. diri covers much of the same ground as a native app: 21 terminal agents side by side with live status, optional worktrees, a Review panel, and a local MCP server that lets agents start and coordinate other agents. The biggest differences are license, how remote machines are reached, and how far each goes beyond the terminal.
+Superset is a desktop workspace for running many coding agents in parallel, each in its own git worktree, with a diff viewer, in-app browser, CLI, SDK, hosted MCP server and paid remote access and automations. Diri covers much of the same ground as a native Mac app: chats and terminals side by side with live status, optional worktrees, a browser pane, schedules, and tools that let agents start and work with other agents. The biggest differences are license, how remote machines are reached, and what each charges for.
 
 ## At a glance
-| | diri | Superset |
+| | Diri | Superset |
 | --- | --- | --- |
-| Platforms | macOS 15 or newer (universal), Linux beta on x86_64 and arm64 Ubuntu, iPhone companion beta | macOS (Apple silicon or Intel), experimental Linux x64 AppImage, iPhone app with Pro; no Windows |
+| Platforms | Mac with Apple silicon, macOS 14 or newer; iPhone app in TestFlight beta. Intel Macs and Linux use Diri 1.0 | macOS (Apple silicon or Intel), experimental Linux x64 AppImage, iPhone app with Pro; no Windows |
 | Price | Free | Free tier; Pro $20/mo, or $15 per user per month billed yearly; Enterprise custom |
 | License | AGPL-3.0, open source | Elastic License 2.0, source-available (not OSI-approved) |
-| App stack | Rust and GPUI | Electron and React |
-| Agents | 21 terminal agents plus custom JSON manifests | 21 listed agents; says any CLI agent works without configuration; built-in chat pane too |
-| Isolation | Optional git worktree per agent | A git worktree for every workspace |
-| Review | Review panel: diff, stage, discard, commit, PR checks and comments | Diff viewer to stage, commit, push and open PRs |
-| Remote hosts | Any SSH host; verified helper upload, no tmux, sudo or service install | Remote access through the Superset Relay on Pro; the host runs Superset and must stay awake |
-| Agents controlling agents | Local MCP server bundled with the app: spawn agents in worktrees, tracked tasks, wait_any, get_diff, integrate | Hosted MCP server with OAuth: create workspaces, launch agent sessions, tasks, automations |
-| Session persistence | Per-session holder processes; agents survive app quit and Engine updates | Sessions survive app restarts with output and scrollback |
-| Notes and planning | Notes with to-dos that start agents and receive reports | Tasks through its MCP and CLI; Linear integration on Pro |
-| Scheduling | Local schedules in Settings or from an agent; catch up after sleep and can wake the Mac | Automations on Pro |
+| App stack | Its own native interface, drawn with Metal | Electron and React |
+| Agents | Chats with Claude, Codex, Gemini, Cursor, Copilot, OpenCode and others; 20 agents recognised in terminals, plus any command | 21 listed agents; says any CLI agent works without configuration; built-in chat pane too |
+| Isolation | Optional git worktree per session | A git worktree for every workspace |
+| Review | Changes beside the chat for the last turn, uncommitted work or the whole branch, with line comments that go to the agent; pull request and check status. No commit or merge buttons | Diff viewer to stage, commit, push and open PRs |
+| Remote hosts | Any machine you reach over SSH, with no tmux or sudo | Remote access through the Superset Relay on Pro; the host runs Superset and must stay awake |
+| Agents controlling agents | Built-in tools: open sessions, message them, wait for them, read their answers, split panes, write notes, set schedules | Hosted MCP server with OAuth: create workspaces, launch agent sessions, tasks, automations |
+| Session persistence | Agents keep running when you quit the app | Sessions survive app restarts with output and scrollback |
+| Notes and planning | Notes and checklists that agents can read and edit | Tasks through its MCP and CLI; Linear integration on Pro |
+| Scheduling | Schedules run with the app closed, catch up after sleep and can wake the Mac; events from other apps can start agents too | Automations on Pro |
 
-## Where diri is different
+## Where Diri is different
 
 ### Plain SSH for remote work
-diri reaches a server the way you already do, with your OpenSSH config, keys and `ProxyJump`. It uploads a small helper built for that platform, checks its length, SHA-256 and build ID, and needs no `tmux`, `sudo`, Node.js or service on the host. There is no relay in between, and it is free. diri also tests whether a host keeps sessions alive after you disconnect and labels the result. See [Remote hosts](/docs/remote-hosts/).
+Diri reaches a machine the way you already do, with your SSH configuration and keys. It needs no `tmux` or `sudo` there, there is no relay in between, and it is free. See [Remote hosts](/docs/remote-hosts/).
 
-### Coordination without an account
-diri's MCP server is a local binary inside the app, connected to Claude Code, Codex and Cursor automatically. Agents can fan work out to helpers in separate worktrees, wait for whichever finishes, review each diff and merge it with `integrate`. Writes follow the session tree with depth and child caps, and nothing goes through a hosted service. See [MCP server](/docs/mcp/) and the [security model](/docs/security/).
+### Agents that work together, without an account
+Diri's tools for agents are part of the app, and every chat agent gets them. An agent can open helpers, wait for them and read their answers, and none of it goes through a hosted service. See [MCP server](/docs/mcp/) and [Security](/docs/security/).
 
-### Native, and permissive license
-diri is a native app written in Rust with GPUI, licensed AGPL-3.0, which allows any use including commercial use, as long as modified versions, including hosted ones, publish their source under the same license. Superset's ELv2 lets you fork and self-host for your team but not offer it as a service.
+### Native, and open source
+Diri is a native Mac app licensed AGPL-3.0, which allows any use including commercial use, as long as modified versions, including hosted ones, publish their source under the same license. Superset's ELv2 lets you fork and self-host for your team but not offer it as a service.
 
-### Status and accounts
-diri reads status through Claude Code hooks, Codex turn notifications, and screen rules for every other agent, and flags destructive-looking permission prompts in red. It can also keep several Claude Code or Codex logins and switch every open tab to another account in one click. See [Sessions](/docs/sessions/) and [Accounts and usage](/docs/accounts/).
+### Several accounts
+Diri can keep several Claude Code or Codex logins, switch every session to another one, and move on by itself when one reaches its usage limit. See [Accounts and usage](/docs/accounts/).
 
-### Notes that start work
-A diri note is a Markdown plan whose to-dos each start an agent with the note as context, show its progress live, and collect its report. See [Notes](/docs/notes/).
+### Events, for free
+A Slack mention, a GitHub pull request, a Linear issue or a Sentry error can start an agent on your Mac, and so can a time of day. See [Schedules and events](/docs/scheduled-tasks/).
 
 ## Where Superset is a better fit
-- **More around the terminal.** An in-app browser with automatic port detection, setup and teardown scripts per workspace, a built-in chat pane, and a TypeScript SDK. diri has a browser tool for agents, but not a browser pane with port detection.
-- **Worktree per task by default.** Every Superset workspace is its own worktree, and you can push and open a PR from the diff viewer. In diri worktrees are opt-in and merging a PR opens GitHub.
-- **Automations and team features.** Pro adds automations, Linear and Slack integrations, and unlimited users, with SSO and audit logs on Enterprise. diri's [schedules](/docs/scheduled-tasks/) start an agent with a prompt at a set time on your own Mac while diri is running; diri has no Linear or Slack triggers and no team features.
-- **Reach your workspaces from anywhere.** The relay lets you open a workspace on another machine without setting up SSH or a VPN. diri's phone companion uses Tailscale instead.
+- **More around the terminal.** Setup and teardown scripts per workspace, a CLI and a TypeScript SDK. Diri has none of those. Both have a chat and an in-app browser that finds your running servers.
+- **Worktree per task by default.** Every Superset workspace is its own worktree, and you can push and open a PR from the diff viewer. In Diri worktrees are opt-in, and you commit and open PRs in a terminal, on GitHub or by asking an agent.
+- **Automations and team features.** Pro adds automations, Linear and Slack integrations, and unlimited users, with SSO and audit logs on Enterprise. Diri's [schedules and events](/docs/scheduled-tasks/) run on your own Mac, so it has to be awake, and Diri has no team features.
+- **Reach your workspaces from anywhere.** The relay lets you open a workspace on another machine without setting up SSH or a VPN. Diri reaches other machines over SSH, and its iPhone app reaches your Mac over Tailscale.
 
 ## Switching
-Both apps launch the agent CLIs you already have, on your own subscriptions, so the agents and their logins carry over unchanged.
-- Install diri and open your repository: [Quickstart](/docs/quickstart/).
-- Superset workspaces are git worktrees. Open their folders in diri or let agents make new ones: [Worktrees and review](/docs/worktrees/).
-- Claude Code and Codex conversations already on your machine appear in **Search chats** (⇧⌘H), so you can continue them in diri.
-- For a remote box, add it under **Settings → Remote** with the same `ssh` destination you use today.
-- Agent pages: [Claude Code](/agents/claude-code/), [Codex](/agents/codex/), [OpenCode](/agents/opencode/), [Gemini](/agents/gemini/), [Amp](/agents/amp/).
+Both apps run the agents you already have, on your own subscriptions, so the agents and their logins carry over unchanged.
+- Install Diri and open your repository: [Quickstart](/docs/quickstart/).
+- Superset workspaces are git worktrees. Open their folders in Diri, or start new sessions with **New worktree**: [Changes and branches](/docs/worktrees/).
+- Press <kbd>⌘</kbd><kbd>Y</kbd> to find Claude Code and Codex conversations already on your Mac and continue them in Diri.
+- For a remote machine, connect it in **Settings › Hosts** with the same `ssh` destination you use today.
+- Agent pages: [Claude Code](/agents/claude-code/), [Codex](/agents/codex/), [OpenCode](/agents/opencode/), [Gemini](/agents/antigravity/), [Amp](/agents/amp/).
 
 ## Sources
 - [Superset homepage](https://superset.sh/) — checked 2026-10-01

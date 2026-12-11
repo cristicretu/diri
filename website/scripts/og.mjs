@@ -15,7 +15,7 @@ const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/M
 const svg = async name => `data:image/svg+xml;base64,${(await readFile(resolve(root, `assets/brand/${name}.svg`))).toString('base64')}`;
 
 async function cardHtml(card) {
-  const icon = await svg('diri-icon');
+  const icon = await svg('diri');
   const logo = card.logo ? await svg(card.logo) : null;
   const partner = logo || card.letter
     ? `<span class="plus">+</span><span class="tile">${logo ? `<span class="mark" style="-webkit-mask-image:url('${logo}')"></span>` : `<b>${esc(card.letter)}</b>`}</span>`
@@ -23,23 +23,20 @@ async function cardHtml(card) {
   const size = card.title.length > 44 ? 64 : card.title.length > 28 ? 76 : 88;
   return `<!doctype html><meta charset="utf-8"><style>
   html,body{margin:0;width:1200px;height:630px;overflow:hidden}
-  body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",sans-serif;color:#e0def4;-webkit-font-smoothing:antialiased;
-    background:radial-gradient(900px 420px at 12% 112%,#c98f9c99,transparent 70%),radial-gradient(760px 420px at 96% 104%,#8e83c9a6,transparent 70%),radial-gradient(1100px 520px at 50% 128%,#5b4a7acc,transparent 75%),linear-gradient(#191724 0%,#1d1a2b 46%,#2a2340 100%)}
-  .wrap{position:absolute;inset:64px 80px 58px}
-  .brand{display:flex;align-items:center;gap:16px;font-size:34px;font-weight:650;letter-spacing:-1px}
-  .brand img{width:58px;height:58px;border-radius:15px;box-shadow:0 0 0 1px #ffffff1c,0 10px 30px -8px #f2385c66}
-  .plus{color:#908caa;font-weight:400;margin:0 2px}
-  .tile{display:grid;place-items:center;width:58px;height:58px;border-radius:15px;background:#ffffff12;box-shadow:inset 0 0 0 1px #ffffff1f}
-  .mark{width:32px;height:32px;background:#e0def4;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center}
-  .tile b{font-size:30px;font-weight:600}
-  .eyebrow{margin-top:70px;font-size:26px;font-weight:500;color:#f0c5c3;letter-spacing:.2px}
-  h1{margin:14px 0 0;font-size:${size}px;line-height:1.04;font-weight:560;letter-spacing:-.045em;max-width:1000px;text-wrap:balance}
-  .sub{margin-top:20px;font-size:32px;line-height:1.3;color:#cfc8de;max-width:960px;text-wrap:balance}
-  .foot{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;font-size:24px;color:#b6afc9}
-  .foot b{color:#e0def4;font-weight:600}
-  </style><div class="wrap"><div class="brand"><img src="${icon}">diri${partner}</div>
-  <div class="eyebrow">${esc(card.eyebrow)}</div><h1>${esc(card.title)}</h1>${card.subtitle ? `<div class="sub">${esc(card.subtitle)}</div>` : ''}
-  <div class="foot"><span><b>diri.sh</b>${esc(card.url === '/' ? '' : card.url.replace(/\/$/, ''))}</span><span>Free and open source</span></div></div>`;
+  body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",sans-serif;color:#f5f5f7;background:#0f0f10;-webkit-font-smoothing:antialiased}
+  .wrap{position:absolute;inset:72px 80px 64px}
+  .brand{display:flex;align-items:center;gap:14px;font-size:34px;font-weight:600;letter-spacing:-.02em}
+  .diri{width:34px;height:40px}
+  .mark{background:currentColor;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center}
+  .plus{color:#8e8e93;font-weight:400;margin:0 4px}
+  .tile{display:grid;place-items:center}
+  .tile .mark{width:38px;height:38px}
+  .tile b{font-size:32px;font-weight:600}
+  h1{margin:120px 0 0;font-size:${size}px;line-height:1.05;font-weight:600;letter-spacing:-.035em;max-width:1000px;text-wrap:balance}
+  .sub{margin-top:24px;font-size:32px;line-height:1.35;color:#bdbdc2;max-width:940px;text-wrap:balance}
+  .foot{position:absolute;left:0;right:0;bottom:0;font-size:24px;color:#8e8e93}
+  </style><div class="wrap"><div class="brand"><span class="mark diri" style="-webkit-mask-image:url('${icon}')"></span>Diri${partner}</div><h1>${esc(card.title)}</h1>${card.subtitle ? `<div class="sub">${esc(card.subtitle)}</div>` : ''}
+  <div class="foot">diri.sh${esc(card.url === '/' ? '' : card.url.replace(/\/$/, ''))}</div></div>`;
 }
 
 async function draw(card, dir) {

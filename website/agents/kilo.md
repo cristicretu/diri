@@ -1,55 +1,68 @@
 # Run Kilo Code in parallel
 
-> Run several Kilo Code sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Kilo Code sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `kilo` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Kilo Code sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for Kilo Code
+You can use Kilo Code in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `kilo` you installed and the account you signed in to.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen with rules written for its interface. |
-| Needs-you alerts | A notification and an amber mark when Kilo Code asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Yes, through the agent's own continue flag. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | No. Answer permission prompts in the terminal. |
-| Starts other agents | No built-in connection. Claude Code, Codex and Cursor can start Kilo Code sessions for you. |
+| Chat in Diri | Yes, as **Kilo** in the model picker |
+| Command Diri looks for | `kilo` |
+| Status in a terminal | Working, done, and when it needs you |
+| Models | The one set in Kilo Code itself |
+| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Can start other agents | Yes, from a chat |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Install Kilo Code CLI with npm. See the [Kilo Code install guide](https://kilo.ai/docs/code-with-ai/platforms/cli).
+1. Install Kilo Code:
 
-2. Run kilo, then use /connect to configure credentials.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Kilo Code**. If you installed Kilo Code while diri was open, click **Refresh** in **Settings → Agents** first.
+```sh
+npm install -g @kilocode/cli
+```
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+2. Run `kilo`, then use `/connect` to add your credentials.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-## Run several at once
+Diri finds Kilo Code by itself. There is nothing to turn on.
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's [MCP server](/docs/mcp/) automatically and can start Kilo Code sessions (kind `kilo`). Ask one of them:
+## Start Kilo Code
 
-> Start two Kilo Code agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.
+### In a chat
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Kilo** in the model picker, under the **⋯** at the end of the list. It appears there once `kilo` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
+
+### In a terminal
+
+Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `kilo`. Diri recognises Kilo Code and shows its status in the sidebar.
+
+## Let it start others
+
+Kilo chats can open more sessions, wait for them and read their answers. Ask in plain words:
+
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
+
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
 
 ## Questions
 
-### Does diri need its own Kilo Code account?
-No. diri starts the `kilo` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Kilo Code account?
 
-### Can I pick a Kilo Code session up again later?
-Yes, through the agent's own continue flag. It reopens the most recent conversation in that folder, which can be a different one if you also ran the agent there outside diri. Quitting diri never ends a session in the first place.
+No. Kilo Code uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Kilo Code run on a server?
-Yes. Install and sign in to Kilo Code on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Kilo Code as you do today.
+Kilo Code keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Kilo Code run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with Kilo Code installed. Chats with Kilo Code run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Cursor](/agents/cursor/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Cursor](/agents/cursor/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [All agents](/agents/)

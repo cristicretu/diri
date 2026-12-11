@@ -18,7 +18,7 @@ const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]
 assert.equal(data['@context'], 'https://schema.org');
 assert.ok(data['@graph'].some(item => item['@type'] === 'WebSite' && item.url === 'https://diri.sh/'));
 assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareApplication' && item.name === 'Diri'));
-assert.ok((html.match(/<dt>|<h3 id="feature-/g) || []).length >= 18, 'Feature copy must be in the initial HTML');
+assert.ok((html.match(/<dt>|<h[23] id="feature-/g) || []).length >= 14, 'Feature copy must be in the initial HTML');
 const robots = await read('robots.txt');
 assert.match(robots, /Allow: \//);
 assert.match(robots, /Sitemap: https:\/\/diri\.sh\/sitemap\.xml/);
@@ -31,7 +31,7 @@ assert.match(html, /<script type="module" src="downloads\.[a-f0-9]{12}\.js"><\/s
 assert.match(html, /id="download-primary"[^>]+href="https:\/\/github\.com\/cristicretu\/diri\/releases\/latest"/);
 assert.match(headers, /https:\/\/:project\.pages\.dev\/\*\n  X-Robots-Tag: noindex/);
 assert.match(headers, /https:\/\/:version\.:project\.pages\.dev\/\*\n  X-Robots-Tag: noindex/);
-const pagePaths = ['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'whats-new/index.html', ...await sitePages()];
+const pagePaths = ['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'guides/iphone/index.html', 'whats-new/index.html', ...await sitePages()];
 const sitemap = await read('sitemap.xml');
 const titles = new Set();
 for (const page of new Set(pagePaths)) {
@@ -70,7 +70,7 @@ for (const page of new Set(pagePaths)) {
 }
 const llms = await read('llms.txt');
 for (const page of pagePaths.filter(page => page.startsWith('docs/'))) {
-  const md = page === 'docs/index.html' ? 'docs/index.md' : page.replace(/\/index\.html$/, '.md');
+  const md = /^docs\/(1\.0\/)?index\.html$/.test(page) ? page.replace(/html$/, 'md') : page.replace(/\/index\.html$/, '.md');
   assert.match(await read(md), /^# .+\n\n> .+/, `${md}: Markdown twin`);
   assert.ok(llms.includes(`https://diri.sh/${md}`), `${md}: listed in llms.txt`);
 }

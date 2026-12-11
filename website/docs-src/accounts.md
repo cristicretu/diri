@@ -1,85 +1,49 @@
 ---
 title: Accounts and usage
-description: Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.
+description: How agents sign in, how to keep several Claude Code or Codex accounts, what happens at a usage limit, and how Diri estimates what you spend.
 ---
-diri can remember more than one Claude Code or Codex login, such as work and personal, and switch every open tab of that agent between them. It also estimates what you spend from the agents' own transcripts and shows how much of your plan's limits you have used.
+Diri has no account. Each agent uses its own sign-in, and you pay its provider as you do today. If an agent already works in your terminal, it works in Diri.
 
-## Account profiles
-A profile is a saved login for one agent on one machine. diri reads who each login belongs to from the login itself, and shows its email, its plan (such as Max 20x or Pro) and how much of its plan limits it has used.
+## Add another account
 
-Open **Settings → Accounts**, or choose **Manage accounts…** in the account menu at the bottom left of the sidebar.
+You can keep several Claude Code and Codex accounts, for example one for work and one of your own.
 
-| Action | What it does |
-| --- | --- |
-| **Save** | Shown next to a login that is in use but not saved yet. Keeps it as a profile named after its email. It does not switch accounts. |
-| **Add Claude Code account**, **Add Codex account** | diri opens a login-only tab; finish the browser login there. The new profile takes its email's name when the login lands, and does not change the active login. |
-| **Sign in** | Signs a saved profile in again, for example after the provider signed it out. |
-| **Rename**, **Remove** | Removing a profile leaves its saved login in place. |
+1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
+2. Click **Add Claude Code account** or **Add Codex account**. A terminal opens with the agent’s own sign-in.
+3. Finish signing in. The account appears in the list with its email address.
 
-Profiles for a [remote host](/docs/remote-hosts/), or older profiles with a folder of their own, are under **Other profiles** in **Settings → Accounts**, with **Run on** and **Use by default for this Agent on this host**.
+The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
 
 ## Switch accounts
-Click an account in the account menu at the bottom left, choose **Switch** in **Settings → Accounts**, or type its name in the command palette (<kbd>⌘</kbd><kbd>K</kbd>). diri then:
 
-1. Stops that agent's conversations open in tabs and split panes.
-2. Installs the selected login.
-3. Resumes the same conversations on the new login. Sleeping tabs restart and go back to sleep. Stopped tabs stay stopped.
-4. Makes that account the default for new tabs.
+Click **Use** next to an account. Every chat with that agent uses it from its next message, and the conversations stay as they are. Restart an agent that is running in a terminal to be sure it uses the new account.
 
-When the account in use is running low, **Settings → Accounts** and the command palette mark the account with clearly more room **Most room**. An account whose full limit window has reset since diri last saw it is marked **Ready**.
+To take an account off the list, move the pointer over it and click **Remove**.
 
-Nothing is copied or migrated. Conversations, MCP setup and settings stay in the agent's usual home folder (`~/.claude` or `~/.codex`).
-
-| Agent | How the switch works |
+| The row says | What it means |
 | --- | --- |
-| Codex | Swaps only `auth.json` in `~/.codex`. Open tabs relaunch with `codex resume <thread>`. |
-| Claude Code | Each profile owns a private credential store, so no tokens are copied. Open tabs relaunch with `claude --resume <conversation>`. A tab that has not saved a transcript yet starts fresh with the same conversation id. |
+| In use | New messages go through this account. |
+| Limited until… | It reached its usage limit and frees up at that time. |
+| Not signed in | The sign-in wasn’t finished. |
+| Sign in again | The account came from Diri 1.0 and needs a new sign-in. |
 
-> [!WARNING]
-> Running tools are interrupted, not replayed. Let long tool calls finish before you switch.
+## When you reach a limit
 
-### Things to know
-- A switch is never refused because of one tab. A Codex tab diri cannot identify keeps the previous login and is reported. It switches the next time it restarts.
-- Closed and archived sessions are not restarted. They use whatever login is current when you resume them.
-- Agent processes started outside diri are not restarted and may keep their cached login.
-- Hosted connectors are tied to the provider account, not to files on your Mac. After a switch, a connector such as Slack can show as not installed until you connect it on the selected account.
-- Codex switching works with Codex's file credential store. If Codex is set to use the Keychain or another backend, the switch stops with an error before changing anything.
-- Editing or removing a profile affects future launches. Running sessions keep their account. Removing a profile leaves the provider's files and credentials in place.
-- Before the first switch, Claude Code tabs use Claude's own login. Switching away from it first saves its latest tokens into the profile saved from it, so switching back finds a working login.
+A chat that reaches its usage limit pauses and shows when it will go on, such as **Usage limit · resumes at 14:00**. Diri continues it by itself shortly after that, even if you have closed the window or quit the app. If the provider doesn’t say when the limit ends, Diri tries again every 15 minutes.
 
-## Where logins are stored
-Profiles are kept in `accounts.json` next to the Engine's socket, in `~/Library/Application Support/Dirijor` on macOS. Saved Codex logins live under `codex-logins/` and Claude stores under `claude-logins/` in the same folder. Everything is owner-only.
+If you have another account with room, the chat offers to switch to it.
 
-These files are credentials. Protect the folder like the agent's own login file. diri never returns them in responses, logs them or passes them as command-line arguments. Before replacing a Codex login it keeps the previous one in `codex-logins/previous-auth.json`.
+With two accounts for the same agent, you can turn on **Switch accounts when one runs out** in **Settings › Accounts**. A session that reaches its limit then goes on with the next account that has room, and says which one it continued on.
 
-## Usage and cost
-Open **Settings → Usage** to see tokens and estimated cost over a date range.
+## How much of your plan is left
 
-| Source | How it is counted |
-| --- | --- |
-| Claude Code | Read from local and remote transcripts, priced at diri's bundled model rates. |
-| Codex | Read from local and remote transcripts, priced at diri's bundled model rates. |
-| Cursor | Billed usage from Cursor's dashboard, when you are signed in on this Mac. |
+Click the cost at the bottom left of the sidebar. It shows how much of each limit you have used, such as the 5-hour and weekly ones, next to today’s cost and tokens. The limits come from Claude and Codex themselves.
 
-The page shows processed tokens, cached and uncached input, output, and cache read savings, compared with the previous period of the same length. Switch between **This Mac** and **All machines** to include remote hosts.
+## What you spend
 
-- Transcripts are included even for sessions you ran outside diri.
-- Claude and Codex costs are estimates at API rates, not your bill. Usage on an unknown model is left out of cost.
-- Cache read savings compare cached reads with uncached input rates. Cache write premiums are excluded.
-- Remote hosts refresh every 5 minutes over SSH. Only totals cross SSH. An unreachable host keeps its last saved totals.
+**Settings › Usage** shows cost or tokens for today, the last 7 days or the last 30. You can see which agents and models they went to, and how much of the input was cached.
 
-Click **Share** to make an image of your usage. You can pick cost or tokens, the graph, a per-agent breakdown and a theme, then copy, save or post it.
+> [!NOTE]
+> The cost is an estimate at the price each provider charges for API use. If you pay for a subscription, it isn’t what you will be billed.
 
-## Plan limits
-**Settings → Accounts** shows every plan window of every saved account, such as the 5-hour and weekly limits, and when each resets. The account menu at the bottom left shows the windows of the accounts in use. Limits refresh when you open the menu or that page. A meter marked **stale** has passed its reset time or could not be refreshed.
-
-diri asks the provider only while an account's short-lived access token is valid, and never refreshes a token itself. An account you have not used for a while shows its last known numbers, dated ("as of 4h ago"), or **Not checked** if diri has not been able to ask yet. diri keeps those numbers in `account-limits.json` next to its other files: percentages and reset times only.
-
-For a Claude account, diri also asks Anthropic whose the token is. It shows the numbers under that account, and **Save** names the account after it. The account recorded beside a Claude login can be out of date after a switch, because any Claude Code session still running can write its own account back.
-
-These numbers come from the provider for each signed-in account. They are separate from the cost estimates above. **Sign in again** means the provider no longer accepts that account's saved login.
-
-## Learn more
-- [Account profiles design](https://github.com/cristicretu/diri/blob/main/diri/ACCOUNTS.md)
-- [Supported agents](/docs/agents/)
-- [Remote hosts](/docs/remote-hosts/)
+Diri counts Claude Code, Codex, Gemini, Pi and OpenCode from the logs they keep on your Mac, so sessions you ran outside Diri are included. Sessions on remote machines are not. Prices come from a public list that Diri updates at most once a day. A model without a listed price shows **—** for the cost, and its tokens are still counted.
