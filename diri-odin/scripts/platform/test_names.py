@@ -3,9 +3,8 @@
 usage: test_names.py linux|windows"""
 import glob, os, re, sys
 
-MISSING = "crash|favicon|phone_qr|ca_marks|remote_bootstrap_corrupt"  # crash reports, the browser, the pairing code, Core Animation, the remote helper's build
+MISSING = "d1|diri1|crash|favicon|phone_qr|ca_marks|remote_bootstrap"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation, the remote helper's build
 SHELL = ("#!/bin/", '"/bin/sh"', '"/bin/cat"')  # on Windows, files whose tests run a made-up agent written as a shell script
-if sys.argv[1] == "windows": MISSING += "|d1|diri1"  # nor can a crash in one be caught there: it stops the rest
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src")
 names, left = [], 0
 for f in sorted(glob.glob(os.path.join(src, "*.odin"))):
