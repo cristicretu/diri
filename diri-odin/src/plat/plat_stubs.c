@@ -3,6 +3,7 @@
 // The app asks HAS_* (platform.odin) and leaves the control out.
 
 #include "plat.h"
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef DIRI_VERSION
@@ -136,3 +137,28 @@ void diri_os_show_notice(const char *title, const char *body) { if (plat_windowe
 float diri_os_titlebar_center_y(void) { return 26; }
 float diri_os_traffic_lights_right(void) { return 0; }
 float diri_os_window_corner(void) { return 0; }
+
+// Computer use recordings play on macOS only; their player stays closed here.
+bool diri_os_video_open(const char *path) { (void)path; return false; }
+void diri_os_video_close(void) {}
+void diri_os_video_set_playing(bool playing) { (void)playing; }
+void diri_os_video_seek_ms(double ms) { (void)ms; }
+void diri_os_video_set_rate(float rate) { (void)rate; }
+bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing) {
+    (void)out_time_ms; (void)out_dur_ms; (void)out_w; (void)out_h; (void)out_playing;
+    return false;
+}
+
+// "Show in Finder": the folder it is in, in the system's file manager.
+void diri_os_reveal_in_finder(const char *path) {
+    if (!path || !path[0]) return;
+    size_t n = strlen(path);
+    char *dir = malloc(n + 1);
+    if (!dir) return;
+    memcpy(dir, path, n + 1);
+    for (size_t i = n; i > 0; i--) {
+        if (dir[i - 1] == '/' || dir[i - 1] == '\\') { dir[i > 1 ? i - 1 : i] = 0; break; }
+    }
+    win_open_url(dir);
+    free(dir);
+}

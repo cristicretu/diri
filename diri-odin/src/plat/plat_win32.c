@@ -33,6 +33,7 @@ static UINT g_notice_msg;
 void plat_set_main_thread(void) { g_main_thread = GetCurrentThreadId(); }
 bool plat_is_main_thread(void) { return GetCurrentThreadId() == g_main_thread; }
 void win_wake(void) { if (g_wake) SetEvent(g_wake); }
+void diri_os_quit(void) { g_quit = true; win_wake(); } // as closing the window does
 
 float diri_os_footprint_mb(void) {
     PROCESS_MEMORY_COUNTERS_EX c = {.cb = sizeof c};

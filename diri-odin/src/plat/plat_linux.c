@@ -276,6 +276,7 @@ static float display_scale(void) {
 }
 
 void win_wake(void) { uint8_t b = 1; if (g_wake_fd[1] >= 0) (void)!write(g_wake_fd[1], &b, 1); }
+void diri_os_quit(void) { g_quit = true; win_wake(); } // as closing the window does
 
 void win_set_cursor(int32_t kind) {
     static const unsigned shapes[8] = {XC_left_ptr, XC_hand2, XC_xterm, XC_sb_h_double_arrow, XC_sb_v_double_arrow};
