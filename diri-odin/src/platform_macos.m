@@ -592,7 +592,7 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt) {
     return c;
 }
 
-#define SHAPE_CACHE_CAP 2048
+#define SHAPE_CACHE_CAP 1024 // 4 KB each; a word pushed out comes back from the run cache below in about 1 us
 #define SHAPE_CACHE_MAX_BYTES 128
 #define SHAPE_CACHE_MAX_GLYPHS 128
 
@@ -656,7 +656,7 @@ static void width_cache_put(uint64_t h, int32_t len, float width) {
 // CoreText (20-30 us a word, hundreds of new words when a chat opens). Filled by the first draw and
 // by width_warm.odin's worker. Words that fall back to another font aren't kept. Positions are in
 // points, so a change of display or zoom doesn't matter. Same any-thread scheme as the widths.
-#define RUN_MAX_GLYPHS 40
+#define RUN_MAX_GLYPHS SHAPE_CACHE_MAX_GLYPHS
 #define RUN_CACHE_CAP 65536
 #define RUN_POOL_BYTES (4u << 20) // about 80,000 words; only touched as it fills, then it stays as it is
 typedef struct { _Atomic uint64_t key; _Atomic uint64_t val; } RunCacheEntry; // key = hash ^ val; val = (offset / 4 + 1) << 32 | len << 8 | glyphs
@@ -843,7 +843,7 @@ int32_t diri_os_shape_text(
         }
     }
 
-    // 2048-entry Shaped-Line Cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
+    // Shaped-line cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
     bool can_cache = (utf8_len <= SHAPE_CACHE_MAX_BYTES) && (g_atlas_tex != nil || !out_glyphs);
     uint32_t sz_q = (uint32_t)(size_pt * 8.0f + 0.5f);
     uint64_t sh = 0;
@@ -881,10 +881,10 @@ int32_t diri_os_shape_text(
         }
     }
 
-    if (can_cache && slot_e && out_glyphs && max_glyphs >= RUN_MAX_GLYPHS) {
+    if (can_cache && slot_e && out_glyphs && max_glyphs > 0) {
         const float *rx; const CGGlyph *rg; float w;
         int32_t n = run_cache_get(sh, utf8_len, &rx, &rg);
-        if (n >= 0 && width_cache_get(sh, utf8_len, &w)) {
+        if (n >= 0 && n <= max_glyphs && width_cache_get(sh, utf8_len, &w)) {
             CTFontRef f = get_cached_ct_font(size_pt, font_style);
             uint32_t gen = g_atlas_gen;
             int32_t count = 0;

@@ -3,7 +3,8 @@
 
 The window opens behind everything else and never takes focus; it has to stay partly visible, since
 macOS stops drawing a covered window. Times are from the input to the display showing the frame
-(CAMetalDrawable.presentedTime). Streaming runs use the real Claude CLI against a fake API here.
+(CAMetalDrawable.presentedTime); macOS gives none for the
+first frame of a launch or after a long rest, nor for frames of a window being resized. Streaming runs use the real Claude CLI against a fake API here.
 
 usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize] [--at X,Y] [--size 1600x1000] [--secs 20]
 """
@@ -82,7 +83,7 @@ try:
     if "start" in cases:
         for i in range(6):
             app = App(env); s = app.do("stat", True); time.sleep(0.6); s = app.do("stat", True)
-            print(f"start {i}: process start to the first frame on the display {s['first_shown_ms']:.0f} ms, {s['footprint_mb']:.0f} MB", flush=True); app.quit()
+            print(f"start {i}: process start to the first frame handed to the display {s['first_frame_ms']:.0f} ms, {s['footprint_mb']:.0f} MB", flush=True); app.quit()
     app = App(env); time.sleep(2.5)
     if a.front: app.do("front")
     s = app.do("stat")
@@ -92,6 +93,9 @@ try:
         print(c, flush=True)
         if c == "rest": time.sleep(12); app.cpu(10, "at rest, nothing running")
         elif c == "type": app.do("type 60 130"); app.do("clear", True)
+        elif c == "first":  # the first key after the app sat still
+            for i in range(4): time.sleep(12); app.do("type 1 10"); app.do(f"shot {a.work}/first{i}.png", True)
+            app.do("clear", True)
         elif c == "scroll": app.do("combo 22 8"); time.sleep(0.3); app.do(f"scroll {mid} 60 240"); app.do(f"scroll {mid} -60 240")
         elif c == "long":
             for k in (22, 18, 22, 19, 22): app.do(f"combo {k} 8")
@@ -99,6 +103,21 @@ try:
             for k in (18, 19, 20, 21, 23, 22) * 2:
                 app.do(f"combo {k} 8"); app.do(f"scroll {mid} 80 120"); app.do(f"scroll {mid} -80 120")
             app.do(f"scroll 120 {H // 2} -40 120")
+        elif c == "views":
+            app.do("combo 18 8", True)
+            for name, code, mods in (("sidebar away", 11, 8), ("sidebar back", 11, 8), ("palette", 40, 8)): print(" ", name); app.do(f"combo {code} {mods}"); app.do(f"shot {a.work}/v-{name[:7].strip()}.png", True)
+            app.do("type 12 120"); app.do("combo 53 0")
+            print("  settings"); app.do("combo 43 8"); app.do(f"shot {a.work}/v-settings.png", True); app.do(f"scroll {mid} -20 120"); app.do("combo 53 0")
+            print("  split"); app.do("combo 2 8"); app.do(f"shot {a.work}/v-split.png", True); app.do(f"scroll {W * 2 // 5} {H // 2} 40 120"); app.do(f"scroll {W * 4 // 5} {H // 2} 40 120")
+        elif c == "marks":  # working marks under the sidebar's edges, then with a menu over them
+            srv.think = 25
+            ids = [t["id"] for t in json.load(open(f"{data}/state.json"))["threads"]][:24]
+            for t in ids[:12]: send("replay marks", t)
+            time.sleep(3)
+            for i in range(6): app.do(f"scroll 120 {H // 2} -7 5", True); time.sleep(0.3); app.do(f"shot {a.work}/marks{i}.png", True)
+            app.cpu(3, "12 chats waiting, sidebar scrolled")
+            app.do("combo 40 8", True); time.sleep(0.4); app.do(f"shot {a.work}/marks-palette.png", True); app.cpu(3, "the same with the palette open"); app.do("combo 53 0", True)
+            app.do("combo 37 9", True); time.sleep(0.5); app.do(f"shot {a.work}/marks-light.png", True); srv.think = 0
         elif c == "shot": app.do(f"shot {a.work}/shot.png")
         elif c == "new":
             for _ in range(5): app.do("combo 17 8"); app.do("combo 18 8", True)
@@ -115,6 +134,10 @@ try:
             app.cpu(3, "terminal printing 50 lines/s, shown"); app.do("watch 3000")
             for i in range(3): app.do(f"shot {a.work}/term{i}.png", True); time.sleep(0.3)
             app.do("combo 19 8"); time.sleep(1); app.cpu(4, "the same terminal, hidden"); app.do(f"shot {a.work}/term-hidden.png", True)
+        elif c == "hidden":  # a hidden tab's row follows its program: working, done, gone
+            app.do("combo 38 8"); time.sleep(1.5); app.do("text printf '\\033]9;4;3\\a'; sleep 6; printf '\\033]9;4;0\\a'; sleep 5; exit", True); app.do("combo 36", True); time.sleep(1.5)
+            app.do("combo 19 8")
+            for i, wait in enumerate((1, 6, 5)): time.sleep(wait); app.do(f"shot {a.work}/hidden{i}.png", True)
         elif c == "stream":
             for i in range(5): send(f"replay stream {i}", f"t-1796700000-c{i}")
             time.sleep(4); app.do("combo 18 8"); time.sleep(1)

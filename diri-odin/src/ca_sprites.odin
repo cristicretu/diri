@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 // ── Looping quads run by Core Animation ──────────────────────────────────────
@@ -88,14 +89,15 @@ ca_sprites_finish :: proc(main: ^Draw_List, can_host: bool) {
 		q := &main.quads[s.q]
 		seen := s.travel
 		if q.clip_w > 0 && q.clip_h > 0 do seen = rect_intersect(seen, Rect{q.clip_x, q.clip_y, q.clip_w, q.clip_h})
-		if !can_host || (q.kind != 0 && q.kind != 1) || !ca_uncovered(main, seen, s.q + 1) {
+		col := Color{q.r, q.g, q.b, q.a}
+		if !can_host || (q.kind != 0 && q.kind != 1) || !ca_uncovered(main, seen, s.q + 1, &col) {
 			ca_sprite_apply(q, s.period, s.curve, s.arg)
 			g_ca_marks_unhosted += 1
 			continue
 		}
 		out[n] = Ca_Sprite_Out {
 			x = q.x, y = q.y, w = q.w, h = q.h, tx = s.travel.x, ty = s.travel.y, tw = s.travel.w, th = s.travel.h,
-			r = q.r, g = q.g, b = q.b, a = q.a, radius = q.corner_radius, u0 = q.u0, v0 = q.v0, u1 = q.u1, v1 = q.v1,
+			r = col[0], g = col[1], b = col[2], a = q.a, radius = q.corner_radius, u0 = q.u0, v0 = q.v0, u1 = q.u1, v1 = q.v1,
 			clip = quad_clip(q), fade = quad_fade(q), key = s.key, opacity = &s.opacity[0], dx = &s.dx[0], dy = &s.dy[0],
 			steps = CA_SPRITE_STEPS, glyph = q.kind == 1 ? 1 : 0, period = s.period,
 		}
@@ -129,6 +131,8 @@ ca_curve_sweep :: proc(u, arg: f32) -> Ca_Motion {
 
 @(test)
 test_ca_sprites_host_or_draw :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	g_ca_marks_force = true
 	defer g_ca_marks_force = false
 	quads: [16]Quad
@@ -154,6 +158,14 @@ test_ca_sprites_host_or_draw :: proc(t: ^testing.T) {
 		testing.expect_value(t, g_ca_sprites_hosted_last, 0)
 		testing.expect(t, quads[0].a > 0.1 && quads[0].a <= 0.5 && quads[0].y <= 100 && quads[0].y >= 97, "drawn where the motion has it")
 	}
+	// Dimmed behind a dialog: still hosted, in the dimmed colour.
+	dl.count = 0
+	ca_marks_frame_begin()
+	dot(&dl)
+	draw_rect(&dl, Rect{0, 0, 800, 600}, Color{0, 0, 0, 0.5})
+	testing.expect(t, !ca_marks_finish(&dl), "dimmed: no frames needed")
+	col := Color{1, 1, 1, 0.5}
+	testing.expect(t, ca_uncovered(&dl, Rect{97, 97, 12, 12}, 1, &col) && abs(col[0] - 0.5) < 0.001 && col[3] == 0.5, "dimmed colour")
 	// Every loop meets its own start.
 	for c in ([]Ca_Curve{ca_curve_breathe, ca_curve_typing}) {
 		a, b := c(0, 31), c(1, 31)

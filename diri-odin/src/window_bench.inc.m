@@ -158,9 +158,9 @@ static void wb_run(NSString *line) {
     double (^num)(NSUInteger) = ^double(NSUInteger i) { return i < a.count ? a[i].doubleValue : 0; };
     int from = atomic_load(&g_wb_n);
     if ([c isEqualToString:@"stat"]) {
-        wb_say([NSString stringWithFormat:@"{\"cmd\":\"stat\",\"footprint_mb\":%.1f,\"cpu_s\":%.3f,\"frames\":%d,\"covered\":%d,\"hz\":%d,\"first_shown_ms\":%.1f,\"t_ms\":%.0f}",
+        wb_say([NSString stringWithFormat:@"{\"cmd\":\"stat\",\"footprint_mb\":%.1f,\"cpu_s\":%.3f,\"frames\":%d,\"covered\":%d,\"hz\":%d,\"first_shown_ms\":%.1f,\"first_frame_ms\":%.1f,\"t_ms\":%.0f}",
             current_rss_mb(), wb_cpu_s(), from, [g_active_view isOffScreen] ? 1 : 0, [g_active_view displayFps],
-            g_wb_first_shown > 0 ? g_wb_first_shown - (wb_now() - elapsed_since_start_ms()) : -1, wb_now()]);
+            g_wb_first_shown > 0 ? g_wb_first_shown - (wb_now() - elapsed_since_start_ms()) : -1, g_first_frame_ms, wb_now()]);
         wb_next();
     } else if ([c isEqualToString:@"type"]) {
         wb_type(0, (int)MIN(num(1), 4096), num(2), from);
@@ -174,7 +174,7 @@ static void wb_run(NSString *line) {
         wb_after(60, ^{ wb_say(@"{\"cmd\":\"text\"}"); wb_next(); });
     } else if ([c isEqualToString:@"combo"]) {
         double t0 = wb_now();
-        static NSDictionary<NSNumber *, NSString *> *ch; if (!ch) ch = @{ @17: @"t", @18: @"1", @19: @"2", @20: @"3", @21: @"4", @23: @"5", @22: @"6", @36: @"\r", @53: @"\x1b", @40: @"k", @38: @"j" };
+        static NSDictionary<NSNumber *, NSString *> *ch; if (!ch) ch = @{ @17: @"t", @18: @"1", @19: @"2", @20: @"3", @21: @"4", @23: @"5", @22: @"6", @36: @"\r", @53: @"\x1b", @40: @"k", @38: @"j", @11: @"b", @43: @",", @2: @"d", @13: @"w", @37: @"l" };
         [g_active_view keyDown:wb_key((unsigned short)num(1), ch[@((int)num(1))] ?: @"", (uint32_t)num(2))];
         wb_settle(t0, from, 0);
     } else if ([c isEqualToString:@"scroll"]) {
