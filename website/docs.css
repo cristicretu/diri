@@ -1,5 +1,4 @@
 /* Docs: the app's sidebar on the left, one readable column, a quiet rail on the right, and the ⌘K palette. */
-.docs-page .site-wrap { max-width: 1360px; }
 [data-icon="apps"] { --icon: url('/assets/icons/apps.svg'); }
 [data-icon="branch"] { --icon: url('/assets/icons/branch.svg'); }
 [data-icon="chevron-down"] { --icon: url('/assets/icons/chevron-down.svg'); }
@@ -28,7 +27,7 @@
 [data-icon="terminal"] { --icon: url('/assets/icons/terminal.svg'); }
 [data-icon="user"] { --icon: url('/assets/icons/user.svg'); }
 
-.docs-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr) 208px; gap: 56px; align-items: start; padding: 28px 0 96px; }
+.docs-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr) 184px; gap: 48px; align-items: start; padding: 28px 0 96px; }
 
 /* Sidebar: the app’s own list, straight on the page. */
 .docs-sidebar { position: sticky; top: 84px; max-height: calc(100vh - 104px); overflow: auto; overscroll-behavior: contain; scrollbar-width: none; display: flex; flex-direction: column; }

@@ -218,6 +218,7 @@ export function article({ url, title, docTitle, description, eyebrow, eyebrowHre
   <meta property="og:image:alt" content="${esc(title)}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">

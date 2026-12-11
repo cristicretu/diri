@@ -63,7 +63,9 @@ img { max-width: 100%; }
 .header-actions { display: flex; align-items: center; gap: 20px; margin-left: auto; }
 .github-link { display: inline-flex; align-items: center; gap: 6px; }
 .star-count { min-width: 3ch; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 240ms ease; }
+.star-count::before { content: var(--stars, ''); }
 .star-count.loaded { opacity: 1; }
+.has-stars .star-count { opacity: 1; transition: none; }
 .nav-download { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; border-radius: 16px; font-size: 14px; font-weight: 500; background: var(--fill-strong); transition: background-color 140ms ease; }
 
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 22px; font-size: 15px; font-weight: 500; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line-strong); transition: background-color 140ms ease, scale 140ms var(--ease); }

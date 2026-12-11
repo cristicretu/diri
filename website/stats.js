@@ -41,7 +41,8 @@ export const compact = n => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1
 
 if (typeof document !== 'undefined') {
   starCount().then(stars => {
-    for (const el of document.querySelectorAll('.star-count')) { el.textContent = compact(stars); el.classList.add('loaded'); }
+    document.documentElement.style.setProperty('--stars', `"${compact(stars)}"`);
+    for (const el of document.querySelectorAll('.star-count')) el.classList.add('loaded');
     for (const link of document.querySelectorAll('.github-link')) link.setAttribute('aria-label', `Diri on GitHub, ${stars} stars`);
   }).catch(() => {});
   const cadence = document.querySelector('#cadence');

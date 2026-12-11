@@ -152,10 +152,11 @@ function template({ set, slug, meta, html, toc, group, prev, next, pages }) {
   <meta property="og:image:alt" content="${esc(meta.title)}: diri documentation">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
-  <script src="/docs.js" defer></script>
+  <script src="/docs.js" defer blocking="render"></script>
   <script type="application/ld+json">${ld}</script>
   <script type="module" src="/stats.js"></script>
 </head>
