@@ -20,7 +20,6 @@ Perm_UI :: struct {
 	bound_len:   int,
 	sent_buf:    [96]u8, // id of the request already answered, hidden until the state catches up
 	sent_len:    int,
-	swallow:     u8,     // digit whose Text event follows a consumed Key_Down
 	// Mode control + menu
 	ctrl_r:      Rect,
 	menu_open:   bool,
@@ -102,8 +101,9 @@ approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: 
 approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
+	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
+	if !app.client.connected || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
-	if app.client.connected do _ = daemon_client_approval_decide(&app.client, live.id, a.id, decision, note)
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 	ff_ask_anim_reset(&g_perm_ui.card_anim)
 }
@@ -157,6 +157,7 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	compact := app.size_tier == .Compact
 	opts: [3]FF_Ask_Option
 	spec := approval_ui_build_spec(live, a, compact, &opts)
+	spec.hide_keys = ask_keys_owner(app) != .Approval // ask_ui.odin
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
@@ -178,7 +179,7 @@ approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	return true
 }
 
-// 1-3 pick an option, Up/Down move highlight, Enter confirms (defaulting to Allow once), Esc denies.
+// Up/Down move highlight, Enter confirms (defaulting to Allow once), Esc denies.
 approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if perm_menu_handle_key(app, ev) do return true
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
@@ -194,14 +195,6 @@ approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 		approval_ui_decide(app, "deny", note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
-	case .Num_1 ..= .Num_9:
-		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
-		oi := int(ev.key) - int(Key_Code.Num_1)
-		if oi >= n do return false
-		if approval_ui_pick(app, a, oi) {
-			u.swallow = u8('1' + oi)
-			return true
-		}
 	case .Up, .Down:
 		if !empty || n == 0 do return false
 		ff_ask_move_highlight(&u.card_anim, n, ev.key == .Down)
@@ -214,15 +207,8 @@ approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Handles digit Text events on macOS (where IME emits Text without Key_Down for '1'..'9'),
-// and swallows duplicate Text events on platforms that emit both.
+// A digit typed while this card owns the keys (ask_ui_handle_text decides): picks that option.
 approval_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
-	u := &g_perm_ui
-	if u.swallow != 0 {
-		c := u.swallow
-		u.swallow = 0
-		if ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c do return true
-	}
 	if app.beh.overlay_count > 0 || app.composer_field.len > 0 do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return false

@@ -7,6 +7,12 @@ package diri
 // multi-select uses Continue / Submit (⌘↵). Text typed in the composer while the card is up is the
 // free-text answer to the current question. Esc dismisses. Answered questions stay in the thread as
 // compact rows under the reply that asked them (ask_answered_rows).
+//
+// Digits and Space reach the app only as Text events: every platform layer (platform_macos.m
+// keyDown:, plat_linux.c key_press, plat_win32.c key_down) sends printable keys without a modifier
+// as text, never as Key_Down. So the 1-9 shortcuts of every card in the stack are read from the
+// text, before it would land in the composer (ask_ui_handle_text), and only while the composer is
+// empty. One card owns the keys (ask_keys_owner); only that card shows its numbers.
 
 import "core:fmt"
 import "core:strings"
@@ -23,7 +29,6 @@ Ask_UI :: struct {
 	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
 	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
-	swallow:    u8, // digit whose Text event follows a consumed Key_Down
 	hit:        FF_Ask_Hit, // last frame's hit rects
 }
 
@@ -40,7 +45,6 @@ ask_ui_reset :: proc(u: ^Ask_UI) {
 	ff_ask_anim_reset(&u.anim)
 	u.advance_at = 0
 	u.sent = false
-	u.swallow = 0
 }
 
 // Binds the UI state to the thread's current request; a new request starts fresh.
@@ -107,9 +111,9 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	u := &g_ask_ui
 	answers := make([]string, len(p.questions), context.temp_allocator)
 	for &q, qi in p.questions do answers[qi] = ask_ui_answer_for(u, &q, qi)
-	if app.client.connected do _ = daemon_client_ask_answer(&app.client, live.id, p.id, answers)
-	u.sent = true
 	u.advance_at = 0
+	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
+	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) do u.sent = true
 }
 
 // Next question, or submit after the last one. Needs an answer for the current question.
@@ -144,7 +148,7 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 }
 
 ask_ui_dismiss :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
-	if app.client.connected do _ = daemon_client_ask_dismiss(&app.client, live.id, p.id)
+	if !app.client.connected || !daemon_client_ask_dismiss(&app.client, live.id, p.id) do return
 	g_ask_ui.sent = true
 	ff_ask_anim_reset(&g_ask_ui.anim)
 }
@@ -190,6 +194,8 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 // approvals). While the composer is empty: 1-9 pick, Up/Down move the Fluid_Hover highlight,
 // Left steps back, Enter confirms, Esc dismisses. ⌘↵ commits multi-select.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
+	// The "/" and "@" menu owns arrows, Tab, Enter and Esc while it is open (mention_popup_handle_key).
+	if app.mention_popup.open do return perm_menu_handle_key(app, ev)
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
 	if app.beh.overlay_count > 0 do return false
 	live, p := ask_ui_pending(app)
@@ -209,13 +215,6 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.key {
 	case .Escape:
 		ask_ui_dismiss(app, live, p)
-		return true
-	case .Num_1 ..= .Num_9:
-		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
-		oi := int(ev.key) - int(Key_Code.Num_1)
-		if oi >= len(q.options) do return false
-		ask_ui_pick(app, live, p, oi)
-		u.swallow = u8('1' + oi)
 		return true
 	case .Up, .Down:
 		if !empty || len(q.options) == 0 do return false
@@ -246,34 +245,51 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Handles digit Text events on macOS (where IME sends Text without Key_Down for '1'..'9'),
-// and drops duplicate Text events after a consumed Key_Down on other platforms.
-ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
-	if approval_ui_handle_text(app, ev) do return true // approvals_ui.odin
-	u := &g_ask_ui
-	if u.swallow != 0 {
-		c := u.swallow
-		u.swallow = 0
-		if ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c do return true
-	}
-	if app.beh.overlay_count > 0 || app.composer_field.len > 0 do return false
-	live, p := ask_ui_pending(app)
-	if p == nil do return events_approval_handle_text(app, ev) // events_view.odin
-	oi, ok := ff_ask_digit_from_text(ev)
-	if !ok do return false
-	qi := clamp(u.q_index, 0, len(p.questions) - 1)
-	if oi >= len(p.questions[qi].options) do return false
-	ask_ui_pick(app, live, p, oi)
-	return true
+// Which card the keys belong to: the tool approval, else the question, else the outbound message
+// approval (the same order ask_ui_handle_key tries them in). .None while the composer has text or
+// something is open over the chat: digits are text then, and no card shows numbers.
+Ask_Keys_Owner :: enum u8 {
+	None,
+	Approval,
+	Question,
+	Outbound,
 }
 
-// Legacy helper kept for callers/tests that pass only an Event without App_State.
-ask_ui_swallow_text :: proc(ev: Event) -> bool {
+ask_keys_owner :: proc(app: ^App_State) -> Ask_Keys_Owner {
+	if app.composer_field.len > 0 || app.beh.overlay_count > 0 do return .None
+	if _, a := approval_ui_pending(app); a != nil do return .Approval
+	if _, p := ask_ui_pending(app); p != nil do return .Question
+	if events_approval_keys_live(app) do return .Outbound // events_view.odin
+	return .None
+}
+
+// Typed text where it would reach the composer: a digit shown on the card that owns the keys picks
+// that option (a single-choice question answers, a multiple-choice one toggles); Space picks the
+// question's highlighted row. Anything else, and every key once the composer has text, stays text.
+ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	if ev.kind != .Text || ev.text_len != 1 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+	switch ask_keys_owner(app) {
+	case .None:
+		return false
+	case .Approval:
+		return approval_ui_handle_text(app, ev) // approvals_ui.odin
+	case .Outbound:
+		return events_approval_handle_text(app, ev) // events_view.odin
+	case .Question:
+	}
+	live, p := ask_ui_pending(app)
+	if p == nil do return false
 	u := &g_ask_ui
-	if u.swallow == 0 do return false
-	c := u.swallow
-	u.swallow = 0
-	return ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c
+	q := &p.questions[clamp(u.q_index, 0, len(p.questions) - 1)]
+	if ev.text[0] == ' ' {
+		if u.anim.highlight < 0 || u.anim.highlight >= len(q.options) do return false
+		ask_ui_pick(app, live, p, u.anim.highlight)
+		return true
+	}
+	oi, ok := ff_ask_digit_from_text(ev)
+	if !ok || oi >= len(q.options) do return false // no number shown, so it is text
+	ask_ui_pick(app, live, p, oi)
+	return true
 }
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
@@ -386,6 +402,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	compact := app.size_tier == .Compact
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
 	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
+	spec.hide_keys = ask_keys_owner(app) != .Question
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
@@ -438,6 +455,8 @@ test_ask_ui_select_flows :: proc(t: ^testing.T) {
 	defer store_thread_destroy(&th)
 	app := new(App_State)
 	defer free(app)
+	peer := ac_connect(&app.client) // answer_cards_tests.odin: an answer is sent before the card hides
+	defer ac_disconnect(&app.client, peer)
 	u := &g_ask_ui
 	ask_ui_bind(u, th.id, &th.pending_ask)
 	ask_ui_reset(u)

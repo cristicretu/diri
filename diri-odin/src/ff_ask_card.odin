@@ -42,6 +42,7 @@ FF_Ask_Spec :: struct {
 	submit_ready: bool,
 	submit_key:  string,          // e.g. "⌘↵"
 	compact:     bool,            // follows Size_Tier.Compact when true
+	hide_keys:   bool,            // digits would not pick here (composer has text, another card has the keys): no numbers
 }
 
 FF_Ask_Anim :: struct {
@@ -417,15 +418,16 @@ draw_ff_ask_card :: proc(
 				br := Rect{chip_r.x + (slot - bsz) * 0.5, chip_r.y + (slot - bsz) * 0.5, bsz, bsz}
 				if o.selected {
 					draw_rect(dl, br, th.primary_bg, bsz * 0.5)
-					draw_text_center(dl, num_s, br, 11.0, th.primary_fg, .Regular)
+					if spec.hide_keys do draw_ui_icon(dl, .Check, br.x + br.w * 0.5, br.y + br.h * 0.5, 11.0, th.primary_fg)
+					else do draw_text_center(dl, num_s, br, 11.0, th.primary_fg, .Regular)
 				} else {
 					draw_rect(dl, br, Color{0, 0, 0, 0}, bsz * 0.5, th.border_strong, 1.0)
-					draw_text_center(dl, num_s, br, 11.0, th.text_muted, .Regular)
+					if !spec.hide_keys do draw_text_center(dl, num_s, br, 11.0, th.text_muted, .Regular)
 				}
 			} else {
 				// Quiet muted number at rest (no heavy outline box), fading out as arrow scales in.
 				num_alpha := 1.0 - arrow_v
-				if num_alpha > 0.02 {
+				if num_alpha > 0.02 && !spec.hide_keys {
 					ncol := o.selected ? th.text : th.text_muted
 					ncol[3] *= num_alpha
 					draw_text_center(dl, num_s, chip_r, 11.5, ncol, .Regular)
@@ -568,6 +570,8 @@ test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
 	defer free(app)
 	app.client.has_state = true
 	app.active_agent = 0
+	peer := ac_connect(&app.client) // answer_cards_tests.odin: the card hides once its answer is sent
+	defer ac_disconnect(&app.client, peer)
 	th := Store_Thread{id = strings.clone("t-appr")}
 	defer store_thread_destroy(&th)
 	append(&th.tool_approvals, Tool_Approval{
@@ -585,8 +589,9 @@ test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_perm_ui.card_anim.highlight, 1)
 	// Digit '2' via .Text picks "Always allow..." and records sent id.
 	ev.text[0] = '2'
-	testing.expect(t, approval_ui_handle_text(app, ev))
+	testing.expect(t, ask_ui_handle_text(app, ev)) // the approval owns the keys (ask_keys_owner)
 	testing.expect_value(t, string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]), "ta-1")
+	testing.expect(t, strings.contains(ac_drain(peer), `"decision":"always"`))
 	g_perm_ui.sent_len = 0
 	g_perm_ui.bound_len = 0
 	ff_ask_anim_reset(&g_perm_ui.card_anim)

@@ -68,7 +68,6 @@ Events_View_State :: struct {
 	approval_anim:     FF_Ask_Anim,
 	approval_bound_id: [64]u8,
 	approval_bound_n:  int,
-	approval_swallow:  u8,
 	editing_appr_id:   [64]u8,
 	editing_appr_n:    int,
 	edit_field:        Text_Field,
@@ -228,6 +227,7 @@ draw_composer_approval_card :: proc(
 	out_ime_rect: ^[4]f32,
 	dt: f32 = 0.016,
 	compact: bool = false,
+	hide_keys: bool = false, // another card owns the keys, or the composer has text (ask_keys_owner)
 ) -> (anim: bool) {
 	ev_ui.approval_hit = {approval_idx = -1}
 	idx, cnt := events_find_active_approval_for_thread(approvals, thread_id)
@@ -244,6 +244,7 @@ draw_composer_approval_card :: proc(
 	if !is_editing {
 		opts: [3]FF_Ask_Option
 		spec := events_approval_build_spec(pa, cnt, compact, &opts)
+		spec.hide_keys = hide_keys
 		ff_hit, card_anim := draw_ff_ask_card(dl, card_r, &spec, &ev_ui.approval_anim, th, mx, my, blocked, dt, 90)
 		ev_ui.approval_hit.card_r = ff_hit.card_r
 		ev_ui.approval_hit.approval_idx = idx
@@ -362,13 +363,6 @@ events_approval_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.key {
 	case .Escape:
 		return events_approval_pick(ev_ui, &app.client, pa, 2)
-	case .Num_1 ..= .Num_3:
-		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
-		oi := int(ev.key) - int(Key_Code.Num_1)
-		if events_approval_pick(ev_ui, &app.client, pa, oi) {
-			ev_ui.approval_swallow = u8('1' + oi)
-			return true
-		}
 	case .Up, .Down:
 		if !empty do return false
 		ff_ask_move_highlight(&ev_ui.approval_anim, 3, ev.key == .Down)
@@ -381,13 +375,18 @@ events_approval_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
+// The outbound card has a waiting request for the active chat and is not being edited: its digits
+// work (ask_keys_owner, ask_ui.odin).
+events_approval_keys_live :: proc(app: ^App_State) -> bool {
+	if app.events_view.editing_appr_n > 0 do return false
+	live := app_active_store_thread(app)
+	if live == nil do return false
+	idx, cnt := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id)
+	return idx >= 0 && cnt > 0
+}
+
 events_approval_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
 	ev_ui := &app.events_view
-	if ev_ui.approval_swallow != 0 {
-		c := ev_ui.approval_swallow
-		ev_ui.approval_swallow = 0
-		if ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c do return true
-	}
 	if app.beh.overlay_count > 0 || app.composer_field.len > 0 || ev_ui.editing_appr_n > 0 do return false
 	live := app_active_store_thread(app)
 	if live == nil do return false
