@@ -163,6 +163,16 @@ int32_t cua_hal_ax_set_value_verified(
     char *method_out,
     int32_t method_cap
 );
+// Non-destructive Accessibility text insertion: mode 1=insert at current caret, 2=start, 3=end.
+int32_t cua_hal_ax_insert_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *text,
+    int32_t mode,
+    char *method_out,
+    int32_t method_cap
+);
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,
@@ -206,6 +216,8 @@ void cua_hal_free_bytes(uint8_t *ptr);
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len);
 // Writes UTF-8 plain text to the macOS general pasteboard.
 bool    cua_hal_clipboard_write(const char *utf8_text);
+// Extracts UTF-8 text from a local file path or HTTP(S) PDF URL using Apple PDFKit (caller frees out_text with cua_hal_free_bytes).
+int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars);
 
 // Targeted background input (SkyLight SLEventPostToPid + full window/click fields)
 bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double);

@@ -183,6 +183,42 @@ test_mcp_upload_dialog_and_observe_ref :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_snapshot_pagination_pdf_and_console :: proc(t: ^testing.T) {
+	// 1. Long-page pagination via offset
+	snap := Ab_Snapshot{
+		title = "Long Table",
+		url   = "https://example.com/table",
+		lines = "Row 1 alpha\nRow 2 beta\nRow 3 gamma\nRow 4 delta\nRow 5 epsilon\nRow 6 zeta\n",
+	}
+	p1 := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 0)
+	testing.expect(t, strings.contains(p1, "Row 1 alpha"), p1)
+	testing.expect(t, strings.contains(p1, "offset:2"), p1)
+
+	p2 := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 2)
+	testing.expect(t, !strings.contains(p2, "Row 1 alpha"), p2)
+	testing.expect(t, strings.contains(p2, "Row 3 gamma"), p2)
+	testing.expect(t, strings.contains(p2, "lines 3-4 of 6"), p2)
+
+	p_end := ab_format_snapshot("tab:b1", snap, "", 30, context.temp_allocator, "", 99)
+	testing.expect(t, strings.contains(p_end, "past end"), p_end)
+
+	// 2. PDF viewer marker auto-extracts text
+	prev_pdf_set, prev_pdf_txt := g_cua_test_pdf_set, g_cua_test_pdf_text
+	defer { g_cua_test_pdf_set = prev_pdf_set; g_cua_test_pdf_text = prev_pdf_txt }
+	g_cua_test_pdf_set = true
+	g_cua_test_pdf_text = "--- Page 1/1 ---\nInvoice #9042 Total $120.00\n"
+	pdf_snap := Ab_Snapshot{title = "invoice.pdf", url = "https://example.com/invoice.pdf", lines = "__DIRI_PDF__"}
+	pdf_out := ab_format_snapshot("tab:b2", pdf_snap, "", 0, context.temp_allocator)
+	testing.expect(t, strings.contains(pdf_out, "Invoice #9042 Total $120.00"), pdf_out)
+
+	// 3. Console + failed network log formatter
+	clog := ab_format_console_logs("tab:b2", `[{"kind":"error","msg":"TypeError: x is null"},{"kind":"net","msg":"POST /api/save -> 500"}]`, "Work (Profile 1, Helium)", context.temp_allocator)
+	testing.expect(t, strings.contains(clog, "console (2 events) | profile: Work (Profile 1, Helium)"), clog)
+	testing.expect(t, strings.contains(clog, "[error] TypeError: x is null"), clog)
+	testing.expect(t, strings.contains(clog, "[net] POST /api/save -> 500"), clog)
+}
+
+@(test)
 test_mcp_parses_browser_refs_and_new_steps :: proc(t: ^testing.T) {
 	raw := `[{"op":"click","ref":"@e12"},{"op":"fill","ref":"e4","text":"odin","submit":true},{"op":"click","ref":7},{"op":"click","ref":"9"},{"op":"goto","url":"example.com"},{"op":"wait","text":"Results"},{"op":"back"},{"op":"press","key":"Enter"}]`
 	v, err := json.parse(transmute([]u8)string(raw), allocator = context.temp_allocator)

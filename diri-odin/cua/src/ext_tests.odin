@@ -460,13 +460,13 @@ test_ext_downloads_watcher_and_stale_host :: proc(t: ^testing.T) {
 	testing.expect_value(t, cua_format_size(2048), "2.0 KB")
 
 	// 2. Stale host detection + reload_host op.
-	h := Ext_Host{app = "Helium", hello = strings.clone(`{"ev":"hello","version":"1.1.0"}`)}
+	h := Ext_Host{app = "Helium", hello = strings.clone(`{"ev":"hello","version":"1.2.0"}`)}
 	defer ext_host_close(&h)
 	h.exe_path = strings.clone("/Applications/Diri Odin.replaced.app/Contents/Resources/cua/diri-cua")
 	testing.expect(t, ext_host_is_stale(&h), ".replaced.app path must be flagged stale")
 	st_json := ext_host_status_json(&h, context.temp_allocator)
 	testing.expect(t, strings.contains(st_json, `"host_stale":true`), st_json)
-	testing.expect(t, strings.contains(st_json, `"expected_ext_version":"1.1.0"`), st_json)
+	testing.expect(t, strings.contains(st_json, `"expected_ext_version":"1.2.0"`), st_json)
 
 	// reload_host replies cleanly and requests host exit.
 	p_fds: [2]posix.FD
