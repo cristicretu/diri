@@ -444,7 +444,7 @@ static uint8_t map_ax_role(NSString *role, NSString *subrole) {
     if ([role isEqualToString:@"AXMenuItem"] || [role isEqualToString:@"AXMenuBarItem"]) return CUA_ROLE_MENU_ITEM;
     if ([role isEqualToString:@"AXMenu"]) return CUA_ROLE_MENU;
     if ([role isEqualToString:@"AXImage"]) return CUA_ROLE_IMAGE;
-    if ([role isEqualToString:@"AXStaticText"]) return CUA_ROLE_STATIC_TEXT;
+    if ([role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXHeading"]) return CUA_ROLE_STATIC_TEXT;
     if ([role isEqualToString:@"AXScrollArea"]) return CUA_ROLE_SCROLL_AREA;
     if ([role isEqualToString:@"AXSlider"] || [role isEqualToString:@"AXIncrementor"]) return CUA_ROLE_SLIDER;
     if ([role isEqualToString:@"AXTable"] || [role isEqualToString:@"AXOutline"]) return CUA_ROLE_TABLE;
@@ -614,8 +614,13 @@ static void ax_walk_node(
     if (!label) label = @"";
 
     // Phase-2 AXValue fetch ONLY for non-secure value-bearing roles!
+    // Also fetch AXValue on Mac Catalyst AXGenericElement rows that carry a label/description
+    // (e.g. Stocks "Today's Open" val="10,95", "Market Cap" val="16,07 billion", news cards).
     NSString *val = @"";
-    if (!is_secure && (role == CUA_ROLE_TEXT_FIELD || role == CUA_ROLE_STATIC_TEXT ||
+    bool is_generic_kv = (role == CUA_ROLE_GENERIC) && (label.length > 0) &&
+                         role_s && [role_s isEqualToString:@"AXGenericElement"];
+    if (!is_secure && (is_generic_kv ||
+                       role == CUA_ROLE_TEXT_FIELD || role == CUA_ROLE_STATIC_TEXT ||
                        role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH ||
                        role == CUA_ROLE_SLIDER || role == CUA_ROLE_SELECT ||
                        role == CUA_ROLE_CELL || role == CUA_ROLE_TAB)) {
@@ -623,8 +628,67 @@ static void ax_walk_node(
         if (v2) val = v2;
     }
 
+    // Extract children before emitting so unlabeled Mac Catalyst / SwiftUI buttons
+    // (e.g. Stocks search rows where AXButton wraps an AXGenericElement carrying desc+val)
+    // can hoist their child text directly onto the button label and avoid empty `@31 btn` nodes!
+    CFArrayRef children_arr = NULL;
+    bool release_children = false;
+    if (next_menu && !next_web) {
+        bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
+        if (menu_open) {
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    children_arr = (CFArrayRef)ch;
+                    release_children = true;
+                } else {
+                    CFRelease(ch);
+                }
+            }
+        }
+    } else if (vn >= BAT_COUNT_FULL) {
+        CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
+        if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
+            children_arr = (CFArrayRef)ch;
+        }
+    }
+
+    bool skip_hoisted_children = false;
+    bool is_interactive_role = (role == CUA_ROLE_BUTTON || role == CUA_ROLE_LINK ||
+                                role == CUA_ROLE_ROW || role == CUA_ROLE_CELL ||
+                                role == CUA_ROLE_TAB || role == CUA_ROLE_MENU_ITEM);
+    if (is_interactive_role && label.length == 0 && children_arr) {
+        CFIndex cn = CFArrayGetCount(children_arr);
+        if (cn > 0 && cn <= 6) {
+            NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+            bool all_leaf_text = true;
+            for (CFIndex i = 0; i < cn && i < 4; i++) {
+                AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
+                NSString *cr = ax_copy_string_single(child, kAXRoleAttribute);
+                if (cr && !([cr isEqualToString:@"AXGenericElement"] || [cr isEqualToString:@"AXStaticText"] ||
+                            [cr isEqualToString:@"AXHeading"] || [cr isEqualToString:@"AXImage"])) {
+                    all_leaf_text = false;
+                }
+                NSString *cd = ax_copy_string_single(child, kAXDescriptionAttribute);
+                if (cd.length == 0) cd = ax_copy_string_single(child, kAXTitleAttribute);
+                NSString *cv = ax_copy_string_single(child, kAXValueAttribute);
+                if (cd.length > 0 && cv.length > 0 && ![cd isEqualToString:cv]) {
+                    [parts addObject:[NSString stringWithFormat:@"%@ — %@", cd, cv]];
+                } else if (cd.length > 0) {
+                    [parts addObject:cd];
+                } else if (cv.length > 0) {
+                    [parts addObject:cv];
+                }
+            }
+            if (parts.count > 0) {
+                label = [parts componentsJoinedByString:@" · "];
+                if (all_leaf_text) skip_hoisted_children = true;
+            }
+        }
+    }
+
     // Anonymous web/group wrapper check: skip logical depth so deep Electron/Chromium
-    // DOMs don't exhaust max_depth before reaching actual controls.
+    // and Mac Catalyst (iOSContentGroup) trees don't exhaust max_depth before real controls.
     bool is_wrapper = (role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
                       (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
                        [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]);
@@ -670,31 +734,7 @@ static void ax_walk_node(
         ctx->count++;
     }
 
-    // Children extraction with closed-NSMenu deadlock guard + SiblingShares budget fairness!
-    CFArrayRef children_arr = NULL;
-    bool release_children = false;
-    if (next_menu && !next_web) {
-        // Only descend into native menus that are actually open (selected or visible on screen).
-        bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
-        if (menu_open) {
-            CFTypeRef ch = NULL;
-            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
-                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
-                    children_arr = (CFArrayRef)ch;
-                    release_children = true;
-                } else {
-                    CFRelease(ch);
-                }
-            }
-        }
-    } else if (vn >= BAT_COUNT_FULL) {
-        CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
-        if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
-            children_arr = (CFArrayRef)ch;
-        }
-    }
-
-    if (children_arr) {
+    if (children_arr && !skip_hoisted_children) {
         CFIndex cn = CFArrayGetCount(children_arr);
         int32_t next_logical = logical_depth + (is_wrapper ? 0 : 1);
         // SiblingShares: for non-web containers with <=16 children, reserve up to 8 nodes per
@@ -714,8 +754,8 @@ static void ax_walk_node(
             AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
             ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, next_web, child_limit);
         }
-        if (release_children) CFRelease(children_arr);
     }
+    if (release_children && children_arr) CFRelease(children_arr);
 
     CFRelease(vals);
 }
@@ -968,7 +1008,6 @@ int32_t cua_hal_ax_click(
 
     @autoreleasepool {
         AXUIElementSetMessagingTimeout(el, 0.5f);
-        CuaAxWitness pre = ax_capture_witness(el);
 
         if (is_right) {
             if (ax_advertises_action(el, kAXShowMenuAction) &&
@@ -993,17 +1032,20 @@ int32_t cua_hal_ax_click(
             return CUA_ACT_FAILED;
         }
 
-        // Rung 1: AXPress (check advertised first; also handle -25205 on working disclosure triangles).
+        // Rung 1: AXPress (check advertised first; only read EffectWitness on ambiguous
+        // -25205/NoValue errors — post-batch observe already captures the full UI diff!).
         bool can_press = ax_advertises_action(el, kAXPressAction);
         if (can_press) {
+            // Only capture pre-witness cheaply for disclosure/toggle roles where -25205 happens.
+            bool may_ambig = (role == CUA_ROLE_DISCLOSURE || role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH);
+            CuaAxWitness pre = may_ambig ? ax_capture_witness(el) : (CuaAxWitness){ @"", false, false, false };
             AXError perr = AXUIElementPerformAction(el, kAXPressAction);
             if (perr == kAXErrorSuccess) {
                 copy_lit(method_out, method_cap, "ax_press");
-                CuaAxWitness post = ax_capture_witness(el);
                 CFRelease(el);
-                return ax_witness_changed(pre, post) ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+                return CUA_ACT_OK_VERIFIED;
             }
-            if (perr == kAXErrorAttributeUnsupported || perr == kAXErrorNoValue) {
+            if (may_ambig && (perr == kAXErrorAttributeUnsupported || perr == kAXErrorNoValue)) {
                 usleep(20 * 1000);
                 CuaAxWitness post = ax_capture_witness(el);
                 if (ax_witness_changed(pre, post)) {

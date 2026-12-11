@@ -468,6 +468,12 @@ mcp_dispatch_tool :: proc(
 		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), fg, context.temp_allocator)
 		if len(rep.app) > 0 do trace_app(rep.app)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
+		if len(rep.surface) > 0 && !ctx.reg.mock_only {
+			agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
+			if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
+				rep.snapshot = snap
+			}
+		}
 		return open_report_json(rep, allocator), false
 
 	case "cua_run_task":

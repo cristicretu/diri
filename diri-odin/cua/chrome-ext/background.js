@@ -329,8 +329,9 @@ function pagePump() {
 }
 
 // Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
-// click squish, impact ripple, target highlight, and pure-CSS 1.2s auto-fade (zero JS timers).
-function pageCursor(sel, nx, ny, tint, who, click) {
+// Arrow <-> I-beam caret morph on typing, click squish, impact ripple, target highlight,
+// and persistent visibility across multi-second LLM thinking gaps (zero JS timers).
+function pageCursor(sel, nx, ny, tint, who, click, typing) {
   const findEl = (s) => {
     if (!s) return null;
     let el = document.querySelector(s);
@@ -362,9 +363,14 @@ function pageCursor(sel, nx, ny, tint, who, click) {
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     const sh = host.attachShadow({ mode: 'closed' });
     sh.innerHTML = '<style>' +
+      '@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}' +
       '.wrap{position:fixed;inset:0;opacity:1}' +
       '.p{position:fixed;top:0;left:0;display:flex;align-items:flex-start;gap:4px;will-change:transform}' +
-      '.svg{transform-origin:1px 1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32))}' +
+      '.ic{position:relative;width:16px;height:22px}' +
+      '.svg,.ib{position:absolute;top:0;left:0;transform-origin:1px 1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32));transition:transform 170ms cubic-bezier(.22,1,.36,1),opacity 170ms ease}' +
+      '.ib{opacity:0;transform:scale(.65);transform-origin:6px 10px}' +
+      '.p.typing .svg{opacity:0;transform:scale(.55)}' +
+      '.p.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}' +
       '.l{font:600 10.5px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:4px;margin-top:15px;white-space:nowrap}' +
       '.l:empty{display:none}' +
       '.r{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid currentColor;opacity:0}' +
@@ -375,7 +381,7 @@ function pageCursor(sel, nx, ny, tint, who, click) {
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
-      '<div class="p"><svg class="svg" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="l"></span></div>' +
+      '<div class="p"><span class="ic"><svg class="svg" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg><svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg></span><span class="l"></span></div>' +
       '</div>';
     host.__sh = sh;
     host.__pos = null;
@@ -388,12 +394,13 @@ function pageCursor(sel, nx, ny, tint, who, click) {
     const col = '#' + (/^[0-9a-f]{6}$/i.test(tint || '') ? tint : '059669');
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     p.style.color = col; l.style.background = col; l.textContent = who || '';
+    p.classList.toggle('typing', !!typing);
     const prev = host.__pos;
     host.__pos = { x, y };
 
-    // Pure-CSS auto-fade 1.2s after last action (zero timers in background worker or page!).
+    // Pure-CSS persistent visibility across multi-second LLM thinking gaps (fades after 45 s idle, 0 JS timers).
     wrap.getAnimations().forEach((a) => a.cancel());
-    wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.85 }, { opacity: 0, offset: 1 }], { duration: 1450, fill: 'forwards' });
+    wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.99 }, { opacity: 0, offset: 1 }], { duration: 45000, fill: 'forwards' });
 
     let dur = 0;
     if (!prev || reduce) {
@@ -795,9 +802,10 @@ async function doStep(tab, msg, step, trusted) {
     }
   }
   const point = step.op === "click" || step.op === "fill" || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && sel);
+  const typing = step.op === "fill" || step.op === "clear";
   let at = null;
   if (point) {
-    at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click"]);
+    at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", typing]);
     if (at && at.missing) return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
   }
   if (trusted && (step.op === "click" || step.op === "fill" || step.op === "key" || step.op === "hover")) {

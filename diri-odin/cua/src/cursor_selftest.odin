@@ -40,14 +40,23 @@ run_cursor_selftest :: proc() {
 		lane := string(lane_buf[:max(n, 0)])
 		front_during := cua_hal_frontmost_pid()
 
-		// A second action re-arms the hide; the lane must still be the same single window.
+		// A second action (Fill -> morph to I-beam caret, then Move -> back to arrow) re-arms
+		// the lane and must still stay on the same single window.
+		ev.kind = u8(Motion_Kind.Fill)
+		ev.norm_x = 0.35
+		cua_hal_cursor_overlay(&ev)
+		time.sleep(80 * time.Millisecond)
+
 		ev.kind = u8(Motion_Kind.Move)
 		ev.norm_x = 0.2
 		cua_hal_cursor_overlay(&ev)
 		time.sleep(100 * time.Millisecond)
 		count_second := cua_hal_overlay_window_count()
 
-		time.sleep(1900 * time.Millisecond) // > hide delay + fade
+		// Explicit hide closes the lane panel cleanly when the session ends.
+		ev.kind = u8(Motion_Kind.Hide)
+		cua_hal_cursor_overlay(&ev)
+		time.sleep(150 * time.Millisecond)
 		count_after := cua_hal_overlay_window_count()
 		after_buf: [512]u8
 		an := cua_hal_overlay_describe_lane(SELFTEST_SLOT, &after_buf[0], i32(len(after_buf)))
