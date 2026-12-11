@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 
 // `diri-odin --render-welcome OUT`: headless PNGs of the first run, through the real app_frame.
 // HOME is pointed at OUT/home, a made-up home with something from every import source, before
@@ -138,10 +139,19 @@ wl_render_main :: proc(out: string) -> int {
 
 	// Settings shows the choices: General (sidebar, language, new sessions), then Appearance.
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
+	// The rows a person who has used it for a while sees: their browser, and what they always allow.
+	for tool in ([]string{"mcp__plugin_slack_slack__slack_get_file_upload_url", "mcp__plugin_slack_slack__slack_read_channel", "mcp__diri-computer-use__cua_open"}) {
+		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
+	}
+	g_bext.status, g_bext.last_draw = .Connected, time.tick_now()
+	g_bext.browser_len = copy(g_bext.browser_buf[:], "Helium")
 	g_app.settings_tab = 0
 	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
 	wl_r_shot("settings-general")
+	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -900}}, 1.0 / 60)
+	wl_r_settle()
+	wl_r_shot("settings-general-end")
 	g_app.settings_tab = 1
 	wl_r_settle()
 	wl_r_shot("settings-appearance")

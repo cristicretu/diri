@@ -158,7 +158,7 @@ ext_parent_app :: proc() -> string {
 	buf: [4096]u8
 	n := proc_pidpath(i32(posix.getppid()), &buf[0], u32(len(buf)))
 	if n <= 0 do return ""
-	return strings.clone(ext_app_name_from_path(string(buf[:n])), context.temp_allocator)
+	return strings.clone(ext_app_name_from_path(string(buf[:n]))) // kept for the host's life; temp is freed every loop
 }
 
 // ── Host ─────────────────────────────────────────────────────────────────────

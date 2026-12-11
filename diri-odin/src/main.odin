@@ -352,6 +352,7 @@ App_State :: struct {
 	new_chat_group:     int,
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
+	settings_scroll:    Scroll_Area, // General, which grows with what is always allowed (settings_simple.odin)
 	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About
 	settings_select:    Settings_Select_Kind,
 	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
@@ -3608,7 +3609,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
 	for i in 0 ..< len(sg.row_sel_r) {
-		sg.row_sel_r[i] = Rect{sel_x, sg.pane_r.y + 96 + settings_content_shift(app.settings_tab) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
+		sg.row_sel_r[i] = Rect{sel_x, settings_rows_y(app, sg.pane_r) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
 	}
 
 	switch app.settings_tab {
@@ -4193,6 +4194,10 @@ app_frame :: proc "c" (
 				split_compute_pane_layout(&g_app.splits[active_si], &g_app.split_vis, sheet, hdr_h, comp_h)
 				continue
 			}
+			if scroll_area_pointer_move(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.y) {
+				set_g = compute_settings_geom(&g_app, width, height)
+				continue
+			}
 			if scroll_area_pointer_move(&g_app.sidebar_scroll, sg.list_vp_r, ev.y) {
 				continue
 			}
@@ -4496,6 +4501,7 @@ app_frame :: proc "c" (
 			g_app.split_vis.resizing_div = -1
 			g_app.msg_scroller.scrubbing = false
 			scroll_area_pointer_up(&g_app.sidebar_scroll)
+			scroll_area_pointer_up(&g_app.settings_scroll)
 			chat_sb_was_dragging := g_app.chat_scroll.dragging
 			scroll_area_pointer_up(&g_app.chat_scroll)
 			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
@@ -4628,6 +4634,14 @@ app_frame :: proc "c" (
 		case .Scroll:
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 0 {
+				g_vp := settings_general_vp(set_g.pane_r)
+				if rect_contains(g_vp, ev.x, ev.y) {
+					scroll_area_wheel(&g_app.settings_scroll, ev.dy, g_vp.h)
+					set_g = compute_settings_geom(&g_app, width, height)
+				}
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
@@ -5374,6 +5388,10 @@ app_frame :: proc "c" (
 				case ID_SETTINGS_DIALOG:
 					if rect_contains(set_g.close_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
+					} else if g_app.settings_tab == 0 && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+						// The title: rows scrolled under it don't take the click.
+					} else if g_app.settings_tab == 0 && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+						set_g = compute_settings_geom(&g_app, width, height)
 					} else if g_app.settings_tab == 5 && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
 						trigger_check_for_updates()
 					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
@@ -7299,7 +7317,15 @@ app_frame :: proc "c" (
 				g_app.settings_cua_btn_r = {}
 				// Rows: title left, select or switch right, hairline between rows.
 				pitch := settings_row_pitch(g_app.settings_tab)
-				row_base := set_g.pane_r.y + 96 + settings_content_shift(g_app.settings_tab)
+				row_base := settings_rows_y(&g_app, set_g.pane_r)
+				g_vp := settings_general_vp(set_g.pane_r)
+				is_top := is_top && (g_app.settings_tab != 0 || rect_contains(g_vp, mx, my)) // scrolled under the title
+				rows_clip := dl.clip
+				rows_fade: Scroll_Fade
+				if g_app.settings_tab == 0 {
+					_ = clip_push(&dl, g_vp)
+					rows_fade = scroll_fade_push(&dl, g_vp, g_app.settings_scroll.offset, g_app.settings_scroll.content_h)
+				}
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
@@ -7352,7 +7378,16 @@ app_frame :: proc "c" (
 						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
 					}
 					anim |= bext_settings_draw(&dl, px, cy + pitch, pw, &th, mx, my, is_top) // cua_ask.odin
-					perm_settings_draw(&dl, &g_app, px, cy + 2 * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					end := perm_settings_draw(&dl, &g_app, px, cy + 2 * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					dl.fade = rows_fade
+					dl.clip = rows_clip
+					sa := &g_app.settings_scroll
+					sa.content_h = end + 20 - g_vp.y + sa.offset
+					if over := max(0, sa.content_h - g_vp.h); sa.offset > over { // a rule was removed, or the window grew
+						sa.offset = over
+						anim = true
+					}
+					anim |= draw_overlay_scrollbar(&dl, g_vp, sa, mx, my, &th, dt)
 				}
 			}
 			dl.clip = old
