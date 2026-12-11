@@ -297,6 +297,10 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		title = phone_clip(strings.trim_space(json_obj_str(o, "title", "")), 200), model = json_obj_str(o, "model", ""),
 		effort = json_obj_str(o, "effort", ""), perm = json_obj_str(o, "permMode", ""), once = json_obj_str(o, "id", ""),
 	}
+	if json_obj_str(o, "kind", "") == "note" {
+		phone_note_new(o, res) // phone_notes.odin
+		return
+	}
 	surface := json_obj_str(o, "surface", "")
 	kind := json_obj_str(o, "kind", surface == "chat" ? "claude-code" : "")
 	known: bool
@@ -432,8 +436,7 @@ group_for :: proc(d: ^Daemon, dir: string) -> int {
 }
 
 // The project a folder belongs to; a folder no project has becomes one, as it does on the Mac.
-@(private = "file")
-ensure_group :: proc(d: ^Daemon, dir: string) -> int {
+phone_ensure_group :: proc(d: ^Daemon, dir: string) -> int {
 	if gi := group_for(d, dir); gi >= 0 do return gi
 	if len(dir) < 2 || dir == os.get_env("HOME", context.temp_allocator) do return -1
 	sb := strings.builder_make(context.temp_allocator)
@@ -472,7 +475,7 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 		q.err = len(q.model) > 0 ? "that model isn't available on your Mac" : "your Mac hasn't listed this agent's models yet. Open Diri there once"
 		return
 	}
-	gi := len(q.host) > 0 ? -1 : ensure_group(d, q.project)
+	gi := len(q.host) > 0 ? -1 : phone_ensure_group(d, q.project)
 	before := make(map[string]bool, len(d.state.threads), context.temp_allocator)
 	for &th in d.state.threads do before[strings.clone(th.id, context.temp_allocator)] = true
 	prompt := len(q.prompt) > 0 || len(q.atts) > 0
@@ -544,7 +547,7 @@ New_Term :: struct {
 @(private = "file")
 spawn_term :: proc(q: ^Spawn) {
 	_ = phone_on_main(q, proc(d: ^Daemon, q: ^Spawn) { // the project's folder, as the app files it
-		if gi := ensure_group(d, q.project); gi >= 0 do q.project = strings.clone(strings.trim_right(d.state.groups[gi].path, "/"))
+		if gi := phone_ensure_group(d, q.project); gi >= 0 do q.project = strings.clone(strings.trim_right(d.state.groups[gi].path, "/"))
 		else do q.project = ""
 	})
 	project := strings.clone(q.project, context.temp_allocator)
