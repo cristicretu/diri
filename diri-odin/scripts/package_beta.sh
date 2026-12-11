@@ -50,7 +50,9 @@ plutil -replace DiriBuildLabel -string "${LABEL}" "${P}"
 [[ -z "${DIRI_PKG_STAGE:-}" ]] || "${DIRI_PKG_STAGE}" --stage "${APP}"
 
 for f in "${APP}/Contents/MacOS/diri-odin" "${APP}/Contents/Resources/cua/diri-cua" "${APP}/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"; do
-    lipo "${f}" -verify_arch ${ARCHS} || { echo "error: ${f} lacks one of: ${ARCHS}" >&2; exit 1; }
+    for a in ${ARCHS}; do # one per call: lipo takes the rest for input files
+        lipo "${f}" -verify_arch "${a}" || { echo "error: ${f} has no ${a}" >&2; exit 1; }
+    done
 done
 
 # Inside out, hardened runtime, secure timestamp; never --deep (it drops nested entitlements).
