@@ -92,8 +92,8 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"App Skills: learn a task in a Mac app once and replay it later in the background with ZERO model calls. Actions: list, summary, learn {app, goal}, trace, save {skill, example_args, verify?}, run {app, skill, args|args_list, confirm?, continue_on_error?}, forget {app, skill}, history {app, skill}, rollback {app, skill, version}, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","learn","trace","save","run","forget","history","rollback","abandon"]},"app":{"type":"string","description":"App name or bundle id (e.g. Weather, com.apple.weather)"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save: verification mode (default full; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
-		`{"name":"cua_act","description":"Run several steps in one call, then return what changed; batch the whole sequence (fill replaces by default; pass mode:\"insert\"|\"start\"|\"end\" or use op:\"type\" to keep existing content/signatures; Cmd+V pastes clipboard). Defaults to last surface.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","type","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"text":{"type":"string","description":"fill/type/select: value. wait: text to wait for. menu: path like \"File > Export\""},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end (preserves existing content/signatures)"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, ArrowDown, PageDown, F1..F12, or any character (Cmd+V pastes clipboard)"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
-		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (compact @ref view), diff (changes since last read), screenshot (JPEG image, optional annotate:true for Set-of-Marks @ref tags), or vision (Neural Engine OCR).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
+		`{"name":"cua_act","description":"Run several steps in one call, then return what changed; batch the whole sequence (fill replaces by default; pass mode:\"insert\"|\"start\"|\"end\" or op:\"type\" to keep existing content/signatures; Cmd+V/C/X work; op:\"upload\" attaches files; op:\"dialog\" handles alerts).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","type","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back","upload","dialog"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"text":{"type":"string","description":"fill/type/select: value. wait: text to wait for. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end (preserves existing content/signatures)"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without opening OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char (Cmd+C/X/V/Z/A supported)"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
+		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (@ref view), diff, screenshot (optional annotate:true), or vision (OCR). Pass ref:\"@e5\" to read a field's full untruncated content & caret position.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"ref":{"type":"string","description":"Optional @ref to read full untruncated content and caret/selection state"},"find":{"type":"string"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
@@ -252,6 +252,33 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 			append(&out, Act_Goto{url = strings.clone(jstr(aobj, "url", jstr(aobj, "text")), allocator)})
 		case "back":
 			append(&out, Act_Goto{url = "back"})
+		case "upload":
+			rn, rs := jref(aobj)
+			paths := make([dynamic]string, 0, 4, allocator)
+			if pv, has_p := aobj["paths"]; has_p {
+				if parr, ok_p := pv.(json.Array); ok_p {
+					for pe in parr {
+						if ps, ok_s := pe.(json.String); ok_s && len(ps) > 0 {
+							append(&paths, strings.clone(ps, allocator))
+						}
+					}
+				}
+			}
+			if single := jstr(aobj, "path"); len(single) > 0 && len(paths) == 0 {
+				append(&paths, strings.clone(single, allocator))
+			}
+			append(&out, Act_Upload{
+				ref   = rn,
+				sref  = strings.clone(rs, allocator),
+				role  = strings.clone(jstr(aobj, "role"), allocator),
+				name  = strings.clone(jstr(aobj, "name"), allocator),
+				paths = paths[:],
+			})
+		case "dialog":
+			append(&out, Act_Dialog{
+				accept = jbool(aobj, "accept", true),
+				text   = strings.clone(jstr(aobj, "text"), allocator),
+			})
 		}
 	}
 	return out
@@ -379,9 +406,15 @@ mcp_dispatch_tool :: proc(
 
 	case "cua_observe":
 		surface := mcp_resolve_surface_arg(ctx, args)
+		ref_q := strings.trim_space(jstr(args, "ref"))
 		if ext_is_surface(surface) {
 			trace_backend("extension")
 			defer trace_tab_origin(surface)
+			if len(ref_q) > 0 {
+				text, err := ext_observe_ref(surface, ref_q, jint(args, "max_chars", 0), allocator)
+				if len(err) > 0 do return strings.clone(err, allocator), true
+				return text, false
+			}
 			text, img, err := ext_observe(surface, strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			if out_image != nil do out_image^ = img
@@ -390,6 +423,11 @@ mcp_dispatch_tool :: proc(
 		if surface_id_prefix(surface) == "tab" {
 			trace_backend("headless")
 			defer trace_tab_origin(surface)
+			if len(ref_q) > 0 {
+				text, err := ab_observe_ref(surface, ref_q, jint(args, "max_chars", 0), allocator)
+				if len(err) > 0 do return strings.clone(err, allocator), true
+				return text, false
+			}
 			mode_b := strings.to_lower(jstr(args, "mode", "snapshot"), context.temp_allocator)
 			text, img, err := ab_observe(surface, mode_b, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
@@ -399,6 +437,24 @@ mcp_dispatch_tool :: proc(
 		trace_backend("desktop")
 		trace_scope(.Ax)
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
+		if len(ref_q) > 0 {
+			rn, _ := jref(args)
+			if rn > 0 {
+				if sess, lerr := session_acquire(ctx.sm, surface, agent); lerr == "" {
+					snap := session_curr_snapshot(sess)
+					if snap == nil {
+						_, _ = registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, MAX_NODES, context.temp_allocator)
+						snap = session_curr_snapshot(sess)
+					}
+					if snap != nil {
+						if n, nok := snapshot_find_ref(snap, rn); nok {
+							return fmt.aprintf("[%s] @%d %s %q\n%s", surface, n.ref, node_role_short(n.role), n.label, n.value, allocator = allocator), false
+						}
+					}
+				}
+			}
+			return fmt.aprintf("unknown ref %s (observe again)", ref_q, allocator = allocator), true
+		}
 		mode_s := strings.to_lower(jstr(args, "mode", "diff"), context.temp_allocator)
 		if mode_s == "screenshot" {
 			annotate := jbool(args, "annotate", false)
@@ -436,7 +492,18 @@ mcp_dispatch_tool :: proc(
 			trace_backend("extension")
 			trace_delivery("ext_script")
 			defer trace_tab_origin(surface)
-			raw, merr := json.marshal(arr, allocator = context.temp_allocator)
+			ext_arr := arr
+			if len(wait_for) > 0 {
+				warr := make([dynamic]json.Value, 0, len(arr) + 1, context.temp_allocator)
+				for item in arr do append(&warr, item)
+				wobj := make(json.Object, 4, context.temp_allocator)
+				wobj["op"] = json.String("wait")
+				wobj["text"] = json.String(wait_for)
+				wobj["duration_ms"] = json.Integer(5000)
+				append(&warr, wobj)
+				ext_arr = json.Array(warr)
+			}
+			raw, merr := json.marshal(ext_arr, allocator = context.temp_allocator)
 			if merr != nil do return strings.clone("could not read the actions", allocator), true
 			text, err := ext_act(surface, string(raw), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true

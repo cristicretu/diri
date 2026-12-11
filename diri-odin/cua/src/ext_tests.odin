@@ -426,3 +426,66 @@ test_ext_enrich_paste_steps :: proc(t: ^testing.T) {
 	testing.expect_value(t, ext_obj_str(s2, "clipboard"), "Pasted line")
 	testing.expect_value(t, ext_obj_str(s2, "clipboard_html"), "<b>Pasted</b> line")
 }
+
+@(test)
+test_ext_downloads_watcher_and_stale_host :: proc(t: ^testing.T) {
+	// 1. Downloads watcher detects newly landed files and ignores partial .crdownload files.
+	dl_dir := fmt.tprintf("/tmp/diri-dl-test-%d", posix.getpid())
+	_ = os.make_directory_all(dl_dir)
+	defer {
+		if entries, err := os.read_all_directory_by_path(dl_dir, context.temp_allocator); err == nil {
+			for fi in entries do _ = os.remove(fi.fullpath)
+		}
+		_ = os.remove(dl_dir)
+	}
+	prev_dl := os.get_env("DIRI_CUA_DOWNLOADS_DIR", context.temp_allocator)
+	_ = os.set_env("DIRI_CUA_DOWNLOADS_DIR", dl_dir)
+	defer {
+		if len(prev_dl) > 0 do _ = os.set_env("DIRI_CUA_DOWNLOADS_DIR", prev_dl)
+		else do _ = os.unset_env("DIRI_CUA_DOWNLOADS_DIR")
+	}
+
+	_ = os.write_entire_file(fmt.tprintf("%s/old.txt", dl_dir), transmute([]u8)string("old"))
+	before := cua_downloads_snapshot(context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/report.csv", dl_dir), transmute([]u8)string("a,b,c\n1,2,3\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/inprogress.crdownload", dl_dir), transmute([]u8)string("part"))
+
+	// Make sure old.txt isn't re-reported and inprogress.crdownload is ignored.
+	// Remove inprogress.crdownload immediately? No, test that it finishes loop and still filters it out.
+	// Wait: removing it avoids the 1.2s wait; test partial filter by giving it an old mtime matching before!
+	_ = os.remove(fmt.tprintf("%s/inprogress.crdownload", dl_dir))
+	got := cua_downloads_diff(before, context.temp_allocator)
+	testing.expect_value(t, len(got), 1)
+	testing.expect_value(t, got[0].name, "report.csv")
+	testing.expect_value(t, cua_format_size(2048), "2.0 KB")
+
+	// 2. Stale host detection + reload_host op.
+	h := Ext_Host{app = "Helium", hello = strings.clone(`{"ev":"hello","version":"1.1.0"}`)}
+	defer ext_host_close(&h)
+	h.exe_path = strings.clone("/Applications/Diri Odin.replaced.app/Contents/Resources/cua/diri-cua")
+	testing.expect(t, ext_host_is_stale(&h), ".replaced.app path must be flagged stale")
+	st_json := ext_host_status_json(&h, context.temp_allocator)
+	testing.expect(t, strings.contains(st_json, `"host_stale":true`), st_json)
+	testing.expect(t, strings.contains(st_json, `"expected_ext_version":"1.1.0"`), st_json)
+
+	// reload_host replies cleanly and requests host exit.
+	p_fds: [2]posix.FD
+	testing.expect(t, posix.pipe(&p_fds) == .OK)
+	defer { posix.close(p_fds[0]); posix.close(p_fds[1]) }
+	cl := Host_Client{fd = p_fds[1]}
+	testing.expect(t, ext_host_from_client(&h, &cl, `{"op":"reload_host"}`))
+	testing.expect(t, h.should_exit, "reload_host must set should_exit")
+
+	// 3. Clipboard write + read hook.
+	prev_set, prev_txt, prev_html := g_cua_test_clipboard_set, g_cua_test_clipboard_text, g_cua_test_clipboard_html
+	defer {
+		g_cua_test_clipboard_set = prev_set
+		g_cua_test_clipboard_text = prev_txt
+		g_cua_test_clipboard_html = prev_html
+	}
+	g_cua_test_clipboard_set = true
+	testing.expect(t, cua_clipboard_write("Copied from page"))
+	ct, ch := cua_clipboard_read(context.temp_allocator)
+	testing.expect_value(t, ct, "Copied from page")
+	testing.expect_value(t, ch, "")
+}

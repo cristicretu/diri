@@ -2231,3 +2231,15 @@ int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *
         return text_len;
     }
 }
+
+bool cua_hal_clipboard_write(const char *utf8_text) {
+    if (!utf8_text) return false;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return false;
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) return false;
+        [pb clearContents];
+        return [pb setString:s forType:NSPasteboardTypeString];
+    }
+}

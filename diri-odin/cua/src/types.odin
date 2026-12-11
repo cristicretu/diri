@@ -280,6 +280,19 @@ Act_Goto :: struct {
 	url: string,
 }
 
+Act_Upload :: struct {
+	ref:   u16,
+	sref:  string,
+	role:  string,
+	name:  string,
+	paths: []string,
+}
+
+Act_Dialog :: struct {
+	accept: bool,
+	text:   string, // optional prompt text
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -294,6 +307,8 @@ Action :: union {
 	Act_Menu,
 	Act_Wait_Idle,
 	Act_Goto,
+	Act_Upload,
+	Act_Dialog,
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

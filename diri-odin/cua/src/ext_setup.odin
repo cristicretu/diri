@@ -256,9 +256,13 @@ ext_status_json :: proc(allocator := context.temp_allocator) -> string {
 		write_json_string(&sb, c.profile_dir)
 		strings.write_string(&sb, `,"version":`)
 		write_json_string(&sb, c.version)
+		strings.write_string(&sb, `,"outdated":`)
+		strings.write_string(&sb, c.outdated ? "true" : "false")
+		strings.write_string(&sb, `,"host_stale":`)
+		strings.write_string(&sb, c.host_stale ? "true" : "false")
 		strings.write_byte(&sb, '}')
 	}
-	strings.write_string(&sb, "]}")
+	strings.write_string(&sb, `],"expected_ext_version":"` + EXT_EXPECTED_VERSION + `"}`)
 	return strings.to_string(sb)
 }
 
