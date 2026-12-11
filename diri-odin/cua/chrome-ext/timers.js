@@ -1,9 +1,35 @@
 // Diri: installed in an agent tab's own page world before its scripts run (see background.js,
-// "Page timers in background tabs"). Tracks short timers and fetches; changes no behaviour.
+// "Page timers in background tabs"). Tracks short timers, fetches, and recent console/network errors.
 (() => {
   if (window.__diriT) return;
   const st = window.setTimeout, ct = window.clearTimeout;
-  const T = (window.__diriT = { q: new Map(), f: 0, loaded: 0, st, ct });
+  const T = (window.__diriT = { q: new Map(), f: 0, loaded: 0, logs: [], st, ct });
+  const push = (kind, msg) => {
+    const s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!s) return;
+    T.logs.push({ kind, msg: s, ms: Math.round(performance.now()) });
+    if (T.logs.length > 30) T.logs.shift();
+  };
+  const fmtArgs = (args) => {
+    const out = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a instanceof Error) out.push(a.message || String(a));
+      else if (typeof a === 'object' && a !== null) { try { out.push(JSON.stringify(a).slice(0, 120)); } catch { out.push(String(a)); } }
+      else out.push(String(a));
+    }
+    return out.join(' ');
+  };
+  const ce = console.error, cw = console.warn;
+  if (typeof ce === 'function') console.error = function (...a) { push('error', fmtArgs(a)); return ce.apply(this, a); };
+  if (typeof cw === 'function') console.warn = function (...a) { push('warn', fmtArgs(a)); return cw.apply(this, a); };
+  addEventListener('error', (ev) => {
+    push('error', (ev && ev.message) || 'uncaught error');
+  });
+  addEventListener('unhandledrejection', (ev) => {
+    const r = ev && ev.reason;
+    push('error', 'unhandledrejection: ' + (r && r.message ? r.message : String(r || 'unknown')));
+  });
   window.setTimeout = function (fn, ms, ...a) {
     const d = +ms || 0;
     if (typeof fn !== 'function' || d > 1500) return st.call(window, fn, ms, ...a);
@@ -13,9 +39,29 @@
   };
   window.clearTimeout = function (id) { T.q.delete(id); return ct.call(window, id); };
   const of = window.fetch;
-  if (of) window.fetch = function () { T.f++; const p = of.apply(this, arguments); p.then(() => T.f--, () => T.f--); return p; };
+  if (of) window.fetch = function (input, init) {
+    T.f++;
+    const method = (init && init.method) || (input && input.method) || 'GET';
+    const rawUrl = typeof input === 'string' ? input : (input && input.url) || '';
+    const shortUrl = rawUrl.split('?')[0].slice(0, 120);
+    const p = of.apply(this, arguments);
+    p.then(
+      (res) => { T.f--; if (res && !res.ok) push('net', `${method.toUpperCase()} ${shortUrl} -> ${res.status}`); },
+      (err) => { T.f--; push('net', `${method.toUpperCase()} ${shortUrl} -> ${(err && err.message) || 'failed'}`); },
+    );
+    return p;
+  };
+  const oo = XMLHttpRequest.prototype.open;
   const os = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function () { T.f++; this.addEventListener('loadend', () => T.f--, { once: true }); return os.apply(this, arguments); };
+  XMLHttpRequest.prototype.open = function (m, u) { this.__diriM = m; this.__diriU = String(u || '').split('?')[0].slice(0, 120); return oo.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () {
+    T.f++;
+    this.addEventListener('loadend', () => {
+      T.f--;
+      if (this.status >= 400 || this.status === 0) push('net', `${String(this.__diriM || 'GET').toUpperCase()} ${this.__diriU || ''} -> ${this.status || 'failed'}`);
+    }, { once: true });
+    return os.apply(this, arguments);
+  };
   if (document.readyState === 'complete') T.loaded = performance.now();
   else addEventListener('load', () => { T.loaded = performance.now(); });
 })();

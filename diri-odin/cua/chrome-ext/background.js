@@ -293,7 +293,75 @@ function pageSnapshot() {
   };
   if (document.body) walk(document.body);
   window.__diriRefN = n;
+  const isPdf = document.contentType === 'application/pdf' || (out.length === 0 && !!document.querySelector('embed[type="application/pdf"]'));
+  if (isPdf) out.push('__DIRI_PDF__');
+  if (window !== window.top) {
+    let sameOrigin = false;
+    try { sameOrigin = !!window.frameElement; } catch {}
+    if (sameOrigin) return null; // already walked inline by the parent frame
+    if (out.length === 0) return null;
+    return { xorigin: true, origin: location.origin || location.href, lines: out };
+  }
   return document.title + '\n' + location.href + '\n' + out.join('\n');
+}
+
+// Temporary Set-of-Marks @ref overlay for browser screenshots (removed right after capture).
+function pageAnnotate(show) {
+  const prev = document.getElementById('__diri_som');
+  if (!show) { if (prev) prev.remove(); return { count: 0 }; }
+  if (prev) prev.remove();
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  let n = window.__diriRefN || 0;
+  const host = document.createElement('div');
+  host.id = '__diri_som';
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
+  const sh = host.attachShadow({ mode: 'closed' });
+  const style = document.createElement('style');
+  style.textContent = '.b{position:fixed;border:1.5px solid #e11d48;border-radius:3px;box-sizing:border-box}.t{position:fixed;background:#e11d48;color:#fff;font:700 10px/1.2 -apple-system,system-ui,monospace;padding:1px 4px;border-radius:3px;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.35)}';
+  sh.appendChild(style);
+  let count = 0;
+  const mark = (root, ox, oy) => {
+    if (!root || count >= 120) return;
+    const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
+    for (const el of list) {
+      if (count >= 120) break;
+      if (el.id === '__diri_cursor' || el.id === '__diri_som') continue;
+      if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) continue;
+      const x = r.left + ox, y = r.top + oy;
+      if (x + r.width < 0 || y + r.height < 0 || x > innerWidth || y > innerHeight) continue;
+      let id = el.getAttribute('data-diri-ref');
+      if (!id) { id = 'e' + (++n); el.setAttribute('data-diri-ref', id); }
+      const box = document.createElement('div');
+      box.className = 'b';
+      box.style.cssText = `left:${Math.round(x)}px;top:${Math.round(y)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`;
+      const tag = document.createElement('div');
+      tag.className = 't';
+      tag.textContent = '@' + id;
+      tag.style.cssText = `left:${Math.max(0, Math.round(x))}px;top:${Math.max(0, Math.round(y - 14))}px;`;
+      sh.appendChild(box);
+      sh.appendChild(tag);
+      count++;
+    }
+    for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
+      if (count >= 120) break;
+      if (el.shadowRoot) mark(el.shadowRoot, ox, oy);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            mark(el.contentDocument, ox + fr.left, oy + fr.top);
+          }
+        } catch {}
+      }
+    }
+  };
+  mark(document, 0, 0);
+  window.__diriRefN = n;
+  document.documentElement.appendChild(host);
+  return { count };
 }
 
 // How long the DOM has been quiet, and whether the document finished loading.
@@ -1285,9 +1353,10 @@ async function timed(tabId, kind, fn) {
 
 const RUN_TIMEOUT = Symbol("run_timeout");
 
-async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000) {
+async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000, frameId = 0) {
   return await timed(tabId, "script", async () => {
-    const p = chrome.scripting.executeScript({ target: { tabId }, func, args, world })
+    const target = frameId > 0 ? { tabId, frameIds: [frameId] } : { tabId };
+    const p = chrome.scripting.executeScript({ target, func, args, world })
       .then(([r]) => (r ? r.result : undefined));
     if (timeoutMs > 0) {
       const res = await withTimeout(p, timeoutMs, RUN_TIMEOUT);
@@ -1299,12 +1368,12 @@ async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000)
 }
 
 // The tab may be between documents; one retry after it loads.
-async function runSafe(tabId, func, args = []) {
+async function runSafe(tabId, func, args = [], frameId = 0) {
   try {
-    return await run(tabId, func, args);
+    return await run(tabId, func, args, "ISOLATED", 6000, frameId);
   } catch {
     await waitLoad(tabId, 5000);
-    return await run(tabId, func, args);
+    return await run(tabId, func, args, "ISOLATED", 6000, frameId);
   }
 }
 
@@ -1456,21 +1525,66 @@ async function cdpClick(tabId, x, y, step) {
 
 // ── Commands ──
 
-function refSel(ref) {
-  if (!ref) return "";
+// Parses both main-frame refs ("@e12" -> {frameId:0, sel:'[data-diri-ref="e12"]'})
+// and cross-origin iframe refs ("@f42e3" -> {frameId:42, sel:'[data-diri-ref="e3"]'}).
+function parseRef(ref) {
+  if (!ref) return { frameId: 0, sel: "" };
   const r = String(ref).replace(/^@/, "");
-  if (!/^e\d+$/.test(r)) return "";
-  return `[data-diri-ref="${r}"]`;
+  const fm = /^f(\d+)e(\d+)$/.exec(r);
+  if (fm) return { frameId: Number(fm[1]), sel: `[data-diri-ref="e${fm[2]}"]` };
+  if (/^e\d+$/.test(r)) return { frameId: 0, sel: `[data-diri-ref="${r}"]` };
+  return { frameId: 0, sel: "" };
+}
+
+function refSel(ref) {
+  return parseRef(ref).sel;
 }
 
 async function snapshotOf(tabId) {
-  return await runSafe(tabId, pageSnapshot);
+  try {
+    const results = await timed(tabId, "script", async () => {
+      const p = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: pageSnapshot });
+      const res = await withTimeout(p, 6000, RUN_TIMEOUT);
+      if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out");
+      return res || [];
+    });
+    let main = "";
+    const extras = [];
+    for (const r of results) {
+      if (!r || !r.result) continue;
+      if (r.frameId === 0 && typeof r.result === "string") {
+        main = r.result;
+      } else if (r.frameId > 0 && typeof r.result === "object" && r.result.xorigin && Array.isArray(r.result.lines) && r.result.lines.length) {
+        const fid = r.frameId;
+        extras.push(`[iframe f${fid} | ${r.result.origin || ""}]`);
+        for (const ln of r.result.lines) {
+          extras.push(String(ln).replace(/@(e\d+)\b/g, `@f${fid}$1`));
+        }
+      }
+    }
+    if (!main) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab && tab.url && /\.pdf(\?|#|$)/i.test(tab.url)) {
+        return `${tab.title || "PDF"}\n${tab.url}\n__DIRI_PDF__`;
+      }
+      return await runSafe(tabId, pageSnapshot);
+    }
+    return extras.length ? main + "\n" + extras.join("\n") : main;
+  } catch {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && tab.url && /\.pdf(\?|#|$)/i.test(tab.url)) {
+      return `${tab.title || "PDF"}\n${tab.url}\n__DIRI_PDF__`;
+    }
+    return await runSafe(tabId, pageSnapshot);
+  }
 }
 
 async function doStep(tab, msg, step, trusted, batchState) {
   const tabId = tab.id;
-  const sel = refSel(step.ref);
-  if (step.ref && !sel) return `${step.ref} is not a page ref; use @eN from the snapshot`;
+  const parsed = parseRef(step.ref);
+  const sel = parsed.sel;
+  const frameId = parsed.frameId;
+  if (step.ref && !sel) return `${step.ref} is not a page ref; use @eN or @f<id>eN from the snapshot`;
   switch (step.op) {
     case "goto": {
       if (step.url === "back") await chrome.tabs.goBack(tabId);
@@ -1579,7 +1693,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
   const point = step.op === "click" || isFill || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && (sel || hasSem));
   const typing = isFill || step.op === "clear";
   let at = null;
-  if (point) {
+  if (point && frameId === 0) {
     at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", typing, step.role || "", step.name || "", step.nth || 0]);
     if (at && at.missing) {
       return sel
@@ -1587,7 +1701,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         : `no element matches role=${JSON.stringify(step.role || "")} name=${JSON.stringify(step.name || "")}`;
     }
   }
-  if (trusted && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
+  if (trusted && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
@@ -1724,7 +1838,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
       s.x = at.x;
       s.y = at.y;
     }
-    r = await run(tabId, pageStep, [s, sel]);
+    r = await run(tabId, pageStep, [s, sel], "ISOLATED", 6000, frameId);
   } catch (e) {
     if (e && e.code === "script_timeout") {
       // Check if a JS alert/confirm/prompt dialog is blocking the tab.
@@ -1791,11 +1905,17 @@ const OPS = {
   async read_ref(msg) {
     const tab = await usableTab(msg);
     if (tab.status !== "complete") await waitLoad(tab.id, 5000);
-    const sel = refSel(msg.ref);
-    if (msg.ref && !sel) throw fail("bad_ref", `${msg.ref} is not a page ref; use @eN from the snapshot`);
-    const r = await runSafe(tab.id, pageReadRef, [sel, msg.role || "", msg.name || "", msg.nth || 0, msg.max_chars || 16000]);
+    const parsed = parseRef(msg.ref);
+    if (msg.ref && !parsed.sel) throw fail("bad_ref", `${msg.ref} is not a page ref; use @eN or @f<id>eN from the snapshot`);
+    const r = await runSafe(tab.id, pageReadRef, [parsed.sel, msg.role || "", msg.name || "", msg.nth || 0, msg.max_chars || 16000], parsed.frameId);
     if (!r || r.err === "missing") throw fail("missing", `${msg.ref || msg.name || "element"} is not on the page any more; read the page again`);
     return Object.assign({ tab: tab.id }, r);
+  },
+
+  async console(msg) {
+    const tab = await usableTab(msg);
+    const logs = await run(tab.id, () => (window.__diriT && Array.isArray(window.__diriT.logs)) ? window.__diriT.logs.slice(-30) : [], [], "MAIN").catch(() => []);
+    return { tab: tab.id, logs: logs || [] };
   },
 
   async act(msg) {
@@ -1853,7 +1973,9 @@ const OPS = {
 
   async screenshot(msg) {
     const tab = await usableTab(msg);
+    const annotate = !!msg.annotate;
     try {
+      if (annotate) await run(tab.id, pageAnnotate, [true]).catch(() => {});
       await attach(tab.id);
       const m = await cdp(tab.id, "Page.getLayoutMetrics");
       const vw = m.cssVisualViewport.clientWidth;
@@ -1865,8 +1987,9 @@ const OPS = {
         null,
       ));
       if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
-      return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale) };
+      return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
     } finally {
+      if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
       await detach(tab.id);
     }
   },

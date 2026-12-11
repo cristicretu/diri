@@ -493,18 +493,29 @@ ext_tab_info :: proc(c: ^Ext_Conn, tab: string) -> (title, url: string) {
 	return "this tab", ""
 }
 
-ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, image_b64: string, err: string) {
+ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int, allocator := context.allocator, annotate := false, offset := 0) -> (text: string, image_b64: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", "", strings.clone(cerr, allocator)
 	pinfo := ext_conn_profile_info(c, context.temp_allocator)
-	if mode == "screenshot" || mode == "vision" {
-		r := ext_with_approval(c, "screenshot", tab, "")
+	if mode == "console" {
+		r := ext_with_approval(c, "console", tab, "")
 		if !r.ok do return "", "", strings.clone(r.error, allocator)
+		logs_raw := "[]"
+		if lv, has_l := r.obj["logs"]; has_l {
+			if raw, merr := json.marshal(lv, allocator = context.temp_allocator); merr == nil do logs_raw = string(raw)
+		}
+		return ab_format_console_logs(surface, logs_raw, pinfo, allocator), "", ""
+	}
+	if mode == "screenshot" || mode == "vision" {
+		extra := annotate ? `"annotate":true` : ""
+		r := ext_with_approval(c, "screenshot", tab, extra)
+		if !r.ok do return "", "", strings.clone(r.error, allocator)
+		note := annotate ? " annotated" : ""
 		hdr := ""
 		if len(pinfo) > 0 {
-			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg | profile: %s", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), pinfo, allocator = allocator)
+			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg%s | profile: %s", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), note, pinfo, allocator = allocator)
 		} else {
-			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), allocator = allocator)
+			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg%s", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), note, allocator = allocator)
 		}
 		return hdr, strings.clone(ext_obj_str(r.obj, "data"), allocator), ""
 	}
@@ -512,7 +523,7 @@ ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int,
 	if !r.ok do return "", "", strings.clone(r.error, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	snap := ab_split_snapshot(ext_obj_str(r.obj, "text"))
-	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator), "", ""
+	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator, offset), "", ""
 }
 
 @(private = "file")

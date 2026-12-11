@@ -33,7 +33,7 @@ import "core:sys/posix"
 EXT_HOST_NAME        :: "dev.diri.odin"
 EXT_ID               :: "fndhaeiakdmekljjlcpiphapgffeieha"
 EXT_ORIGIN           :: "chrome-extension://" + EXT_ID + "/"
-EXT_EXPECTED_VERSION :: "1.1.0"
+EXT_EXPECTED_VERSION :: "1.2.0"
 EXT_MAX_FRAME        :: 64 * 1024 * 1024 // Chrome's own limit for messages to a host
 EXT_MAX_TO_EXT       :: 1024 * 1024      // and for messages from the host to the extension
 

@@ -16,6 +16,7 @@
 
 #include "cua_shims.h"
 #include <ctype.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <string.h>
 #include <unistd.h>
@@ -1168,6 +1169,99 @@ int32_t cua_hal_ax_set_value_verified(
     }
 }
 
+int32_t cua_hal_ax_insert_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *text,
+    int32_t mode,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        CFTypeRef fname = NULL;
+        if (AXUIElementCopyAttributeValue(el, CFSTR("AXFilename"), &fname) == kAXErrorSuccess && fname) {
+            CFRelease(fname);
+            CFRelease(el);
+            copy_lit(method_out, method_cap, "ax_filename_refused");
+            return CUA_ACT_POLICY_REFUSED;
+        }
+        if (role == CUA_ROLE_TAB) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+        NSString *ins = text ? [NSString stringWithUTF8String:text] : @"";
+        if (!ins) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+
+        // Position caret for mode 2 (start) or 3 (end) via AXSelectedTextRange without clicking.
+        if (mode == 2 || mode == 3) {
+            Boolean rangeSettable = false;
+            AXUIElementIsAttributeSettable(el, kAXSelectedTextRangeAttribute, &rangeSettable);
+            if (rangeSettable) {
+                CFIndex loc = 0;
+                if (mode == 3) {
+                    CFTypeRef numRef = NULL;
+                    if (AXUIElementCopyAttributeValue(el, kAXNumberOfCharactersAttribute, &numRef) == kAXErrorSuccess && numRef) {
+                        if (CFGetTypeID(numRef) == CFNumberGetTypeID()) {
+                            long long n = 0;
+                            CFNumberGetValue((CFNumberRef)numRef, kCFNumberLongLongType, &n);
+                            if (n > 0) loc = (CFIndex)n;
+                        }
+                        CFRelease(numRef);
+                    } else {
+                        NSString *cur = ax_copy_string_single(el, kAXValueAttribute);
+                        if (cur) loc = (CFIndex)cur.length;
+                    }
+                }
+                CFRange r = CFRangeMake(loc, 0);
+                AXValueRef rv = AXValueCreate(kAXValueTypeCFRange, &r);
+                if (rv) {
+                    (void)AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute, rv);
+                    CFRelease(rv);
+                }
+            }
+        }
+
+        if (ins.length == 0) {
+            copy_lit(method_out, method_cap, "ax_caret");
+            CFRelease(el);
+            return CUA_ACT_OK_VERIFIED;
+        }
+
+        Boolean selSettable = false;
+        AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute, &selSettable);
+        if (selSettable) {
+            NSString *before = ax_copy_string_single(el, kAXValueAttribute);
+            AXError err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)ins);
+            if (err == kAXErrorSuccess) {
+                NSString *after = ax_copy_string_single(el, kAXValueAttribute);
+                bool verified = (before && after && after.length >= before.length && [after containsString:ins]);
+                copy_lit(method_out, method_cap, "ax_selected_text");
+                CFRelease(el);
+                return verified ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+            }
+        }
+
+        // Intra-app focus without activating or moving caret via mouse click!
+        (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+        CFRelease(el);
+        return CUA_ACT_FAILED;
+    }
+}
+
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,
@@ -2241,5 +2335,82 @@ bool cua_hal_clipboard_write(const char *utf8_text) {
         if (!s) return false;
         [pb clearContents];
         return [pb setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars) {
+    if (out_text) *out_text = NULL;
+    if (!path_or_url || !path_or_url[0] || !out_text) return 0;
+    @autoreleasepool {
+        static dispatch_once_t once;
+        static Class pdfDocCls = Nil;
+        dispatch_once(&once, ^{
+            dlopen("/System/Library/Frameworks/PDFKit.framework/PDFKit", RTLD_LAZY);
+            pdfDocCls = NSClassFromString(@"PDFDocument");
+        });
+        if (!pdfDocCls) return 0;
+
+        NSString *src = [NSString stringWithUTF8String:path_or_url];
+        if (!src) return 0;
+        NSURL *url = nil;
+        if ([src hasPrefix:@"http://"] || [src hasPrefix:@"https://"] || [src hasPrefix:@"file://"]) {
+            url = [NSURL URLWithString:src];
+        } else {
+            url = [NSURL fileURLWithPath:[src stringByExpandingTildeInPath]];
+        }
+        if (!url) return 0;
+
+        NSData *pdfData = nil;
+        if (url.isFileURL) {
+            pdfData = [NSData dataWithContentsOfURL:url];
+        } else {
+            NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:8.0];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSData *fetched = nil;
+            NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
+                (void)resp;
+                if (!err && d && d.length > 0 && d.length <= 32 * 1024 * 1024) fetched = d;
+                dispatch_semaphore_signal(sem);
+            }];
+            [task resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)));
+            pdfData = fetched;
+        }
+        if (!pdfData || pdfData.length < 8) return 0;
+
+        // Dynamically invoke -[PDFDocument initWithData:], pageCount, pageAtIndex:, string
+        SEL initSel = NSSelectorFromString(@"initWithData:");
+        id alloced = [pdfDocCls alloc];
+        id (*initFn)(id, SEL, NSData *) = (id (*)(id, SEL, NSData *))[alloced methodForSelector:initSel];
+        id doc = initFn ? initFn(alloced, initSel, pdfData) : nil;
+        if (!doc) return 0;
+
+        NSUInteger (*pageCountFn)(id, SEL) = (NSUInteger (*)(id, SEL))[doc methodForSelector:NSSelectorFromString(@"pageCount")];
+        id (*pageAtFn)(id, SEL, NSUInteger) = (id (*)(id, SEL, NSUInteger))[doc methodForSelector:NSSelectorFromString(@"pageAtIndex:")];
+        if (!pageCountFn || !pageAtFn) return 0;
+
+        NSUInteger nPages = pageCountFn(doc, NSSelectorFromString(@"pageCount"));
+        if (nPages == 0) return 0;
+        NSUInteger cap = (max_chars > 0) ? (NSUInteger)max_chars : 32000;
+        NSMutableString *buf = [NSMutableString stringWithCapacity:MIN(cap, (NSUInteger)65536)];
+        for (NSUInteger i = 0; i < nPages; i++) {
+            id page = pageAtFn(doc, NSSelectorFromString(@"pageAtIndex:"), i);
+            if (!page) continue;
+            NSString *(*strFn)(id, SEL) = (NSString *(*)(id, SEL))[page methodForSelector:NSSelectorFromString(@"string")];
+            NSString *ptxt = strFn ? strFn(page, NSSelectorFromString(@"string")) : nil;
+            if (ptxt.length > 0) {
+                [buf appendFormat:@"--- Page %lu/%lu ---\n%@\n", (unsigned long)(i + 1), (unsigned long)nPages, ptxt];
+                if (buf.length >= cap) break;
+            }
+        }
+        if (buf.length == 0) return 0;
+        NSString *outStr = (buf.length > cap) ? [buf substringToIndex:cap] : buf;
+        NSData *utf8 = [outStr dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8 || utf8.length == 0) return 0;
+        uint8_t *raw = (uint8_t *)malloc(utf8.length);
+        if (!raw) return 0;
+        memcpy(raw, utf8.bytes, utf8.length);
+        *out_text = raw;
+        return (int32_t)utf8.length;
     }
 }
