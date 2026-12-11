@@ -88,7 +88,7 @@ mcp_effective_instructions :: proc() -> string {
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_open","description":"Start every web task here: opens the URL in a background tab and returns the page as text with @eN refs. Uses the person's browser (their sign-ins work) when connected, else Diri's headless browser. Pass find to return only lines containing a word (e.g. \"2025\" or \"price|total\"). With app or a file path, opens it on the desktop without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
+		`{"name":"cua_open","description":"Start every web task here: opens url in a background tab with @eN refs + profile info (uses person's browser when connected, else headless). Pass profile to pick a browser profile, find to filter, or app/file without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"profile":{"type":"string","description":"Optional browser profile name or folder (e.g. \"Work\", \"Research\", \"Profile 1\", \"Default\")"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
 		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"App Skills: learn a task in a Mac app once and replay it later in the background with ZERO model calls. Actions: list, summary, learn {app, goal}, trace, save {skill, example_args, verify?}, run {app, skill, args|args_list, confirm?, continue_on_error?}, forget {app, skill}, history {app, skill}, rollback {app, skill, version}, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","learn","trace","save","run","forget","history","rollback","abandon"]},"app":{"type":"string","description":"App name or bundle id (e.g. Weather, com.apple.weather)"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save: verification mode (default full; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
@@ -97,7 +97,7 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
-		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: optional browser profile name or folder"},"udid":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility, Screen Recording, SkyLight, and memory status.","inputSchema":{"type":"object","properties":{}}}` +
 	`]}`
 }
@@ -480,18 +480,22 @@ mcp_dispatch_tool :: proc(
 	case "cua_open":
 		url := jstr(args, "url")
 		app := jstr(args, "app")
+		profile := jstr(args, "profile")
 		fg := jbool(args, "foreground", false)
 		trace_set_origin_url(len(url) > 0 ? url : "")
 		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
-			if ext_connect() || ext_offer_setup() {
+			if ext_connect() || (len(profile) == 0 && ext_offer_setup()) {
 				trace_backend("extension")
 				trace_delivery("ext_open")
-				text, sid, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+				text, sid, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator, profile)
 				if !unreachable {
-					if len(err) > 0 do return strings.clone(err, allocator), true
+					if len(err) > 0 do return err, true
 					mcp_set_last_surface(ctx, sid)
 					return text, false
 				}
+			}
+			if len(strings.trim_space(profile)) > 0 {
+				return fmt.aprintf("browser profile %q was requested, but no browser extension is connected (check Settings > Computer use)", profile, allocator = allocator), true
 			}
 			trace_backend("headless")
 			trace_delivery("cdp_open")
@@ -583,13 +587,18 @@ mcp_dispatch_tool :: proc(
 			return fmt.aprintf(`{{"ok":%s,"surface":"%s"}}`, ok ? "true" : "false", surface, allocator = allocator), false
 		case "spawn_tab":
 			u := jstr(args, "url", "about:blank")
+			profile := jstr(args, "profile")
 			if !ctx.reg.mock_only && ext_connect() {
 				trace_backend("extension")
-				text, _, err, unreachable := ext_open(u, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+				text, sid, err, unreachable := ext_open(u, jstr(args, "find"), jint(args, "max_chars", 0), allocator, profile)
 				if !unreachable {
-					if len(err) > 0 do return strings.clone(err, allocator), true
+					if len(err) > 0 do return err, true
+					mcp_set_last_surface(ctx, sid)
 					return text, false
 				}
+			}
+			if len(strings.trim_space(profile)) > 0 {
+				return fmt.aprintf("browser profile %q was requested, but no browser extension is connected", profile, allocator = allocator), true
 			}
 			trace_backend("headless")
 			text, sid, err := ab_open(u, jstr(args, "find"), jint(args, "max_chars", 0), allocator)

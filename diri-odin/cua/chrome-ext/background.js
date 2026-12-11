@@ -993,6 +993,28 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 // Connects whenever the worker starts (browser start, install, or any listener above waking
 // it). An open native port keeps the worker alive with no timers; nothing reconnects on a
 // schedule after the host goes away.
+async function sendHello(p) {
+  const ua = navigator.userAgentData;
+  const brands = ua ? ua.brands.map((b) => b.brand).filter((b) => !/Not.?A.?Brand/i.test(b)) : [];
+  let profile_token = "";
+  let profile_label = "";
+  try {
+    const got = await chrome.storage.local.get(["diri_profile_token", "diri_profile_name"]);
+    profile_token = typeof got.diri_profile_token === "string" ? got.diri_profile_token : "";
+    profile_label = typeof got.diri_profile_name === "string" ? got.diri_profile_name : "";
+    if (!profile_token) {
+      const rand = (globalThis.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+      profile_token = `diri-prof-${rand}`;
+      await chrome.storage.local.set({ diri_profile_token: profile_token });
+    }
+  } catch {}
+  if (port === p) {
+    p.postMessage({ ev: "hello", version: VERSION, brands, profile_token, profile_label });
+  }
+}
+
 function connect() {
   if (port) return;
   try {
@@ -1001,16 +1023,15 @@ function connect() {
     port = null;
     return;
   }
-  port.onMessage.addListener((msg) => {
+  const p = port;
+  p.onMessage.addListener((msg) => {
     if (msg && typeof msg === "object" && msg.op) handle(msg);
   });
-  port.onDisconnect.addListener(() => {
+  p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
-    port = null;
+    if (port === p) port = null;
   });
-  const ua = navigator.userAgentData;
-  const brands = ua ? ua.brands.map((b) => b.brand).filter((b) => !/Not.?A.?Brand/i.test(b)) : [];
-  port.postMessage({ ev: "hello", version: VERSION, brands });
+  sendHello(p);
 }
 
 chrome.runtime.onStartup.addListener(connect);

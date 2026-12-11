@@ -27,14 +27,15 @@ AB_SOCKET_TIMEOUT_MS :: 8000
 AB_DEFAULT_MAX_CHARS :: 6000
 
 Ab_Tab :: struct {
-	surface_id: string,
-	target_id:  string,
-	ws_url:     string,
-	conn:       Cdp_Conn,
-	last_snap:  string, // previous snapshot lines, for diffs
-	last_url:   string,
-	opened:     bool,   // opened by this process; closed at exit
-	ext:        bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
+	surface_id:   string,
+	target_id:    string,
+	ws_url:       string,
+	conn:         Cdp_Conn,
+	last_snap:    string, // previous snapshot lines, for diffs
+	last_url:     string,
+	profile_info: string, // e.g. "Research (Profile 1, Helium)" for extension tabs
+	opened:       bool,   // opened by this process; closed at exit
+	ext:          bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
 }
 
 Agent_Browser :: struct {
@@ -587,10 +588,14 @@ ab_filter_lines :: proc(lines, find: string, allocator := context.temp_allocator
 }
 
 // Header + (filtered, capped) lines. This is the only page text the model sees.
-ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator) -> string {
+ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, max_chars: int, allocator := context.allocator, profile_info := "") -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+	if len(profile_info) > 0 {
+		fmt.sbprintf(&sb, "[%s] %s | %s | profile: %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url, profile_info)
+	} else {
+		fmt.sbprintf(&sb, "[%s] %s | %s\n", surface_id, len(snap.title) > 0 ? snap.title : "(untitled)", snap.url)
+	}
 
 	body, matched, total := ab_filter_lines(snap.lines, find)
 	if len(find) > 0 && matched == 0 {
@@ -661,10 +666,13 @@ ab_remember :: proc(t: ^Ab_Tab, snap: Ab_Snapshot) {
 ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: int, force_full: bool, allocator := context.allocator) -> string {
 	defer ab_remember(t, snap)
 	if force_full || len(t.last_snap) == 0 || t.last_url != snap.url {
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator, t.profile_info)
 	}
 	d, changes := ab_diff_lines(t.last_snap, snap.lines, context.temp_allocator)
 	if changes == 0 {
+		if len(t.profile_info) > 0 {
+			return fmt.aprintf("[%s] no changes | %s | profile: %s\n", t.surface_id, snap.url, t.profile_info, allocator = allocator)
+		}
 		return fmt.aprintf("[%s] no changes | %s\n", t.surface_id, snap.url, allocator = allocator)
 	}
 	if len(find) > 0 {
@@ -673,7 +681,10 @@ ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: 
 	}
 	if len(d) > (max_chars > 0 ? max_chars : AB_DEFAULT_MAX_CHARS) {
 		// A big rewrite reads better as the page itself.
-		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator)
+		return ab_format_snapshot(t.surface_id, snap, find, max_chars, allocator, t.profile_info)
+	}
+	if len(t.profile_info) > 0 {
+		return fmt.aprintf("[%s] changed | %s | %s | profile: %s\n%s", t.surface_id, snap.title, snap.url, t.profile_info, d, allocator = allocator)
 	}
 	return fmt.aprintf("[%s] changed | %s | %s\n%s", t.surface_id, snap.title, snap.url, d, allocator = allocator)
 }
@@ -1114,6 +1125,7 @@ ab_close :: proc(surface_id: string) -> (ok: bool, err: string) {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 		ordered_remove(&g_ab.tabs, i)
 		return true, ""
 	}
@@ -1135,6 +1147,7 @@ ab_shutdown :: proc() {
 		delete(t.ws_url)
 		delete(t.last_snap)
 		delete(t.last_url)
+		delete(t.profile_info)
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
