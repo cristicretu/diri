@@ -204,6 +204,7 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 
 	argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
 	acp_append_argv(&argv, "acp:gemini-cli")
+	if !testing.expect(t, len(argv) == 4, "env, PATH, the program and its flag") do return
 	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
 	testing.expect(t, strings.has_prefix(string(argv[1]), fmt.tprintf("PATH=%s:", dir)), "own dir first on PATH")
 	testing.expect_value(t, string(argv[2]), fmt.tprintf("%s/gemini", dir))

@@ -63,6 +63,46 @@ static int file_fail(void) { return win_errno(GetLastError()); }
 static int sock_fail(void) { return win_errno((DWORD)WSAGetLastError()); }
 int dpx_last_error(void) { return errno; }
 
+#ifdef DIRI_CRASH_TRACE // build_windows.ps1 -Trace
+#include <dbghelp.h>
+static LONG CALLBACK crash_trace(EXCEPTION_POINTERS *e) {
+    DWORD code = e->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_ILLEGAL_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH;
+    static LONG once;
+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    HMODULE m = LoadLibraryW(L"dbghelp.dll");
+    HANDLE p = GetCurrentProcess();
+    __typeof__(&SymInitialize) init = (void *)GetProcAddress(m, "SymInitialize");
+    __typeof__(&SymFromAddr) from = (void *)GetProcAddress(m, "SymFromAddr");
+    __typeof__(&SymGetLineFromAddr64) line = (void *)GetProcAddress(m, "SymGetLineFromAddr64");
+    init(p, NULL, TRUE);
+    fprintf(stderr, "exception 0x%08lx, %s %p\n", code, e->ExceptionRecord->NumberParameters > 1 && e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+            e->ExceptionRecord->NumberParameters > 1 ? (void *)e->ExceptionRecord->ExceptionInformation[1] : NULL);
+    CONTEXT c = *e->ContextRecord;
+    for (int i = 0; i < 40 && c.Rip; i++) {
+        struct { SYMBOL_INFO s; char name[256]; } sym = {.s = {.SizeOfStruct = sizeof(SYMBOL_INFO), .MaxNameLen = 255}};
+        DWORD64 off = 0;
+        DWORD col = 0;
+        IMAGEHLP_LINE64 l = {.SizeOfStruct = sizeof l};
+        bool named = from(p, c.Rip, &off, &sym.s), at = line(p, c.Rip, &col, &l);
+        fprintf(stderr, "  %p %s+0x%llx %s:%lu\n", (void *)c.Rip, named ? sym.s.Name : "?", off, at ? l.FileName : "?", at ? l.LineNumber : 0);
+        DWORD64 base;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+        if (f) {
+            void *data;
+            DWORD64 frame;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &data, &frame, NULL);
+        } else {
+            c.Rip = *(DWORD64 *)c.Rsp;
+            c.Rsp += 8;
+        }
+    }
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+__attribute__((constructor)) static void crash_trace_on(void) { AddVectoredExceptionHandler(1, crash_trace); }
+#endif
+
 // Before main: sockets, and a HOME the rest of the app can use as it does elsewhere.
 __attribute__((constructor)) static void win_setup(void) {
     WSADATA d;

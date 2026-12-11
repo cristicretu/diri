@@ -70,6 +70,12 @@ jobs:
         run: |
           try { Set-DisplayResolution -Width 1440 -Height 900 -Force } catch { "kept the screen's size: $_" }
           python scripts/platform/windows_shots.py build/shots/windows
+      - name: Where it failed
+        if: failure()
+        run: |
+          ./build_windows.ps1 -Trace | Out-Null
+          python scripts/platform/windows_shots.py build/shots/windows-trace
+          Get-ChildItem build/shots/windows-trace/*.log | ForEach-Object { "== $($_.Name)"; Get-Content $_ -TotalCount 80 }
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

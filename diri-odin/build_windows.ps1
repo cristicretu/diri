@@ -1,6 +1,7 @@
 # Builds the Windows app into build\windows\diri-odin.exe. Needs odin (dev-2026-11), LLVM's clang,
-# and the Visual Studio C++ tools with a Windows SDK. -Release optimizes; -Test runs the tests.
-param([switch]$Release, [switch]$Test, [string]$Names = "")
+# and the Visual Studio C++ tools with a Windows SDK. -Release optimizes; -Test runs the tests;
+# -Trace prints where it crashed.
+param([switch]$Release, [switch]$Test, [switch]$Trace, [string]$Names = "")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $out = "build\windows"
@@ -23,6 +24,7 @@ Run "$sdk\rc.exe" /nologo /fo "$out\diri.res" windows\diri.rc
 $stb = Join-Path (odin root) "vendor\stb\src"
 $flags = @("--target=x86_64-pc-windows-msvc", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-missing-braces", "-Wno-missing-field-initializers",
     "-Dstrdup=_strdup", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-DDIRI_VERSION=`"$version`"", "-DDIRI_BUILD_LABEL=`"$label`"")
+if ($Trace) { $flags += @("-g", "-gcodeview", "-DDIRI_CRASH_TRACE") }
 $objs = @()
 foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", "plat\plat_stubs.c", "plat\plat_win32.c", "plat\posix_win32.c", "plat\plat_text_dw.cpp", "plat\plat_d3d.cpp", "daemon_win32.c") {
     $o = "$out\$([IO.Path]::GetFileNameWithoutExtension($f)).obj"
@@ -39,5 +41,6 @@ if ($Test) {
     exit
 }
 $opt = if ($Release) { @("-o:speed", "-define:DIRI_RELEASE=true") } else { @("-o:minimal", "-define:DIRI_RELEASE=false") }
+if ($Trace) { $opt = @("-o:minimal", "-debug", "-define:DIRI_RELEASE=true") }
 Run odin build src @opt "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-odin.exe" "-subsystem:windows" "-resource:$out\diri.res" "-extra-linker-flags:$libs"
 Get-Item "$out\diri-odin.exe" | Format-Table Name, Length
