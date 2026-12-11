@@ -5,6 +5,9 @@
 //! records every byte each attach carries in both directions, so the cost of
 //! a reconnect is read from the wire rather than inferred.
 
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -175,7 +178,7 @@ fn seed_cost(control: &Path, attach: usize) -> SeedCost {
 }
 
 struct Fixture {
-    _temporary: tempfile::TempDir,
+    _temporary: reaper::TestDir,
     control: PathBuf,
     session: Session,
     attaches: usize,
@@ -183,7 +186,7 @@ struct Fixture {
 
 impl Fixture {
     fn spawn(label: &str, program: &str, cols: u16, rows: u16) -> Self {
-        let temporary = tempfile::tempdir().expect("temp");
+        let temporary = reaper::TestDir::new().expect("temp");
         let remote_home = temporary.path().join("remote-home");
         let remote_state = temporary.path().join("remote-state");
         let control = temporary.path().join("control");
@@ -559,7 +562,7 @@ fn holder_socket(session_id: &str) -> PathBuf {
 }
 
 struct Holder {
-    _temporary: tempfile::TempDir,
+    _temporary: reaper::TestDir,
     state_dir: PathBuf,
     launch: diri_proto::remote_pty::LaunchResult,
     marker: PathBuf,
@@ -569,7 +572,7 @@ impl Holder {
     /// `program` may wait for `$MARK` (a path) to change its screen while no
     /// controller is attached.
     fn launch(label: &str, program: &str, cols: u16, rows: u16) -> Self {
-        let temporary = tempfile::tempdir().expect("temp");
+        let temporary = reaper::TestDir::new().expect("temp");
         let state_dir = temporary.path().join("state");
         let marker = temporary.path().join("mark");
         let request = LaunchRequest {

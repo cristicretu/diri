@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
@@ -308,7 +311,7 @@ fn hello(launch: &LaunchResult, acknowledged: Option<u64>, nonce: &str) -> Hello
 
 #[test]
 fn detach_reconnect_preserves_pid_snapshot_and_input() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-e2e"),
@@ -522,7 +525,7 @@ fn detach_reconnect_preserves_pid_snapshot_and_input() {
 
 #[test]
 fn detached_foreground_job_does_not_spin_the_holder() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("foreground-detach"),
@@ -595,7 +598,7 @@ fn detached_foreground_job_does_not_spin_the_holder() {
 
 #[test]
 fn holder_agent_has_a_real_editable_resizable_terminal() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-terminal-capabilities"),
@@ -660,7 +663,7 @@ fn holder_lays_out_emoji_clusters_as_claude_code_measures_them() {
     // The Holder runs the shared parser: `❤️`, a ZWJ family and a flag each
     // take the two columns Bun's stringWidth gives them, as one wide cell
     // carrying the rest of the cluster, in the snapshot a reconnect gets.
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-grapheme-widths"),
@@ -737,7 +740,7 @@ fn holder_lays_out_emoji_clusters_as_claude_code_measures_them() {
 
 #[test]
 fn list_kill_and_gc_complete_the_session_lifecycle() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-gc"),
@@ -813,7 +816,7 @@ fn kill_stops_an_agent_that_pushed_enhanced_keyboard_flags() {
     // Claude Code pushes kitty keyboard flags; the Holder then refuses any
     // controller Hello without enhanced-keyboard-v1. The stop handshake must
     // still be accepted, or the session can never be closed.
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-kitty-stop"),
@@ -867,7 +870,7 @@ fn kill_stops_an_agent_that_pushed_enhanced_keyboard_flags() {
 
 #[test]
 fn killed_session_id_can_launch_a_new_authenticated_incarnation() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let first_request = LaunchRequest {
         session_id: test_session_id("holder-relaunch"),
@@ -933,7 +936,7 @@ fn killed_session_id_can_launch_a_new_authenticated_incarnation() {
 
 #[test]
 fn incompatible_protocol_and_wrong_incarnation_fail_with_structured_errors() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-reject"),
@@ -1001,7 +1004,7 @@ fn explicit_stop_records_real_term_trap_and_forced_exit_facts() {
             },
         ),
     ] {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = reaper::TestDir::new().unwrap();
         let state_dir = temporary.path().join("state");
         let request = LaunchRequest {
             session_id: test_session_id(name),
@@ -1060,7 +1063,7 @@ fn explicit_stop_records_real_term_trap_and_forced_exit_facts() {
 
 #[test]
 fn concurrent_explicit_stops_complete_one_owned_lifecycle() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = reaper::TestDir::new().unwrap();
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("stop-concurrent"),
@@ -1114,7 +1117,7 @@ fn concurrent_explicit_stops_complete_one_owned_lifecycle() {
 
 #[test]
 fn signal_exit_and_holder_failure_are_reported_without_orphaning_the_agent() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-signal-exit"),
@@ -1277,7 +1280,7 @@ fn environment_capture_survives_an_interactive_login_bash() {
         eprintln!("skipping: /bin/bash is unavailable on this host");
         return;
     }
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = EnvironmentCaptureRequest {
         cwd: Some("/".into()),
@@ -1317,7 +1320,7 @@ fn environment_capture_survives_an_interactive_login_bash() {
 
 #[test]
 fn environment_capture_frames_its_payload_and_scrubs_ssh_state() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = EnvironmentCaptureRequest {
         cwd: Some("/".into()),
@@ -1359,7 +1362,7 @@ fn environment_capture_frames_its_payload_and_scrubs_ssh_state() {
 
 #[test]
 fn environment_capture_tolerates_startup_noise_and_bounds_timeout_failures() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let noisy_shell = temporary.path().join("sh");
     std::fs::write(
@@ -1432,7 +1435,7 @@ fn environment_capture_tolerates_startup_noise_and_bounds_timeout_failures() {
 
 #[test]
 fn persistence_witness_is_checked_and_cleaned_over_separate_commands() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let nonce = "0123456789abcdef0123456789abcdef".to_string();
     let started: PersistenceProbeResult = run_json(
@@ -1467,7 +1470,7 @@ fn persistence_witness_is_checked_and_cleaned_over_separate_commands() {
 #[test]
 #[ignore = "requires an already-running transient user supervisor"]
 fn existing_user_supervisor_can_own_one_holder_without_persistent_configuration() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-supervised"),
@@ -1513,7 +1516,7 @@ fn existing_user_supervisor_can_own_one_holder_without_persistent_configuration(
 #[test]
 #[ignore = "release-only local UDS latency gate; run scripts/remote-perf-gate.sh"]
 fn performance_gate_meets_remote_holder_latency_budget() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-performance"),
@@ -1640,7 +1643,7 @@ fn performance_gate_meets_remote_holder_latency_budget() {
 #[test]
 #[ignore = "release acceptance test emits 23 MiB to force slow-attach recovery"]
 fn slow_attach_never_blocks_pty_and_reconnects_from_full_snapshot() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let state_dir = temporary.path().join("state");
     let request = LaunchRequest {
         session_id: test_session_id("holder-slow-attach"),
@@ -1752,7 +1755,7 @@ fn assert_percentile(name: &str, samples: &mut [Duration], percentile: usize, ma
 
 #[test]
 fn bounded_drain_preserves_output_and_grid_before_process_exit() {
-    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let temporary = reaper::TestDir::new_in("/tmp").unwrap();
     let state_dir = temporary.path().join("state");
     let launch: LaunchResult = run_json("launch", &state_dir, Some(&LaunchRequest {
         session_id: test_session_id("exit-tail"), session_token: token(),
@@ -1811,7 +1814,7 @@ fn bounded_drain_preserves_output_and_grid_before_process_exit() {
 #[test]
 #[ignore = "release-only responsiveness under continuous PTY output"]
 fn continuous_output_keeps_controller_responsive() {
-    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let temporary = reaper::TestDir::new_in("/tmp").unwrap();
     let state_dir = temporary.path().join("state");
     let launch: LaunchResult = run_json("launch", &state_dir, Some(&LaunchRequest {
         session_id: test_session_id("loaded-input"), session_token: token(),
@@ -1853,7 +1856,7 @@ fn continuous_output_keeps_controller_responsive() {
 
 #[test]
 fn stopping_during_output_checkpoints_leaves_no_temporary_state() {
-    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let temporary = reaper::TestDir::new_in("/tmp").unwrap();
     let state_dir = temporary.path().join("state");
     for iteration in 0..4 {
         let launch: LaunchResult = run_json(
@@ -1958,7 +1961,7 @@ fn impaired_tcp_preserves_input_history_and_reconnect() {
     }
     for (delay, jitter, loss) in [(0, 0, 0), (70, 15, 2)] {
         netem::configure(delay, jitter, loss);
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = reaper::TestDir::new().unwrap();
         let state_dir = temporary.path().join("state");
         let launch: LaunchResult = run_json("launch", &state_dir, Some(&LaunchRequest {
             session_id: test_session_id("netem-fixture"), session_token: token(),
@@ -2140,7 +2143,7 @@ fn quiet_tty_holder(
 /// 8-9 ms after the write at the median.
 #[test]
 fn unsolicited_output_is_published_on_its_leading_edge() {
-    let temporary = tempfile::tempdir_in("/tmp").expect("temp");
+    let temporary = reaper::TestDir::new_in("/tmp").expect("temp");
     let state_dir = temporary.path().join("state");
     let (mut attach, tty, selector) = quiet_tty_holder(&state_dir, "leading-edge");
     let mut terminal = std::fs::OpenOptions::new()
@@ -2205,7 +2208,7 @@ fn unsolicited_output_is_published_on_its_leading_edge() {
 /// interval (8 ms, so at most 125 publications a second).
 #[test]
 fn continuous_output_stays_capped_at_one_publication_per_interval() {
-    let temporary = tempfile::tempdir_in("/tmp").expect("temp");
+    let temporary = reaper::TestDir::new_in("/tmp").expect("temp");
     let state_dir = temporary.path().join("state");
     let (attach, tty, selector) = quiet_tty_holder(&state_dir, "output-cap");
     // A writer that never pauses for long: one small write about every
@@ -2288,7 +2291,7 @@ fn continuous_output_stays_capped_at_one_publication_per_interval() {
 fn an_erase_waits_for_its_redraw_instead_of_the_leading_edge() {
     const INTERVAL: Duration = Duration::from_millis(8);
     const ATTEMPTS: usize = 10;
-    let temporary = tempfile::tempdir_in("/tmp").expect("temp");
+    let temporary = reaper::TestDir::new_in("/tmp").expect("temp");
     let state_dir = temporary.path().join("state");
     let (mut attach, tty, selector) = quiet_tty_holder(&state_dir, "erase-hold");
     let mut terminal = std::fs::OpenOptions::new()
@@ -2352,7 +2355,7 @@ fn an_erase_waits_for_its_redraw_instead_of_the_leading_edge() {
 #[test]
 fn large_pastes_into_a_busy_program_backpressure_instead_of_failing() {
     const PASTE: usize = 700 * 1024;
-    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let temporary = reaper::TestDir::new_in("/tmp").unwrap();
     let state_dir = temporary.path().join("state");
     let gate = temporary.path().join("gate");
     let received = temporary.path().join("received");
@@ -2439,4 +2442,41 @@ fn large_pastes_into_a_busy_program_backpressure_instead_of_failing() {
             "paste {index} arrived out of order or altered"
         );
     }
+}
+
+#[test]
+fn test_dir_drop_reaps_unterminated_holder() {
+    let holder_pid: libc::pid_t;
+    {
+        let temporary = reaper::TestDir::new().expect("temp");
+        let state_dir = temporary.path().join("state");
+        let request = LaunchRequest {
+            session_id: test_session_id("reaper-drop"),
+            session_token: token(),
+            argv: vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()],
+            cwd: "/".into(),
+            environment: vec![diri_proto::remote_pty::EnvironmentVariable {
+                name: "PATH".into(),
+                value: "/usr/bin:/bin".into(),
+            }],
+            cols: 80,
+            rows: 24,
+            persistence: PersistenceCapability::NonPersistent,
+            keyboard_enhancements: false,
+        };
+        let launch: LaunchResult = run_json("launch", &state_dir, Some(&request));
+        holder_pid = launch.holder_pid as libc::pid_t;
+        // Intentionally drop `temporary` without calling `kill` (simulating a test panic or omission).
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // SAFETY: signal 0 only checks whether `holder_pid` is still alive.
+    while unsafe { libc::kill(holder_pid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: signal 0 only checks whether `holder_pid` is still alive.
+    assert_ne!(
+        unsafe { libc::kill(holder_pid, 0) },
+        0,
+        "TestDir::drop must reap unterminated Holder pid {holder_pid}"
+    );
 }

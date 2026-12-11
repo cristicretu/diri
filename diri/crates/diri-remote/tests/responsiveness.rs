@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +20,7 @@ use diri_proto::{ControlMessage, Method, WIRE_VERSION};
 use serde_json::{Value, json};
 
 struct Fixture {
-    root: tempfile::TempDir,
+    root: reaper::TestDir,
     registry: Arc<Mutex<Registry>>,
     server: Arc<ControlServer>,
     peer: String,
@@ -25,7 +28,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = reaper::TestDir::new_in("/tmp").unwrap();
         let home = root.path().join("home");
         fs::create_dir(&home).unwrap();
         let ssh = root.path().join("ssh");

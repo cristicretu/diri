@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/reaper.rs"]
+mod reaper;
+
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -44,7 +47,7 @@ fn remote_scrollback_does_not_block_input_or_screen_reads() {
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
 
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let home = temporary.path().join("home");
     fs::create_dir(&home).unwrap();
     let manager = Arc::new(
@@ -320,7 +323,7 @@ fn remote_scrollback_does_not_block_input_or_screen_reads() {
 #[test]
 fn engine_collects_remote_usage_without_a_node_or_holder() {
     use diri_proto::remote_pty::{TranscriptUsageDirectory, TranscriptUsageRequest};
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = reaper::TestDir::new().unwrap();
     let root = fs::canonicalize(temporary.path()).unwrap();
     let home = root.join("remote-home");
     let state = root.join("remote-state");
@@ -415,7 +418,7 @@ fn engine_collects_remote_usage_without_a_node_or_holder() {
 
 #[test]
 fn engine_lists_remote_directories_through_the_verified_helper() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir_all(remote_home.join("zeta")).expect("zeta");
@@ -466,7 +469,7 @@ fn engine_lists_remote_directories_through_the_verified_helper() {
 
 #[test]
 fn persistence_probe_closes_the_shared_master_before_independent_checks() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     let argv_log = temporary.path().join("ssh-argv.log");
@@ -517,7 +520,7 @@ fn persistence_probe_closes_the_shared_master_before_independent_checks() {
 
 #[test]
 fn engine_bootstraps_detaches_and_adopts_the_same_remote_process() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -732,7 +735,7 @@ fn engine_bootstraps_detaches_and_adopts_the_same_remote_process() {
 /// because the Holder, not the Engine, owns the emulator.
 #[test]
 fn engine_resets_a_remote_terminal_without_replacing_the_process() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -905,7 +908,7 @@ fn engine_resets_a_remote_terminal_without_replacing_the_process() {
 
 #[test]
 fn launch_response_disconnect_recovers_the_existing_holder_idempotently() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -994,7 +997,7 @@ fn launch_response_disconnect_recovers_the_existing_holder_idempotently() {
 fn bootstrap_refuses_a_symlinked_remote_cache_ancestor() {
     use std::os::unix::fs::symlink;
 
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     let outside = temporary.path().join("outside-cache");
@@ -1025,7 +1028,7 @@ fn bootstrap_refuses_a_symlinked_remote_cache_ancestor() {
 
 #[test]
 fn interrupted_upload_cleans_only_its_nonce_and_is_retryable() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -1073,7 +1076,7 @@ fn interrupted_upload_cleans_only_its_nonce_and_is_retryable() {
 
 #[test]
 fn attach_ssh_disconnect_reconnects_without_replaying_unavailable_input() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -1195,7 +1198,7 @@ fn attach_ssh_disconnect_reconnects_without_replaying_unavailable_input() {
 
 #[test]
 fn engine_terminate_uses_stop_result_after_controller_revocation() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = reaper::TestDir::new().unwrap();
     let remote_home = temporary.path().join("remote-home");
     fs::create_dir(&remote_home).unwrap();
     let manager = Arc::new(
@@ -1273,7 +1276,7 @@ fn engine_terminate_uses_stop_result_after_controller_revocation() {
 /// stopping over its own controller lease.
 #[test]
 fn engine_terminate_stops_through_controller_when_helper_refuses_stop() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = reaper::TestDir::new().unwrap();
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).unwrap();
@@ -1353,7 +1356,7 @@ fn engine_terminate_stops_through_controller_when_helper_refuses_stop() {
 /// over the same SSH protocol channel.
 #[test]
 fn engine_reads_remote_inline_images_from_a_capable_holder() {
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     fs::create_dir(&remote_home).expect("remote home");
@@ -1683,7 +1686,7 @@ fn remote_output_leading_edge_to_engine_attach() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(200);
-    let temporary = tempfile::tempdir_in("/tmp").expect("temp");
+    let temporary = reaper::TestDir::new_in("/tmp").expect("temp");
     let home = temporary.path().join("home");
     fs::create_dir(&home).unwrap();
     let tty_file = temporary.path().join("tty");
@@ -2044,7 +2047,7 @@ fn remote_program_queries_are_answered_once_in_stream_order() {
     ]
     .concat();
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let probe_path = temporary.path().join("probe.bin");
     fs::write(&probe_path, probe).expect("probe");
     // Reads exactly the expected byte count (each read waits up to 2 s, so a
@@ -2102,7 +2105,7 @@ fn a_remote_program_negotiates_kitty_keyboard_flags() {
     let query_replies: &[u8] = b"\x1b[?0u\x1b[?62;22c";
     let shift_enter: &[u8] = b"\x1b[13;2u";
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let script = format!(
         "printf 'ready>'; IFS= read -r go; clear; stty raw -echo min 0 time 20; \
          printf '\\033[?u\\033[c'; dd bs=1 count={} 2>/dev/null | od -An -tx1 | tr -d ' \\n'; \
@@ -2178,7 +2181,7 @@ fn measure_remote_query_round_trips() {
         .ok()
         .and_then(|value| value.parse().ok())
         .map(Duration::from_millis);
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let probe = temporary.path().join("probe.pl");
     fs::write(&probe, QUERY_PROBE).expect("probe");
     let session = spawn_remote_program(
@@ -2426,7 +2429,7 @@ fn remote_repaint_flashes(
     use std::sync::Mutex;
 
     const ROWS: usize = 20;
-    let temporary = tempfile::tempdir_in("/tmp").expect("temp");
+    let temporary = reaper::TestDir::new_in("/tmp").expect("temp");
     let home = temporary.path().join("home");
     fs::create_dir(&home).unwrap();
     let script = temporary.path().join("repaint.pl");
@@ -2704,7 +2707,7 @@ fn insert_path_lists_a_remote_childs_live_cwd_and_old_helpers_stay_local_only() 
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
 
-    let temporary = tempfile::tempdir().expect("temp");
+    let temporary = reaper::TestDir::new().expect("temp");
     let remote_home = temporary.path().join("remote-home");
     let remote_state = temporary.path().join("remote-state");
     let work = temporary.path().join("work");
@@ -2931,6 +2934,12 @@ fn insert_path_lists_a_remote_childs_live_cwd_and_old_helpers_stay_local_only() 
         wait_until("remote exit", Duration::from_secs(5), || {
             registry.lock().unwrap().get(id).unwrap().view().exited
         });
+    }
+    for id in &ids {
+        let _ = registry
+            .lock()
+            .unwrap()
+            .terminate(id, Duration::from_millis(200));
     }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     drop(call);
