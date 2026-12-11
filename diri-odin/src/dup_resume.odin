@@ -158,7 +158,12 @@ dup_pid_info :: proc(pid: i32) -> (ppid: i32, start: i64, ok: bool) {
 @(private = "file")
 dup_pid_exe :: proc(pid: i32, buf: []u8) -> string {
 	n := darwin.proc_pidpath(posix.pid_t(pid), raw_data(buf), u32(len(buf)))
-	return n > 0 ? string(buf[:n]) : ""
+	if n > 0 do return string(buf[:n])
+	// No path once the file is deleted. An update deletes the old app while its daemon still runs,
+	// so use the path the process was started with.
+	args := make([]u8, TERM_ARGS_MAX, context.temp_allocator)
+	exe, _ := term_pid_argv(pid, args, nil)
+	return string(buf[:copy(buf, exe)])
 }
 
 dup_pid_alive :: proc(pid: i32) -> bool {

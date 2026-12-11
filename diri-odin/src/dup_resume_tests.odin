@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/darwin"
@@ -136,6 +137,58 @@ test_dup_scan_live_owners :: proc(t: ^testing.T) {
 	ms := time.duration_milliseconds(time.tick_since(t0)) / 5
 	fmt.printf("dup_scan_live: %.1f ms\n", ms)
 	testing.expect(t, ms < 250, "scan stays a click-time cost")
+}
+
+// An update deletes the old app's file while its daemon still runs: the daemon's agents stay Diri
+// Odin's own, not "another app's".
+@(test)
+test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dup_test_mu) // g_dup_claude_home, g_dup_self_exe
+	defer sync.mutex_unlock(&g_dup_test_mu)
+	dir := dr_dir("deleted")
+	home := fmt.tprintf("%s/claude-home", dir)
+	os.make_directory(home)
+	g_dup_claude_home = home
+	g_dup_self_exe = "diri-fake-daemon"
+	defer {
+		g_dup_claude_home = ""
+		g_dup_self_exe = ""
+	}
+	id := dr_uid(3)
+	fake := fmt.tprintf("%s/diri-fake-daemon", dir)
+	pidf := fmt.tprintf("%s/pids", dir)
+	os.remove(pidf)
+	// A copy of bash, signed again because macOS kills a copied system program. It is orphaned, so nothing but its name ties it to this app.
+	cmd := fmt.tprintf(`cp /bin/bash '%s' && codesign -f -s - '%s' && ('%s' -c '/bin/sh -c "while :; do sleep 1; done" claude --resume %s & echo $$ $! > "%s"; wait' </dev/null >/dev/null 2>&1 &)`, fake, fake, fake, id, pidf)
+	argv := []cstring{"/bin/sh", "-c", strings.clone_to_cstring(cmd, context.temp_allocator), nil}
+	sh, so, se: i32
+	testing.expect(t, diri_proc_spawn_argv(raw_data(argv), nil, &sh, &so, &se) == 0)
+	daemon, agent: i32
+	for _ in 0 ..< 400 {
+		if data, err := os.read_entire_file_from_path(pidf, context.temp_allocator); err == nil && strings.has_suffix(string(data), "\n") {
+			parts := strings.fields(string(data), context.temp_allocator)
+			if len(parts) == 2 {
+				a, _ := strconv.parse_int(parts[0])
+				b, _ := strconv.parse_int(parts[1])
+				daemon, agent = i32(a), i32(b)
+			}
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	code: i32
+	_ = diri_proc_wait_nonblock(sh, &code)
+	if so >= 0 do diri_fd_close(so)
+	if se >= 0 do diri_fd_close(se)
+	defer {
+		dr_kill(agent)
+		dr_kill(daemon)
+	}
+	testing.expect(t, daemon > 0 && agent > 0, "fake daemon started")
+	time.sleep(50 * time.Millisecond)
+	testing.expect_value(t, dup_scan_live(id), Dup_Live{odin_pid = agent})
+	os.remove(fake)
+	testing.expect_value(t, dup_scan_live(id), Dup_Live{odin_pid = agent})
 }
 
 @(private = "file")
