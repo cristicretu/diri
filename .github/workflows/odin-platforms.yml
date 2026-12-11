@@ -69,7 +69,7 @@ jobs:
       - name: Run it and take pictures
         run: |
           try { Set-DisplayResolution -Width 1440 -Height 900 -Force } catch { "kept the screen's size: $_" }
-          python scripts/platform/windows_shots.py build/shots/windows
+          python scripts/platform/windows_shots.py build/shots/windows | Tee-Object build/shots/windows-run.txt; if ($LASTEXITCODE) { exit 1 }
       - name: Where it failed
         if: failure()
         run: |
@@ -83,6 +83,7 @@ jobs:
           path: |
             diri-odin/build/shots/windows
             diri-odin/build/shots/windows-trace
+            diri-odin/build/shots/windows-run.txt
             diri-odin/build/windows/diri-odin.exe
       - name: Tests
         if: ${{ !cancelled() }}
