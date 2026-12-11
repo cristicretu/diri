@@ -2,7 +2,7 @@ package diri
 
 import "core:strings"
 
-foreign import libc_bubble "system:c"
+foreign import libc_bubble { SYSTEM_LIB }
 
 @(private = "file")
 foreign libc_bubble {

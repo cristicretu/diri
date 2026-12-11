@@ -32,8 +32,8 @@ import "core:sync"
 import "core:time"
 import "core:testing"
 
-when ODIN_OS == .Darwin {
-	foreign import handoff_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import handoff_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign handoff_lib {
 		diri_build_uuid       :: proc(out: [^]u8, cap: i32) -> i32 ---

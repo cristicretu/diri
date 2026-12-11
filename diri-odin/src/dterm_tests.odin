@@ -5,7 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 

@@ -1,6 +1,6 @@
 package diri
 
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 

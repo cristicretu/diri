@@ -39,7 +39,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:thread"
 import "core:time"
 import rp "../rproto"
@@ -264,7 +264,7 @@ remote_fd_flags :: proc(fd: posix.FD, nonblock: bool) {
 
 // ── Process spawning (posix_spawn; closes every fd the child was not given) ──
 
-foreign import remote_libc "system:c"
+foreign import remote_libc { SYSTEM_LIB }
 
 @(default_calling_convention = "c")
 foreign remote_libc {

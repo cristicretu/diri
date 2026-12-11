@@ -5,7 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:thread"
 import "core:unicode/utf8"
 

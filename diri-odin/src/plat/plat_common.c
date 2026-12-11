@@ -1,0 +1,1112 @@
+// The Linux and Windows halves share everything that isn't a window, a renderer or a font library:
+// the glyph and image atlases, the event queue, timers, background work, descriptor watches and the
+// off-screen renderer. platform_macos.m is the same list on macOS.
+
+#include "plat.h"
+#include "plat_thread.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "../native_shared.inc.h"
+
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_NO_PSD
+#define STBI_NO_PIC
+#define STBI_NO_PNM
+#define STBI_NO_TGA
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#define STB_IMAGE_RESIZE_STATIC
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "stb_image_resize2.h"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+#define MAX_EVENTS 128
+#define TABLE_BITS 14
+#define TABLE_CAP (1 << TABLE_BITS)
+
+// ── Clock, scale ─────────────────────────────────────────────────────────────
+
+static double g_start_ms;
+static float g_dev_scale = 1.0f, g_zoom = 1.0f, g_zoom_next = 1.0f, g_scale = 1.0f;
+static uint32_t g_serial;
+static void atlas_reset(void);
+
+double plat_now_ms(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+#endif
+}
+
+__attribute__((constructor)) static void start_clock(void) { g_start_ms = plat_now_ms(); }
+
+double diri_os_uptime_ms(void) { return plat_now_ms() - g_start_ms; }
+double diri_os_media_time(void) { return plat_now_ms() / 1000.0; }
+
+static void rescale(void) {
+    float s = g_dev_scale * g_zoom;
+    if (fabsf(s - g_scale) < 0.0001f) return;
+    g_scale = s;
+    atlas_reset(); // glyphs and icons are drawn for one pixel scale
+}
+
+void plat_set_scale(float s) { g_dev_scale = s > 0 ? s : 1.0f; rescale(); }
+float plat_zoom(void) { return g_zoom; }
+float diri_os_pixel_scale(void) { return g_scale; }
+float diri_os_get_ui_zoom(void) { return g_zoom_next; }
+void diri_os_set_ui_zoom(float z) {
+    z = z < 0.5f ? 0.5f : z > 3.0f ? 3.0f : z;
+    if (fabsf(z - g_zoom_next) < 0.001f) return;
+    g_zoom_next = z;
+    diri_os_request_render();
+}
+
+// ── Atlases ──────────────────────────────────────────────────────────────────
+
+typedef struct { uint64_t key; DiriGlyph glyph; bool used; } GlyphEntry;
+typedef struct { int32_t x, y, row_h; } Shelf;
+
+static GlyphEntry g_glyphs[TABLE_CAP];
+static uint32_t g_glyph_count, g_gen = 1;
+static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
+static bool g_gfx;
+
+static bool shelf_put(Shelf *s, int32_t w, int32_t h, int32_t gap) { // false: it started over
+    bool ok = true;
+    if (s->x + w + gap >= PLAT_ATLAS) { s->x = 1; s->y += s->row_h + gap; s->row_h = 0; }
+    if (s->y + h + gap >= PLAT_ATLAS) { *s = (Shelf){1, 1, 0}; ok = false; }
+    return ok;
+}
+
+static void shelf_took(Shelf *s, int32_t w, int32_t h, int32_t gap) {
+    s->x += w + gap;
+    if (h > s->row_h) s->row_h = h;
+}
+
+static void atlas_reset(void) {
+    memset(g_glyphs, 0, sizeof g_glyphs);
+    g_glyph_count = 0;
+    g_shelf = (Shelf){1, 1, 0};
+    g_gen++;
+    if (g_gfx) gfx_upload(0, 0, 0, PLAT_ATLAS, PLAT_ATLAS, NULL);
+}
+
+// The entry for `key`: found (*hit) or free to fill.
+static GlyphEntry *glyph_slot(uint64_t key, bool *hit) {
+    if (g_glyph_count > TABLE_CAP * 3 / 4) atlas_reset();
+    uint32_t i = (uint32_t)((key * 11400714819323198485ULL) >> (64 - TABLE_BITS));
+    for (;; i++) {
+        GlyphEntry *e = &g_glyphs[i & (TABLE_CAP - 1)];
+        *hit = e->used && e->key == key;
+        if (*hit || !e->used) return e;
+    }
+}
+
+static DiriGlyph glyph_fill(uint64_t key, DiriGlyph g) {
+    bool hit;
+    *glyph_slot(key, &hit) = (GlyphEntry){key, g, true};
+    g_glyph_count++;
+    return g;
+}
+
+static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
+    if (!shelf_put(&g_shelf, w, h, 1)) atlas_reset();
+    gfx_upload(0, g_shelf.x, g_shelf.y, w, h, px);
+    DiriGlyph g = {
+        .u0 = (float)g_shelf.x / PLAT_ATLAS, .v0 = (float)g_shelf.y / PLAT_ATLAS,
+        .u1 = (float)(g_shelf.x + w) / PLAT_ATLAS, .v1 = (float)(g_shelf.y + h) / PLAT_ATLAS,
+        .w = (float)w / g_scale, .h = (float)h / g_scale,
+    };
+    shelf_took(&g_shelf, w, h, 1);
+    return g;
+}
+
+static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
+    (void)shelf_put(&g_img_shelf, w, h, 2);
+    gfx_upload(1, g_img_shelf.x, g_img_shelf.y, w, h, rgba);
+    uv[0] = (float)g_img_shelf.x / PLAT_ATLAS;
+    uv[1] = (float)g_img_shelf.y / PLAT_ATLAS;
+    uv[2] = (float)(g_img_shelf.x + w) / PLAT_ATLAS;
+    uv[3] = (float)(g_img_shelf.y + h) / PLAT_ATLAS;
+    shelf_took(&g_img_shelf, w, h, 2);
+}
+
+static DiriGlyph glyph_get(uint32_t face, uint32_t id, float pt, int32_t phase) {
+    uint64_t size_q = (uint64_t)(pt * 8.0f + 0.5f) & 0xFFF;
+    uint64_t key = ((uint64_t)(face & 0xFFF) << 46) | ((uint64_t)(id & 0xFFFFFFF) << 18) | (size_q << 6) | (uint64_t)(phase & 3);
+    bool hit;
+    GlyphEntry *e = glyph_slot(key, &hit);
+    if (hit) return e->glyph;
+    PlatBitmap b = {0};
+    DiriGlyph g = {0};
+    if (txt_raster(face, id, pt, g_scale, phase, &b) && b.w > 0 && b.h > 0 && b.px) {
+        if (b.color) {
+            float uv[4];
+            image_put(b.px, b.w, b.h, uv);
+            // u0 below zero marks a colour glyph: it lives in the image atlas.
+            g = (DiriGlyph){.u0 = -(uv[0] + 1.0f), .v0 = uv[1], .u1 = uv[2], .v1 = uv[3], .w = (float)b.w / g_scale, .h = (float)b.h / g_scale};
+        } else {
+            g = coverage_put(b.px, b.w, b.h);
+        }
+        g.bearing_x = (float)b.left / g_scale;
+        g.bearing_y = (float)b.top / g_scale;
+    }
+    free(b.px);
+    return glyph_fill(key, g);
+}
+
+static bool icon_get(bool logo, int32_t id, float pt, DiriGlyph *out) {
+    if (!out || !g_gfx || pt < 4.0f) return false;
+    uint64_t size_q = (uint64_t)(pt * 8.0f + 0.5f) & 0xFFF;
+    uint64_t key = (1ULL << 62) | (logo ? 1ULL << 61 : 0) | ((uint64_t)(id & 0xFF) << 18) | (size_q << 6);
+    bool hit;
+    GlyphEntry *e = glyph_slot(key, &hit);
+    if (hit) { *out = e->glyph; return true; }
+    int32_t px = (int32_t)ceilf(pt * g_scale);
+    px = px < 8 ? 8 : px > 128 ? 128 : px;
+    uint8_t *cov = malloc((size_t)(px * px));
+    if (!cov) return false;
+    icons_raster(logo, id, px, cov);
+    *out = glyph_fill(key, coverage_put(cov, px, px));
+    free(cov);
+    return true;
+}
+
+bool diri_os_agent_logo(int32_t id, float pt, DiriGlyph *out) { return icon_get(true, id, pt, out); }
+bool diri_os_ui_icon(int32_t id, float pt, DiriGlyph *out) { return icon_get(false, id, pt, out); }
+
+// ── Text ─────────────────────────────────────────────────────────────────────
+// Shaped lines, found again by their bytes, size and style. Widths are asked for from any thread
+// (wrapping, width_warm.odin), glyphs on the main one; one lock covers both.
+
+#define LINE_CAP 8192
+#define SHORT_LINE 128
+
+typedef struct {
+    uint64_t hash;
+    int32_t len, n;    // n: -1 = only the width is known
+    float width;
+    PlatGlyph *glyphs; // n of them
+} Line;
+
+static Line g_lines[LINE_CAP];
+static plat_mutex g_text_mu = PLAT_MUTEX_INIT;
+
+static uint64_t line_hash(const char *s, int32_t len, float pt, int32_t style) {
+    uint64_t h = 14695981039346656037ULL;
+    h = (h ^ (uint64_t)(uint32_t)(pt * 8.0f + 0.5f)) * 1099511628211ULL;
+    h = (h ^ (uint64_t)(uint32_t)style) * 1099511628211ULL;
+    for (int32_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
+    return h ? h : 1;
+}
+
+// Under g_text_mu. The glyphs stay valid until the next call.
+static int32_t line_get(const char *s, int32_t len, float pt, int32_t style, const PlatGlyph **glyphs, float *width) {
+    static PlatGlyph *big;
+    static int32_t big_cap;
+    uint64_t h = line_hash(s, len, pt, style);
+    Line *e = NULL;
+    if (len <= SHORT_LINE) {
+        uint32_t base = (uint32_t)(h ^ (h >> 32));
+        for (uint32_t i = 0; i < 4; i++) {
+            Line *c = &g_lines[(base + i) & (LINE_CAP - 1)];
+            if (c->hash == h && c->len == len) { *glyphs = c->glyphs; *width = c->width; return c->n; }
+            if (!e || (e->hash && !c->hash)) e = c;
+        }
+        if (e->hash) e = &g_lines[(base + (g_serial & 3)) & (LINE_CAP - 1)];
+    }
+    if (big_cap < len * 2 + 16) {
+        big_cap = len * 2 + 64;
+        free(big);
+        big = malloc(sizeof(PlatGlyph) * (size_t)big_cap);
+    }
+    int32_t n = txt_shape(s, len, pt, style, big, big_cap, width);
+    *glyphs = big;
+    if (e) {
+        free(e->glyphs);
+        *e = (Line){h, len, n, *width, malloc(sizeof(PlatGlyph) * (size_t)(n > 0 ? n : 1))};
+        if (n > 0) memcpy(e->glyphs, big, sizeof(PlatGlyph) * (size_t)n);
+        *glyphs = e->glyphs;
+    }
+    return n;
+}
+
+int32_t diri_os_shape_text(const char *s, int32_t len, float pt, int32_t style, DiriShapedGlyph *out, int32_t cap, float *out_width) {
+    if (out_width) *out_width = 0;
+    if (!s || len <= 0) return 0;
+    const PlatGlyph *g;
+    float w = 0;
+    plat_lock(&g_text_mu);
+    int32_t n = line_get(s, len, pt, style, &g, &w);
+    if (out_width) *out_width = w;
+    int32_t count = 0;
+    if (out && cap > 0 && g_gfx) {
+        for (int32_t i = 0; i < n && count < cap; i++) {
+            float px = g[i].x * g_scale, ix = floorf(px); // quarter-pixel steps keep the kerning
+            int32_t phase = (int32_t)floorf((px - ix) * 4.0f + 0.5f);
+            if (phase >= 4) { phase = 0; ix += 1.0f; }
+            DiriGlyph d = glyph_get(g[i].face, g[i].id, pt, phase);
+            if (d.w <= 0 || d.h <= 0) continue;
+            out[count++] = (DiriShapedGlyph){d.u0, d.v0, d.u1, d.v1, ix / g_scale + d.bearing_x, -g[i].y - d.bearing_y, d.w, d.h};
+        }
+    }
+    plat_unlock(&g_text_mu);
+    return count;
+}
+
+bool diri_os_width_warm(const char *s, int32_t len, float pt, int32_t style, bool glyphs) {
+    (void)glyphs;
+    if (!s || len <= 0 || len > SHORT_LINE) return false;
+    const PlatGlyph *g;
+    float w;
+    plat_lock(&g_text_mu);
+    line_get(s, len, pt, style, &g, &w);
+    plat_unlock(&g_text_mu);
+    return true;
+}
+
+float diri_os_line_height(float pt, int32_t style) { return txt_line_height(pt, style); }
+// Shaping here costs microseconds a word, so nothing is drawn ahead or kept on disk.
+void diri_os_glyphs_ahead(void) {}
+int32_t diri_os_widths_load(const char *path) { (void)path; return 0; }
+bool diri_os_widths_save(const char *path, int32_t min_new) { (void)path; (void)min_new; return false; }
+
+// ── Background work and the main queue ───────────────────────────────────────
+
+void diri_bg_temp_prepare(void); // bg_temp.odin
+void *diri_bg_temp_detach(void);
+void diri_bg_temp_release(void *p);
+
+typedef struct Job { DiriVoidFn fn, done; void *ctx, *held; struct Job *next; } Job;
+typedef struct { Job *head, *tail; } Jobs;
+
+static plat_mutex g_job_mu = PLAT_MUTEX_INIT;
+static plat_cond g_job_cv = PLAT_COND_INIT;
+static Jobs g_jobs[2], g_main_jobs; // [1]: low priority
+static int32_t g_workers, g_idle_workers;
+static bool g_window_loop;
+static plat_mutex g_hl_mu = PLAT_MUTEX_INIT;
+static plat_cond g_hl_cv = PLAT_COND_INIT;
+static bool g_hl_woken;
+
+static void wake(void) {
+    if (g_window_loop) { win_wake(); return; }
+    plat_lock(&g_hl_mu);
+    g_hl_woken = true;
+    plat_signal(&g_hl_cv);
+    plat_unlock(&g_hl_mu);
+}
+
+static void jobs_push(Jobs *q, Job *j) {
+    j->next = NULL;
+    if (q->tail) q->tail->next = j;
+    else q->head = j;
+    q->tail = j;
+}
+
+static Job *jobs_pop(Jobs *q) {
+    Job *j = q->head;
+    if (j && !(q->head = j->next)) q->tail = NULL;
+    return j;
+}
+
+static PLAT_THREAD_FN worker(void *arg) {
+    (void)arg;
+    plat_lock(&g_job_mu);
+    for (;;) {
+        Job *j = jobs_pop(&g_jobs[0]);
+        if (!j) j = jobs_pop(&g_jobs[1]);
+        if (!j) {
+            g_idle_workers++;
+            bool signaled = plat_wait(&g_job_cv, &g_job_mu, 10000);
+            g_idle_workers--;
+            if (!signaled && !g_jobs[0].head && !g_jobs[1].head) break;
+            continue;
+        }
+        plat_unlock(&g_job_mu);
+        diri_bg_temp_prepare();
+        j->fn(j->ctx);
+        j->held = diri_bg_temp_detach();
+        if (j->done) {
+            plat_lock(&g_job_mu);
+            jobs_push(&g_main_jobs, j);
+            plat_unlock(&g_job_mu);
+            wake();
+        } else {
+            diri_bg_temp_release(j->held);
+            free(j);
+        }
+        plat_lock(&g_job_mu);
+    }
+    g_workers--;
+    plat_unlock(&g_job_mu);
+    return PLAT_THREAD_END;
+}
+
+static void dispatch(int32_t low, DiriVoidFn fn, DiriVoidFn done, void *ctx) {
+    if (!fn) return;
+    Job *j = calloc(1, sizeof *j);
+    *j = (Job){fn, done, ctx, NULL, NULL};
+    plat_lock(&g_job_mu);
+    jobs_push(&g_jobs[low], j);
+    bool start = g_idle_workers == 0 && g_workers < 32;
+    if (start) g_workers++;
+    else plat_signal(&g_job_cv);
+    plat_unlock(&g_job_mu);
+    if (start) plat_thread(worker, NULL);
+}
+
+void diri_os_dispatch_async_bg(DiriVoidFn fn, DiriVoidFn done, void *ctx) { dispatch(0, fn, done, ctx); }
+void diri_os_dispatch_async_low(DiriVoidFn fn, DiriVoidFn done, void *ctx) { dispatch(1, fn, done, ctx); }
+
+static void run_main_jobs(void) {
+    for (;;) {
+        plat_lock(&g_job_mu);
+        Job *j = jobs_pop(&g_main_jobs);
+        plat_unlock(&g_job_mu);
+        if (!j) return;
+        j->done(j->ctx);
+        diri_bg_temp_release(j->held);
+        free(j);
+    }
+}
+
+// ── Descriptor watches ───────────────────────────────────────────────────────
+// One thread sleeps on the daemon's socket and every terminal's. Terminal output is read there and
+// kept until a frame takes it, so a chatty program never waits for the window.
+
+#define MAX_WATCHES 32
+#define PENDING_CAP (4u << 20)
+
+typedef struct { int32_t fd; bool eof; uint8_t *buf; size_t head, len, cap; } Watch;
+
+static Watch g_watch[MAX_WATCHES];
+static plat_mutex g_watch_mu = PLAT_MUTEX_INIT;
+static int32_t g_watch_wake[2] = {-1, -1};
+static int32_t g_main_fd = -1;
+static bool g_main_armed, g_main_ready, g_term_ready; // under g_watch_mu
+static int32_t g_reading = -1;                        // the fd being read with the lock let go
+static DiriPumpFn g_pump_fn, g_term_pump_fn;
+
+void diri_os_set_pump_fn(DiriPumpFn fn) { g_pump_fn = fn; }
+void diri_os_set_term_pump_fn(DiriPumpFn fn) { g_term_pump_fn = fn; }
+
+static Watch *watch_find(int32_t fd) {
+    for (int i = 0; i < MAX_WATCHES; i++) if (g_watch[i].cap && g_watch[i].fd == fd) return &g_watch[i];
+    return NULL;
+}
+
+static bool watch_append(Watch *w, const uint8_t *p, size_t n) {
+    if (w->head && w->len + n > w->cap) {
+        memmove(w->buf, w->buf + w->head, w->len - w->head);
+        w->len -= w->head;
+        w->head = 0;
+    }
+    if (w->len + n > w->cap) {
+        size_t cap = w->cap * 2;
+        while (cap < w->len + n) cap *= 2;
+        uint8_t *b = realloc(w->buf, cap);
+        if (!b) return false;
+        w->buf = b;
+        w->cap = cap;
+    }
+    memcpy(w->buf + w->len, p, n);
+    w->len += n;
+    return true;
+}
+
+static PLAT_THREAD_FN watch_main(void *arg) {
+    (void)arg;
+    static uint8_t chunk[65536];
+    for (;;) {
+        int32_t fds[MAX_WATCHES + 2], n = 0;
+        uint8_t ready[MAX_WATCHES + 2];
+        plat_lock(&g_watch_mu);
+        fds[n++] = g_watch_wake[0];
+        int32_t main_at = -1;
+        if (g_main_fd >= 0 && g_main_armed) { main_at = n; fds[n++] = g_main_fd; }
+        for (int i = 0; i < MAX_WATCHES; i++)
+            if (g_watch[i].cap && !g_watch[i].eof && g_watch[i].len - g_watch[i].head < PENDING_CAP) fds[n++] = g_watch[i].fd;
+        plat_unlock(&g_watch_mu);
+        if (diri_fd_poll(fds, n, -1, ready) < 0) { diri_sleep_ms(5); continue; }
+        if (ready[0]) diri_fd_read_nonblock(fds[0], chunk, sizeof chunk);
+        bool tell = false;
+        for (int32_t i = 1; i < n; i++) {
+            if (!ready[i]) continue;
+            plat_lock(&g_watch_mu);
+            if (i == main_at) {
+                if (g_main_fd == fds[i]) { g_main_armed = false; g_main_ready = true; tell = true; }
+                plat_unlock(&g_watch_mu);
+                continue;
+            }
+            g_reading = fds[i];
+            plat_unlock(&g_watch_mu);
+            int32_t got = diri_fd_read_nonblock(fds[i], chunk, sizeof chunk);
+            plat_lock(&g_watch_mu);
+            g_reading = -1;
+            Watch *w = watch_find(fds[i]);
+            if (w && got != 0) {
+                if (got < 0 || !watch_append(w, chunk, (size_t)got)) w->eof = true;
+                g_term_ready = true;
+                tell = true;
+            }
+            plat_unlock(&g_watch_mu);
+        }
+        if (tell) wake();
+    }
+    return PLAT_THREAD_END;
+}
+
+static void watch_kick(void) {
+    if (g_watch_wake[0] < 0) {
+        if (!plat_wake_pair(g_watch_wake)) return;
+        plat_thread(watch_main, NULL);
+    }
+    uint8_t b = 1;
+    diri_fd_write_all(g_watch_wake[1], &b, 1);
+}
+
+void diri_os_watch_fd(int32_t fd) {
+    plat_lock(&g_watch_mu);
+    g_main_fd = fd;
+    g_main_armed = fd >= 0;
+    g_main_ready = false;
+    plat_unlock(&g_watch_mu);
+    watch_kick();
+}
+
+void diri_os_fd_watches_rearm(void) {
+    plat_lock(&g_watch_mu);
+    bool kick = g_main_fd >= 0 && !g_main_armed;
+    if (kick) g_main_armed = true;
+    plat_unlock(&g_watch_mu);
+    if (kick) watch_kick();
+}
+
+void diri_os_watch_extra_fd(int32_t fd) {
+    if (fd < 0) return;
+    plat_lock(&g_watch_mu);
+    if (!watch_find(fd)) {
+        for (int i = 0; i < MAX_WATCHES; i++) if (!g_watch[i].cap) {
+            g_watch[i] = (Watch){.fd = fd, .buf = malloc(65536), .cap = 65536};
+            break;
+        }
+    }
+    plat_unlock(&g_watch_mu);
+    watch_kick();
+}
+
+void diri_os_unwatch_extra_fd(int32_t fd) {
+    for (;;) {
+        plat_lock(&g_watch_mu);
+        if (g_reading == fd && fd >= 0) { plat_unlock(&g_watch_mu); diri_sleep_ms(1); continue; } // the caller closes it next
+        Watch *w = watch_find(fd);
+        if (w) { free(w->buf); *w = (Watch){.fd = -1}; }
+        plat_unlock(&g_watch_mu);
+        if (w) watch_kick();
+        return;
+    }
+}
+
+int32_t diri_os_fd_take(int32_t fd, uint8_t *out, int32_t cap) {
+    plat_lock(&g_watch_mu);
+    Watch *w = watch_find(fd);
+    int32_t r = -2;
+    bool kick = false;
+    if (w) {
+        size_t live = w->len - w->head, n = live < (size_t)(cap > 0 ? cap : 0) ? live : (size_t)(cap > 0 ? cap : 0);
+        if (live == 0) {
+            r = w->eof ? -1 : 0;
+            w->head = w->len = 0;
+            if (w->cap > (1u << 20)) { free(w->buf); w->buf = malloc(65536); w->cap = 65536; }
+        } else {
+            memcpy(out, w->buf + w->head, n);
+            w->head += n;
+            r = (int32_t)n;
+            kick = live >= PENDING_CAP && live - n < PENDING_CAP;
+        }
+    }
+    plat_unlock(&g_watch_mu);
+    if (kick) watch_kick();
+    return r;
+}
+
+int32_t diri_os_fd_pending(int32_t fd) {
+    plat_lock(&g_watch_mu);
+    Watch *w = watch_find(fd);
+    int32_t n = w ? (int32_t)(w->len - w->head) : 0;
+    plat_unlock(&g_watch_mu);
+    return n;
+}
+
+bool diri_os_fd_ready(int32_t fd) {
+    plat_lock(&g_watch_mu);
+    Watch *w = watch_find(fd);
+    bool r = w && (w->len > w->head || w->eof);
+    plat_unlock(&g_watch_mu);
+    return r;
+}
+
+int32_t diri_os_fd_watch_pump(int32_t fd) {
+    plat_lock(&g_watch_mu);
+    Watch *w = watch_find(fd);
+    plat_unlock(&g_watch_mu);
+    return w ? 0 : -1;
+}
+
+int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len) { return diri_fd_write_all(fd, buf, len); }
+
+// ── Events and frames ────────────────────────────────────────────────────────
+
+DiriFrameFn g_plat_frame_fn;
+static DiriEvent g_events[MAX_EVENTS];
+static int32_t g_event_count;
+static DiriQuad *g_quads;
+static int32_t g_last_quads;
+static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g_in_frame;
+static double g_last_frame_ms, g_render_at, g_pump_at, g_first_frame_ms = -1;
+static float g_ime[4] = {0, 0, 2, 16};
+static int32_t g_anim_fps = 60, g_cursor;
+static DiriFrameStats g_stats;
+static DiriMetrics g_metrics;
+static DiriVoidFn g_first_cb, g_quit_fn;
+static void *g_first_ctx;
+static int32_t g_wakes_render, g_wakes_after;
+
+void diri_os_request_render(void) {
+    __atomic_store_n(&g_dirty, true, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&g_wakes_render, 1, __ATOMIC_RELAXED);
+    if (!g_window_loop || !plat_is_main_thread()) wake();
+}
+
+void diri_os_request_render_after(double ms) {
+    double at = plat_now_ms() + (ms < 1 ? 1 : ms);
+    if (g_render_at > plat_now_ms() && g_render_at <= at + 0.5) return;
+    g_render_at = at;
+    g_wakes_after++;
+    if (!g_window_loop || !plat_is_main_thread()) wake();
+}
+
+void diri_os_request_term_pump_after(double ms) {
+    double at = plat_now_ms() + (ms < 1 ? 1 : ms);
+    if (g_pump_at > plat_now_ms() && g_pump_at <= at + 0.5) return;
+    g_pump_at = at;
+}
+
+DiriEvent *plat_event(int32_t kind) {
+    g_dirty = true;
+    DiriEvent *last = g_event_count ? &g_events[g_event_count - 1] : NULL;
+    if (last && last->kind == kind && (kind == DIRI_EV_MOUSE_MOVE || kind == DIRI_EV_SCROLL || kind == DIRI_EV_DRAG_UPDATE || kind == DIRI_EV_RESIZE)) return last;
+    if (g_event_count >= MAX_EVENTS) g_event_count = MAX_EVENTS - 1;
+    DiriEvent *e = &g_events[g_event_count++];
+    *e = (DiriEvent){.kind = kind};
+    return e;
+}
+
+void plat_text_event(const char *s, int32_t len) { // long text goes in pieces, never inside a character
+    while (len > 0) {
+        int32_t n = len < 63 ? len : 63;
+        while (n < len && n > 0 && ((uint8_t)s[n] & 0xC0) == 0x80) n--;
+        DiriEvent *e = plat_event(DIRI_EV_TEXT);
+        memcpy(e->text, s, (size_t)n);
+        e->text_len = n;
+        s += n;
+        len -= n;
+    }
+}
+
+static void build_frame(float lw, float lh, float bg[4], int32_t *count) {
+    double now = plat_now_ms();
+    float dt = (float)((now - g_last_frame_ms) / 1000.0);
+    dt = dt < 0 || dt > 0.25f ? 1.0f / 60.0f : dt > 0.08f ? 0.08f : dt;
+    g_last_frame_ms = now;
+    g_serial++;
+    g_dirty = false;
+    DiriEvent events[MAX_EVENTS];
+    int32_t n = g_event_count;
+    memcpy(events, g_events, sizeof(DiriEvent) * (size_t)n);
+    g_event_count = 0;
+    uint32_t gen = g_gen;
+    bool dark = false;
+    g_in_frame = true;
+    g_want_anim = g_plat_frame_fn(events, n, lw, lh, dt, g_quads, PLAT_MAX_QUADS, count, bg, &dark, g_ime);
+    g_in_frame = false;
+    g_dark = dark;
+    // The glyph atlas started over mid-frame: draw once more, not again if one screen overfills it.
+    static bool again;
+    again = g_gen != gen && !again;
+    if (again) g_dirty = true;
+}
+
+bool plat_render(int32_t pw, int32_t ph) {
+    if (!g_plat_frame_fn || !g_quads || pw < 1 || ph < 1) return false;
+    if (g_in_frame) { g_dirty = true; return false; }
+    if (g_zoom != g_zoom_next) { g_zoom = g_zoom_next; rescale(); }
+    double t0 = plat_now_ms(), prev = g_stats.t_start_ms;
+    float lw = (float)pw / g_scale, lh = (float)ph / g_scale;
+    float bg[4] = {0.98f, 0.98f, 0.98f, 1};
+    int32_t count = 0;
+    build_frame(lw, lh, bg, &count);
+    double t1 = plat_now_ms();
+    g_last_quads = count;
+    // The window is opaque: what macOS shows through its glass is this backdrop.
+    float back = g_dark ? 0.08f : 0.94f;
+    float clear[4] = {bg[0] * bg[3] + back * (1 - bg[3]), bg[1] * bg[3] + back * (1 - bg[3]), bg[2] * bg[3] + back * (1 - bg[3]), 1};
+    gfx_frame(g_quads, count, lw, lh, g_scale, clear, pw, ph);
+    double t2 = plat_now_ms();
+    g_stats = (DiriFrameStats){
+        .serial = g_serial, .t_start_ms = t0, .interval_ms = prev > 0 ? (float)(t0 - prev) : 0, .budget_ms = 1000.0f / 60.0f,
+        .cpu_ms = (float)(t2 - t0), .app_ms = (float)(t1 - t0), .encode_ms = (float)(t2 - t1), .display_hz = 60, .quads = (uint32_t)count,
+    };
+    g_metrics.frame_ms = g_stats.cpu_ms;
+    g_metrics.quad_count = (uint32_t)count;
+    g_metrics.atlas_glyphs = g_glyph_count;
+    if (g_first_frame_ms < 0) {
+        g_first_frame_ms = plat_now_ms() - g_start_ms;
+        g_metrics.first_frame_ms = (float)g_first_frame_ms;
+        if (getenv("DIRI_BENCH_STARTUP")) {
+            printf("DIRI_BENCH_STARTUP first_frame_ms=%.2f quads=%d rss_mb=%.1f\n", g_first_frame_ms, count, diri_os_footprint_mb());
+            fflush(stdout);
+            exit(0);
+        }
+        if (g_first_cb) { DiriVoidFn cb = g_first_cb; g_first_cb = NULL; cb(g_first_ctx); }
+    }
+    return true;
+}
+
+bool plat_tick(double *wait_ms) {
+    run_main_jobs();
+    plat_lock(&g_watch_mu);
+    bool main_ready = g_main_ready, term_ready = g_term_ready;
+    g_main_ready = g_term_ready = false;
+    plat_unlock(&g_watch_mu);
+    double now = plat_now_ms();
+    if (g_pump_at && now >= g_pump_at) { g_pump_at = 0; term_ready = true; }
+    // Take what arrived now; draw only if something on screen changed.
+    if (main_ready && (!g_pump_fn || g_pump_fn())) g_dirty = true;
+    if (term_ready && (!g_term_pump_fn || g_term_pump_fn())) g_dirty = true;
+    if (g_render_at && now >= g_render_at) { g_render_at = 0; g_dirty = true; }
+    now = plat_now_ms();
+    bool due = g_dirty;
+    double wait = -1;
+    if (g_want_anim && g_shown) {
+        double left = g_last_frame_ms + 1000.0 / (g_anim_fps > 0 ? g_anim_fps : 60) - now - 0.5;
+        if (g_anim_fps >= 60 || left <= 0) due = true;
+        else wait = left;
+    }
+    if (g_render_at && (wait < 0 || g_render_at - now < wait)) wait = g_render_at - now;
+    if (g_pump_at && (wait < 0 || g_pump_at - now < wait)) wait = g_pump_at - now;
+    if (wait >= 0 && wait < 0.5) wait = 0.5;
+    if (due && !g_shown) { // nobody sees it, but alerts and the badge still come from the frame
+        double left = g_last_frame_ms + 200 - now;
+        if (left > 0) { due = false; if (wait < 0 || left < wait) wait = left; }
+    }
+    if (wait_ms) *wait_ms = due ? 0 : wait;
+    return due;
+}
+
+void diri_os_run(const char *title, int32_t w, int32_t h, DiriFrameFn fn) {
+    g_plat_frame_fn = fn;
+    g_quads = calloc(PLAT_MAX_QUADS, sizeof(DiriQuad));
+    g_window_loop = true;
+    plat_set_main_thread();
+    g_gfx = gfx_init();
+    if (!g_gfx) { fprintf(stderr, "diri: no graphics device\n"); exit(1); }
+    atlas_reset();
+    win_run(title, w, h);
+}
+
+void plat_set_key(bool on) { if (g_key != on) { g_key = on; g_dirty = true; } }
+void plat_set_shown(bool on) { if (g_shown != on) { g_shown = on; g_dirty = true; } }
+void plat_will_quit(void) { if (g_quit_fn) { DiriVoidFn f = g_quit_fn; g_quit_fn = NULL; f(NULL); } }
+const float *plat_ime_rect(void) { return g_ime; }
+int32_t plat_cursor(void) { return g_cursor; }
+bool plat_dark(void) { return g_dark; }
+
+void diri_os_set_will_quit_fn(DiriVoidFn fn) { g_quit_fn = fn; }
+void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx) { g_first_cb = cb; g_first_ctx = ctx; }
+float diri_os_first_frame_ms(void) { return (float)g_first_frame_ms; }
+void diri_os_get_metrics(DiriMetrics *out) { if (out) *out = g_metrics; }
+void diri_os_last_frame_stats(DiriFrameStats *out) { if (out) *out = g_stats; }
+void diri_os_set_anim_fps(int32_t fps) { g_anim_fps = fps < 1 ? 1 : fps; }
+int32_t diri_os_anim_fps(void) { return g_anim_fps; }
+bool diri_os_window_is_key(void) { return g_key; }
+bool diri_os_app_is_active(void) { return g_key; }
+bool diri_os_scroller_overlay(void) { return true; }
+void diri_os_set_cursor(int32_t kind) {
+    if (kind == g_cursor) return;
+    g_cursor = kind;
+    if (g_window_loop) win_set_cursor(kind);
+}
+bool diri_os_system_is_dark(void) { return win_system_dark(); }
+void diri_os_open_url(const char *url) { if (url && url[0]) win_open_url(url); }
+
+// ── Seams: the app's resize handles, so the window gives them their cursor at once ────────────
+
+static float g_seams[16][5];
+static int32_t g_seam_count;
+void diri_os_set_seams(const float *r, int32_t n) {
+    g_seam_count = n < 0 ? 0 : n > 16 ? 16 : n;
+    if (g_seam_count) memcpy(g_seams, r, sizeof(float) * 5 * (size_t)g_seam_count);
+}
+int32_t plat_seam_at(float x, float y) {
+    for (int32_t i = 0; i < g_seam_count; i++) {
+        const float *s = g_seams[i];
+        if (x >= s[0] && x < s[0] + s[2] && y >= s[1] && y < s[1] + s[3]) return s[4] > 0.5f ? 2 : 1;
+    }
+    return 0;
+}
+
+// ── The window's own buttons, and moving it by the toolbar ───────────────────
+
+static float g_cap[4][4];
+static int32_t g_cap_n, g_cap_hover, g_cap_pressed;
+static bool g_drag_asked;
+
+bool plat_windowed(void) { return g_window_loop; }
+
+void diri_os_caption(DiriCaption *out) {
+    *out = (DiriCaption){0};
+    if (!g_window_loop) return;
+    win_caption(out);
+    out->hover = g_cap_hover;
+    out->pressed = g_cap_pressed;
+}
+void diri_os_set_caption_rects(const float *r, int32_t n) {
+    g_cap_n = n < 0 ? 0 : n > 4 ? 4 : n;
+    if (g_cap_n) memcpy(g_cap, r, sizeof(float) * 4 * (size_t)g_cap_n);
+}
+int32_t plat_caption_at(float x, float y) {
+    DiriCaption c;
+    if (!g_cap_n) return 0;
+    win_caption(&c);
+    for (int32_t i = 0; i < g_cap_n && i < c.count; i++)
+        if (x >= g_cap[i][0] && x < g_cap[i][0] + g_cap[i][2] && y >= g_cap[i][1] && y < g_cap[i][1] + g_cap[i][3]) return c.order[i];
+    return 0;
+}
+void plat_caption_state(int32_t hover, int32_t pressed) {
+    if (hover >= 0 && hover != g_cap_hover) { g_cap_hover = hover; g_dirty = true; }
+    if (pressed >= 0 && pressed != g_cap_pressed) { g_cap_pressed = pressed; g_dirty = true; }
+}
+int32_t plat_caption_pressed(void) { return g_cap_pressed; }
+
+void diri_os_begin_titlebar_drag(void) { g_drag_asked = true; }
+bool plat_take_drag(void) { bool r = g_drag_asked; g_drag_asked = false; return r; }
+
+int32_t plat_click_count(float x, float y, double double_ms, float slop) {
+    static double at;
+    static float px, py;
+    static int32_t n;
+    double now = plat_now_ms();
+    n = n && now - at <= double_ms && fabsf(x - px) <= slop && fabsf(y - py) <= slop ? n + 1 : 1;
+    at = now;
+    px = x;
+    py = y;
+    return n;
+}
+
+// ── Off screen: tests, benches and the images in the docs ────────────────────
+
+static bool g_inline_images, g_keep_alpha;
+
+bool diri_os_headless_init(float scale, float zoom) {
+    plat_set_main_thread();
+    if (!g_gfx) g_gfx = gfx_init();
+    if (!g_quads) g_quads = calloc(PLAT_MAX_QUADS, sizeof(DiriQuad));
+    g_inline_images = true;
+    g_zoom = g_zoom_next = zoom > 0 ? zoom : 1;
+    g_dev_scale = scale > 0 ? scale : 2;
+    g_scale = g_dev_scale * g_zoom;
+    atlas_reset();
+    return g_gfx;
+}
+
+void diri_os_headless_images_async(void) { g_inline_images = false; }
+DiriQuad *diri_os_headless_quad_buf(int32_t *cap) { if (cap) *cap = PLAT_MAX_QUADS; return g_quads; }
+void diri_os_headless_frame_tick(void) { g_serial++; }
+void diri_os_headless_keep_alpha(bool on) { g_keep_alpha = on; }
+
+bool diri_os_headless_render_png(const char *path, int32_t n, float lw, float lh, const float *bg) {
+    int32_t w = (int32_t)lroundf(lw * g_scale), h = (int32_t)lroundf(lh * g_scale);
+    uint8_t *px = malloc((size_t)w * (size_t)h * 4);
+    float a = bg[3], back = g_keep_alpha ? 0 : 0.08f; // opaque over a backdrop, as on macOS
+    float clear[4] = {bg[0] * a + back * (1 - a), bg[1] * a + back * (1 - a), bg[2] * a + back * (1 - a), g_keep_alpha ? a : 1};
+    bool ok = px && g_gfx && gfx_read(g_quads, n, lw, lh, g_scale, clear, w, h, px) && stbi_write_png(path, w, h, 4, px, w * 4) != 0;
+    free(px);
+    return ok;
+}
+
+double diri_os_headless_gpu_ms(int32_t n, float lw, float lh, float sx, float sy, float sw, float sh, int32_t reps) {
+    (void)n; (void)lw; (void)lh; (void)sx; (void)sy; (void)sw; (void)sh; (void)reps;
+    return -1;
+}
+double diri_os_headless_frame_gpu_ms(int32_t n, float lw, float lh, const float *bg) { (void)n; (void)lw; (void)lh; (void)bg; return -1; }
+
+static bool hl_wait(double ms) {
+    plat_lock(&g_hl_mu);
+    if (!g_hl_woken) plat_wait(&g_hl_cv, &g_hl_mu, ms < 0 ? 0 : (int32_t)ceil(ms));
+    bool w = g_hl_woken;
+    g_hl_woken = false;
+    plat_unlock(&g_hl_mu);
+    return w;
+}
+
+void diri_os_headless_run_loop(double seconds) {
+    double end = plat_now_ms() + seconds * 1000;
+    do {
+        double wait;
+        plat_tick(&wait);
+        double left = end - plat_now_ms();
+        if (left > 0) hl_wait(wait > 0 && wait < left ? wait : left < 5 ? left : 5);
+    } while (plat_now_ms() < end);
+}
+
+void diri_os_headless_live(bool on, bool occluded, bool key) { (void)on; g_shown = !occluded; g_key = key; }
+bool diri_os_headless_wait(double seconds) { hl_wait(seconds * 1000); return plat_tick(NULL); }
+double diri_os_headless_timer_in_ms(void) { return g_render_at ? fmax(0, g_render_at - plat_now_ms()) : -1; }
+bool diri_os_headless_take_timer(void) { bool had = g_render_at != 0; g_render_at = 0; return had; }
+void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) { if (w4) memset(w4, 0, 16); if (loops) *loops = 0; }
+void diri_os_wake_counts(int32_t *render, int32_t *after) {
+    if (render) *render = g_wakes_render;
+    if (after) *after = g_wakes_after;
+}
+
+uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, int32_t ph) {
+    uint8_t *out = malloc((size_t)pw * (size_t)ph * 4);
+    if (out) stbir_resize_uint8_srgb(px, w, h, 0, out, pw, ph, 0, STBIR_RGBA);
+    return out;
+}
+
+// ── Images ───────────────────────────────────────────────────────────────────
+
+typedef struct { char url[512]; int32_t state; float w, h, uv[4]; uint8_t *px; int32_t pw, ph; } ImageSlot;
+static ImageSlot g_images[64]; // state: 0 free, 1 loading, 2 ready, -1 failed
+
+static uint8_t *file_read(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *b = NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    if (n > 0 && n < (64 << 20) && (b = malloc((size_t)n))) {
+        fseek(f, 0, SEEK_SET);
+        if (fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+    }
+    fclose(f);
+    *len = b ? (size_t)n : 0;
+    return b;
+}
+
+static void image_decode(void *ctx) {
+    ImageSlot *s = ctx;
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (strncmp(s->url, "http://", 7) == 0 || strncmp(s->url, "https://", 8) == 0) {
+        int32_t n = plat_http_get(s->url, &data);
+        len = n > 0 ? (size_t)n : 0;
+    } else {
+        data = file_read(strncmp(s->url, "file://", 7) == 0 ? s->url + 7 : s->url, &len);
+    }
+    if (!data || !len) { free(data); return; }
+    int w = 0, h = 0, c;
+    uint8_t *px = stbi_load_from_memory(data, (int)len, &w, &h, &c, 4);
+    free(data);
+    if (!px) return;
+    s->w = (float)w;
+    s->h = (float)h;
+    float sc = fminf(1, fminf(512.0f / (float)w, 384.0f / (float)h));
+    s->pw = (int32_t)fmaxf(16, roundf((float)w * sc));
+    s->ph = (int32_t)fmaxf(16, roundf((float)h * sc));
+    if (s->pw != w || s->ph != h) {
+        uint8_t *small = plat_resize_rgba(px, w, h, s->pw, s->ph);
+        free(px);
+        px = small;
+    }
+    s->px = px;
+}
+
+static void image_done(void *ctx) {
+    ImageSlot *s = ctx;
+    s->state = s->px ? 2 : -1;
+    if (s->px) image_put(s->px, s->pw, s->ph, s->uv);
+    free(s->px);
+    s->px = NULL;
+    diri_os_request_render();
+}
+
+int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float *v0, float *u1, float *v1) {
+    if (!url || !url[0] || !g_gfx) return -1;
+    ImageSlot *s = NULL;
+    for (int i = 0; i < 64; i++) {
+        if (g_images[i].state && strcmp(g_images[i].url, url) == 0) { s = &g_images[i]; break; }
+        if (!g_images[i].state && !s) s = &g_images[i];
+    }
+    if (!s) return -1;
+    if (!s->state) {
+        if (strlen(url) >= sizeof s->url) return -1;
+        strcpy(s->url, url);
+        s->state = 1;
+        if (g_inline_images) { image_decode(s); image_done(s); }
+        else diri_os_dispatch_async_bg(image_decode, image_done, s);
+    }
+    if (s->state != 2) return s->state == 1 ? 0 : -1;
+    if (w) *w = s->w;
+    if (h) *h = s->h;
+    if (u0) *u0 = s->uv[0];
+    if (v0) *v0 = s->uv[1];
+    if (u1) *u1 = s->uv[2];
+    if (v1) *v1 = s->uv[3];
+    return 1;
+}
+
+// ── Clipboard, dropped and picked files ──────────────────────────────────────
+
+static bool g_private_clip;
+static char *g_private_text;
+
+void plat_clip_private(bool on) { g_private_clip = on; }
+void diri_os_clipboard_use_private(bool on) { g_private_clip = on; free(g_private_text); g_private_text = NULL; }
+
+static char *clip_text(int32_t *len) {
+    if (!g_private_clip && g_window_loop) return win_clip_get(len);
+    *len = g_private_text ? (int32_t)strlen(g_private_text) : 0;
+    return g_private_text ? strdup(g_private_text) : NULL;
+}
+
+void diri_os_clipboard_set(const char *s, int32_t len) {
+    if (!s || len < 0) return;
+    if (!g_private_clip && g_window_loop) { win_clip_set(s, len); return; }
+    free(g_private_text);
+    g_private_text = malloc((size_t)len + 1);
+    memcpy(g_private_text, s, (size_t)len);
+    g_private_text[len] = 0;
+}
+
+int32_t diri_os_clipboard_text_len(void) { int32_t n = 0; free(clip_text(&n)); return n; }
+
+int32_t diri_os_clipboard_get(char *out, int32_t cap) {
+    int32_t n = 0;
+    char *s = clip_text(&n);
+    if (!s || !out || cap <= 1) { free(s); return 0; }
+    if (n >= cap) {
+        n = cap - 1;
+        while (n > 0 && ((uint8_t)s[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(out, s, (size_t)n);
+    out[n] = 0;
+    free(s);
+    return n;
+}
+
+bool diri_os_clipboard_has_content(void) { return diri_os_clipboard_text_len() > 0; }
+
+static int64_t wall_ms(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+
+int32_t diri_os_clipboard_extract_files(const char *dir, char *out, int32_t cap) {
+    if (!out || cap <= 1 || g_private_clip || !g_window_loop) return 0;
+    int32_t n = win_clip_files(out, cap);
+    if (n > 0) return n;
+    int32_t len = 0;
+    const char *ext = "png";
+    uint8_t *img = win_clip_image(&len, &ext);
+    if (!img) return 0;
+    static uint32_t seq;
+    char path[1100], own[1024];
+    if (!dir || !dir[0]) {
+        snprintf(own, sizeof own, "%s/.diri-odin", plat_home());
+        diri_posix_mkdir_0700(own);
+        snprintf(own, sizeof own, "%s/.diri-odin/attachments", plat_home());
+        dir = own;
+    }
+    diri_posix_mkdir_0700(dir);
+    n = snprintf(path, sizeof path, "%s/clip-%lld-%u.%s", dir, (long long)wall_ms(), ++seq, ext);
+    bool ok = n > 0 && n < cap && diri_atomic_write_file(path, img, len) == 0;
+    free(img);
+    if (!ok) return 0;
+    memcpy(out, path, (size_t)n + 1);
+    return n;
+}
+
+static char **g_dropped;
+static int32_t g_dropped_n;
+static DiriDragPayload g_drag;
+static uint32_t g_drag_gen;
+
+void diri_os_clear_dropped_paths(void) {
+    for (int32_t i = 0; i < g_dropped_n; i++) free(g_dropped[i]);
+    free(g_dropped);
+    g_dropped = NULL;
+    g_dropped_n = 0;
+}
+
+void plat_drop_paths(char **paths, int32_t n) {
+    diri_os_clear_dropped_paths();
+    g_dropped = paths;
+    g_dropped_n = n;
+    g_drag = (DiriDragPayload){.items = n};
+    g_drag_gen++;
+}
+
+int32_t diri_os_take_dropped_path(int32_t i, char *out, int32_t cap) {
+    if (i < 0 || i >= g_dropped_n || !out || cap <= 1) return 0;
+    return (int32_t)snprintf(out, (size_t)cap, "%s", g_dropped[i]);
+}
+
+uint32_t diri_os_drag_payload(DiriDragPayload *out) { if (out) *out = g_drag; return g_drag_gen; }
+void diri_os_set_drop_accept(bool on) { (void)on; }
+int32_t diri_os_pick_files(char *out, int32_t cap) { return g_window_loop ? win_pick(false, out, cap) : 0; }
+int32_t diri_os_pick_folder(char *out, int32_t cap) { return g_window_loop ? win_pick(true, out, cap) : 0; }
+
+// ── The window's frame between launches ──────────────────────────────────────
+
+const char *plat_home(void) {
+    const char *h = getenv("HOME");
+#ifdef _WIN32
+    if (!h || !h[0]) h = getenv("USERPROFILE");
+#endif
+    return h ? h : "";
+}
+
+static bool frame_path(char *out, size_t cap) {
+    const char *h = plat_home();
+    return h[0] && snprintf(out, cap, "%s/.diri-odin/window.json", h) < (int)cap;
+}
+
+bool plat_load_frame(DiriScreenRect *r, bool *zoomed, bool *full) {
+    char path[1024];
+    size_t n;
+    if (!frame_path(path, sizeof path)) return false;
+    char *d = (char *)file_read(path, &n);
+    if (!d) return false;
+    char buf[512] = {0};
+    memcpy(buf, d, n < sizeof buf - 1 ? n : sizeof buf - 1);
+    free(d);
+    return diri_parse_window_frame_json(buf, r, zoomed, full);
+}
+
+void plat_save_frame(DiriScreenRect r, bool zoomed, bool full) {
+    char path[1024], dir[1024], buf[256];
+    if (!frame_path(path, sizeof path)) return;
+    snprintf(dir, sizeof dir, "%s/.diri-odin", plat_home());
+    diri_posix_mkdir_0700(dir);
+    int32_t n = diri_format_window_frame_json(r, zoomed, full, buf, sizeof buf);
+    if (n > 0) diri_atomic_write_file(path, (const uint8_t *)buf, n);
+}

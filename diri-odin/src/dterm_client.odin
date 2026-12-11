@@ -13,7 +13,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 
 DTERM_RETRY_S :: f32(0.2)
 DTERM_MAX_FAILS :: 3 // connections refused before any snapshot: the daemon can't run it

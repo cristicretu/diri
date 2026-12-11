@@ -7,8 +7,8 @@ import "core:testing"
 // sidebar toggle shares the header strip with pane controls. These helpers keep pane headers clear
 // of both, for every sidebar side × single/split combination.
 
-when ODIN_OS == .Darwin {
-	foreign import chrome_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import chrome_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign chrome_lib {
 		diri_os_traffic_lights_right :: proc() -> f32 ---

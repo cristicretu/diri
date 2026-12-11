@@ -29,8 +29,8 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/darwin"
-import "core:sys/posix"
+import "../sysport/darwin"
+import "../sysport/posix"
 
 DUP_MAX_VIEWS :: 8
 DUP_MAX_MSGS :: 600            // read-only view: the newest turns kept (each clipped below)
@@ -109,7 +109,7 @@ g_dup_codex_home: string  // tests: where ~/.codex lives
 g_dup_sync_load: bool     // tests: transcript loads run inline
 g_dup_no_start: bool      // tests: an ended conversation isn't started here
 
-foreign import dup_platform "platform_macos.a"
+foreign import dup_platform { PLATFORM_LIB }
 @(default_calling_convention = "c")
 foreign dup_platform {
 	// Sets bits of *fired (1 = `pid` exited, 2 = `path` was written, replaced or removed) and asks

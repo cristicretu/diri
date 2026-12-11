@@ -26,8 +26,8 @@ import "core:time"
 //
 // scripts/symbolicate.sh turns a report into functions and lines.
 
-when ODIN_OS == .Darwin {
-	foreign import crash_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import crash_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign crash_lib {
 		diri_crash_arm           :: proc(dir, kind: cstring) ---

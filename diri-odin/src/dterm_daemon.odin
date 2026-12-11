@@ -28,7 +28,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:thread"
 import "core:time"
 
@@ -105,7 +105,7 @@ g_dterm: Dterm_Service
 // Test hook: argv to run instead of the shell (nil-terminated, static).
 g_dterm_test_argv: []cstring
 
-foreign import dterm_libc "system:c"
+foreign import dterm_libc { SYSTEM_LIB }
 @(default_calling_convention = "c")
 foreign dterm_libc {
 	@(link_name = "sysctlbyname") dterm_sysctlbyname :: proc(name: cstring, oldp: rawptr, oldlenp: ^uint, newp: rawptr, newlen: uint) -> i32 ---

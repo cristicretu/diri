@@ -5,8 +5,8 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/kqueue"
-import "core:sys/posix"
+import "../sysport/kqueue"
+import "../sysport/posix"
 
 // Diri 1.0's schedules move to Odin by themselves: the daemon takes each one over the moment 1.0
 // can no longer run it, that is when 1.0's Engine (whatever answers its daemon.sock) isn't
@@ -61,7 +61,7 @@ D1_Takeover :: struct {
 O_EVTONLY  :: 0x00008000
 O_CLOEXEC_ :: 0x01000000
 
-foreign import d1_libc "system:System"
+foreign import d1_libc { SYSTEM_LIB }
 @(private = "file")
 foreign d1_libc {
 	@(link_name = "open")
@@ -136,7 +136,7 @@ d1_engine_probe :: proc(t: ^D1_Takeover) -> (running: bool, pid: i32) {
 	defer posix.close(fd)
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = c.char(path[i])
-	addr.sun_len = u8(size_of(addr))
+	posix.sockaddr_un_set_len(&addr)
 	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
 		#partial switch posix.errno() {
 		case .ECONNREFUSED, .ENOENT: return false, 0

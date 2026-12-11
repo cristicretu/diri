@@ -2,7 +2,7 @@ package diri
 
 import "core:hash/xxhash"
 
-foreign import libc_wrap "system:c"
+foreign import libc_wrap { SYSTEM_LIB }
 
 @(private = "file")
 foreign libc_wrap {

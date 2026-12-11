@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 
 // Fake `ssh -G`: how this fixture's ~/.ssh/config resolves each target. "forge" and

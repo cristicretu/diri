@@ -24,7 +24,7 @@ package diri
 // or while a run it just claimed has no session yet (that run would be lost).
 
 import "core:fmt"
-import "core:sys/posix"
+import "../sysport/posix"
 
 D1_STOP_GRACE_S  :: 10
 D1_STOP_QUIET_MS :: 15_000

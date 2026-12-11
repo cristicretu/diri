@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -221,8 +221,8 @@ folder_walk :: proc(root: string, idx: ^Folder_Index, max_depth := FOLDER_MAX_DE
 		for {
 			de := posix.readdir(dir)
 			if de == nil do break
-			nl := int(de.d_namelen)
-			name := string((cast([^]u8)&de.d_name[0])[:nl])
+			name := posix.dirent_name(de)
+			nl := len(name)
 			if name == "." || name == ".." do continue
 			if name == ".git" {
 				has_git = true

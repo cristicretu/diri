@@ -3,7 +3,7 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // "Diri Update Dev" (scripts/update_note_dev_app.sh, -define:UPDATE_NOTE_DEV=true): the app with a

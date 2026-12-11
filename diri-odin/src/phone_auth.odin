@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 
 // Who may talk to the phone gateway. Two ways, as in Diri 1.0 and from the same files in the same
 // folder, so a phone paired there stays paired:

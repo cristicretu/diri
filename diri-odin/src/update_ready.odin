@@ -26,8 +26,8 @@ import "core:strings"
 // Restarting never ends agents or terminals: they live in the daemon, which the reopened app hands
 // to the new build in place (daemon_handoff.odin, "hello").
 
-when ODIN_OS == .Darwin {
-	foreign import update_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import update_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign update_lib {
 		diri_os_updater_staged       :: proc(out: [^]u8, cap: i32) -> i32 ---

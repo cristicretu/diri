@@ -22,8 +22,8 @@ import "core:strings"
 //   wave.odin             the wave that carries the last chapter into the app
 // ═════════════════════════════════════════════════════════════════════════════
 
-when ODIN_OS == .Darwin {
-	foreign import welcome_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import welcome_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign welcome_lib { // welcome_bridge.m
 		diri_os_reduce_motion    :: proc() -> bool ---

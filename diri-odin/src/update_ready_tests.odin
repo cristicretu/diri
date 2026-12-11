@@ -2,7 +2,7 @@ package diri
 
 import "core:fmt"
 import "core:os"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 
 @(private = "file")

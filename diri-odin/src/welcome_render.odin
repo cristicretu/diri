@@ -4,7 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // `diri-odin --render-welcome OUT`: headless PNGs of the first run, through the real app_frame.

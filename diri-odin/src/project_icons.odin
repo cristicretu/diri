@@ -21,8 +21,8 @@ import "core:time"
 // is reused until the source changes or it is three days old. The main thread only scans a small
 // table and uploads the PNG to the image atlas once. Local files only: no network fetches.
 
-when ODIN_OS == .Darwin {
-	foreign import project_icon_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import project_icon_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign project_icon_lib {
 		diri_os_image_file_size   :: proc(path: cstring, out_w, out_h: ^i32) -> i32 ---

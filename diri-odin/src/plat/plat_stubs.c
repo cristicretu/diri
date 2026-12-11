@@ -1,0 +1,135 @@
+// What macOS has and these systems don't yet: updates, crash reports, the browser, speech, the
+// welcome's sound and closing wave, Slack's socket, login items, QR codes, badges and system sounds.
+// The app asks HAS_* (platform.odin) and leaves the control out.
+
+#include "plat.h"
+#include <string.h>
+
+#ifndef DIRI_VERSION
+#define DIRI_VERSION "2.0.0"
+#endif
+#ifndef DIRI_BUILD_LABEL
+#define DIRI_BUILD_LABEL "dev"
+#endif
+
+static int32_t put(const char *s, char *out, int32_t cap) {
+    int32_t n = (int32_t)strlen(s);
+    if (!out || cap <= 1) return 0;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, s, (size_t)n);
+    out[n] = 0;
+    return n;
+}
+
+int32_t diri_os_app_version(char *out, int32_t cap) { return put(DIRI_VERSION, out, cap); }
+int32_t diri_os_app_build(char *out, int32_t cap) { return put("0", out, cap); }
+int32_t diri_os_app_build_label(char *out, int32_t cap) { return put(DIRI_BUILD_LABEL, out, cap); }
+int32_t diri_bundle_string(const char *app, const char *key, char *out, int32_t cap) { (void)app; (void)key; return put("", out, cap); }
+int32_t diri_os_main_bundle(char *out, int32_t cap) { return put("", out, cap); }
+bool diri_os_other_copy(const char *id, const char *exe, int32_t action) { (void)id; (void)exe; (void)action; return false; }
+int32_t diri_os_take_open(char *out, int32_t cap) { (void)out; (void)cap; return 0; }
+
+// Updates
+void diri_os_updater_init(void) {}
+bool diri_os_updater_has_sparkle(void) { return false; }
+void diri_os_updater_check_for_updates(void) {}
+void diri_os_updater_menu_check(void) {}
+void diri_os_updater_menu_restart(void) {}
+void diri_os_updater_install_available(void) {}
+void diri_os_updater_install_now(void) {}
+int32_t diri_os_updater_staged(char *out, int32_t cap) { return put("", out, cap); }
+int32_t diri_os_updater_state(char *out, int32_t cap) { put("", out, cap); return 0; }
+bool diri_os_updater_take_about(void) { return false; }
+bool diri_os_updater_take_restart(void) { return false; }
+int32_t diri_os_updater_fetch_appcast(const char *url, char *out, int32_t cap) { (void)url; put("", out, cap); return -1; }
+
+// Crash reports
+void diri_crash_arm(const char *dir, const char *kind) { (void)dir; (void)kind; }
+void diri_crash_arm_signals(void) {}
+int32_t diri_crash_lock(const char *path) { (void)path; return -1; }
+void diri_crash_set_screen(int32_t screen) { (void)screen; }
+int32_t diri_crash_system_symbol(const char *uuid, const char *image, uint64_t off, char *out, int32_t cap) { (void)uuid; (void)image; (void)off; return put("", out, cap); }
+void diri_crash_test(const char *how) { (void)how; }
+void diri_crash_watch_main(double slice) { (void)slice; }
+uint32_t diri_crash_watch_wakes(void) { return 0; }
+
+// The browser
+int32_t diri_os_browser_create(const char *url) { (void)url; return -1; }
+void diri_os_browser_destroy(int32_t s) { (void)s; }
+void diri_os_browser_navigate(int32_t s, const char *url) { (void)s; (void)url; }
+void diri_os_browser_reload(int32_t s) { (void)s; }
+void diri_os_browser_stop(int32_t s) { (void)s; }
+void diri_os_browser_go_back(int32_t s) { (void)s; }
+void diri_os_browser_go_forward(int32_t s) { (void)s; }
+void diri_os_browser_set_frame(int32_t s, float x, float y, float w, float h, bool v) { (void)s; (void)x; (void)y; (void)w; (void)h; (void)v; }
+void diri_os_browser_hide_all(void) {}
+void diri_os_browser_hide_all_except(int32_t a, int32_t b, int32_t c, int32_t d) { (void)a; (void)b; (void)c; (void)d; }
+bool diri_os_browser_get_state(int32_t s, DiriBrowserState *out) { (void)s; (void)out; return false; }
+int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
+int32_t diri_os_favicon_request(int32_t s, const char *key) { (void)s; (void)key; return -1; }
+int32_t diri_os_favicon_poll(int32_t r) { (void)r; return -1; }
+int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) { (void)url; return put("", out, cap); }
+
+// Speech
+void diri_os_tts_speak(const char *s, float r) { (void)s; (void)r; }
+void diri_os_tts_enqueue(const char *s, float r) { (void)s; (void)r; }
+void diri_os_tts_speak_with_voice(const char *s, float r, const char *v) { (void)s; (void)r; (void)v; }
+void diri_os_tts_stop(void) {}
+bool diri_os_tts_is_speaking(void) { return false; }
+bool diri_os_stt_start(void) { return false; }
+void diri_os_stt_stop(void) {}
+bool diri_os_stt_is_listening(void) { return false; }
+float diri_os_stt_audio_level(void) { return 0; }
+int32_t diri_os_stt_poll_transcript(char *out, int32_t cap, bool *fin) { if (fin) *fin = false; return put("", out, cap); }
+int32_t diri_os_stt_last_error(char *out, int32_t cap) { return put("", out, cap); }
+void diri_os_voice_permission_status(bool *mic, bool *speech) { if (mic) *mic = false; if (speech) *speech = false; }
+
+// The welcome's sound and its closing wave, and marks drawn by the window server
+bool diri_os_audio_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
+void diri_os_audio_set_volume(float v) { (void)v; }
+void diri_os_audio_stop(void) {}
+bool diri_os_sfx_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
+void diri_os_wave_prepare(void) {}
+void diri_os_wave_frame(const DiriWaveFrame *f) { (void)f; }
+void diri_os_wave_release(void) {}
+void diri_os_wave_drop(void) {}
+bool diri_os_wave_lost(void) { return true; }
+int32_t diri_os_wave_bytes(void) { return 0; }
+bool diri_os_marks_supported(void) { return false; }
+void diri_os_marks_set(const DiriMark *m, int32_t n) { (void)m; (void)n; }
+void diri_os_marks_test_attach(float w, float h) { (void)w; (void)h; }
+int32_t diri_os_marks_frames(float *r, uint64_t *k, int32_t cap, int32_t *b) { (void)r; (void)k; (void)cap; if (b) *b = 0; return 0; }
+void diri_os_sprites_set(const DiriSprite *s, int32_t n) { (void)s; (void)n; }
+int32_t diri_os_sprites_count(void) { return 0; }
+
+// Slack's socket, login items, the phone's QR code, screen readers, system sounds
+bool diri_slack_socket_start(const char *app, const char *bot) { (void)app; (void)bot; return false; }
+void diri_slack_socket_stop(void) {}
+int32_t diri_slack_socket_poll_event(char *out, int32_t cap) { return put("", out, cap); }
+int32_t diri_slack_socket_status(char *err, int32_t cap) { put("", err, cap); return 0; }
+int32_t diri_os_login_item_status(const char *plist) { (void)plist; return -1; }
+int32_t diri_os_login_item_set(const char *plist, bool on, char *err, int32_t cap) { (void)plist; (void)on; put("", err, cap); return -1; }
+void diri_os_login_items_open_settings(void) {}
+int32_t diri_os_qr_modules(const uint8_t *s, int32_t len, uint8_t *out, int32_t cap) { (void)s; (void)len; (void)out; (void)cap; return 0; }
+void diri_os_announce(const char *text) { (void)text; }
+void diri_os_allow_computer_use(int32_t which) { (void)which; }
+void diri_os_play_sound(const char *name) { (void)name; }
+void diri_os_play_alert_sound(void) {}
+void diri_os_set_dock_badge(int32_t n) { (void)n; }
+void diri_os_popup_edit_menu(float x, float y, int32_t flags) { (void)x; (void)y; (void)flags; }
+
+// Notices work (win_notify); there is no permission to ask for and nothing to take back.
+bool diri_os_notify_setup(bool ask) { (void)ask; return plat_windowed(); }
+void diri_os_notify_post(const char *ident, const char *thread, const char *title, const char *body) { (void)ident; if (plat_windowed()) win_notify(title, body, thread); }
+void diri_os_notify_remove(const char *ident) { (void)ident; }
+void diri_os_notify_request_auth(void) {}
+void diri_os_notify_refresh_status(void) {}
+int32_t diri_os_notify_auth_status(void) { return plat_windowed() ? 2 : -2; } // 2: allowed
+bool diri_os_notify_sound_muted_by_system(void) { return false; }
+void diri_os_open_notification_settings(void) {}
+void diri_os_show_notice(const char *title, const char *body) { if (plat_windowed()) win_notify(title, body, ""); }
+
+// Where macOS puts its own buttons (window_chrome.odin has the numbers for these systems)
+float diri_os_titlebar_center_y(void) { return 26; }
+float diri_os_traffic_lights_right(void) { return 0; }
+float diri_os_window_corner(void) { return 0; }

@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:c"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 
@@ -15,7 +15,7 @@ import "core:time"
 // another thread just opened, and a program holding a copy of a pipe keeps its reader waiting.
 // posix_spawn has neither problem. Same arguments and results.
 
-foreign import proc_libc "system:c"
+foreign import proc_libc { SYSTEM_LIB }
 
 @(default_calling_convention = "c", private = "file")
 foreign proc_libc {
@@ -45,7 +45,7 @@ proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error
 	}
 	argv := make([]cstring, len(desc.command) + 1, context.temp_allocator)
 	for a, i in desc.command do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	env := posix.environ
+	env := posix.process_environ()
 	if desc.env != nil {
 		cenv := make([]cstring, len(desc.env) + 1, context.temp_allocator)
 		for e, i in desc.env do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)

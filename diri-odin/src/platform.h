@@ -289,6 +289,16 @@ float diri_os_get_ui_zoom(void);
 float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
 float diri_os_first_frame_ms(void);
 void diri_os_begin_titlebar_drag(void);
+/* The window's own buttons, where the app draws them (window_chrome.odin). macOS draws its own. */
+typedef struct {
+    int32_t style;     /* 0: the system draws them, 1: Windows, 2: Linux */
+    int32_t count;
+    int32_t order[4];  /* left to right: 1 minimize, 2 maximize, 3 close */
+    int32_t hover, pressed; /* one of those, or 0 */
+    bool left, maximized, active;
+} DiriCaption;
+void diri_os_caption(DiriCaption *out);
+void diri_os_set_caption_rects(const float *xywh, int32_t count); /* in the same order */
 void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx);
 void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
 void diri_os_dispatch_async_low(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);

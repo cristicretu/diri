@@ -12,7 +12,7 @@ import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 REMOTE_HOLD_MS :: 30_000 // how long a look at a host (Settings › Hosts, just added) keeps it connected

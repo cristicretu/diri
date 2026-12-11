@@ -3,7 +3,7 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strconv"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // ── Idle probe: frames and wakeups of an app nobody is touching ──────────────
@@ -48,8 +48,8 @@ idle_thread_cpu_ms :: proc() -> f64 {
 	return f64(ts.tv_sec) * 1000 + f64(ts.tv_nsec) / 1e6
 }
 
-when ODIN_OS == .Darwin {
-	foreign import idle_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import idle_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign idle_lib {
 		diri_os_headless_live        :: proc(on, occluded, key: bool) ---

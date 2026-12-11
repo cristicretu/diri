@@ -9,7 +9,7 @@ package diri
 // Cost: nothing while every client keeps up (one write per line, as before). While one lags,
 // the loop polls every 10 ms to flush it.
 
-import "core:sys/posix"
+import "../sysport/posix"
 
 DAEMON_OUT_MAX :: 64 << 20
 

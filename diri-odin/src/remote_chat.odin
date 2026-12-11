@@ -19,7 +19,7 @@ package diri
 import "core:encoding/json"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 import rp "../rproto"
 

@@ -42,7 +42,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 JOURNAL_FLUSH_MS     :: 200

@@ -52,7 +52,7 @@ Sched_Zone :: struct {
 	user:   rawptr,
 }
 
-foreign import sched_libsys "system:System"
+foreign import sched_libsys { SYSTEM_LIB }
 @(default_calling_convention = "c")
 foreign sched_libsys {
 	@(link_name = "localtime_r")
