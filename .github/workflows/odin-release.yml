@@ -84,6 +84,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    name: linux ${{ matrix.arch }}
     needs: [meta, host]
     strategy:
       fail-fast: false
