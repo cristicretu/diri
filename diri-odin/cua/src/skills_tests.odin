@@ -1,0 +1,285 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+@(private = "file")
+skills_test_dir :: proc(tag: string) -> string {
+	return fmt.tprintf("/tmp/diri-cua-skills-test-%s-%d", tag, os.get_pid())
+}
+
+@(private = "file")
+skills_test_call :: proc(ctx: ^Mcp_Context, tool: string, raw_args: string) -> (payload: string, is_err: bool) {
+	val, perr := json.parse(transmute([]u8)raw_args, allocator = context.temp_allocator)
+	if perr != .None do return "bad test json", true
+	obj := val.(json.Object)
+	payload, is_err = mcp_dispatch_tool(ctx, tool, obj, context.temp_allocator)
+	skills_observe_tool_call(ctx, tool, obj, payload, is_err)
+	return
+}
+
+@(private = "file")
+skills_test_setup :: proc(tag: string, reg: ^Surface_Registry, sm: ^Session_Manager, eng: ^Skill_Engine) -> (ctx: Mcp_Context, root: string) {
+	root = skills_test_dir(tag)
+	skills_rm_rf(root)
+	registry_init(reg, mock_only = true)
+	session_manager_init(sm, enable_overlay = false)
+	skills_init(eng, root)
+
+	nodes := [4]Ui_Node{
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.1, 0.5, 0.08}, label = "Customer", native_id = 1},
+		{role = .Text_Field, flags = {.Enabled, .Editable, .Focusable}, bounds = {0.1, 0.2, 0.5, 0.08}, label = "Amount", native_id = 2},
+		{role = .Button,     flags = {.Enabled, .Focusable},            bounds = {0.1, 0.35, 0.25, 0.08}, label = "Save", native_id = 3},
+		{role = .Static_Text, flags = {.Enabled},                       bounds = {0.1, 0.5, 0.5, 0.08}, label = "Ready", native_id = 4},
+	}
+	registry_add_mock(reg, "mock:inv", .Mock_Surface, "Invoices", "com.example.Invoices", nodes[:])
+	ctx = Mcp_Context{reg = reg, sm = sm, skills = eng}
+	return
+}
+
+@(test)
+test_skills_validation_and_templates :: proc(t: ^testing.T) {
+	testing.expect(t, skills_valid_bundle_id("com.apple.weather"))
+	testing.expect(t, skills_valid_bundle_id("com.example.My_App-2"))
+	testing.expect(t, !skills_valid_bundle_id(""))
+	testing.expect(t, !skills_valid_bundle_id("../etc"))
+	testing.expect(t, !skills_valid_bundle_id("com/evil"))
+
+	testing.expect(t, skills_valid_name("create_invoice"))
+	testing.expect(t, skills_valid_name("a1_b2"))
+	testing.expect(t, !skills_valid_name("CreateInvoice"))
+	testing.expect(t, !skills_valid_name("1abc"))
+	testing.expect(t, !skills_valid_name("bad-name"))
+
+	// Template substitution preserves number/boolean types when whole string is one placeholder.
+	args_v, _ := json.parse(transmute([]u8)string(`{"customer":"Ada","amount":120}`), allocator = context.temp_allocator)
+	args_o := args_v.(json.Object)
+
+	s1 := skills_substitute_value(json.String("Hello {customer} ({{ok}})"), args_o, context.temp_allocator)
+	testing.expect_value(t, s1.(json.String), "Hello Ada ({ok})")
+
+	s2 := skills_substitute_value(json.String("{amount}"), args_o, context.temp_allocator)
+	testing.expect_value(t, s2.(json.Float), json.Float(120))
+
+	// Reject launch-bound keys & foreground requests.
+	params := [1]Skill_Param{{name = "customer", kind = .String}}
+	bad_v, _ := json.parse(transmute([]u8)string(`[{"op":"fill","ref":"1","text":"{customer}"}]`), allocator = context.temp_allocator)
+	_, err := skills_compile_draft(params[:], bad_v.(json.Array), nil, nil, context.temp_allocator)
+	testing.expect(t, strings.contains(err, "only lasts one launch"), "must reject ref in skill")
+
+	fg_v, _ := json.parse(transmute([]u8)string(`[{"op":"click","role":"btn","name":"Save","foreground":true}]`), allocator = context.temp_allocator)
+	_, err2 := skills_compile_draft(nil, fg_v.(json.Array), nil, nil, context.temp_allocator)
+	testing.expect(t, strings.contains(err2, "foreground"), "must reject foreground in skill")
+
+	px_v, _ := json.parse(transmute([]u8)string(`[{"op":"click","x":0.5,"y":0.5}]`), allocator = context.temp_allocator)
+	_, err3 := skills_compile_draft(nil, px_v.(json.Array), nil, nil, context.temp_allocator)
+	testing.expect(t, strings.contains(err3, "raw pixels"), "must reject unmarked pixel click")
+}
+
+@(test)
+test_skills_learn_trace_save_run_batch :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("e2e", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	// 1. Start learning.
+	p, is_err := skills_test_call(&ctx, "cua_skills", `{"action":"learn","app":"com.example.Invoices","goal":"Create an invoice"}`)
+	testing.expect(t, !is_err, p)
+	testing.expect(t, strings.contains(p, `"learning":true`))
+
+	// 2. Observe + act with @refs (just like an agent does).
+	_, is_err = skills_test_call(&ctx, "cua_observe", `{"surface":"mock:inv","mode":"tree"}`)
+	testing.expect(t, !is_err)
+
+	_, is_err = skills_test_call(&ctx, "cua_act", `{"surface":"mock:inv","actions":[{"op":"fill","ref":"1","text":"Ada Lovelace"},{"op":"fill","ref":"2","text":"120"},{"op":"click","ref":"3"}]}`)
+	testing.expect(t, !is_err)
+
+	// 3. Trace should turn @1/@2/@3 into durable role/name selectors + list candidate_params.
+	tr, tr_err := skills_test_call(&ctx, "cua_skills", `{"action":"trace"}`)
+	testing.expect(t, !tr_err, tr)
+	testing.expect(t, strings.contains(tr, `"name":"Customer"`), tr)
+	testing.expect(t, strings.contains(tr, `"name":"Amount"`), tr)
+	testing.expect(t, strings.contains(tr, `"name":"Save"`), tr)
+	testing.expect(t, strings.contains(tr, `"literal":"Ada Lovelace"`), tr)
+	testing.expect(t, !strings.contains(tr, `"ref":`), "trace must drop ephemeral refs")
+
+	// 4. Save with verification replay.
+	save_req := `{
+		"action": "save",
+		"skill": {
+			"name": "create_invoice",
+			"goal": "Create an invoice for a customer and amount",
+			"params": [
+				{"name": "customer", "type": "string", "description": "Customer name"},
+				{"name": "amount", "type": "number", "description": "Total"}
+			],
+			"steps": [
+				{"op": "fill", "role": "input", "name": "Customer", "text": "{customer}", "intent": "Fill customer"},
+				{"op": "fill", "role": "input", "name": "Amount", "text": "{amount}", "intent": "Fill amount"},
+				{"op": "click", "role": "btn", "name": "Save", "intent": "Save invoice"}
+			],
+			"destructive": false
+		},
+		"example_args": {"customer": "Grace Hopper", "amount": 250}
+	}`
+	sp, serr := skills_test_call(&ctx, "cua_skills", save_req)
+	testing.expect(t, !serr, sp)
+	testing.expect(t, strings.contains(sp, `"saved":true`), sp)
+	testing.expect(t, strings.contains(sp, `"status":"verified"`), sp)
+	testing.expect(t, strings.contains(sp, `"version":1`), sp)
+	testing.expect(t, !eng.learning.active, "save exits learn mode")
+	testing.expect_value(t, reg.mocks[0].nodes[0].value, "Grace Hopper")
+	testing.expect_value(t, reg.mocks[0].nodes[1].value, "250")
+
+	// 5. List & summary reflect the saved skill.
+	lp, lerr := skills_test_call(&ctx, "cua_skills", `{"action":"list","app":"Invoices"}`)
+	testing.expect(t, !lerr, lp)
+	testing.expect(t, strings.contains(lp, `"create_invoice"`), lp)
+
+	// 6. Replay with zero model calls — single item.
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"Invoices","skill":"create_invoice","args":{"customer":"Alan Turing","amount":500}}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
+	testing.expect_value(t, reg.mocks[0].nodes[0].value, "Alan Turing")
+	testing.expect_value(t, reg.mocks[0].nodes[1].value, "500")
+
+	// 7. Batch args_list replay.
+	bp, berr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"create_invoice","args_list":[{"customer":"Linus","amount":10},{"customer":"Ken","amount":20}]}`)
+	testing.expect(t, !berr, bp)
+	testing.expect(t, strings.contains(bp, `"ok":true`), bp)
+	testing.expect_value(t, reg.mocks[0].nodes[0].value, "Ken")
+	testing.expect_value(t, reg.mocks[0].nodes[1].value, "20")
+}
+
+@(test)
+test_skills_destructive_repair_history_rollback_forget :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("lifecycle", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	// Old Diri {tool, args} schema compatibility + destructive until_last verification.
+	save_v1 := `{
+		"action": "save",
+		"app": "com.example.Invoices",
+		"skill": {
+			"name": "send_invoice",
+			"goal": "Fill customer and submit",
+			"params": [{"name": "customer", "type": "string"}],
+			"steps": [
+				{"tool": "set_value", "args": {"role": "textfield", "name": "Customer", "value": "{customer}"}, "intent": "Fill customer"},
+				{"tool": "click", "args": {"role": "button", "name": "Save"}, "intent": "Submit invoice"}
+			],
+			"destructive": true
+		},
+		"example_args": {"customer": "Margaret"}
+	}`
+	sp1, err1 := skills_test_call(&ctx, "cua_skills", save_v1)
+	testing.expect(t, !err1, sp1)
+	testing.expect(t, strings.contains(sp1, `"saved":true`), sp1)
+	testing.expect(t, strings.contains(sp1, `"note":"Verified up to, not including, the final step`), sp1)
+
+	// Multi-item destructive batch without confirm: true must fail closed.
+	refused, r_err := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"send_invoice","args_list":[{"customer":"A"},{"customer":"B"}]}`)
+	testing.expect(t, r_err, "destructive batch without confirm must be refused")
+	testing.expect(t, strings.contains(refused, "computer_skill_confirm"), refused)
+
+	// With confirm: true it succeeds.
+	ok_b, b_err := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"send_invoice","confirm":true,"args_list":[{"customer":"A"},{"customer":"B"}]}`)
+	testing.expect(t, !b_err, ok_b)
+	testing.expect(t, strings.contains(ok_b, `"ok":true`), ok_b)
+
+	// Save v2 (unverified with a broken button name), run 3 times -> marked broken with repair payload.
+	save_v2 := `{
+		"action": "save",
+		"app": "com.example.Invoices",
+		"verify": "none",
+		"skill": {
+			"name": "send_invoice",
+			"goal": "Fill customer and submit",
+			"params": [{"name": "customer", "type": "string"}],
+			"steps": [
+				{"op": "fill", "role": "input", "name": "Customer", "text": "{customer}", "intent": "Fill customer"},
+				{"op": "click", "role": "btn", "name": "Nonexistent", "intent": "Click missing button"}
+			],
+			"destructive": false
+		},
+		"example_args": {"customer": "X"}
+	}`
+	sp2, err2 := skills_test_call(&ctx, "cua_skills", save_v2)
+	testing.expect(t, !err2, sp2)
+	testing.expect(t, strings.contains(sp2, `"version":2`), sp2)
+
+	fail_rep := ""
+	for _ in 0 ..< 3 {
+		fr, fe := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"send_invoice","args":{"customer":"X"}}`)
+		testing.expect(t, !fe)
+		fail_rep = fr
+	}
+	testing.expect(t, strings.contains(fail_rep, `"ok":false`), fail_rep)
+	testing.expect(t, strings.contains(fail_rep, `"status":"broken"`), fail_rep)
+	testing.expect(t, strings.contains(fail_rep, `"intent":"Click missing button"`), fail_rep)
+	testing.expect(t, strings.contains(fail_rep, `"saved_skill":`), fail_rep)
+
+	// History shows v1 (archived) + v2 (current) + runs.
+	hp, herr := skills_test_call(&ctx, "cua_skills", `{"action":"history","app":"com.example.Invoices","skill":"send_invoice"}`)
+	testing.expect(t, !herr, hp)
+	testing.expect(t, strings.contains(hp, `"version":1`), hp)
+	testing.expect(t, strings.contains(hp, `"version":2`), hp)
+
+	// Rollback to v1 creates v3 unverified, which now succeeds cleanly -> becomes verified!
+	rbp, rberr := skills_test_call(&ctx, "cua_skills", `{"action":"rollback","app":"com.example.Invoices","skill":"send_invoice","version":1}`)
+	testing.expect(t, !rberr, rbp)
+	testing.expect(t, strings.contains(rbp, `"restored":1,"version":3`), rbp)
+
+	run_v3, rv3_err := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.example.Invoices","skill":"send_invoice","args":{"customer":"Recovered"}}`)
+	testing.expect(t, !rv3_err, run_v3)
+	testing.expect(t, strings.contains(run_v3, `"ok":true`), run_v3)
+	testing.expect(t, strings.contains(run_v3, `"status":"verified"`), run_v3)
+
+	// Forget removes the skill and empties the app list.
+	fp, ferr := skills_test_call(&ctx, "cua_skills", `{"action":"forget","app":"com.example.Invoices","skill":"send_invoice"}`)
+	testing.expect(t, !ferr, fp)
+	testing.expect(t, strings.contains(fp, `"forgotten":"send_invoice"`), fp)
+
+	lp, _ := skills_test_call(&ctx, "cua_skills", `{"action":"list"}`)
+	testing.expect(t, strings.contains(lp, `"apps":[]`), lp)
+}
+
+@(test)
+test_mcp_last_surface_fallback :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("lastsurf", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+	mcp_set_last_surface(&ctx, "mock:inv")
+	// Omitting `surface` falls back to last_surface instead of failing with no_surface.
+	p, err := skills_test_call(&ctx, "cua_act", `{"actions":[{"op":"fill","role":"input","name":"Customer","text":"AutoSurface"}]}`)
+	testing.expect(t, !err, p)
+	testing.expect_value(t, reg.mocks[0].nodes[0].value, "AutoSurface")
+}

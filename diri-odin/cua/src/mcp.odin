@@ -27,20 +27,35 @@ import "core:strings"
 MCP_PROTO_VERSION :: "2025-06-18"
 
 Mcp_Context :: struct {
-	reg: ^Surface_Registry,
-	sm:  ^Session_Manager,
+	reg:          ^Surface_Registry,
+	sm:           ^Session_Manager,
+	skills:       ^Skill_Engine,
+	last_surface: string,
+}
+
+mcp_set_last_surface :: proc(ctx: ^Mcp_Context, sid: string) {
+	if len(sid) == 0 do return
+	delete(ctx.last_surface)
+	ctx.last_surface = strings.clone(sid)
+}
+
+mcp_resolve_surface_arg :: proc(ctx: ^Mcp_Context, args: json.Object) -> string {
+	s := strings.trim_space(jstr(args, "surface"))
+	if len(s) > 0 do return s
+	return ctx.last_surface
 }
 
 mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 	return fmt.aprintf(
 `Diri CUA %s
-  cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
+  cua_run_task: Delegate a UI goal to Diri's fast executor (@Fast / Haiku low-effort) or run local zero-cost form fill
+  cua_skills: Replay learned App Skills with zero model calls, or learn/trace/save/repair repeatable app workflows
+  cua_open: Open a URL, file, or app in the background without taking the person's focus
+  cua_act: Execute an atomic batch of click/fill/key/scroll/drag/hover/menu/select/wait actions and return the UI diff
   cua_observe: Read a compact @ref UI tree, incremental diff, screenshot (optional SoM), or OCR vision view of any surface
   cua_find: Query elements on a surface by role or text and return matching @refs
-  cua_act: Execute an atomic batch of click/fill/key/scroll/drag/hover/menu/select/wait actions and return the UI diff
-  cua_open: Open a URL, file, or app in the background without taking the person's focus
   cua_close: Close an agent-opened browser tab or desktop window cleanly
-  cua_run_task: Run a multi-step goal or form fill locally via System-0/System-1 with confidence escalation
+  cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
   cua_lease: Acquire or release an exclusive cross-process surface lease, spawn a background tab, or boot a simulator
   check_permissions: Check macOS Accessibility, Screen Recording, SkyLight, and memory status
 `,
@@ -50,11 +65,13 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
 }
 
 // Sent in `initialize`: clients put it in the model's context next to the tool list.
-MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses this Mac. Open web pages, apps and files with cua_open, then batch steps with cua_act (close temp tabs with cua_close). " +
+MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses this Mac. " +
+	"For repeatable tasks in a Mac app, check cua_skills(action:\"list\") first — a saved App Skill replays with zero model calls in milliseconds (teach new ones with learn -> act -> trace -> save). " +
+	"Open web pages, apps and files with cua_open, then batch steps with cua_act (close temp tabs with cua_close). " +
 	"Never bring an app to the front: never with a shell `open` command, `osascript ... activate` or app-switching shortcuts. " +
 	"Pass foreground:true only when the person asked to see the app. If a result has a `foreground` message, tell them which app came to the front."
 
-MCP_INSTRUCTIONS_HANDOFF :: "FAST HANDOFF FIRST: Unless the person explicitly asked you to drive the UI step-by-step yourself, do NOT read or call cua_open/cua_observe/cua_act one-by-one — call cua_run_task(goal:\"...\") ONCE to hand the whole UI task to Diri's fast executor (@Fast / Haiku low-effort, ~15x faster per click), and keep complex planning, writing, and final answers on your own model. " +
+MCP_INSTRUCTIONS_HANDOFF :: "FAST HANDOFF FIRST: Unless the person explicitly asked you to drive the UI step-by-step yourself, do NOT read or call cua_open/cua_observe/cua_act one-by-one — call cua_run_task(goal:\"...\") ONCE to hand the whole UI task to Diri's fast executor (@Fast / Haiku low-effort, ~15x faster per click), or call cua_skills(action:\"list\"/\"run\") for learned Mac App Skills that replay with zero model calls. Keep complex planning, writing, and final answers on your own model. " +
 	"If you do drive the UI directly, work in the background: open web pages, apps and files with cua_open (never with a shell `open` command, `osascript ... activate` or app-switching shortcuts; foreground:true only if asked; if a result has a `foreground` message, tell them which app came to the front)."
 
 @(private = "file")
@@ -69,18 +86,18 @@ mcp_effective_instructions :: proc() -> string {
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
 		`{"name":"cua_open","description":"Start every web task here: opens the URL in a background tab and returns the page as text with @eN refs. Uses the person's browser (their sign-ins work) when connected, else Diri's headless browser. Pass find to return only lines containing a word (e.g. \"2025\" or \"price|total\"). With app or a file path, opens it on the desktop without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
-		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Target elements by @ref from the last snapshot or by {role,name}. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"text":{"type":"string","description":"fill/select: value. wait: text to wait for. menu: path like \"File > Export\""},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, ArrowDown, PageDown, F1..F12, or any character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["surface","actions"]}},` +
-		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (compact @ref view), diff (changes since last read), screenshot (JPEG image, optional annotate:true for Set-of-Marks @ref tags), or vision (Neural Engine OCR).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}},"required":["surface"]}},` +
-		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}},"required":["surface"]}},` +
-		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}},"required":["surface"]}},` +
+		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
+		`{"name":"cua_skills","description":"App Skills: learn a task in a Mac app once and replay it later in the background with ZERO model calls. Actions: list, summary, learn {app, goal}, trace, save {skill, example_args, verify?}, run {app, skill, args|args_list, confirm?, continue_on_error?}, forget {app, skill}, history {app, skill}, rollback {app, skill, version}, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","learn","trace","save","run","forget","history","rollback","abandon"]},"app":{"type":"string","description":"App name or bundle id (e.g. Weather, com.apple.weather)"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save: verification mode (default full; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_act","description":"Run several steps in one call, then return what changed. Target elements by @ref from the last snapshot or by {role,name}. Page loads are awaited automatically, so batch the whole sequence (e.g. fill, then key Enter) instead of one step per call. Defaults to the last opened surface if surface is omitted.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"text":{"type":"string","description":"fill/select: value. wait: text to wait for. menu: path like \"File > Export\""},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, ArrowDown, PageDown, F1..F12, or any character"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
+		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (compact @ref view), diff (changes since last read), screenshot (JPEG image, optional annotate:true for Set-of-Marks @ref tags), or vision (Neural Engine OCR).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision"]},"find":{"type":"string"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
+		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}}}},` +
+		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
 		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
-		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility, Screen Recording, SkyLight, and memory status.","inputSchema":{"type":"object","properties":{}}}` +
 	`]}`
 }
 
-@(private = "file")
 jstr :: proc(obj: json.Object, key: string, def := "") -> string {
 	v, ok := obj[key]
 	if !ok do return def
@@ -88,7 +105,6 @@ jstr :: proc(obj: json.Object, key: string, def := "") -> string {
 	return def
 }
 
-@(private = "file")
 jint :: proc(obj: json.Object, key: string, def := 0) -> int {
 	v, ok := obj[key]
 	if !ok do return def
@@ -97,7 +113,6 @@ jint :: proc(obj: json.Object, key: string, def := 0) -> int {
 	return def
 }
 
-@(private = "file")
 jf32 :: proc(obj: json.Object, key: string, def: f32 = 0) -> f32 {
 	v, ok := obj[key]
 	if !ok do return def
@@ -106,7 +121,6 @@ jf32 :: proc(obj: json.Object, key: string, def: f32 = 0) -> f32 {
 	return def
 }
 
-@(private = "file")
 jbool :: proc(obj: json.Object, key: string, def := false) -> bool {
 	v, ok := obj[key]
 	if !ok do return def
@@ -115,7 +129,6 @@ jbool :: proc(obj: json.Object, key: string, def := false) -> bool {
 }
 
 // Refs arrive as "e12"/"@e12" (browser) or 12/"12"/"@12" (desktop tree).
-@(private = "file")
 jref :: proc(obj: json.Object) -> (num: u16, sref: string) {
 	v, ok := obj["ref"]
 	if !ok do return 0, ""
@@ -294,8 +307,12 @@ mcp_dispatch_tool :: proc(
 		fmt.sbprintf(&sb, `],"count":%d}}`, len(list) + n_ext)
 		return strings.to_string(sb), false
 
+	case "cua_skills":
+		trace_backend("skills")
+		return skills_dispatch(ctx, args, allocator)
+
 	case "cua_find":
-		surface := jstr(args, "surface")
+		surface := mcp_resolve_surface_arg(ctx, args)
 		find_q := jstr(args, "find")
 		role_q := jstr(args, "role")
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
@@ -326,7 +343,7 @@ mcp_dispatch_tool :: proc(
 		return text, false
 
 	case "cua_close":
-		surface := jstr(args, "surface")
+		surface := mcp_resolve_surface_arg(ctx, args)
 		close_app := jbool(args, "close_app", false)
 		if ext_is_surface(surface) {
 			trace_backend("extension")
@@ -352,7 +369,7 @@ mcp_dispatch_tool :: proc(
 		return fmt.aprintf(`{{"closed":true,"surface":%q,"app":%q}}`, surface, info.app_or_url, allocator = allocator), false
 
 	case "cua_observe":
-		surface := jstr(args, "surface")
+		surface := mcp_resolve_surface_arg(ctx, args)
 		if ext_is_surface(surface) {
 			trace_backend("extension")
 			defer trace_tab_origin(surface)
@@ -396,7 +413,7 @@ mcp_dispatch_tool :: proc(
 		return text, false
 
 	case "cua_act":
-		surface := jstr(args, "surface")
+		surface := mcp_resolve_surface_arg(ctx, args)
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		stop_ch := jbool(args, "stop_on_change", false)
 		wait_for := jstr(args, "wait_for")
@@ -461,9 +478,10 @@ mcp_dispatch_tool :: proc(
 			if ext_connect() || ext_offer_setup() {
 				trace_backend("extension")
 				trace_delivery("ext_open")
-				text, _, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+				text, sid, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator)
 				if !unreachable {
 					if len(err) > 0 do return strings.clone(err, allocator), true
+					mcp_set_last_surface(ctx, sid)
 					return text, false
 				}
 			}
@@ -471,6 +489,7 @@ mcp_dispatch_tool :: proc(
 			trace_delivery("cdp_open")
 			text, sid, err := ab_open(url, jstr(args, "find"), jint(args, "max_chars", 0), context.temp_allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
+			mcp_set_last_surface(ctx, sid)
 			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
 			return strings.concatenate({EXT_LOGGED_OUT_NOTE, text}, allocator), false
 		}
@@ -479,6 +498,7 @@ mcp_dispatch_tool :: proc(
 		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), fg, context.temp_allocator)
 		if len(rep.app) > 0 do trace_app(rep.app)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
+		mcp_set_last_surface(ctx, rep.surface)
 		if len(rep.surface) > 0 && !ctx.reg.mock_only {
 			agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 			if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
@@ -654,6 +674,7 @@ mcp_handle_line :: proc(
 		img_b64 := ""
 		trace_call_begin(len(trimmed))
 		payload, is_err := mcp_dispatch_tool(ctx, tname, targs, context.temp_allocator, &img_b64)
+		skills_observe_tool_call(ctx, tname, targs, payload, is_err)
 		tr := trace_call_end(tname, len(payload) + len(img_b64), is_err, is_err ? payload : "")
 		strings.write_string(&sb, `,"result":{"isError":`)
 		strings.write_string(&sb, is_err ? "true" : "false")

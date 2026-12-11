@@ -1005,3 +1005,90 @@ int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
         return (int32_t)strlen(out);
     }
 }
+
+static bool fill_bundle_info_from_url(NSURL *bundle_url, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (!bundle_url) return false;
+    NSBundle *b = [NSBundle bundleWithURL:bundle_url];
+    if (!b) return false;
+    NSString *bid = b.bundleIdentifier ?: @"";
+    if (bid.length == 0) return false;
+    NSDictionary *info = b.infoDictionary;
+    NSString *nm = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: [[bundle_url lastPathComponent] stringByDeletingPathExtension] ?: bid;
+    NSString *ver = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"";
+    if (bundle_id && bid_cap > 0) strlcpy(bundle_id, bid.UTF8String ?: "", (size_t)bid_cap);
+    if (name && name_cap > 0) strlcpy(name, nm.UTF8String ?: "", (size_t)name_cap);
+    if (version && ver_cap > 0) strlcpy(version, ver.UTF8String ?: "", (size_t)ver_cap);
+    return true;
+}
+
+bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (bundle_id && bid_cap > 0) bundle_id[0] = 0;
+    if (name && name_cap > 0) name[0] = 0;
+    if (version && ver_cap > 0) version[0] = 0;
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return false;
+        if (fill_bundle_info_from_url(app.bundleURL, bundle_id, bid_cap, name, name_cap, version, ver_cap)) {
+            if (name && name_cap > 0 && name[0] == 0 && app.localizedName) {
+                strlcpy(name, app.localizedName.UTF8String ?: "", (size_t)name_cap);
+            }
+            return true;
+        }
+        if (app.bundleIdentifier.length > 0) {
+            if (bundle_id && bid_cap > 0) strlcpy(bundle_id, app.bundleIdentifier.UTF8String ?: "", (size_t)bid_cap);
+            if (name && name_cap > 0) strlcpy(name, (app.localizedName ?: app.bundleIdentifier).UTF8String ?: "", (size_t)name_cap);
+            return true;
+        }
+        return false;
+    }
+}
+
+bool cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (bundle_id && bid_cap > 0) bundle_id[0] = 0;
+    if (name && name_cap > 0) name[0] = 0;
+    if (version && ver_cap > 0) version[0] = 0;
+    if (!query || !query[0]) return false;
+    @autoreleasepool {
+        NSString *q = [NSString stringWithUTF8String:query];
+        if (!q || q.length == 0) return false;
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        NSURL *url = nil;
+        if ([q hasPrefix:@"/"] || [q hasSuffix:@".app"]) {
+            url = [NSURL fileURLWithPath:q];
+        } else {
+            url = [ws URLForApplicationWithBundleIdentifier:q];
+            if (!url) {
+                NSString *with_ext = [q hasSuffix:@".app"] ? q : [q stringByAppendingString:@".app"];
+                NSArray<NSString *> *dirs = @[
+                    @"/Applications",
+                    @"/System/Applications",
+                    @"/System/Applications/Utilities",
+                    [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]
+                ];
+                NSFileManager *fm = [NSFileManager defaultManager];
+                for (NSString *dir in dirs) {
+                    NSString *cand = [dir stringByAppendingPathComponent:with_ext];
+                    if ([fm fileExistsAtPath:cand]) {
+                        url = [NSURL fileURLWithPath:cand];
+                        break;
+                    }
+                    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+                    for (NSString *item in items) {
+                        if (![item hasSuffix:@".app"]) continue;
+                        NSString *stem = [item stringByDeletingPathExtension];
+                        if ([stem caseInsensitiveCompare:q] == NSOrderedSame) {
+                            url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:item]];
+                            break;
+                        }
+                    }
+                    if (url) break;
+                }
+            }
+        }
+        if (url && fill_bundle_info_from_url(url, bundle_id, bid_cap, name, name_cap, version, ver_cap)) {
+            return true;
+        }
+        return false;
+    }
+}

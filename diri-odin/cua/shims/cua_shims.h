@@ -238,6 +238,8 @@ bool          cua_hal_activate_pid(int32_t pid);
 CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate);
 bool          cua_hal_app_is_active(int32_t pid);
 int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
+bool          cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
+bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 
 // ── iOS Simulator HAL (Headless CoreSimulator / simctl + Vision OCR) ─────────
 
