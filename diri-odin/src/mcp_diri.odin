@@ -1055,6 +1055,10 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	}
 	should_wait := json_obj_bool(args, "wait", false)
 	timeout_s := json_obj_f32(args, "timeout_s", 180.0)
+	req_effort := strings.to_lower(strings.trim_space(json_obj_str(args, "effort", "")), context.temp_allocator)
+	if len(req_effort) == 0 && target_spec.effort == .Low {
+		req_effort = "low"
+	}
 
 	// Look up sender model for iMessage-style reply attribution
 	sender_model := ""
@@ -1103,6 +1107,10 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	json_write_str(&op_sb, preview)
 	strings.write_string(&op_sb, ",\"split\":")
 	json_write_str(&op_sb, split_dir)
+	if len(req_effort) > 0 {
+		strings.write_string(&op_sb, ",\"effort\":")
+		json_write_str(&op_sb, req_effort)
+	}
 	strings.write_byte(&op_sb, '}')
 
 	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 450, context.temp_allocator)
@@ -2186,7 +2194,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean","description":"Close it even while it runs."}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show a session, or a new one, in a pane beside the current one.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string","description":"Existing session to show."},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"],"description":"New session to open without session_id."},"model_id":{"type":"string","description":"For the new session."},"cwd":{"type":"string","description":"For the new session."},"prompt":{"type":"string","description":"For the new session."}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string","description":"Model ID or @alias for this turn."},"post_to_parent":{"type":"boolean","description":"Post the reply into the parent chat."},"reply_to_preview":{"type":"string","description":"Short quote shown above the reply."}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model (@Claude, @Opus, @Codex, @Astra, @Gemini, @Neon): opens a child session, posts its reply in the parent chat, and can wait for it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Agent or model, e.g. @Codex."},"prompt":{"type":"string"},"parent_session_id":{"type":"string","description":"Default: the calling session."},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean","description":"Wait and return the reply."},"timeout_s":{"type":"number","description":"With wait (default 180)."}},"required":["agent","prompt"]}},` +
+		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session, posts its reply in the parent chat, and can wait for it. Use @Fast for quick UI clicking/browsing subtasks.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Agent or model, e.g. @Fast, @Haiku, @Codex."},"prompt":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high"],"description":"Optional reasoning effort (default: low for @Fast)."},"parent_session_id":{"type":"string","description":"Default: the calling session."},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean","description":"Wait and return the reply."},"timeout_s":{"type":"number","description":"With wait (default 180)."}},"required":["agent","prompt"]}},` +
 		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
 		`{"name":"diri_whoami","description":"The calling session: its ID, parent and children.","inputSchema":{"type":"object","properties":{}}},` +

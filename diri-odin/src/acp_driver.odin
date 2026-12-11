@@ -285,11 +285,13 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
 		strings.write_string(&sb, "}")
 		agent_lbl := r.provider == .Gemini ? "Gemini" : "Agent"
-		cua_pairs := [4][2]string{
+		fast_exec := model_is_fast_executor(len(r.set_model) > 0 ? r.set_model : r.agent)
+		cua_pairs := [5][2]string{
 			{"DIRI_SESSION_ID", thread_id},
 			{"DIRI_SOCKET", r.mcp_sock},
 			{"DIRI_CUA_AGENT", agent_lbl},
 			{"DIRI_CUA_LABEL", agent_lbl},
+			{"DIRI_CUA_FAST_WORKER", fast_exec ? "1" : ""},
 		}
 		for cp in cua_pairs {
 			if len(cp[1]) == 0 do continue

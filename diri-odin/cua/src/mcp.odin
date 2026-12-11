@@ -54,6 +54,17 @@ MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses 
 	"Never bring an app to the front: never with a shell `open` command, `osascript ... activate` or app-switching shortcuts. " +
 	"Pass foreground:true only when the person asked to see the app. If a result has a `foreground` message, tell them which app came to the front."
 
+MCP_INSTRUCTIONS_HANDOFF :: MCP_INSTRUCTIONS +
+	" For multi-step UI clicking, browsing, or lookups, delegate execution to the fastest model via `diri_tag_agent(agent:\"@Fast\", wait:true)` (or your fastest subagent like Haiku/Flash) unless the person asked you to do it directly; keep complex writing, planning, and decisions on your own model."
+
+@(private = "file")
+mcp_effective_instructions :: proc() -> string {
+	if os.get_env("DIRI_CUA_FAST_WORKER", context.temp_allocator) == "1" {
+		return MCP_INSTRUCTIONS
+	}
+	return MCP_INSTRUCTIONS_HANDOFF
+}
+
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
@@ -603,7 +614,7 @@ mcp_handle_line :: proc(
 			`,"result":{{"protocolVersion":"%s","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"diri-cua","version":"%s"}},"instructions":`,
 			MCP_PROTO_VERSION, DIRI_CUA_VERSION,
 		)
-		write_json_string(&sb, MCP_INSTRUCTIONS)
+		write_json_string(&sb, mcp_effective_instructions())
 		strings.write_string(&sb, `}}`)
 	case "ping":
 		strings.write_string(&sb, `,"result":{}}`)
