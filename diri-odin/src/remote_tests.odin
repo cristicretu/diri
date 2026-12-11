@@ -697,6 +697,8 @@ test_remote_fg_report_and_clone_lookup :: proc(t: ^testing.T) {
 
 @(test)
 test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps g_remote, which other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	saved := g_remote
@@ -746,6 +748,8 @@ test_settings_hosts_nav_position :: proc(t: ^testing.T) {
 
 @(test)
 test_settings_hosts_remove_confirms_live_sessions :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps g_remote, which other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	saved, saved_set := g_remote, g_rset

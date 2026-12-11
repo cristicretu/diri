@@ -339,6 +339,8 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 		storm_destroy(&f)
 	}
 
+	sync.mutex_lock(&g_dterm_test_mu) // swaps g_remote, which other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_remote
 	defer g_remote = saved
 	g_remote = {no_persist = true, booted = true}

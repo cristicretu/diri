@@ -4,6 +4,7 @@ import "core:os"
 
 import "base:runtime"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -216,6 +217,8 @@ remote_reset :: proc() {
 
 @(test)
 test_term_end_remote_endings_and_launch_reconcile :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps g_remote, which other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	context.allocator = runtime.heap_allocator()
 	saved := g_remote
 	defer g_remote = saved
