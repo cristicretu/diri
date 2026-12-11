@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(root, 'dist');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-const pages = new Map(await Promise.all(['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'whats-new/index.html', ...await sitePages()].map(async file => [file, await readFile(resolve(root, file), 'utf8')])));
+const pages = new Map(await Promise.all(['index.html', '404.html', 'guides/index.html', 'guides/first-agent/index.html', 'guides/never-lose-work/index.html', 'guides/parallel-agents/index.html', 'guides/agent-teams/index.html', 'guides/review-changes/index.html', 'guides/scheduled-tasks/index.html', 'guides/remote-sessions/index.html', 'guides/shortcuts/index.html', 'guides/iphone/index.html', 'whats-new/index.html', ...await sitePages()].map(async file => [file, await readFile(resolve(root, file), 'utf8')])));
 const hashed = [];
 for (const file of ['style.css', 'guides.css', 'app.js', 'downloads.js', 'guides.js', 'stats.js', 'scene.js', 'home.js', 'docs.css', 'docs.js']) {
   const content = await readFile(resolve(root, file));

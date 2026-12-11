@@ -14,7 +14,8 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 - `index.html` and `style.css`: the home page, plus the header, footer and buttons every page shares.
 - `guides.css`, `docs.css`: guides, docs, agents, comparisons and release pages. They use the tokens from `style.css` and add no colours of their own.
-- `npm run docs` rebuilds the generated pages from `docs-src/` and `scripts/`. `npm run og` redraws share cards; raise `CARD_DESIGN` in `scripts/site.mjs` when their design changes.
+- `npm run docs` rebuilds the generated pages from `docs-src/` and `scripts/`. `docs-src/` is Diri 2.0 and `docs-src/1.0/` is Diri 1.0, for the Intel Macs, Linux and Windows machines that stay on it.
+- `docs-src/mcp-tools.json` is the 2.0 app’s own `tools/list` reply. Refresh it when the tools change, and describe new ones in `scripts/mcp-words.mjs`; the build fails until you do. `npm run og` redraws share cards; raise `CARD_DESIGN` in `scripts/site.mjs` when their design changes.
 
 ## App pictures
 

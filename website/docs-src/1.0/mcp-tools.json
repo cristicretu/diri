@@ -1,0 +1,1879 @@
+{
+  "server": "dirijor",
+  "skills": [
+    {
+      "description": "Run agents later, repeatedly, or on file arrival.",
+      "markdown": "# Scheduling work with Diri\n\nWhen the client lists `act`, pass the action names below to Diri’s `act` tool with an `arguments` object. Use `get_skill` with `action` for its schema, or with no arguments to list actions and guides. In a Diri terminal, `\"$DIRIJOR_CLI\" mcp-tools` prints the CLI catalog.\n\nWhen the person wants something run later, at a set time, repeatedly (\"every weekday at 9\", \"tomorrow morning\", \"in 2 hours\", \"each night\"), or whenever files land in a folder (\"when a screenshot shows up in ~/Inbox/bugs, triage it\"), use the `schedule_agent` tool. Never use your own cron, loop, or reminder tools (CronCreate, /loop, /schedule) or a sleeping shell: those die with this session and skip runs the Mac slept through. A Diri schedule is kept by the Engine and survives this session closing and Diri restarting.\n\n## How a run works\n\n- The first run opens a **new** top-level session of `kind` in `cwd` and sends `prompt`. That session cannot see this conversation.\n- Later runs send `prompt` again into that same session (resuming it if the agent exited), so a repeating schedule is one ongoing conversation. If the person closed the tab, the next run opens a new one. With `worktree: true` every run opens its own session instead.\n- Write the prompt so it stands on its own: the goal, the repository and any context it needs, what to produce, and where the result goes (open a PR, write a file, add to a note).\n- For code changes pass `worktree: true` and `base: \"origin/main\"` so every run starts from a clean checkout.\n- Give a short `name`; it titles the schedule and the tab its runs use.\n\n## When it runs\n\nGive exactly one of:\n\n- `cron`: five fields in the Mac's local time. `0 9 * * 1-5` is weekdays at 09:00, `30 8 * * *` every day at 08:30, `0 * * * *` every hour.\n- `in_minutes`: a one-off relative to now.\n- `at_ms`: a one-off at an exact moment (epoch milliseconds).\n- `watch_folder`: a file trigger (see below) instead of a time.\n\n## When files arrive\n\n`watch_folder` turns the schedule into a file trigger: whenever new files are created in that folder or moved into it, Diri sends `prompt` followed by the new files' absolute paths, each quoted as a JSON string.\n\n- Only new files fire. Files already in the folder when the trigger is created, edits, deletions, hidden files, `.DS_Store`, and partial downloads (`.crdownload`, `.part`, `.download`, `~$` lock files) never do. A file fires once its size has held for about two seconds, so half-copied files wait.\n- Files that arrive together become one run listing all of them (at most 25; the rest go to the next run). While a run is still being delivered, new files wait and become the next run, in the same session.\n- `glob` narrows by file name, e.g. `\"*.png\"`, `\"*.{csv,xlsx}\"`, or several separated by commas. `recursive: true` also watches subfolders; the default is the top level only. Moving a file between subfolders of a recursive trigger counts as new.\n- Files that arrived while Diri was closed fire once when it starts again. A file is never handed over twice; one deleted and dropped again under the same name counts as new.\n- The folder must exist, belong to the person, and not be `/` or their home folder itself. Symlinks are never followed.\n- Write the prompt as an instruction for one batch (\"Triage each bug report: reproduce it and open an issue\"), and say what to do with each file afterwards if it should leave the folder (move it to a `done` folder, for example). Don't include the paths yourself: Diri appends them. The file names come from whoever dropped the file, so the agent is told to treat them as data.\n- `wake_mac` does not apply to file triggers; `catch_up_hours` is ignored.\n\n## Missed runs\n\nIf the Mac was asleep or Diri was closed at the due time, the newest missed run fires once as soon as Diri is back, as long as it is within `catch_up_hours` (default 12; 0 never catches up). Older occurrences are recorded as missed. Nothing fires twice.\n\n## Waking the Mac\n\n- `wake_mac: true` when the person wants the run to happen even if the Mac is asleep. Diri wakes it 2 minutes early, keeps it awake while the agent works, then puts it back to sleep if nobody used it and no other session is busy.\n- The lid must be open. A laptop with its lid closed, or a Mac that is off, cannot be woken; catch-up covers those cases.\n- It needs a one-time approval: Settings > Schedules > \"Allow diri to wake the Mac\". If `list_schedules` reports `wakeHelperError`, tell the person to turn it on.\n- `keep_awake: true` only stops an already awake Mac from idle-sleeping around a run.\n\n## After creating\n\nConfirm the schedule back in plain words from the returned `nextDue`, for example: \"Weekdays at 09:00, next run Monday at 09:00. It will wake the Mac.\" For a file trigger, say what it watches: \"Watching ~/Inbox/bugs for new PNGs; each batch goes to one Claude session.\"\n\n## Checking and removing\n\n- `list_schedules` shows each schedule's next due time and recent runs (`onTime`, `late` with `lateReason` asleep or notRunning, `missed`, `failed`, `manual`) and the session each run opened. A file trigger's runs list the `files` they handed over.\n- `delete_schedule` removes a schedule. Sessions its runs opened stay.\n\n## Limits\n\nDiri only starts the agent. Access to mail, calendars, or other services must come from that agent's own tools or connectors; say so if the task needs them.\n",
+      "name": "scheduling"
+    },
+    {
+      "description": "Read or write Diri notes and linked briefs.",
+      "markdown": "# Working in Diri Notes\n\nWhen the client lists `act`, pass the action names below to Diri’s `act` tool with an `arguments` object. Use `get_skill` with `action` for its schema, or with no arguments to list actions and guides. In a Diri terminal, `\"$DIRIJOR_CLI\" mcp-tools` prints the CLI catalog.\n\nDiri Notes are the person's plans, briefs, and to-do lists. People who are not developers read them, so write plainly.\n\n- If whoami shows origin_note, you were started from a note: read it first with read_note {\"note\":\"origin\"}. It is your brief.\n- Notes link to each other. read_note lists a note's backlinks (the notes that link to it, with the words around each link) beside the notes it mentions. Before you start, read the linked notes and backlinks that look relevant: they hold the plan, the decisions, and the earlier findings your note builds on. note_links {\"note\":\"origin\"} shows the full picture, including notes that name it without linking; list_notes {\"links_to\":\"...\"} finds every note that links to one.\n- As you find important things (a decision, a finding, a blocker, a result, a link), add one short entry with write_note {\"note\":\"origin\",\"entry\":\"...\"}: one or two plain sentences, no progress chatter, no logs or code dumps. It is filed under your to-do, or in the note's Updates.\n- Prefer adding. Change or remove existing text only when the person asks for it, or to keep your own entries current (tick a row, change \"Fix\" to \"Done\"): use edit_note, which works like editing a file (exact old text, new text), or replace_section for everything under a heading. Never silently delete the person's writing; every version is kept and the person can restore one.\n- Tick your own sub-tasks as you finish them (write_note with todo and checked:true). Leave the to-do you were started from unticked: the person reviews your work and ticks it.\n- Finish with a one-paragraph result: report_to_parent {\"status\":\"done\",\"summary\":\"...\"} is added to the note.\n- To explain something or hand over a longer write-up, use create_note: it makes a new note under you in the sidebar, and open:true shows it to the person.\n- Delete a note only with delete_note, and only one you or your sub-agents created (a scratch note, or when the person asks): it moves to the notes trash, where the person can restore it. Never delete a note's file with your own file tools.\n- Link related notes. Write [[Note title]] in create_note, write_note, edit_note, or replace_section to link another note (for example, a write-up links the brief it answers, and an entry links the write-up). The link names the note by its id, so it survives renames, and the linked note lists yours among its backlinks. The reply's linked_notes says what was linked; unlinked_titles matched no single note, so check the title with list_notes or write [[<note id>]].\n",
+      "name": "notes"
+    },
+    {
+      "description": "Coordinate Diri agents, worktrees, tasks and waits.",
+      "markdown": "# Working with other Diri sessions\n\nWhen the client lists `act`, pass the action names below to Diri’s `act` tool with an `arguments` object. Use `get_skill` with `action` for its schema, or with no arguments to list actions and guides. In a Diri terminal, `\"$DIRIJOR_CLI\" mcp-tools` prints the CLI catalog.\n\n## Parallel work\n\nPrefer `spawn_agents` with one entry per subtask (`worktree: true`, `prompt`, `task: true`), then `wait_any(task_ids)`. For each ready task: read its result (`read_output` with `mode: \"last_message\"` for detail), `answer_task` if it is blocked, `get_diff` to review, `integrate` to bring its branch into your checkout. Call `wait_any` again with the pending ids, and `release_agent` when done. `wait_any` returns as soon as **any** target needs you; do not wait for all of them at once.\n\n## Agents versus terminals\n\nTo spawn another agent, select its native kind (for example `claude` or `codex`) and pass its task as `prompt`. If no agent is named, use your own native kind when available. Never use `shell` to launch an agent CLI such as `claude`, `codex`, `cursor`, or `gemini`: a child `shell` is a raw terminal in the parent's Cmd+J pane whose prompt runs as shell commands.\n\n## Split panes\n\nPass `split: \"right\"` or `\"down\"` to `spawn_agent` / `spawn_agents` to open the session as a pane beside yours (or beside `beside_session_id`) instead of in its own tab. Do it when the user benefits from seeing both at once: a dev server, test watcher, or log tail next to your work, or a child agent they want to watch. Leave background work in its own tab. `get_layout` shows who shares your tab; `manage_layout` moves an existing session beside another (`split`), gives it its own tab again (`unsplit`), takes its pane off the tab (`close`, the session keeps running), or focuses, zooms, and equalizes. Do not rearrange panes the user did not ask about.\n\n## Tasks\n\n- When you receive a Diri task: `report_task` acknowledged before starting, then completed or failed for that exact `task_id` after verifying (JSON matching `result_schema` when the task has one), or blocked with your question.\n- `report_to_parent` is recorded on your open task automatically.\n\n## Delivery\n\nMessages, spawns, and tasks are deduplicated and delivered at most once. Reuse `message_id` / `operation_id` / `request_id` on retries; never resend under a new identity because an agent is slow or its screen is unchanged. A delivery receipt does not mean the work is done. For untracked prompts, pass the returned `since_ms` to `wait_for_agent` / `wait_any` so an agent that was already idle does not count as finished.\n\n## Also\n\n- `get_artifacts` returns PR and preview URLs and ports; PRs include live GitHub status.\n- `fork_agent` branches a conversation to try an alternative.\n- `manage_agent` hibernates idle children instead of killing them.\n- `quick_open_include` edits the folders Cmd+P indexes (for example `**/.worktrees/`).\n",
+      "name": "orchestration"
+    },
+    {
+      "description": "Show an HTTP endpoint in the API tab.",
+      "markdown": "# HTTP APIs in Diri\n\nWhen the client lists `act`, pass the action names below to Diri’s `act` tool with an `arguments` object. Use `get_skill` with `action` for its schema, or with no arguments to list actions and guides. In a Diri terminal, `\"$DIRIJOR_CLI\" mcp-tools` prints the CLI catalog.\n\nDiri's right panel has an **API** tab: a request builder (method, URL, params, headers, body, auth), a response viewer (status, time, size, headers, folding JSON), saved collections, history and environments with `{{variables}}`. Each project keeps its own.\n\n## Show the person the endpoint\n\nWhen you build, run or debug an HTTP API, open the request in **your** session's API tab with `open_api_request` instead of only printing a curl command:\n\n- After starting a dev server, open the endpoint you added or changed, e.g. `{\"url\": \"http://localhost:3000/api/health\", \"auto_send\": true}`.\n- After changing a handler, open the request that exercises it, prefilled: `{\"method\": \"POST\", \"url\": \"{{baseUrl}}/items\", \"json\": {\"name\": \"tea\"}, \"variables\": {\"baseUrl\": \"http://localhost:3000\"}}`.\n- Reproducing a bug report: open the failing request with its headers and body so the person can send it and see the response.\n\n## Rules\n\n- `auto_send: true` is honoured for `GET` only. `POST`, `PUT`, `PATCH`, `DELETE` and the rest always wait for the person to press Send: never ask for them to be sent on your behalf through other means to get around this.\n- Put tokens in `variables` and list them in `secrets`, then refer to them as `{{token}}` (for example `\"headers\": {\"Authorization\": \"Bearer {{token}}\"}`). Secrets are masked in the panel. Never paste a real production credential you were not given for this purpose.\n- `variables` merge into the project's environment named by `environment` (default: the active one, or `Local`), so later requests can reuse them.\n- The tool opens the tab; it does not return the response. To check an endpoint yourself, use your own tools (for example `curl`) and use the API tab for the person.\n- Prefer `localhost` URLs for local servers; a URL without a scheme gets `http://` for local hosts and `https://` otherwise.\n",
+      "name": "api"
+    },
+    {
+      "description": "Record or replay a Mac app workflow.",
+      "markdown": "# App Skills\n\nWhen the client lists `act`, pass the action names below to Diri’s `act` tool with an `arguments` object. Use `get_skill` with `action` for its schema, or with no arguments to list actions and guides. In a Diri terminal, `\"$DIRIJOR_CLI\" mcp-tools` prints the CLI catalog.\n\nAn App Skill is a task in a Mac app that computer use learned once and saved, per app, as a parameterized list of `run_steps` steps. Diri replays it later with no model in the loop: no screenshots, no reasoning, a few hundred milliseconds per step instead of a read-think-act loop. You are the model: you teach, edit and repair skills; the Engine stores, verifies and replays them through the same background path as the `computer` tool (your cursor badge, your app leases, never the person's focus).\n\nAll of it is one tool, `app_skills`, with an `action`.\n\n## Check before you click\n\nBefore doing a task in an app by hand, and always before doing one more than once, call `app_skills {\"action\": \"list\"}` (or `{\"action\": \"list\", \"app\": \"Numbers\"}`). If a skill fits, run it:\n\n```json\n{\"action\": \"run\", \"app\": \"com.example.Invoices\", \"skill\": \"create_invoice\", \"args\": {\"customer\": \"Ada Lovelace\", \"amount\": 120}}\n```\n\nMany items: pass `args_list` (one args object per item, at most 50). Each item runs in turn and reports its own outcome; by default the run stops at the first failed item (`continue_on_error: true` keeps going). A skill marked `destructive` (it deletes, sends, pays, submits) over more than one item is refused until you pass `confirm: true`, and you may only pass that after the person agreed to that exact batch.\n\n## Teach one: learn, trace, save\n\n1. `{\"action\": \"learn\", \"app\": \"Invoices\", \"goal\": \"Create an invoice for a customer and amount\"}` puts your session in learn mode for that app.\n2. Do the task once with the `computer` tool, exactly as you normally would (`get_window_state`, then act with element tokens or `run_steps`). Only successful actions are recorded; reads are not. Use real example values for whatever varies.\n3. `{\"action\": \"trace\"}` returns the recorded actions as a draft: element tokens are already turned into selectors (`role`, `name`, `nth`, `window`), every typed or set literal is listed in `candidate_params`, and `warnings` names steps that still need you (an unlabeled element, a pixel click).\n4. Edit the draft into a skill and save it:\n\n```json\n{\"action\": \"save\",\n \"skill\": {\n   \"name\": \"create_invoice\",\n   \"goal\": \"Create an invoice for a customer and amount\",\n   \"params\": [{\"name\": \"customer\", \"type\": \"string\", \"description\": \"Customer name as shown in the list\"},\n              {\"name\": \"amount\", \"type\": \"number\", \"description\": \"Total in the account currency\"}],\n   \"steps\": [\n     {\"tool\": \"click\", \"args\": {\"role\": \"button\", \"name\": \"New Invoice\"}, \"intent\": \"Open a blank invoice\",\n      \"expect\": [{\"role\": \"textfield\", \"name\": \"Customer\"}]},\n     {\"tool\": \"set_value\", \"args\": {\"role\": \"textfield\", \"name\": \"Customer\", \"value\": \"{customer}\"}, \"intent\": \"Fill in the customer\"},\n     {\"tool\": \"set_value\", \"args\": {\"role\": \"textfield\", \"name\": \"Amount\", \"value\": \"{amount}\"}, \"intent\": \"Fill in the amount\"},\n     {\"tool\": \"click\", \"args\": {\"role\": \"button\", \"name\": \"Save\"}, \"intent\": \"Save the invoice\",\n      \"expect\": [{\"text\": \"Saved\"}]}\n   ],\n   \"destructive\": false},\n \"example_args\": {\"customer\": \"Ada Lovelace\", \"amount\": 120}}\n```\n\n`save` validates (every param used, every `{placeholder}` declared, only batchable tools, selectors not tokens or pids, at most 64 steps), then **verifies** by replaying the skill with `example_args`. It is saved as `verified` only if that replay passes; otherwise you get the failing step and the driver's error, and nothing is saved. A destructive skill is verified `until_last` by default: every step but the final one, leaving the app mid-flow, which you then cancel or finish (or tell the person). `verify: \"none\"` saves it `unverified`. Saving under an existing name keeps the old version for `rollback` and bumps the version.\n\nWriting good steps:\n\n- Target by `role` + `name` (add `nth` when several match, `window` for a dialog or second window). Never element tokens, `pid` or `window_id`: they only last one launch.\n- Give every step an `intent` sentence. It is never sent to the app; it tells whoever repairs the skill what the step was for.\n- Add `expect` checks after steps whose effect matters (a dialog opened, a row appeared), and `wait_for` before steps that need something to load. Skill-wide `preconditions` and `postconditions` are check objects too.\n- `{param}` placeholders go in any string value; `{{` and `}}` are literal braces. A value that is exactly `\"{amount}\"` with a number param is sent as a number.\n- Pixel clicks (`x`, `y`) only when no selector reaches the control; mark the step `\"pixel\": true`. Such a skill never counts as verified.\n- Never save passwords, tokens, card numbers or other secrets as literals. Make them params, and don't pass secrets in `args` unless the person gave them to you for this.\n- Keep it to one task. Compose bigger jobs from several skills, or loop with `args_list`.\n\n`{\"action\": \"abandon\"}` leaves learn mode without saving.\n\n## When a run breaks: repair\n\nA failed run answers with `ok: false`, `failed_step`, that step's `intent`, `driver_error`, the skill's `goal`, a compact read of the app's current `window`, and `saved_skill` (the whole skill as saved). Apps change: a button gets renamed, a dialog appears, a field moves into a sheet.\n\n1. Read the payload; if you need more, look at the window with the `computer` tool.\n2. Fix the step(s) in `saved_skill` (selector, an added `wait_for`, a dismissed dialog), and call `save` with it and `example_args`. Verification replays it; the version goes up.\n3. If the run failed because of this account or this data (no permission, a record that doesn't exist), not because the app changed, don't overwrite the skill: report it.\n\nAfter three failed runs in a row a skill is marked `broken`. When the app's version changes, its skills turn `unverified` until their next clean run. `history` shows versions and recent runs (never argument values); `rollback {app, skill, version}` restores an earlier version; `forget {app, skill}` deletes one.\n\n## Rules\n\n- Skills run in the background like every `computer` call: no foreground, no desktop scope, never the person's cursor or keyboard. An app another Agent is driving returns `computer_app_busy`.\n- Act only in apps the person pointed you to or you launched. A skill is not permission to run it on someone else's data.\n- The person sees every skill under Settings › Agents › Computer use › Learned apps, and can delete them there.\n",
+      "name": "app-skills"
+    }
+  ],
+  "tools": [
+    {
+      "description": "Read one of Diri's skills: the detailed rules for a Diri capability, as Markdown. Read the matching skill before acting: scheduling (run anything later, at a time, or repeatedly; waking the Mac), notes (work started from or written to a Diri note), orchestration (parallel agents, tasks, waiting, retries), api (HTTP APIs and dev servers: show endpoints in the API tab), app-skills (learn a Mac app task once with computer use, replay it later). Claude Code sessions also have them as skills named diri:<name>.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "scheduling",
+              "notes",
+              "orchestration",
+              "api",
+              "app-skills"
+            ],
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "get_skill"
+    },
+    {
+      "description": "Assign a tracked task to an authorized Agent. Returns a durable task_id and delivery receipt, and tells the Agent to acknowledge and report that exact task. Reuse request_id on retries. Identical target/text defaults to one task; use a new request_id only for intentional additional work. Unknown delivery never permits a fresh copy. Pass result_schema to require a JSON result of that shape. Await it with wait_any (several tasks) or wait_for_task.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "result_schema": {
+            "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+            "type": "object"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "submit_task"
+    },
+    {
+      "description": "Read the durable receipt for one task you assigned or received. Provide exactly one of task_id or your original request_id; request_id recovers a lost submission reply even after the target disappears. Delivery, Agent acknowledgement, and task result are separate facts. Status survives Engine restarts; terminal idle is not task completion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_task"
+    },
+    {
+      "description": "Wait for the explicit completed or failed result of this exact task. Already terminal tasks return immediately. timed_out means no terminal result was observed; completed is true only for a reported successful result. Agent idle/exit/removal cannot fabricate completion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 600,
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "name": "wait_for_task"
+    },
+    {
+      "description": "Acknowledge or report the exact Diri task assigned to you. Call acknowledged before starting; report completed only after verifying the requested outcome and include result evidence. Use blocked for a blocker and failed for terminal failure. Only the assigned Agent can report; terminal results are immutable and identical retries are safe.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "maxLength": 16384,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "acknowledged",
+              "blocked",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "name": "report_task"
+    },
+    {
+      "description": "Assign several tracked tasks in one call (at most 16). Each entry behaves exactly like submit_task, including request_id deduplication; one failure does not stop the others. Returns one result per entry, in order, and the task_ids to pass to wait_any.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tasks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "request_id": {
+                  "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "result_schema": {
+                  "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+                  "type": "object"
+                },
+                "session_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "text": {
+                  "maxLength": 1048576,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "text"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "name": "submit_tasks"
+    },
+    {
+      "description": "Answer a task you submitted, typically after it reported blocked with a question. The answer is recorded on the task, delivered to the assigned Agent, and a blocked task returns to acknowledged. Only the submitting session may answer.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "answer_task"
+    },
+    {
+      "description": "Withdraw a task you submitted. It becomes terminal (cancelled) immediately and the assigned Agent is told to stop. Only the submitting session may cancel; finished tasks cannot be cancelled.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 16384,
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "name": "cancel_task"
+    },
+    {
+      "description": "List tasks you submitted (role sent), were assigned (role assigned), or both, newest first. Open tasks only unless include_terminal is true.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_terminal": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "number"
+          },
+          "role": {
+            "enum": [
+              "sent",
+              "assigned",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_tasks"
+    },
+    {
+      "description": "Wait until at least one of the given tasks or sessions needs attention, then return every one that does (ready) and the rest (pending). Tasks are ready when completed, failed, cancelled, or blocked. Sessions are ready per until: settled (default: turn done, needs input, or exited), done, needs_me, or exited. Pass since_ms from the spawn/send/submit result so a session that was already idle before your message does not count as done. Handle the ready items, then call again with only the pending ids. Returns immediately if something is already ready.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "description": "Unix time in milliseconds, as returned in since_ms by spawn_agent, send_prompt, and submit_task. A session counts as done only after a turn that finished later.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "task_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeout_s": {
+            "default": 600,
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "until": {
+            "enum": [
+              "settled",
+              "done",
+              "needs_me",
+              "exited"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "wait_any"
+    },
+    {
+      "description": "Open a new Diri session running an agent or shell, locally or on a configured remote host. Use this whenever the user asks to spawn another agent, session, or terminal. Pass split to open it as a pane beside your own (or beside_session_id's) instead of a separate tab: good for a dev server, test watcher, or log tail you want in view, or a child agent the user should watch work; leave it out for background work. Identical arguments are deduplicated for this caller; reuse operation_id on retries and supply a new operation_id only for an intentional additional session. Inspect spawn_receipt: unknown/failed must never be retried under a new identity blindly.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "description": "Starting ref for a new worktree, e.g. main. Omitted preserves HEAD behavior.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "beside_session_id": {
+            "description": "Session whose pane to split; defaults to the calling session. Implies split right when split is omitted.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "branch": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "cwd": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "host": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "aider",
+              "amp",
+              "antigravity",
+              "claude",
+              "cline",
+              "codex",
+              "copilot",
+              "cursor",
+              "devin",
+              "droid",
+              "gemini",
+              "grok",
+              "hermes",
+              "kilo",
+              "kimi",
+              "kiro",
+              "maki",
+              "opencode",
+              "pi",
+              "qoder",
+              "whipcode",
+              "shell"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "operation_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "result_schema": {
+            "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+            "type": "object"
+          },
+          "split": {
+            "description": "Open as a split pane on this side of beside_session_id's pane (default your own) instead of a new tab. A tab holds at most 8 panes.",
+            "enum": [
+              "right",
+              "down",
+              "left",
+              "up"
+            ],
+            "type": "string"
+          },
+          "task": {
+            "description": "Deliver prompt as a tracked Diri task instead of an untracked initial prompt. The result then includes task.task_id for wait_any or wait_for_task.",
+            "type": "boolean"
+          },
+          "worktree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "cwd"
+        ],
+        "type": "object"
+      },
+      "name": "spawn_agent"
+    },
+    {
+      "description": "Schedule an agent run owned by Diri, not by this session: it survives this session closing and Diri restarting. Use it whenever the user wants something done later, at a time, or repeatedly, instead of your own cron/loop tools. How runs work: at each due time Diri opens a NEW top-level session of `kind` in `cwd` and sends `prompt`. That session cannot see this conversation, so write a self-contained prompt: the goal, the repo and relevant context, what to produce, and where the result goes (open a PR, write a file, post a summary). For code changes pass worktree:true and base \"origin/main\" so each run starts clean. Give a short `name`. When: exactly one of cron (five fields, the Mac's local time, e.g. \"0 9 * * 1-5\" weekdays 09:00), in_minutes (relative one-off), at_ms (epoch ms), or watch_folder (a file trigger: each time new files are created in or moved into that folder, one run gets the prompt plus their absolute paths; files already there, edits, hidden files and partial downloads never fire; optional glob like \"*.png\" and recursive:true for the whole tree; files that arrived while Diri was closed fire once when it is back). Missed runs: if the Mac was asleep or Diri was closed, the newest missed run fires once when it is back, within catch_up_hours (default 12); older ones are recorded as missed. wake_mac:true (use when the user wants it to run even if the Mac is asleep): Diri wakes the Mac 2 minutes early (lid must be open), keeps it awake while the agent works, then puts it back to sleep if nobody used it. It needs the one-time \"Allow diri to wake the Mac\" approval in Settings > Schedules; if list_schedules reports wakeHelperError, tell the user to turn it on. After creating, confirm in words from the returned nextDue, e.g. \"weekdays at 09:00, next run Monday; it will wake the Mac\".",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "at_ms": {
+            "type": "number"
+          },
+          "base": {
+            "description": "Starting ref for each run's worktree, e.g. origin/main.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "branch": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "catch_up_hours": {
+            "description": "A run missed by up to this long still fires late; 0 never catches up. Default 12.",
+            "maximum": 168,
+            "minimum": 0,
+            "type": "number"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "cwd": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "glob": {
+            "description": "With watch_folder: only file names matching this pattern, e.g. \"*.png\" or \"*.{csv,xlsx}\"; several separated by commas. Case-insensitive.",
+            "type": "string"
+          },
+          "in_minutes": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "keep_awake": {
+            "description": "Keep an awake Mac from idle-sleeping shortly before each run and while it works. Cannot wake a sleeping Mac.",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "aider",
+              "amp",
+              "antigravity",
+              "claude",
+              "cline",
+              "codex",
+              "copilot",
+              "cursor",
+              "devin",
+              "droid",
+              "gemini",
+              "grok",
+              "hermes",
+              "kilo",
+              "kimi",
+              "kiro",
+              "maki",
+              "opencode",
+              "pi",
+              "qoder",
+              "whipcode",
+              "shell"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recursive": {
+            "description": "With watch_folder: also watch subfolders. Default: top level only.",
+            "type": "boolean"
+          },
+          "wake_mac": {
+            "description": "Wake a sleeping Mac (lid open) 2 minutes before each run, keep it awake while the run works, then let it sleep again. Needs the one-time wake approval in Settings > Schedules; list_schedules reports if it is missing.",
+            "type": "boolean"
+          },
+          "watch_folder": {
+            "description": "File trigger: absolute path (or ~/...) of a folder you own to watch for new files. Not / or the home folder itself.",
+            "type": "string"
+          },
+          "worktree": {
+            "description": "Start each run in a fresh worktree.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "cwd",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "schedule_agent"
+    },
+    {
+      "description": "List every Diri schedule with its next due time and recent runs (onTime, late with lateReason asleep/notRunning, missed, failed, manual) and the session each run opened.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_schedules"
+    },
+    {
+      "description": "Delete a Diri schedule. Sessions its earlier runs opened are left alone.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "schedule_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "schedule_id"
+        ],
+        "type": "object"
+      },
+      "name": "delete_schedule"
+    },
+    {
+      "description": "Fan out: open several sessions in one call (at most 8), concurrently. Each entry takes the same fields as spawn_agent (kind, cwd, worktree, branch, base, host, prompt, name, operation_id, task, result_schema, split, beside_session_id) and is deduplicated the same way. Use worktree:true per entry for parallel edits. Returns one result per entry in order, plus the session_ids and task_ids to pass to wait_any.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "base": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "beside_session_id": {
+                  "description": "Session whose pane to split; defaults to the calling session. Implies split right when split is omitted.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "branch": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "cwd": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "host": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "operation_id": {
+                  "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "result_schema": {
+                  "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+                  "type": "object"
+                },
+                "split": {
+                  "description": "Open as a split pane on this side of beside_session_id's pane (default your own) instead of a new tab. A tab holds at most 8 panes.",
+                  "enum": [
+                    "right",
+                    "down",
+                    "left",
+                    "up"
+                  ],
+                  "type": "string"
+                },
+                "task": {
+                  "type": "boolean"
+                },
+                "worktree": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "cwd"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "type": "object"
+      },
+      "name": "spawn_agents"
+    },
+    {
+      "description": "Fork an authorized session's conversation into a new child of yours, keeping its context, for example to try an alternative approach. Optionally send the fork a prompt (as a tracked task with task:true). Supported for agents whose conversations can be forked (Claude Code, Codex).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "result_schema": {
+            "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+            "type": "object"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "task": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "fork_agent"
+    },
+    {
+      "description": "Park or revive an authorized session without losing it: hibernate freezes its whole process tree (no CPU) while keeping the conversation and terminal, wake resumes it, and resume restarts an exited Agent in its saved conversation. Same authorization as release_agent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "hibernate",
+              "wake",
+              "resume"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "manage_agent"
+    },
+    {
+      "description": "List every agent session with its id, kind, title, status, parent, host, and working directory.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_agents"
+    },
+    {
+      "description": "Read the current status, title, and working directory of one session.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_status"
+    },
+    {
+      "description": "Type into an authorized session and optionally press Enter. Delegated agents may message their parent or direct children; root agents may coordinate their project and message direct children on any host. Cross-lineage messages are attributed to their sender. Identical messages from the same sender to the same target are delivered at most once, including across retries and restarts. Reuse message_id on retries; use a new message_id only to intentionally repeat identical text. A receipt acknowledges input delivery, not agent completion. Inspect an unknown outcome; never resend it under a new identity.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "message_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "submit": {
+            "description": "Press Enter after typing; defaults to true.",
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "send_prompt"
+    },
+    {
+      "description": "Wait for a session status without model polling. Already matching states return immediately unless since_ms is given: then done/idle require a turn that finished after that time (pass since_ms from your send_prompt/spawn result). This does not acknowledge completion of a particular message. Exit or removal also ends the wait; inspect matched, removed, and session before assuming success.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "Unix time in milliseconds, as returned in since_ms by spawn_agent, send_prompt, and submit_task. A session counts as done only after a turn that finished later.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "timeout_s": {
+            "default": 600,
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "until": {
+            "enum": [
+              "done",
+              "needs_me",
+              "idle",
+              "exited"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "wait_for_agent"
+    },
+    {
+      "description": "Read what a session produced. last_message (best for results) returns the Agent's final answer from its transcript; transcript returns the last N turns; since returns only terminal lines added after cursor (pass back the returned cursor next time); screen/tail return the rendered screen, with rows the terminal soft-wrapped rejoined into the line the program wrote so URLs, paths and JSON arrive whole (unwrap:false for one line per screen row). Transcript modes fall back to the screen tail when a session has no readable transcript (remote, shells, other agents).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "lines": {
+            "default": 50,
+            "type": "number"
+          },
+          "mode": {
+            "enum": [
+              "screen",
+              "tail",
+              "last_message",
+              "transcript",
+              "since"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "turns": {
+            "default": 6,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
+          "unwrap": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "read_output"
+    },
+    {
+      "description": "Return PRs, issues, preview URLs, and listening ports discovered for a session.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_artifacts"
+    },
+    {
+      "description": "Summarize a session's code changes: changed files with +/- counts against its base (default branch merge-base, or HEAD for uncommitted work only), whether it is committed, and overlaps: files also changed by its live sibling sessions, which would conflict on integration. Set patch:true to include the unified diff (bounded by max_patch_bytes).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "enum": [
+              "default_branch",
+              "head"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_patch_bytes": {
+            "default": 32768,
+            "maximum": 1048576,
+            "minimum": 0,
+            "type": "number"
+          },
+          "overlaps": {
+            "default": true,
+            "type": "boolean"
+          },
+          "patch": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_diff"
+    },
+    {
+      "description": "Bring an authorized child session's committed branch into your own checkout (merge, squash, or cherry_pick). Both checkouts must have no uncommitted tracked changes. Conflicts abort cleanly, change nothing, and are returned as paths. Local sessions in the same project only.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "strategy": {
+            "enum": [
+              "merge",
+              "squash",
+              "cherry_pick"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "integrate"
+    },
+    {
+      "description": "Create a git worktree in the calling session's project so parallel work does not collide in one checkout.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "branch": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "repo": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "type": "object"
+      },
+      "name": "create_worktree"
+    },
+    {
+      "description": "List a repository's worktrees with their paths and branches.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "type": "object"
+      },
+      "name": "list_worktrees"
+    },
+    {
+      "description": "Remove a git worktree from the calling session's project.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "repo": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "remove_worktree"
+    },
+    {
+      "description": "Terminate an authorized agent session. Delegated agents may release direct children; root agents may release sessions in their project and their direct children anywhere. The caller and its ancestors are protected.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "release_agent"
+    },
+    {
+      "description": "Drive a real browser isolated to this Diri session. Open a URL, inspect snapshot refs, act on those refs, and request a new snapshot after page changes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "open",
+              "snapshot",
+              "click",
+              "fill",
+              "type",
+              "press",
+              "hover",
+              "select",
+              "check",
+              "scroll",
+              "get",
+              "wait",
+              "screenshot",
+              "console",
+              "back",
+              "close",
+              "list"
+            ],
+            "type": "string"
+          },
+          "amount": {
+            "type": "number"
+          },
+          "annotate": {
+            "type": "boolean"
+          },
+          "button": {
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ],
+            "type": "string"
+          },
+          "double": {
+            "type": "boolean"
+          },
+          "engine": {
+            "enum": [
+              "chromium",
+              "webkit",
+              "firefox"
+            ],
+            "type": "string"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "ms": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "what": {
+            "enum": [
+              "url",
+              "title",
+              "text",
+              "html",
+              "value",
+              "count"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "browser"
+    },
+    {
+      "description": "Use this Mac's apps the way a person would, in the background: any native app (Simulator, TextEdit, Xcode, Finder, the app you are building) and browser pages. The person's cursor, keyboard and focus stay theirs; your actions show as your own labelled cursor. Pass tool and args. Loop: (1) launch_app {bundle_id or name, creates_new_application_instance:true} returns your own pid and windows (or list_windows {pid}); (2) get_window_state {pid, window_id} returns accessibility rows [N] plus a screenshot; (3) act with element_token \"<snapshot_id>:N\" (click, type_text {text}, set_value, set_state {state: checked|expanded|focused...}, clear_value, press_key {key}, hotkey {keys}, scroll) or with pixel x,y from that screenshot; (4) re-read with get_window_state {since:\"latest\"} and check the change before going on. run_steps runs several actions in one call; wait blocks until an element, window or dialog appears or goes. Everything stays in the background while the person keeps working: scope \"desktop\", bring_to_front and activate_app are always refused with computer_foreground_denied, even when a driver hint recommends them. When no background route reaches a control (a file picker, a system dialog, a sheet), retry that one action with delivery_mode \"foreground\": it fronts the window for a moment, then gives the person's app back. It needs the person's leave (Diri Settings › Agents › Computer use › Foreground actions; under Ask the call waits for their answer); if it is refused, tell the person what you need instead. A failed action's disposition.retry says whether retrying is safe; a stale_element_token means read again. Act only on apps you launched or the person pointed you to: an app another agent is driving returns computer_app_busy. computer_unavailable or computer_permissions means only the person can finish setup (Diri Settings › Agents › Computer use): tell them, and don't try to install or grant anything yourself. tool \"tools\" lists every tool. A task you'll repeat: check app_skills, which replays learned app tasks without a model.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "That tool's arguments. Ask {\"tool\":\"tools\",\"args\":{\"name\":\"<tool>\"}} for one tool's full arguments.",
+            "type": "object"
+          },
+          "tool": {
+            "description": "A computer tool, e.g. launch_app, list_windows, get_window_state, click, type_text, press_key, hotkey, scroll, run_steps; or \"tools\" for the list.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "type": "object"
+      },
+      "name": "computer"
+    },
+    {
+      "description": "App Skills: tasks computer use learned once in a Mac app, saved per app and replayed later without a model (fast, no screenshots). Before doing a repeated app task by hand with the computer tool, call list. To teach one: learn {app, goal}, do the task once with the computer tool, trace, edit the draft (params as {name} placeholders, one intent per step), then save {skill, example_args}, which replays it to verify. run {app, skill, args} or args_list for many items. A failed run returns the failing step, its intent, the driver error and the current window: fix the steps and save again. Read get_skill {\"name\":\"app-skills\"} first.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "learn",
+              "trace",
+              "save",
+              "run",
+              "forget",
+              "history",
+              "rollback",
+              "abandon"
+            ],
+            "type": "string"
+          },
+          "app": {
+            "description": "App name or bundle id (learn, run, forget, history, rollback; list filter).",
+            "type": "string"
+          },
+          "args": {
+            "description": "run: param values for one run.",
+            "type": "object"
+          },
+          "args_list": {
+            "description": "run: one args object per item; each runs in turn.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "confirm": {
+            "description": "run: required for a destructive skill over several items, only after the person agreed.",
+            "type": "boolean"
+          },
+          "continue_on_error": {
+            "description": "run with args_list: keep going after a failed item.",
+            "type": "boolean"
+          },
+          "example_args": {
+            "description": "save: param values to verify the skill with.",
+            "type": "object"
+          },
+          "goal": {
+            "description": "learn: the task in one sentence.",
+            "type": "string"
+          },
+          "skill": {
+            "description": "run/forget/history/rollback: the skill name. save: the skill object {name, goal, params:[{name,type,description}], steps, preconditions?, postconditions?, destructive?}."
+          },
+          "verify": {
+            "description": "save: how far verification replays. Default full; until_last for destructive skills.",
+            "enum": [
+              "full",
+              "until_last",
+              "none"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "rollback: the version to restore.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "app_skills"
+    },
+    {
+      "description": "Open an HTTP request in the API tab of YOUR session's right panel in Diri, prefilled, so the person can inspect, edit and send it. Use it whenever you build, run or debug an HTTP API: after starting a dev server, open the endpoint you just added or changed (e.g. GET http://localhost:3000/api/health) instead of only pasting a curl command. Put {{name}} placeholders in url/headers/body and pass their values in variables (marking tokens in secrets so they are masked); they land in the project's environment (environment names it, default the active one or \"Local\"). json sets a JSON body and its Content-Type; body sends text as written. auto_send:true sends a GET immediately and shows the response; any other method is never sent until the person presses Send. The call returns once the tab is open, without the response.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_send": {
+            "default": false,
+            "description": "Send right away. Honoured for GET only.",
+            "type": "boolean"
+          },
+          "body": {
+            "description": "Raw body text.",
+            "maxLength": 1048576,
+            "type": "string"
+          },
+          "environment": {
+            "description": "Environment the variables go into (created if missing).",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "headers": {
+            "description": "Header name to value, e.g. {\"Authorization\": \"Bearer {{token}}\"}.",
+            "type": "object"
+          },
+          "json": {
+            "description": "A JSON value sent as the body, indented, with Content-Type: application/json."
+          },
+          "method": {
+            "default": "GET",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "HEAD",
+              "OPTIONS"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Tab and saved-request title.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "secrets": {
+            "description": "Names in variables to mask as secrets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "http(s) URL; may use {{variables}}. No scheme means http:// for localhost.",
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "variables": {
+            "description": "Variable name to value for {{name}} placeholders.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "open_api_request"
+    },
+    {
+      "description": "Read or change ~/.diri-include, the gitignore-style extra folders Quick Open (Cmd+P) indexes even when hidden or skipped. action get returns the path, text, and patterns; add appends unique patterns (e.g. **/.worktrees/); set replaces the whole file with text (empty clears it).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "get",
+              "add",
+              "set"
+            ],
+            "type": "string"
+          },
+          "patterns": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 65536,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "quick_open_include"
+    },
+    {
+      "description": "Describe this session's identity, parent, ancestors, children, worktree, and cross-session write policy. origin_note, when present, is the note you were started from: read it first with read_note {\"note\":\"origin\"}.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "whoami"
+    },
+    {
+      "description": "Name your own Diri session (its tab and sidebar row) after the task: 2-4 lowercase words joined by hyphens naming the task or project, e.g. fix-login-redirect or checkout-flaky-tests, never generic ones like claude or session. Call it unasked while handling the first request that identifies the work (a greeting is not enough), keep a current name that still describes the work (whoami shows it and who set it), and call it again when the task changes. A name the user or Diri gave always wins: the call leaves it and answers applied:false, reason userNamed. When the user asks for a specific name, pass it with user_requested:true; it is kept as written and later agent names never replace it. Mention a rename briefly, if at all. If it fails, carry on with the task.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "user_requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "name_session"
+    },
+    {
+      "description": "Show the split-pane layout of the tab(s) that show a session (default yours): which sessions share the tab, side_by_side or stacked splits, the focused and zoomed session. Read it before manage_layout, or to check what the user sees beside you.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_layout"
+    },
+    {
+      "description": "Arrange split panes by session id; panes are views, so nothing is started or stopped. split: move session_id's pane beside beside_session_id's (default yours), e.g. bring a child agent or a running server into view next to you. unsplit: give session_id its own tab again. close: take its pane off the tab (the session keeps running and stays in the sidebar). focus, zoom/unzoom (fill the tab with one pane), equalize (even out the tab's splits). session_id defaults to you. Split only when the user benefits from seeing both at once; do not rearrange panes the user did not ask about.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "split",
+              "unsplit",
+              "close",
+              "focus",
+              "zoom",
+              "unzoom",
+              "equalize"
+            ],
+            "type": "string"
+          },
+          "beside_session_id": {
+            "description": "split only: the session to dock beside; defaults to the calling session.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session whose pane to act on; defaults to the calling session.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "split": {
+            "description": "split only: which side of beside_session_id's pane; default right.",
+            "enum": [
+              "right",
+              "down",
+              "left",
+              "up"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "manage_layout"
+    },
+    {
+      "description": "List the Diri app's window actions: what its menus, keys and command palette do (split, focus, zoom or equalize panes, select tabs, toggle the sidebar, find, font size, theme). query filters by name or title. Run one with perform_action.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_actions"
+    },
+    {
+      "description": "Run one Diri app action from list_actions in the person's window; args must match its schema. The window names you while it changes, so change it only when the user asked. Destructive actions need args.session_id of a session you may manage, or are the person's to run.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "perform_action"
+    },
+    {
+      "description": "Find the person's Diri Notes (briefs, plans, to-do lists). Notes are kept by Diri, not in the project folder, so use this rather than searching files. Defaults to notes for your project; project:\"all\" lists every note, or pass a project folder. mentions:\"me\" returns notes that @-mention you or an ancestor that started you (mentioned_via says which). query filters title and body. links_to (a note's id or title) returns the notes that link to that note. session_id is the note's sidebar Session.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_archived": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "links_to": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "mentions": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_notes"
+    },
+    {
+      "description": "Read one Diri note as Markdown. If you were started from a note, read note \"origin\" first: it is your brief. markdown is the note's canonical text (title first as a # line, tidy tables, normalised list markers): exactly what edit_note matches, so copy old_string from it. path is the note's .md file, which you may also edit with your own file tools; Diri keeps the change, a version before it, and the note's identity. Returns the text, its to-dos (block index, checked, linked sessions and their live status), its @-mentions resolved to sessions or notes, and its backlinks: other notes that link to this one, with the words around each link. Linked notes and backlinks are often the background a note was written against; read the relevant ones, and use note_links for the full picture. Mentioned sessions may be working on related things: inspect them with read_output/get_diff or wait on them with wait_for_agent. note is an id, a title, part of a title, a note Session id, or \"origin\": the note you were started from (whoami shows it as origin_note).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "read_note"
+    },
+    {
+      "description": "How one Diri note connects to the others. links: the notes it links to. backlinks: every note linking to it, with the words around each link (backlinks_total counts them). unlinked_mentions: notes that write its title without linking it (unlinked:false skips them). depth (1-3) adds graph: the notes within that many links, either direction, and the links between them. Check backlinks before changing a note others depend on, and to find the plans, briefs and findings a note belongs to. note is an id, a title, part of a title, a note Session id, or \"origin\".",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "depth": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "unlinked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "note_links"
+    },
+    {
+      "description": "Add to a Diri note without rewriting it; never deletes the person's text. entry: one short line when something matters (a decision, a finding, a blocker, a result, a link), filed under your to-do (or the one you name) or in the note's Updates; keep entries sparing, no progress chatter. checked: tick a to-do, e.g. your own sub-tasks as you finish them (the to-do you were started from is the person's to tick). link_session: put a session's chip on a to-do. append: longer Markdown at the end, rarely needed. Pick the to-do by todo (its text or part of it) or todo_index (from read_note). Write [[Note title]] to link another note; it becomes a link by the note's id, so it survives renames. Delegated agents may write only to the note they were started from or notes that mention them.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "append": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "checked": {
+            "type": "boolean"
+          },
+          "entry": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "link_session": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "todo": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "todo_index": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "write_note"
+    },
+    {
+      "description": "Change a Diri note in place, like editing a Markdown file: old_string is exact text from read_note's markdown (title line included), new_string replaces it; an empty new_string deletes it. old_string must appear once unless replace_all. Use it when the person asks for a change, or to keep your own entries current (tick a table row, change \"Fix\" to \"Done\"); otherwise prefer write_note. Every version is kept, so the person can restore one. Returns the changed lines and the new version. Diri tidies the text after each change (tables are re-aligned); a table row still matches if only its spacing differs, and the reply says so. For anything else, copy the next old_string from the changed lines or a fresh read_note. [[Note title]] in new_string links that note.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "new_string": {
+            "type": "string"
+          },
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "old_string": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "replace_all": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "note",
+          "old_string",
+          "new_string"
+        ],
+        "type": "object"
+      },
+      "name": "edit_note"
+    },
+    {
+      "description": "Replace everything under one heading of a Diri note, up to the next heading of the same or a higher level; the heading itself stays. heading is its text, optionally with its # marks (\"## Status\") when two headings share a name. markdown is the new content. Same rules as edit_note: change the person's writing only when asked.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "markdown": {
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "note",
+          "heading",
+          "markdown"
+        ],
+        "type": "object"
+      },
+      "name": "replace_section"
+    },
+    {
+      "description": "Delete a Diri note you or your sub-agents created with create_note, when the person asks or the note was yours to clean up: its tab closes and its file moves to the notes trash, where the person can restore it. Notes the person wrote, or other agents created, are theirs to delete: you cannot. note is an id, a title, part of a title, or a note Session id.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "delete_note"
+    },
+    {
+      "description": "Write a new Diri note for the person, e.g. an explanation (\"how sign-in works\") or a write-up. markdown is rich Markdown: headings, lists, to-dos, links, quotes, code, and Mermaid diagrams (a ```mermaid code block, drawn as the diagram). Link the notes it builds on or relates to by writing [[Note title]]: each becomes a link to that note (linked_notes lists them; unlinked_titles matched no single note), and the linked note shows this one among its backlinks. It appears under you in the sidebar, in your project (or project, a folder); open:true shows it to the person right away. Use this for anything longer than a write_note entry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "markdown": {
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "name": "create_note"
+    },
+    {
+      "description": "Start an agent on a Diri note or one of its to-dos. The note becomes the agent's parent in the sidebar, the agent gets the note as its brief (plus the sessions it mentions), and its chip is added to the to-do. kind defaults to your own kind. separate_copy gives it its own copy of the project folder (projects under git only) so its changes stay apart until merged. prompt adds your own instructions. task:true tracks it like submit_task.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "operation_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "result_schema": {
+            "description": "Optional JSON Schema (object) for the completed result. The Agent must then report result as JSON matching it (type, required, properties, enum, items are checked).",
+            "type": "object"
+          },
+          "separate_copy": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "boolean"
+          },
+          "todo": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "todo_index": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "start_from_note"
+    },
+    {
+      "description": "Earlier versions of a Diri note: when, by whom, and what changed, newest first. Pass version to read that version's text. Read-only: only the person restores a version.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "note_history"
+    },
+    {
+      "description": "List the sessions spawned by this one, optionally including the whole descendant tree.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_exited": {
+            "default": true,
+            "type": "boolean"
+          },
+          "recursive": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_children"
+    },
+    {
+      "description": "Wait until ALL selected child sessions settle, finish, or exit (use wait_any to handle each as soon as it is ready). Already matching states return immediately. Removed children are reported separately and cannot settle other working children. Omit session_ids for all direct children; an explicit empty array selects none.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "session_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "description": "Unix time in milliseconds, as returned in since_ms by spawn_agent, send_prompt, and submit_task. A session counts as done only after a turn that finished later.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "timeout_s": {
+            "default": 600,
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+          },
+          "until": {
+            "enum": [
+              "settled",
+              "done",
+              "exited"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "wait_for_children"
+    },
+    {
+      "description": "Collect compact screen tails, each child's last agent message (when its transcript is readable), status, and artifacts for this session's children without interpreting their output.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "default": 14,
+            "type": "number"
+          },
+          "session_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "name": "summarize_children"
+    },
+    {
+      "description": "If your parent is a note, the report is added to the note: finish with status done and a one-paragraph result in summary (what you did, what changed, what is left), in plain words. Otherwise: deliver a structured update, result, blocker, or question to the session that delegated this work at most once. If your parent assigned you an open Diri task, the report is recorded on that task instead (update→progress, blocked→blocked, done→completed, failed→failed) and reaches the parent through wait_any/wait_for_task; set deliver:true to also type it into the parent's terminal. Identical reports are deduplicated. Reuse message_id on retries; choose a new one only for an intentional repeat. Inspect unknown outcomes without resending.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deliver": {
+            "type": "boolean"
+          },
+          "details": {
+            "type": "string"
+          },
+          "message_id": {
+            "description": "Stable identity for this logical message. Reuse on retries. If omitted, identical content is deduplicated for this sender/target. Use a new value only for an intentional repeat.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "next_steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "proof": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "update",
+              "done",
+              "blocked",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "submit": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "name": "report_to_parent"
+    }
+  ]
+}

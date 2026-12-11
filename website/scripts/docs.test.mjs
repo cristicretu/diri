@@ -34,11 +34,15 @@ test('tools/list exposes the three read-only tools', async () => {
 });
 
 test('search finds the MCP tool reference and read_doc returns Markdown', async () => {
-  const hits = JSON.parse((await call('search_docs', { query: 'spawn_agents' })).content[0].text);
-  assert.ok(hits.some(hit => hit.read === 'mcp-tools'), 'spawn_agents is documented');
+  const hits = JSON.parse((await call('search_docs', { query: 'diri_open_sessions' })).content[0].text);
+  assert.ok(hits.some(hit => hit.read === 'mcp-tools'), 'diri_open_sessions is documented');
   const page = await call('read_doc', { page: 'https://diri.sh/docs/mcp/#docs-mcp' });
   assert.equal(page.isError, false);
   assert.match(page.content[0].text, /^# MCP server/);
+});
+
+test('read_doc reads the 1.0 docs', async () => {
+  for (const page of ['1.0/cli', 'https://diri.sh/docs/1.0/']) assert.equal((await call('read_doc', { page })).isError, false);
 });
 
 test('read_doc rejects paths outside the docs', async () => {

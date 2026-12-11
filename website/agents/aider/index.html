@@ -6,15 +6,15 @@
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <title>Aider in parallel, with worktrees and live status · Diri</title>
-  <meta name="description" content="Run several Aider sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.">
+  <title>Aider on your Mac, several at once · Diri</title>
+  <meta name="description" content="Run several Aider sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/agents/aider/">
   <link rel="alternate" type="text/markdown" href="/agents/aider.md">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Run Aider in parallel">
-  <meta property="og:description" content="Run several Aider sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.">
+  <meta property="og:description" content="Run several Aider sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.">
   <meta property="og:url" content="https://diri.sh/agents/aider/">
   <meta property="og:image" content="https://diri.sh/og/agents-aider.jpg">
   <meta property="og:image:width" content="1200">
@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
   <script src="/docs.js" defer></script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Run Aider in parallel","description":"Run several Aider sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.","url":"https://diri.sh/agents/aider/","inLanguage":"en","dateModified":"2026-10-18","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Aider"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Run Aider in parallel","description":"Run several Aider sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.","url":"https://diri.sh/agents/aider/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Aider"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page article-page">
@@ -38,34 +38,31 @@
       <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><span class="agent-tile lg letter" aria-hidden="true">A</span><a class="eyebrow" href="/agents/">Agents</a><h1>Run Aider in parallel</h1><p>Run as many Aider sessions as you like, each on its own branch, and step in only when one needs you.</p>
-        <div class="guide-meta"><span>Free and open source</span><span>Live status</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#what-diri-adds-for-aider">What diri adds for Aider</a><a href="#set-up">Set up</a><a href="#run-several-at-once">Run several at once</a><a href="#questions">Questions</a><a href="#other-agents">Other agents</a></nav>
+      <header class="guide-heading"><span class="agent-tile lg letter" aria-hidden="true">A</span><a class="eyebrow" href="/agents/">Agents</a><h1>Run Aider in parallel</h1><p>Use Aider in terminals, as many at once as you need. The sidebar shows which are working and which need you.</p>
+        <div class="guide-meta"><span>Free and open source</span><span>Terminal</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#set-up">Set up</a><a href="#start-aider">Start Aider</a><a href="#questions">Questions</a><a href="#other-agents">Other agents</a></nav>
         <article class="docs-content article-content">
-<p>diri runs <code>aider</code> exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Aider sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.</p>
-<h2 id="what-diri-adds-for-aider"><a class="anchor" href="#what-diri-adds-for-aider" aria-hidden="true" tabindex="-1">#</a>What diri adds for Aider</h2>
-<div class="table-wrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Live status</td><td>Read from the screen with rules written for its interface.</td></tr><tr><td>Needs-you alerts</td><td>A notification and an amber mark when Aider asks a question or wants permission.</td></tr><tr><td>Own worktree</td><td>Optional per session, so parallel runs never edit the same checkout.</td></tr><tr><td>Review</td><td>Diffs, staging, commits and pull request checks beside the session.</td></tr><tr><td>Survives restarts</td><td>Yes. Each session is owned by its own process, so quitting diri never stops it.</td></tr><tr><td>Resume after exit</td><td>Yes, through the agent's own continue flag.</td></tr><tr><td>Fork a conversation</td><td>Not supported.</td></tr><tr><td>Approve from a notification</td><td>Yes. Permission prompts get an Approve button on the notification.</td></tr><tr><td>Starts other agents</td><td>No built-in connection. Claude Code, Codex and Cursor can start Aider sessions for you.</td></tr></tbody></table></div>
+<p>Aider runs in a terminal in Diri, with its own interface. Diri starts the <code>aider</code> you installed and uses the account you signed in to.</p>
+<div class="table-wrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Chat in Diri</td><td>No. Run it in a terminal</td></tr><tr><td>Command Diri looks for</td><td><code>aider</code></td></tr><tr><td>Status in a terminal</td><td>Working, done, and when it needs you</td></tr><tr><td>Can start other agents</td><td>No. Another agent can start a terminal for you and run it there</td></tr><tr><td>Remote machines</td><td>Terminals only</td></tr></tbody></table></div>
 <h2 id="set-up"><a class="anchor" href="#set-up" aria-hidden="true" tabindex="-1">#</a>Set up</h2>
-<ol><li>Install Aider with its official installer or pipx. See the <a href="https://aider.chat/docs/install.html" rel="noopener">Aider install guide</a>.</li></ol>
-<ol start="2"><li>Configure an API key for your chosen model provider.</li><li>Install diri with <code>brew install --cask diri</code>, or <a href="https://github.com/cristicretu/diri/releases/latest" rel="noopener">download it</a>.</li><li>Open <strong>New Agent</strong> in the sidebar and choose <strong>Aider</strong>. If you installed Aider while diri was open, click <strong>Refresh</strong> in <strong>Settings → Agents</strong> first.</li></ol>
-<p>The <a href="/docs/quickstart/">quickstart</a> covers the rest: picking a folder, giving a task and answering questions.</p>
-<h2 id="run-several-at-once"><a class="anchor" href="#run-several-at-once" aria-hidden="true" tabindex="-1">#</a>Run several at once</h2>
-<p>Start more sessions from <strong>New Agent</strong> with a fresh worktree each, or let an agent do it. Claude Code, Codex and Cursor get diri's <a href="/docs/mcp/">MCP server</a> automatically and can start Aider sessions (kind <code>aider</code>). Ask one of them:</p>
-<blockquote><p>Start two Aider agents in their own worktrees: one fixes the failing tests, the other updates the docs. Tell me when both are done.</p></blockquote>
-<p>Each session shows up in the sidebar under the agent that started it. <a href="/docs/worktrees/">Worktrees and review</a> explains how to bring the work back.</p>
+<ol><li>Install Aider with the <a href="https://aider.chat/docs/install.html" rel="noopener">official guide</a>.</li><li>Set an API key for the model provider you use.</li><li><a href="/docs/install/">Install Diri</a> if you haven’t.</li></ol>
+<p>Diri finds Aider by itself. There is nothing to turn on.</p>
+<h2 id="start-aider"><a class="anchor" href="#start-aider" aria-hidden="true" tabindex="-1">#</a>Start Aider</h2>
+<h3 id="in-a-terminal"><a class="anchor" href="#in-a-terminal" aria-hidden="true" tabindex="-1">#</a>In a terminal</h3>
+<p>Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type <code>aider</code>. Diri recognises Aider and shows its status in the sidebar.</p>
 <h2 id="questions"><a class="anchor" href="#questions" aria-hidden="true" tabindex="-1">#</a>Questions</h2>
-<h3 id="does-diri-need-its-own-aider-account"><a class="anchor" href="#does-diri-need-its-own-aider-account" aria-hidden="true" tabindex="-1">#</a>Does diri need its own Aider account?</h3>
-<p>No. diri starts the <code>aider</code> you installed, which uses its own sign-in. diri has no account of its own and never sees your password.</p>
-<h3 id="can-i-pick-a-aider-session-up-again-later"><a class="anchor" href="#can-i-pick-a-aider-session-up-again-later" aria-hidden="true" tabindex="-1">#</a>Can I pick a Aider session up again later?</h3>
-<p>Yes, through the agent's own continue flag. It reopens the most recent conversation in that folder, which can be a different one if you also ran the agent there outside diri. Quitting diri never ends a session in the first place.</p>
-<h3 id="can-aider-run-on-a-server"><a class="anchor" href="#can-aider-run-on-a-server" aria-hidden="true" tabindex="-1">#</a>Can Aider run on a server?</h3>
-<p>Yes. Install and sign in to Aider on any machine you reach with <code>ssh</code>, then pick it as the machine in <strong>New Agent</strong>. diri needs no tmux, sudo or service there. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
-<h3 id="what-does-diri-cost"><a class="anchor" href="#what-does-diri-cost" aria-hidden="true" tabindex="-1">#</a>What does diri cost?</h3>
-<p>Nothing. diri is free and open source under AGPL-3.0. You pay for Aider as you do today.</p>
+<h3 id="does-diri-need-its-own-aider-account"><a class="anchor" href="#does-diri-need-its-own-aider-account" aria-hidden="true" tabindex="-1">#</a>Does Diri need its own Aider account?</h3>
+<p>No. Aider uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.</p>
+<h3 id="what-happens-when-i-quit-diri"><a class="anchor" href="#what-happens-when-i-quit-diri" aria-hidden="true" tabindex="-1">#</a>What happens when I quit Diri?</h3>
+<p>Aider keeps working. Open Diri again and the session is where you left it.</p>
+<h3 id="can-i-run-several-at-once"><a class="anchor" href="#can-i-run-several-at-once" aria-hidden="true" tabindex="-1">#</a>Can I run several at once?</h3>
+<p>Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See <a href="/docs/worktrees/">Changes and branches</a>.</p>
+<h3 id="can-aider-run-on-another-machine"><a class="anchor" href="#can-aider-run-on-another-machine" aria-hidden="true" tabindex="-1">#</a>Can Aider run on another machine?</h3>
+<p>In a terminal, yes, on any machine you can reach over SSH with Aider installed. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
 <h2 id="other-agents"><a class="anchor" href="#other-agents" aria-hidden="true" tabindex="-1">#</a>Other agents</h2>
-<p><a href="/agents/claude-code/">Claude Code</a> · <a href="/agents/codex/">Codex</a> · <a href="/agents/antigravity/">Antigravity</a> · <a href="/agents/cursor/">Cursor</a> · <a href="/agents/gemini/">Gemini</a> · <a href="/agents/amp/">Amp</a> · <a href="/agents/cline/">Cline CLI</a> · <a href="/agents/copilot/">Copilot CLI</a> · <a href="/agents/">All agents</a></p>
+<p><a href="/agents/claude-code/">Claude Code</a> · <a href="/agents/codex/">Codex</a> · <a href="/agents/cursor/">Cursor</a> · <a href="/agents/antigravity/">Antigravity</a> · <a href="/agents/gemini/">Gemini CLI</a> · <a href="/agents/opencode/">OpenCode</a> · <a href="/agents/copilot/">Copilot CLI</a> · <a href="/agents/pi/">Pi</a> · <a href="/agents/">All agents</a></p>
         <aside class="install-box">
-          <div class="install-copy"><strong>Run Aider in diri</strong><span>Free and open source. macOS 15 or newer, Linux in beta. Bring the agent CLIs and accounts you already have.</span></div>
+          <div class="install-copy"><strong>Run Aider in Diri</strong><span>Free and open source. Needs a Mac with Apple silicon and macOS 14 or newer. Use the agents and accounts you already have.</span></div>
           <div class="install-actions"><a class="button primary" href="https://github.com/cristicretu/diri/releases/latest"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
         </aside>
         

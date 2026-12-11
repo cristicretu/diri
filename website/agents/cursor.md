@@ -1,55 +1,68 @@
 # Run Cursor in parallel
 
-> Run several Cursor sessions side by side in diri, each in its own git worktree, with live status, alerts when it needs you, and review in one place.
+> Run several Cursor sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-diri runs `cursor-agent` exactly as you would in a terminal, with your own install and sign-in. What it adds is everything one terminal window can't give you: several Cursor sessions at once, each in its own git worktree, a sidebar that shows which ones are working and which need you, and one place to review what they changed.
-
-## What diri adds for Cursor
+You can use Cursor in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `cursor-agent` you installed and the account you signed in to.
 
 | | |
 | --- | --- |
-| Live status | Read from the screen, plus a hook when it stops. |
-| Needs-you alerts | A notification and an amber mark when Cursor asks a question or wants permission. |
-| Own worktree | Optional per session, so parallel runs never edit the same checkout. |
-| Review | Diffs, staging, commits and pull request checks beside the session. |
-| Survives restarts | Yes. Each session is owned by its own process, so quitting diri never stops it. |
-| Resume after exit | Yes, the exact conversation. |
-| Fork a conversation | Not supported. |
-| Approve from a notification | Yes. Permission prompts get an Approve button on the notification. |
-| Starts other agents | Yes. diri's MCP server is added at launch. |
+| Chat in Diri | Yes, as **Cursor** in the model picker |
+| Command Diri looks for | `cursor-agent` |
+| Status in a terminal | Working, done, and when it needs you |
+| Models | The one set in Cursor itself |
+| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Can start other agents | Yes, from a chat |
+| Remote machines | Terminals only |
 
 ## Set up
 
-1. Follow Cursor's CLI installation guide. See the [Cursor install guide](https://docs.cursor.com/en/cli/installation).
+1. Install Cursor:
 
-2. Run cursor-agent and complete authentication when prompted.
-3. Install diri with `brew install --cask diri`, or [download it](https://github.com/cristicretu/diri/releases/latest).
-4. Open **New Agent** in the sidebar and choose **Cursor**. If you installed Cursor while diri was open, click **Refresh** in **Settings → Agents** first.
+```sh
+curl https://cursor.com/install -fsS | bash
+```
 
-The [quickstart](/docs/quickstart/) covers the rest: picking a folder, giving a task and answering questions.
+2. Run `cursor-agent` and finish signing in when it asks.
+3. [Install Diri](/docs/install/) if you haven’t.
 
-## Run several at once
+Diri finds Cursor by itself. There is nothing to turn on.
 
-Start more sessions from **New Agent** with a fresh worktree each, or let an agent do it. Cursor gets diri's [MCP server](/docs/mcp/) automatically, so you can ask it in plain words:
+## Start Cursor
 
-> Split this into three parts and start a Cursor agent for each, in its own worktree. Wait for them, review each diff, and merge the ones that pass the tests.
+### In a chat
 
-Each session shows up in the sidebar under the agent that started it. [Worktrees and review](/docs/worktrees/) explains how to bring the work back.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Cursor** in the model picker, under the **⋯** at the end of the list. It appears there once `cursor-agent` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
+
+### In a terminal
+
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Cursor** under the message box. If you don’t see it, look under **More**.
+
+## Let it start others
+
+Cursor chats can open more sessions, wait for them and read their answers. Ask in plain words:
+
+> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
+
+The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
 
 ## Questions
 
-### Does diri need its own Cursor account?
-No. diri starts the `cursor-agent` you installed, which uses its own sign-in. diri has no account of its own and never sees your password.
+### Does Diri need its own Cursor account?
 
-### Can I pick a Cursor session up again later?
-Yes, the exact conversation. diri records its id at launch and reopens that one. Quitting diri never ends a session in the first place.
+No. Cursor uses its own sign-in, and you pay for it as you do today. Diri has no account of its own.
 
-### Can Cursor run on a server?
-Yes. Install and sign in to Cursor on any machine you reach with `ssh`, then pick it as the machine in **New Agent**. diri needs no tmux, sudo or service there. See [Remote hosts](/docs/remote-hosts/).
+### What happens when I quit Diri?
 
-### What does diri cost?
-Nothing. diri is free and open source under AGPL-3.0. You pay for Cursor as you do today.
+Cursor keeps working. Open Diri again and the session is where you left it.
+
+### Can I run several at once?
+
+Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).
+
+### Can Cursor run on another machine?
+
+In a terminal, yes, on any machine you can reach over SSH with Cursor installed. Chats with Cursor run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
-[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Gemini](/agents/gemini/) · [Aider](/agents/aider/) · [Amp](/agents/amp/) · [Cline CLI](/agents/cline/) · [Copilot CLI](/agents/copilot/) · [All agents](/agents/)
+[Claude Code](/agents/claude-code/) · [Codex](/agents/codex/) · [Antigravity](/agents/antigravity/) · [Gemini CLI](/agents/gemini/) · [OpenCode](/agents/opencode/) · [Copilot CLI](/agents/copilot/) · [Pi](/agents/pi/) · [Amp](/agents/amp/) · [All agents](/agents/)

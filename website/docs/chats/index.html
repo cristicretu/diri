@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Chats · Diri docs</title>
+  <meta name="description" content="Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/chats/">
+  <link rel="alternate" type="text/markdown" href="/docs/chats.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Chats">
+  <meta property="og:description" content="Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.">
+  <meta property="og:url" content="https://diri.sh/docs/chats/">
+  <meta property="og:image" content="https://diri.sh/og/docs-chats.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Chats: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Chats","description":"Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.","url":"https://diri.sh/docs/chats/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Working with agents<span class="docs-menu-sep">/</span><strong>Chats</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/chats/" aria-current="page"><span class="icon" data-icon="chat" aria-hidden="true"></span><span>Chats</span></a></li><li><a class="docs-row" href="/docs/terminals/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Terminals</span></a></li><li><a class="docs-row" href="/docs/sessions/"><span class="icon" data-icon="sidebar" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Changes and branches</span></a></li><li><a class="docs-row" href="/docs/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules and events</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Beyond the window</div><ul><li><a class="docs-row" href="/docs/iphone/"><span class="icon" data-icon="phone" aria-hidden="true"></span><span>iPhone</span></a></li><li><a class="docs-row" href="/docs/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote machines</span></a></li><li><a class="docs-row" href="/docs/computer-use/"><span class="icon" data-icon="monitor" aria-hidden="true"></span><span>Browser and computer use</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li><li><a class="docs-row" href="/docs/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li><li><a class="docs-row" href="/docs/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security</span></a></li><li><a class="docs-row" href="/docs/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/chats.md" data-search="/docs/search.json">
+        <header class="docs-heading"><span class="eyebrow">Working with agents</span><h1>Chats</h1><p>Choose a model, send messages while an agent works, answer approvals and questions, tag another agent, attach files, dictate, and go back.</p></header>
+        <article class="docs-content">
+<h2 id="model-and-effort"><a class="anchor" href="#model-and-effort" aria-hidden="true" tabindex="-1">#</a>Model and effort</h2>
+<p>Click the model button in the message box. Pick an agent, then a model, then how hard it should think. The levels depend on the model, and <strong>Default</strong> uses the agent's own setting. Only models from agents installed on your Mac can be used.</p>
+<p>The small meter beside the button shows how full the conversation's context is.</p>
+<h2 id="permissions"><a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a>Permissions</h2>
+<div class="table-wrap"><table><thead><tr><th>Mode</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Full access</strong></td><td>Runs everything without asking</td></tr><tr><td><strong>Auto</strong></td><td>Asks only before risky actions. Works with Claude. With other agents it is the same as <strong>Full access</strong></td></tr><tr><td><strong>Ask first</strong></td><td>Asks before edits and commands. Works with Claude, Codex and Gemini</td></tr><tr><td><strong>Plan</strong></td><td>Reads and plans, changes nothing</td></tr></tbody></table></div>
+<p>New chats start in <strong>Auto</strong>. To change that for one project, open the permissions menu and choose <strong>Use for new chats in</strong> your project. To change it everywhere, use <strong>New chats start in</strong> in Settings › General.</p>
+<h2 id="approvals"><a class="anchor" href="#approvals" aria-hidden="true" tabindex="-1">#</a>Approvals</h2>
+<p>An agent that needs permission shows a card above the message box.</p>
+<figure class="doc-shot"><picture><source srcset="/assets/docs/approval-light-1x.webp 1x, /assets/docs/approval-light-2x.webp 2x, /assets/docs/approval-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/approval-dark-2x.webp" srcset="/assets/docs/approval-dark-1x.webp 1x, /assets/docs/approval-dark-2x.webp 2x, /assets/docs/approval-dark-3x.webp 3x" width="676" height="282" loading="lazy" decoding="async" alt="A card asking to run pnpm db:migrate on staging, with Deny, Always allow and Allow once"></picture></figure>
+<ul><li><strong>Allow once</strong> lets this one action run. <kbd>Return</kbd> does the same when the box is empty.</li><li><strong>Always allow</strong> lets the same kind of action run in this project from now on. Diri doesn't offer it for destructive commands.</li><li><strong>Deny</strong> refuses it. So does <kbd>Esc</kbd>. To say why, type a note and send it instead.</li></ul>
+<p>A request nobody answers within an hour is denied. To take back an <strong>Always allow</strong>, go to <strong>Always allowed</strong> in Settings › General.</p>
+<h2 id="questions"><a class="anchor" href="#questions" aria-hidden="true" tabindex="-1">#</a>Questions</h2>
+<p>When an agent asks you to choose, press the number of an option, or use <kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Return</kbd>. You can also type your own answer in the box. <kbd>Esc</kbd> dismisses the question.</p>
+<h2 id="send-while-it-works"><a class="anchor" href="#send-while-it-works" aria-hidden="true" tabindex="-1">#</a>Send while it works</h2>
+<p>You can keep writing during a run. By default your message waits in a list above the box and goes out when the agent finishes. Each waiting message has <strong>Steer</strong>, <strong>Edit</strong> and <strong>Remove</strong>.</p>
+<ul><li><kbd>⌘</kbd><kbd>Return</kbd> sends this message straight into the run.</li><li><kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.</li><li><kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.</li></ul>
+<p>To always send straight away, set <strong>Follow-up messages</strong> to <strong>Steer</strong> in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits.</p>
+<p><strong>Stop</strong> ends the run, including any agents you tagged.</p>
+<h2 id="tag-another-agent"><a class="anchor" href="#tag-another-agent" aria-hidden="true" tabindex="-1">#</a>Tag another agent</h2>
+<p>Type <code>@</code> and a name, such as <code>@Codex</code> or <code>@Opus</code>. The agent you tag reads the recent messages and replies in the same chat. The chat's own agent stays quiet unless you tag it too.</p>
+<div class="code-block" data-lang="text"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>@Codex review the change above. Look for cases where the discount is applied twice.</code></pre></div>
+<p>You can tag several at once. The <code>@</code> menu also lists files in the project, so you can point at one by name.</p>
+<h2 id="attach-files-and-dictate"><a class="anchor" href="#attach-files-and-dictate" aria-hidden="true" tabindex="-1">#</a>Attach files and dictate</h2>
+<p>Drag files onto the chat, paste them with <kbd>⌘</kbd><kbd>V</kbd>, or use <strong>Attach files</strong>. A pasted screenshot works too. A message can carry up to eight.</p>
+<p>Click the microphone to dictate. Words appear as you speak. The tick keeps them, and the cross or <kbd>Esc</kbd> puts the box back as it was.</p>
+<h2 id="edit-retry-fork-and-revert"><a class="anchor" href="#edit-retry-fork-and-revert" aria-hidden="true" tabindex="-1">#</a>Edit, retry, fork and revert</h2>
+<p>Hover a message, or right-click it, once the agent has stopped.</p>
+<ul><li><strong>Edit</strong> puts your message back in the box. Sending it continues from that point.</li><li><strong>Retry</strong> asks for the reply again.</li><li><strong>Fork from here</strong> starts a new session from that point and leaves this one alone.</li><li><strong>Reply</strong> quotes one answer, so the agent knows which you mean.</li><li><strong>Revert to before this message</strong> restores the project's files as well as the conversation. It needs a git repository, and asks you to click again before it does anything.</li></ul>
+<aside class="callout warning"><strong>Warning</strong><p>Reverting puts files back to how they were before that message. Commit anything you want to keep first.</p></aside>
+<p>To quote part of a reply, select the text and choose <strong>Quote</strong>.</p>
+<h2 id="usage-limits"><a class="anchor" href="#usage-limits" aria-hidden="true" tabindex="-1">#</a>Usage limits</h2>
+<p>When an agent reaches its plan's limit, the chat shows the time it resumes and continues by itself then. If you have another account with room left, you can switch to it there. See <a href="/docs/accounts/">Accounts</a>.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/keyboard-shortcuts/"><span>Previous</span>Keyboard shortcuts</a><a class="next" href="/docs/terminals/"><span>Next</span>Terminals</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#model-and-effort">Model and effort</a><a href="#permissions">Permissions</a><a href="#approvals">Approvals</a><a href="#questions">Questions</a><a href="#send-while-it-works">Send while it works</a><a href="#tag-another-agent">Tag another agent</a><a href="#attach-files-and-dictate">Attach files and dictate</a><a href="#edit-retry-fork-and-revert">Edit, retry, fork and revert</a><a href="#usage-limits">Usage limits</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/chats.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fchats.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/chats.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

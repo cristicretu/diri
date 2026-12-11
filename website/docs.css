@@ -6,6 +6,9 @@
 [data-icon="clock"] { --icon: url('/assets/icons/clock.svg'); }
 [data-icon="code"] { --icon: url('/assets/icons/code.svg'); }
 [data-icon="copy"] { --icon: url('/assets/icons/copy.svg'); }
+[data-icon="chat"] { --icon: url('/assets/icons/chat.svg'); }
+[data-icon="monitor"] { --icon: url('/assets/icons/monitor.svg'); }
+[data-icon="phone"] { --icon: url('/assets/icons/phone.svg'); }
 [data-icon="check"] { --icon: url('/assets/icons/check.svg'); }
 [data-icon="download"] { --icon: url('/assets/icons/download.svg'); }
 [data-icon="external-link"] { --icon: url('/assets/icons/external-link.svg'); }
@@ -43,7 +46,7 @@
 .docs-row span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .docs-row[aria-current] { color: var(--ink); background: var(--fill-strong); }
 .docs-row[aria-current] .icon { color: var(--ink); }
-.docs-sidebar-foot { display: flex; gap: 4px; margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
+.docs-sidebar-foot { display: flex; flex-direction: column; align-items: flex-start; margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
 .docs-sidebar-foot a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: var(--muted); transition: color 120ms ease, background-color 120ms ease; }
 .docs-sidebar-foot .icon { width: 12px; height: 12px; }
 @media (hover: hover) and (pointer: fine) {
@@ -228,3 +231,4 @@ body.searching { overflow: hidden; }
 }
 .article-page .guide-heading { max-width: 940px; }
 .article-page .guide-heading h1 { hyphens: manual; }
+.docs-version { padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--body); font-size: 15px; }

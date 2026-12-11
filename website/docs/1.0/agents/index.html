@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Supported agents · Diri 1.0 docs</title>
+  <meta name="description" content="Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/1.0/agents/">
+  <link rel="alternate" type="text/markdown" href="/docs/1.0/agents.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Supported agents">
+  <meta property="og:description" content="Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.">
+  <meta property="og:url" content="https://diri.sh/docs/1.0/agents/">
+  <meta property="og:image" content="https://diri.sh/og/docs-1-0.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Supported agents: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Supported agents","description":"Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.","url":"https://diri.sh/docs/1.0/agents/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Automation<span class="docs-menu-sep">/</span><strong>Supported agents</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/1.0/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/1.0/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/1.0/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/1.0/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/1.0/sessions/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/1.0/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Worktrees and review</span></a></li><li><a class="docs-row" href="/docs/1.0/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/1.0/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules</span></a></li><li><a class="docs-row" href="/docs/1.0/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Automation</div><ul><li><a class="docs-row" href="/docs/1.0/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/1.0/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/1.0/cli/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>dirijor CLI</span></a></li><li><a class="docs-row" href="/docs/1.0/agents/" aria-current="page"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Remote</div><ul><li><a class="docs-row" href="/docs/1.0/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote hosts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/1.0/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security model</span></a></li><li><a class="docs-row" href="/docs/1.0/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 2.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/1.0/agents.md" data-search="/docs/1.0/search.json">
+        <header class="docs-heading"><span class="eyebrow">Automation</span><h1>Supported agents</h1><p>Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.</p></header>
+        <article class="docs-content">
+          <p class="docs-version">This is Diri 1.0, for Intel Macs, Linux and Windows. On an Apple silicon Mac, see <a href="/docs/agents/">the 2.0 docs</a>.</p>
+<p>diri knows how to launch and read 21 terminal coding agents, plus a plain shell. Each one is described by a JSON manifest that says how to start it, how to resume it, and how to tell from its screen whether it is working, idle or waiting for you.</p>
+<h2 id="agent-catalog"><a class="anchor" href="#agent-catalog" aria-hidden="true" tabindex="-1">#</a>Agent catalog</h2>
+<p>Each agent also has its own page with setup steps and what diri adds: see <a href="/agents/">all agents</a>, for example <a href="/agents/claude-code/">Claude Code</a> or <a href="/agents/codex/">Codex</a>.</p>
+<div class="table-wrap"><table><thead><tr><th>Agent</th><th>Command</th><th>Status from</th><th>Resume</th><th>Fork</th><th>Quick approve</th><th>diri MCP</th><th>Hooks</th></tr></thead><tbody><tr><td>Claude Code</td><td><code>claude</code></td><td>Hooks</td><td>Exact conversation</td><td>Yes</td><td>Yes</td><td>Auto</td><td>Yes</td></tr><tr><td>Codex</td><td><code>codex</code></td><td>Screen</td><td>Exact conversation</td><td>Yes</td><td>Yes</td><td>Auto</td><td>Turn-complete notify</td></tr><tr><td>Cursor</td><td><code>cursor-agent</code></td><td>Screen</td><td>Exact conversation</td><td>No</td><td>Yes</td><td>Auto</td><td>Yes</td></tr><tr><td>Gemini</td><td><code>gemini</code></td><td>Screen</td><td>Exact conversation</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Aider</td><td><code>aider</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Amp</td><td><code>amp</code></td><td>Screen</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Antigravity</td><td><code>agy</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Cline CLI</td><td><code>cline</code></td><td>Screen</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Copilot CLI</td><td><code>copilot</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Devin</td><td><code>devin</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Droid</td><td><code>droid</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Grok</td><td><code>grok</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Hermes</td><td><code>hermes</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Kilo Code</td><td><code>kilo</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Kimi</td><td><code>kimi</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Kiro</td><td><code>kiro-cli</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Maki</td><td><code>maki</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>OpenCode</td><td><code>opencode</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Pi</td><td><code>pi</code></td><td>Screen</td><td>Per session</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>Qoder CLI</td><td><code>qodercli</code></td><td>Screen</td><td>Latest in folder</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td>WhipCode</td><td><code>whipcode</code></td><td>Screen</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr><tr><td>Shell</td><td>your login shell</td><td>Process only</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td></tr></tbody></table></div>
+<p>What the columns mean:</p>
+<div class="table-wrap"><table><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody><tr><td>Status from</td><td><strong>Hooks</strong>: the agent reports its own lifecycle events. <strong>Screen</strong>: diri reads the terminal with manifest rules. <strong>Process only</strong>: diri knows only whether the process is alive.</td></tr><tr><td>Resume</td><td><strong>Exact conversation</strong>: diri knows the conversation id and reopens that one. <strong>Per session</strong>: diri gives the agent its own storage folder per session, so &quot;continue&quot; picks the right one. <strong>Latest in folder</strong>: the agent's own &quot;continue the most recent session&quot; flag, which can pick a different conversation if you ran the agent elsewhere in the same folder.</td></tr><tr><td>Fork</td><td>Start a new conversation that branches from this one.</td></tr><tr><td>Quick approve</td><td>The manifest defines a safe one-key answer for permission prompts.</td></tr><tr><td>diri MCP</td><td>diri's <a href="/docs/1.0/mcp/">MCP server</a> is added to the agent at launch, so it can start and coordinate other agents. Any other agent can be connected by hand.</td></tr><tr><td>Hooks</td><td>diri installs the agent's hook or notify callback for more accurate status.</td></tr></tbody></table></div>
+<aside class="callout note"><strong>Note</strong><p>The table reflects the manifests in <a href="https://github.com/cristicretu/diri/tree/main/diri/crates/diri-engine/manifests" rel="noopener">diri/crates/diri-engine/manifests</a>. Agents change their screens often. If status looks wrong, see <a href="/docs/1.0/troubleshooting/">Troubleshooting</a>.</p></aside>
+<h2 id="install-and-detect-agents"><a class="anchor" href="#install-and-detect-agents" aria-hidden="true" tabindex="-1">#</a>Install and detect agents</h2>
+<p>diri does not bundle any agent. It finds the CLIs already on your machine.</p>
+<p>Open <strong>Settings → Agents</strong>:</p>
+<div class="table-wrap"><table><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Execution target</strong></td><td>Pick your Mac or a <a href="/docs/1.0/remote-hosts/">remote host</a>. Each has its own agent list.</td></tr><tr><td><strong>Refresh</strong></td><td>Rescan for installed agents.</td></tr><tr><td><strong>Add…</strong></td><td>Point an agent that was not found at its executable. Shown as <strong>Change</strong> once an agent is found.</td></tr><tr><td><strong>Install</strong></td><td>For agents with a published one-line installer, shows the full command in a confirmation sheet. Only after you confirm does diri type it into a Terminal session in your home folder. Offered for this Mac only.</td></tr><tr><td><strong>Quick</strong></td><td>Include the agent in quick-create menus.</td></tr></tbody></table></div>
+<p>On your Mac, diri looks for agents on the <code>PATH</code> from your login shell, then in common user install folders such as pnpm, Bun, Cargo, mise and Volta. A path you choose with <strong>Add…</strong> wins over <code>PATH</code>. Missing agents stay listed in Settings but are hidden from quick-create menus.</p>
+<h2 id="add-your-own-agent"><a class="anchor" href="#add-your-own-agent" aria-hidden="true" tabindex="-1">#</a>Add your own agent</h2>
+<p>You can add an agent diri does not ship, or replace a built-in manifest, without building diri.</p>
+<ol><li>Write a JSON manifest. The filename, top-level <code>id</code> and <code>agent.id</code> must match, for example <code>my-agent.json</code> with <code>&quot;id&quot;: &quot;my-agent&quot;</code>.</li><li>Put it in the overrides folder:</li></ol>
+<div class="table-wrap"><table><thead><tr><th>Platform</th><th>Overrides folder</th></tr></thead><tbody><tr><td>macOS</td><td><code>~/Library/Application Support/Dirijor/manifests/overrides/</code></td></tr><tr><td>Linux</td><td><code>~/.config/diri/manifests/overrides/</code></td></tr></tbody></table></div>
+<ol start="3"><li>Restart the Engine. The catalog is read once when the Engine starts. Quitting diri with no running sessions stops the Engine, and opening diri starts it again.</li></ol>
+<p>A file with the same <code>id</code> as a built-in manifest replaces it. A new <code>id</code> adds an agent. A malformed file is skipped and the rest of the catalog still loads.</p>
+<h3 id="a-minimal-manifest"><a class="anchor" href="#a-minimal-manifest" aria-hidden="true" tabindex="-1">#</a>A minimal manifest</h3>
+<p>This screen-driven manifest is enough for most terminal agents:</p>
+<div class="code-block" data-lang="json"><div class="code-head"><span>JSON</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>{
+  <span class="tk-key">&quot;schemaVersion&quot;</span>: <span class="tk-num">2</span>,
+  <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;my-agent&quot;</span>,
+  <span class="tk-key">&quot;version&quot;</span>: <span class="tk-str">&quot;2026.10.01.1&quot;</span>,
+  <span class="tk-key">&quot;statusModel&quot;</span>: <span class="tk-str">&quot;full&quot;</span>,
+  <span class="tk-key">&quot;agent&quot;</span>: {
+    <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;my-agent&quot;</span>,
+    <span class="tk-key">&quot;displayName&quot;</span>: <span class="tk-str">&quot;My Agent&quot;</span>,
+    <span class="tk-key">&quot;shortLabel&quot;</span>: <span class="tk-str">&quot;my-agent&quot;</span>,
+    <span class="tk-key">&quot;aliases&quot;</span>: [<span class="tk-str">&quot;myagent&quot;</span>],
+    <span class="tk-key">&quot;firstClass&quot;</span>: <span class="tk-lit">true</span>,
+    <span class="tk-key">&quot;statusAuthority&quot;</span>: <span class="tk-str">&quot;screen&quot;</span>,
+    <span class="tk-key">&quot;binary&quot;</span>: <span class="tk-str">&quot;my-agent&quot;</span>,
+    <span class="tk-key">&quot;returnToLoginShell&quot;</span>: <span class="tk-lit">true</span>,
+    <span class="tk-key">&quot;approve&quot;</span>: { <span class="tk-key">&quot;text&quot;</span>: <span class="tk-str">&quot;y&quot;</span>, <span class="tk-key">&quot;submit&quot;</span>: <span class="tk-lit">true</span> }
+  },
+  <span class="tk-key">&quot;rules&quot;</span>: [
+    {
+      <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;permission&quot;</span>,
+      <span class="tk-key">&quot;state&quot;</span>: <span class="tk-str">&quot;blockedPermission&quot;</span>,
+      <span class="tk-key">&quot;priority&quot;</span>: <span class="tk-num">1000</span>,
+      <span class="tk-key">&quot;region&quot;</span>: <span class="tk-str">&quot;bottom_non_empty_lines&quot;</span>,
+      <span class="tk-key">&quot;regionLines&quot;</span>: <span class="tk-num">8</span>,
+      <span class="tk-key">&quot;when&quot;</span>: { <span class="tk-key">&quot;contains&quot;</span>: <span class="tk-str">&quot;allow this command?&quot;</span> }
+    },
+    {
+      <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;working&quot;</span>,
+      <span class="tk-key">&quot;state&quot;</span>: <span class="tk-str">&quot;working&quot;</span>,
+      <span class="tk-key">&quot;priority&quot;</span>: <span class="tk-num">900</span>,
+      <span class="tk-key">&quot;region&quot;</span>: <span class="tk-str">&quot;bottom_non_empty_lines&quot;</span>,
+      <span class="tk-key">&quot;regionLines&quot;</span>: <span class="tk-num">3</span>,
+      <span class="tk-key">&quot;when&quot;</span>: { <span class="tk-key">&quot;contains&quot;</span>: <span class="tk-str">&quot;esc to cancel&quot;</span> }
+    },
+    {
+      <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;idle&quot;</span>,
+      <span class="tk-key">&quot;state&quot;</span>: <span class="tk-str">&quot;idle&quot;</span>,
+      <span class="tk-key">&quot;priority&quot;</span>: <span class="tk-num">500</span>,
+      <span class="tk-key">&quot;region&quot;</span>: <span class="tk-str">&quot;bottom_non_empty_lines&quot;</span>,
+      <span class="tk-key">&quot;regionLines&quot;</span>: <span class="tk-num">1</span>,
+      <span class="tk-key">&quot;when&quot;</span>: { <span class="tk-key">&quot;lineRegex&quot;</span>: <span class="tk-str">&quot;^&gt;\\s*$&quot;</span> }
+    }
+  ]
+}</code></pre></div>
+<h3 id="essentials"><a class="anchor" href="#essentials" aria-hidden="true" tabindex="-1">#</a>Essentials</h3>
+<div class="table-wrap"><table><thead><tr><th>Field</th><th>What it does</th></tr></thead><tbody><tr><td><code>binary</code></td><td>The command to run. diri runs it directly, never through a shell string.</td></tr><tr><td><code>statusModel</code></td><td><code>full</code> for rule-driven status, <code>processOnly</code> for liveness only.</td></tr><tr><td><code>returnToLoginShell</code></td><td>When the agent exits, leave a login shell in the tab instead of closing it.</td></tr><tr><td><code>approve</code>, <code>deny</code></td><td>Text typed for quick approve or deny. Omit <code>approve</code> when no answer is always safe.</td></tr><tr><td><code>conversation</code></td><td>Argument lists for fresh, resumed and forked conversations, using <code>{id}</code>, <code>{newId}</code> and <code>{sessionDir}</code>.</td></tr><tr><td><code>rules</code></td><td>Checked from highest to lowest <code>priority</code>. The first match sets the status.</td></tr></tbody></table></div>
+<p>Rule states are <code>working</code>, <code>idle</code>, <code>blockedPermission</code>, <code>blockedQuestion</code> and <code>skip</code>. Predicates are <code>contains</code>, <code>regex</code>, <code>lineRegex</code>, <code>progress</code>, and <code>any</code>, <code>all</code> and <code>not</code> to combine them. Regexes use Rust's <code>regex</code> syntax, which has no lookaround or backreferences.</p>
+<p>Put blockers around priority 1000, working around 900 and idle around 500, so a permission form beats a spinner still visible behind it. Match several literal strings the agent really draws rather than one broad regex.</p>
+<aside class="callout warning"><strong>Warning</strong><p>The <code>injection</code> switches (MCP and hooks) select code that diri already implements for specific agents. Setting them for another CLI does not make it work.</p></aside>
+<h3 id="validate-it"><a class="anchor" href="#validate-it" aria-hidden="true" tabindex="-1">#</a>Validate it</h3>
+<ul><li>Start the agent from diri and walk it through idle, working and a permission prompt.</li><li>If a state is wrong, open <strong>Session Inspector → Info → Why Diri thinks this</strong> and use <strong>Copy status debug info</strong> to see which rule matched.</li><li>When contributing a manifest to diri, run the engine tests, which decode every bundled manifest and reject unsupported regexes:</li></ul>
+<div class="code-block" data-lang="sh"><div class="code-head"><span>Terminal</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">cd</span> diri
+<span class="tk-cmd">cargo</span> test <span class="tk-flag">-p</span> diri-engine</code></pre></div>
+<p>The full schema, regions, capture settings and safe fixture capture are in <a href="https://github.com/cristicretu/diri/blob/main/docs/AGENT-MANIFESTS.md" rel="noopener">docs/AGENT-MANIFESTS.md</a>.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/1.0/cli/"><span>Previous</span>dirijor CLI</a><a class="next" href="/docs/1.0/remote-hosts/"><span>Next</span>Remote hosts</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#agent-catalog">Agent catalog</a><a href="#install-and-detect-agents">Install and detect agents</a><a href="#add-your-own-agent">Add your own agent</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/1.0/agents.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2F1.0%2Fagents.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/1.0/agents.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

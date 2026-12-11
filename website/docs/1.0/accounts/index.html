@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Accounts and usage · Diri 1.0 docs</title>
+  <meta name="description" content="Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/1.0/accounts/">
+  <link rel="alternate" type="text/markdown" href="/docs/1.0/accounts.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Accounts and usage">
+  <meta property="og:description" content="Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.">
+  <meta property="og:url" content="https://diri.sh/docs/1.0/accounts/">
+  <meta property="og:image" content="https://diri.sh/og/docs-1-0.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Accounts and usage: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Accounts and usage","description":"Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.","url":"https://diri.sh/docs/1.0/accounts/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Working with agents<span class="docs-menu-sep">/</span><strong>Accounts and usage</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/1.0/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/1.0/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/1.0/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/1.0/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/1.0/sessions/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/1.0/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Worktrees and review</span></a></li><li><a class="docs-row" href="/docs/1.0/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/1.0/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules</span></a></li><li><a class="docs-row" href="/docs/1.0/accounts/" aria-current="page"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Automation</div><ul><li><a class="docs-row" href="/docs/1.0/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/1.0/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/1.0/cli/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>dirijor CLI</span></a></li><li><a class="docs-row" href="/docs/1.0/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Remote</div><ul><li><a class="docs-row" href="/docs/1.0/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote hosts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/1.0/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security model</span></a></li><li><a class="docs-row" href="/docs/1.0/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 2.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/1.0/accounts.md" data-search="/docs/1.0/search.json">
+        <header class="docs-heading"><span class="eyebrow">Working with agents</span><h1>Accounts and usage</h1><p>Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.</p></header>
+        <article class="docs-content">
+          <p class="docs-version">This is Diri 1.0, for Intel Macs, Linux and Windows. On an Apple silicon Mac, see <a href="/docs/accounts/">the 2.0 docs</a>.</p>
+<p>diri can remember more than one Claude Code or Codex login, such as work and personal, and switch every open tab of that agent between them. It also estimates what you spend from the agents' own transcripts and shows how much of your plan's limits you have used.</p>
+<h2 id="account-profiles"><a class="anchor" href="#account-profiles" aria-hidden="true" tabindex="-1">#</a>Account profiles</h2>
+<p>A profile is a saved login for one agent on one machine. diri reads who each login belongs to from the login itself, and shows its email, its plan (such as Max 20x or Pro) and how much of its plan limits it has used.</p>
+<p>Open <strong>Settings → Accounts</strong>, or choose <strong>Manage accounts…</strong> in the account menu at the bottom left of the sidebar.</p>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Save</strong></td><td>Shown next to a login that is in use but not saved yet. Keeps it as a profile named after its email. It does not switch accounts.</td></tr><tr><td><strong>Add Claude Code account</strong>, <strong>Add Codex account</strong></td><td>diri opens a login-only tab; finish the browser login there. The new profile takes its email's name when the login lands, and does not change the active login.</td></tr><tr><td><strong>Sign in</strong></td><td>Signs a saved profile in again, for example after the provider signed it out.</td></tr><tr><td><strong>Rename</strong>, <strong>Remove</strong></td><td>Removing a profile leaves its saved login in place.</td></tr></tbody></table></div>
+<p>Profiles for a <a href="/docs/1.0/remote-hosts/">remote host</a>, or older profiles with a folder of their own, are under <strong>Other profiles</strong> in <strong>Settings → Accounts</strong>, with <strong>Run on</strong> and <strong>Use by default for this Agent on this host</strong>.</p>
+<h2 id="switch-accounts"><a class="anchor" href="#switch-accounts" aria-hidden="true" tabindex="-1">#</a>Switch accounts</h2>
+<p>Click an account in the account menu at the bottom left, choose <strong>Switch</strong> in <strong>Settings → Accounts</strong>, or type its name in the command palette (<kbd>⌘</kbd><kbd>K</kbd>). diri then:</p>
+<ol><li>Stops that agent's conversations open in tabs and split panes.</li><li>Installs the selected login.</li><li>Resumes the same conversations on the new login. Sleeping tabs restart and go back to sleep. Stopped tabs stay stopped.</li><li>Makes that account the default for new tabs.</li></ol>
+<p>When the account in use is running low, <strong>Settings → Accounts</strong> and the command palette mark the account with clearly more room <strong>Most room</strong>. An account whose full limit window has reset since diri last saw it is marked <strong>Ready</strong>.</p>
+<p>Nothing is copied or migrated. Conversations, MCP setup and settings stay in the agent's usual home folder (<code>~/.claude</code> or <code>~/.codex</code>).</p>
+<div class="table-wrap"><table><thead><tr><th>Agent</th><th>How the switch works</th></tr></thead><tbody><tr><td>Codex</td><td>Swaps only <code>auth.json</code> in <code>~/.codex</code>. Open tabs relaunch with <code>codex resume &lt;thread&gt;</code>.</td></tr><tr><td>Claude Code</td><td>Each profile owns a private credential store, so no tokens are copied. Open tabs relaunch with <code>claude --resume &lt;conversation&gt;</code>. A tab that has not saved a transcript yet starts fresh with the same conversation id.</td></tr></tbody></table></div>
+<aside class="callout warning"><strong>Warning</strong><p>Running tools are interrupted, not replayed. Let long tool calls finish before you switch.</p></aside>
+<h3 id="things-to-know"><a class="anchor" href="#things-to-know" aria-hidden="true" tabindex="-1">#</a>Things to know</h3>
+<ul><li>A switch is never refused because of one tab. A Codex tab diri cannot identify keeps the previous login and is reported. It switches the next time it restarts.</li><li>Closed and archived sessions are not restarted. They use whatever login is current when you resume them.</li><li>Agent processes started outside diri are not restarted and may keep their cached login.</li><li>Hosted connectors are tied to the provider account, not to files on your Mac. After a switch, a connector such as Slack can show as not installed until you connect it on the selected account.</li><li>Codex switching works with Codex's file credential store. If Codex is set to use the Keychain or another backend, the switch stops with an error before changing anything.</li><li>Editing or removing a profile affects future launches. Running sessions keep their account. Removing a profile leaves the provider's files and credentials in place.</li><li>Before the first switch, Claude Code tabs use Claude's own login. Switching away from it first saves its latest tokens into the profile saved from it, so switching back finds a working login.</li></ul>
+<h2 id="where-logins-are-stored"><a class="anchor" href="#where-logins-are-stored" aria-hidden="true" tabindex="-1">#</a>Where logins are stored</h2>
+<p>Profiles are kept in <code>accounts.json</code> next to the Engine's socket, in <code>~/Library/Application Support/Dirijor</code> on macOS. Saved Codex logins live under <code>codex-logins/</code> and Claude stores under <code>claude-logins/</code> in the same folder. Everything is owner-only.</p>
+<p>These files are credentials. Protect the folder like the agent's own login file. diri never returns them in responses, logs them or passes them as command-line arguments. Before replacing a Codex login it keeps the previous one in <code>codex-logins/previous-auth.json</code>.</p>
+<h2 id="usage-and-cost"><a class="anchor" href="#usage-and-cost" aria-hidden="true" tabindex="-1">#</a>Usage and cost</h2>
+<p>Open <strong>Settings → Usage</strong> to see tokens and estimated cost over a date range.</p>
+<div class="table-wrap"><table><thead><tr><th>Source</th><th>How it is counted</th></tr></thead><tbody><tr><td>Claude Code</td><td>Read from local and remote transcripts, priced at diri's bundled model rates.</td></tr><tr><td>Codex</td><td>Read from local and remote transcripts, priced at diri's bundled model rates.</td></tr><tr><td>Cursor</td><td>Billed usage from Cursor's dashboard, when you are signed in on this Mac.</td></tr></tbody></table></div>
+<p>The page shows processed tokens, cached and uncached input, output, and cache read savings, compared with the previous period of the same length. Switch between <strong>This Mac</strong> and <strong>All machines</strong> to include remote hosts.</p>
+<ul><li>Transcripts are included even for sessions you ran outside diri.</li><li>Claude and Codex costs are estimates at API rates, not your bill. Usage on an unknown model is left out of cost.</li><li>Cache read savings compare cached reads with uncached input rates. Cache write premiums are excluded.</li><li>Remote hosts refresh every 5 minutes over SSH. Only totals cross SSH. An unreachable host keeps its last saved totals.</li></ul>
+<p>Click <strong>Share</strong> to make an image of your usage. You can pick cost or tokens, the graph, a per-agent breakdown and a theme, then copy, save or post it.</p>
+<h2 id="plan-limits"><a class="anchor" href="#plan-limits" aria-hidden="true" tabindex="-1">#</a>Plan limits</h2>
+<p><strong>Settings → Accounts</strong> shows every plan window of every saved account, such as the 5-hour and weekly limits, and when each resets. The account menu at the bottom left shows the windows of the accounts in use. Limits refresh when you open the menu or that page. A meter marked <strong>stale</strong> has passed its reset time or could not be refreshed.</p>
+<p>diri asks the provider only while an account's short-lived access token is valid, and never refreshes a token itself. An account you have not used for a while shows its last known numbers, dated (&quot;as of 4h ago&quot;), or <strong>Not checked</strong> if diri has not been able to ask yet. diri keeps those numbers in <code>account-limits.json</code> next to its other files: percentages and reset times only.</p>
+<p>For a Claude account, diri also asks Anthropic whose the token is. It shows the numbers under that account, and <strong>Save</strong> names the account after it. The account recorded beside a Claude login can be out of date after a switch, because any Claude Code session still running can write its own account back.</p>
+<p>These numbers come from the provider for each signed-in account. They are separate from the cost estimates above. <strong>Sign in again</strong> means the provider no longer accepts that account's saved login.</p>
+<h2 id="learn-more"><a class="anchor" href="#learn-more" aria-hidden="true" tabindex="-1">#</a>Learn more</h2>
+<ul><li><a href="https://github.com/cristicretu/diri/blob/main/diri/ACCOUNTS.md" rel="noopener">Account profiles design</a></li><li><a href="/docs/1.0/agents/">Supported agents</a></li><li><a href="/docs/1.0/remote-hosts/">Remote hosts</a></li></ul>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/1.0/scheduled-tasks/"><span>Previous</span>Recipes and schedules</a><a class="next" href="/docs/1.0/mcp/"><span>Next</span>MCP server</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#account-profiles">Account profiles</a><a href="#switch-accounts">Switch accounts</a><a href="#where-logins-are-stored">Where logins are stored</a><a href="#usage-and-cost">Usage and cost</a><a href="#plan-limits">Plan limits</a><a href="#learn-more">Learn more</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/1.0/accounts.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2F1.0%2Faccounts.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/1.0/accounts.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

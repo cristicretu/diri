@@ -7,13 +7,13 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Review what changed · Diri</title>
-  <meta name="description" content="Review every change an AI agent made in diri: see the differences file by file, keep or discard them, commit, follow pull request checks, and ask the agent to review itself.">
+  <meta name="description" content="Review what an agent changed in Diri: compare a turn or a whole branch, comment on lines, take a turn back, and follow the pull request and its checks.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/guides/review-changes/">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Review what changed">
-  <meta property="og:description" content="Review every change an AI agent made in diri: see the differences file by file, keep or discard them, commit, follow pull request checks, and ask the agent to review itself.">
+  <meta property="og:description" content="Review what an agent changed in Diri: compare a turn or a whole branch, comment on lines, take a turn back, and follow the pull request and its checks.">
   <meta property="og:url" content="https://diri.sh/guides/review-changes/">
   <meta property="og:image" content="https://diri.sh/og/guides-review-changes.jpg">
   <meta property="og:image:alt" content="Diri: the best way to work with coding agents.">
@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <script src="/guides.js" defer></script>
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Review what changed", "description": "Review every change an AI agent made in diri: see the differences file by file, keep or discard them, commit, follow pull request checks, and ask the agent to review itself.", "url": "https://diri.sh/guides/review-changes/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-10-01", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Review what changed", "description": "Review what an agent changed in Diri: compare a turn or a whole branch, comment on lines, take a turn back, and follow the pull request and its checks.", "url": "https://diri.sh/guides/review-changes/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-12-11", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page">
@@ -34,26 +34,41 @@
       <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Work with many agents</a><h1>Review what changed</h1><p>See every change an agent made before you keep it. Accept what you like, throw away what you do not, and ask the agent to check its own work.</p>
-        <div class="guide-meta"><span>6 min read</span><span>Everyone · Git projects</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#open-review">1. Open the Review panel</a><a href="#compare">2. Choose what to compare</a><a href="#keep-or-discard">3. Keep or throw away</a><a href="#ask-for-a-review">4. Ask the agent to check itself</a><a href="#pull-requests">5. Pull requests and checks</a></nav>
-        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How to see exactly what an agent changed</li><li>How to keep or throw away changes</li><li>How to ask the agent to check its own work</li></ul></div><section id="open-review" class="step"><h2><span class="step-n">1</span>Open the Review panel</h2>
-<p>Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to open the right panel and choose <strong>Review</strong>. It lists every file the agent changed in its folder, with the lines it added and removed.</p>
-<p>This needs a Git project, the kind most software lives in. For any other folder the panel says <strong>Not a Git repository</strong>. You can still ask the agent directly:</p>
+      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Work with many agents</a><h1>Review what changed</h1><p>Read an agent’s changes next to the chat, comment on the lines you want fixed, and take a turn back if it went wrong.</p>
+        <div class="guide-meta"><span>5 min read</span><span>Git projects</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#open-changes">1. Open the changes</a><a href="#compare">2. Choose what to compare</a><a href="#comment">3. Comment on lines</a><a href="#ask-for-a-review">4. Get a second reader</a><a href="#undo">5. Take a turn back</a><a href="#pull-requests">6. Follow the pull request</a></nav>
+        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How to see what an agent changed</li><li>How to comment on lines and send the comments back</li><li>How to undo a turn</li></ul></div><section id="open-changes" class="step"><h2><span class="step-n">1</span>Open the changes</h2>
+<p>Open the session and click the button at the top right. Then click <strong>Changes</strong>. A pane opens beside the session with every changed file.</p>
+<figure class="shot"><picture><source srcset="/assets/docs/changes-light-1x.webp 1x, /assets/docs/changes-light-2x.webp 2x, /assets/docs/changes-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/changes-dark-2x.webp" srcset="/assets/docs/changes-dark-1x.webp 1x, /assets/docs/changes-dark-2x.webp 2x, /assets/docs/changes-dark-3x.webp 3x" width="541" height="492" loading="lazy" decoding="async" alt="The Changes pane with two files open, removed lines in red and added lines in green."></picture></figure>
+<p>The project has to use Git. If it doesn’t, ask the agent:</p>
 <div class="prompt"><span class="prompt-label">Try saying</span><p>List every file you created or changed in this session, with one line on what changed in each.</p><button class="prompt-copy" type="button">Copy</button></div></section><section id="compare" class="step"><h2><span class="step-n">2</span>Choose what to compare</h2>
-<p>At the top of the panel, choose what you are looking at:</p>
 <dl class="defs">
-<div><dt>Default branch</dt><dd>Everything this session changed, committed or not. The best view of the whole piece of work.</dd></div>
-<div><dt>HEAD</dt><dd>Only changes that are not committed yet.</dd></div>
-</dl></section><section id="keep-or-discard" class="step"><h2><span class="step-n">3</span>Keep or throw away</h2>
+<div><dt>Last turn</dt><dd>What changed since your last message. Use it after a small follow-up.</dd></div>
+<div><dt>Uncommitted</dt><dd>Everything that isn’t committed yet, including new files.</dd></div>
+<div><dt>Branch</dt><dd>Everything since the branch left <code>main</code>. Use it before you open or merge a pull request.</dd></div>
+</dl>
+<p><strong>Split</strong> puts the old and new versions side by side. Fold a file you have finished with by clicking its header. <strong>Last turn</strong> works in chats. For an agent in a terminal, use the other two.</p></section><section id="comment" class="step"><h2><span class="step-n">3</span>Comment on lines</h2>
+<p>Click a line, or drag over a few, and press <kbd>Return</kbd>. Write what you want and press <kbd>Return</kbd> again. Go through the whole change this way before you send anything.</p>
+<p>Then click <strong>Add 3 comments to prompt</strong>, or however many you wrote. They land in the message box with the file names, line numbers and code, so short comments are enough:</p>
 <ul>
-<li><strong>Stage all</strong> marks the current changes as the ones you want to keep.</li>
-<li>Write a short message and click <strong>Commit</strong> to save them as one step in the project history.</li>
-<li><strong>Discard</strong> throws changes away. It asks once more before it does, because this cannot be undone.</li>
-</ul></section><section id="ask-for-a-review" class="step"><h2><span class="step-n">4</span>Ask the agent to check itself</h2>
-<p>In the Review panel, <strong>Ask active agent</strong> sends a ready-made request to the session's agent: <strong>Review</strong>, <strong>Find risks</strong>, or <strong>Suggest tests</strong>. You can also type your own follow-up.</p></section><section id="pull-requests" class="step"><h2><span class="step-n">5</span>Pull requests and checks</h2>
-<p>If the agent opened a pull request, the link icon in the session header shows it with its checks: <strong>Passed</strong>, <strong>Failed</strong> or <strong>Running</strong>. Open it for the checks and discussion, or go straight to GitHub.</p>
-<p>Prefer your own editor? In <strong>Settings → Appearance</strong>, set <strong>Open file links in</strong> to Cursor, VS Code, Zed or your default app.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/agent-teams/"><span>Previous</span>Let agents work as a team</a><a class="next" href="/guides/scheduled-tasks/"><span>Next</span>Run agents on a schedule</a></nav></article>
+<li>“Use the helper in <code>money.ts</code>.”</li>
+<li>“Why is this check gone?”</li>
+<li>“Add a test for an empty cart.”</li>
+</ul>
+<p>Add anything else and send the message. When the agent finishes, look at <strong>Last turn</strong> to see how it handled them.</p>
+<figure class="shot"><picture><source srcset="/assets/docs/comment-light-1x.webp 1x, /assets/docs/comment-light-2x.webp 2x, /assets/docs/comment-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/comment-dark-2x.webp" srcset="/assets/docs/comment-dark-1x.webp 1x, /assets/docs/comment-dark-2x.webp 2x, /assets/docs/comment-dark-3x.webp 3x" width="541" height="652" loading="lazy" decoding="async" alt="A comment under line 8 of a file, and an Add 1 comment to prompt button at the top."></picture></figure>
+</section><section id="ask-for-a-review" class="step"><h2><span class="step-n">4</span>Get a second reader</h2>
+<p>Type <kbd>@</kbd> in the chat and pick a different agent to look at the same work:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>@Codex review the changes on this branch. List real bugs only, with the file and line. Don’t edit anything.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>Its answer appears in the chat. You can then ask the first agent to fix what it found.</p></section><section id="undo" class="step"><h2><span class="step-n">5</span>Take a turn back</h2>
+<p>Hover the message you regret sending and click <strong>Revert to before this message</strong>, then click again to confirm. The files and the conversation go back to how they were before it.</p>
+<aside class="note"><strong>Other edits go too</strong><p>Revert restores the whole project folder. Anything you or another session changed there since that message is undone as well.</p></aside>
+<p>To undo part of the work, ask for it:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Put src/cart.ts back to how it was before this session. Keep the other changes.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>Read <strong>Last turn</strong> afterwards to check that only that file moved.</p></section><section id="pull-requests" class="step"><h2><span class="step-n">6</span>Follow the pull request</h2>
+<p>When the change looks right, ask the agent to commit it, push the branch and open a pull request. The button at the top right then shows the pull request with its checks and review state. Its dot turns red if a check fails.</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>The checks on this pull request failed. Read the log, fix the cause and push.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>Click the pull request to open it on GitHub, where you merge it. Diri reads its state with GitHub’s <code>gh</code> command, so install that and sign in first. <a href="/docs/worktrees/">Changes and branches</a> has the details.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/agent-teams/"><span>Previous</span>Let agents work as a team</a><a class="next" href="/guides/scheduled-tasks/"><span>Next</span>Run agents on a schedule</a></nav></article>
       </div>
     </main>
     <footer class="site-footer">

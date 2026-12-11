@@ -7,13 +7,13 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Never lose your work · Diri</title>
-  <meta name="description" content="Keep AI agents running when you close diri, bring sessions back after a restart, find any old conversation, and know what diri can and cannot undo.">
+  <meta name="description" content="What happens to your agents when you quit Diri or restart your Mac, how to get any conversation back, and how to undo changes to files.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/guides/never-lose-work/">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Never lose your work">
-  <meta property="og:description" content="Keep AI agents running when you close diri, bring sessions back after a restart, find any old conversation, and know what diri can and cannot undo.">
+  <meta property="og:description" content="What happens to your agents when you quit Diri or restart your Mac, how to get any conversation back, and how to undo changes to files.">
   <meta property="og:url" content="https://diri.sh/guides/never-lose-work/">
   <meta property="og:image" content="https://diri.sh/og/guides-never-lose-work.jpg">
   <meta property="og:image:alt" content="Diri: the best way to work with coding agents.">
@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <script src="/guides.js" defer></script>
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Never lose your work", "description": "Keep AI agents running when you close diri, bring sessions back after a restart, find any old conversation, and know what diri can and cannot undo.", "url": "https://diri.sh/guides/never-lose-work/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-10-01", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Never lose your work", "description": "What happens to your agents when you quit Diri or restart your Mac, how to get any conversation back, and how to undo changes to files.", "url": "https://diri.sh/guides/never-lose-work/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-12-11", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page">
@@ -34,37 +34,47 @@
       <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Start here</a><h1>Never lose your work</h1><p>Agents keep working when you close diri. Here is what survives, what does not, and how to get any conversation back.</p>
-        <div class="guide-meta"><span>6 min read</span><span>Everyone</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#closing-is-safe">1. Closing diri is safe</a><a href="#archive-close">2. Archive, close, and reopen</a><a href="#after-a-restart">3. After you restart your Mac</a><a href="#find-old-chats">4. Find any old conversation</a><a href="#sleeping-agents">5. Sleeping agents</a><a href="#what-diri-cannot-undo">6. What diri cannot undo</a></nav>
-        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>What keeps running when you close diri</li><li>Archive, close and reopen, and the difference</li><li>How to find and resume any past conversation</li></ul></div><section id="closing-is-safe" class="step"><h2><span class="step-n">1</span>Closing diri is safe</h2>
-<p>Each session runs in its own small background process on your Mac, not inside the diri window. Quit diri, reopen it tomorrow morning, and every agent that was working is still working, with its full screen history.</p>
-<p>The same is true if diri's background engine restarts during an update. Sessions are picked up again where they were.</p></section><section id="archive-close" class="step"><h2><span class="step-n">2</span>Archive, close, and reopen</h2>
-<p>Right-click a session to tidy up. Two options matter:</p>
-<figure class="shot"><img src="/assets/guides/session-menu.webp" width="248" height="315" alt="Right-click menu on a session: Archive Session, Rename, Pin Session, Remove from Sidebar, Copy Session ID." loading="lazy" decoding="async"><figcaption>Right-click any session for these options.</figcaption></figure>
+      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Start here</a><h1>Never lose your work</h1><p>Agents keep working when you quit Diri. Here is what survives, what doesn’t, and how to get things back.</p>
+        <div class="guide-meta"><span>4 min read</span><span>Everyone</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#quit">1. Quit whenever you like</a><a href="#saved">2. What is saved as you go</a><a href="#restart">3. After your Mac restarts</a><a href="#close">4. Put a session away without losing it</a><a href="#find">5. Get a conversation back</a><a href="#files">6. Undo changes to files</a><a href="#not-covered">7. What Diri can’t bring back</a></nav>
+        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>What you can safely close</li><li>What comes back after your Mac restarts</li><li>How to find an old conversation and undo file changes</li></ul></div><section id="quit" class="step"><h2><span class="step-n">1</span>Quit whenever you like</h2>
+<p>Your agents and terminals don’t depend on the window. Quit Diri, update it or force quit it, and they carry on. Open it again and the sessions are where you left them, with everything that happened in between.</p>
+<p>To stop an agent, open its chat and click <strong>Stop</strong>, or right-click its row and choose <strong>Stop</strong>.</p></section><section id="saved" class="step"><h2><span class="step-n">2</span>What is saved as you go</h2>
+<p>A message is saved the moment you press <kbd>Return</kbd>, and replies are saved while they are being written. If you leave a new session with text in the box, it stays as a draft in the sidebar, at the top of its project.</p></section><section id="restart" class="step"><h2><span class="step-n">3</span>After your Mac restarts</h2>
+<p>A restart does stop the programs that were running. Most of it comes back when you open Diri.</p>
 <dl class="defs">
-<div><dt>Archive Session <span><kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>W</kbd></span></dt><dd>Stops the agent but keeps the session in an <strong>Archived</strong> group under its project. Right-click it later and choose <strong>Revive</strong> to pick the conversation up again.</dd></div>
-<div><dt>Remove from Sidebar <span><kbd>⌘</kbd><kbd>W</kbd></span></dt><dd>Stops the agent and removes the session and its screen history. diri asks first if the agent is still running.</dd></div>
+<div><dt>Chats</dt><dd>The whole conversation is there. A reply that was cut off says it was interrupted. Send a message to continue.</dd></div>
+<div><dt>Agents in a terminal</dt><dd>The old output comes back, and the agent picks up its conversation when you open the tab.</dd></div>
+<div><dt>Plain shells</dt><dd>The old output and the folder come back with a new shell. Start your dev server or other programs again.</dd></div>
 </dl>
-<p>Removed something by mistake? Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> to reopen it. diri remembers the last ten, until its background engine restarts.</p>
-<aside class="note"><strong>Your files are never touched</strong><p>Archiving or removing a session only affects the conversation. Every file the agent made or changed stays in your folder.</p></aside></section><section id="after-a-restart" class="step"><h2><span class="step-n">3</span>After you restart your Mac</h2>
-<p>A restart stops every running process, agents included. When you open diri again, those sessions say they ended and offer <strong>Resume</strong>.</p>
-<p>Click <strong>Resume</strong>, or just open the session, and the agent continues the same conversation with everything it knew. Claude Code, Codex and most other agents can do this. A plain Terminal session starts fresh instead.</p>
-<p>Whatever the agent was doing at the moment of the restart stops there. If it was halfway through a long task, ask it where it got to.</p></section><section id="find-old-chats" class="step"><h2><span class="step-n">4</span>Find any old conversation</h2>
-<p>Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>H</kbd> for <strong>Search chats</strong>. It lists every Claude Code and Codex conversation on this Mac, including ones you started outside diri. Type a few words to filter, then press <kbd>Return</kbd> to continue that conversation in a new session.</p>
-<figure class="shot shot-wide"><img src="/assets/guides/history.webp" width="564" height="352" alt="Search chats listing past Claude Code and Codex conversations." loading="lazy" decoding="async"><figcaption>Search chats finds past Claude Code and Codex conversations, even ones you started outside diri.</figcaption></figure></section><section id="sleeping-agents" class="step"><h2><span class="step-n">5</span>Sleeping agents</h2>
-<p>Agents that sit idle still use memory. diri can freeze them so your Mac stays fast. In <strong>Settings → Resources</strong>:</p>
+<p>For a chat that was cut off, this is usually enough:</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>You were interrupted. Check which files you already changed, then carry on from there.</p><button class="prompt-copy" type="button">Copy</button></div>
+<p>Work that has to continue without your Mac can run on another machine instead. See <a href="/guides/remote-sessions/">Run agents on your own server</a>.</p></section><section id="close" class="step"><h2><span class="step-n">4</span>Put a session away without losing it</h2>
+<p>Closing a chat takes it off the sidebar and keeps it in your history. If the agent is still working, it finishes first.</p>
+<p>When you only want a session out of the way, there are two lighter choices on its row:</p>
 <ul>
-<li><strong>Hibernate idle sessions</strong> freezes a session after it has been quiet for a while (one hour by default).</li>
-<li><strong>Memory limit</strong> freezes an idle session once it grows past a size you choose.</li>
+<li><strong>Snooze</strong> hides it until a time you choose, or until it needs you.</li>
+<li><strong>Settle</strong> files it at the bottom of the sidebar until something new happens in it.</li>
 </ul>
-<p>Frozen sessions show a moon. They are never killed. Opening one wakes it exactly where it was.</p></section><section id="what-diri-cannot-undo" class="step"><h2><span class="step-n">6</span>What diri cannot undo</h2>
-<p>diri keeps conversations safe. It does not keep old versions of your files. If an agent rewrites a document you care about, the old text is gone unless you have a copy.</p>
+<aside class="note"><strong>Terminals are different</strong><p>Closing a terminal ends the program inside it, and a closed terminal can only be reopened until you quit Diri. To get a question first, turn on <strong>Ask before closing a session</strong> in Settings › General.</p></aside></section><section id="find" class="step"><h2><span class="step-n">5</span>Get a conversation back</h2>
+<dl class="keys">
+<div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd></dt><dd>Reopen the session you just closed. Press it again for the one before.</dd></div>
+<div><dt><kbd>⌘</kbd><kbd>Y</kbd></dt><dd>Session history: every past session, by date.</dd></div>
+<div><dt><kbd>⌘</kbd><kbd>K</kbd></dt><dd>Search by anything you remember, such as a file name or something you wrote.</dd></div>
+</dl>
+<p>Search also finds conversations you had in Claude Code or Codex outside Diri. They are marked <strong>Not in Diri</strong>, and opening one lets you carry on with it here.</p>
+<figure class="shot"><picture><source srcset="/assets/docs/history-light-1x.webp 1x, /assets/docs/history-light-2x.webp 2x, /assets/docs/history-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/history-dark-2x.webp" srcset="/assets/docs/history-dark-1x.webp 1x, /assets/docs/history-dark-2x.webp 2x, /assets/docs/history-dark-3x.webp 3x" width="599" height="470" loading="lazy" decoding="async" alt="Session history, a search box over a list of today’s sessions with their project and time."></picture></figure>
+</section><section id="files" class="step"><h2><span class="step-n">6</span>Undo changes to files</h2>
+<p>In a git repository, Diri remembers how the files looked before and after each message. To go back, hover your message, click <strong>Revert to before this message</strong>, then click once more to confirm. The files and the conversation both return to that point. Your branches and commits stay as they are.</p>
+<p>The message has to be in a chat, and the agent has to be stopped. Work an agent does in a terminal has no revert button.</p>
+<p>Commit before you start something large. Then you always have a point to return to, whichever way the agent ran.</p>
+<div class="prompt"><span class="prompt-label">Try saying</span><p>Before you change anything, commit what is here now with the message “Before the checkout rewrite”.</p><button class="prompt-copy" type="button">Copy</button></div></section><section id="not-covered" class="step"><h2><span class="step-n">7</span>What Diri can’t bring back</h2>
 <ul>
-<li>Work in a copy of important folders, or ask the agent to save drafts under new names.</li>
-<li>If your project uses Git, every change shows up in the <a href="/guides/review-changes/">Review panel</a>, where you can throw away what you do not want.</li>
-<li>You can always ask the agent itself: “undo your last change to report.md”.</li>
-</ul></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/first-agent/"><span>Previous</span>Your first agent</a><a class="next" href="/guides/parallel-agents/"><span>Next</span>Run several agents at once</a></nav></article>
+<li>Files changed in a folder that isn’t a git repository.</li>
+<li>Things an agent did elsewhere, such as a push, an email or a change to a database.</li>
+<li>A program that was running in a terminal you closed, or when your Mac restarted.</li>
+</ul>
+<p>For those, let the agent ask you first. Choose <strong>Ask first</strong> in the permissions control, which works with Claude, Codex and Gemini.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/first-agent/"><span>Previous</span>Your first agent</a><a class="next" href="/guides/parallel-agents/"><span>Next</span>Run several agents at once</a></nav></article>
       </div>
     </main>
     <footer class="site-footer">

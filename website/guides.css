@@ -49,6 +49,7 @@ a.eyebrow:hover { color: var(--ink); }
 
 .shot { margin: 8px 0 22px; }
 .shot img { display: block; width: 280px; max-width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line);  background: var(--sheet); }
+.shot picture img { width: auto; }
 .shot-wide img { width: 100%; max-width: 564px; }
 .shot figcaption { margin-top: 10px; max-width: 520px; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
 .shot figcaption strong { font-weight: 500; }

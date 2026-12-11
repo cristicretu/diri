@@ -7,13 +7,13 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Run agents on your own server · Diri</title>
-  <meta name="description" content="Run AI agents on your own SSH server from diri: add a host, start a session in a remote folder, check persistence, and reconnect to the same session after a drop.">
+  <meta name="description" content="Add a server you reach over SSH, start an agent on it from Diri, close your Mac, and come back to the same session with the work done.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/guides/remote-sessions/">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Run agents on your own server">
-  <meta property="og:description" content="Run AI agents on your own SSH server from diri: add a host, start a session in a remote folder, check persistence, and reconnect to the same session after a drop.">
+  <meta property="og:description" content="Add a server you reach over SSH, start an agent on it from Diri, close your Mac, and come back to the same session with the work done.">
   <meta property="og:url" content="https://diri.sh/guides/remote-sessions/">
   <meta property="og:image" content="https://diri.sh/og/guides-remote-sessions.jpg">
   <meta property="og:image:alt" content="Diri: the best way to work with coding agents.">
@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <script src="/guides.js" defer></script>
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Run agents on your own server", "description": "Run AI agents on your own SSH server from diri: add a host, start a session in a remote folder, check persistence, and reconnect to the same session after a drop.", "url": "https://diri.sh/guides/remote-sessions/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-10-01", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Run agents on your own server", "description": "Add a server you reach over SSH, start an agent on it from Diri, close your Mac, and come back to the same session with the work done.", "url": "https://diri.sh/guides/remote-sessions/", "inLanguage": "en", "publisher": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "datePublished": "2026-10-01", "dateModified": "2026-12-11", "image": "https://diri.sh/assets/social-card.jpg", "author": {"@type": "Organization", "name": "Diri", "url": "https://diri.sh/"}, "isPartOf": {"@type": "CollectionPage", "url": "https://diri.sh/guides/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page">
@@ -34,30 +34,45 @@
       <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
     </header>
     <main id="main">
-      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Go further</a><h1>Run agents on your own server</h1><p>Run agents on a machine you reach over SSH, from the same diri window, and know what survives a dropped connection.</p>
-        <div class="guide-meta"><span>7 min read</span><span>Developers</span></div></header>
-      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#before-you-start">1. Before you start</a><a href="#add-the-host">2. Add the server</a><a href="#start-a-remote-session">3. Start a remote session</a><a href="#check-persistence">4. Check what survives a disconnect</a><a href="#reconnect">5. Reconnect after a drop</a></nav>
-        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How to add a server and start an agent on it</li><li>What diri installs there, and what it does not</li><li>What happens when the connection drops</li></ul></div><section id="before-you-start" class="step"><h2><span class="step-n">1</span>Before you start</h2>
-<p>You need a server you can already reach with <code>ssh</code>, a project folder on it, and an agent installed and signed in there. diri uses your normal SSH setup, including aliases from <code>~/.ssh/config</code>, and never copies your local agent logins to the server.</p>
-<p>Supported servers: Linux on x86_64 or arm64, and Macs with Apple silicon.</p>
+      <header class="guide-heading"><a class="eyebrow" href="/guides/">Guides · Go further</a><h1>Run agents on your own server</h1><p>Start an agent on a server you reach over SSH, close your Mac, and pick it up later.</p>
+        <div class="guide-meta"><span>4 min read</span><span>Developers</span></div></header>
+      <div class="guide-layout"><nav class="guide-toc" aria-label="On this page"><span>On this page</span><a href="#before-you-start">1. Check the server</a><a href="#add-the-host">2. Add it to Diri</a><a href="#start-a-remote-session">3. Start a session there</a><a href="#close-the-lid">4. Close the lid</a><a href="#finish">5. Finish up</a></nav>
+        <article class="guide-content"><div class="learn"><strong>You will learn</strong><ul><li>How to add a server and start an agent on it</li><li>What happens when your Mac sleeps or the connection drops</li><li>How to bring the work back to your Mac</li></ul></div><section id="before-you-start" class="step"><h2><span class="step-n">1</span>Check the server</h2>
+<p>You need three things on the server: a way in over SSH, a copy of your project, and an agent that is installed and signed in. It can run Linux on x86_64 or arm64, or be a Mac with Apple silicon.</p>
+<p>Open a terminal and connect. Here the server is called <code>devbox</code>.</p>
 <pre><code>ssh devbox</code></pre>
-<p>If that works in Terminal, diri can use it too.</p></section><section id="add-the-host" class="step"><h2><span class="step-n">2</span>Add the server</h2>
+<p>It should let you in without asking anything. Diri uses the same SSH setup, but it can't answer a question or type a password for you. If SSH asks whether you trust the machine, say yes now. If it asks for a password, set up a key first.</p>
+<p>While you are there, clone the project and run the agent once to check it is signed in. Your sign-ins on the Mac are not copied to the server.</p></section><section id="add-the-host" class="step"><h2><span class="step-n">2</span>Add it to Diri</h2>
 <ol>
-<li>Open <strong>Settings → Remote</strong> and click <strong>Add Host</strong>.</li>
-<li>Enter the <strong>SSH destination</strong>, for example <code>devbox</code> or <code>you@server.example.com</code>, and click <strong>Save Host</strong>.</li>
+<li>Press <kbd>⌘</kbd><kbd>K</kbd> and choose <strong>Connect a host…</strong>.</li>
+<li>Pick <code>devbox</code> from the list. It shows the names in your SSH config and your Tailscale devices.</li>
+<li>If it isn't there, type the name or address and choose <strong>Connect to</strong>.</li>
 </ol>
-<p>diri connects, checks the platform, uploads and verifies a small helper program, and tests whether sessions can survive a disconnect. It needs no tmux, no sudo and nothing preinstalled.</p></section><section id="start-a-remote-session" class="step"><h2><span class="step-n">3</span>Start a remote session</h2>
-<p>Open <strong>New Agent</strong>, click the folder row, and pick your server under <strong>Machine</strong>. Then choose a folder on it with <strong>Browse</strong>, pick an agent, and start.</p>
-<p>The agent runs on the server. Its row in the sidebar works exactly like a local one.</p></section><section id="check-persistence" class="step"><h2><span class="step-n">4</span>Check what survives a disconnect</h2>
-<p>A working connection does not mean the server keeps processes alive after you disconnect. diri tells you what it found:</p>
+<p>Diri copies a small helper into your home folder on the server. You don't need administrator rights, and nothing else has to be installed.</p>
+<p>To check the connection, open Settings, then <strong>Hosts</strong>. You should see <strong>Connected</strong>, along with the server's memory, disk and agents.</p></section><section id="start-a-remote-session" class="step"><h2><span class="step-n">3</span>Start a session there</h2>
+<p>Say you want an agent to fix the slow tests in <code>storefront</code>.</p>
+<ol>
+<li>Start a new session and pick the storefront project.</li>
+<li>Open the checkout menu and choose <strong>devbox</strong> under <strong>Run on</strong>. Diri finds the copy of storefront on the server.</li>
+<li>Pick a Claude, Codex or Gemini model, write what you want, and send it.</li>
+</ol>
+<p>If the menu says <strong>Not on devbox</strong>, the project isn't in your home folder there yet. Clone it and try again.</p>
+<p>The session appears in the sidebar with the others, with a small server icon. You read it, answer it and close it the same way.</p>
+<p>To run a different agent, start it in a terminal on devbox. For a plain shell on the server, find devbox in <kbd>⌘</kbd><kbd>K</kbd> and choose <strong>New shell</strong>.</p></section><section id="close-the-lid" class="step"><h2><span class="step-n">4</span>Close the lid</h2>
+<p>The work happens on the server, so it doesn't need your Mac. Start something that takes a while, close the lid and go.</p>
+<p>When you open the Mac again, Diri reconnects and shows what happened in the meantime. A terminal says <strong>devbox is offline · Reconnecting…</strong> until it is back. There is no need to start the agent again.</p>
+<p>Try it once with a small task before you leave a long one. Some servers are set up to stop everything you started when you disconnect.</p>
 <dl class="defs">
-<div><dt>native detach</dt><dd>Sessions keep running on their own after you disconnect.</dd></div>
-<div><dt>user supervisor</dt><dd>diri uses a supervisor your account already has to keep them running.</dd></div>
-<div><dt>non-persistent</dt><dd>The server may stop the session when the connection closes. Stay connected, or use a different server.</dd></div>
-</dl>
-<p>No mode survives the server itself restarting.</p></section><section id="reconnect" class="step"><h2><span class="step-n">5</span>Reconnect after a drop</h2>
-<p>On a server that keeps sessions alive, a dropped connection is harmless. When diri reconnects, it reattaches to the same session and redraws its screen. Do not start a duplicate agent just because the connection blinked.</p>
-<p>Try it with a small throwaway task before you rely on it for long work.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/scheduled-tasks/"><span>Previous</span>Run agents on a schedule</a><a class="next" href="/guides/shortcuts/"><span>Next</span>Shortcuts worth learning</a></nav></article>
+<div><dt>If the agent asks a question</dt><dd>It waits for you. For long jobs, choose an access level that lets it carry on, such as <strong>Full access</strong>, and only on a server where that is safe.</dd></div>
+<div><dt>If a chat can't reach the server</dt><dd>After about 45 seconds the reply ends with an error. Send a message when the server is back.</dd></div>
+<div><dt>If the server restarts</dt><dd>Everything running on it ends. Click <strong>Start again</strong> in the terminal, or send the chat a new message.</dd></div>
+</dl></section><section id="finish" class="step"><h2><span class="step-n">5</span>Finish up</h2>
+<p>The agent's changes are on the server. Ask it to commit and push, then pull the branch on your Mac:</p>
+<pre><code>git fetch
+git switch faster-tests</code></pre>
+<p>Close the session when you are done. That ends it on the server too. Quitting Diri does not.</p>
+<p>If you don't need the server any more, open Settings, then <strong>Hosts</strong>, and choose <strong>Remove</strong> from its menu. Close its sessions first, because removing a server leaves them running.</p>
+<p><a href="/docs/remote-hosts/">Remote machines</a> has the full list of what works there.</p></section><nav class="guide-pager" aria-label="More guides"><a class="prev" href="/guides/scheduled-tasks/"><span>Previous</span>Run agents on a schedule</a><a class="next" href="/guides/iphone/"><span>Next</span>Answer from your iPhone</a></nav></article>
       </div>
     </main>
     <footer class="site-footer">

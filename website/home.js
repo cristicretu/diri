@@ -129,7 +129,7 @@ if (!still) {
   reach(tree, async () => { await wait(500); work('all', 620); }, .6);
 }
 
-// The sheet. Each agent glides to its next empty cell, clicks, and types, on Diri’s own spring (stiffness 300, damping 30).
+// The sheet. Claude glides to the next empty cell, clicks, and types, on Diri’s own spring (stiffness 300, damping 30).
 const desk = $('[data-desk]');
 const SPRING = `linear(${Array.from({ length: 31 }, (_, i) => { const t = i / 30 * .45, w = 8.66; return (i === 30 ? 1 : 1 - Math.exp(-15 * t) * (Math.cos(w * t) + 15 / w * Math.sin(w * t))).toFixed(4); }).join()})`;
 const seenNow = el => { const box = el.getBoundingClientRect(); return !document.hidden && box.bottom > 0 && box.top < innerHeight; };
@@ -156,7 +156,7 @@ const fillIn = async (name, pause) => {
     await wait(6000);
   }
 };
-if (!still) for (const [name, pause] of [['claude', 300], ['gemini', 900]]) fillIn(name, pause);
+if (!still) fillIn('claude', 300);
 
 // The day. It passes on its own until you take the hand, and carries on a little after you let go.
 const day = $('[data-day]'), now = $('.now', day), clock = $('output', now), ticks = $$('.ticks i', day);

@@ -81,7 +81,7 @@ if (dialog) {
 
   async function load() {
     if (index) return;
-    const [data, module] = await Promise.all([fetch('/docs/search.json').then(r => r.json()), import('/docs-search.js')]);
+    const [data, module] = await Promise.all([fetch($('[data-search]').dataset.search).then(r => r.json()), import('/docs-search.js')]);
     index = data;
     rank = module.rank;
   }

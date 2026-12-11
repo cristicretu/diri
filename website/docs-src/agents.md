@@ -1,157 +1,72 @@
 ---
 title: Supported agents
-description: Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.
+description: Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
+lead: Diri runs the agent programs you have installed, with the accounts you signed in to. You can chat with many of them, and run any of them in a terminal.
 ---
-diri knows how to launch and read 21 terminal coding agents, plus a plain shell. Each one is described by a JSON manifest that says how to start it, how to resume it, and how to tell from its screen whether it is working, idle or waiting for you.
+## Claude, Codex and Gemini
 
-## Agent catalog
+These three have the most complete chats. You choose the model and how much it should reason, and they can stop to ask before they act.
 
-Each agent also has its own page with setup steps and what diri adds: see [all agents](/agents/), for example [Claude Code](/agents/claude-code/) or [Codex](/agents/codex/).
+| Agent | Command | Install |
+| --- | --- | --- |
+| [Claude](/agents/claude-code/) | `claude` | [Anthropic’s guide](https://docs.anthropic.com/en/docs/claude-code/getting-started) |
+| [Codex](/agents/codex/) | `codex` | [OpenAI’s guide](https://developers.openai.com/codex/cli/) |
+| [Gemini](/agents/antigravity/) | `agy` | [Google’s guide](https://antigravity.google/docs/cli/install/) |
 
-| Agent | Command | Status from | Resume | Fork | Quick approve | diri MCP | Hooks |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Hooks | Exact conversation | Yes | Yes | Auto | Yes |
-| Codex | `codex` | Screen | Exact conversation | Yes | Yes | Auto | Turn-complete notify |
-| Cursor | `cursor-agent` | Screen | Exact conversation | No | Yes | Auto | Yes |
-| Gemini | `gemini` | Screen | Exact conversation | No | Yes | No | No |
-| Aider | `aider` | Screen | Latest in folder | No | No | No | No |
-| Amp | `amp` | Screen | No | No | No | No | No |
-| Antigravity | `agy` | Screen | Latest in folder | No | No | No | No |
-| Cline CLI | `cline` | Screen | No | No | Yes | No | No |
-| Copilot CLI | `copilot` | Screen | Latest in folder | No | Yes | No | No |
-| Devin | `devin` | Screen | Latest in folder | No | No | No | No |
-| Droid | `droid` | Screen | Latest in folder | No | No | No | No |
-| Grok | `grok` | Screen | Latest in folder | No | Yes | No | No |
-| Hermes | `hermes` | Screen | Latest in folder | No | No | No | No |
-| Kilo Code | `kilo` | Screen | Latest in folder | No | No | No | No |
-| Kimi | `kimi` | Screen | Latest in folder | No | Yes | No | No |
-| Kiro | `kiro-cli` | Screen | Latest in folder | No | No | No | No |
-| Maki | `maki` | Screen | Latest in folder | No | Yes | No | No |
-| OpenCode | `opencode` | Screen | Latest in folder | No | Yes | No | No |
-| Pi | `pi` | Screen | Per session | No | No | No | No |
-| Qoder CLI | `qodercli` | Screen | Latest in folder | No | No | No | No |
-| WhipCode | `whipcode` | Screen | No | No | Yes | No | No |
-| Shell | your login shell | Process only | No | No | No | No | No |
+Gemini chats use Antigravity, Google’s newer command-line agent. If you have Gemini CLI instead, it appears with the agents below.
 
-What the columns mean:
+The model list comes from the version you have installed, so updating the agent can bring new models.
 
-| Column | Meaning |
-| --- | --- |
-| Status from | **Hooks**: the agent reports its own lifecycle events. **Screen**: diri reads the terminal with manifest rules. **Process only**: diri knows only whether the process is alive. |
-| Resume | **Exact conversation**: diri knows the conversation id and reopens that one. **Per session**: diri gives the agent its own storage folder per session, so "continue" picks the right one. **Latest in folder**: the agent's own "continue the most recent session" flag, which can pick a different conversation if you ran the agent elsewhere in the same folder. |
-| Fork | Start a new conversation that branches from this one. |
-| Quick approve | The manifest defines a safe one-key answer for permission prompts. |
-| diri MCP | diri's [MCP server](/docs/mcp/) is added to the agent at launch, so it can start and coordinate other agents. Any other agent can be connected by hand. |
-| Hooks | diri installs the agent's hook or notify callback for more accurate status. |
+## Other agents you can chat with
 
-> [!NOTE]
-> The table reflects the manifests in [diri/crates/diri-engine/manifests](https://github.com/cristicretu/diri/tree/main/diri/crates/diri-engine/manifests). Agents change their screens often. If status looks wrong, see [Troubleshooting](/docs/troubleshooting/).
+Once one of these is installed, it appears under the <kbd>⋯</kbd> at the end of the model picker. Diri shows up to eight at a time.
 
-## Install and detect agents
-diri does not bundle any agent. It finds the CLIs already on your machine.
+| Agent | Command | Install |
+| --- | --- | --- |
+| [Cursor](/agents/cursor/) | `cursor-agent` | `curl https://cursor.com/install -fsS \| bash` |
+| [OpenCode](/agents/opencode/) | `opencode` | `brew install sst/tap/opencode` |
+| [Gemini CLI](/agents/gemini/) | `gemini` | `npm install -g @google/gemini-cli` |
+| [Devin](/agents/devin/) | `devin` | `curl -fsSL https://cli.devin.ai/install.sh \| bash` |
+| [Grok](/agents/grok/) | `grok` | `npm install -g @xai-official/grok` |
+| Goose | `goose` | `brew install block-goose-cli` |
+| [GitHub Copilot](/agents/copilot/) | `copilot` | `npm install -g @github/copilot` |
+| [Kiro](/agents/kiro/) | `kiro-cli` | `curl -fsSL https://cli.kiro.dev/install \| bash` |
+| Qwen Code | `qwen` | `npm install -g @qwen-code/qwen-code` |
+| [Amp](/agents/amp/) | `amp-acp` | From the ACP registry |
+| [Hermes](/agents/hermes/) | `hermes` | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
+| [Kimi Code](/agents/kimi/) | `kimi-code` | `npm install -g @moonshot-ai/kimi-code` |
+| Auggie | `auggie` | `npm install -g @augmentcode/auggie` |
+| [Factory Droid](/agents/droid/) | `droid` | `npm install -g droid` |
+| Mistral Vibe | `vibe-acp` | `uv tool install mistral-vibe` |
+| [Kilo](/agents/kilo/) | `kilo` | `npm install -g @kilocode/cli` |
 
-Open **Settings → Agents**:
+They use the model you set in the agent itself, and their chats run on your Mac only.
 
-| Control | What it does |
-| --- | --- |
-| **Execution target** | Pick your Mac or a [remote host](/docs/remote-hosts/). Each has its own agent list. |
-| **Refresh** | Rescan for installed agents. |
-| **Add…** | Point an agent that was not found at its executable. Shown as **Change** once an agent is found. |
-| **Install** | For agents with a published one-line installer, shows the full command in a confirmation sheet. Only after you confirm does diri type it into a Terminal session in your home folder. Offered for this Mac only. |
-| **Quick** | Include the agent in quick-create menus. |
+## Agents in a terminal
 
-On your Mac, diri looks for agents on the `PATH` from your login shell, then in common user install folders such as pnpm, Bun, Cargo, mise and Volta. A path you choose with **Add…** wins over `PATH`. Missing agents stay listed in Settings but are hidden from quick-create menus.
+Press <kbd>⌘</kbd><kbd>N</kbd>. Claude Code, Codex, Pi, Gemini, OpenCode, Cursor and Amp have buttons under the message box. The ones you used last come first, and the rest are under **More**. The Gemini button starts `agy`.
 
-## Add your own agent
-You can add an agent diri does not ship, or replace a built-in manifest, without building diri.
+For any other agent, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type its command. Diri recognises [Aider](/agents/aider/), [Cline](/agents/cline/), Copilot, Devin, Droid, Gemini CLI, Grok, Hermes, Kilo, Kimi, Kiro, [Maki](/agents/maki/) and [Qoder](/agents/qoder/), and shows whether each is working, done or waiting for you. [Pi](/agents/pi/) shows only working and done.
 
-1. Write a JSON manifest. The filename, top-level `id` and `agent.id` must match, for example `my-agent.json` with `"id": "my-agent"`.
-2. Put it in the overrides folder:
+An agent Diri doesn’t recognise still runs. The sidebar treats it like any other command.
 
-| Platform | Overrides folder |
-| --- | --- |
-| macOS | `~/Library/Application Support/Dirijor/manifests/overrides/` |
-| Linux | `~/.config/diri/manifests/overrides/` |
+When you quit an agent, its tab stays open as a shell in the same folder.
 
-3. Restart the Engine. The catalog is read once when the Engine starts. Quitting diri with no running sessions stops the Engine, and opening diri starts it again.
+## What each one supports
 
-A file with the same `id` as a built-in manifest replaces it. A new `id` adds an agent. A malformed file is skipped and the rest of the catalog still loads.
+| | Claude | Codex | Gemini | Other chats |
+| --- | --- | --- | --- | --- |
+| Choose the model in Diri | Yes | Yes | Yes | No |
+| Full access | Yes | Yes | Yes | Yes |
+| Auto | Yes | Same as Full access | Same as Full access | Same as Full access |
+| Ask first | Yes | Yes | Yes | Same as Plan |
+| Plan | Yes | Yes | Yes | Yes |
+| Chats on remote machines | Yes | Yes | Yes | No |
+| Diri’s tools in chats | Yes | Yes | Yes | Yes |
+| Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
 
-### A minimal manifest
-This screen-driven manifest is enough for most terminal agents:
+[Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
 
-```json
-{
-  "schemaVersion": 2,
-  "id": "my-agent",
-  "version": "2026.10.01.1",
-  "statusModel": "full",
-  "agent": {
-    "id": "my-agent",
-    "displayName": "My Agent",
-    "shortLabel": "my-agent",
-    "aliases": ["myagent"],
-    "firstClass": true,
-    "statusAuthority": "screen",
-    "binary": "my-agent",
-    "returnToLoginShell": true,
-    "approve": { "text": "y", "submit": true }
-  },
-  "rules": [
-    {
-      "id": "permission",
-      "state": "blockedPermission",
-      "priority": 1000,
-      "region": "bottom_non_empty_lines",
-      "regionLines": 8,
-      "when": { "contains": "allow this command?" }
-    },
-    {
-      "id": "working",
-      "state": "working",
-      "priority": 900,
-      "region": "bottom_non_empty_lines",
-      "regionLines": 3,
-      "when": { "contains": "esc to cancel" }
-    },
-    {
-      "id": "idle",
-      "state": "idle",
-      "priority": 500,
-      "region": "bottom_non_empty_lines",
-      "regionLines": 1,
-      "when": { "lineRegex": "^>\\s*$" }
-    }
-  ]
-}
-```
+## If Diri can’t find an agent
 
-### Essentials
-
-| Field | What it does |
-| --- | --- |
-| `binary` | The command to run. diri runs it directly, never through a shell string. |
-| `statusModel` | `full` for rule-driven status, `processOnly` for liveness only. |
-| `returnToLoginShell` | When the agent exits, leave a login shell in the tab instead of closing it. |
-| `approve`, `deny` | Text typed for quick approve or deny. Omit `approve` when no answer is always safe. |
-| `conversation` | Argument lists for fresh, resumed and forked conversations, using `{id}`, `{newId}` and `{sessionDir}`. |
-| `rules` | Checked from highest to lowest `priority`. The first match sets the status. |
-
-Rule states are `working`, `idle`, `blockedPermission`, `blockedQuestion` and `skip`. Predicates are `contains`, `regex`, `lineRegex`, `progress`, and `any`, `all` and `not` to combine them. Regexes use Rust's `regex` syntax, which has no lookaround or backreferences.
-
-Put blockers around priority 1000, working around 900 and idle around 500, so a permission form beats a spinner still visible behind it. Match several literal strings the agent really draws rather than one broad regex.
-
-> [!WARNING]
-> The `injection` switches (MCP and hooks) select code that diri already implements for specific agents. Setting them for another CLI does not make it work.
-
-### Validate it
-- Start the agent from diri and walk it through idle, working and a permission prompt.
-- If a state is wrong, open **Session Inspector → Info → Why Diri thinks this** and use **Copy status debug info** to see which rule matched.
-- When contributing a manifest to diri, run the engine tests, which decode every bundled manifest and reject unsupported regexes:
-
-```sh
-cd diri
-cargo test -p diri-engine
-```
-
-The full schema, regions, capture settings and safe fixture capture are in [docs/AGENT-MANIFESTS.md](https://github.com/cristicretu/diri/blob/main/docs/AGENT-MANIFESTS.md).
+Diri looks in the usual install folders, such as `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and in your `PATH`. Check that the command in the table starts the agent in a terminal, then open the model picker again. Diri doesn’t install agents for you.

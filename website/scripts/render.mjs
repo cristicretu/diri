@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const site = 'https://diri.sh';
 export const repo = 'https://github.com/cristicretu/diri';
-export const today = '2026-10-18';
+export const today = '2026-12-11';
 
 export const esc = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export const slugify = text => text.toLowerCase().replace(/<[^>]+>/g, '').replace(/[`*]/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -61,6 +61,15 @@ async function imageSize(src) {
   return null;
 }
 
+// A piece of the app in both themes: `![alt](shot:name)` in Markdown, or `<!-- shot:name | alt -->` in a guide.
+export async function shot(name, alt) {
+  const src = (theme, scale) => `/assets/docs/${name}-${theme}-${scale}x.webp`;
+  const size = await imageSize(src('dark', 1));
+  if (!size || !alt) throw new Error(`Picture "${name}" is missing its file or its description.`);
+  const set = theme => [1, 2, 3].map(scale => `${src(theme, scale)} ${scale}x`).join(', ');
+  return `<picture><source srcset="${set('light')}" media="(prefers-color-scheme: light)"><img src="${src('dark', 2)}" srcset="${set('dark')}" width="${size[0]}" height="${size[1]}" loading="lazy" decoding="async" alt="${esc(alt)}"></picture>`;
+}
+
 // ── Blocks ──────────────────────────────────────────────────────────────────
 export async function render(md) {
   const lines = md.replace(/\r/g, '').split('\n');
@@ -89,7 +98,7 @@ export async function render(md) {
       while (i < lines.length && !lines[i].startsWith('```')) body.push(lines[i++]);
       i++;
       const code = body.join('\n');
-      const label = title || { sh: 'Terminal', fish: 'Terminal', bash: 'Terminal', json: 'JSON', toml: 'TOML', text: '', jsonc: 'JSON' }[lang] || lang;
+      const label = title || ({ sh: 'Terminal', fish: 'Terminal', bash: 'Terminal', json: 'JSON', toml: 'TOML', text: '', jsonc: 'JSON' }[lang] ?? lang);
       out.push(`<div class="code-block"${lang ? ` data-lang="${esc(lang)}"` : ''}>${label ? `<div class="code-head"><span>${esc(label)}</span></div>` : ''}<button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>${highlight(code, lang)}</code></pre></div>`);
       continue;
     }
@@ -107,6 +116,10 @@ export async function render(md) {
       while (i < lines.length && lines[i].startsWith('>')) body.push(lines[i++].replace(/^>\s?/, ''));
       out.push(`<blockquote>${(await render(body.join('\n'))).html}</blockquote>`);
       continue;
+    }
+    if ((m = line.match(/^!\[([^\]]*)\]\(shot:([a-z0-9-]+)\)\s*$/))) {
+      out.push(`<figure class="doc-shot">${await shot(m[2], m[1])}</figure>`);
+      i++; continue;
     }
     if ((m = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/))) {
       const size = await imageSize(m[2]);
@@ -174,8 +187,8 @@ export const ogKey = url => url.replace(/^\/|\/$/g, '').replace(/[^a-z0-9.]+/gi,
 export const ogPath = url => `/og/${ogKey(url)}.jpg`;
 
 // The install box at the end of agent, comparison and release pages.
-export const installBox = (heading = 'Try diri') => `<aside class="install-box">
-          <div class="install-copy"><strong>${esc(heading)}</strong><span>Free and open source. macOS 15 or newer, Linux in beta. Bring the agent CLIs and accounts you already have.</span></div>
+export const installBox = (heading = 'Try Diri') => `<aside class="install-box">
+          <div class="install-copy"><strong>${esc(heading)}</strong><span>Free and open source. Needs a Mac with Apple silicon and macOS 14 or newer. Use the agents and accounts you already have.</span></div>
           <div class="install-actions"><a class="button primary" href="${repo}/releases/latest"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
         </aside>`;
 

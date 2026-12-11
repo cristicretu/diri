@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Terminals · Diri docs</title>
+  <meta name="description" content="Run Claude Code, Codex or any other program in a real terminal inside Diri, read its status in the sidebar, and know what survives a restart.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/terminals/">
+  <link rel="alternate" type="text/markdown" href="/docs/terminals.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Terminals">
+  <meta property="og:description" content="Run Claude Code, Codex or any other program in a real terminal inside Diri, read its status in the sidebar, and know what survives a restart.">
+  <meta property="og:url" content="https://diri.sh/docs/terminals/">
+  <meta property="og:image" content="https://diri.sh/og/docs-terminals.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Terminals: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Terminals","description":"Run Claude Code, Codex or any other program in a real terminal inside Diri, read its status in the sidebar, and know what survives a restart.","url":"https://diri.sh/docs/terminals/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Working with agents<span class="docs-menu-sep">/</span><strong>Terminals</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/chats/"><span class="icon" data-icon="chat" aria-hidden="true"></span><span>Chats</span></a></li><li><a class="docs-row" href="/docs/terminals/" aria-current="page"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Terminals</span></a></li><li><a class="docs-row" href="/docs/sessions/"><span class="icon" data-icon="sidebar" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Changes and branches</span></a></li><li><a class="docs-row" href="/docs/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules and events</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Beyond the window</div><ul><li><a class="docs-row" href="/docs/iphone/"><span class="icon" data-icon="phone" aria-hidden="true"></span><span>iPhone</span></a></li><li><a class="docs-row" href="/docs/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote machines</span></a></li><li><a class="docs-row" href="/docs/computer-use/"><span class="icon" data-icon="monitor" aria-hidden="true"></span><span>Browser and computer use</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li><li><a class="docs-row" href="/docs/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li><li><a class="docs-row" href="/docs/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security</span></a></li><li><a class="docs-row" href="/docs/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/terminals.md" data-search="/docs/search.json">
+        <header class="docs-heading"><span class="eyebrow">Working with agents</span><h1>Terminals</h1><p>Run Claude Code, Codex or any other program in a real terminal inside Diri, read its status in the sidebar, and know what survives a restart.</p></header>
+        <article class="docs-content">
+<h2 id="open-one"><a class="anchor" href="#open-one" aria-hidden="true" tabindex="-1">#</a>Open one</h2>
+<div class="table-wrap"><table><thead><tr><th>To open</th><th>Do this</th></tr></thead><tbody><tr><td>A shell in the current project</td><td>Press <kbd>⌘</kbd><kbd>J</kbd></td></tr><tr><td>Claude Code, Codex or another agent</td><td>Click its name below the box on the new session view</td></tr><tr><td>Either one in a certain project</td><td>Hover the project in the sidebar and click <strong>+</strong></td></tr><tr><td>An agent by name</td><td>Press <kbd>⌘</kbd><kbd>K</kbd>, type the agent's name and choose the one marked <strong>(terminal)</strong></td></tr></tbody></table></div>
+<p>Hold <kbd>⇧</kbd> while you click a name on the new session view to open it in a split.</p>
+<p>If you mostly work in terminals, set <strong>New sessions</strong> to <strong>Terminal</strong> in Settings › General. <kbd>⌘</kbd><kbd>T</kbd> then opens a shell.</p>
+<figure class="doc-shot"><picture><source srcset="/assets/docs/terminal-light-1x.webp 1x, /assets/docs/terminal-light-2x.webp 2x, /assets/docs/terminal-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/terminal-dark-2x.webp" srcset="/assets/docs/terminal-dark-1x.webp 1x, /assets/docs/terminal-dark-2x.webp 2x, /assets/docs/terminal-dark-3x.webp 3x" width="680" height="560" loading="lazy" decoding="async" alt="Claude Code in a terminal in Diri, after fixing a build"></picture></figure>
+<h2 id="agents-in-a-terminal"><a class="anchor" href="#agents-in-a-terminal" aria-hidden="true" tabindex="-1">#</a>Agents in a terminal</h2>
+<p>Agents run as their own program, with the same keys, menus and settings as in any other terminal. Their own commands, such as <code>/model</code> in Claude Code, work as usual.</p>
+<p>Diri reads what the agent is doing and shows it in the sidebar: working, waiting for you, or finished. You also get a notification when it stops or needs an answer. This works too when you type <code>claude</code> or <code>codex</code> yourself at a shell prompt.</p>
+<p>When you leave the agent, you land in a shell in the same folder, with the output still above. The tab doesn't close.</p>
+<h2 id="plain-shells"><a class="anchor" href="#plain-shells" aria-hidden="true" tabindex="-1">#</a>Plain shells</h2>
+<p>A shell's row is named after the program running in it, such as <code>npm run dev</code>. At the prompt it shows the folder. If a command runs for more than a few seconds and finishes while you are elsewhere, its row gets a dot.</p>
+<p>Type <code>exit</code> to end the shell and close its tab. If a shell stops with an error, the tab stays open so you can read it, with <strong>Restart</strong> and <strong>Close</strong> below.</p>
+<h2 id="links-copying-and-pasting"><a class="anchor" href="#links-copying-and-pasting" aria-hidden="true" tabindex="-1">#</a>Links, copying and pasting</h2>
+<ul><li>Hold <kbd>⌘</kbd> and click a link to open it.</li><li>Drag to select, double-click for a word, triple-click for a line. Then press <kbd>⌘</kbd><kbd>C</kbd>.</li><li>If the program uses the mouse itself, hold <kbd>⇧</kbd> while you drag.</li><li>Drop a file on the terminal, or paste one, to insert its path. A pasted screenshot becomes a file path as well, so an agent can open it.</li><li><kbd>⇧</kbd><kbd>Return</kbd> starts a new line in Claude Code and Codex without sending.</li><li><kbd>⌘</kbd><kbd>⌫</kbd> clears the line you are typing.</li></ul>
+<p>Programs can copy to your Mac's clipboard, also from a machine you reached over SSH. Each terminal keeps about 2,000 lines to scroll back through.</p>
+<h2 id="what-keeps-running"><a class="anchor" href="#what-keeps-running" aria-hidden="true" tabindex="-1">#</a>What keeps running</h2>
+<div class="table-wrap"><table><thead><tr><th>When</th><th>Shells and their programs</th><th>Agents</th></tr></thead><tbody><tr><td>You switch to another session</td><td>Keep running</td><td>Keep running</td></tr><tr><td>You quit or update Diri</td><td>Keep running</td><td>Keep running</td></tr><tr><td>Your Mac restarts</td><td>The screen and folder come back with a new shell. Programs need starting again</td><td>The screen comes back, and the conversation continues when you open the tab</td></tr><tr><td>You close the session</td><td>Ends</td><td>Ends</td></tr></tbody></table></div>
+<p>After a Mac restart, a faint line marks where the old output stops. If an agent hadn't saved a conversation yet, it starts fresh in the same folder.</p>
+<p>If you close a terminal by mistake, press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd>. It comes back while Diri is still open.</p>
+<aside class="callout note"><strong>Note</strong><p>An agent conversation can only run in one place. If another app already has it open, Diri shows it for reading only.</p></aside>
+<h2 id="on-another-machine"><a class="anchor" href="#on-another-machine" aria-hidden="true" tabindex="-1">#</a>On another machine</h2>
+<p>Once you add a host, you can open terminals there. They keep running on that machine when your Mac sleeps or goes offline, and Diri reconnects by itself. See <a href="/docs/remote-hosts/">Remote machines</a>.</p>
+<h2 id="chat-or-terminal"><a class="anchor" href="#chat-or-terminal" aria-hidden="true" tabindex="-1">#</a>Chat or terminal</h2>
+<p>The same agent works in both. A <a href="/docs/chats/">chat</a> gives you approval cards, tagging, waiting messages and revert. A terminal gives you the agent's own screen and every command it has. You can keep one of each side by side: press <kbd>⌘</kbd><kbd>D</kbd> to split the window.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/chats/"><span>Previous</span>Chats</a><a class="next" href="/docs/sessions/"><span>Next</span>Sessions</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#open-one">Open one</a><a href="#agents-in-a-terminal">Agents in a terminal</a><a href="#plain-shells">Plain shells</a><a href="#links-copying-and-pasting">Links, copying and pasting</a><a href="#what-keeps-running">What keeps running</a><a href="#on-another-machine">On another machine</a><a href="#chat-or-terminal">Chat or terminal</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/terminals.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fterminals.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/terminals.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>
