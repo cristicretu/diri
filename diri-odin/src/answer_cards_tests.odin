@@ -301,4 +301,41 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 	ac_type("2")
 	ac_wait_advance()
 	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-14","answers":["Allow search only"]}`)
+
+	// 11. The "/" menu over a waiting question: it owns arrows, Tab, Enter and Esc; digits typed
+	// after "/" are text; with the composer empty again the card has its keys back.
+	ac_push(peer, home, "r-15", AC_CHECKS, "")
+	ac_type("/")
+	req := ac_drain(peer)
+	ac_cmds := ""
+	for line in strings.split_lines_iterator(&req) {
+		if !strings.contains(line, `"op":"commands_get"`) do continue
+		ac_cmds = strings.concatenate({`{"ev":"commands"`, line[len(`{"op":"commands_get"`):len(line) - 1], `,"items":[{"name":"compact","desc":"Summarise the conversation"},{"name":"review","desc":"Review a pull request"}]}`, "\n"}, context.temp_allocator)
+	}
+	if testing.expect(t, len(ac_cmds) > 0, "the menu asks for the agent's commands") {
+		posix.write(posix.FD(peer), raw_data(ac_cmds), uint(len(ac_cmds)))
+		sc_settle(4)
+		testing.expect(t, g_app.mention_popup.open, "the / menu opens over the card")
+		testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.None)
+		sc_shot("16-slash-over-card")
+		sc_key(.Down)
+		testing.expect_value(t, g_app.mention_popup.selected, 1)
+		testing.expect_value(t, g_ask_ui.anim.highlight, -1) // the card's highlight did not move
+		sc_key(.Escape)
+		testing.expect(t, !g_app.mention_popup.open, "Esc closes the menu")
+		_, still_up := ask_ui_pending(&g_app)
+		testing.expect(t, still_up != nil, "and leaves the question up")
+		ac_type("re")
+		testing.expect(t, g_app.mention_popup.open)
+		sc_key(.Tab)
+		testing.expect_value(t, ac_composer(), "/review ")
+		ac_type("1")
+		testing.expect_value(t, ac_composer(), "/review 1") // text, not an option
+		testing.expect_value(t, ac_answers(peer), "")
+		field_clear(&g_app.composer_field)
+		sc_settle(3)
+		ac_type("2")
+		sc_key(.Enter)
+		testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-15","answers":["Tests"]}`)
+	}
 }

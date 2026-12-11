@@ -570,6 +570,8 @@ test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
 	defer free(app)
 	app.client.has_state = true
 	app.active_agent = 0
+	peer := ac_connect(&app.client) // answer_cards_tests.odin: the card hides once its answer is sent
+	defer ac_disconnect(&app.client, peer)
 	th := Store_Thread{id = strings.clone("t-appr")}
 	defer store_thread_destroy(&th)
 	append(&th.tool_approvals, Tool_Approval{
@@ -587,8 +589,9 @@ test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_perm_ui.card_anim.highlight, 1)
 	// Digit '2' via .Text picks "Always allow..." and records sent id.
 	ev.text[0] = '2'
-	testing.expect(t, approval_ui_handle_text(app, ev))
+	testing.expect(t, ask_ui_handle_text(app, ev)) // the approval owns the keys (ask_keys_owner)
 	testing.expect_value(t, string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]), "ta-1")
+	testing.expect(t, strings.contains(ac_drain(peer), `"decision":"always"`))
 	g_perm_ui.sent_len = 0
 	g_perm_ui.bound_len = 0
 	ff_ask_anim_reset(&g_perm_ui.card_anim)
