@@ -374,13 +374,13 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 	}
 	msg, help := "", ""
 	busy := false
-	if s.wake_mac && !s.paused && !(u.wake_helper && u.wake_ok) do msg, help, busy = login_wake_state(app, u) // login_items.odin
+	if HAS_WAKE && s.wake_mac && !s.paused && !(u.wake_helper && u.wake_ok) do msg, help, busy = login_wake_state(app, u) // login_items.odin
 	help_w := len(help) > 0 ? measure_text(help, 12.5, .Regular) + 24 : 0
 	wake_x := x + FF_CARD_PAD + 26
 	msg_w := x + w - FF_CARD_PAD - wake_x - (help_w > 0 ? help_w + 12 : 0)
 	msg_lines: [8]Wrapped_Line
 	msg_n := len(msg) > 0 ? wrap_text_lines(msg, msg_w, 12.5, .Regular, msg_lines[:]) : 0
-	wake_h := ROW + (msg_n > 0 ? f32(msg_n) * 18 + 10 : 0)
+	wake_h := HAS_WAKE ? ROW + (msg_n > 0 ? f32(msg_n) * 18 + 10 : 0) : 0
 	rows := s.paused ? 3 : 4
 	card := Rect{x, y, w, f32(rows) * ROW + wake_h}
 	ff_card(dl, card, th)
@@ -400,20 +400,22 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 		}
 		y += ROW
 	}
-	ff_card_divider(dl, card, y, nil, th)
-	label := sched_tr(loc, .Wake)
-	lr := Rect{x + FF_CARD_PAD - 6, y + 7, min(measure_text(label, 13, .Regular) + 38, w - FF_CARD_PAD), 28}
-	anim |= ff_checkbox(dl, Rect{x + FF_CARD_PAD, y + (ROW - 16) * 0.5, 16, 16}, &u.check, s.wake_mac, live && rect_contains(lr, mx, my), false, th, dt)
-	draw_text_ellipsized(dl, label, wake_x, Rect{wake_x, y, w, ROW}, x + w - FF_CARD_PAD - wake_x, 13, th.text, .Regular)
-	sched_hit(.Wake, lr)
-	if msg_n > 0 {
-		my0 := y + ROW - 8
-		for ln, i in msg_lines[:msg_n] do draw_text(dl, msg[ln.start:ln.end], wake_x, my0 + f32(i) * 18 + 13, 12.5, th.text_secondary, .Regular)
-		if help_w > 0 {
-			br := Rect{x + w - FF_CARD_PAD - help_w, my0 + f32(msg_n) * 9 - 14, help_w, 28}
-			g_login.wake_btn_r = br
-			sched_hit(.Wake_Help, br)
-			draw_ff_button(dl, br, help, .Outline, th, .Compact, live && !busy && rect_contains(br, mx, my), false, false)
+	when HAS_WAKE {
+		ff_card_divider(dl, card, y, nil, th)
+		label := sched_tr(loc, .Wake)
+		lr := Rect{x + FF_CARD_PAD - 6, y + 7, min(measure_text(label, 13, .Regular) + 38, w - FF_CARD_PAD), 28}
+		anim |= ff_checkbox(dl, Rect{x + FF_CARD_PAD, y + (ROW - 16) * 0.5, 16, 16}, &u.check, s.wake_mac, live && rect_contains(lr, mx, my), false, th, dt)
+		draw_text_ellipsized(dl, label, wake_x, Rect{wake_x, y, w, ROW}, x + w - FF_CARD_PAD - wake_x, 13, th.text, .Regular)
+		sched_hit(.Wake, lr)
+		if msg_n > 0 {
+			my0 := y + ROW - 8
+			for ln, i in msg_lines[:msg_n] do draw_text(dl, msg[ln.start:ln.end], wake_x, my0 + f32(i) * 18 + 13, 12.5, th.text_secondary, .Regular)
+			if help_w > 0 {
+				br := Rect{x + w - FF_CARD_PAD - help_w, my0 + f32(msg_n) * 9 - 14, help_w, 28}
+				g_login.wake_btn_r = br
+				sched_hit(.Wake_Help, br)
+				draw_ff_button(dl, br, help, .Outline, th, .Compact, live && !busy && rect_contains(br, mx, my), false, false)
+			}
 		}
 	}
 	y += wake_h + SCHED_GAP
