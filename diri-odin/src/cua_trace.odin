@@ -24,7 +24,7 @@ CUA_TRACE_KEEP_DAYS :: 14
 CUA_TRACE_MAX_BYTES :: 50 * 1024 * 1024
 CUA_TURN_MAX_TOOLS  :: 48
 
-CUA_TOOL_NAMES :: [?]string{"cua_open", "cua_act", "cua_observe", "cua_find", "cua_close", "cua_list_surfaces", "cua_lease", "cua_run_task", "cua_skills", "check_permissions"}
+CUA_TOOL_NAMES :: [?]string{"cua_open", "cua_act", "cua_observe", "cua_find", "cua_close", "cua_list_surfaces", "cua_lease", "cua_run_task", "cua_skills", "cua_record", "check_permissions"}
 
 Cua_Turn_Tool :: struct {
 	id:       [64]u8,

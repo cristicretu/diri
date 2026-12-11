@@ -1,0 +1,632 @@
+package cua
+
+import "core:encoding/base64"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+import "core:time"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CHAPTERED QA VIDEO RECORDER (`cua_record`)
+//
+// Records an agent driving any background browser tab or macOS app directly to
+// hardware-encoded H.264 MP4 + poster JPEG + chaptered JSON manifest under
+// `~/.diri-odin/recordings/<id>/`.
+//
+// Actions:
+//   - start   { title, surface?, fps? }   Begin recording (auto-binds to first cua_open surface if omitted)
+//   - chapter { title, status? }          Start a named test chapter at the current video timestamp
+//   - check   { label, status? }          Add a passed/failed/info check marker inside the current chapter
+//   - stop    { summary? }                Finalize MP4 + poster + manifest and return `![Title](diri-recording://<id>)`
+//   - status  {}                          Current recording progress
+//   - list    {}                          List recent saved recordings
+// ═════════════════════════════════════════════════════════════════════════════
+
+Rec_Check :: struct {
+	label:  string,
+	at_ms:  i64,
+	status: string, // "passed" | "failed" | "info"
+}
+
+Rec_Chapter :: struct {
+	title:    string,
+	start_ms: i64,
+	end_ms:   i64,
+	status:   string, // "passed" | "failed" | "info" | "" (derived on close)
+	checks:   [dynamic]Rec_Check,
+}
+
+Recorder_State :: struct {
+	mu:          sync.Mutex,
+	root:        string,
+	active:      bool,
+	id:          string,
+	title:       string,
+	surface:     string,
+	window_id:   u32,
+	dir:         string,
+	video_path:  string,
+	poster_path: string,
+	width:       i32,
+	height:      i32,
+	fps:         i32,
+	started_at:     u64,
+	started:        time.Tick,
+	has_first_frame: bool,
+	first_frame_ms: i64,
+	writer:         rawptr,
+	frames:      int,
+	cursor_x:    f32,
+	cursor_y:    f32,
+	chapters:    [dynamic]Rec_Chapter,
+	// Background desktop polling thread (only used for win:/mirror: surfaces).
+	bg_stop:     bool,
+	bg_thread:   ^thread.Thread,
+}
+
+recorder_default_root :: proc(allocator := context.allocator) -> string {
+	if env := os.get_env("DIRI_CUA_RECORDINGS_DIR", context.temp_allocator); len(env) > 0 {
+		return strings.clone(env, allocator)
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do return strings.clone("/tmp/diri-odin-recordings", allocator)
+	return fmt.aprintf("%s/.diri-odin/recordings", home, allocator = allocator)
+}
+
+recorder_init :: proc(r: ^Recorder_State, root := "") {
+	r^ = {}
+	r.root = len(root) > 0 ? strings.clone(root) : recorder_default_root()
+	r.cursor_x = -1
+	r.cursor_y = -1
+}
+
+@(private = "file")
+recorder_clear_session :: proc(r: ^Recorder_State) {
+	delete(r.id)
+	delete(r.title)
+	delete(r.surface)
+	delete(r.dir)
+	delete(r.video_path)
+	delete(r.poster_path)
+	for &ch in r.chapters {
+		delete(ch.title)
+		delete(ch.status)
+		for ck in ch.checks {
+			delete(ck.label)
+			delete(ck.status)
+		}
+		delete(ch.checks)
+	}
+	delete(r.chapters)
+	r.id = ""
+	r.title = ""
+	r.surface = ""
+	r.window_id = 0
+	r.dir = ""
+	r.video_path = ""
+	r.poster_path = ""
+	r.chapters = nil
+	r.frames = 0
+	r.has_first_frame = false
+	r.first_frame_ms = 0
+	r.writer = nil
+	r.active = false
+	r.cursor_x = -1
+	r.cursor_y = -1
+}
+
+recorder_stop_bg_thread :: proc(r: ^Recorder_State) {
+	if r.bg_thread == nil do return
+	sync.mutex_lock(&r.mu)
+	r.bg_stop = true
+	sync.mutex_unlock(&r.mu)
+	thread.join(r.bg_thread)
+	thread.destroy(r.bg_thread)
+	r.bg_thread = nil
+	r.bg_stop = false
+}
+
+recorder_destroy :: proc(r: ^Recorder_State) {
+	if r == nil do return
+	recorder_stop_bg_thread(r)
+	if r.writer != nil {
+		_ = cua_rec_close(r.writer, recorder_elapsed_ms(r))
+		r.writer = nil
+	}
+	recorder_clear_session(r)
+	delete(r.root)
+	r^ = {}
+}
+
+recorder_elapsed_ms :: proc(r: ^Recorder_State) -> i64 {
+	if !r.active do return 0
+	return i64(max(0.0, time.duration_milliseconds(time.tick_since(r.started))))
+}
+
+// Video-relative PTS (0 ms at the first captured frame so MP4 duration and chapter timestamps match 1:1).
+@(private = "file")
+recorder_video_pts_ms :: proc(r: ^Recorder_State) -> i64 {
+	raw := recorder_elapsed_ms(r)
+	if !r.has_first_frame {
+		r.has_first_frame = true
+		r.first_frame_ms = raw
+		return 0
+	}
+	return max(0, raw - r.first_frame_ms)
+}
+
+@(private = "file")
+recorder_normalize_status :: proc(s: string, def := "info") -> string {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "passed", "pass", "ok":   return "passed"
+	case "failed", "fail", "err":  return "failed"
+	case "info", "note", "step":   return "info"
+	}
+	return def
+}
+
+@(private = "file")
+recorder_resolve_window_id :: proc(ctx: ^Mcp_Context, surface: string) -> u32 {
+	if len(surface) == 0 do return 0
+	if ext_is_surface(surface) || surface_id_prefix(surface) == "tab" || surface_id_prefix(surface) == "mock" {
+		return 0
+	}
+	if info, ok := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); ok {
+		return info.window_id
+	}
+	return 0
+}
+
+@(private = "file")
+recorder_bg_worker :: proc(r: ^Recorder_State) {
+	interval := time.Duration(max(80, 1000 / max(1, int(r.fps)))) * time.Millisecond
+	for {
+		time.sleep(interval)
+		sync.mutex_lock(&r.mu)
+		stop := r.bg_stop || !r.active || r.writer == nil
+		wid := r.window_id
+		cx, cy := r.cursor_x, r.cursor_y
+		poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
+		if !stop && wid > 0 {
+			pts := recorder_video_pts_ms(r)
+			if cua_rec_append_window(r.writer, wid, pts, cx, cy, false, poster_c) {
+				r.frames += 1
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		free_all(context.temp_allocator)
+		if stop do break
+	}
+}
+
+@(private = "file")
+recorder_maybe_start_bg :: proc(r: ^Recorder_State) {
+	if r.bg_thread != nil || r.window_id == 0 do return
+	r.bg_stop = false
+	r.bg_thread = thread.create_and_start_with_poly_data(r, recorder_bg_worker)
+}
+
+// Captures one frame from the currently bound surface into the active H.264 recording.
+recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
+	if ctx.rec == nil || !ctx.rec.active || ctx.rec.writer == nil do return
+	r := ctx.rec
+
+	// Auto-bind to last opened surface if recording started before cua_open.
+	if len(r.surface) == 0 && len(ctx.last_surface) > 0 {
+		sync.mutex_lock(&r.mu)
+		r.surface = strings.clone(ctx.last_surface)
+		r.window_id = recorder_resolve_window_id(ctx, r.surface)
+		sync.mutex_unlock(&r.mu)
+		recorder_maybe_start_bg(r)
+	}
+	surface := r.surface
+	if len(surface) == 0 do return
+
+	poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
+
+	// Update cursor position from active session if available.
+	if s := session_find_by_surface(ctx.sm, surface); s != nil {
+		if s.last_x > 0 && s.last_x <= 1 && s.last_y > 0 && s.last_y <= 1 {
+			sync.mutex_lock(&r.mu)
+			r.cursor_x = s.last_x
+			r.cursor_y = s.last_y
+			sync.mutex_unlock(&r.mu)
+		}
+	}
+
+	// 1. Mock surface -> deterministic solid frame (unit tests).
+	if surface_id_prefix(surface) == "mock" {
+		sync.mutex_lock(&r.mu)
+		pts := recorder_video_pts_ms(r)
+		col := u32(0x18181BFF) + u32((r.frames % 8) * 0x0A080400)
+		if cua_rec_append_solid_frame(r.writer, col, pts, poster_c) {
+			r.frames += 1
+		}
+		sync.mutex_unlock(&r.mu)
+		return
+	}
+
+	// 2. Browser tab (extension or headless CDP) -> JPEG screenshot decoded into CVPixelBuffer.
+	if ext_is_surface(surface) || surface_id_prefix(surface) == "tab" {
+		img_b64 := ""
+		err := ""
+		if ext_is_surface(surface) {
+			_, img_b64, err = ext_observe(surface, "screenshot", "", 0, context.temp_allocator)
+		} else {
+			_, img_b64, err = ab_observe(surface, "screenshot", "", 0, context.temp_allocator)
+		}
+		if len(err) == 0 && len(img_b64) > 0 {
+			if raw, dec_err := base64.decode(img_b64, allocator = context.temp_allocator); dec_err == nil && len(raw) > 0 {
+				sync.mutex_lock(&r.mu)
+				pts := recorder_video_pts_ms(r)
+				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, r.cursor_x, r.cursor_y, click_ring, poster_c) {
+					r.frames += 1
+				}
+				sync.mutex_unlock(&r.mu)
+			}
+		}
+		return
+	}
+
+	// 3. Desktop window / iPhone Mirroring -> ScreenCaptureKit background capture.
+	wid := r.window_id
+	if wid == 0 {
+		wid = recorder_resolve_window_id(ctx, surface)
+		if wid > 0 {
+			sync.mutex_lock(&r.mu)
+			r.window_id = wid
+			sync.mutex_unlock(&r.mu)
+			recorder_maybe_start_bg(r)
+		}
+	}
+	if wid > 0 {
+		sync.mutex_lock(&r.mu)
+		pts := recorder_video_pts_ms(r)
+		if cua_rec_append_window(r.writer, wid, pts, r.cursor_x, r.cursor_y, click_ring, poster_c) {
+			r.frames += 1
+		}
+		sync.mutex_unlock(&r.mu)
+	}
+}
+
+// Called from `mcp_handle_line` after `cua_open`, `cua_act`, `cua_observe` while recording is active.
+recorder_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Object, is_err: bool) {
+	if ctx.rec == nil || !ctx.rec.active || is_err do return
+	r := ctx.rec
+
+	switch tool_name {
+	case "cua_open":
+		if len(ctx.last_surface) > 0 {
+			sync.mutex_lock(&r.mu)
+			if len(r.surface) == 0 || r.surface != ctx.last_surface {
+				delete(r.surface)
+				r.surface = strings.clone(ctx.last_surface)
+				r.window_id = recorder_resolve_window_id(ctx, r.surface)
+			}
+			sync.mutex_unlock(&r.mu)
+			recorder_maybe_start_bg(r)
+		}
+		recorder_capture_frame(ctx, false)
+
+	case "cua_act":
+		// Record cursor click highlight if actions contain click/fill/hover.
+		is_click := false
+		if av, has_a := args["actions"]; has_a {
+			if arr, ok_a := av.(json.Array); ok_a {
+				for it in arr {
+					if ao, ok_o := it.(json.Object); ok_o {
+						op := strings.to_lower(jstr(ao, "op"), context.temp_allocator)
+						if op == "click" || op == "fill" || op == "select" {
+							is_click = true
+						}
+					}
+				}
+			}
+		}
+		recorder_capture_frame(ctx, is_click)
+
+	case "cua_observe":
+		recorder_capture_frame(ctx, false)
+	}
+}
+
+// ── Chaptered Manifest Serialization ─────────────────────────────────────────
+
+@(private = "file")
+recorder_finalize_chapter_status :: proc(ch: ^Rec_Chapter) -> string {
+	if len(ch.status) > 0 && ch.status != "pending" do return ch.status
+	has_fail := false
+	has_pass := false
+	for ck in ch.checks {
+		if ck.status == "failed" do has_fail = true
+		if ck.status == "passed" do has_pass = true
+	}
+	if has_fail do return "failed"
+	if has_pass do return "passed"
+	return "info"
+}
+
+@(private = "file")
+recorder_write_manifest :: proc(r: ^Recorder_State, summary: string, duration_ms: i64, passed, failed: int) -> (path: string, ok: bool) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\n  \"version\": 1,\n  \"id\": ")
+	write_json_string(&sb, r.id)
+	strings.write_string(&sb, ",\n  \"title\": ")
+	write_json_string(&sb, r.title)
+	strings.write_string(&sb, ",\n  \"summary\": ")
+	write_json_string(&sb, summary)
+	strings.write_string(&sb, ",\n  \"surface\": ")
+	write_json_string(&sb, r.surface)
+	fmt.sbprintf(&sb, ",\n  \"started_at\": %d,\n  \"duration_ms\": %d,\n  \"width\": %d,\n  \"height\": %d,\n  \"frames\": %d,\n  \"passed\": %d,\n  \"failed\": %d,\n  \"video\": ",
+		r.started_at, duration_ms, r.width, r.height, r.frames, passed, failed)
+	write_json_string(&sb, r.video_path)
+	strings.write_string(&sb, ",\n  \"poster\": ")
+	write_json_string(&sb, r.poster_path)
+	strings.write_string(&sb, ",\n  \"chapters\": [")
+	for &ch, ci in r.chapters {
+		if ci > 0 do strings.write_byte(&sb, ',')
+		st := recorder_finalize_chapter_status(&ch)
+		strings.write_string(&sb, "\n    {\"title\": ")
+		write_json_string(&sb, ch.title)
+		fmt.sbprintf(&sb, ", \"start_ms\": %d, \"end_ms\": %d, \"status\": ", ch.start_ms, ch.end_ms)
+		write_json_string(&sb, st)
+		strings.write_string(&sb, ", \"checks\": [")
+		for ck, ki in ch.checks {
+			if ki > 0 do strings.write_string(&sb, ", ")
+			strings.write_string(&sb, "{\"label\": ")
+			write_json_string(&sb, ck.label)
+			fmt.sbprintf(&sb, ", \"at_ms\": %d, \"status\": ", ck.at_ms)
+			write_json_string(&sb, ck.status)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, "]}")
+	}
+	strings.write_string(&sb, "\n  ]\n}\n")
+
+	mpath := fmt.tprintf("%s/recording.json", r.dir)
+	if !skills_write_atomic(mpath, transmute([]u8)strings.to_string(sb)) {
+		return "", false
+	}
+	return mpath, true
+}
+
+// ── MCP Tool Dispatch: `cua_record` ──────────────────────────────────────────
+
+recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := context.allocator) -> (payload: string, is_error: bool) {
+	if ctx.rec == nil do return strings.clone("recorder not initialized", allocator), true
+	r := ctx.rec
+	action := strings.to_lower(strings.trim_space(jstr(args, "action")), context.temp_allocator)
+
+	switch action {
+	case "start":
+		if r.active {
+			return fmt.aprintf("recording already active (%s); call cua_record {action:\"stop\"} first", r.id, allocator = allocator), true
+		}
+		title := strings.trim_space(jstr(args, "title", "Computer Use Session"))
+		surface := strings.trim_space(jstr(args, "surface", ctx.last_surface))
+		fps := i32(clamp(jint(args, "fps", 8), 2, 24))
+		width := i32(clamp(jint(args, "width", 1280), 320, 1920))
+		height := i32(clamp(jint(args, "height", 720), 240, 1200))
+
+		now_ms := skills_now_ms()
+		rec_id := fmt.tprintf("rec-%d-%d", now_ms / 1000, os.get_pid())
+		rec_dir := fmt.tprintf("%s/%s", r.root, rec_id)
+		if !skills_mkdir_private(rec_dir) {
+			return strings.clone("could not create recording directory", allocator), true
+		}
+		vpath := fmt.tprintf("%s/video.mp4", rec_dir)
+		ppath := fmt.tprintf("%s/poster.jpg", rec_dir)
+
+		w := cua_rec_open(strings.clone_to_cstring(vpath, context.temp_allocator), width, height, fps)
+		if w == nil {
+			return strings.clone("could not open hardware H.264 video writer", allocator), true
+		}
+
+		recorder_clear_session(r)
+		r.active = true
+		r.id = strings.clone(rec_id)
+		r.title = strings.clone(title)
+		r.surface = strings.clone(surface)
+		r.window_id = recorder_resolve_window_id(ctx, surface)
+		r.dir = strings.clone(rec_dir)
+		r.video_path = strings.clone(vpath)
+		r.poster_path = strings.clone(ppath)
+		r.width = width
+		r.height = height
+		r.fps = fps
+		r.started_at = now_ms
+		r.started = time.tick_now()
+		r.writer = w
+		r.chapters = make([dynamic]Rec_Chapter, 0, 16)
+
+		recorder_capture_frame(ctx, false)
+		recorder_maybe_start_bg(r)
+
+		sb := strings.builder_make(allocator)
+		strings.write_string(&sb, `{"recording":true,"id":`)
+		write_json_string(&sb, r.id)
+		strings.write_string(&sb, `,"title":`)
+		write_json_string(&sb, r.title)
+		strings.write_string(&sb, `,"surface":`)
+		write_json_string(&sb, r.surface)
+		strings.write_string(&sb, `,"next":"Call cua_record {action:\"chapter\", title:\"...\" } before each test/phase, cua_record {action:\"check\", label:\"...\", status:\"passed\"|\"failed\"} to mark assertions, and cua_record {action:\"stop\", summary:\"...\"} when done. Include the returned markdown link in your final reply so the person can watch the chaptered recording inline in chat."}`)
+		return strings.to_string(sb), false
+
+	case "chapter":
+		if !r.active do return strings.clone("no active recording; call cua_record {action:\"start\"} first", allocator), true
+		ctitle := strings.trim_space(jstr(args, "title"))
+		if len(ctitle) == 0 do return strings.clone("chapter requires title", allocator), true
+		st_arg := strings.trim_space(jstr(args, "status"))
+		now := recorder_elapsed_ms(r)
+		if len(r.chapters) > 0 {
+			prev := &r.chapters[len(r.chapters) - 1]
+			if prev.end_ms <= prev.start_ms do prev.end_ms = max(now, prev.start_ms + 100)
+		}
+		append(&r.chapters, Rec_Chapter{
+			title    = strings.clone(ctitle),
+			start_ms = now,
+			end_ms   = now,
+			status   = len(st_arg) > 0 ? strings.clone(recorder_normalize_status(st_arg, "info")) : strings.clone(""),
+			checks   = make([dynamic]Rec_Check, 0, 4),
+		})
+		recorder_capture_frame(ctx, false)
+		return fmt.aprintf(`{{"ok":true,"chapter":%d,"at_ms":%d,"title":%q}}`, len(r.chapters), now, ctitle, allocator = allocator), false
+
+	case "check":
+		if !r.active do return strings.clone("no active recording; call cua_record {action:\"start\"} first", allocator), true
+		lbl := strings.trim_space(jstr(args, "label", jstr(args, "title")))
+		if len(lbl) == 0 do return strings.clone("check requires label", allocator), true
+		st := recorder_normalize_status(jstr(args, "status", "passed"), "passed")
+		now := recorder_elapsed_ms(r)
+		if len(r.chapters) == 0 {
+			append(&r.chapters, Rec_Chapter{
+				title    = strings.clone(r.title),
+				start_ms = 0,
+				end_ms   = now,
+				status   = strings.clone(""),
+				checks   = make([dynamic]Rec_Check, 0, 4),
+			})
+		}
+		cur := &r.chapters[len(r.chapters) - 1]
+		append(&cur.checks, Rec_Check{
+			label  = strings.clone(lbl),
+			at_ms  = now,
+			status = strings.clone(st),
+		})
+		recorder_capture_frame(ctx, false)
+		return fmt.aprintf(`{{"ok":true,"chapter":%d,"at_ms":%d,"status":%q,"label":%q}}`, len(r.chapters), now, st, lbl, allocator = allocator), false
+
+	case "stop":
+		if !r.active do return strings.clone("no active recording", allocator), true
+		summary := strings.trim_space(jstr(args, "summary"))
+		recorder_capture_frame(ctx, false)
+		recorder_stop_bg_thread(r)
+
+		// Rebase all chapters & checks relative to first_frame_ms so timeline matches video 1:1.
+		offset := r.has_first_frame ? r.first_frame_ms : 0
+		dur_ms := max(i64(500), recorder_elapsed_ms(r) - offset)
+		if len(r.chapters) == 0 {
+			append(&r.chapters, Rec_Chapter{
+				title    = strings.clone(r.title),
+				start_ms = 0,
+				end_ms   = dur_ms,
+				status   = strings.clone("passed"),
+				checks   = make([dynamic]Rec_Check, 0, 1),
+			})
+		} else {
+			for &ch in r.chapters {
+				ch.start_ms = max(0, ch.start_ms - offset)
+				ch.end_ms = max(ch.start_ms + 100, ch.end_ms - offset)
+				for &ck in ch.checks {
+					ck.at_ms = max(ch.start_ms, ck.at_ms - offset)
+				}
+			}
+			// Keep consecutive chapters contiguous and clamp final chapter to video duration.
+			r.chapters[0].start_ms = 0
+			for i := 1; i < len(r.chapters); i += 1 {
+				if r.chapters[i].start_ms < r.chapters[i - 1].start_ms + 50 {
+					r.chapters[i].start_ms = min(dur_ms, r.chapters[i - 1].start_ms + 100)
+				}
+				r.chapters[i - 1].end_ms = r.chapters[i].start_ms
+			}
+			last := &r.chapters[len(r.chapters) - 1]
+			last.end_ms = max(dur_ms, last.start_ms + 100)
+			dur_ms = last.end_ms
+		}
+
+		// Ensure at least one frame was written so MP4 is always valid.
+		if r.frames == 0 && r.writer != nil {
+			poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
+			if cua_rec_append_solid_frame(r.writer, 0x16161AFF, 0, poster_c) {
+				r.frames += 1
+			}
+		}
+
+		closed_ok := false
+		if r.writer != nil {
+			closed_ok = cua_rec_close(r.writer, dur_ms)
+			r.writer = nil
+		}
+
+		passed, failed := 0, 0
+		for &ch in r.chapters {
+			st := recorder_finalize_chapter_status(&ch)
+			if st == "failed" {
+				failed += 1
+			} else if st == "passed" {
+				passed += 1
+			}
+		}
+
+		mpath, mok := recorder_write_manifest(r, summary, dur_ms, passed, failed)
+		rec_id := strings.clone(r.id, context.temp_allocator)
+		title := strings.clone(r.title, context.temp_allocator)
+		vpath := strings.clone(r.video_path, context.temp_allocator)
+		ppath := strings.clone(r.poster_path, context.temp_allocator)
+		frames := r.frames
+		ch_cnt := len(r.chapters)
+		recorder_clear_session(r)
+
+		if !closed_ok || !mok {
+			return strings.clone("failed to finalize recording MP4 or manifest", allocator), true
+		}
+
+		md := fmt.tprintf("![%s](diri-recording://%s)", title, rec_id)
+		sb := strings.builder_make(allocator)
+		strings.write_string(&sb, `{"saved":true,"id":`)
+		write_json_string(&sb, rec_id)
+		strings.write_string(&sb, `,"title":`)
+		write_json_string(&sb, title)
+		fmt.sbprintf(&sb, `,"duration_ms":%d,"frames":%d,"chapters":%d,"passed":%d,"failed":%d,"video":`,
+			dur_ms, frames, ch_cnt, passed, failed)
+		write_json_string(&sb, vpath)
+		strings.write_string(&sb, `,"poster":`)
+		write_json_string(&sb, ppath)
+		strings.write_string(&sb, `,"manifest":`)
+		write_json_string(&sb, mpath)
+		strings.write_string(&sb, `,"markdown":`)
+		write_json_string(&sb, md)
+		strings.write_string(&sb, `,"hint":"Include the markdown string verbatim in your reply to render the inline chaptered video player in chat."}`)
+		return strings.to_string(sb), false
+
+	case "status":
+		if !r.active do return strings.clone(`{"recording":false}`, allocator), false
+		return fmt.aprintf(`{{"recording":true,"id":%q,"title":%q,"surface":%q,"elapsed_ms":%d,"frames":%d,"chapters":%d}}`,
+			r.id, r.title, r.surface, recorder_elapsed_ms(r), r.frames, len(r.chapters), allocator = allocator), false
+
+	case "list":
+		ids := make([dynamic]string, 0, 16, context.temp_allocator)
+		d := posix.opendir(strings.clone_to_cstring(r.root, context.temp_allocator))
+		if d != nil {
+			for {
+				ent := posix.readdir(d)
+				if ent == nil do break
+				nm := string(cstring(&ent.d_name[0]))
+				if !strings.has_prefix(nm, "rec-") do continue
+				append(&ids, strings.clone(nm, context.temp_allocator))
+			}
+			posix.closedir(d)
+		}
+		slice.reverse_sort(ids[:])
+		sb := strings.builder_make(allocator)
+		strings.write_string(&sb, `{"recordings":[`)
+		emitted := 0
+		for id in ids {
+			if emitted >= 20 do break
+			bytes, rerr := os.read_entire_file(fmt.tprintf("%s/%s/recording.json", r.root, id), context.temp_allocator)
+			if rerr != nil do continue
+			if emitted > 0 do strings.write_byte(&sb, ',')
+			emitted += 1
+			strings.write_string(&sb, strings.trim_space(string(bytes)))
+		}
+		strings.write_string(&sb, "]}")
+		return strings.to_string(sb), false
+	}
+
+	return fmt.aprintf("unknown cua_record action %q; use start, chapter, check, stop, status or list", action, allocator = allocator), true
+}

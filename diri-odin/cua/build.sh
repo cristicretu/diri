@@ -37,15 +37,17 @@ if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/macos_cua_skylight.m -nt build/cua_shims.a \
    || shims/macos_cua_shim.m -nt build/cua_shims.a \
    || shims/macos_cua_overlay.m -nt build/cua_shims.a \
+   || shims/macos_cua_recorder.m -nt build/cua_shims.a \
    || shims/sim_cua_shim.m -nt build/cua_shims.a \
    || shims/llama_cua_shim.c -nt build/cua_shims.a ]]; then
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_skylight.m -o build/macos_cua_skylight.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_shim.m -o build/macos_cua_shim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_recorder.m -o build/macos_cua_recorder.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
     rm -f build/cua_shims.a
-    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/sim_cua_shim.o build/llama_cua_shim.o
+    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_recorder.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
 slices=()
@@ -55,7 +57,7 @@ for a in ${archs}; do
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers"
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
     slices+=("build/bin/${a}/diri-cua")
 done
 rm -f ../build/cua/diri-cua
