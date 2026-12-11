@@ -244,6 +244,11 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	// In the app only: what of `messages` has arrived (state_tail.odin)
+	wire:                    Thread_Wire,
+	load_from:               int, // messages below this are still to be fetched
+	load_hash:               u64,
+	blank:                   int, // messages below this have nothing to show yet
 }
 
 Store_State :: struct {
@@ -416,8 +421,12 @@ diri_default_log_path :: proc(allocator := context.allocator) -> string {
 
 json_write_str :: proc(sb: ^strings.Builder, s: string) {
 	strings.write_byte(sb, '"')
+	run := 0
 	for i := 0; i < len(s); i += 1 {
 		b := s[i]
+		if b >= 0x20 && b != '"' && b != '\\' do continue
+		strings.write_string(sb, s[run:i])
+		run = i + 1
 		switch b {
 		case '"':  strings.write_string(sb, "\\\"")
 		case '\\': strings.write_string(sb, "\\\\")
@@ -426,14 +435,10 @@ json_write_str :: proc(sb: ^strings.Builder, s: string) {
 		case '\t': strings.write_string(sb, "\\t")
 		case '\b': strings.write_string(sb, "\\b")
 		case '\f': strings.write_string(sb, "\\f")
-		case:
-			if b < 0x20 {
-				fmt.sbprintf(sb, "\\u%04x", int(b))
-			} else {
-				strings.write_byte(sb, b)
-			}
+		case:      fmt.sbprintf(sb, "\\u%04x", int(b))
 		}
 	}
+	strings.write_string(sb, s[run:])
 	strings.write_byte(sb, '"')
 }
 
@@ -483,7 +488,50 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_byte(sb, '}')
 }
 
-store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false) {
+message_has_mention :: #force_inline proc(m: ^Store_Message) -> bool {
+	return m.mention.is_cross_agent || len(m.mention.child_thread_id) > 0 || len(m.mention.reply_to_sender) > 0
+}
+
+store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
+	strings.write_string(sb, "{\"from_user\":")
+	strings.write_string(sb, m.from_user ? "true" : "false")
+	strings.write_string(sb, ",\"model_id\":")
+	json_write_str(sb, m.model_id)
+	strings.write_string(sb, ",\"text\":")
+	json_write_str(sb, m.text)
+	strings.write_string(sb, ",\"steps\":[")
+	for st, si in m.steps {
+		if si > 0 do strings.write_byte(sb, ',')
+		json_write_str(sb, st)
+	}
+	strings.write_byte(sb, ']')
+	if len(m.attachments) > 0 {
+		strings.write_string(sb, ",\"attachments\":[")
+		for att, ai in m.attachments {
+			if ai > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, att)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if m.started_at > 0 {
+		fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
+	}
+	if m.worked_secs > 0 {
+		fmt.sbprintf(sb, ",\"worked_secs\":%d", m.worked_secs)
+	}
+	if message_has_mention(m) {
+		strings.write_string(sb, ",\"mention\":")
+		message_mention_info_write_json(sb, &m.mention)
+	}
+	ask_write_message_json(sb, m)
+	if len(m.jid) > 0 {
+		strings.write_string(sb, ",\"jid\":")
+		json_write_str(sb, m.jid)
+	}
+	strings.write_byte(sb, '}')
+}
+
+store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false, tail: ^State_Tail = nil) {
 	strings.write_string(sb, "{\"version\":")
 	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
 	json_write_prefs(sb, &s.prefs)
@@ -584,45 +632,11 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
+		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
-		for &m, mi in t.messages {
+		for &m, mi in t.messages[msg_from:] {
 			if mi > 0 do strings.write_byte(sb, ',')
-			strings.write_string(sb, "{\"from_user\":")
-			strings.write_string(sb, m.from_user ? "true" : "false")
-			strings.write_string(sb, ",\"model_id\":")
-			json_write_str(sb, m.model_id)
-			strings.write_string(sb, ",\"text\":")
-			json_write_str(sb, m.text)
-			strings.write_string(sb, ",\"steps\":[")
-			for st, si in m.steps {
-				if si > 0 do strings.write_byte(sb, ',')
-				json_write_str(sb, st)
-			}
-			strings.write_byte(sb, ']')
-			if len(m.attachments) > 0 {
-				strings.write_string(sb, ",\"attachments\":[")
-				for att, ai in m.attachments {
-					if ai > 0 do strings.write_byte(sb, ',')
-					json_write_str(sb, att)
-				}
-				strings.write_byte(sb, ']')
-			}
-			if m.started_at > 0 {
-				fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
-			}
-			if m.worked_secs > 0 {
-				fmt.sbprintf(sb, ",\"worked_secs\":%d", m.worked_secs)
-			}
-			if m.mention.is_cross_agent || len(m.mention.child_thread_id) > 0 || len(m.mention.reply_to_sender) > 0 {
-				strings.write_string(sb, ",\"mention\":")
-				message_mention_info_write_json(sb, &m.mention)
-			}
-			ask_write_message_json(sb, &m)
-			if len(m.jid) > 0 {
-				strings.write_string(sb, ",\"jid\":")
-				json_write_str(sb, m.jid)
-			}
-			strings.write_byte(sb, '}')
+			store_message_write_json(sb, &m)
 		}
 		strings.write_byte(sb, ']')
 		if len(t.queued) > 0 {
@@ -787,6 +801,42 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.term_font_pt = term_font_clamp(json_obj_f32(obj, "term_font_pt", 0))
 }
 
+store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
+	msg := Store_Message{
+		from_user   = json_obj_bool(mobj, "from_user", false),
+		model_id    = strings.clone(json_obj_str(mobj, "model_id", "")),
+		text        = strings.clone(json_obj_str(mobj, "text", "")),
+		started_at  = json_obj_i64(mobj, "started_at", 0),
+		worked_secs = json_obj_int(mobj, "worked_secs", 0),
+		jid         = strings.clone(json_obj_str(mobj, "jid", "")),
+	}
+	if sv, sok := mobj["steps"]; sok {
+		if sarr, is_sa := sv.(json.Array); is_sa {
+			for sitem in sarr {
+				if ss, is_ss := sitem.(json.String); is_ss {
+					append(&msg.steps, strings.clone(ss))
+				}
+			}
+		}
+	}
+	if av, aok := mobj["attachments"]; aok {
+		if aarr, is_aa := av.(json.Array); is_aa {
+			for aitem in aarr {
+				if sa, is_sa := aitem.(json.String); is_sa && len(sa) > 0 {
+					append(&msg.attachments, strings.clone(sa))
+				}
+			}
+		}
+	}
+	if mnv, mnok := mobj["mention"]; mnok {
+		if mnobj, is_mno := mnv.(json.Object); is_mno {
+			msg.mention = message_mention_info_from_json(mnobj)
+		}
+	}
+	ask_parse_message_json(mobj, &msg)
+	return msg
+}
+
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 	store_state_destroy(out)
 	store_state_init(out)
@@ -855,43 +905,12 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
+					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							for mitem in marr {
 								if mobj, is_mo := mitem.(json.Object); is_mo {
-									msg := Store_Message{
-										from_user   = json_obj_bool(mobj, "from_user", false),
-										model_id    = strings.clone(json_obj_str(mobj, "model_id", "")),
-										text        = strings.clone(json_obj_str(mobj, "text", "")),
-										started_at  = json_obj_i64(mobj, "started_at", 0),
-										worked_secs = json_obj_int(mobj, "worked_secs", 0),
-										jid         = strings.clone(json_obj_str(mobj, "jid", "")),
-									}
-									if sv, sok := mobj["steps"]; sok {
-										if sarr, is_sa := sv.(json.Array); is_sa {
-											for sitem in sarr {
-												if ss, is_ss := sitem.(json.String); is_ss {
-													append(&msg.steps, strings.clone(ss))
-												}
-											}
-										}
-									}
-									if av, aok := mobj["attachments"]; aok {
-										if aarr, is_aa := av.(json.Array); is_aa {
-											for aitem in aarr {
-												if sa, is_sa := aitem.(json.String); is_sa && len(sa) > 0 {
-													append(&msg.attachments, strings.clone(sa))
-												}
-											}
-										}
-									}
-									if mnv, mnok := mobj["mention"]; mnok {
-										if mnobj, is_mno := mnv.(json.Object); is_mno {
-											msg.mention = message_mention_info_from_json(mnobj)
-										}
-									}
-									ask_parse_message_json(mobj, &msg)
-									append(&th.messages, msg)
+									append(&th.messages, store_message_from_json(mobj))
 								}
 							}
 						}

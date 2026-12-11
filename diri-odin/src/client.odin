@@ -38,6 +38,10 @@ Daemon_Client :: struct {
 	pending_split:      Pending_Split_Req,
 	pending_tool_tab:   Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
+	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
+	history_busy:       bool, // a page is on its way (state_tail.odin)
+	history_stuck:      bool, // nothing more to ask before the next state
+	loaded_version:     u64,  // a chat's last older messages arrived
 	last_line_delta:    bool, // the last applied line only appended streamed text (client_pump.odin)
 	terms_line:         string, // the daemon's last terminal list (term_family_app.odin)
 	terms_version:      u32,
@@ -103,6 +107,7 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 		c.connected = false
 	}
 	clear(&c.rx_buf)
+	c.history_busy = false
 
 	when ODIN_TEST {
 		if dlife_refuse_owner_path(c.sock_path) do return false // daemon_life.odin
@@ -113,7 +118,7 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 
 	c.fd = fd
 	c.connected = true
-	daemon_client_write_line(c, `{"op":"get_state"}`)
+	daemon_client_write_line(c, STATE_GET_LINE)
 
 	if initial_wait_ms > 0 {
 		fds := [1]i32{fd}
@@ -134,6 +139,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 		c.connected = false
 	}
 	clear(&c.rx_buf)
+	c.history_busy = false
 
 	when ODIN_TEST {
 		if dlife_refuse_owner_path(c.sock_path) do return false // daemon_life.odin
@@ -155,7 +161,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 
 	c.fd = fd
 	c.connected = true
-	daemon_client_write_line(c, `{"op":"get_state"}`)
+	daemon_client_write_line(c, STATE_GET_LINE)
 	return true
 }
 
@@ -181,7 +187,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "state":
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
-				store_state_parse_obj(sobj, &c.state)
+				client_state_replace(c, sobj) // state_tail.odin
 				send_instant_overlay(c)
 				c.has_state = true
 				c.dirty_version += 1
@@ -189,6 +195,13 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				return true
 			}
 		}
+
+	case "history": // state_tail.odin
+		return client_history_apply(c, obj)
+
+	case "daemon_upgraded": // the new one doesn't know yet that newest messages are enough
+		c.history_busy = false
+		_ = daemon_client_write_line(c, STATE_GET_LINE)
 
 	case "delta":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -428,6 +441,7 @@ daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_v
 			break
 		}
 	}
+	client_history_request(c)
 	return changed
 }
 

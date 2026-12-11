@@ -13,6 +13,7 @@ Daemon_Client_Conn :: struct {
 	rx_buf:   [dynamic]u8,
 	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet
 	out_dead: bool,
+	tail:     bool, // takes newest messages first (state_tail.odin)
 	is_app:   bool, // said hello: the Diri app, not an MCP or command-line client
 }
 
@@ -80,6 +81,7 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
+	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
@@ -286,19 +288,29 @@ daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
 	phone_on_broadcast(d, line) // phone_net.odin
 }
 
-daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
+daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator, tail: ^State_Tail = nil) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
-	store_state_write_json(&sb, &d.state, true, for_clients = true)
+	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
 daemon_broadcast_state :: proc(d: ^Daemon) {
-	line := daemon_build_state_event(d, context.temp_allocator)
-	daemon_broadcast_line(d, line)
+	// Built only for who is listening: apps take what changed, the rest take everything.
+	full, tail: string
+	for &c in d.clients {
+		if c.tail {
+			if len(tail) == 0 do tail = daemon_build_state_event(d, tail = &State_Tail{&d.tail_sent})
+			_ = daemon_send_line(c.fd, tail)
+		} else {
+			if len(full) == 0 do full = daemon_build_state_event(d)
+			_ = daemon_send_line(c.fd, full)
+		}
+	}
+	phone_on_broadcast(d, `{"ev":"state"}`) // phone_net.odin: it reads the state itself
 }
 
 daemon_build_events_state_event :: proc(d: ^Daemon, ev_name := "events_state", allocator := context.temp_allocator) -> string {
@@ -987,8 +999,13 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	op := json_obj_str(obj, "op", "")
 	switch op {
 	case "get_state":
-		ev := daemon_build_state_event(d, context.temp_allocator)
-		daemon_send_line(client_fd, ev)
+		ci := daemon_client_index(d, client_fd)
+		tail := json_obj_bool(obj, "tail", false)
+		if ci >= 0 do d.clients[ci].tail = tail
+		daemon_send_line(client_fd, daemon_build_state_event(d, tail = tail ? &State_Tail{} : nil))
+
+	case "thread_history": // state_tail.odin
+		daemon_send_line(client_fd, daemon_history_line(d, json_obj_str(obj, "thread_id", ""), json_obj_int(obj, "to", 0)))
 
 	case "send":
 		daemon_handle_send(d, obj)
@@ -2504,6 +2521,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			delete(c.rx_buf)
 		}
 		delete(d.clients)
+		state_tail_sent_destroy(&d)
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)

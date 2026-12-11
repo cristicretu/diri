@@ -52,6 +52,10 @@ chat_follow_on_send :: proc(app: ^App_State, tid: string, base_count: int) {
 	app.anchor_last_turn = false
 	app.pending_anchor_scroll = false
 	app.msg_scroller.scroll_target_active = false
+	if si := split_active_index(app); si >= 0 { // a split follows per pane
+		sp := &app.splits[si]
+		for pi in 0 ..< sp.pane_count do if split_pane_id(sp, pi) == tid do app.split_vis.pane_auto_scroll[pi] = true
+	}
 }
 
 chat_follow_cancel_send :: proc(app: ^App_State) {
@@ -93,6 +97,19 @@ chat_follow_hold :: proc(app: ^App_State) {
 	app.msg_scroller.scroll_target_active = false
 }
 
+// A chat in a split was scrolled (wheel `dy`, or its scrollbar with dy = 0). Each pane follows on its
+// own, with the same rule as a full-size chat; its state is the chat's `saved_follow`.
+chat_follow_pane_moved :: proc(app: ^App_State, si, pi: int, dy: f32) {
+	ai := app.splits[si].panes[pi]
+	if ai < 0 || ai >= app.agent_count || app.agents[ai].kind != .Chat do return
+	a := &app.agents[ai]
+	sa := &app.split_vis.pane_scrolls[pi]
+	app.split_vis.pane_auto_scroll[pi] = false
+	a.saved_follow = dy <= 0 && chat_follow_near_bottom(sa.offset, sa.content_h, app.split_vis.pane_vp_rects[pi].h)
+	a.saved_scroll_offset = sa.offset
+	a.has_saved_scroll = true
+}
+
 // Switching to a chat: its own position, still following if it was, or the end for a new one.
 chat_follow_restore :: proc(app: ^App_State, a: ^Agent_Thread) {
 	chat_follow_cancel_send(app)
@@ -103,6 +120,7 @@ chat_follow_restore :: proc(app: ^App_State, a: ^Agent_Thread) {
 		app.auto_scroll_chat = false
 		app.follow_chat_bottom = false
 	} else {
+		chat_open_reset(agent_id(a)) // chat_open.odin: its end first
 		app.chat_scroll.offset = a.has_saved_scroll ? a.saved_scroll_offset : 0
 		app.auto_scroll_chat = true
 		app.follow_chat_bottom = true

@@ -50,7 +50,7 @@ width_warm_tick :: proc(app: ^App_State) {
 	g_ww.next_sec = app.elapsed_sec + WIDTH_WARM_GAP_SEC
 	active := app_active_thread_id(app)
 	for &t in app.client.state.threads {
-		if t.running || len(t.messages) == 0 || t.id == active do continue
+		if t.running || len(t.messages) == 0 || t.load_from > 0 || t.id == active do continue
 		key := ca_mark_key_for(t.id)
 		last := &t.messages[len(t.messages) - 1]
 		sig := u64(len(t.messages)) << 32 | u64(len(last.text)) | 1

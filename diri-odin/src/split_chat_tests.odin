@@ -76,8 +76,25 @@ test_split_chat_skips_offscreen_messages :: proc(t: ^testing.T) {
 	sc := &g_app.split_vis.pane_scrolls[0]
 	c := &g_split_h_cache[0]
 	if !testing.expect_value(t, len(c.entries), N) do return
+	// Opens at its end, and stays there as the chat grows and the list refreshes.
+	vp_h := g_app.split_vis.pane_vp_rects[0].h
+	at_end :: proc(sc: ^Scroll_Area, vp_h: f32) -> bool {return abs(sc.offset - max(0, sc.content_h - vp_h)) < 0.6}
+	testing.expectf(t, sc.content_h > vp_h && at_end(sc, vp_h), "a chat in a split opens at its end (offset %.1f, height %.1f, view %.1f, follow %v)", sc.offset, sc.content_h, vp_h, g_app.agents[g_app.splits[0].panes[0]].saved_follow)
+	th := &g_app.client.state.threads[store_find_thread(&g_app.client.state, "s-long")]
+	last := &th.messages[N - 1]
+	grown := strings.concatenate({last.text, strings.repeat("\n\nAnother paragraph of the reply.", 6, context.temp_allocator)})
+	delete(last.text)
+	last.text = grown
+	sync_app_from_daemon(&g_app)
+	frames(3)
+	testing.expect(t, at_end(sc, vp_h), "still at the end after the reply grew")
+	// Scrolled up: a refresh leaves it alone.
 	sc.offset = sc.content_h * 0.5
+	chat_follow_pane_moved(&g_app, 0, 0, 10)
+	mid := sc.offset
+	sync_app_from_daemon(&g_app)
 	frames(2)
+	testing.expect_value(t, sc.offset, mid)
 	full := sc.content_h
 	testing.expect(t, full > 3000, "long enough to scroll")
 
