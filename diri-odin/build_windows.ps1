@@ -1,7 +1,7 @@
 # Builds the Windows app into build\windows\diri-odin.exe. Needs odin (dev-2026-11), LLVM's clang,
-# and the Visual Studio C++ tools with a Windows SDK. -Release optimizes; -Test runs the tests -Names lists;
+# and the Visual Studio C++ tools with a Windows SDK. -Release optimizes; -Test runs the tests;
 # -Trace prints where it crashed.
-param([switch]$Release, [switch]$Test, [switch]$Trace, [string]$Names = "")
+param([switch]$Release, [switch]$Test, [switch]$Trace)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $out = "build\windows"
@@ -37,19 +37,7 @@ Run $ar /nologo "/out:src\platform_windows.lib" @objs
 $libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
 if ($Test) {
     Run odin build src -build-mode:test -o:minimal -define:ODIN_TEST_FANCY=false "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs"
-    if (-not $Names) { $Names = python scripts/platform/test_names.py windows }
-    $all = @($Names -split ",") # in groups, as Windows limits a command line; a group that hangs is stopped after three minutes
-    $bad = 0
-    for ($i = 0; $i -lt $all.Count; $i += 60) {
-        $group = $all[$i..([Math]::Min($i + 59, $all.Count - 1))] -join ","
-        $p = Start-Process "$out\diri-tests.exe" -ArgumentList "-tests:$group" -NoNewWindow -PassThru -RedirectStandardOutput "$out\tests.out" -RedirectStandardError "$out\tests.err"
-        $null = $p.Handle # or ExitCode stays empty
-        if (-not $p.WaitForExit(180000)) { $p.Kill($true); $p.WaitForExit(); "group $($i / 60): stopped" }
-        Get-Content "$out\tests.out", "$out\tests.err"
-        "group $($i / 60): exit $($p.ExitCode)"
-        if ($p.ExitCode -ne 0) { $bad++ }
-    }
-    if ($bad) { throw "tests failed in $bad groups" }
+    Run python scripts/platform/run_tests.py "$out\diri-tests.exe" windows
     exit
 }
 $opt = if ($Release) { @("-o:speed", "-define:DIRI_RELEASE=true") } else { @("-o:minimal", "-define:DIRI_RELEASE=false") }

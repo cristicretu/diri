@@ -32,7 +32,8 @@ ar rcs src/platform_linux.a "${objs[@]}"
 libs="-lX11 -lEGL -lGLESv2 -lfreetype -lharfbuzz -lfontconfig -lsqlite3 -lpthread -ldl -lm -Wl,--build-id -Wl,--gc-sections -Wl,--as-needed"
 if [[ "$test" == 1 ]]; then
     export TMPDIR="${TMPDIR:-/tmp}" # macOS always sets it
-    odin test src -o:minimal -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-tests" -extra-linker-flags:"$libs" "$@"
+    odin build src -build-mode:test -o:minimal -define:ODIN_TEST_FANCY=false -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-tests" -extra-linker-flags:"$libs" "$@"
+    python3 scripts/platform/run_tests.py "$out/diri-tests" linux
     exit
 fi
 odin build src "$opt" "$release" -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-odin" -extra-linker-flags:"$libs"

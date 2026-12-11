@@ -12,7 +12,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: diri-odin
@@ -42,7 +42,7 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: mkdir -p build/shots/linux && timeout -s INT -k 20 900 ./build_linux.sh --test -define:ODIN_TEST_FANCY=false "-define:ODIN_TEST_NAMES=$(python3 scripts/platform/test_names.py linux)" > build/shots/linux/tests.log 2>&1; tail -60 build/shots/linux/tests.log; grep -q "All tests were successful" build/shots/linux/tests.log
+        run: mkdir -p build/shots/linux && ./build_linux.sh --test > build/shots/linux/tests.log 2>&1 || { tail -80 build/shots/linux/tests.log; exit 1; }
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
