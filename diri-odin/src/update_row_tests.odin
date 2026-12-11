@@ -1,3 +1,4 @@
+#+build darwin
 package diri
 
 import "base:runtime"

@@ -97,6 +97,9 @@ static FcPattern *style_pattern(int32_t style) {
     } else {
         const char *ui = plat_ui_font();
         if (ui[0]) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)ui);
+        // The desktops' own fonts, for a session that names none or one that isn't installed.
+        static const char *const known[] = {"Adwaita Sans", "Inter", "Cantarell", "Ubuntu Sans", "Ubuntu", "Noto Sans"};
+        for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)known[i]);
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"sans-serif");
     }
     int weight = style == 1 ? FC_WEIGHT_MEDIUM : style == 2 || style == 5 ? FC_WEIGHT_DEMIBOLD : FC_WEIGHT_REGULAR;

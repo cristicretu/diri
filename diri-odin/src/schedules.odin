@@ -1,9 +1,9 @@
 package diri
 
-import "core:c/libc"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "../sysport/posix"
 
 // Scheduled tasks: the rule a schedule runs on, the clock math, and the words for it.
 //
@@ -52,17 +52,10 @@ Sched_Zone :: struct {
 	user:   rawptr,
 }
 
-foreign import sched_libsys { SYSTEM_LIB }
-@(default_calling_convention = "c")
-foreign sched_libsys {
-	@(link_name = "localtime_r")
-	sched_localtime_r :: proc(t: ^libc.time_t, out: ^libc.tm) -> ^libc.tm ---
-}
-
 sched_local_offset :: proc(t: i64, _: rawptr) -> i64 {
-	tt := libc.time_t(t)
-	out: libc.tm
-	if sched_localtime_r(&tt, &out) == nil do return 0
+	tt := posix.time_t(t)
+	out: posix.tm
+	if posix.localtime_r(&tt, &out) == nil do return 0
 	return i64(out.tm_gmtoff)
 }
 

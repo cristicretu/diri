@@ -454,7 +454,7 @@ project_icon_candidates :: proc(root: string) -> []Project_Icon_Candidate {
 	}
 	by_score :: proc(a, b: Project_Icon_Candidate) -> bool {return a.score > b.score}
 	slice.sort_by(cands[:], by_score)
-	when ODIN_OS == .Darwin {
+	when NATIVE_PLATFORM {
 		for i in 0 ..< min(len(cands), PROJECT_ICON_PROBE) {
 			c := &cands[i]
 			if c.data != nil do continue

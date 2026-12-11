@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 app="$PWD/build/linux/diri-odin"; out="$(mkdir -p "$1" && cd "$1" && pwd)"
 tmp="$(mktemp -d)"; fails=0
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
 export LC_ALL=C.UTF-8 XDG_CURRENT_DESKTOP="${DESKTOP_NAME:-X-Generic}"
 
 screen() { # WxH scale
@@ -80,7 +81,7 @@ if start linux-use left dark; then
     shot linux-terminal
     before="$(geom)"; at 600 20; xdotool click --repeat 2 --delay 80 1; sleep 1; max="$(geom)"
     check "double click on the title bar maximizes" '[[ "$before" != "$max" && "$max" == *"WIDTH=1280 "* ]]'; shot linux-maximized
-    xdotool click --repeat 2 --delay 80 1; sleep 1; check "and restores" '[[ "$(geom)" == "$before" ]]'
+    at 600 20; xdotool click --repeat 2 --delay 80 1; sleep 1; check "and restores" '[[ "$(geom)" == "$before" ]]'
     at 600 20; xdotool mousedown 1; for d in 4 12 24 40; do xdotool mousemove_relative -- -"$d" "$d"; sleep 0.05; done; xdotool mouseup 1; sleep 1
     check "dragging the title bar moves the window" '[[ "$(geom)" != "$before" ]]'
     moved="$(geom)"; eval "$moved"; at $((WIDTH - 1)) $((HEIGHT - 1)); xdotool mousedown 1; xdotool mousemove_relative -- -60 -40; sleep 0.2; xdotool mouseup 1; sleep 1

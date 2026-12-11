@@ -43,6 +43,7 @@ for line in sys.stdin:
     if m.get("type") == "control_request":
         out(type="control_response", response={"subtype": "success", "request_id": m.get("request_id"), "response": {}})
     if m.get("type") != "user": continue
+    out(**{**m, "isReplay": True, "parent_tool_use_id": None})
     say("The queue drains in order now, and a failed upload goes to the back of it instead of blocking the rest.")
     out(type="result", subtype="success", is_error=False, result="", session_id="demo")
 '''

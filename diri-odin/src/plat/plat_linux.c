@@ -454,9 +454,14 @@ uint8_t *win_clip_image(int32_t *len, const char **ext) {
     if (XGetSelectionOwner(g_x, CLIPBOARD) == g_win) return NULL;
     *ext = "png";
     uint8_t *d = selection_get(CLIPBOARD, IMAGE_PNG, len);
-    if (d) return d;
+    if (d && *len > 8 && memcmp(d, "\x89PNG", 4) == 0) return d;
+    free(d); // some programs answer with their text whatever they are asked for
     *ext = "jpg";
-    return selection_get(CLIPBOARD, IMAGE_JPEG, len);
+    d = selection_get(CLIPBOARD, IMAGE_JPEG, len);
+    if (d && *len > 8 && memcmp(d, "\xff\xd8\xff", 3) == 0) return d;
+    free(d);
+    *len = 0;
+    return NULL;
 }
 
 // file:///a%20b lines to paths, newline separated

@@ -591,13 +591,29 @@ static DiriVoidFn g_first_cb, g_quit_fn;
 static void *g_first_ctx;
 static int32_t g_wakes_render, g_wakes_after;
 
+// Tests: only this thread's requests count, as the others belong to tests running beside it.
+static bool g_owner_only;
+static _Thread_local bool g_wake_owner;
+void diri_os_wake_owner_only(bool on) {
+    if (on) { g_wake_owner = true; g_render_at = 0; }
+    __atomic_store_n(&g_owner_only, on, __ATOMIC_SEQ_CST);
+}
+static bool wake_foreign(void) { return __atomic_load_n(&g_owner_only, __ATOMIC_RELAXED) && !g_wake_owner; }
+
+int32_t diri_os_image_file_size(const char *path, int32_t *w, int32_t *h) {
+    int c;
+    return path && path[0] && stbi_info(path, w, h, &c) ? 1 : 0;
+}
+
 void diri_os_request_render(void) {
+    if (wake_foreign()) return;
     __atomic_store_n(&g_dirty, true, __ATOMIC_SEQ_CST);
     __atomic_fetch_add(&g_wakes_render, 1, __ATOMIC_RELAXED);
     if (!g_window_loop || !plat_is_main_thread()) wake();
 }
 
 void diri_os_request_render_after(double ms) {
+    if (wake_foreign()) return;
     double at = plat_now_ms() + (ms < 1 ? 1 : ms);
     if (g_render_at > plat_now_ms() && g_render_at <= at + 0.5) return;
     g_render_at = at;

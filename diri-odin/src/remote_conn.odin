@@ -274,7 +274,9 @@ foreign remote_libc {
 	posix_spawnattr_init :: proc(attr: rawptr) -> c.int ---
 	posix_spawnattr_setflags :: proc(attr: rawptr, flags: c.short) -> c.int ---
 	posix_spawnattr_destroy :: proc(attr: rawptr) -> c.int ---
+	@(link_name = "dpx_shutdown" when ODIN_OS == .Windows else "shutdown")
 	shutdown :: proc(fd: c.int, how: c.int) -> c.int ---
+	@(link_name = "dpx_setsockopt_c" when ODIN_OS == .Windows else "setsockopt")
 	setsockopt :: proc(fd: c.int, level, name: c.int, val: rawptr, len: u32) -> c.int ---
 }
 
