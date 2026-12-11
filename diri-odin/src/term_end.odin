@@ -469,7 +469,7 @@ remote_end_drain :: proc(app: ^App_State) {
 
 remote_end_apply :: proc(app: ^App_State, host: string, e: Remote_Exit) {
 	ri := remote_record_index(e.sid)
-	if ri < 0 do return
+	if ri < 0 || move_owns_sid(e.sid) do return // machine_move.odin: the move ended it
 	idx := find_agent_idx_by_id(app, strings.concatenate({REMOTE_ID_PREFIX, e.sid}, context.temp_allocator))
 	ts := app_term_for_agent(app, idx)
 	lived := ts != nil ? term_end_now() - ts.end.spawn_s : 0

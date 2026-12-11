@@ -17,7 +17,7 @@ mkdir -p "$out"
 flags="-o:size -source-code-locations:filename"
 macos_min="-minimum-os-version:14.0"
 zig_ver=$(command -v zig >/dev/null 2>&1 && zig version || echo none)
-build_id=$({ cat host/*.odin rproto/rproto.odin; echo "$flags $macos_min"; odin version | awk '{print $NF}'; echo "zig $zig_ver"; } | shasum -a 256 | cut -c1-16)
+build_id=$({ cat host/*.odin rproto/rproto.odin move/*.odin; echo "$flags $macos_min"; odin version | awk '{print $NF}'; echo "zig $zig_ver"; } | shasum -a 256 | cut -c1-16)
 # File names only in source locations: the same sources give the same bytes from any checkout, so
 # two Diri builds with one build id never replace each other's helper on a host.
 def="-define:BUILD_ID=${build_id} $flags"
