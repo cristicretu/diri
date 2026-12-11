@@ -1133,6 +1133,7 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 		wake_mac   = json_obj_bool(o, "wake_mac", prev != nil ? prev.wake_mac : false),
 		created    = prev != nil ? prev.created : now,
 		note       = strings.clone(prev != nil ? prev.note : ""),
+		d1_taken   = prev != nil ? prev.d1_taken : false, // an edit doesn't hand it back to Diri 1.0
 	}
 	e.seq += 1
 	if prev != nil {

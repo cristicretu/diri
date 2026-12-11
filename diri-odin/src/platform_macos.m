@@ -1653,6 +1653,18 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
             break;
         }
+        case 41: { // Calendar (@untitledui/icons@0.0.23)
+            static const char *const p[] = {
+                "M21 10H3m13-8v4M8 2v4m-.2 16h8.4c1.68 0 2.52 0 3.162-.327a3 3 0 0 0 1.311-1.311C21 19.72 21 18.88 21 17.2V8.8c0-1.68 0-2.52-.327-3.162a3 3 0 0 0-1.311-1.311C18.72 4 17.88 4 16.2 4H7.8c-1.68 0-2.52 0-3.162.327a3 3 0 0 0-1.311 1.311C3 6.28 3 7.12 3 8.8v8.4c0 1.68 0 2.52.327 3.162a3 3 0 0 0 1.311 1.311C5.28 22 6.12 22 7.8 22Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 40: { // ChevronLeft (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "m15 18-6-6 6-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
         case 33: { // Edit03 (@untitledui/icons@0.0.23)
             static const char *const p[] = {
                 "M12 20h9M3 20h1.675c.489 0 .733 0 .964-.055.204-.05.399-.13.578-.24.201-.123.374-.296.72-.642L19.5 6.5a2.121 2.121 0 0 0-3-3L3.937 16.063c-.346.346-.519.519-.642.72a2 2 0 0 0-.24.578c-.055.23-.055.475-.055.965V20Z"
@@ -2115,6 +2127,8 @@ static int32_t translate_key(unsigned short kc) {
         case 125: return DIRI_KEY_DOWN;
         case 115: return DIRI_KEY_HOME;
         case 119: return DIRI_KEY_END;
+        case 116: return DIRI_KEY_PAGE_UP;
+        case 121: return DIRI_KEY_PAGE_DOWN;
         case 49: return DIRI_KEY_SPACE;
         case 0: return DIRI_KEY_A;
         case 40: return DIRI_KEY_K;
@@ -2863,7 +2877,8 @@ static NSPoint g_middle_down;
         key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
         key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
         key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
-        key == DIRI_KEY_HOME || key == DIRI_KEY_END;
+        key == DIRI_KEY_HOME || key == DIRI_KEY_END ||
+        key == DIRI_KEY_PAGE_UP || key == DIRI_KEY_PAGE_DOWN;
 
     // When IME composition is active (e.g. Chinese Pinyin candidate bar), let IME handle non-Cmd keys first.
     // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing

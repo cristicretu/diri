@@ -6220,7 +6220,8 @@ app_frame :: proc "c" (
 	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
 	g_app.tooltip.active = false
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
-	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0, blocked)
+	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
+	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
 	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
 
@@ -6284,6 +6285,8 @@ app_frame :: proc "c" (
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if msg_rail_hov {
 		cursor = .Pointer
+	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
+		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
@@ -6568,7 +6571,7 @@ app_frame :: proc "c" (
 				dl.clip = clip_old
 			}
 		}
-		if active_si < 0 || is_home { // a focused ⌘D draft pane draws the home launchpad + composer here
+		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
 				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet.x + sheet.w - 14.0, hdr_cy, 0)
 			}
@@ -7030,7 +7033,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Sheet)
-	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, sb_toggle_r, &th, sm, mx, my, blocked) // schedules_ui.odin
+	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
@@ -8150,20 +8153,9 @@ main :: proc() {
 	if daemon_client_try_connect_fast(&g_app.client, 20) {
 		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
 		diri_os_watch_fd(g_app.client.fd)
-		if g_app.client.has_state {
-			g_app.daemon_sync_ver = g_app.client.roster_version
-			g_app.daemon_stream_ver = g_app.client.dirty_version
-			sync_app_from_daemon(&g_app)
-		}
+		boot_first_state(&g_app, state_path, true)
 	} else {
-		if store_state_load(state_path, &g_app.client.state) {
-			store_state_clear_running(&g_app.client.state) // no daemon answered: nothing is running
-			g_app.client.has_state = true
-			sync_app_from_daemon(&g_app)
-		} else if !os.exists(state_path) {
-			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
-			if !diri1_auto_waits(&g_app) do welcome_open(&g_app, false)
-		}
+		boot_first_state(&g_app, state_path, false)
 		g_daemon_needs_spawn = true
 	}
 
@@ -8174,6 +8166,26 @@ main :: proc() {
 	diri_os_set_pump_fn(app_daemon_pump) // client_pump.odin: daemon lines between frames
 	diri_os_set_term_pump_fn(app_term_pump) // term_pump.odin: hidden terminals between frames
 	diri_os_run("Diri", 1080, 720, app_frame)
+}
+
+// What Frame 0 draws. A daemon that is up but hasn't answered yet (it hands itself over right after an
+// update) must not leave the app in default settings: the saved state is current, the daemon writes
+// it on every change, so it stands in until the daemon's own copy replaces it.
+boot_first_state :: proc(app: ^App_State, state_path: string, daemon_up: bool) {
+	c := &app.client
+	if !c.has_state {
+		if store_state_load(state_path, &c.state) {
+			if !daemon_up do store_state_clear_running(&c.state) // no daemon answered: nothing is running
+			c.has_state = true
+		} else if !daemon_up && !os.exists(state_path) {
+			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
+			if !diri1_auto_waits(app) do welcome_open(app, false)
+		}
+	}
+	if !c.has_state do return
+	app.daemon_sync_ver = c.roster_version
+	app.daemon_stream_ver = c.dirty_version
+	sync_app_from_daemon(app)
 }
 
 // ── Automated Layout, Resize, Peek & New-Chat Proofs ─────────────────────────

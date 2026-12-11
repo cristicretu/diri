@@ -390,22 +390,15 @@ test_d1_owner_cadences_survive_edits :: proc(t: ^testing.T) {
 		testing.expect_value(t, d1_apply(d, {fmt.tprintf(`{{"op":"sched_upsert","schedule":{{"id":"%s","name":"renamed %d"}}}}`, oid, i)}), 1)
 		testing.expectf(t, d.schedules.list[sched_find(&d.schedules, oid)].rule == orig, "%s changed on rename", expr)
 
-		// Edit in the composer: the words when they say it exactly, else the time stays as it is.
-		sb := strings.builder_make(context.temp_allocator)
-		keep := !sched_rule_phrasable(orig, now, UTC)
-		rule := orig
-		if !keep {
-			toks := sched_tokenize(sched_rule_phrase(orig, now, UTC))
-			rule = sched_parse_phrase(toks, 0, now, UTC).rule
-		}
-		sched_upsert_head(&sb, rule, keep, "a new task")
-		fmt.sbprintf(&sb, `,"id":"%s"}}}}`, oid)
-		testing.expect_value(t, d1_apply(d, {strings.to_string(sb)}), 1)
+		// Edit only the prompt: the time isn't sent, and stays as it is.
+		edited := sched_test_edit_prompt(Sched_C{id = oid, name = "x", prompt = "old", rule = orig}, "a new task")
+		testing.expectf(t, !strings.contains(edited, `"rule"`), "%s: %s", expr, edited)
+		testing.expect_value(t, d1_apply(d, {edited}), 1)
 		got := &d.schedules.list[sched_find(&d.schedules, oid)]
 		testing.expectf(t, got.rule == orig, "%s: edit gave %v, was %v", expr, got.rule, orig)
 		testing.expect_value(t, got.prompt, "a new task")
 		testing.expect_value(t, got.name, fmt.tprintf("renamed %d", i))
-		if expr == "*/30 0-9 * * *" || expr == "*/25 * * * *" do testing.expectf(t, keep, "%s needs the read-only time", expr)
+		if expr == "*/30 0-9 * * *" || expr == "*/25 * * * *" do testing.expectf(t, sched_ed_time_of(orig, now, UTC).repeat == .Keep, "%s is shown as it is", expr)
 	}
 	// And the journal brings every one back the same after a restart.
 	rules := make([dynamic]Sched_Rule, context.temp_allocator)

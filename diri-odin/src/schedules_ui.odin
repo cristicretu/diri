@@ -4,13 +4,13 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
 import "core:math/rand"
-import "core:mem"
 import "core:mem/virtual"
 import "core:strings"
 
-// Scheduled tasks in the app. One design, no form:
+// Scheduled tasks in the app:
 //
-// Create  Type the time into the composer: "every weekday at 9, check CI and fix flakes". A chip
+// Create  The page's New (sched_editor.odin), or type the time into the composer: "every weekday
+//         at 9, check CI and fix flakes". A chip
 //         above the composer shows what Enter will do ("Every weekday at 9:00 · next tomorrow 9:00");
 //         the words stay editable in the composer, ✕ sends it as a normal message. In an open chat,
 //         "repeat this every morning" (or just "every morning") repeats that chat's task. ⌘K
@@ -19,14 +19,10 @@ import "core:strings"
 // Live    A clock button beside the sidebar's filter button, only when there are schedules
 //         (sched_button.odin): the working mark while a run works, a red dot for an unread
 //         failure. Runs are normal chat rows in their project; opening one marks it read.
-// Page    The clock opens the list; picking a schedule shows its page over the session: when,
-//         next, agent and project, the task, Run now / Pause / Edit / Delete, Wake the Mac, and
-//         every run. Each run is a normal session you can open. Edit puts the schedule back into the composer.
+// Page    sched_page.odin: the list, a schedule, and its editor, in the main pane like a session.
 //
 // Run threads are tagged "sched:<id>". Finished runs don't ring; failed ones use the Failed alert
 // and its sound (alerts.odin).
-
-SCHED_PAGE_W       :: f32(680)
 
 Sched_C_Run :: struct {
 	rid, tid, err, result: string,
@@ -51,77 +47,30 @@ Sched_Page :: enum u8 {
 	None,
 	List,
 	Detail,
-}
-
-Sched_Run_Hit :: struct {
-	r:   Rect,
-	run: int,
-}
-
-Sched_Btn :: enum u8 {
-	Run_Now,
-	Pause,
 	Edit,
-	Delete,
-	Wake,
 }
 
 Sched_UI :: struct {
-	arena:        virtual.Arena,
-	arena_ok:     bool,
-	list:         []Sched_C,
-	wake_ok:      bool,
-	wake_helper:  bool,
-	loaded:       bool,
-	version:      u64,
-
-	// Page over the sheet
-	page:         Sched_Page,
-	page_id:      [64]u8,
-	page_id_len:  int,
-	page_agent:   int,
-	scroll:       f32,
-	content_h:    f32,
-	sheet_r:      Rect,
-	toggle_r:     Rect,
-	btn_r:        [Sched_Btn]Rect,
-	run_hits:     [48]Sched_Run_Hit,
-	run_hit_n:    int,
-	list_hits:    [32]Sched_Run_Hit, // List page: run = schedule index
-	list_hit_n:   int,
-	confirm_del:  bool,
+	arena:       virtual.Arena,
+	arena_ok:    bool,
+	list:        []Sched_C,
+	wake_ok:     bool,
+	wake_helper: bool,
+	loaded:      bool,
+	version:     u64,
+	using view:  Sched_View, // sched_page.odin
 
 	// Composer
-	det_hash:     u64,
-	det:          Sched_Detect,
-	det_text:     [4096]u8,
-	det_len:      int,
-	dismissed:    u64,
-	chip_r:       Rect,
-	chip_x_r:     Rect,
-	editing:      [64]u8,
-	editing_len:  int,
-	sample_r:     Rect, // empty List page: the sample time that starts one
-	edit_fixed:   bool,       // editing a schedule whose time the words can't say: it stays as is
-	edit_rule:    Sched_Rule,
-	det_fixed:    bool,       // the chip shows edit_rule, read-only
+	det_hash:    u64,
+	det:         Sched_Detect,
+	det_text:    [4096]u8,
+	det_len:     int,
+	dismissed:   u64,
+	chip_r:      Rect,
+	chip_x_r:    Rect,
 }
 
 g_sched_ui: Sched_UI
-
-@(private = "file")
-put_buf :: proc(buf: []u8, n: ^int, s: string) {
-	k := min(len(s), len(buf))
-	copy(buf[:k], s[:k])
-	n^ = k
-}
-
-sched_ui_page_id :: proc() -> string {return string(g_sched_ui.page_id[:g_sched_ui.page_id_len])}
-
-sched_ui_find :: proc(id: string) -> int {
-	for &s, i in g_sched_ui.list do if s.id == id do return i
-	return -1
-}
 
 // ── Client state ────────────────────────────────────────────────────────────
 
@@ -193,13 +142,15 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 	return true
 }
 
-sched_client_send :: proc(app: ^App_State, line: string) {
+sched_client_send :: proc(app: ^App_State, line: string) -> bool {
 	when ODIN_TEST {
 		k := min(len(line), len(g_sched_list.test_sent))
 		copy(g_sched_list.test_sent[:k], line[:k])
 		g_sched_list.test_sent_len = k
+		g_sched_list.test_sent_count += 1
+		if g_sched_list.test_accept do return true
 	}
-	_ = daemon_client_write_line(&app.client, line)
+	return daemon_client_write_line(&app.client, line)
 }
 
 sched_send_simple :: proc(app: ^App_State, op, id: string, extra := "") {
@@ -208,7 +159,7 @@ sched_send_simple :: proc(app: ^App_State, op, id: string, extra := "") {
 	json_write_str(&sb, id)
 	strings.write_string(&sb, extra)
 	strings.write_byte(&sb, '}')
-	sched_client_send(app, strings.to_string(sb))
+	_ = sched_client_send(app, strings.to_string(sb))
 }
 
 // ── Which threads are runs ──────────────────────────────────────────────────
@@ -243,382 +194,13 @@ sched_open_run :: proc(app: ^App_State, si, ri: int) {
 		json_write_str(&sb, r.rid)
 		sched_send_simple(app, "sched_seen", s.id, strings.to_string(sb))
 	}
-	sched_page_close()
 	for i in 0 ..< app.agent_count {
 		if agent_id(&app.agents[i]) == r.tid {
 			select_agent(app, i)
 			return
 		}
 	}
-	journal_gui_reopen(app, r.tid)
-}
-
-// ── Words for runs ──────────────────────────────────────────────────────────
-
-sched_run_when :: proc(buf: []u8, r: ^Sched_C_Run, now: i64) -> string {
-	t := r.due > 0 ? r.due : r.at
-	l := sched_local(SCHED_LOCAL_ZONE, t)
-	ln := sched_local(SCHED_LOCAL_ZONE, now)
-	tb: [16]u8
-	hm := sched_hhmm(tb[:], l.hour * 60 + l.minute)
-	switch ln.day - l.day {
-	case 0: return fmt.bprintf(buf, "Today %s", hm)
-	case 1: return fmt.bprintf(buf, "Yesterday %s", hm)
-	}
-	if ln.day - l.day < 7 do return fmt.bprintf(buf, "%s %s", SCHED_DAY_NAMES[l.wday], hm)
-	return fmt.bprintf(buf, "%s %d %s", SCHED_MONTH_SHORT[l.month - 1], l.mday, hm)
-}
-
-// "Today 9:00" inside a sentence: "today 9:00". Weekdays and months keep their capital.
-sched_mid_sentence :: proc(s: string) -> string {
-	if strings.has_prefix(s, "Today") || strings.has_prefix(s, "Yesterday") {
-		return fmt.tprintf("%c%s", s[0] + 32, s[1:])
-	}
-	return strings.clone(s, context.temp_allocator)
-}
-
-// What happened, in a few words: "Working", "Finished in 4 min", "Failed: ...", "Skipped, the 9:00
-// run was still working", "Ran late, the Mac was asleep", "Missed, Diri wasn't running".
-sched_run_summary :: proc(r: ^Sched_C_Run, now: i64) -> string {
-	late := ""
-	#partial switch r.why {
-	case .Asleep: late = "the Mac was asleep"
-	case .Closed: late = "Diri wasn't running"
-	case .Late:   late = "Diri was busy"
-	}
-	switch r.state {
-	case .Running:
-		if len(late) > 0 do return fmt.tprintf("Working, started late because %s", late)
-		return r.why == .Manual ? "Working, started by hand" : "Working"
-	case .Failed:
-		return len(r.err) > 0 ? r.err : "Failed"
-	case .Skipped:
-		return "Skipped, the previous run was still working"
-	case .Missed:
-		if r.missed > 0 do return fmt.tprintf("Missed %d runs, %s", r.missed + 1, len(late) > 0 ? late : "Diri wasn't running")
-		return fmt.tprintf("Missed, %s", len(late) > 0 ? late : "Diri wasn't running")
-	case .Done:
-		if len(r.result) > 0 do return r.result
-		mins := max(1, int((r.end - r.at + 30) / 60))
-		if len(late) > 0 do return fmt.tprintf("Ran late because %s", late)
-		return fmt.tprintf("Finished in %d min", mins)
-	}
-	return ""
-}
-
-@(private = "file")
-run_dot_color :: proc(r: ^Sched_C_Run, th: ^Theme) -> Color {
-	#partial switch r.state {
-	case .Failed: return sbg_failed_color(th)
-	case .Done:   return r.seen ? th.text_muted : th.status_active
-	}
-	return th.text_muted
-}
-
-// "Claude Opus 4.5 · diri · on forge"
-sched_meta_line :: proc(app: ^App_State, s: ^Sched_C) -> string {
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, model_spec_by_id(s.model_id).label)
-	proj := ""
-	if s.group_idx >= 0 && s.group_idx < app.group_count do proj = group_label(&app.groups[s.group_idx], app.locale)
-	if len(proj) == 0 && len(s.cwd) > 0 {
-		q := strings.trim_right(s.cwd, "/")
-		if k := strings.last_index_byte(q, '/'); k >= 0 do proj = q[k + 1:]
-	}
-	if len(proj) > 0 do fmt.sbprintf(&sb, " in %s", proj)
-	if len(s.host) > 0 do fmt.sbprintf(&sb, " on %s", s.host)
-	return strings.to_string(sb)
-}
-
-// ── Page ────────────────────────────────────────────────────────────────────
-
-sched_page_open :: proc(app: ^App_State, page: Sched_Page, id: string) {
-	u := &g_sched_ui
-	u.page = page
-	put_buf(u.page_id[:], &u.page_id_len, id)
-	u.page_agent = app.active_agent
-	u.scroll = 0
-	u.confirm_del = false
-	diri_os_request_render()
-}
-
-sched_page_close :: proc() {
-	g_sched_ui.page = .None
-	g_sched_ui.page_id_len = 0
-	g_sched_ui.confirm_del = false
-}
-
-sched_page_active :: proc(app: ^App_State) -> bool {
-	u := &g_sched_ui
-	if u.page == .None do return false
-	// Picking a session anywhere else (sidebar, ⌘K, notification) closes the page.
-	if app.active_agent != u.page_agent {
-		sched_page_close()
-		return false
-	}
-	if u.page == .Detail && u.loaded && sched_ui_find(sched_ui_page_id()) < 0 {
-		u.page = .List
-	}
-	return true
-}
-
-// Draws the open page over the session in `sheet` (called after the sheet's own content).
-sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, toggle_r: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) -> (anim: bool) {
-	g_login.wake_btn_r = {} // login_items.odin
-	u := &g_sched_ui
-	sched_button_note_active(app) // sched_button.odin: an opened run reads it
-	if !sched_page_active(app) do return
-	u.sheet_r = sheet
-	u.toggle_r = toggle_r
-	body := Rect{sheet.x, top, sheet.w, sheet.y + sheet.h - top}
-	// Covers the whole sheet, header included, so nothing of the session underneath shows.
-	base := th.surfaces[0]
-	base[3] = 1
-	old := clip_push(dl, sheet)
-	draw_rect(dl, sheet, base, 14)
-	draw_rect(dl, sheet, surface_color(th, 1), 14)
-	t_hov := !blocked && rect_contains(toggle_r, mx, my)
-	if t_hov do draw_rect(dl, toggle_r, th.hover_fill, 14.0)
-	draw_sidebar_icon(dl, toggle_r.x + 14, toggle_r.y + 14, t_hov ? th.text : th.text_muted, app.sidebar_side == .Right)
-	dl.clip = body
-	defer dl.clip = old
-	for b in Sched_Btn do u.btn_r[b] = {}
-	u.run_hit_n = 0
-	u.list_hit_n = 0
-	cw := min(SCHED_PAGE_W, body.w - 64)
-	x := body.x + (body.w - cw) * 0.5
-	y := body.y + 28 - u.scroll
-	now := diri_now_unix()
-	live := !blocked
-	if u.page == .List {
-		anim |= sched_draw_list(dl, app, x, y, cw, body, th, sm, mx, my, live, now)
-		dl.clip = sheet
-		sched_d1_prompt_draw(dl, sheet, th, mx, my) // sched_list.odin
-	} else {
-		si := sched_ui_find(sched_ui_page_id())
-		if si >= 0 do anim |= sched_draw_detail(dl, app, &u.list[si], x, y, cw, body, th, sm, mx, my, live, now)
-	}
-	return
-}
-
-@(private = "file")
-sched_draw_list :: proc(dl: ^Draw_List, app: ^App_State, x, y_in, w: f32, body: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, live: bool, now: i64) -> bool {
-	u := &g_sched_ui
-	y := y_in
-	draw_text(dl, "Scheduled", x, y + 22, 20, th.text, .Semibold)
-	y += 48
-	u.sample_r = {}
-	if len(u.list) == 0 {
-		// The only thing to say: how one starts. The sample goes into the composer.
-		draw_text(dl, "Start a message with when it should run:", x, y + 14, 13.5, th.text_secondary, .Regular)
-		y += 30
-		sample := "every weekday at 9:00"
-		r := Rect{x - 10, y, measure_text(sample, 13.5, .Regular) + 52, 32}
-		u.sample_r = r
-		hov := live && rect_contains(r, mx, my) && rect_contains(body, mx, my)
-		draw_rect(dl, r, hov ? th.active_fill : th.hover_fill, 16)
-		draw_ui_icon(dl, .Clock, r.x + 19, r.y + 16, 12.5, th.text_secondary)
-		draw_text_centered_y(dl, sample, r.x + 32, r, 13.5, th.text, .Regular)
-		u.content_h = y + 32 - y_in + 40
-		return false
-	}
-	y_end, anim := sched_list_draw(dl, app, x, y, w, body, th, mx, my, live, now) // sched_list.odin
-	u.content_h = y_end - y_in + 40
-	return anim
-}
-
-@(private = "file")
-sched_draw_detail :: proc(dl: ^Draw_List, app: ^App_State, s: ^Sched_C, x, y_in, w: f32, body: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, live: bool, now: i64) -> (anim: bool) {
-	u := &g_sched_ui
-	y := y_in
-	in_body := rect_contains(body, mx, my)
-
-	// Actions, right-aligned on the title row: Run now, Pause/Resume, Edit, Delete.
-	labels := [Sched_Btn]string{
-		.Run_Now = "Run now",
-		.Pause   = s.paused ? "Resume" : "Pause",
-		.Edit    = "Edit",
-		.Delete  = u.confirm_del ? "Delete schedule" : "Delete",
-		.Wake    = "",
-	}
-	bx := x + w
-	order := [4]Sched_Btn{.Delete, .Edit, .Pause, .Run_Now}
-	for b in order {
-		bw := measure_text(labels[b], 12.5, .Regular) + 24
-		r := Rect{bx - bw, y, bw, 30}
-		bx -= bw + 6
-		u.btn_r[b] = r
-		hov := live && in_body && rect_contains(r, mx, my)
-		variant: Button_Variant = b == .Run_Now ? .Outline : .Ghost
-		draw_ff_button(dl, r, labels[b], variant, th, .Compact, hov, false, false)
-		if b == .Delete && u.confirm_del {
-			// The second click deletes: say it in the danger colour.
-			draw_rect(dl, Rect{r.x + 12, r.y + r.h - 7, r.w - 24, 1}, sbg_failed_color(th), 0.5)
-		}
-	}
-	title_w := max(80, bx - x - 8)
-	draw_text_ellipsized(dl, s.name, x, Rect{x, y, title_w, 30}, title_w, 20, th.text, .Semibold)
-	y += 40
-
-	nb: [48]u8
-	when_line := s.label
-	if s.paused {
-		when_line = fmt.tprintf("%s · %s", s.label, sched_paused_words(s))
-	} else if s.next_due > 0 {
-		when_line = fmt.tprintf("%s · Next %s", s.label, sched_when_label(nb[:], s.next_due, now, SCHED_LOCAL_ZONE))
-	}
-	draw_text_ellipsized(dl, when_line, x, Rect{x, y, w, 20}, w, 13.5, th.text_secondary, .Regular)
-	y += 22
-	draw_text_ellipsized(dl, sched_meta_line(app, s), x, Rect{x, y, w, 18}, w, 12.5, th.text_muted, .Regular)
-	y += 30
-
-	// Wake the Mac: a checkbox, and an honest line when this Mac can't be woken.
-	wr := Rect{x, y, w, 22}
-	u.btn_r[.Wake] = Rect{x - 4, y - 2, measure_text("Wake the Mac for each run", 12.5, .Regular) + 34, 26}
-	draw_ff_checkbox(dl, Rect{x, y + 3, 16, 16}, s.wake_mac, th)
-	draw_text_centered_y(dl, "Wake the Mac for each run", x + 24, wr, 12.5, th.text_secondary, .Regular)
-	if s.wake_mac && !(u.wake_helper && u.wake_ok) {
-		lw := measure_text("Wake the Mac for each run", 12.5, .Regular) + 40
-		login_wake_draw(app, dl, u, x + lw, y, max(0, w - lw), th, mx, my, live && in_body) // login_items.odin
-	}
-	y += 40
-
-	// The task, as the agent receives it.
-	draw_rect(dl, Rect{x, y, w, 1}, th.border, 0)
-	y += 18
-	ph := draw_text_wrapped(dl, s.prompt, x, y, w, 13.5, 20, th.text, .Regular)
-	y += max(ph, 20) + 22
-	draw_rect(dl, Rect{x, y, w, 1}, th.border, 0)
-	y += 22
-
-	// Runs, newest first. Each opens its session.
-	draw_text(dl, "Runs", x, y + 13, 13, th.text, .Medium)
-	y += 30
-	if len(s.runs) == 0 {
-		draw_text(dl, "No runs yet", x, y + 14, 12.5, th.text_muted, .Regular)
-		y += 30
-	}
-	row_h: f32 = 34
-	for &r, ri in s.runs {
-		rr := Rect{x - 10, y, w + 20, row_h}
-		opens := len(r.tid) > 0
-		hov := opens && live && in_body && rect_contains(rr, mx, my)
-		if hov do draw_rect(dl, rr, th.hover_fill, 8)
-		if u.run_hit_n < len(u.run_hits) && opens {
-			u.run_hits[u.run_hit_n] = Sched_Run_Hit{r = rr, run = ri}
-			u.run_hit_n += 1
-		}
-		mid := y + row_h * 0.5
-		if r.state == .Running {
-			anim |= draw_status_indicator(dl, .Working, x + 4, mid, th, app.elapsed_sec, true, 0.8)
-		} else {
-			d: f32 = 6
-			col := run_dot_color(&r, th)
-			if r.state == .Skipped || r.state == .Missed {
-				draw_rect(dl, Rect{x + 1, mid - 0.5, 6, 1}, th.text_muted, 0.5)
-			} else {
-				draw_rect(dl, Rect{x + 4 - d * 0.5, mid - d * 0.5, d, d}, col, d * 0.5)
-			}
-		}
-		wb: [48]u8
-		when_s := sched_run_when(wb[:], &r, now)
-		draw_text_centered_y(dl, when_s, x + 18, rr, 12.5, th.text_secondary, .Regular)
-		tx := x + 18 + 120
-		sum := sched_run_summary(&r, now)
-		scol := th.text_muted
-		if r.state == .Failed do scol = sbg_failed_color(th)
-		else if r.state == .Done && len(r.result) > 0 do scol = r.seen ? th.text_secondary : th.text
-		draw_text_ellipsized(dl, sum, tx, rr, max(0, x + w - tx - 20), 12.5, scol, .Regular)
-		if hov do draw_ui_icon(dl, .Arrow_Right, x + w, mid, 12, th.text_muted)
-		y += row_h
-	}
-	u.content_h = y - y_in + 40
-	return
-}
-
-// Events for the page and the composer chip. Returns true when consumed.
-sched_event :: proc(app: ^App_State, ev: Event) -> bool {
-	u := &g_sched_ui
-	if ev.kind == .Mouse_Down && app.beh.overlay_count == 0 {
-		// Composer chip ✕: send as a normal message instead.
-		if u.chip_x_r.w > 0 && rect_contains(u.chip_x_r, ev.x, ev.y) {
-			u.dismissed = u.det_hash
-			u.editing_len = 0
-			return true
-		}
-		if u.chip_r.w > 0 && rect_contains(u.chip_r, ev.x, ev.y) do return true
-	}
-	if !sched_page_active(app) || app.beh.overlay_count > 0 do return false
-	sr := u.sheet_r
-	if u.page == .List && sched_list_event(app, ev) do return true // sched_list.odin
-	#partial switch ev.kind {
-	case .Key_Down:
-		if ev.key == .Escape {
-			sched_page_close()
-			return true
-		}
-		return ev.mods & MOD_CMD == 0 // typing has nowhere to go while the page is up
-	case .Text:
-		return true
-	case .Scroll:
-		if !rect_contains(sr, ev.x, ev.y) do return false
-		maxo := max(0, u.content_h - (sr.h - 60))
-		u.scroll = clamp(u.scroll - ev.dy, 0, maxo)
-		return true
-	case .Mouse_Down:
-		if !rect_contains(sr, ev.x, ev.y) || rect_contains(u.toggle_r, ev.x, ev.y) do return false
-		if u.page == .List {
-			if u.sample_r.w > 0 && rect_contains(u.sample_r, ev.x, ev.y) {
-				sched_cmd_execute(app, Cmd_Entry{kind = .Schedule, agent_idx = -1, search_idx = 0})
-				return true
-			}
-			for k in 0 ..< u.list_hit_n {
-				if rect_contains(u.list_hits[k].r, ev.x, ev.y) {
-					si := u.list_hits[k].run
-					if si >= 0 && si < len(u.list) do sched_page_open(app, .Detail, u.list[si].id)
-					return true
-				}
-			}
-			return true
-		}
-		si := sched_ui_find(sched_ui_page_id())
-		if si < 0 do return true
-		s := &u.list[si]
-		if login_wake_click(ev.x, ev.y) do return true // login_items.odin
-		for b in Sched_Btn {
-			if u.btn_r[b].w <= 0 || !rect_contains(u.btn_r[b], ev.x, ev.y) do continue
-			if b != .Delete do u.confirm_del = false
-			switch b {
-			case .Run_Now:
-				sched_send_simple(app, "sched_run_now", s.id)
-			case .Pause:
-				sched_send_simple(app, "sched_set", s.id, s.paused ? `,"paused":false` : `,"paused":true`)
-			case .Wake:
-				sched_send_simple(app, "sched_set", s.id, s.wake_mac ? `,"wake_mac":false` : `,"wake_mac":true`)
-			case .Edit:
-				sched_edit_in_composer(app, s)
-			case .Delete:
-				if u.confirm_del {
-					sched_send_simple(app, "sched_delete", s.id)
-					sched_page_open(app, .List, "")
-				} else {
-					u.confirm_del = true
-				}
-			}
-			return true
-		}
-		u.confirm_del = false
-		for k in 0 ..< u.run_hit_n {
-			if rect_contains(u.run_hits[k].r, ev.x, ev.y) {
-				sched_open_run(app, si, u.run_hits[k].run)
-				return true
-			}
-		}
-		return true
-	case .Mouse_Up, .Mouse_Move:
-		return false
-	}
-	return false
+	journal_gui_reopen(app, r.tid) // selects it once it is back, which leaves the page
 }
 
 // ── Composer ────────────────────────────────────────────────────────────────
@@ -637,14 +219,8 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	if h != u.det_hash {
 		u.det_hash = h
 		u.det = sched_detect(text, diri_now_unix(), SCHED_LOCAL_ZONE, in_chat)
-		u.det_fixed = false
-		if !u.det.ok && u.editing_len > 0 && u.edit_fixed && len(strings.trim_space(text)) > 0 {
-			// The schedule's own time, read-only; typing a new time in front replaces it.
-			u.det = Sched_Detect{ok = true, rule = u.edit_rule, task = text}
-			u.det_fixed = true
-		}
 		// The task points into the text: keep a copy that survives this frame.
-		put_buf(u.det_text[:], &u.det_len, u.det.task)
+		u.det_len = set_buf(u.det_text[:], u.det.task)
 		u.det.task = ""
 	}
 	if !u.det.ok || u.dismissed == h do return nil
@@ -696,13 +272,14 @@ sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text: string, compact: bool, th
 	if xh do draw_rect(dl, xr, th.active_fill, 10)
 	draw_ui_icon(dl, .X_Close, xr.x + 10, xr.y + 10, 10.5, xh ? th.text : th.text_muted)
 	ch := !blocked && rect_contains(r, mx, my)
-	what := u.editing_len > 0 ? "Return saves the schedule" : "Return schedules this"
+	what := "Return schedules this"
 	if compact do what = fmt.tprintf("%s: %s", what, text)
 	tip_hov(ch && !xh, r, what, "", 90)
 	tip_hov(xh, xr, "Send now instead", "", 91)
 }
 
-// submit_prompt calls this first: Enter with a schedule chip makes (or saves) the schedule.
+// submit_prompt calls this first: Enter with a schedule chip makes a schedule. It never changes one
+// that exists; that is only the editor's (sched_editor.odin).
 sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	u := &g_sched_ui
 	if !app.client.connected do return false
@@ -741,69 +318,38 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	}
 	if len(strings.trim_space(task)) == 0 do return false
 
-	editing := string(u.editing[:u.editing_len])
-	id := editing
-	sb := strings.builder_make(context.temp_allocator)
-	sched_upsert_head(&sb, det.rule, len(editing) > 0 && u.det_fixed, task)
-	if len(editing) > 0 {
-		strings.write_string(&sb, `,"id":`)
-		json_write_str(&sb, editing)
-	} else {
-		id = fmt.tprintf("s%d-c%d", diri_now_unix(), rand.uint32() % 1_000_000)
-		strings.write_string(&sb, `,"new_id":`)
-		json_write_str(&sb, id)
-		if len(name) > 0 {
-			strings.write_string(&sb, `,"name":`)
-			json_write_str(&sb, name)
-		}
-		strings.write_string(&sb, `,"model_id":`)
-		json_write_str(&sb, model)
-		strings.write_string(&sb, `,"cwd":`)
-		json_write_str(&sb, cwd)
-		fmt.sbprintf(&sb, `,"group_idx":%d`, gidx)
-		if len(host) > 0 {
-			strings.write_string(&sb, `,"host":`)
-			json_write_str(&sb, host)
-			strings.write_string(&sb, `,"remote_cwd":`)
-			json_write_str(&sb, remote_cwd)
-			strings.write_string(&sb, `,"origin":`)
-			json_write_str(&sb, origin)
-		}
-	}
-	strings.write_string(&sb, "}}")
-	sched_client_send(app, strings.to_string(sb))
-	u.editing_len = 0
+	id := sched_new_id()
+	if !sched_client_send(app, sched_create_line(id, name, task, det.rule, model, cwd, gidx, host, remote_cwd, origin)) do return true // the words stay
 	field_clear(&app.composer_field)
 	sched_page_open(app, .Detail, id)
+	u.wait_until = app.elapsed_sec + 10 // the list doesn't have it yet
 	return true
 }
 
-// `{"op":"sched_upsert","schedule":{"prompt":…,"rule":…` — without the rule when an edit keeps the
-// schedule's time (the daemon then leaves it exactly as it was).
-sched_upsert_head :: proc(sb: ^strings.Builder, rule: Sched_Rule, keep_rule: bool, task: string) {
-	strings.write_string(sb, `{"op":"sched_upsert","schedule":{"prompt":`)
-	json_write_str(sb, task)
-	if !keep_rule {
-		strings.write_string(sb, `,"rule":`)
-		sched_write_rule(sb, rule)
-	}
-}
+sched_new_id :: proc() -> string {return fmt.tprintf("s%d-c%d", diri_now_unix(), rand.uint32() % 1_000_000)}
 
-// Edit = the schedule back in the composer as words, on the home screen of its project. A time
-// the words can't say (an hour window, exact minutes) isn't turned into words: the chip shows it
-// read-only and saving keeps it.
-sched_edit_in_composer :: proc(app: ^App_State, s: ^Sched_C) {
-	u := &g_sched_ui
-	id := strings.clone(s.id, context.temp_allocator)
-	now := diri_now_unix()
-	u.edit_fixed = !sched_rule_phrasable(s.rule, now, SCHED_LOCAL_ZONE)
-	u.edit_rule = s.rule
-	u.det_hash = 0
-	text := u.edit_fixed ? s.prompt : fmt.tprintf("%s, %s", sched_rule_phrase(s.rule, now, SCHED_LOCAL_ZONE), s.prompt)
-	sched_page_close()
-	start_new_chat_home(app, s.group_idx >= 0 && s.group_idx < app.group_count ? s.group_idx : -2)
-	sched_composer_set(app, text)
-	put_buf(u.editing[:], &u.editing_len, id)
+sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd: string, group: int, host := "", remote_cwd := "", origin := "") -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	str :: proc(sb: ^strings.Builder, key, v: string) {
+		fmt.sbprintf(sb, `,"%s":`, key)
+		json_write_str(sb, v)
+	}
+	strings.write_string(&sb, `{"op":"sched_upsert","schedule":{"new_id":`)
+	json_write_str(&sb, id)
+	str(&sb, "prompt", prompt)
+	strings.write_string(&sb, `,"rule":`)
+	sched_write_rule(&sb, rule)
+	if len(strings.trim_space(name)) > 0 do str(&sb, "name", name)
+	str(&sb, "model_id", model)
+	str(&sb, "cwd", cwd)
+	fmt.sbprintf(&sb, `,"group_idx":%d`, group)
+	if len(host) > 0 {
+		str(&sb, "host", host)
+		str(&sb, "remote_cwd", remote_cwd)
+		str(&sb, "origin", origin)
+	}
+	strings.write_string(&sb, "}}")
+	return strings.to_string(sb)
 }
 
 sched_composer_set :: proc(app: ^App_State, text: string) {
@@ -839,14 +385,6 @@ sched_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 		return
 	}
 	sched_page_close()
-	g_sched_ui.editing_len = 0
 	start_new_chat_home(app)
 	sched_composer_set(app, "every weekday at 9:00, ")
 }
-
-// What a paused schedule's line says: its note when it has one ("Waiting for Diri 1.0 to close").
-sched_paused_words :: proc(s: ^Sched_C) -> string {
-	return len(s.note) > 0 ? s.note : "Paused"
-}
-
-_ :: mem

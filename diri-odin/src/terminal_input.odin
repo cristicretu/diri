@@ -149,6 +149,8 @@ term_encode_key_event :: proc(ts: ^Term_Session, ev_in: Event, out_buf: []u8) ->
 	case .Left:   return encode_cursor(out_buf, 'D', mod, app_cur)
 	case .Home:   return encode_csi(out_buf, 'H', mod)
 	case .End:    return encode_csi(out_buf, 'F', mod)
+	case .Page_Up:   return encode_tilde(out_buf, 5, mod)
+	case .Page_Down: return encode_tilde(out_buf, 6, mod)
 	case .Delete: return encode_tilde(out_buf, 3, mod)
 	case .Tab:
 		if shift {
