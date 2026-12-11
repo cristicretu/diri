@@ -15,6 +15,15 @@ import sys
 
 LOG = os.environ.get("ACP_FAKE_LOG", "/dev/null")
 SID = "sess-1"
+# With $ACP_FAKE_MODELS it offers models; "broken/..." is listed but refused.
+MODELS = os.environ.get("ACP_FAKE_MODELS", "").split()
+
+
+def offers():
+    if not MODELS:
+        return {}
+    return {"configOptions": [{"id": "mdl", "category": "model", "type": "select", "currentValue": MODELS[0],
+                               "options": [{"value": m, "name": m.title()} for m in MODELS]}]}
 
 
 def log(line):
@@ -109,14 +118,19 @@ def main():
             send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "authMethods": []}})
         elif method == "session/new":
             update({"sessionUpdate": "available_commands_update", "availableCommands": []})
-            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SID}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SID, **offers()}})
         elif method == "session/load":
             if m["params"]["sessionId"] != SID:
                 send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "Session not found"}})
                 continue
             text("user_message_chunk", "old question")
             text("agent_message_chunk", "OLD REPLAY")
-            send({"jsonrpc": "2.0", "id": mid, "result": None})
+            send({"jsonrpc": "2.0", "id": mid, "result": offers() or None})
+        elif method == "session/set_config_option" and MODELS:
+            if m["params"]["value"] not in MODELS or m["params"]["value"].startswith("broken/"):
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "model not found"}})
+            else:
+                send({"jsonrpc": "2.0", "id": mid, "result": offers()})
         elif method == "session/prompt":
             scenario = m["params"]["prompt"][0]["text"]
             if scenario == "full":

@@ -830,7 +830,7 @@ test_every_agent_sends_when_idle_and_keeps_subagents :: proc(t: ^testing.T) {
 		if p == .Acp do continue
 		append(&agents, Agent{p, "", false}, Agent{p, "", true})
 	}
-	for m in ACP_AGENTS do append(&agents, Agent{.Acp, fmt.tprintf("%s%s", ACP_MODEL_PREFIX, m.id), false})
+	for m in acp_agents() do append(&agents, Agent{.Acp, fmt.tprintf("%s%s", ACP_MODEL_PREFIX, m.id), false})
 	for a in agents {
 		way := steer_way(a.p, a.model, a.remote)
 		takes := way != .None

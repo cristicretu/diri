@@ -47,7 +47,7 @@ Events_Add_Flow :: struct {
 	focus:         int, // -1 none
 	secret:        [48]u8, // generated secret (GitHub, Webhook)
 	secret_n:      int,
-	model:         [64]u8,
+	model:         [160]u8,
 	model_n:       int,
 	group:         int,
 	path:          [512]u8,

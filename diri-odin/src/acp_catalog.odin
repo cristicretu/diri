@@ -58,14 +58,15 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 g_acp_search_dirs_override: []string
 
 acp_manifest_by_id :: proc(id: string) -> (^Acp_Agent_Manifest, bool) {
-	for &m in ACP_AGENTS do if m.id == id do return &m, true
+	for &m in acp_agents() do if m.id == id do return &m, true
 	return nil, false
 }
 
-// "acp:cursor" -> the Cursor manifest.
+// "acp:cursor" and "acp:cursor/<model>" -> the Cursor manifest.
 acp_manifest_for_model :: proc(model_id: string) -> (^Acp_Agent_Manifest, bool) {
 	if !strings.has_prefix(model_id, ACP_MODEL_PREFIX) do return nil, false
-	return acp_manifest_by_id(model_id[len(ACP_MODEL_PREFIX):])
+	base, _ := acp_model_split(model_id)
+	return acp_manifest_by_id(base[len(ACP_MODEL_PREFIX):])
 }
 
 acp_logo_for_model :: proc(model_id: string) -> i32 {
@@ -118,6 +119,11 @@ acp_is_exec_file :: proc(p: string) -> bool {
 acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := context.temp_allocator) -> string {
 	home := os.get_env("HOME", context.temp_allocator)
 	for bin in m.bins {
+		if strings.index_byte(bin, '/') >= 0 { // an agent you added, by path
+			p := path_expand_home(bin)
+			if strings.has_prefix(p, "/") && acp_is_exec_file(p) do return strings.clone(p, allocator)
+			continue
+		}
 		if !ODIN_TEST && g_acp_search_dirs_override == nil {
 			for rel in m.dirs {
 				p := fmt.tprintf("%s/%s/%s", home, rel, bin)
@@ -136,7 +142,7 @@ acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := 
 acp_catalog_probe :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	dirs := acp_search_dirs()
 	n := 0
-	for &m in ACP_AGENTS {
+	for &m in acp_agents() {
 		if len(acp_find_agent_bin(&m, dirs)) == 0 do continue
 		append(out, Model_Entry{
 			id = fmt.tprintf("%s%s", ACP_MODEL_PREFIX, m.id), label = m.name, short = m.name,

@@ -429,27 +429,35 @@ remote_palette_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
+// The hosts page and the agents page (agent_palette.odin) name themselves the same way.
+@(private = "file")
+palette_chip :: proc(app: ^App_State) -> string {
+	return agents_page_active(app) ? agents_tr(app, .Chip) : rtr(app.locale, .Chip)
+}
+
 remote_palette_layout_input :: proc(app: ^App_State, cmd_r: Rect, input_r: ^Rect) {
 	g_rui.cmd_r = cmd_r
-	if !remote_palette_active(app) do return
-	cw := measure_text(rtr(app.locale, .Chip), 11.5, .Medium) + 18 + 8
+	if !remote_palette_active(app) && !agents_page_active(app) do return
+	cw := measure_text(palette_chip(app), 11.5, .Medium) + 18 + 8
 	input_r.x += cw
 	input_r.w = max(40, input_r.w - cw)
 }
 
 remote_palette_draw_chip :: proc(app: ^App_State, dl: ^Draw_List, cmd_r: Rect, th: ^Theme) {
-	if !remote_palette_active(app) do return
-	cw := measure_text(rtr(app.locale, .Chip), 11.5, .Medium) + 18
+	if !remote_palette_active(app) && !agents_page_active(app) do return
+	cw := measure_text(palette_chip(app), 11.5, .Medium) + 18
 	r := Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
 	draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
-	draw_text_center(dl, rtr(app.locale, .Chip), r, 11.5, th.text_secondary, .Medium)
+	draw_text_center(dl, palette_chip(app), r, 11.5, th.text_secondary, .Medium)
 }
 
 remote_palette_placeholder :: proc(app: ^App_State) -> string {
+	if agents_page_active(app) do return agents_tr(app, .Placeholder)
 	return remote_palette_active(app) ? rtr(app.locale, .Placeholder) : folder_palette_placeholder(app)
 }
 
 remote_palette_empty_text :: proc(app: ^App_State) -> string {
+	if agents_page_active(app) do return agents_tr(app, .Empty)
 	return remote_palette_active(app) ? rtr(app.locale, .Empty) : folder_palette_empty_text(app)
 }
 

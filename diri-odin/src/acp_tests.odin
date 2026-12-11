@@ -392,3 +392,51 @@ test_acp_thread_session_persistence :: proc(t: ^testing.T) {
 	testing.expect_value(t, acp_launch_prepare(&s2.threads[0], model_spec_by_id("acp:cursor"), "hi", nil), "")
 	testing.expect_value(t, s2.threads[0].acp_sid, "")
 }
+
+// A model inside an agent: asked for by name, kept with the session, refused out loud.
+@(test)
+test_acp_agent_model :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := acp_test_setup("model")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	_ = os.write_entire_file(fmt.tprintf("%s/opencode", dir), fmt.tprintf("#!/bin/sh\nACP_FAKE_MODELS='zen/first zen/second broken/one' ACP_FAKE_LOG='%s' exec /usr/bin/python3 '%s/fake_acp_agent.py'\n", log, dir))
+
+	d: Daemon
+	acp_test_daemon(&d, "acp:opencode/zen/second")
+	defer acp_test_cleanup(&d)
+	acp_test_turn(t, &d, "hello")
+	testing.expect(t, acp_test_pump(&d, nil), "turn finishes")
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.messages[1].text, "hello")
+	testing.expect_value(t, th.acp_agent, "acp:opencode") // the session is the agent's, whatever the model
+	wire := acp_test_read(log)
+	testing.expect(t, strings.contains(wire, `"method":"session/set_config_option","params":{"sessionId":"sess-1","value":"zen/second","configId":"mdl"}`), wire)
+	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1] == {"zen/second", "Zen/Second"}, "its list is kept")
+
+	// Another model of the same agent goes on in the same session.
+	set :: proc(th: ^Store_Thread, id: string) {
+		delete(th.model_id)
+		th.model_id = strings.clone(id)
+	}
+	_ = os.remove(log)
+	set(th, "acp:opencode/zen/first")
+	acp_test_turn(t, &d, "again")
+	testing.expect(t, acp_test_pump(&d, nil))
+	th = &d.state.threads[0]
+	wire = acp_test_read(log)
+	testing.expect_value(t, th.last_error, "")
+	testing.expect(t, strings.contains(wire, `"session/load"`) && !strings.contains(wire, `"session/new"`), "same session")
+	testing.expect(t, !strings.contains(wire, "mid-thread handoff"))
+
+	// One it lists and then refuses: the turn says so, and nothing is sent to another model.
+	_ = os.remove(log)
+	set(th, "acp:opencode/broken/one")
+	acp_test_turn(t, &d, "third")
+	testing.expect(t, acp_test_pump(&d, nil))
+	th = &d.state.threads[0]
+	testing.expect(t, strings.has_prefix(th.last_error, "OpenCode can't use broken/one"), th.last_error)
+	testing.expect(t, !strings.contains(acp_test_read(log), `"session/prompt"`))
+}

@@ -62,7 +62,7 @@ Model_Bank :: struct {
 
 // Selected model for the composer (main thread). The ID is the source of truth; the index in
 // `App_State.assistant_mode` is derived and is -1 when the ID is not in the picker list.
-@(private = "file") g_model_sel_buf: [64]u8
+@(private = "file") g_model_sel_buf: [160]u8
 @(private = "file") g_model_sel_len: int
 
 // Background refresh bookkeeping (main thread only, except g_model_refresh_result).
@@ -576,6 +576,12 @@ model_index_by_id :: proc(id: string) -> int {
 	return -1
 }
 
+// As model_index_by_id, but a model inside an agent ("acp:opencode/…") is the agent's row.
+model_row_by_id :: proc(id: string) -> int {
+	base, _ := acp_model_split(id)
+	return model_index_by_id(base)
+}
+
 // Guesses the provider of an ID that no source lists, from the ID itself, so a run is still
 // routed to the right CLI. The label stays the raw ID.
 model_infer_provider :: proc(id: string) -> Agent_Provider {
@@ -633,6 +639,7 @@ model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	if p == .Acp {
 		// An ACP agent not installed right now still runs under its own name (acp_catalog.odin).
 		lbl := acp_label_for_model(raw)
+		if m := acp_model_label(raw); len(m) > 0 do lbl = m // acp_models.odin
 		return Model_Spec{id = raw, label = lbl, short = lbl, provider = p, logo_id = acp_logo_for_model(raw)}
 	}
 	return Model_Spec{id = raw, label = raw, short = raw, provider = p, logo_id = model_logo_for_provider(p)}
@@ -743,6 +750,11 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Codex] = models_probe_codex(&per[.Codex])
 	status[.Gemini] = models_probe_agy(&per[.Gemini])
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
+	if m, has := acp_manifest_by_id("opencode"); has {
+		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
+			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), MODEL_PROBE_TIMEOUT); ok do acp_models_keep_lines(m.id, text)
+		}
+	}
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {

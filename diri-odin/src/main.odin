@@ -323,6 +323,8 @@ Cmd_Item_Kind :: enum {
 	Schedule,         // schedules_ui.odin
 	Restart_Update,   // update_ready.odin
 	Rename_Session,   // session_rename.odin
+	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
+	Agent_Item,       // a row on that page
 }
 
 Cmd_Entry :: struct {
@@ -2128,12 +2130,15 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_outpu
 select_model_idx :: proc(app: ^App_State, idx: int) {
 	cat := model_catalog_slice()
 	if len(cat) == 0 do return
-	cidx := clamp(idx, 0, len(cat) - 1)
-	model_select_id(app, cat[cidx].id)
+	select_model_id(app, cat[clamp(idx, 0, len(cat) - 1)].id)
+}
+
+select_model_id :: proc(app: ^App_State, id: string) {
+	model_select_id(app, id)
 	if app.client.connected {
 		tid := app_active_thread_id(app)
 		if len(tid) > 0 {
-			daemon_client_set_thread_model(&app.client, tid, cat[cidx].id)
+			daemon_client_set_thread_model(&app.client, tid, id)
 		} else {
 			persist_prefs_to_daemon(app)
 		}
@@ -2964,6 +2969,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if agents_page_active(app) do return agents_page_entries(app, query, out)
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
@@ -2995,6 +3001,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		n += 1
 	}
 	n = remote_cmd_append(app, query, out, n)
+	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
@@ -3092,6 +3099,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		remote_palette_enter(app)
 	case .Host_Item:
 		remote_palette_execute(app, entry)
+	case .Add_Agent:
+		agents_page_enter(app)
+	case .Agent_Item:
+		agents_page_execute(app, entry)
 	case .Open_Closed_Note:
 		notes_reopen_closed(app, entry.search_idx)
 	case .Schedule:
@@ -4386,8 +4397,10 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
+					if model_picker_sub_hover(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y) do break
 					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
 						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(mi))
+						g_picker_sub.at = -1
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -4695,6 +4708,10 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
 				cmd_layout_scroll_by(-ev.dy)
 				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				model_picker_wheel(mode_popup_r, model_cat, int(top.roving_index), ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
@@ -5135,10 +5152,19 @@ app_frame :: proc "c" (
 				continue
 			}
 
-			if folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
+			if agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
 				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				if pick, used := model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev); used {
+					if len(pick) > 0 {
+						select_model_id(&g_app, pick)
+						behavior_dismiss_top(&g_app.beh)
+					}
+					continue
+				}
 			}
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
 			pp_sync(&g_app)
@@ -5281,6 +5307,10 @@ app_frame :: proc "c" (
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
+				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
+				continue
+			}
 			if ask_ui_swallow_text(ev) do continue // digit already picked an option (ask_ui.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5357,7 +5387,12 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					if rv, hit := model_picker_rail_hit(mode_popup_r, model_cat, g_app.assistant_mode, ev.x, ev.y); hit {
+					if pick := model_picker_sub_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); len(pick) > 0 {
+						select_model_id(&g_app, pick)
+						behavior_dismiss_top(&g_app.beh)
+						break
+					}
+					if rv, hit := model_picker_rail_hit(mode_popup_r, model_cat, model_row_by_id(model_selected_id()), ev.x, ev.y); hit {
 						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(rv))
 						break
 					}
@@ -5772,7 +5807,7 @@ app_frame :: proc "c" (
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
-					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(g_app.assistant_mode),
+					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(model_row_by_id(model_selected_id())),
 				}) {
 					model_picker_open_reset(&g_app)
 					models_refresh_maybe()
@@ -7227,7 +7262,7 @@ app_frame :: proc "c" (
 			pr := rect_scale_center(mode_popup_r, sc)
 			draw_surface(&dl, pr, 3, 14.0, &th, 2)
 			old := clip_push(&dl, pr)
-			draw_model_picker(&dl, mode_popup_r, model_cat, int(ov.roving_index), g_app.assistant_mode, mx, my, &th, sm.body_pt - 1.0)
+			draw_model_picker(&dl, mode_popup_r, model_cat, int(ov.roving_index), model_selected_id(), mx, my, &th, sm.body_pt - 1.0)
 			dl.clip = old
 
 		case ID_CMD_MENU:
@@ -7266,6 +7301,10 @@ app_frame :: proc "c" (
 					}
 					if e.kind == .Folder_Path {
 						draw_folder_cmd_row(&dl, e, ir, sel, &th)
+						continue
+					}
+					if e.kind == .Agent_Item {
+						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
 					}
 					if e.kind == .Host_Item {

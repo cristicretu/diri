@@ -230,7 +230,6 @@ notify_burst_id :: proc(b: ^Notify_Burst, i: int) -> string {
 	return string(b.ids[i][:b.id_len[i]])
 }
 
-@(private = "file")
 utf8_prefix_len :: proc(s: string, cap: int) -> int {
 	if len(s) <= cap do return len(s)
 	n := cap

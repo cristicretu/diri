@@ -439,6 +439,7 @@ Cmd_Section :: enum u8 {
 	Folder_Recent,
 	Folder_Results,
 	Hosts, // remote_ui.odin: the ⌘K hosts page
+	Agents, // agent_palette.odin
 }
 
 Cmd_Layout :: struct {
@@ -459,6 +460,7 @@ cmd_entry_section :: proc(k: Cmd_Item_Kind) -> Cmd_Section {
 	case .Open_Message:   return .Messages
 	case .Resume_Session: return .Older
 	case .Host_Item:      return .Hosts
+	case .Agent_Item:     return .Agents
 	}
 	return .Actions
 }
@@ -471,7 +473,7 @@ cmd_layout_build :: proc(entries: []Cmd_Entry) {
 	prev := Cmd_Section.Actions
 	for i in 0 ..< L.count {
 		sec := entries[i].kind == .Folder_Path ? folder_entry_section(entries[i]) : cmd_entry_section(entries[i].kind)
-		if i == 0 || sec != prev {
+		if sec != .Agents && (i == 0 || sec != prev) {
 			if L.hdr_count < len(L.hdr_y) {
 				L.hdr_y[L.hdr_count] = y
 				L.hdr_sec[L.hdr_count] = sec
@@ -558,6 +560,7 @@ cmd_section_label :: proc(sec: Cmd_Section, loc: Locale) -> string {
 	case .Folder_Recent:   return tr(loc, .Folder_Sec_Recent)
 	case .Folder_Results:  return tr(loc, .Folder_Chip)
 	case .Hosts:           return rtr(loc, .Chip)
+	case .Agents: // the field's own label says it
 	}
 	return ""
 }

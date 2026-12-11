@@ -98,6 +98,8 @@ Acp_Run :: struct {
 	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
 	provider:       Agent_Provider, // .Acp, or .Gemini for `agy acp` (gemini_acp.odin)
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
+	model_way:      Acp_Model_Way,
+	model_option:   string, // .Config: the option set_model goes to
 	set_mode:       string, // sent as session/set_mode before the prompt ("" = none)
 	use_fresh:      bool,   // the prompt goes to a new session (fresh_prompt)
 	denied:         bool,   // a tool was refused this turn
@@ -138,7 +140,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
 	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua)
-	delete(r.set_model); delete(r.set_mode); delete(r.says)
+	delete(r.set_model); delete(r.model_option); delete(r.set_mode); delete(r.says)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
 	delete(r.tools)
@@ -176,7 +178,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 		return fresh
 	}
 	if spec.provider != .Acp do return ""
-	if th.acp_agent != spec.id {
+	if base, _ := acp_model_split(spec.id); th.acp_agent != base { // another model of the same agent keeps the session
 		delete(th.acp_sid)
 		th.acp_sid = ""
 	}
@@ -321,7 +323,9 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	job.acp = r
 	r.thought_step = -1
 	r.provider = job.provider == .Gemini ? .Gemini : .Acp
-	r.agent = strings.clone(job.model_id)
+	agent, want := acp_model_split(job.model_id)
+	r.agent = strings.clone(agent)
+	if r.provider == .Acp do r.set_model = strings.clone(want)
 	r.cwd = strings.clone(cwd)
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
@@ -329,7 +333,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		th := &d.state.threads[tidx]
 		if r.provider == .Gemini {
 			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
-		} else if th.acp_agent == job.model_id {
+		} else if th.acp_agent == agent {
 			r.load_sid = strings.clone(th.acp_sid)
 		}
 	}
@@ -450,7 +454,16 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 	switch {
 	case r.phase < .Set_Model && len(r.set_model) > 0:
 		r.phase = .Set_Model
-		r.session_req_id = acp_request(job, "session/set_model", params(r, "modelId", r.set_model))
+		if r.model_way == .Config {
+			opt := fmt.tprintf(`%s,"configId":`, strings.trim_suffix(params(r, "value", r.set_model), "}"))
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, opt)
+			json_write_str(&sb, r.model_option)
+			strings.write_byte(&sb, '}')
+			r.session_req_id = acp_request(job, "session/set_config_option", strings.to_string(sb))
+		} else {
+			r.session_req_id = acp_request(job, "session/set_model", params(r, "modelId", r.set_model))
+		}
 	case r.phase < .Set_Mode && len(r.set_mode) > 0:
 		r.phase = .Set_Mode
 		r.session_req_id = acp_request(job, "session/set_mode", params(r, "modeId", r.set_mode))
@@ -460,6 +473,33 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 			for &m in job.live.msgs do m.taken = true
 		}
 	}
+}
+
+// The session's answer names the models it can run. False: it can't run the one asked for.
+@(private = "file")
+acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
+	r := job.acp
+	if r.provider != .Acp do return true
+	c := acp_model_choice(res)
+	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	if len(r.set_model) == 0 do return true
+	if c.way == .None && r.use_fresh { // a session it loaded may simply not repeat them
+		acp_fail(job, fmt.tprintf("%s has no choice of models here. Pick %s on its own.", acp_agent_name(r), acp_agent_name(r)))
+		return false
+	}
+	if hit := acp_model_match(c.models[:], r.set_model); len(hit) > 0 && hit != r.set_model {
+		delete(r.set_model)
+		r.set_model = strings.clone(hit)
+	}
+	if c.current == r.set_model {
+		delete(r.set_model)
+		r.set_model = ""
+		return true
+	}
+	r.model_way = c.way == .None ? .Set : c.way
+	delete(r.model_option)
+	r.model_option = strings.clone(c.option)
+	return true
 }
 
 @(private = "file")
@@ -537,6 +577,7 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			return
 		}
 		r.session_id = strings.clone(r.load_sid)
+		if !acp_take_models(job, res) do return
 		acp_after_session(job)
 	case id == r.session_req_id && r.phase == .New:
 		if is_err {
@@ -558,10 +599,11 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			}
 		}
 		r.use_fresh = true
+		if !acp_take_models(job, res) do return
 		acp_after_session(job)
 	case id == r.session_req_id && r.phase == .Set_Model:
 		if is_err {
-			acp_fail(job, fmt.tprintf("%s could not switch to %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
+			acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
 			return
 		}
 		acp_after_session(job)
@@ -1160,7 +1202,7 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		msg = "Install the Antigravity CLI (agy) to chat with Gemini."
 	case job.exit_code == 127:
 		m, ok := acp_manifest_for_model(r.agent)
-		msg = ok ? fmt.tprintf("%s is not installed. Install it with: %s", m.name, m.install) : "This agent is not installed."
+		msg = !ok ? "This agent is not installed." : len(m.install) == 0 ? fmt.tprintf("Diri can't find %s on this computer.", m.name) : fmt.tprintf("%s is not installed. Install it with: %s", m.name, m.install)
 	case len(strings.trim_space(string(job.err_buf[:]))) == 0:
 		msg = fmt.tprintf("%s stopped before it answered.", acp_agent_name(r))
 	}
@@ -1182,7 +1224,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
-		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"set_mode", r.set_mode}, {"says", r.says},
+		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"model_option", r.model_option}, {"set_mode", r.set_mode}, {"says", r.says},
 		{"provider", r.provider == .Gemini ? "gemini" : "acp"},
 	}
 	for p in kv {
@@ -1236,6 +1278,8 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.provider = json_obj_str(a, "provider", "") == "gemini" ? .Gemini : .Acp
 	r.set_model = strings.clone(json_obj_str(a, "set_model", ""))
 	r.set_mode = strings.clone(json_obj_str(a, "set_mode", ""))
+	r.model_option = strings.clone(json_obj_str(a, "model_option", ""))
+	if len(r.model_option) > 0 do r.model_way = .Config
 	r.use_fresh = json_obj_bool(a, "use_fresh", false)
 	r.denied = json_obj_bool(a, "denied", false)
 	r.spawned = json_obj_bool(a, "spawned", false)

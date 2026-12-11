@@ -69,8 +69,9 @@ Sched_Ed :: struct {
 	date_f:     Text_Field,
 	time_f:     Text_Field,
 	group:      int,
-	model:      [128]u8,
+	model:      [160]u8,
 	model_len:  int,
+	sub_pick:   string, // the agent's own model being taken (frame memory)
 	tm:         Ed_Time,
 
 	was_name:   string,
@@ -479,7 +480,8 @@ pop_open :: proc(app: ^App_State, p: Ed_Pop) {
 		ff_cal_open(&e.cal, e.tm.day, today, min(today, e.tm.day), g_sched_ui.sheet_r.h < 620 ? 32 : 36)
 	case .Model:
 		_ = models_reload_acp()
-		e.roving = model_index_by_id(string(e.model[:e.model_len]))
+		g_picker_sub = {at = -1}
+		e.roving = model_row_by_id(string(e.model[:e.model_len]))
 	}
 }
 
@@ -553,7 +555,9 @@ pop_take :: proc(app: ^App_State) {
 		write_times(app.locale)
 	case .Model:
 		cat := model_catalog_slice()
-		if e.roving >= 0 && e.roving < len(cat) do e.model_len = set_buf(e.model[:], cat[e.roving].id)
+		if len(e.sub_pick) > 0 do e.model_len = set_buf(e.model[:], e.sub_pick)
+		else if e.roving >= 0 && e.roving < len(cat) do e.model_len = set_buf(e.model[:], cat[e.roving].id)
+		e.sub_pick = ""
 	}
 	e.has_err = false
 	e.pop = .None
@@ -594,6 +598,10 @@ typed :: proc(app: ^App_State) {
 sched_ed_text :: proc(app: ^App_State, ev_in: Event) {
 	ev := ev_in
 	e := &g_sched_ed
+	if e.pop == .Model {
+		_, used := model_picker_event(e.pop_r, model_catalog_slice(), e.roving, ev)
+		if used || ev.kind != .Text || string(ev.text[:ev.text_len]) != " " do return
+	}
 	if ev.kind == .Text && string(ev.text[:ev.text_len]) == " " && field_for(e.focus) == nil {
 		space := ev
 		space.kind, space.key, space.mods = .Key_Down, .Space, 0
@@ -661,6 +669,13 @@ sched_ed_key :: proc(app: ^App_State, ev: Event) -> bool {
 		else do _ = ff_list_key(&e.list, ev.key, e.pop_r.h)
 		return true
 	case .Model:
+		if pick, used := model_picker_event(e.pop_r, model_catalog_slice(), e.roving, ev); used {
+			if len(pick) > 0 {
+				e.sub_pick = pick
+				pop_take(app)
+			}
+			return true
+		}
 		n := len(model_catalog_slice())
 		#partial switch ev.key {
 		case .Down:          e.roving = min(n - 1, e.roving + 1)
@@ -780,6 +795,7 @@ toggle_day :: proc(d: int) {
 sched_ed_wheel :: proc(ev: Event) -> bool {
 	e := &g_sched_ed
 	if e.pop == .None || !rect_contains(e.pop_r, ev.x, ev.y) do return false
+	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), e.roving, ev.dy)
 	if e.pop == .Time || e.pop == .Repeat do e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
 	return true
 }
@@ -808,7 +824,11 @@ sched_ed_move :: proc(app: ^App_State, ev: Event) {
 			e.pop_nav = true
 		}
 	case .Model:
-		if i := model_picker_model_hit(e.pop_r, model_catalog_slice(), e.roving, ev.x, ev.y); i >= 0 do e.roving = i
+		if model_picker_sub_hover(e.pop_r, model_catalog_slice(), e.roving, ev.x, ev.y) do break
+		if i := model_picker_model_hit(e.pop_r, model_catalog_slice(), e.roving, ev.x, ev.y, false); i >= 0 {
+			e.roving = i
+			g_picker_sub.at = -1
+		}
 	case .Date:
 		if rect_contains(e.pop_r, ev.x, ev.y) do e.cal.keys = false
 	}
@@ -833,9 +853,12 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 				if ff_cal_press(&e.cal, e.pop_r, ev.x, ev.y) do pop_take(app)
 			case .Model:
 				cat := model_catalog_slice()
-				if rv, hit := model_picker_rail_hit(e.pop_r, cat, model_index_by_id(string(e.model[:e.model_len])), ev.x, ev.y); hit {
+				if pick := model_picker_sub_hit(e.pop_r, cat, e.roving, ev.x, ev.y); len(pick) > 0 {
+					e.sub_pick = pick
+					pop_take(app)
+				} else if rv, hit := model_picker_rail_hit(e.pop_r, cat, model_row_by_id(string(e.model[:e.model_len])), ev.x, ev.y); hit {
 					e.roving = rv
-				} else if i := model_picker_model_hit(e.pop_r, cat, e.roving, ev.x, ev.y); i >= 0 {
+				} else if i := model_picker_model_hit(e.pop_r, cat, e.roving, ev.x, ev.y, false); i >= 0 {
 					e.roving = i
 					pop_take(app)
 				}
@@ -1091,8 +1114,7 @@ sched_ed_popup_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, th: ^T
 		w, h = ff_cal_size(e.cal.cell)
 	case .Model:
 		trig = e.ctl[.Agent]
-		_, h = model_picker_size(model_catalog_slice())
-		w = PICKER_RAIL_W + PICKER_MODELS_W // how hard it thinks isn't the schedule's: one setting per agent
+		w, h = model_picker_size(model_catalog_slice(), false) // how hard it thinks isn't the schedule's: one setting per agent
 	}
 	h = min(h, sheet.h - 16)
 	// Right edges line up with the control; the popup stays inside the page, above it if need be.
@@ -1110,7 +1132,7 @@ sched_ed_popup_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, th: ^T
 	case .Date:   anim |= ff_cal_draw(dl, &e.cal, r, loc, mx, my, true, th, dt)
 	case .Model:
 		old := clip_push(dl, r)
-		draw_model_picker(dl, r, model_catalog_slice(), e.roving, model_index_by_id(string(e.model[:e.model_len])), mx, my, th, 13)
+		draw_model_picker(dl, r, model_catalog_slice(), e.roving, string(e.model[:e.model_len]), mx, my, th, 13, false)
 		dl.clip = old
 	}
 	return

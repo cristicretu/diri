@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 
 Stream_Tool_Use :: struct {
 	id:    string,
@@ -212,6 +213,53 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> s
 	return strings.trim_right(strings.to_string(ab), "\n")
 	}
 
+HANDOFF_BYTES      :: 24_000 // of conversation in one handoff
+HANDOFF_NEW_BYTES  :: 8_000  // of one message, for the last few
+HANDOFF_OLD_BYTES  :: 1_500  // of one message before those
+HANDOFF_NEW_COUNT  :: 4
+
+// The conversation from message `from` on. When it doesn't fit, the newest messages win and the
+// text says how many are missing; a long message keeps its start and its end.
+handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
+	clip :: proc(s: string, cap: int) -> string {
+		if len(s) <= cap do return s
+		head := utf8_prefix_len(s, cap * 2 / 3)
+		tail := len(s) - cap / 3
+		for tail < len(s) && s[tail] & 0xC0 == 0x80 do tail += 1
+		return fmt.tprintf("%s\n[…]\n%s", s[:head], s[tail:])
+	}
+	parts := make([dynamic]string, 0, 32, context.temp_allocator)
+	left, newer, skipped := HANDOFF_BYTES, 0, 0
+	for i := len(t.messages) - 1; i >= from; i -= 1 {
+		m := &t.messages[i]
+		text := strings.trim_space(m.text)
+		if len(text) == 0 && len(m.steps) == 0 do continue
+		if left <= 0 {
+			skipped += 1
+			continue
+		}
+		one := strings.builder_make(context.temp_allocator)
+		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
+		fmt.sbprintf(&one, "%s: %s\n", role, clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES)))
+		if !m.from_user && len(m.steps) > 0 { // what it did, not only what it said
+			strings.write_string(&one, "(It did: ")
+			first := max(0, len(m.steps) - 12)
+			for st, k in m.steps[first:] {
+				if k > 0 do strings.write_string(&one, "; ")
+				strings.write_string(&one, st[:utf8_prefix_len(st, 100)])
+			}
+			strings.write_string(&one, ")\n")
+		}
+		append(&parts, strings.to_string(one))
+		left -= len(strings.to_string(one))
+		newer += 1
+	}
+	if skipped > 0 {
+		fmt.sbprintf(sb, "[%d earlier message%s left out.%s]\n", skipped, skipped == 1 ? " is" : "s are", len(t.host) == 0 ? " diri_read_session can show them." : "")
+	}
+	#reverse for p in parts do strings.write_string(sb, p)
+}
+
 // Builds the effective prompt sent to the chosen CLI.
 // - Same provider with an active native session ID -> returns raw user_prompt (native --resume!).
 // - Switching providers mid-thread (e.g. Claude -> Gemini or Claude -> Codex) ->
@@ -235,7 +283,16 @@ build_effective_prompt :: proc(
 		return strings.clone(prompt_with_att, allocator)
 	}
 
-	// Build concise handoff from up to the last 8 non-empty turns (capped around 6 KiB)
+	// A model that has been here before only missed what came after its last reply.
+	from := 0
+	if len(existing_sid) > 0 {
+		#reverse for &m, i in t.messages {
+			if m.from_user || len(m.model_id) == 0 || model_spec_by_id(m.model_id).provider != target_provider do continue
+			from = i + 1
+			break
+		}
+	}
+
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	if len(existing_sid) > 0 {
@@ -243,23 +300,7 @@ build_effective_prompt :: proc(
 	} else {
 		strings.write_string(&sb, "[Diri mid-thread handoff: continuing an existing conversation from another model. Recent context:]\n")
 	}
-
-	start_idx := max(0, prior_count - 8)
-	budget := 6000
-	for i in start_idx ..< prior_count {
-		m := &t.messages[i]
-		if len(m.text) == 0 do continue
-		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
-		chunk := m.text
-		if len(chunk) > 1200 {
-			chunk = chunk[:1200]
-		}
-		if budget - len(chunk) < 0 {
-			break
-		}
-		fmt.sbprintf(&sb, "%s: %s\n", role, chunk)
-		budget -= len(chunk)
-	}
+	handoff_write_turns(&sb, t, from)
 	strings.write_string(&sb, "\nCurrent user message:\n")
 	strings.write_string(&sb, prompt_with_att)
 	return strings.to_string(sb)
@@ -751,4 +792,30 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(cross_p, "mid-thread handoff"), "cross-provider prompt includes handoff header")
 	testing.expect(t, strings.contains(cross_p, "What is 2+2?"), "cross-provider prompt includes prior user message")
 	testing.expect(t, strings.contains(cross_p, "Now explain why"), "cross-provider prompt includes new user message")
+}
+
+@(test)
+test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = strings.clone("claude"), claude_sid = strings.clone("cl")}
+	defer store_thread_destroy(&th)
+	long := strings.repeat("é", 4000, context.temp_allocator)
+	for i in 0 ..< 60 {
+		append(&th.messages, Store_Message{from_user = i % 2 == 0, model_id = strings.clone("claude-haiku-4-5"), text = strings.clone(fmt.tprintf("<%d>%s<end %d>", i, long, i))})
+	}
+	append(&th.messages[59].steps, strings.clone("Edited src/a.odin"))
+	p := build_effective_prompt(&th, .Gemini, "go on", context.temp_allocator)
+	testing.expect(t, strings.contains(p, "<59>") && strings.contains(p, "<end 59>") && strings.contains(p, "<58>"), "the last messages, start and end")
+	testing.expect(t, strings.contains(p, "Edited src/a.odin"))
+	testing.expect(t, !strings.contains(p, "<0>") && strings.contains(p, "earlier messages are left out"))
+	testing.expect(t, strings.index(p, "<58>") < strings.index(p, "<59>") && strings.has_suffix(p, "go on"))
+	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
+
+	// Claude comes back: only what Gemini did since.
+	delete(th.last_provider)
+	th.last_provider = strings.clone("gemini")
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("to gemini")})
+	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("from gemini")})
+	b := build_effective_prompt(&th, .Claude, "back", context.temp_allocator)
+	testing.expect(t, strings.contains(b, "to gemini") && strings.contains(b, "from gemini") && !strings.contains(b, "<59>"), b)
 }

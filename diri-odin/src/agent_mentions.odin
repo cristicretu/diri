@@ -236,6 +236,8 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	q = strings.trim_space(q)
 	if len(q) == 0 do return {}, false
 
+	if id, known := acp_model_resolve(q); known do return model_spec_by_id(id), true // "opencode/some-model"
+
 	cat := mention_catalog_slice()
 	if len(cat) == 0 do return {}, false
 
