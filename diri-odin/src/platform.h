@@ -508,6 +508,7 @@ int32_t diri_os_login_item_status(const char *plist);
 int32_t diri_os_login_item_set(const char *plist, bool on, char *err, int32_t err_cap);
 void    diri_os_login_items_open_settings(void);
 int32_t diri_bundle_string(const char *app_path, const char *key, char *out, int32_t cap);
+void diri_os_quit(void); /* asks the app to quit, as its menu does */
 int32_t diri_os_main_bundle(char *out_path, int32_t cap);
 bool    diri_os_other_copy(const char *bundle_id, const char *exe_name, int32_t action);
 

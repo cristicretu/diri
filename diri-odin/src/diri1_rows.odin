@@ -338,6 +338,13 @@ d1_rows_merge :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (added: i
 		if len(s.source_id) == 0 do continue
 		arch := s.archived ? max(s.archived_unix, s.updated_unix, 1) : 0
 		r := d1_row_find(d, d1_sid_hash(s.source_id))
+		back, back_chat := hand_back_row(app, s.source_id) // hand_back.odin: it started here
+		if r != nil && r.taken && back_chat && !s.not_run { // the chat went on in 1.0 as a terminal: that is the row now
+			daemon_client_set_thread_archived(&app.client, back)
+			r.taken, d.dirty = false, true
+			_ = d1_set(&r.row, "")
+			_ = d1_set(&r.resume, s.resume_id)
+		}
 		if r == nil {
 			n := D1_Row{
 				sid = strings.clone(s.source_id), h = d1_sid_hash(s.source_id), agent = s.agent,
@@ -349,7 +356,12 @@ d1_rows_merge :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (added: i
 				launch = d1_launch_clone(s.launch),
 			}
 			if len(s.launch.bad_host) > 0 do d1_set(&n.project, "") // a folder on that machine
-			if at := d1_existing_row(app, &s); len(at) > 0 do n.taken, n.row = true, strings.clone(at)
+			at := len(back) > 0 ? back : d1_existing_row(app, &s)
+			if back_chat && !s.not_run {
+				daemon_client_set_thread_archived(&app.client, back)
+				at = ""
+			}
+			if len(at) > 0 do n.taken, n.row = true, strings.clone(at)
 			n.closed = s.was_closed && !n.taken
 			d1_rows_append(d, n)
 			d.dirty = true

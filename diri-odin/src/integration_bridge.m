@@ -130,6 +130,10 @@ int32_t diri_bundle_string(const char *app_path, const char *key, char *out, int
     }
 }
 
+void diri_os_quit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+}
+
 int32_t diri_os_main_bundle(char *out_path, int32_t cap) {
     @autoreleasepool {
         NSString *p = NSBundle.mainBundle.bundlePath;

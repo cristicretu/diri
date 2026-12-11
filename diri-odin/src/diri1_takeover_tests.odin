@@ -491,3 +491,61 @@ test_d1_reenabled_in_d1_pauses_here_until_it_closes :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_fires[ob], 2) // 20:00 and 0:00 here; 22:00 was 1.0's
 	testing.expect_value(t, d1_would_fire(dir, NOW + 2 * DAY), 0)
 }
+
+// Back to 1.0 for two days and then to Odin again (hand_back.odin): what ran there isn't run
+// again, and what was turned off on either side stays off.
+@(test)
+test_d1_schedules_go_back_and_return :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	defer fires_reset(true)
+	dir := scratch("trip")
+	defer os.remove_all(dir)
+	recs := fixture()
+	write_db(dir, {recs[0], recs[1], recs[2], recs[3], rec("sched_c", "Noon", "0 12 * * *", true, fmt.tprintf(`,"nextDue":%d000.0`, NINE + DAY + 3 * 3600))})
+	{
+		d := daemon_at(dir, NOW)
+		defer daemon_free(d)
+		d1_takeover_boot(d, dir)
+		b := copy_of(d, "sched_b") // turned off here by the person
+		b.paused = true
+		sched_journal_schedule(&d.schedules, b)
+		n, ok := hand_back_write(dir, &d.state, &d.schedules, dir)
+		testing.expect(t, ok && n == 0)
+		data, _ := os.read_entire_file_from_path(hand_back_path(dir), context.temp_allocator)
+		testing.expect(t, strings.contains(string(data), `"schedulesOff":["sched_b"]`))
+	}
+	// Not taken in by 1.0: nothing changes.
+	{
+		d := daemon_at(dir, NOW + 60)
+		defer daemon_free(d)
+		hand_back_return(d, dir, dir)
+		testing.expect(t, !copy_of(d, "sched_a").paused && os.exists(hand_back_path(dir)))
+	}
+	// 1.0 takes it in, runs the morning sweep twice, and the person turns "Noon" off there.
+	v, _ := json.parse(os.read_entire_file_from_path(hand_back_path(dir), context.temp_allocator) or_else nil, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, HAND_BACK_LEDGER), transmute([]u8)fmt.tprintf(`{{"version":1,"lastId":"%s"}}`, json_obj_str(o, "id", "")))
+	set :: proc(dir, id, r: string) {db_exec(dir, "UPDATE schedules_v1 SET record=?1 WHERE id=?2", r, id)}
+	set(dir, "sched_a", rec("sched_a", "Morning sweep", "0 9 * * *", true, fmt.tprintf(`,"nextDue":%d000.0,"runs":[{{"dueAt":%d000.0,"firedAt":%d004.0,"outcome":"onTime"}}]`, NINE + 3 * DAY, NINE + 2 * DAY, NINE + 2 * DAY)))
+	set(dir, "sched_b", rec("sched_b", "Every two hours", "0 */2 * * *", false))
+	set(dir, "sched_c", rec("sched_c", "Noon", "0 12 * * *", false))
+
+	d := daemon_at(dir, NOW + 2 * DAY)
+	defer daemon_free(d)
+	hand_back_return(d, dir, dir)
+	testing.expect(t, !os.exists(hand_back_path(dir)), "once per trip")
+	testing.expect(t, copy_of(d, "sched_a").paused && copy_of(d, "sched_a").note == D1_NOTE_RUNNING)
+	sched_tick(d)
+	testing.expect_value(t, len(g_fires), 0)
+	d1_takeover_boot(d, dir)
+	testing.expect(t, !copy_of(d, "sched_a").paused)
+	testing.expect(t, copy_of(d, "sched_b").paused && copy_of(d, "sched_b").note == "")
+	testing.expect(t, copy_of(d, "sched_c").paused && copy_of(d, "sched_c").note == "")
+	for now := NOW + 2 * DAY; now <= NINE + 3 * DAY + 120; now += 60 {
+		d.schedules.now_override = now
+		sched_tick(d)
+	}
+	testing.expect_value(t, g_fires[d1_odin_id("sched_a")], 1)
+	testing.expect_value(t, len(g_fires), 1)
+	testing.expect_value(t, d1_would_fire(dir, NOW + 9 * DAY), 0)
+}

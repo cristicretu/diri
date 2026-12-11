@@ -307,6 +307,7 @@ dt_load_index :: proc() {
 		t.meta = strings.clone(json_obj_str(o, "meta", ""))
 		t.created = i64(json_obj_int(o, "created", 0))
 		t.d1_sid = strings.clone(json_obj_str(o, "d1", ""))
+		hand_back_returned(id, &t.resume, &t.d1_sid) // hand_back.odin: it went on in Diri 1.0 meanwhile
 		t.conn = -1
 		t.ts = term_session_create(96, 30)
 		t.ts.headless = true
@@ -378,9 +379,9 @@ dterm_new_uuid :: proc(allocator := context.allocator) -> string {
 
 // Claude writes ~/.claude/projects/<cwd slug>/<id>.jsonl once a conversation has a message; resuming
 // an id it never wrote fails ("No conversation found"), so check first.
-dterm_claude_transcript_exists :: proc(id: string) -> bool {
-	home := os.get_env("HOME", context.temp_allocator)
-	root := fmt.tprintf("%s/.claude/projects", home)
+dterm_claude_transcript_exists :: proc(id: string, claude_home := "") -> bool {
+	home := len(claude_home) > 0 ? claude_home : fmt.tprintf("%s/.claude", os.get_env("HOME", context.temp_allocator))
+	root := fmt.tprintf("%s/projects", home)
 	ents, err := os.read_all_directory_by_path(root, context.temp_allocator)
 	if err != nil do return false
 	for e in ents {
@@ -1330,6 +1331,7 @@ dterm_service_stop :: proc(kill: bool) {
 	dt_wake()
 	thread.join(g_dterm.th)
 	thread.destroy(g_dterm.th)
+	for t in g_dterm.terms do dterm_conversation_update(t) // term_conversation.odin: while the agents still run
 	dterm_save_all()
 	for t in g_dterm.terms {
 		if kill && t.ts != nil && t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)

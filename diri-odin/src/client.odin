@@ -637,6 +637,11 @@ daemon_client_set_thread_flags :: proc(c: ^Daemon_Client, thread_id: string, pin
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+// Out of the list, kept and searchable.
+daemon_client_set_thread_archived :: proc(c: ^Daemon_Client, thread_id: string) {
+	if i := store_find_thread(&c.state, thread_id); i >= 0 && !c.state.threads[i].archived do _ = daemon_client_set_thread_flags(c, thread_id, c.state.threads[i].pinned, true)
+}
+
 daemon_client_close_group_threads :: proc(c: ^Daemon_Client, group_idx: int) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

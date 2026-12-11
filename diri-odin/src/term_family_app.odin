@@ -153,6 +153,7 @@ fam_app_remove :: proc(app: ^App_State, i: int) {
 fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 	a := &app.agents[i]
 	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
+	if r := json_obj_str(o, "resume", ""); len(r) > 0 && len(r) <= len(a.term_resume_buf) do a.term_resume_len = copy(a.term_resume_buf[:], r) // the conversation it is at now
 	if at := json_obj_i64(o, "active_at", 0); at > 0 do a.sort_ts = at
 	if app_term_for_agent(app, i) != nil do return // its own copy of the screen says the rest (poll_all_terminals)
 	if _, says := o["named"]; says do a.named = json_obj_bool(o, "named", false) // session_rename.odin
