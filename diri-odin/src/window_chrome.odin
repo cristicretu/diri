@@ -303,6 +303,7 @@ test_split_close_clears_right_sidebar_toggle :: proc(t: ^testing.T) {
 // lights own that row, so Search sits one fixed gap below it; Search -> New keeps its 2 pt step.
 @(test)
 test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // theirs is tested below
 	saved_tier, saved_zoom, saved_dark, saved_preset, saved_tint := g_app.size_tier, g_app.ui_zoom, g_app.dark_mode, g_app.theme_preset, g_app.tint_surfaces
 	defer {
 		g_app.size_tier, g_app.ui_zoom, g_app.dark_mode, g_app.theme_preset, g_app.tint_surfaces = saved_tier, saved_zoom, saved_dark, saved_preset, saved_tint

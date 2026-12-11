@@ -148,6 +148,7 @@ width_warm_words :: proc(s: string, pt: f32, style: Font_Style) -> (added: int) 
 
 @(test)
 test_width_warm_matches_measuring :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // shaping is quick there: nothing is kept (plat_common.c)
 	msg := "## Warmup zqx heading\n\nPlain zqxone, **zqxbold**, *zqxital* and `zqxcode`.\n\n| Zqxa | B |\n|---|---|\n| zqxcell two | 2 |\n"
 	testing.expect(t, width_warm_text(msg, false, 13.5) > 8, "new words")
 	testing.expect_value(t, width_warm_text(msg, false, 13.5), 0)
@@ -165,6 +166,7 @@ test_width_warm_matches_measuring :: proc(t: ^testing.T) {
 
 @(test)
 test_widths_survive_a_restart :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // shaping is quick there: nothing is kept (plat_common.c)
 	path := strings.clone_to_cstring(strings.concatenate({diri_data_dir(context.temp_allocator), "/text-widths-test"}, context.temp_allocator), context.temp_allocator)
 	w := "zqxkept"
 	_ = diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0, false)

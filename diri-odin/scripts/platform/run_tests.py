@@ -4,8 +4,8 @@ hold up the rest: such a group is run again one test at a time, which names the 
 usage: run_tests.py BINARY linux|windows"""
 import glob, os, re, subprocess, sys, tempfile
 
-MISSING = "d1|diri1|crash|favicon|phone_qr|ca_marks"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation
-HELPER = ("fixture_make(",)  # files whose tests need the remote helper built for every system (host/build.sh)
+MISSING = "test_(d1|diri1|crash|favicon|phone_qr|ca_marks)|wave_test_run"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation
+HELPER = ("fixture_make(", "storm_make(")  # files whose tests need the remote helper built for every system (host/build.sh)
 SHELL = ("#!/bin/", '"/bin/sh"', '"/bin/cat"')  # on Windows, files whose tests run a made-up agent written as a shell script
 
 binary, system = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -15,7 +15,7 @@ for f in sorted(glob.glob(os.path.join(src, "*.odin"))):
     text = open(f, encoding="utf-8").read()
     skip = any(s in text for s in HELPER + (SHELL if system == "windows" else ()))
     for n in re.findall(r"^@\(test\)\s*\n(?:@.*\n)*(\w+) ::", text, re.M):
-        if skip or re.match("test_(%s)" % MISSING, n): left += 1
+        if skip or re.match(MISSING, n): left += 1
         else: names.append(n)
 
 

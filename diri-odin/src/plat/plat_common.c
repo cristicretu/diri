@@ -73,7 +73,7 @@ float plat_zoom(void) { return g_zoom; }
 float diri_os_pixel_scale(void) { return g_scale; }
 float diri_os_get_ui_zoom(void) { return g_zoom_next; }
 void diri_os_set_ui_zoom(float z) {
-    z = z < 0.5f ? 0.5f : z > 3.0f ? 3.0f : z;
+    z = z < 0.7f ? 0.7f : z > 1.6f ? 1.6f : z;
     if (fabsf(z - g_zoom_next) < 0.001f) return;
     g_zoom_next = z;
     diri_os_request_render();
