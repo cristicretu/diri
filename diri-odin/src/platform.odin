@@ -184,8 +184,38 @@ Frame_Fn :: #type proc "c" (
 	out_ime_rect: ^[4]f32,
 ) -> bool
 
-when ODIN_OS == .Darwin {
-	foreign import platform_lib "platform_macos.a"
+// The native half of the app, behind the calls below: platform_macos.m and the *_bridge.m files on
+// macOS, src/plat/ (with daemon_posix.c or daemon_win32.c) on Linux and Windows.
+// What only macOS has so far. Elsewhere the control isn't drawn (src/plat/plat_stubs.c is the list).
+HAS_BROWSER      :: ODIN_OS == .Darwin
+HAS_VOICE        :: ODIN_OS == .Darwin // dictation, and replies read aloud
+HAS_COMPUTER_USE :: ODIN_OS == .Darwin
+HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
+HAS_UPDATES      :: ODIN_OS == .Darwin
+HAS_LOGIN_ITEMS  :: ODIN_OS == .Darwin
+HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
+HAS_SOUNDS       :: ODIN_OS == .Darwin
+HAS_SLACK        :: ODIN_OS == .Darwin
+HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
+
+TEST_TMP :: "/private/tmp" when ODIN_OS == .Darwin else "/tmp" // short enough for socket paths
+HAS_DIRI1        :: ODIN_OS == .Darwin // Diri 1.0's sessions to bring over
+
+// What this computer is called in sentences.
+MACHINE_EN :: "Mac" when ODIN_OS == .Darwin else "computer"
+MACHINE_ES :: "Mac" when ODIN_OS == .Darwin else "equipo"
+MACHINE_ZH :: "这台 Mac" when ODIN_OS == .Darwin else "这台电脑"
+FILES_APP  :: "Finder" when ODIN_OS == .Darwin else "File Explorer" when ODIN_OS == .Windows else "Files"
+
+NATIVE_PLATFORM :: ODIN_OS == .Darwin || ODIN_OS == .Linux || ODIN_OS == .Windows
+PLATFORM_LIB :: "platform_windows.lib" when ODIN_OS == .Windows else "platform_linux.a" when ODIN_OS == .Linux else "platform_macos.a"
+
+// Calls macOS has in its system libraries. Elsewhere the platform library has the few of them that
+// other systems lack (src/plat/plat_compat.c), next to what it shares with libc.
+SYSTEM_LIB :: "system:System" when ODIN_OS == .Darwin else PLATFORM_LIB
+
+when NATIVE_PLATFORM {
+	foreign import platform_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign platform_lib {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---

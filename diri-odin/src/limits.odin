@@ -791,7 +791,7 @@ lim_probe_env :: proc(bin_dir: string, allocator := context.temp_allocator) -> [
 		}
 		append(&out, e)
 	}
-	append(&out, fmt.aprintf("PATH=%s:%s/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:%s", bin_dir, home, path, allocator = allocator))
+	append(&out, path_env_for(bin_dir, allocator))
 	return out[:]
 }
 

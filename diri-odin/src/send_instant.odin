@@ -22,7 +22,7 @@ package diri
 import "core:fmt"
 import "core:math/rand"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 

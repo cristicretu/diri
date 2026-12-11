@@ -68,16 +68,12 @@ launcher_mru_path :: proc(allocator := context.temp_allocator) -> string {
 launcher_bin_exists_cached :: proc(bin: string, std_dirs: []string, path_env: string) -> bool {
 	if len(bin) == 0 do return false
 	for d in std_dirs {
-		if len(d) == 0 do continue
-		p := fmt.tprintf("%s/%s", d, bin)
-		if os.exists(p) && !os.is_dir(p) do return true
+		if len(bin_in_dir(d, bin)) > 0 do return true
 	}
 	rem := path_env
 	if len(rem) > 0 {
-		for dir in strings.split_iterator(&rem, ":") {
-			if len(dir) == 0 do continue
-			p := fmt.tprintf("%s/%s", dir, bin)
-			if os.exists(p) && !os.is_dir(p) do return true
+		for dir in strings.split_iterator(&rem, PATH_SEP) {
+			if len(bin_in_dir(dir, bin)) > 0 do return true
 		}
 	}
 	return false
@@ -262,6 +258,7 @@ launchers_build_project_picker :: proc(
 		{kind = .Files, id = "tool:files", label = tr(loc, .Launch_Files), installed = true, soon = true},
 	}
 	for t in tools {
+		if t.kind == .Browser && !HAS_BROWSER do continue
 		if n < len(out) {
 			out[n] = t
 			n += 1
@@ -378,10 +375,11 @@ compute_launchpad_geom :: proc(
 		{kind = .Browser, id = "tool:browser", label = tr(app.locale, .Launch_Browser), installed = true, soon = false},
 		{kind = .Files, id = "tool:files", label = tr(app.locale, .Launch_Files), installed = true, soon = true},
 	}
-	for i in 0 ..< 4 {
-		lg.row2[i] = Launchpad_Chip{item = tools[i]}
+	for t in tools {
+		if t.kind == .Browser && !HAS_BROWSER do continue
+		lg.row2[lg.row2_count] = Launchpad_Chip{item = t}
+		lg.row2_count += 1
 	}
-	lg.row2_count = 4
 
 	chip_h: f32 = 32.0
 	gap: f32 = 8.0
@@ -563,7 +561,7 @@ test_launcher_mru_ranking_and_installed_split :: proc(t: ^testing.T) {
 	// Project picker starts with New Chat, then MRU installed TUIs, then Terminal + workspace tools!
 	picker: [MAX_PICKER_ITEMS]Launcher_Item
 	pc := launchers_build_project_picker(&reg, .EN, &picker)
-	testing.expect(t, pc >= 8, "picker includes chat + 3 installed TUIs + 4 workspace tools")
+	testing.expect(t, pc >= (HAS_BROWSER ? 8 : 7), "picker includes chat + 3 installed TUIs + the workspace tools")
 	testing.expect_value(t, picker[0].kind, Launcher_Kind.Gui_Chat)
 	testing.expect_value(t, picker[1].tui_agent, Tui_Agent_Kind.Codex)
 	testing.expect_value(t, picker[4].kind, Launcher_Kind.Terminal)

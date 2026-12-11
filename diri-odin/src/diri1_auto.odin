@@ -4,7 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 
 // Diri 1.0 comes over by itself. A Mac with 1.0's state never sees the welcome: its answers are
 // 1.0's settings. Sessions are diri1_rows.odin's; this is the hosts, the notes (diri1_notes.odin) and, on a first run,

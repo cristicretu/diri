@@ -107,7 +107,7 @@ test_split_chat_skips_offscreen_messages :: proc(t: ^testing.T) {
 	c.entries[1].total_h -= 100
 	c.entries[N - 2].total_h -= 10
 	k := c.entries[1].key
-	g_app.splits[0].nodes[0].ratio = 0.45
+	g_app.splits[0].nodes[0].ratio = 0.35
 	frames(2)
 	testing.expect(t, c.entries[1].key != k, "measured again at the new width")
 	testing.expect(t, sc.content_h > full, "narrower is taller")

@@ -23,7 +23,7 @@ import "core:fmt"
 import "core:hash"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 DAEMON_JOB_PREFIX :: "dev.diri-odin.daemon."

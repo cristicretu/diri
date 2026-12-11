@@ -10,8 +10,8 @@ import "core:time"
 // image atlas through diri_os_image_slot and is drawn as an image quad. Until then (or if the site
 // has no usable icon) callers draw the globe.
 
-when ODIN_OS == .Darwin {
-	foreign import favicon_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import favicon_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign favicon_lib {
 		diri_os_favicon_request :: proc(slot: i32, key: cstring) -> i32 ---

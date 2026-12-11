@@ -10,7 +10,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 

@@ -26,8 +26,8 @@ import "core:time"
 //
 // scripts/symbolicate.sh turns a report into functions and lines.
 
-when ODIN_OS == .Darwin {
-	foreign import crash_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import crash_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign crash_lib {
 		diri_crash_arm           :: proc(dir, kind: cstring) ---
@@ -649,7 +649,7 @@ crash_t_post :: proc(body: string) -> i32 {
 
 @(private = "file")
 crash_t_dir :: proc(name: string) -> string {
-	dir := fmt.tprintf("/private/tmp/diri-crash-t-%d-%s", os.get_pid(), name)
+	dir := fmt.tprintf(TEST_TMP + "/diri-crash-t-%d-%s", os.get_pid(), name)
 	os.remove_all(dir)
 	os.make_directory(dir)
 	crash_t = {status = 202}

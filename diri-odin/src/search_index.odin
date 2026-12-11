@@ -25,7 +25,11 @@ import "core:unicode/utf8"
 // ever reads finished result structs on the main thread.
 // ═════════════════════════════════════════════════════════════════════════════
 
-foreign import sqlite3_lib "system:sqlite3"
+when ODIN_OS == .Windows {
+	foreign import sqlite3_lib "system:winsqlite3.lib" // part of Windows 10 and later
+} else {
+	foreign import sqlite3_lib "system:sqlite3"
+}
 
 Sqlite3      :: distinct rawptr
 Sqlite3_Stmt :: distinct rawptr
@@ -1096,7 +1100,7 @@ search_index_claude_file :: proc(db: Sqlite3, path: string, mtime, size: i64, mu
 	if !need do return
 	stats.files_parsed += 1
 
-	sid := file_stem(path[strings.last_index_byte(path, '/') + 1:])
+	sid := file_stem(path[strings.last_index_any(path, "/\\" when ODIN_OS == .Windows else "/") + 1:]) // the session id is the file's name
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
 	acc := Session_Acc{sid = sid, source = SRC_CLAUDE, path = path}

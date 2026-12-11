@@ -34,9 +34,9 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/darwin"
-import "core:sys/kqueue"
-import "core:sys/posix"
+import "../sysport/darwin"
+import "../sysport/kqueue"
+import "../sysport/posix"
 
 D1_REPLAY_MAX   :: 4 << 20   // log parsed when a session is first opened
 D1_LOG_HEADER   :: 16
@@ -213,7 +213,7 @@ d1h_connect :: proc(path: string) -> (fd: i32, gone: bool) {
 	posix.setsockopt(s, posix.SOL_SOCKET, posix.Sock_Option(0x1022), &one, size_of(one)) // SO_NOSIGPIPE
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = c.char(path[i])
-	addr.sun_len = u8(size_of(addr))
+	posix.sockaddr_un_set_len(&addr)
 	if posix.connect(s, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
 		e := posix.errno()
 		posix.close(s)
@@ -298,14 +298,14 @@ d1h_app_pid :: proc(dir: string) -> i32 {
 	return 0
 }
 
-foreign import d1h_libproc "system:proc"
+foreign import d1h_libproc { SYSTEM_LIB }
 @(private = "file", default_calling_convention = "c")
 foreign d1h_libproc {
 	@(link_name = "proc_pidfdinfo") d1h_proc_pidfdinfo :: proc(pid, fd, flavor: i32, buffer: rawptr, size: i32) -> i32 ---
 	@(link_name = "proc_pidinfo") d1h_proc_pidinfo :: proc(pid, flavor: i32, arg: u64, buffer: rawptr, size: i32) -> i32 ---
 }
 
-foreign import d1h_libc "system:c"
+foreign import d1h_libc { SYSTEM_LIB }
 @(private = "file", default_calling_convention = "c")
 foreign d1h_libc {
 	@(link_name = "devname") d1h_devname :: proc(dev: i32, type: u16) -> cstring ---

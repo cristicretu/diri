@@ -409,14 +409,11 @@ workspace_find_bin :: proc(bin: string) -> string {
 		fmt.tprintf("%s/.local/bin", home), fmt.tprintf("%s/.bun/bin", home), fmt.tprintf("%s/.cargo/bin", home),
 	}
 	for dir in dirs {
-		p := fmt.tprintf("%s/%s", dir, bin)
-		if os.exists(p) && !os.is_dir(p) do return p
+		if p := bin_in_dir(dir, bin); len(p) > 0 do return p
 	}
 	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, ":") {
-			if len(seg) == 0 do continue
-			p := fmt.tprintf("%s/%s", seg, bin)
-			if os.exists(p) && !os.is_dir(p) do return p
+		for seg in strings.split_iterator(&path_env, PATH_SEP) {
+			if p := bin_in_dir(seg, bin); len(p) > 0 do return p
 		}
 	}
 	return ""
@@ -875,7 +872,8 @@ pr_meta_bg_done :: proc "c" (_: rawptr) {
 
 workspace_open_in_finder :: proc(cwd: string) {
 	if len(cwd) == 0 do return
-	_, _ = proc_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
+	when ODIN_OS == .Darwin do _, _ = proc_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
+	else do diri_os_open_url(strings.clone_to_cstring(cwd, context.temp_allocator))
 }
 
 // ── Automated Workspace & Diri 1.0 Artifact Capture Proofs ─────────────────────

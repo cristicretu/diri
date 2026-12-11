@@ -486,10 +486,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 			term_clear_open_argv(ts)
 			break
 		}
-		sh, ok := os.lookup_env("SHELL", context.temp_allocator)
-		if !ok || len(sh) == 0 do sh = "/bin/zsh"
-		append(&argv, strings.clone_to_cstring(sh, context.temp_allocator))
-		append(&argv, cstring("-l"))
+		shell_argv(&argv) // paths.odin
 	case .Gemini:
 		// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
 		append(&argv, cstring("agy"))

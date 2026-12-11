@@ -68,8 +68,8 @@ Drop_Overlay :: struct {
 
 g_drop: Drop_Overlay
 
-when ODIN_OS == .Darwin {
-	foreign import drop_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import drop_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign drop_lib {
 		diri_os_drag_payload    :: proc(out: ^Drop_Payload) -> u32 ---

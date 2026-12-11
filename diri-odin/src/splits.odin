@@ -350,7 +350,7 @@ split_normalize_weights :: proc(sp: ^Split_Tab) {
 split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32, right_reserve: f32 = -1) {
 	if !sp.active || sp.pane_count <= 0 do return
 	// The top-right pane's close button steps left of the global sidebar toggle (right-side sidebar).
-	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side)
+	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side, sheet, g_app.win_w)
 	split_tree_ensure(sp)
 	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
 

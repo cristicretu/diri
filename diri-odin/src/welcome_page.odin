@@ -27,6 +27,14 @@ WL_SECTION_NAME := [Wl_Section]string{
 	.Remote = "remote", .More = "more",
 }
 
+// Chapters about something this system has (platform.odin).
+wl_section_here :: proc(s: Wl_Section) -> bool {
+	#partial switch s {
+	case .Computer_Use: return HAS_COMPUTER_USE
+	}
+	return true
+}
+
 wl_scene_for :: proc(s: Wl_Section) -> Wl_Scene {
 	switch s {
 	case .Import:       return .Import
@@ -274,7 +282,8 @@ wl_draw_stage :: proc(dl: ^Draw_List, th: ^Theme, r: Rect) {
 
 // Quiet dots under the preview: where you are, and a way to jump.
 wl_draw_progress :: proc(dl: ^Draw_List, th: ^Theme, sr: Rect, h: f32) {
-	n := len(Wl_Section)
+	n := 0
+	for s in Wl_Section do if wl_section_here(s) do n += 1
 	gap: f32 = 10
 	dot: f32 = 6
 	wide: f32 = 20
@@ -282,6 +291,7 @@ wl_draw_progress :: proc(dl: ^Draw_List, th: ^Theme, sr: Rect, h: f32) {
 	x := sr.x + (sr.w - total) * 0.5
 	cy := wl_nav_y(h) + WL_NAV_H * 0.5
 	for s in Wl_Section {
+		if !wl_section_here(s) do continue
 		active := s == wl.section
 		dw := active ? wide : dot
 		r := Rect{x, cy - dot * 0.5, dw, dot}
@@ -404,10 +414,10 @@ wl_draw_chapter :: proc(c: ^Wl_Ctx, s: Wl_Section, y0: f32, live: bool) -> f32 {
 			{"⌘P", .K_Folder}, {"⌘Y", .K_History}, {"⌘B", .K_Sidebar}, {"⌘/", .K_Shortcuts},
 		}
 		for it in keys {
-			kr := Rect{c.x, y + 4, 36, 22}
+			kr := Rect{c.x, y + 4, chrome_mac() ? 36 : 56, 22} // "Ctrl+K" is the longer one
 			draw_rect(dl, kr, Color{0, 0, 0, 0}, 6, th.border_strong, 1)
-			draw_text_center(dl, it.k, kr, 12, th.text_secondary)
-			draw_text_centered_y(dl, wl_t(it.s), c.x + 50, Rect{c.x, y, c.w, 30}, WL_BODY_PT - 0.5, th.text)
+			draw_text_center(dl, key_label(it.k), kr, 12, th.text_secondary)
+			draw_text_centered_y(dl, wl_t(it.s), c.x + kr.w + 14, Rect{c.x, y, c.w, 30}, WL_BODY_PT - 0.5, th.text)
 			y += 32
 		}
 		y += 14

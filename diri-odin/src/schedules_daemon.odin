@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // Schedules live in the daemon, so they fire with the app closed.

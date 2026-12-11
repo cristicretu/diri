@@ -279,7 +279,7 @@ evr_resolve_project :: proc(d: ^Daemon, raw: string) -> (group: int, cwd: string
 	for &g, gi in d.state.groups do if strings.equal_fold(g.name, q) || g.path == q do return gi, "", ""
 	expanded := q
 	if strings.has_prefix(q, "~/") do expanded = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), q[2:])
-	if strings.has_prefix(expanded, "/") && os.is_dir(expanded) {
+	if path_abs(expanded) && os.is_dir(expanded) {
 		clean := strings.trim_right(expanded, "/")
 		for &g, gi in d.state.groups do if clean == g.path || strings.has_prefix(clean, fmt.tprintf("%s/", g.path)) do return gi, clean, ""
 		return -1, clean, ""
@@ -534,7 +534,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 	path := strings.trim_space(json_obj_str(o, "path", ""))
 	if strings.has_prefix(path, "~/") do path = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), path[2:])
 	path = strings.trim_right(path, "/")
-	if len(path) == 0 || !strings.has_prefix(path, "/") do return evr_err("missing_argument", "Pass path: the full path of the folder or repo.", "path")
+	if len(path) == 0 || !path_abs(path) do return evr_err("missing_argument", "Pass path: the full path of the folder or repo.", "path")
 	if !os.is_dir(path) do return evr_err("path_not_found", fmt.tprintf("“%s” isn't a folder.", path), "path")
 	if kind == .Git && !os.exists(fmt.tprintf("%s/.git", path)) do return evr_err("not_a_repo", fmt.tprintf("“%s” isn't a git repo.", path), "path")
 	cfg := &d.events.config

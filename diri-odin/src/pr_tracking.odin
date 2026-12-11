@@ -209,7 +209,7 @@ prt_clean_path_tok :: proc(tok: string) -> string {
 		break
 	}
 	if len(t) == 0 || strings.contains_any(t, "$*?") do return ""
-	if t[0] == '/' || t == "~" || strings.has_prefix(t, "~/") do return t
+	if path_abs(t) || t == "~" || strings.has_prefix(t, "~/") do return t
 	return ""
 }
 

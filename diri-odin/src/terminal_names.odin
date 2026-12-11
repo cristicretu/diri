@@ -3,8 +3,8 @@ package diri
 import "base:runtime"
 import "core:os"
 import "core:strings"
-import "core:sys/darwin"
-import "core:sys/posix"
+import "../sysport/darwin"
+import "../sysport/posix"
 import "core:unicode/utf8"
 
 // ── Terminal row names, icons and plain-program status ──────────────────────
@@ -83,6 +83,15 @@ path_base :: proc(p: string) -> string {
 	return s
 }
 
+// The program behind a path: on Windows "C:/…/pwsh.exe" is "pwsh".
+prog_base :: proc(p: string) -> string {
+	b := path_base(p)
+	when ODIN_OS == .Windows {
+		if len(b) > 4 && strings.equal_fold(b[len(b) - 4:], ".exe") do return b[:len(b) - 4]
+	}
+	return b
+}
+
 @(private = "file")
 strip_script_ext :: proc(n: string) -> string {
 	for ext in ([]string{".js", ".mjs", ".cjs", ".ts", ".mts", ".py", ".rb", ".pl", ".sh"}) {
@@ -99,7 +108,7 @@ is_one_of :: proc(s: string, set: []string) -> bool {
 
 term_is_shell_name :: proc(n: string) -> bool {
 	s := strings.trim_prefix(n, "-") // login shells: argv[0] "-zsh"
-	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"})
+	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"}) || (ODIN_OS == .Windows && (strings.equal_fold(s, "powershell") || strings.equal_fold(s, "cmd")))
 }
 
 // "python3.12" -> "python", "Python" -> "python", "ruby3.3" -> "ruby".
@@ -254,7 +263,7 @@ set_name :: proc(p: ^Term_Prog, name: string) {
 
 // Classifies the foreground program from its executable path and argv. Pure: unit-tested.
 term_prog_classify :: proc(exe_path: string, argv: []string) -> (p: Term_Prog) {
-	exe := len(exe_path) > 0 ? path_base(exe_path) : (len(argv) > 0 ? path_base(argv[0]) : "")
+	exe := len(exe_path) > 0 ? prog_base(exe_path) : (len(argv) > 0 ? prog_base(argv[0]) : "")
 	args := len(argv) > 1 ? argv[1:] : []string{}
 	name := interp_family(exe)
 	if strings.has_prefix(name, "-") do name = name[1:]
@@ -458,12 +467,23 @@ term_label_compose :: proc(p: ^Term_Prog, title, cwd, home: string) -> string {
 
 // ── Live inspection (libproc / sysctl, main thread, debounced) ─────────────
 
-foreign import tn_system "system:System"
-@(default_calling_convention = "c")
-foreign tn_system {
-	@(link_name = "tcgetpgrp") tn_tcgetpgrp :: proc(fd: i32) -> i32 ---
-	@(link_name = "proc_listchildpids") tn_proc_listchildpids :: proc(ppid: i32, buffer: rawptr, buffersize: i32) -> i32 ---
-	@(link_name = "sysctl") tn_sysctl :: proc(name: [^]i32, namelen: u32, oldp: rawptr, oldlenp: ^uint, newp: rawptr, newlen: uint) -> i32 ---
+when ODIN_OS == .Darwin {
+	foreign import tn_system "system:System"
+	@(default_calling_convention = "c")
+	foreign tn_system {
+		@(link_name = "tcgetpgrp") tn_tcgetpgrp :: proc(fd: i32) -> i32 ---
+		@(link_name = "proc_listchildpids") tn_proc_listchildpids :: proc(ppid: i32, buffer: rawptr, buffersize: i32) -> i32 ---
+		@(link_name = "sysctl") tn_sysctl :: proc(name: [^]i32, namelen: u32, oldp: rawptr, oldlenp: ^uint, newp: rawptr, newlen: uint) -> i32 ---
+	}
+} else when NATIVE_PLATFORM {
+	foreign import tn_platform { PLATFORM_LIB }
+	@(default_calling_convention = "c")
+	foreign tn_platform { // daemon_posix.c (Linux), daemon_win32.c
+		@(link_name = "diri_pty_fg_pgid") tn_tcgetpgrp :: proc(fd: i32) -> i32 ---
+		@(link_name = "diri_proc_children") tn_proc_listchildpids :: proc(ppid: i32, buffer: rawptr, buffersize: i32) -> i32 ---
+		// The arguments of `pid`, each ending in a NUL. Returns their size, 0 when unreadable.
+		diri_proc_args :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
+	}
 }
 
 @(private = "file")
@@ -492,6 +512,24 @@ TERM_ARGS_MAX :: 64 * 1024
 // argv of `pid` from KERN_PROCARGS2 (layout: int argc, exec path, NUL padding, argv strings, env).
 // Strings point into `buf`. Small buffers get the tail of the area, so size it from the kernel first.
 term_pid_argv :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc: int) {
+	when ODIN_OS != .Darwin {
+		n := diri_proc_args(pid, raw_data(buf), i32(len(buf)))
+		for at := 0; at < int(n) && argc < len(out); argc += 1 {
+			end := at
+			for end < int(n) && buf[end] != 0 do end += 1
+			out[argc] = string(buf[at:end])
+			at = end + 1
+		}
+		if argc > 0 do exe = out[0]
+		return
+	} else {
+		return term_pid_argv_sysctl(pid, buf, out)
+	}
+}
+
+when ODIN_OS == .Darwin {
+@(private = "file")
+term_pid_argv_sysctl :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc: int) {
 	mib := [3]i32{1, 49, pid} // CTL_KERN, KERN_PROCARGS2
 	need: uint
 	if tn_sysctl(&mib[0], 3, nil, &need, nil, 0) != 0 || need == 0 || int(need) > len(buf) do return
@@ -513,6 +551,7 @@ term_pid_argv :: proc(pid: i32, buf: []u8, out: []string) -> (exe: string, argc:
 	}
 	return
 }
+}
 
 // Foreground program of a PTY, raw: pid, executable, argv (in args_buf) and shell cwd.
 term_fg_raw :: proc(master_fd: i32, cwd_buf, args_buf: []u8, argv: []string) -> (pid: i32, exe: string, argc: int, cwd: string, ok: bool) {
@@ -525,7 +564,7 @@ term_fg_raw_pgid :: proc(pgid: i32, cwd_buf, args_buf: []u8, argv: []string) -> 
 	path_buf: [1024]u8
 	leader_exe := pid_exe(pgid, path_buf[:])
 	target := pgid
-	if term_is_shell_name(path_base(leader_exe)) {
+	if term_is_shell_name(prog_base(leader_exe)) {
 		cwd = term_pid_cwd(pgid, cwd_buf)
 		// fish -c / sh -c run their command in the shell's own group: a live child in the
 		// foreground group is the real program.

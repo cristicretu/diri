@@ -1,4 +1,6 @@
 build/
 cua/build/
 src/platform_macos.a
+src/platform_linux.a
+src/platform_windows.lib
 __pycache__/

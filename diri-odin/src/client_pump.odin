@@ -13,7 +13,7 @@ package diri
 // redrawn when its state changes (the spinner runs in Core Animation).
 
 import "base:runtime"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 
 app_daemon_pump :: proc "c" () -> bool {

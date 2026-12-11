@@ -20,7 +20,7 @@ import "core:fmt"
 import "core:hash"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import rp "../rproto"
 
 REMOTE_TURNS_FILE :: "remote-turns.json"

@@ -235,13 +235,20 @@ D1_CGRect :: struct {
 	x, y, w, h: f64,
 }
 
-foreign import d1r_cg "system:CoreGraphics.framework"
-@(private = "file")
-foreign d1r_cg {
-	@(link_name = "CGMainDisplayID")
-	d1r_main_display :: proc "c" () -> u32 ---
-	@(link_name = "CGDisplayBounds")
-	d1r_display_bounds :: proc "c" (display: u32) -> D1_CGRect ---
+when ODIN_OS == .Darwin {
+	foreign import d1r_cg "system:CoreGraphics.framework"
+	@(private = "file")
+	foreign d1r_cg {
+		@(link_name = "CGMainDisplayID")
+		d1r_main_display :: proc "c" () -> u32 ---
+		@(link_name = "CGDisplayBounds")
+		d1r_display_bounds :: proc "c" (display: u32) -> D1_CGRect ---
+	}
+} else {
+	@(private = "file")
+	d1r_main_display :: proc "c" () -> u32 {return 0}
+	@(private = "file")
+	d1r_display_bounds :: proc "c" (display: u32) -> D1_CGRect {return {}}
 }
 
 // From main(), before diri_os_run: the only place the frame can still take effect this launch.

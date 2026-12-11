@@ -259,7 +259,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		hov := rect_contains(r, mx, my)
 		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
 		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Open in Finder", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
 	}
 
 	if p.plan.links {

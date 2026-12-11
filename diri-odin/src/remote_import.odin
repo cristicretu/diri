@@ -16,7 +16,7 @@ import "core:strings"
 // "user@hostname:port" as ssh resolves `target`; "" when ssh can't say.
 remote_ssh_identity :: proc(target: string, ssh_path := "", allocator := context.temp_allocator) -> string {
 	if !remote_valid_target(target) do return ""
-	ssh := len(ssh_path) > 0 ? ssh_path : "/usr/bin/ssh"
+	ssh := len(ssh_path) > 0 ? ssh_path : SSH_BIN
 	st, out, _, err := proc_exec({command = {ssh, "-G", "--", target}}, context.temp_allocator)
 	if err != nil || !st.exited || st.exit_code != 0 do return ""
 	return remote_ssh_identity_parse(string(out), allocator)

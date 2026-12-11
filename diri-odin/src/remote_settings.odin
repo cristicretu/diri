@@ -16,6 +16,22 @@ SETTINGS_TAB_COUNT :: 10
 
 // Rail position of a settings tab.
 settings_nav_pos :: proc(tab: int) -> int {
+	pos := settings_nav_order(tab)
+	above := pos
+	for t in 0 ..< SETTINGS_TAB_COUNT do if !settings_tab_here(t) && settings_nav_order(t) < pos do above -= 1
+	return above
+}
+
+// Whether this system has what the page is for (platform.odin).
+settings_tab_here :: proc(tab: int) -> bool {
+	switch tab {
+	case SETTINGS_TAB_CUA:   return HAS_COMPUTER_USE
+	case SETTINGS_TAB_PHONE: return HAS_PHONE
+	}
+	return true
+}
+
+settings_nav_order :: proc(tab: int) -> int {
 	switch tab {
 	case SETTINGS_TAB_CUA:      return 2 // cua_settings.odin
 	case 2:                     return 3 // Usage

@@ -1,17 +1,175 @@
 package diri
 
+import "core:math"
 import "core:testing"
 
-// ── Window chrome clearance ──────────────────────────────────────────────────
-// The titlebar is transparent and the macOS traffic lights float over our content, and the global
-// sidebar toggle shares the header strip with pane controls. These helpers keep pane headers clear
-// of both, for every sidebar side × single/split combination.
+// ── The window's top edge ────────────────────────────────────────────────────
+// On macOS the title bar is transparent and the traffic lights float over our content. On Windows
+// and Linux the app draws the window's buttons itself, in the corner the desktop puts them. Every
+// header, sidebar top and overlay asks this file where it may start and end, so one layout serves
+// both sidebar sides on all three.
 
-when ODIN_OS == .Darwin {
-	foreign import chrome_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import chrome_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign chrome_lib {
 		diri_os_traffic_lights_right :: proc() -> f32 ---
+	}
+	when ODIN_OS != .Darwin {
+		@(default_calling_convention = "c")
+		foreign chrome_lib {
+			diri_os_caption           :: proc(out: ^Os_Caption) ---
+			diri_os_set_caption_rects :: proc(xywh: [^]f32, count: i32) ---
+		}
+	}
+}
+
+Chrome_Style :: enum i32 {
+	Mac     = 0, // the system draws the buttons, top left
+	Windows = 1,
+	Linux   = 2,
+}
+
+Caption_Button :: enum i32 {
+	None     = 0,
+	Minimize = 1,
+	Maximize = 2,
+	Close    = 3,
+}
+
+// DiriCaption in platform.h.
+Os_Caption :: struct {
+	style, count:              i32,
+	order:                     [4]Caption_Button, // left to right
+	hover, pressed:            Caption_Button,
+	left, maximized, active:   bool,
+}
+
+Window_Chrome :: struct {
+	using os: Os_Caption,
+	kind:     Chrome_Style,
+}
+
+CHROME_HERE :: Chrome_Style.Windows when ODIN_OS == .Windows else Chrome_Style.Linux when ODIN_OS != .Darwin else Chrome_Style.Mac
+
+// What a window of this kind shows until the desktop says otherwise.
+chrome_default :: proc(kind: Chrome_Style) -> Window_Chrome {
+	if kind == .Mac do return {kind = .Mac}
+	return {kind = kind, os = {style = i32(kind), count = 3, order = {.Minimize, .Maximize, .Close, .None}, active = true}}
+}
+
+g_chrome := Window_Chrome{kind = CHROME_HERE, os = {style = i32(CHROME_HERE), count = CHROME_HERE == .Mac ? 0 : 3, order = {.Minimize, .Maximize, .Close, .None}, active = true}}
+
+// Reads the desktop's buttons for this frame.
+chrome_frame_begin :: proc() {
+	when ODIN_OS != .Darwin {
+		c: Os_Caption
+		diri_os_caption(&c)
+		if c.style != 0 do g_chrome.os = c
+	}
+}
+
+chrome_mac :: #force_inline proc() -> bool { return g_chrome.kind == .Mac }
+
+@(private = "file")
+chrome_zoom :: proc() -> f32 { return (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0) }
+
+// Space around the sheet. Off macOS the sheet runs to the window's edges, as both desktops' own
+// apps do, so the buttons sit in its corner and a throw of the pointer still hits them.
+SHELL_INSET_MAC :: f32(8.0)
+shell_inset :: proc() -> f32 { return chrome_mac() ? SHELL_INSET_MAC : 0 }
+
+// ── The window's buttons ─────────────────────────────────────────────────────
+// Windows: 46 wide and as tall as the row, flush with the corner, as Terminal and Edge draw them.
+// Linux: round 24 buttons, 36 apart. Both keep their size when the app is zoomed.
+
+CAPTION_W_WINDOWS :: f32(46.0)
+CAPTION_W_LINUX :: f32(36.0)
+CAPTION_EDGE_LINUX :: f32(6.0)
+
+chrome_lane_w :: proc() -> f32 {
+	if chrome_mac() || g_chrome.count <= 0 do return 0
+	n := f32(g_chrome.count)
+	return (g_chrome.kind == .Windows ? n * CAPTION_W_WINDOWS : n * CAPTION_W_LINUX + CAPTION_EDGE_LINUX) / chrome_zoom()
+}
+chrome_left_lane :: proc() -> f32 { return g_chrome.left ? chrome_lane_w() : 0 }
+chrome_right_lane :: proc() -> f32 { return g_chrome.left ? 0 : chrome_lane_w() }
+
+// True when the window's buttons sit over the sidebar on this side.
+chrome_over_sidebar :: proc(side: Sidebar_Side) -> bool {
+	if chrome_mac() do return side == .Left
+	return g_chrome.count > 0 && g_chrome.left == (side == .Left)
+}
+
+// Where the buttons are, in order; also where each one answers the pointer.
+chrome_button_rects :: proc(width: f32) -> (r: [4]Rect, n: int) {
+	if chrome_mac() do return
+	n = clamp(int(g_chrome.count), 0, 4)
+	lane, h, z := chrome_lane_w(), toolbar_row_height(toolbar_row_center_y()), chrome_zoom()
+	w := (g_chrome.kind == .Windows ? CAPTION_W_WINDOWS : CAPTION_W_LINUX) / z
+	edge := g_chrome.kind == .Linux ? CAPTION_EDGE_LINUX / z : 0
+	x := g_chrome.left ? edge : width - lane
+	for i in 0 ..< n do r[i] = Rect{x + f32(i) * w, 0, w, h}
+	if n > 0 && edge > 0 { // the corner itself belongs to the button beside it
+		if g_chrome.left do r[0] = Rect{0, 0, r[0].x + r[0].w, h}
+		else do r[n - 1].w += edge
+	}
+	return
+}
+
+// Draws them over everything, veils included: a window can always be closed.
+chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
+	if chrome_mac() do return
+	rects, n := chrome_button_rects(width)
+	when ODIN_OS != .Darwin do diri_os_set_caption_rects(cast([^]f32)&rects[0], i32(n))
+	if n == 0 do return
+	z, scale := chrome_zoom(), max(diri_os_pixel_scale(), 0.5)
+	px := max(1, math.round(scale / z)) / scale // one line of the system's own weight
+	snap :: proc(v, scale: f32) -> f32 { return math.round(v * scale) / scale }
+	old := dl.clip
+	dl.clip = {}
+	defer dl.clip = old
+	for i in 0 ..< n {
+		b, r := g_chrome.order[i], rects[i]
+		hov, down := g_chrome.hover == b, g_chrome.pressed == b
+		ink := g_chrome.active || hov ? th.text : th.text_muted
+		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+		half := 5 / z
+		if g_chrome.kind == .Windows {
+			if b == .Close && hov {
+				draw_rect(dl, r, Color{196.0 / 255, 43.0 / 255, 28.0 / 255, down ? 0.9 : 1}, 0)
+				ink = {1, 1, 1, 1}
+			} else if hov {
+				c := th.text
+				c[3] = down ? 0.05 : 0.09
+				draw_rect(dl, r, c, 0)
+			}
+		} else {
+			w := CAPTION_W_LINUX / z
+			cx = g_chrome.left ? r.x + r.w - w * 0.5 : r.x + w * 0.5
+			d := 24 / z
+			c := th.text
+			c[3] = down ? 0.28 : hov ? 0.16 : g_chrome.active ? 0.10 : 0.06
+			draw_rect(dl, Rect{cx - d * 0.5, cy - d * 0.5, d, d}, c, d * 0.5)
+			half, px = 4 / z, 1.5 / z
+		}
+		x0, y0, w := snap(cx - half, scale), snap(cy - half, scale), snap(half * 2, scale)
+		switch b {
+		case .Minimize:
+			draw_rect(dl, Rect{x0, snap(g_chrome.kind == .Windows ? cy : cy + half - px, scale), w, px}, ink, 0)
+		case .Maximize:
+			if g_chrome.maximized { // two windows, the back one showing on two sides
+				o := snap(2 / z, scale)
+				draw_rect(dl, Rect{x0, y0 + o, w - o, w - o}, Color{}, 1 / z, ink, px)
+				draw_rect(dl, Rect{x0 + o, y0, w - o, px}, ink, 0)
+				draw_rect(dl, Rect{x0 + w - px, y0, px, w - o}, ink, 0)
+			} else {
+				draw_rect(dl, Rect{x0, y0, w, w}, Color{}, 1 / z, ink, px)
+			}
+		case .Close:
+			draw_ui_icon(dl, g_chrome.kind == .Windows ? .Window_Close : .X_Close, cx, cy, (g_chrome.kind == .Windows ? 12 : 17) / z, ink)
+		case .None:
+		}
 	}
 }
 
@@ -23,61 +181,100 @@ TRAFFIC_LIGHTS_GAP :: f32(8.0)
 // the 28 pt button, its 12 pt edge margin, and a 6 pt gap before pane controls.
 SIDEBAR_TOGGLE_RIGHT_RESERVE :: f32(12.0 + 28.0 + 6.0)
 
-// Logical x where header content may start without sitting under the traffic lights.
-// 0 when the lights are hidden (full screen).
+// Logical x where header content may start without sitting under the window's buttons.
+// 0 when there are none on the left (full screen, Windows).
 traffic_lights_inset :: proc() -> f32 {
+	if !chrome_mac() {
+		lane := chrome_left_lane()
+		return lane > 0 ? lane + TRAFFIC_LIGHTS_GAP : 0
+	}
 	right := diri_os_traffic_lights_right()
 	if right < 0 {
 		// Headless or not yet positioned: assume the standard placement.
-		zoom := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
-		right = TRAFFIC_LIGHTS_FALLBACK_RIGHT / zoom
+		right = TRAFFIC_LIGHTS_FALLBACK_RIGHT / chrome_zoom()
 	}
 	if right <= 0 do return 0
 	return right + TRAFFIC_LIGHTS_GAP
 }
 
+// Where a closed left sidebar's toggle must start, clear of the buttons on that side.
+chrome_left_clear :: proc() -> f32 {
+	if chrome_mac() do return max(86.0, 84.0 / chrome_zoom())
+	return traffic_lights_inset()
+}
+
+// Where the sheet's header must end: its own right edge, or the window's buttons over it.
+sheet_header_right :: proc(sheet: Rect, width: f32) -> f32 {
+	return min(sheet.x + sheet.w, width - chrome_right_lane())
+}
+
+// The sheet as drawn. Off macOS its outer corners are the window's, so it is drawn past them.
+sheet_drawn_rect :: proc(sheet: Rect, width, height: f32) -> Rect {
+	if chrome_mac() do return sheet
+	out := f32(16)
+	r := Rect{sheet.x, -out, sheet.w, height + out * 2}
+	if sheet.x <= 0.5 { r.x -= out; r.w += out }
+	if sheet.x + sheet.w >= width - 0.5 do r.w += out
+	return r
+}
+
 // ── Shared toolbar row ───────────────────────────────────────────────────────
-// The pane toolbar, the traffic lights and the sidebar's first row all sit on ONE row, centred where
-// position_traffic_lights put the lights. Every top inset derives from this; nothing nudges pixels.
-// Gap between the toolbar row and the sidebar's first row when the lights own the sidebar's top
-// (sidebar on the left).
+// The pane toolbar, the window's buttons and the sidebar's first row all sit on ONE row. On macOS it
+// is centred where position_traffic_lights put the lights; elsewhere it is the title bar's height.
+// Every top inset derives from this; nothing nudges pixels.
+// Gap between the toolbar row and the sidebar's first row when the window's buttons own the
+// sidebar's top.
 SIDEBAR_BELOW_TOOLBAR_GAP :: f32(8.0)
+TITLEBAR_H_WINDOWS :: f32(40.0)
+TITLEBAR_H_LINUX :: f32(46.0)
 
 toolbar_row_center_y :: proc() -> f32 {
+	switch g_chrome.kind {
+	case .Mac:
+	case .Windows: return TITLEBAR_H_WINDOWS * 0.5
+	case .Linux:   return TITLEBAR_H_LINUX * 0.5
+	}
 	return diri_os_titlebar_center_y()
 }
 
-// Height of the toolbar row inside the inset sheet: symmetric about the centre.
+// Height of the toolbar row inside the sheet: symmetric about the centre.
 toolbar_row_height :: proc(center_y: f32) -> f32 {
-	return max(32.0, (center_y - SHELL_INSET) * 2.0)
+	return max(32.0, (center_y - shell_inset()) * 2.0)
 }
 
-// Top of the sidebar's first row (Search). Right: the row shares the toolbar centre. Left: the traffic
-// lights own the toolbar row there, so Search starts one gap below it. side_t blends during the flip.
+// Top of the sidebar's first row (Search). Where the window's buttons own the toolbar row, Search
+// starts one gap below it; on the other side the row shares the toolbar centre. side_t blends
+// during the flip.
 sidebar_first_row_top :: proc(side_t, row_h: f32) -> f32 {
 	cy := toolbar_row_center_y()
-	left := SHELL_INSET + toolbar_row_height(cy) + SIDEBAR_BELOW_TOOLBAR_GAP
-	right := cy - row_h * 0.5
+	below := shell_inset() + toolbar_row_height(cy) + SIDEBAR_BELOW_TOOLBAR_GAP
+	beside := cy - row_h * 0.5
+	left := chrome_over_sidebar(.Left) ? below : beside
+	right := chrome_over_sidebar(.Right) ? below : beside
 	return left * (1.0 - side_t) + right * side_t
 }
 
-// Clamp a header's leading content x so the leftmost header never starts under the traffic lights.
-// Headers that already start right of the lights are unchanged.
+// Clamp a header's leading content x so the leftmost header never starts under the window's buttons.
+// Headers that already start right of them are unchanged.
 header_content_x :: proc(want_x: f32) -> f32 {
 	return max(want_x, traffic_lights_inset())
 }
 
-// Extra room the last split pane must leave at its right edge for the global header buttons.
-split_header_right_reserve :: proc(side: Sidebar_Side) -> f32 {
-	return side == .Right ? SIDEBAR_TOGGLE_RIGHT_RESERVE : 0
+// Extra room the last split pane must leave at its right edge for the global header buttons and the
+// window's own.
+split_header_right_reserve :: proc(side: Sidebar_Side, sheet: Rect = {}, width: f32 = 0) -> f32 {
+	own := side == .Right ? SIDEBAR_TOGGLE_RIGHT_RESERVE : 0
+	if width <= 0 do return own
+	return own + max(0, sheet.x + sheet.w - sheet_header_right(sheet, width))
 }
 
 @(test)
 test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // their buttons are tested below
 	inset := traffic_lights_inset()
 	testing.expect(t, inset >= 70.0, "headless fallback reserves the traffic lights")
 	// Right sidebar: the sheet starts at the window edge, so the header is pushed past the lights.
-	testing.expect_value(t, header_content_x(SHELL_INSET + 14.0), inset)
+	testing.expect_value(t, header_content_x(SHELL_INSET_MAC + 14.0), inset)
 	// Left sidebar: the header already starts far right of the lights and is unchanged.
 	testing.expect_value(t, header_content_x(300.0), f32(300.0))
 }
@@ -106,6 +303,7 @@ test_split_close_clears_right_sidebar_toggle :: proc(t: ^testing.T) {
 // lights own that row, so Search sits one fixed gap below it; Search -> New keeps its 2 pt step.
 @(test)
 test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // theirs is tested below
 	saved_tier, saved_zoom, saved_dark, saved_preset, saved_tint := g_app.size_tier, g_app.ui_zoom, g_app.dark_mode, g_app.theme_preset, g_app.tint_surfaces
 	defer {
 		g_app.size_tier, g_app.ui_zoom, g_app.dark_mode, g_app.theme_preset, g_app.tint_surfaces = saved_tier, saved_zoom, saved_dark, saved_preset, saved_tint
@@ -143,5 +341,81 @@ test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Both sidebar sides, open and closed, on every kind of window: nothing the app puts in the top row
+// lies under the window's buttons, and the sidebar's first row keeps clear of them too.
+@(test)
+test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
+	saved, zoom := g_chrome, g_app.ui_zoom
+	defer g_chrome, g_app.ui_zoom = saved, zoom
+	hits :: proc(a, b: Rect) -> bool { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+	W, H :: f32(1080), f32(720)
+	Case :: struct {
+		kind: Chrome_Style,
+		left: bool,
+	}
+	for cs in ([?]Case{{.Windows, false}, {.Linux, false}, {.Linux, true}}) {
+		for z in ([3]f32{0.85, 1.0, 1.25}) {
+			g_app.ui_zoom = z
+			g_chrome = chrome_default(cs.kind)
+			g_chrome.left = cs.left
+			btns, n := chrome_button_rects(W)
+			testing.expect_value(t, n, 3)
+			corner := cs.left ? btns[0].x : btns[n - 1].x + btns[n - 1].w
+			testing.expectf(t, abs(corner - (cs.left ? 0 : W)) < 0.01 && btns[0].y == 0, "%v: the last button reaches the window's corner", cs)
+			for side in Sidebar_Side {
+				for step in 0 ..= 10 {
+					open := f32(step) / 10
+					lay := compute_shell_layout(W, H, side, 244, open)
+					sheet := lay.sheet_r
+					cy := toolbar_row_center_y()
+					toggle := Rect{sheet.x + lay.sheet_hdr_x, cy - 14, 28, 28}
+					ws := Rect{side == .Right ? toggle.x - 34 : sheet_header_right(sheet, W) - 38, cy - 14, 28, 28}
+					crumb := Rect{header_content_x(side == .Right ? sheet.x + 14 : toggle.x + 34), cy - 9, 40, 18}
+					search := Rect{lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 30}
+					for b in btns[:n] {
+						testing.expectf(t, !hits(b, toggle), "%v zoom %v %v open %v: sidebar button %v under %v", cs, z, side, open, toggle, b)
+						testing.expectf(t, !hits(b, ws), "%v zoom %v %v open %v: header button %v under %v", cs, z, side, open, ws, b)
+						testing.expectf(t, !hits(b, crumb), "%v zoom %v %v open %v: title %v under %v", cs, z, side, open, crumb, b)
+						if open == 1 do testing.expectf(t, !hits(b, search), "%v zoom %v %v: Search %v under %v", cs, z, side, search, b)
+					}
+					testing.expectf(t, toggle.x >= 0 && toggle.x + toggle.w <= W, "%v %v open %v: sidebar button on screen", cs, side, open)
+					// A split's last pane: its close button steps aside too.
+					sp := Split_Tab{active = true, pane_count = 2}
+					split_reset_weights(&sp)
+					vis: Split_Visual_State
+					split_compute_pane_layout(&sp, &vis, sheet, toolbar_row_height(cy), 96, split_header_right_reserve(side, sheet, W))
+					for b in btns[:n] do testing.expectf(t, !hits(b, vis.pane_close_r[1]), "%v %v open %v: pane close %v under %v", cs, side, open, vis.pane_close_r[1], b)
+				}
+				// The peek card slides in below the buttons.
+				g_chrome.active = true
+				pk := compute_peek_card_rect(W, H, side, 244, 1)
+				for b in btns[:n] do testing.expectf(t, !hits(b, pk), "%v %v: peek card %v under %v", cs, side, pk, b)
+			}
+		}
+	}
+}
+
+// Windows keeps nothing for traffic lights: with the sidebar on the left its first row shares the
+// title bar, and closed, the sidebar button sits at the window's edge.
+@(test)
+test_chrome_no_room_for_traffic_lights_off_macos :: proc(t: ^testing.T) {
+	saved := g_chrome
+	defer g_chrome = saved
+	for kind in ([2]Chrome_Style{.Windows, .Linux}) {
+		g_chrome = chrome_default(kind)
+		closed := compute_shell_layout(1080, 720, .Left, 244, 0)
+		testing.expect_value(t, closed.sheet_r.x + closed.sheet_hdr_x, f32(12))
+		testing.expect_value(t, closed.sheet_r, Rect{0, 0, 1080, 720})
+		open := compute_shell_layout(1080, 720, .Left, 244, 1)
+		testing.expectf(t, open.sb_top_y < toolbar_row_height(toolbar_row_center_y()) * 0.5, "%v: Search starts in the title bar, not below it", kind)
+		right := compute_shell_layout(1080, 720, .Right, 244, 1)
+		testing.expectf(t, right.sb_top_y >= toolbar_row_height(toolbar_row_center_y()), "%v: Search starts below the window's buttons", kind)
+		// Full screen, or a desktop that frames the window itself: no buttons, no room kept.
+		g_chrome.count = 0
+		testing.expect_value(t, sheet_header_right(closed.sheet_r, 1080), f32(1080))
+		testing.expect_value(t, compute_shell_layout(1080, 720, .Right, 244, 1).sb_top_y, open.sb_top_y)
 	}
 }

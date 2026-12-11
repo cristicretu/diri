@@ -39,7 +39,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:thread"
 import "core:time"
 import rp "../rproto"
@@ -264,7 +264,7 @@ remote_fd_flags :: proc(fd: posix.FD, nonblock: bool) {
 
 // ── Process spawning (posix_spawn; closes every fd the child was not given) ──
 
-foreign import remote_libc "system:c"
+foreign import remote_libc { SYSTEM_LIB }
 
 @(default_calling_convention = "c")
 foreign remote_libc {
@@ -274,7 +274,9 @@ foreign remote_libc {
 	posix_spawnattr_init :: proc(attr: rawptr) -> c.int ---
 	posix_spawnattr_setflags :: proc(attr: rawptr, flags: c.short) -> c.int ---
 	posix_spawnattr_destroy :: proc(attr: rawptr) -> c.int ---
+	@(link_name = "dpx_shutdown" when ODIN_OS == .Windows else "shutdown")
 	shutdown :: proc(fd: c.int, how: c.int) -> c.int ---
+	@(link_name = "dpx_setsockopt_c" when ODIN_OS == .Windows else "setsockopt")
 	setsockopt :: proc(fd: c.int, level, name: c.int, val: rawptr, len: u32) -> c.int ---
 }
 
@@ -329,7 +331,7 @@ remote_spawn_proc :: proc(argv: []string) -> (pid: posix.pid_t, io_fd: posix.FD,
 }
 
 remote_ssh_argv :: proc(target, script: string) -> []string {
-	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : "/usr/bin/ssh"
+	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : SSH_BIN
 	out := make([]string, 13, context.temp_allocator)
 	out[0] = ssh
 	out[1] = "-T"

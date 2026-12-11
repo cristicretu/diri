@@ -193,7 +193,7 @@ wl_herdr_add_panes :: proc(p: ^Wl_Plan, ws_name: string, panes: json.Object) {
 		o, ok := panes[k].(json.Object)
 		if !ok do continue
 		cwd := json_obj_str(o, "cwd", "")
-		if len(cwd) == 0 || cwd[0] != '/' do continue
+		if len(cwd) == 0 || !path_abs(cwd) do continue
 		hp := Wl_Herdr_Pane{workspace = strings.clone(ws_name), cwd = strings.clone(cwd), label = strings.clone(json_obj_str(o, "label", ""))}
 		agent := wl_herdr_agent_kind(json_obj_str(o, "agent_name", ""))
 		if len(agent) == 0 do agent = wl_herdr_agent_kind(json_obj_str(o, "managed_agent_kind", ""))

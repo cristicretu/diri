@@ -16,7 +16,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 
 OPEN_LINK_MAX :: 4096

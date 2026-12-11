@@ -4,7 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 
 // `diri-odin --render-welcome OUT`: headless PNGs of the first run, through the real app_frame.
@@ -117,6 +117,7 @@ wl_render_main :: proc(out: string) -> int {
 	wl_r_settle()
 
 	for s in Wl_Section {
+		if !wl_section_here(s) do continue
 		wl_set_section(s)
 		wl_r_settle()
 		sc := wl_scene_for(s)

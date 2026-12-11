@@ -4,7 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 
 // Rules in live_turns.odin. Frames are the shapes recorded from Claude Code 2.1.341; whole

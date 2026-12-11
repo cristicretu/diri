@@ -83,6 +83,11 @@ updater_sync :: proc(u: ^Updater_State) {
 // Returns where the button is ({} while there is none).
 update_row_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, live: bool) -> Rect {
 	u := &app.updater
+	when !HAS_UPDATES {
+		vbuf: [64]u8
+		draw_text_ellipsized(dl, updater_display_version(u, vbuf[:]), r.x, r, r.w, 13.0, th.text_secondary)
+		return {}
+	}
 	row := updater_row(u, app.locale, app.elapsed_sec, g_un.phase == .Restarting)
 	if row.wake > 0 do diri_os_request_render_after(f64(row.wake) * 1000 + 4)
 	if row.tell do diri_os_announce(fmt.ctprintf("%s", row.label))

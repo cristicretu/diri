@@ -334,7 +334,7 @@ discover_work :: proc "c" (p: rawptr) {
 	for inc in includes {
 		p := inc
 		if strings.has_prefix(p, "~/") do p = strings.concatenate({j.home, p[1:]}, context.temp_allocator)
-		if len(p) > 0 && p[0] != '/' do p = strings.concatenate({j.home, "/.ssh/", p}, context.temp_allocator)
+		if len(p) > 0 && !path_abs(p) do p = strings.concatenate({j.home, "/.ssh/", p}, context.temp_allocator)
 		// One level of `Include dir/*`: read every file in the directory.
 		if strings.has_suffix(p, "/*") {
 			dir := p[:len(p) - 2]

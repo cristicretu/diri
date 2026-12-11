@@ -174,6 +174,7 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		draw_text_ellipsized(dl, notify_str(loc, txt), px, Rect{px, y + 7, tw, 20}, tw, 12.5, th.text_secondary, .Regular)
 		y += 48
 	}
+	when !HAS_SOUNDS do return
 	draw_rect(dl, Rect{px, y - 13, pw, 1}, th.border)
 
 	// One sound per event.

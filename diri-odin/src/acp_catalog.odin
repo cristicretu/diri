@@ -101,11 +101,18 @@ acp_search_dirs :: proc(allocator := context.temp_allocator) -> []string {
 		#reverse for n in names do append(&out, fmt.aprintf("%s/%s/bin", root, n, allocator = allocator))
 	}
 	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, ":") {
+		for seg in strings.split_iterator(&path_env, PATH_SEP) {
 			if len(seg) > 0 do append(&out, strings.clone(seg, allocator))
 		}
 	}
 	return out[:]
+}
+
+@(private = "file")
+acp_exec_file :: proc(dir, bin: string) -> string {
+	when ODIN_OS == .Windows do return bin_in_dir(dir, bin)
+	p := fmt.tprintf("%s/%s", dir, bin)
+	return acp_is_exec_file(p) ? p : ""
 }
 
 @(private = "file")
@@ -126,13 +133,11 @@ acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := 
 		}
 		if !ODIN_TEST && g_acp_search_dirs_override == nil {
 			for rel in m.dirs {
-				p := fmt.tprintf("%s/%s/%s", home, rel, bin)
-				if acp_is_exec_file(p) do return strings.clone(p, allocator)
+				if p := acp_exec_file(fmt.tprintf("%s/%s", home, rel), bin); len(p) > 0 do return strings.clone(p, allocator)
 			}
 		}
 		for d in dirs {
-			p := fmt.tprintf("%s/%s", d, bin)
-			if acp_is_exec_file(p) do return strings.clone(p, allocator)
+			if p := acp_exec_file(d, bin); len(p) > 0 do return strings.clone(p, allocator)
 		}
 	}
 	return ""
@@ -168,10 +173,8 @@ acp_append_argv :: proc(argv: ^[dynamic]cstring, model_id: string, allocator := 
 		append(argv, strings.clone_to_cstring(m.bins[0], allocator))
 	} else {
 		dir := bin[:strings.last_index_byte(bin, '/')]
-		home := os.get_env("HOME", context.temp_allocator)
-		path := os.get_env("PATH", context.temp_allocator)
 		append(argv, cstring("/usr/bin/env"))
-		append(argv, strings.clone_to_cstring(fmt.tprintf("PATH=%s:%s/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:%s", dir, home, path), allocator))
+		append(argv, strings.clone_to_cstring(path_env_for(dir), allocator))
 		append(argv, strings.clone_to_cstring(bin, allocator))
 	}
 	for a in m.args do append(argv, strings.clone_to_cstring(a, allocator))
@@ -207,6 +210,7 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 
 	argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
 	acp_append_argv(&argv, "acp:gemini-cli")
+	if !testing.expect(t, len(argv) == 4, "env, PATH, the program and its flag") do return
 	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
 	testing.expect(t, strings.has_prefix(string(argv[1]), fmt.tprintf("PATH=%s:", dir)), "own dir first on PATH")
 	testing.expect_value(t, string(argv[2]), fmt.tprintf("%s/gemini", dir))

@@ -449,7 +449,7 @@ approval_rule_words :: proc(r: Approval_Rule, allocator := context.temp_allocato
 approval_path_inside :: proc(path, root: string) -> bool {
 	if len(root) == 0 do return false
 	if len(path) == 0 do return false
-	if path[0] != '/' do return !strings.contains(path, "..") // relative paths resolve inside the work tree
+	if !path_abs(path) do return !strings.contains(path, "..") // relative paths resolve inside the work tree
 	r := strings.trim_right(root, "/")
 	return path == r || strings.has_prefix(path, fmt.tprintf("%s/", r))
 }

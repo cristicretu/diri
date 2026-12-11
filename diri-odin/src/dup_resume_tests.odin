@@ -7,8 +7,8 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
-import "core:sys/darwin"
-import "core:sys/posix"
+import "../sysport/darwin"
+import "../sysport/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -159,7 +159,7 @@ test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
 	pidf := fmt.tprintf("%s/pids", dir)
 	os.remove(pidf)
 	// A copy of bash, signed again because macOS kills a copied system program. It is orphaned, so nothing but its name ties it to this app.
-	cmd := fmt.tprintf(`cp /bin/bash '%s' && codesign -f -s - '%s' && ('%s' -c '/bin/sh -c "while :; do sleep 1; done" claude --resume %s & echo $$ $! > "%s"; wait' </dev/null >/dev/null 2>&1 &)`, fake, fake, fake, id, pidf)
+	cmd := fmt.tprintf(`cp /bin/bash '%s' && %s && ('%s' -c '/bin/sh -c "while :; do sleep 1; done" claude --resume %s & echo $$ $! > "%s"; wait' </dev/null >/dev/null 2>&1 &)`, fake, ODIN_OS == .Darwin ? fmt.tprintf("codesign -f -s - '%s'", fake) : "true", fake, id, pidf)
 	argv := []cstring{"/bin/sh", "-c", strings.clone_to_cstring(cmd, context.temp_allocator), nil}
 	sh, so, se: i32
 	testing.expect(t, diri_proc_spawn_argv(raw_data(argv), nil, &sh, &so, &se) == 0)

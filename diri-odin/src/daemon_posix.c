@@ -1,8 +1,17 @@
-#include <notify.h>
-#include <errno.h>
-#include <fcntl.h>
+#ifdef __APPLE__
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <notify.h>
+#include <util.h>
+#else
+#define _GNU_SOURCE
+#include <elf.h>
+#include <link.h>
+#include <pty.h>
+#include <sys/syscall.h>
+#endif
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -21,7 +30,6 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
-#include <util.h>
 
 static struct termios g_saved_termios;
 static bool g_raw_active = false;
@@ -43,10 +51,19 @@ int32_t diri_posix_mkdir_0700(const char *path) {
 
 int32_t diri_exe_path(char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
+#ifdef __APPLE__
     uint32_t size = (uint32_t)cap;
     if (_NSGetExecutablePath(out_buf, &size) != 0) {
         return 0;
     }
+#else
+    ssize_t got = readlink("/proc/self/exe", out_buf, (size_t)cap - 1);
+    if (got <= 0) return 0;
+    out_buf[got] = 0;
+    // A build replaced by an update while this one runs: the path still names the new file.
+    char *gone = strstr(out_buf, " (deleted)");
+    if (gone && !gone[10]) *gone = 0;
+#endif
     char resolved[4096];
     if (realpath(out_buf, resolved) != NULL) {
         size_t n = strlen(resolved);
@@ -61,8 +78,10 @@ int32_t diri_exe_path(char *out_buf, int32_t cap) {
 static void set_nonblock_nosigpipe(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE // elsewhere the process ignores SIGPIPE
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
@@ -328,6 +347,9 @@ static pid_t fork_for_exec(void) {
 // by the child for its whole life, and a pipe or PTY then never reports EOF to its reader.
 // The old loop stopped at fd 63, so anything above that leaked into every agent.
 static void close_inherited_fds(void) {
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3, ~0U, 0) == 0) return;
+#endif
     int top = getdtablesize();
     if (top < 64) top = 64;
     if (top > 65536) top = 65536;
@@ -595,10 +617,10 @@ int32_t diri_term_raw_enter(void) {
     if (!isatty(STDIN_FILENO)) return -1;
     if (tcgetattr(STDIN_FILENO, &g_saved_termios) != 0) return -1;
     struct termios raw = g_saved_termios;
-    raw.c_iflag &= ~(unsigned long)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
-    raw.c_oflag &= ~(unsigned long)(OPOST);
-    raw.c_cflag |= (unsigned long)(CS8);
-    raw.c_lflag &= ~(unsigned long)(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag &= ~(tcflag_t)(OPOST);
+    raw.c_cflag |= (tcflag_t)(CS8);
+    raw.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
     raw.c_cc[VMIN] = 0;
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) return -1;
@@ -711,6 +733,7 @@ int32_t diri_pty_fg_process_name(int32_t master_fd, char *out_buf, int32_t cap) 
     if (fg <= 0) return 0;
     char name[256];
     memset(name, 0, sizeof(name));
+#ifdef __APPLE__
     int n = proc_name((int)fg, name, (uint32_t)sizeof(name));
     if (n <= 0) return 0;
     // Also check full executable path when process name is a generic runtime like node/python/bun
@@ -723,6 +746,16 @@ int32_t diri_pty_fg_process_name(int32_t master_fd, char *out_buf, int32_t cap) 
             }
         }
     }
+#else
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)fg);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, name, sizeof(name) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    if (name[n - 1] == '\n') name[n - 1] = 0;
+#endif
     size_t len = strlen(name);
     if ((int32_t)len >= cap) len = (size_t)(cap - 1);
     memcpy(out_buf, name, len);
@@ -751,6 +784,7 @@ void diri_local_time(int32_t *out) {
 
 // ── Daemon upgrade handoff (daemon_handoff.odin) ─────────────────────────────
 
+#ifdef __APPLE__
 #include <mach-o/loader.h>
 
 // fork() runs libnotify's handler in the child. If another thread was inside libnotify's one-time
@@ -784,6 +818,35 @@ int32_t diri_build_uuid(char *out, int32_t cap) {
     }
     return 0;
 }
+#else
+// The GNU build id of the running executable as hex, cut to 32 characters. The linker derives it
+// from the contents (-Wl,--build-id), so it identifies a build like LC_UUID does on macOS.
+static int build_id_seen(struct dl_phdr_info *info, size_t size, void *ctx) {
+    (void)size;
+    char *out = ctx;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type != PT_NOTE) continue;
+        const char *p = (const char *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr), *end = p + info->dlpi_phdr[i].p_memsz;
+        while (p + sizeof(ElfW(Nhdr)) < end) {
+            const ElfW(Nhdr) *n = (const ElfW(Nhdr) *)(const void *)p;
+            const char *name = p + sizeof(*n);
+            const uint8_t *id = (const uint8_t *)name + ((n->n_namesz + 3u) & ~3u);
+            if (n->n_type == NT_GNU_BUILD_ID && n->n_namesz == 4 && memcmp(name, "GNU", 4) == 0 && n->n_descsz >= 16) {
+                for (int k = 0; k < 16; k++) snprintf(out + k * 2, 3, "%02x", id[k]);
+                return 1;
+            }
+            p = (const char *)id + ((n->n_descsz + 3u) & ~3u);
+        }
+    }
+    return 1; // the first object is the executable
+}
+int32_t diri_build_uuid(char *out, int32_t cap) {
+    if (!out || cap < 33) return 0;
+    out[0] = 0;
+    dl_iterate_phdr(build_id_seen, out);
+    return (int32_t)strlen(out);
+}
+#endif
 
 // on != 0 sets FD_CLOEXEC, 0 clears it (so the descriptor survives the upgrade exec).
 int32_t diri_fd_set_cloexec(int32_t fd, int32_t on) {
@@ -893,9 +956,14 @@ static const char *dlife_sig_text(int sig) {
     case SIGTRAP: return "signal 5 (SIGTRAP), crashed (panic or assertion)";
     case SIGABRT: return "signal 6 (SIGABRT), crashed (abort)";
     case SIGFPE:  return "signal 8 (SIGFPE), crashed";
+#ifdef __APPLE__
     case SIGBUS:  return "signal 10 (SIGBUS), crashed";
-    case SIGSEGV: return "signal 11 (SIGSEGV), crashed";
     case SIGSYS:  return "signal 12 (SIGSYS), crashed";
+#else
+    case SIGBUS:  return "signal 7 (SIGBUS), crashed";
+    case SIGSYS:  return "signal 31 (SIGSYS), crashed";
+#endif
+    case SIGSEGV: return "signal 11 (SIGSEGV), crashed";
     case SIGXCPU: return "signal 24 (SIGXCPU, CPU limit)";
     case SIGXFSZ: return "signal 25 (SIGXFSZ, file size limit)";
     default:      return "signal";

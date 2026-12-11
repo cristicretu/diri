@@ -1,0 +1,223 @@
+// The Windows window's pixels: Direct3D 11, one instanced draw a frame. Without a graphics driver
+// (a virtual machine, a remote session) Windows draws it in software.
+
+#include "win_io.h"
+#include "plat.h"
+
+#include <d3d11_1.h>
+#include <dxgi1_3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "quad_vs.h" // build_windows.ps1 makes them from quad.shader: g_vs_main, g_ps_main
+#include "quad_ps.h"
+
+static ID3D11Device *g_dev;
+static ID3D11DeviceContext *g_ctx;
+static IDXGISwapChain2 *g_chain;
+static ID3D11RenderTargetView *g_rtv;
+static ID3D11Buffer *g_vbo, *g_cb;
+static ID3D11Texture2D *g_tex[2], *g_off, *g_off_read;
+static ID3D11ShaderResourceView *g_srv[2];
+static HWND g_hwnd;
+static int32_t g_w, g_h, g_off_w, g_off_h;
+static HANDLE g_ready;
+extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't held back by the screen
+
+template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
+
+static bool device_make(void) {
+    static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    HRESULT r = E_FAIL;
+    for (int i = 0; i < 2 && FAILED(r); i++)
+        r = D3D11CreateDevice(NULL, i ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED, levels, 3, D3D11_SDK_VERSION, &g_dev, NULL, &g_ctx);
+    if (FAILED(r)) return false;
+
+    ID3D11VertexShader *vs = NULL;
+    ID3D11PixelShader *ps = NULL;
+    ID3D11InputLayout *lay = NULL;
+    D3D11_INPUT_ELEMENT_DESC in[7];
+    for (UINT i = 0; i < 7; i++) in[i] = {"TEXCOORD", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
+    if (FAILED(g_dev->CreateVertexShader(g_vs_main, sizeof g_vs_main, NULL, &vs)) || FAILED(g_dev->CreatePixelShader(g_ps_main, sizeof g_ps_main, NULL, &ps)) ||
+        FAILED(g_dev->CreateInputLayout(in, 7, g_vs_main, sizeof g_vs_main, &lay))) return false;
+
+    D3D11_BUFFER_DESC b = {};
+    b.Usage = D3D11_USAGE_DYNAMIC;
+    b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    b.ByteWidth = sizeof(DiriQuad) * PLAT_MAX_QUADS;
+    b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    g_dev->CreateBuffer(&b, NULL, &g_vbo);
+    b.ByteWidth = 16;
+    b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    g_dev->CreateBuffer(&b, NULL, &g_cb);
+
+    for (int i = 0; i < 2; i++) {
+        D3D11_TEXTURE2D_DESC t = {};
+        t.Width = t.Height = PLAT_ATLAS;
+        t.MipLevels = t.ArraySize = 1;
+        t.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+        t.SampleDesc.Count = 1;
+        t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dev->CreateTexture2D(&t, NULL, &g_tex[i])) || FAILED(g_dev->CreateShaderResourceView(g_tex[i], NULL, &g_srv[i]))) return false;
+        D3D11_SAMPLER_DESC s = {};
+        s.Filter = i ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
+        s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        s.MaxLOD = D3D11_FLOAT32_MAX;
+        ID3D11SamplerState *ss = NULL;
+        g_dev->CreateSamplerState(&s, &ss);
+        g_ctx->PSSetSamplers((UINT)i, 1, &ss);
+        drop(ss);
+    }
+
+    D3D11_BLEND_DESC bl = {};
+    bl.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    ID3D11BlendState *bs = NULL;
+    g_dev->CreateBlendState(&bl, &bs);
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    ID3D11RasterizerState *rs = NULL;
+    g_dev->CreateRasterizerState(&rd, &rs);
+
+    UINT stride = sizeof(DiriQuad), off = 0;
+    g_ctx->IASetInputLayout(lay);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_ctx->IASetVertexBuffers(0, 1, &g_vbo, &stride, &off);
+    g_ctx->VSSetShader(vs, NULL, 0);
+    g_ctx->PSSetShader(ps, NULL, 0);
+    g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
+    g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
+    g_ctx->PSSetShaderResources(0, 2, g_srv);
+    g_ctx->OMSetBlendState(bs, NULL, 0xFFFFFFFF);
+    g_ctx->RSSetState(rs);
+    drop(vs); drop(ps); drop(lay); drop(bs); drop(rs);
+    return true;
+}
+
+static void device_drop(void) {
+    if (g_ctx) g_ctx->ClearState();
+    drop(g_rtv); drop(g_chain); drop(g_vbo); drop(g_cb); drop(g_off); drop(g_off_read);
+    for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
+    drop(g_ctx); drop(g_dev);
+    if (g_ready) { CloseHandle(g_ready); g_ready = NULL; }
+    g_w = g_h = g_off_w = g_off_h = 0;
+}
+
+extern "C" bool gfx_init(void) { return g_dev || device_make(); }
+
+static bool chain_make(void) {
+    IDXGIDevice *d = NULL;
+    IDXGIAdapter *a = NULL;
+    IDXGIFactory2 *f = NULL;
+    IDXGISwapChain1 *c = NULL;
+    RECT r;
+    GetClientRect(g_hwnd, &r);
+    DXGI_SWAP_CHAIN_DESC1 s = {};
+    s.Width = (UINT)(r.right > 0 ? r.right : 1);
+    s.Height = (UINT)(r.bottom > 0 ? r.bottom : 1);
+    s.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    s.SampleDesc.Count = 1;
+    s.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    s.BufferCount = 2;
+    s.Scaling = DXGI_SCALING_NONE;
+    s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    s.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    s.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    bool ok = SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&d)) && SUCCEEDED(d->GetAdapter(&a)) && SUCCEEDED(a->GetParent(__uuidof(IDXGIFactory2), (void **)&f)) &&
+        SUCCEEDED(f->CreateSwapChainForHwnd(g_dev, g_hwnd, &s, NULL, NULL, &c)) && SUCCEEDED(c->QueryInterface(__uuidof(IDXGISwapChain2), (void **)&g_chain));
+    if (ok) {
+        f->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+        g_chain->SetMaximumFrameLatency(1); // a key's letter is on the next refresh, not the one after
+        g_ready = g_chain->GetFrameLatencyWaitableObject();
+        g_w = (int32_t)s.Width;
+        g_h = (int32_t)s.Height;
+    }
+    drop(c); drop(f); drop(a); drop(d);
+    return ok;
+}
+
+extern "C" bool gfx_attach(void *window) { g_hwnd = *(HWND *)window; return chain_make(); }
+
+extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
+    if (!g_ctx || !g_tex[tex]) return;
+    void *zero = px ? NULL : calloc((size_t)w * (size_t)h, tex ? 4 : 1);
+    D3D11_BOX b = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
+    g_ctx->UpdateSubresource(g_tex[tex], 0, &b, px ? px : zero, (UINT)(w * (tex ? 4 : 1)), 0);
+    free(zero);
+}
+
+static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+    D3D11_VIEWPORT v = {0, 0, (float)pw, (float)ph, 0, 1};
+    g_ctx->OMSetRenderTargets(1, &to, NULL);
+    g_ctx->RSSetViewports(1, &v);
+    g_ctx->ClearRenderTargetView(to, bg);
+    if (n <= 0) return;
+    if (n > PLAT_MAX_QUADS) n = PLAT_MAX_QUADS;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    float u[4] = {lw, lh, scale, 0};
+    memcpy(m.pData, u, sizeof u);
+    g_ctx->Unmap(g_cb, 0);
+    if (FAILED(g_ctx->Map(g_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    memcpy(m.pData, q, sizeof(DiriQuad) * (size_t)n);
+    g_ctx->Unmap(g_vbo, 0);
+    g_ctx->DrawInstanced(4, (UINT)n, 0, 0);
+}
+
+extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+    if (!g_chain) return;
+    if (g_ready) WaitForSingleObjectEx(g_ready, 100, FALSE);
+    if (pw != g_w || ph != g_h) {
+        g_ctx->OMSetRenderTargets(0, NULL, NULL);
+        drop(g_rtv);
+        g_chain->ResizeBuffers(0, (UINT)pw, (UINT)ph, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+        g_w = pw;
+        g_h = ph;
+    }
+    if (!g_rtv) {
+        ID3D11Texture2D *back = NULL;
+        if (SUCCEEDED(g_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) g_dev->CreateRenderTargetView(back, NULL, &g_rtv);
+        drop(back);
+        if (!g_rtv) return;
+    }
+    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph);
+    HRESULT r = g_chain->Present(1, 0);
+    g_gfx_min_frame_ms = r == DXGI_STATUS_OCCLUDED ? 200 : 0;
+    if (r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET) { // the driver was updated, or the card went away
+        device_drop();
+        if (device_make() && chain_make()) plat_gfx_lost();
+    }
+}
+
+extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba) {
+    if (!g_dev) return false;
+    if (pw != g_off_w || ph != g_off_h) {
+        drop(g_off); drop(g_off_read);
+        D3D11_TEXTURE2D_DESC t = {};
+        t.Width = (UINT)pw;
+        t.Height = (UINT)ph;
+        t.MipLevels = t.ArraySize = 1;
+        t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        t.SampleDesc.Count = 1;
+        t.BindFlags = D3D11_BIND_RENDER_TARGET;
+        g_dev->CreateTexture2D(&t, NULL, &g_off);
+        t.BindFlags = 0;
+        t.Usage = D3D11_USAGE_STAGING;
+        t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dev->CreateTexture2D(&t, NULL, &g_off_read);
+        g_off_w = pw;
+        g_off_h = ph;
+    }
+    ID3D11RenderTargetView *rtv = NULL;
+    if (!g_off || !g_off_read || FAILED(g_dev->CreateRenderTargetView(g_off, NULL, &rtv))) return false;
+    draw(rtv, q, n, lw, lh, scale, bg, pw, ph);
+    drop(rtv);
+    g_ctx->CopyResource(g_off_read, g_off);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_ctx->Map(g_off_read, 0, D3D11_MAP_READ, 0, &m))) return false;
+    for (int32_t y = 0; y < ph; y++) memcpy(rgba + (size_t)y * (size_t)pw * 4, (uint8_t *)m.pData + (size_t)y * m.RowPitch, (size_t)pw * 4);
+    g_ctx->Unmap(g_off_read, 0);
+    return true;
+}

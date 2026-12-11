@@ -150,7 +150,7 @@ parse_git_owner_repo :: proc(git_config: string) -> (name: string, ok: bool) {
 
 // Derive clean display name from project directory (prefers `.git/config` owner/repo, falls back to folder name)
 resolve_project_display_name :: proc(cwd: string, out_buf: []u8) -> int {
-	trimmed := strings.trim_right(cwd, "/")
+	trimmed := strings.trim_right(path_own(cwd), "/")
 	if len(trimmed) == 0 do return 0
 
 	// Try reading `<cwd>/.git/config` for crisp `owner/repo` matching T3 Code!
@@ -264,8 +264,8 @@ parse_worktree_gitdir :: proc(content: string) -> (parent_repo: string, ok: bool
 
 // Roll up git worktrees, `.worktrees/*` dirs, deleted sibling worktrees, and subdirs to their canonical parent repo root!
 resolve_canonical_repo_root :: proc(cwd: string) -> string {
-	trimmed := strings.trim_right(cwd, "/")
-	if len(trimmed) < 2 || trimmed[0] != '/' do return trimmed
+	trimmed := strings.trim_right(path_own(cwd), "/")
+	if len(trimmed) < 2 || !path_abs(trimmed) do return trimmed
 
 	// Handle `.../.worktrees/<name>` immediately
 	if wt_idx := strings.index(trimmed, "/.worktrees/"); wt_idx > 0 {
@@ -311,15 +311,15 @@ resolve_canonical_repo_root :: proc(cwd: string) -> string {
 }
 
 find_or_add_project :: proc(res: ^Discovery_Result, cwd: string) -> ^Discovered_Project {
-	trimmed := strings.trim_right(cwd, "/")
-	if len(trimmed) < 2 || trimmed[0] != '/' do return nil
+	trimmed := strings.trim_right(path_own(cwd), "/")
+	if len(trimmed) < 2 || !path_abs(trimmed) do return nil
 	// Skip ephemeral temp paths
 	if strings.has_prefix(trimmed, "/tmp") || strings.has_prefix(trimmed, "/private/tmp") || strings.has_prefix(trimmed, "/var/folders") {
 		return nil
 	}
 
 	canon := resolve_canonical_repo_root(trimmed)
-	if len(canon) < 2 || canon[0] != '/' do return nil
+	if len(canon) < 2 || !path_abs(canon) do return nil
 
 	for i in 0 ..< res.project_count {
 		if project_path(&res.projects[i]) == canon {
@@ -523,14 +523,11 @@ check_binary_installed :: proc(bin: string, home: string) -> bool {
 		fmt.tprintf("%s/.cargo/bin", home),
 	}
 	for dir in dirs {
-		p := fmt.tprintf("%s/%s", dir, bin)
-		if os.exists(p) do return true
+		if len(bin_in_dir(dir, bin)) > 0 do return true
 	}
 	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, ":") {
-			if len(seg) == 0 do continue
-			p := fmt.tprintf("%s/%s", seg, bin)
-			if os.exists(p) do return true
+		for seg in strings.split_iterator(&path_env, PATH_SEP) {
+			if len(bin_in_dir(seg, bin)) > 0 do return true
 		}
 	}
 	return false

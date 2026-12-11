@@ -351,7 +351,7 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 	h := pad + 24 + 10 + bh + eh + 22 + 32 + pad
 	sr := Rect{sheet.x + (sheet.w - sw) * 0.5, sheet.y + max(40, (sheet.h - h) * 0.4), sw, h}
 	l.d1_sheet_r = sr
-	draw_rect(dl, sheet, th.backdrop, 14)
+	draw_rect(dl, sheet, th.backdrop, chrome_mac() ? 14 : 0)
 	draw_surface(dl, sr, 5, 16.0, th, 3)
 	old := clip_push(dl, sr)
 	defer dl.clip = old

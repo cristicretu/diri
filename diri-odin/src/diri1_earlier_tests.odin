@@ -36,7 +36,7 @@ DE_MARKER :: `{"version":1,"prefs":true,"layout":true,"window":true,"titles":{"r
 
 @(test)
 test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("/private/tmp/d1e-%d", os.get_pid())
+	dir := fmt.tprintf(TEST_TMP + "/d1e-%d", os.get_pid())
 	_ = os.remove_all(dir)
 	defer os.remove_all(dir)
 	one, odin := fmt.tprintf("%s/one", dir), fmt.tprintf("%s/odin", dir)
@@ -126,7 +126,7 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 
 @(test)
 test_d1_session_on_an_unusable_host_says_so :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("/private/tmp/d1h-%d", os.get_pid())
+	dir := fmt.tprintf(TEST_TMP + "/d1h-%d", os.get_pid())
 	_ = os.remove_all(dir)
 	defer os.remove_all(dir)
 	de_write(fmt.tprintf("%s/hosts.json", dir), `{"hosts":[{"id":"h1","name":"box","ssh":"-oProxyCommand=x box"}]}`)
@@ -153,9 +153,9 @@ test_d1_session_on_an_unusable_host_says_so :: proc(t: ^testing.T) {
 		testing.expect(t, !remote_agent_is(r), "no connection is tried")
 		l, project, ok := d1_launch_from_meta(dterm_row_meta(a, r))
 		testing.expect(t, ok, "the launch is recorded")
-		p, use := d1_launch_plan(r.term_agent, string(r.term_resume_buf[:r.term_resume_len]), "/w/app", project, &l, "/private/tmp", "/bin/zsh")
+		p, use := d1_launch_plan(r.term_agent, string(r.term_resume_buf[:r.term_resume_len]), "/w/app", project, &l, TEST_TMP, "/bin/zsh")
 		testing.expect(t, use && !p.runs && p.agent == .Shell, "a shell, not the agent")
-		testing.expect_value(t, p.cwd, "/private/tmp")
+		testing.expect_value(t, p.cwd, TEST_TMP)
 		testing.expectf(t, strings.contains(p.note, "Diri can't connect to its address: "), "%s", p.note)
 		claude := r.term_agent == .Claude
 		testing.expect_value(t, strings.contains(p.note, "-oProxyCommand=x box"), claude)

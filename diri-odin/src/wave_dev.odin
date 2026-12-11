@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 
 // The wave on its own, away from the person's Diri: made-up projects and chats for the headless
 // renderer (wave_render.odin) and for "Diri Wave Dev.app" (scripts/wave_dev_app.sh).

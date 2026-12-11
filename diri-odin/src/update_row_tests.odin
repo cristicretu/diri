@@ -1,3 +1,4 @@
+#+build darwin
 package diri
 
 import "base:runtime"
@@ -8,7 +9,7 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 
-foreign import update_test_lib "platform_macos.a"
+foreign import update_test_lib { PLATFORM_LIB }
 @(private = "file", default_calling_convention = "c")
 foreign update_test_lib {
 	diri_os_updater_menu_check :: proc() --- // what the app menu calls

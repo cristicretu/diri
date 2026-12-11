@@ -745,7 +745,7 @@ search_bg_resume_work :: proc "c" (_: rawptr) {
 		g_search.resume_msgs = search_db_session_prompts(g_search.reader, hit_key(h))
 	}
 	g_search.resume_cwd = strings.clone(cwd)
-	if len(cwd) > 1 && cwd[0] == '/' {
+	if len(cwd) > 1 && path_abs(cwd) {
 		root := resolve_canonical_repo_root(cwd)
 		name_buf: [96]u8
 		nn := resolve_project_display_name(root, name_buf[:])

@@ -4,7 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:testing"
 import "core:time"
 
@@ -190,9 +190,9 @@ test_cua_trace_append_rotates_and_is_owner_only :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(old))
 	st: posix.stat_t
 	_ = posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st)
-	testing.expect_value(t, transmute(u16)st.st_mode & 0o777, u16(0o600))
+	testing.expect_value(t, posix.mode_number(st.st_mode) & 0o777, u32(0o600))
 	_ = posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st)
-	testing.expect_value(t, transmute(u16)st.st_mode & 0o777, u16(0o700))
+	testing.expect_value(t, posix.mode_number(st.st_mode) & 0o777, u32(0o700))
 	testing.expect_value(t, cua_trace_prune(dir, today, CUA_TRACE_KEEP_DAYS, 4, now), i64(0)) // today's file alone is over a 4-byte cap: kept, no room left
 	testing.expect(t, os.exists(path))
 }

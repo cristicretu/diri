@@ -21,8 +21,8 @@ import "core:time"
 // is reused until the source changes or it is three days old. The main thread only scans a small
 // table and uploads the PNG to the image atlas once. Local files only: no network fetches.
 
-when ODIN_OS == .Darwin {
-	foreign import project_icon_lib "platform_macos.a"
+when NATIVE_PLATFORM {
+	foreign import project_icon_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign project_icon_lib {
 		diri_os_image_file_size   :: proc(path: cstring, out_w, out_h: ^i32) -> i32 ---
@@ -454,7 +454,7 @@ project_icon_candidates :: proc(root: string) -> []Project_Icon_Candidate {
 	}
 	by_score :: proc(a, b: Project_Icon_Candidate) -> bool {return a.score > b.score}
 	slice.sort_by(cands[:], by_score)
-	when ODIN_OS == .Darwin {
+	when NATIVE_PLATFORM {
 		for i in 0 ..< min(len(cands), PROJECT_ICON_PROBE) {
 			c := &cands[i]
 			if c.data != nil do continue
@@ -525,7 +525,7 @@ project_icon_resolve :: proc(root, cache_dir: string, now_unix: i64) -> Project_
 	for c, i in cands {
 		if i >= 4 do break
 		ok: bool
-		when ODIN_OS == .Darwin {
+		when NATIVE_PLATFORM { // .svg only on macOS so far
 			if c.data != nil {
 				ok = diri_os_icon_bytes_to_png(raw_data(c.data), i32(len(c.data)), cpng) == 1
 			} else {

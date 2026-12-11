@@ -449,6 +449,7 @@ draw_composer_voice :: proc(
 	g_cvoice.cancel_r = {}
 	g_cvoice.done_r = {}
 
+	when !HAS_VOICE do return left
 	// Idle mic: same ghost treatment, size and colour as the composer's "+" button.
 	if e < 0.999 {
 		mic_r := Rect{right_x - 6.0 - btn_h, by, btn_h, btn_h}
