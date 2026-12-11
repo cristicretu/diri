@@ -1,0 +1,41 @@
+/* The home page’s hero at share size. Colours, rows, loader, steps and phone come from /style.css;
+   this file only places them. Sizes are the Mac app’s own, doubled, so they can be read in a chat. */
+html, body { width: 1200px; height: 630px; overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 1200px; height: 630px; }
+h1 { position: absolute; left: 60px; top: 56px; font-size: 95px; line-height: 1; letter-spacing: -.05em; font-weight: 600; white-space: nowrap; }
+
+.window { position: absolute; left: 64px; top: 326px; width: 1072px; height: 680px; border-radius: 24px; background: var(--bg); box-shadow: 0 0 0 1px var(--line-strong); }
+.lights { position: absolute; left: 28px; top: 22px; display: flex; gap: 13px; }
+.lights i { width: 20px; height: 20px; border-radius: 50%; background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.window .rows { position: absolute; left: 16px; top: 60px; width: 576px; margin: 0; gap: 2px; zoom: 1; }
+.window .row { height: 70px; padding: 0 24px; gap: 18px; border-radius: 35px; font-size: 30px; letter-spacing: -.012em; transition: none; }
+.window .row .agent-logo { width: 26px; height: 26px; }
+.window .state { font-size: 27px; letter-spacing: -.01em; }
+.window .state > * { animation: none; }
+.loader { grid-template-columns: repeat(3, 6px); gap: 4px; margin: 0; }
+.loader i { width: 6px; height: 6px; border-radius: 2px; }
+.window .side { position: absolute; left: 604px; top: 12px; right: 12px; bottom: 12px; overflow: hidden; border-radius: 16px; background: #151516; box-shadow: inset 0 0 0 1px var(--line); }
+.side p { height: 66px; padding-left: 28px; border-bottom: 1px solid var(--line); font-size: 28px; line-height: 64px; letter-spacing: -.012em; }
+.window .steps { margin: 18px 0 0 28px; font-size: 28px; letter-spacing: -.012em; }
+.window .steps li { height: 48px; gap: 18px; transition: none; }
+.window .steps li + li::before { left: 12.5px; top: -11px; height: 22px; width: 2px; }
+.window .steps .icon { width: 26px; height: 26px; }
+.window .steps i { width: 10px; height: 10px; margin: 0 8px; }
+
+/* The picture of the approval, cut so its card can leave once it is answered. --u is a dot of the 552 by 1200 original. */
+.phone { position: absolute; left: 682px; top: 0; width: 476px; padding: 9px; border-radius: 74px; }
+.screen { --u: calc(458px / 552); position: relative; overflow: hidden; border-radius: 65px; background: #161617; }
+.screen img { border-radius: 0; }
+.screen > div, .card > div { position: absolute; }
+.card, .press, .next-composer { background-size: calc(552 * var(--u)) auto; background-repeat: no-repeat; }
+.blank { left: 0; right: 0; top: calc(690 * var(--u)); height: calc(313 * var(--u)); background: #161617; }
+.card { left: calc(34 * var(--u)); top: calc(702 * var(--u)); width: calc(484 * var(--u)); height: calc(296 * var(--u)); border-radius: calc(21 * var(--u)); overflow: hidden; background-image: url('/assets/app/phone-approve-dark-852.webp'); background-position: calc(-34 * var(--u)) calc(-702 * var(--u)); }
+.press, .under-button { left: calc(321 * var(--u)); top: calc(223 * var(--u)); width: calc(146 * var(--u)); height: calc(56 * var(--u)); }
+.under-button { background: #1d1d1f; }
+.press { border-radius: 99px; background-image: url('/assets/app/phone-approve-dark-852.webp'); background-position: calc(-355 * var(--u)) calc(-925 * var(--u)); }
+.next-composer { left: 0; right: 0; top: calc(1003 * var(--u)); height: calc(162 * var(--u)); }
+.screen .who { position: absolute; left: calc(26 * var(--u)); top: calc(562 * var(--u)); gap: calc(13 * var(--u)); font-size: calc(23 * var(--u)); line-height: 1.3; }
+.who .agent-logo { width: calc(23 * var(--u)); height: calc(23 * var(--u)); }
+.who .loader { zoom: .72; margin-left: 4px; }
+.ring { left: calc(355 * var(--u) - 6px); top: calc(925 * var(--u) - 6px); width: calc(146 * var(--u) + 12px); height: calc(56 * var(--u) + 12px); border: 3px solid var(--waiting); border-radius: 99px; }

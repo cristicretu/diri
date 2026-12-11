@@ -350,52 +350,60 @@
     "hash": "6137cf49cc0bae61"
   },
   {
+    "key": "whats-new-0-11-6",
+    "url": "/whats-new/0.11.6/",
+    "eyebrow": "Release · November 19, 2026",
+    "title": "Diri 0.11.6",
+    "subtitle": "Teach agents a task in a Mac app",
+    "hash": "7bb5417da4b29c47"
+  },
+  {
     "key": "whats-new-0-11-5",
     "url": "/whats-new/0.11.5/",
     "eyebrow": "Release · November 9, 2026",
-    "title": "diri 0.11.5",
+    "title": "Diri 0.11.5",
     "subtitle": "Mermaid diagrams in notes",
-    "hash": "46e28121baee23d8"
+    "hash": "10d867c910db428f"
   },
   {
     "key": "whats-new-0-11-1",
     "url": "/whats-new/0.11.1/",
     "eyebrow": "Release · November 2, 2026",
-    "title": "diri 0.11.1",
+    "title": "Diri 0.11.1",
     "subtitle": "Hold ⌘T for anything new",
-    "hash": "c734a7d02c6b1471"
+    "hash": "3d1796f08337436f"
   },
   {
     "key": "whats-new-0-11-0",
     "url": "/whats-new/0.11.0/",
     "eyebrow": "Release · October 30, 2026",
-    "title": "diri 0.11.0",
+    "title": "Diri 0.11.0",
     "subtitle": "Scripting, splits you can read, and nothing lost under load",
-    "hash": "9f05e62f81457d80"
+    "hash": "ee12f22f64aa9fbf"
   },
   {
     "key": "whats-new-0-10-0",
     "url": "/whats-new/0.10.0/",
     "eyebrow": "Release · October 18, 2026",
-    "title": "diri 0.10.0",
+    "title": "Diri 0.10.0",
     "subtitle": "Voice, Mac apps, and current model prices",
-    "hash": "9cb9f76b671b0a43"
+    "hash": "7618fc34f3456a13"
   },
   {
     "key": "whats-new-0-9-0",
     "url": "/whats-new/0.9.0/",
     "eyebrow": "Release · October 1, 2026",
-    "title": "diri 0.9.0",
+    "title": "Diri 0.9.0",
     "subtitle": "Notes, and to-dos that start agents",
-    "hash": "640570156b9c91a6"
+    "hash": "e2394887e14a87bd"
   },
   {
     "key": "whats-new",
     "url": "/whats-new/",
     "eyebrow": "What's new",
-    "title": "diri 0.11.5",
-    "subtitle": "Mermaid diagrams in notes",
-    "hash": "c10b16574011ad35"
+    "title": "Diri 2.0",
+    "subtitle": "Chats and terminals, on your Mac and iPhone",
+    "hash": "8693cc681b30667b"
   },
   {
     "key": "guides-agent-teams",

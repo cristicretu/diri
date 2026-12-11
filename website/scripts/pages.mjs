@@ -217,29 +217,29 @@ async function buildReleases(outputs, cards, entries) {
   const urls = [];
   for (const [i, release] of releases.entries()) {
     const url = `/whats-new/${release.version}/`;
-    const title = `diri ${release.version}: ${release.headline}`;
+    const title = `Diri ${release.version}: ${release.headline}`;
     const newer = releases[i - 1];
     const older = releases[i + 1];
-    const pager = `<nav class="docs-pager" aria-label="Other releases">${older ? `<a class="prev" href="/whats-new/${older.version}/"><span>Older</span>diri ${older.version}</a>` : '<span></span>'}${newer ? `<a class="next" href="/whats-new/${newer.version}/"><span>Newer</span>diri ${newer.version}</a>` : `<a class="next" href="/whats-new/"><span>All releases</span>What's new</a>`}</nav>`;
+    const pager = `<nav class="docs-pager" aria-label="Other releases">${older ? `<a class="prev" href="/whats-new/${older.version}/"><span>Older</span>Diri ${older.version}</a>` : '<span></span>'}${newer ? `<a class="next" href="/whats-new/${newer.version}/"><span>Newer</span>Diri ${newer.version}</a>` : `<a class="next" href="/whats-new/"><span>All releases</span>What's new</a>`}</nav>`;
     const html = `<div class="whats-new release-page"><section class="release">${releaseItems(release)}</section></div>
-<p>Every fix and smaller change is in the <a href="${repo}/releases/tag/v${release.version}">full release notes</a>. diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
+<p>Every fix and smaller change is in the <a href="${repo}/releases/tag/v${release.version}">full release notes</a>. Diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
     outputs.set(`whats-new/${release.version}/index.html`, article({
       url, title, docTitle: `${title} · Diri`, description: release.summary, eyebrow: `What's new · ${release.date}`, eyebrowHref: '/whats-new/',
-      lead: release.summary, html, cta: `Get diri ${release.version}`, after: pager,
+      lead: release.summary, html, cta: `Get Diri ${release.version}`, after: pager,
       ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description: release.summary, url: site + url, inLanguage: 'en', datePublished: new Date(`${release.date} 00:00 UTC`).toISOString().slice(0, 10), publisher },
     }));
-    cards.push({ url, eyebrow: `Release · ${release.date}`, title: `diri ${release.version}`, subtitle: release.headline });
+    cards.push({ url, eyebrow: `Release · ${release.date}`, title: `Diri ${release.version}`, subtitle: release.headline });
     entries.push({ group: 'Releases', url, title, description: release.summary });
     urls.push(url);
   }
-  // The What's new index keeps its hand-written head; its releases come from the same data.
+  // The What's new index keeps its hand-written 2.0 part; its releases come from the same data.
   const indexPath = resolve(root, 'whats-new/index.html');
   const index = await readFile(indexPath, 'utf8');
-  const sections = releases.map(r => `<section class="release" id="v${r.version}"><header class="release-heading"><h2><a href="/whats-new/${r.version}/">diri ${r.version}</a></h2><span>${esc(r.date)}</span></header>${releaseItems(r)}</section>`).join('\n      ');
+  const sections = releases.map(r => `<section class="release" id="v${r.version}"><header class="release-heading"><h2><a href="/whats-new/${r.version}/">Diri ${r.version}</a></h2><span>${esc(r.date)}</span></header>${releaseItems(r)}</section>`).join('\n      ');
   outputs.set('whats-new/index.html', index
-    .replace(/(<\/header>\n      )<section class="release"[\s\S]*<\/section>(\n    <\/main>)/, `$1${sections}$2`)
+    .replace(/<section class="release" id="v[\s\S]*<\/section>(\n    <\/main>)/, `${sections}$1`)
     .replace(/(<meta property="og:image" content=")[^"]+(")/, `$1${site}${ogPath('/whats-new/')}$2`));
-  cards.push({ url: '/whats-new/', eyebrow: "What's new", title: `diri ${releases[0].version}`, subtitle: releases[0].headline });
+  cards.push({ url: '/whats-new/', eyebrow: "What's new", title: 'Diri 2.0', subtitle: 'Chats and terminals, on your Mac and iPhone' });
   return ['/whats-new/', ...urls];
 }
 

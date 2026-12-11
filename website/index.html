@@ -21,6 +21,11 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The Diri window on a Mac, with the same session open on an iPhone.">
+  <meta property="og:video" content="https://diri.sh/assets/share.mp4">
+  <meta property="og:video:secure_url" content="https://diri.sh/assets/share.mp4">
+  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video:width" content="1200">
+  <meta property="og:video:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="One app for all your coding agents">
   <meta name="twitter:description" content="Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. When one needs you, answer from your iPhone. Free and open source.">
@@ -98,7 +103,7 @@
         "Schedules and webhooks that start agents",
         "Usage and cost for the day"
       ],
-      "softwareRequirements": "macOS 14 or later on Apple silicon"
+      "softwareRequirements": "macOS 14 or later"
     },
     {
       "@type": "FAQPage",
@@ -149,7 +154,7 @@
           "name": "What do I need to run it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A Mac with Apple silicon and macOS 14 or newer. The iPhone app is in public beta. If you’re on an Intel Mac or Linux, use Diri 1.0."
+            "text": "A Mac with macOS 14 or newer. The iPhone app is in public beta. On Linux, use Diri 1.0."
           }
         }
       ]
@@ -311,7 +316,7 @@
 
       <section class="faq" id="faq" aria-labelledby="faq-title">
         <h2 id="faq-title">Questions</h2>
-        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with Apple silicon and macOS 14 or newer. The iPhone app is in public beta. If you’re on an Intel Mac or Linux, use Diri 1.0.</p></details></div>
+        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer. The iPhone app is in public beta. On Linux, use Diri 1.0.</p></details></div>
       </section>
 
       <section class="closing" aria-labelledby="closing-title">
