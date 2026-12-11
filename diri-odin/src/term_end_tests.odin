@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:os"
 
 import "base:runtime"
@@ -186,6 +187,7 @@ test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
 	time.sleep(1200 * time.Millisecond)
 	term_write_str(ts, "exit\r")
 	closed := run_until(app, ts, 15_000, proc(app: ^App_State, ts: ^Term_Session) -> bool {return app.agent_count == 0})
+	if !closed do fmt.printf("DIAG term: kind=%v code=%d exited=%v count=%d shell=%s\n---\n%s\n---\n", ts.end.kind, ts.end.code, ts.exited, app.agent_count, os.get_env("SHELL", context.temp_allocator), term_extract_all_for_test(ts))
 	testing.expect(t, closed)
 }
 

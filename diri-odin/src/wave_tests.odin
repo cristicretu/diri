@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:sync"
@@ -126,6 +127,7 @@ wave_test_run :: proc(t: ^testing.T) {
 	for wave_covers() do frame(&r)
 	frame(&r)
 	testing.expect(t, wave_playing(), "the edge colour goes on")
+	fmt.printf("DIAG wave bytes=%d\n", diri_os_wave_bytes())
 	testing.expect(t, diri_os_wave_bytes() < 1024, "without the pictures")
 	n := 0
 	for wave_playing() && n < 400 {

@@ -184,6 +184,15 @@ test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
 		dr_kill(agent)
 		dr_kill(daemon)
 	}
+	if daemon <= 0 || agent <= 0 { // DIAG
+		dcmd := fmt.tprintf(`exec >'%s/diag' 2>&1; set -x; id; ls -l /bin/bash '%s'; file '%s'; codesign -dv '%s'; '%s' -c 'echo ran $$'; echo rc=$?; ls -la '%s'; cat '%s'; sw_vers; ps -axo pid,ppid,stat,comm | grep -i fake`, dir, fake, fake, fake, fake, dir, pidf)
+		dargv := []cstring{"/bin/sh", "-c", strings.clone_to_cstring(dcmd, context.temp_allocator), nil}
+		dsh, dso, dse: i32
+		_ = diri_proc_spawn_argv(raw_data(dargv), nil, &dsh, &dso, &dse)
+		time.sleep(8 * time.Second)
+		d, _ := os.read_entire_file_from_path(fmt.tprintf("%s/diag", dir), context.temp_allocator)
+		fmt.printf("DIAG dup:\n%s\nDIAG end, wait=%d code=%d\n", string(d), diri_proc_wait_nonblock(sh, &code), code)
+	}
 	testing.expect(t, daemon > 0 && agent > 0, "fake daemon started")
 	time.sleep(50 * time.Millisecond)
 	testing.expect_value(t, dup_scan_live(id), Dup_Live{odin_pid = agent})
