@@ -108,6 +108,13 @@ Words_Selection :: struct {
 	fx, fy:   f32, // Focus in (screen_x, content_y)
 }
 
+// Text was added above the selection.
+words_sel_shift :: proc(s: ^Words_Selection, dy: f32) {
+	if !s.active && !s.dragging do return
+	s.ay += dy
+	s.fy += dy
+}
+
 // True once the pointer has left the press point, so holding a click still near the edge of the
 // chat selects nothing and scrolls nothing.
 words_sel_pulled :: proc(s: ^Words_Selection) -> bool {

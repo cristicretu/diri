@@ -257,7 +257,7 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : th.gemini_sid
 		r.sid = strings.clone(sid, allocator)
 		first := ""
-		for &m in th.messages {
+		for &m in th.messages[min(th.blank, len(th.messages)):] {
 			if m.from_user && len(strings.trim_space(m.text)) > 0 {
 				first = m.text
 				break

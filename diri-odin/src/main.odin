@@ -1107,6 +1107,7 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 			if app.agents[pai].has_saved_scroll {
 				app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
 				app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
+				if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
 			} else {
 				app.split_vis.pane_scrolls[pi].offset = 0
 				app.split_vis.pane_auto_scroll[pi] = true
@@ -3656,6 +3657,52 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	return sg
 }
 
+// Height of messages[from:to], with the same spacing the chat draws them in.
+measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32) -> (cy: f32, last_had_steps: bool) {
+	rw := col_w - reply_inset // reply content width
+	for mi in from ..< min(to, len(live.messages)) {
+		m := &live.messages[mi]
+		if m.from_user {
+			if !in_split {
+				u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
+				cy += u_att_h + u_bub_h + USER_TURN_GAP
+				continue
+			}
+			max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
+			pad_x: f32 = in_split ? 24.0 : 28.0
+			pad_y: f32 = in_split ? 16.0 : 18.0
+			gap_y: f32 = in_split ? 14.0 : 16.0
+			_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
+			att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
+			cy += (th_h + pad_y + att_h) + gap_y
+		} else {
+			r_live := live.running && mi == len(live.messages) - 1
+			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
+			if in_split do cy += 20.0
+			if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
+				cy += 26.0
+			}
+			if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+			ps_n := len(subagents_parent_steps(m, live.id, mi)) // subagents.odin
+			if !in_split && ps_n > 0 {
+				is_last := (mi == len(live.messages) - 1)
+				is_open := msg_steps_is_open(m, live.running && is_last)
+				sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
+				cy += sh + 10.0
+				if is_last do last_had_steps = true
+			}
+			if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+			if len(m.text) > 0 {
+				is_streaming_msg := live.running && (mi == len(live.messages) - 1)
+				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+			}
+			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
+			if !in_split do cy += reply_meta_h(r_live)
+		}
+	}
+	return
+}
+
 measure_chat_content_height :: proc(
 	app: ^App_State,
 	a: ^Agent_Thread,
@@ -3668,48 +3715,9 @@ measure_chat_content_height :: proc(
 	reply_inset: f32 = 0, // chat_column.odin
 ) -> f32 {
 	cy: f32 = in_split ? 16.0 : 18.0
-	rw := col_w - reply_inset // reply content width
 	if live != nil {
-		last_had_steps := false
-		for &m, mi in live.messages {
-			if m.from_user {
-				if !in_split {
-					u_att_h, u_bub_h, _, _ := chat_user_block_h(&m, col_w, sm.body_pt) // msg_header.odin
-					cy += u_att_h + u_bub_h + USER_TURN_GAP
-					continue
-				}
-				max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
-				pad_x: f32 = in_split ? 24.0 : 28.0
-				pad_y: f32 = in_split ? 16.0 : 18.0
-				gap_y: f32 = in_split ? 14.0 : 16.0
-				_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
-				att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
-				cy += (th_h + pad_y + att_h) + gap_y
-			} else {
-				r_live := live.running && mi == len(live.messages) - 1
-				if !in_split do cy += chat_reply_pre_h(&m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
-				if in_split do cy += 20.0
-				if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(&m) {
-					cy += 26.0
-				}
-				if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
-				ps_n := len(subagents_parent_steps(&m, live.id, mi)) // subagents.odin
-				if !in_split && ps_n > 0 {
-					is_last := (mi == len(live.messages) - 1)
-					is_open := msg_steps_is_open(&m, live.running && is_last)
-					sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
-					cy += sh + 10.0
-					if is_last do last_had_steps = true
-				}
-				if !in_split do cy += subagents_height(&m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
-				if len(m.text) > 0 {
-					is_streaming_msg := live.running && (mi == len(live.messages) - 1)
-					cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
-				}
-				cy += ask_answered_rows(nil, &m, 0, cy, rw, th, .EN) // ask_ui.odin
-				if !in_split do cy += reply_meta_h(r_live)
-			}
-		}
+		msgs_h, last_had_steps := measure_chat_messages(live, chat_from(live, a != nil && a.has_saved_scroll && !a.saved_follow), len(live.messages), col_w, sm, th, in_split, reply_inset)
+		cy += msgs_h
 		if live.running && in_split do cy += 32.0
 		if live.running && !in_split && !last_had_steps {
 			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
@@ -6480,7 +6488,9 @@ app_frame :: proc "c" (
 					sel_ptr := is_foc ? &g_app.words_sel : nil
 					p_cache := &g_split_h_cache[pi]
 					chat_height_cache_bind(p_cache, p_live.id, len(p_live.messages))
+					p_from := chat_from(p_live) // chat_open.odin
 					for &m, mi in p_live.messages {
+						if mi < p_from do continue
 						m_live := p_live.running && mi == len(p_live.messages) - 1
 						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
 						m_y := cy
@@ -6543,6 +6553,14 @@ app_frame :: proc "c" (
 					}
 				}
 				p_scroll.content_h = (cy + p_scroll.offset) - p_vp.y + 12.0
+				if p_live != nil && !p_scroll.dragging {
+					if add := chat_open_step(p_live, p_col_w, sm, &th, true); add > 0 {
+						p_scroll.content_h += add
+						if is_foc do words_sel_shift(&g_app.words_sel, add)
+						if !pa.saved_follow do p_scroll.offset += add
+					}
+					if chat_open_more(p_live) do anim = true
+				}
 				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
 					p_end := max(0.0, p_scroll.content_h - p_vp.h)
 					if abs(p_scroll.offset - p_end) > 0.25 {
@@ -6747,7 +6765,9 @@ app_frame :: proc "c" (
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
 					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
+					msg_from := chat_from(active_live) // chat_open.odin
 					for &m, mi in active_live.messages {
+						if mi < msg_from do continue
 						msg_y_start := cy
 						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
@@ -7000,6 +7020,16 @@ app_frame :: proc "c" (
 					}
 				}
 				g_app.chat_scroll.content_h = max(0.0, exact_h)
+				if active_live != nil && !g_app.chat_scroll.dragging && !g_app.msg_scroller.scroll_target_active && !search_jump_found() {
+					if add := chat_open_step(active_live, col_w, sm, &th, false, g_app.reply_inset); add > 0 {
+						g_app.chat_scroll.content_h += add
+						words_sel_shift(&g_app.words_sel, add)
+						for &it in g_app.msg_scroller.items do it.y_doc += add
+						if !g_app.follow_chat_bottom do g_app.chat_scroll.offset += add
+						anim = true
+					}
+					if chat_open_more(active_live) do anim = true
+				}
 				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				_ = exact_max_off
@@ -7661,7 +7691,8 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 		g_app.client.fd = fd
 		g_app.client.connected = true
 		clear(&g_app.client.rx_buf)
-		daemon_client_write_line(&g_app.client, `{"op":"get_state"}`)
+		g_app.client.history_busy = false
+		daemon_client_write_line(&g_app.client, STATE_GET_LINE)
 		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin: newer install upgrades the daemon
 		diri_os_watch_fd(fd)
 		diri_os_request_render()
@@ -8185,6 +8216,7 @@ main :: proc() {
 		computer_use_init(&g_app.computer_use, true)
 	}
 	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
+	g_app.client.on_screen = app_thread_on_screen // whose older messages come first (state_tail.odin)
 	defer daemon_client_destroy(&g_app.client)
 	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
 

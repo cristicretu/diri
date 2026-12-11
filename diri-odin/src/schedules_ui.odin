@@ -298,7 +298,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	origin := ""
 	if det.repeat_this {
 		if th == nil do return false
-		for &m in th.messages {
+		for &m in th.messages[min(th.blank, len(th.messages)):] {
 			if m.from_user && len(strings.trim_space(m.text)) > 0 {
 				task = m.text
 				break

@@ -49,6 +49,7 @@ Search_State :: struct {
 	// Message indexing (main-thread owned)
 	sigs:           map[string]Search_Thread_Sig,
 	seen_roster:    u64,
+	seen_loaded:    u64,
 	idx_in_flight:  bool,
 	idx_more:       bool,
 	idx_job:        Search_Index_Job,
@@ -146,8 +147,9 @@ search_frame_tick :: proc(app: ^App_State) {
 	if !g_search.ready do return
 
 	// Message indexing: on roster changes (state / done), plus continuation of a big first pass.
-	if !g_search.idx_in_flight && app.client.has_state && (app.client.roster_version != g_search.seen_roster || g_search.idx_more) {
+	if !g_search.idx_in_flight && app.client.has_state && (app.client.roster_version != g_search.seen_roster || app.client.loaded_version != g_search.seen_loaded || g_search.idx_more) {
 		g_search.seen_roster = app.client.roster_version
+		g_search.seen_loaded = app.client.loaded_version
 		if search_collect_index_job(app) {
 			g_search.idx_in_flight = true
 			diri_os_dispatch_async_bg(search_bg_index_work, search_bg_index_done, nil)
@@ -203,7 +205,7 @@ search_collect_index_job :: proc(app: ^App_State) -> bool {
 	budget_msgs := SEARCH_INDEX_BUDGET_MSGS
 	budget_bytes := SEARCH_INDEX_BUDGET_BYTES
 	for &th in threads {
-		if len(th.id) == 0 do continue
+		if len(th.id) == 0 || th.load_from > 0 do continue // still arriving (state_tail.odin)
 		n := len(th.messages)
 		last_len := n > 0 ? len(th.messages[n - 1].text) : 0
 		sig, has := g_search.sigs[th.id]
@@ -643,10 +645,21 @@ search_note_msg_y :: #force_inline proc(mi: int, doc_y: f32) {
 	if g_search.jump_active && mi == g_search.jump_idx do g_search.jump_y = doc_y
 }
 
+// The found message was placed this frame: nothing may move before the jump uses it.
+search_jump_found :: proc() -> bool {
+	return g_search.jump_active && g_search.jump_y >= 0
+}
+
 // Chat renderer, after layout: scrolls the thread so the found message sits at the top.
 search_apply_pending_jump :: proc(app: ^App_State, tid: string, vp_h: f32) -> bool {
-	if !g_search.jump_active || g_search.jump_y < 0 do return false
-	if tid != string(g_search.jump_tid[:g_search.jump_tid_len]) do return false
+	if !g_search.jump_active || tid != string(g_search.jump_tid[:g_search.jump_tid_len]) do return false
+	if g_search.jump_y < 0 { // not laid out yet
+		if ti := store_find_thread(&app.client.state, tid); ti >= 0 && g_search.jump_idx < len(app.client.state.threads[ti].messages) {
+			chat_open_reach(&app.client.state.threads[ti], g_search.jump_idx)
+			return true
+		}
+		return false
+	}
 	g_search.jump_active = false
 	max_off := max(0.0, app.chat_scroll.content_h - vp_h)
 	target := clamp(g_search.jump_y - 16.0, 0.0, max_off)

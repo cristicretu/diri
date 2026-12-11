@@ -120,6 +120,7 @@ chat_follow_restore :: proc(app: ^App_State, a: ^Agent_Thread) {
 		app.auto_scroll_chat = false
 		app.follow_chat_bottom = false
 	} else {
+		chat_open_reset(agent_id(a)) // chat_open.odin: its end first
 		app.chat_scroll.offset = a.has_saved_scroll ? a.saved_scroll_offset : 0
 		app.auto_scroll_chat = true
 		app.follow_chat_bottom = true
