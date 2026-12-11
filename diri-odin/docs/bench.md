@@ -45,6 +45,49 @@ until they are measured on screen.
 
 This table is from 2026-12-08. "ADEMark scorecard" below is newer and covers every ADEMark test.
 
+## On screen (2026-12-11)
+
+`scripts/bench/window.py` drives "Diri Bench.app", a separate copy with a real window, and times each
+frame by when the display showed it (`CAMetalDrawable.presentedTime`). M4 Max, built-in 120 Hz screen,
+other agents running. These are not ADEMark's method (screen recordings on another Mac), so no verdict
+below changes to "proven".
+
+| On the built-in 120 Hz screen | Result |
+|---|---|
+| Process start to the first frame handed to the display | 70-85 ms |
+| Key to the display showing the letter, p50 / p95 | 21-24 / 25 ms; 24 / 29 ms with five chats streaming |
+| Scrolling a 2,000-message chat | 120 fps, every interval 8.33 ms |
+| Scrolling while five chats stream | 120 fps, every interval 8.33 ms |
+| A tour of 28 real chats: open each, scroll both ways (3,400 frames) | 12-14 late frames; app work over 8.3 ms in about one frame |
+| Opening a chat, key to first frame / to the end of its animation | 20-32 / about 200 ms |
+| Sidebar, palette, settings and split animations | 120 fps |
+| Resizing the window | about 1 ms of app work per frame |
+| At rest | 0 frames, 0.01-0.06 % of a core, 128-132 MB |
+| A chat waiting for its reply / 12 of them | 1 frame/s, 0.3 % / 0.4 % of a core |
+| The same 12 with the palette open | 0.6 % of a core (13 % when the marks were drawn by frames) |
+| A hidden terminal printing 50 lines a second | 2.5-5 frames/s (was 31) |
+
+What to know when reading them:
+
+- About 25 ms from key to glass is the floor for a composited window here: a frame started at a refresh
+  shows two refreshes later. A third drawable and presenting inside a transaction didn't lower it.
+- While anything draws, the footprint reads 320-360 MB. About 190 MB of that is the Metal driver's: an
+  app that draws one rectangle reads 235 MB too, until two seconds after its last frame.
+- An external 60 Hz monitor shows 60 fps whatever the app does.
+- macOS gives no presented time for the first frame of a launch or after a long rest, nor for frames of
+  a window being resized. A picture of the window shows those frames are there.
+
+Headless, `--bench`, on a copy of the owner's state (28 chats), before and after this work:
+
+| | Before | After |
+|---|---|---|
+| `open`, first time, p50 / p95 / max (ms) | 15.3 / 89 / 169 | 1.8 / 4.0 / 5.5 |
+| `open`, again, p50 / max (ms) | 6.5 / 53 | 0.3 / 1.1 |
+| `reply`, a frame of a 90 KB reply being written (ms) | 3.3 | 0.19 |
+| `memory`, after opening every chat (MB) | 104 | 99 |
+
+Small states use a fixed 4-7 MB more than before, for the caches that make this possible.
+
 ## ADEMark scorecard
 
 Measured again 2026-12-11 against ADEMark's 2nd edition (run `control-2026-12-03T22-39-59Z`, an M5 Pro
@@ -611,6 +654,13 @@ python3 scripts/bench/tokens.py --work /tmp/tok --arena <arena> --arms bare,sdk,
 python3 scripts/bench/tools_check.py --work /tmp/tools --arena <arena>
 python3 scripts/bench/faults.py --work /tmp/faults --arena <arena> --cases kill,cut,follow,restart
 python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
+
+# On screen: builds a separate "Diri Bench.app" and drives its window without taking focus. The window
+# has to stay partly visible (macOS stops drawing covered ones); --front keeps it above the others.
+# Cases: start rest type first scroll long new resize views tour marks stream think term hidden shot
+scripts/bench/window_app.sh /tmp/win
+python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front
+python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front --cases tour --state /path/to/state.json
 
 # Single cases:
 python3 scripts/bench/make_states.py /tmp/states /tmp/arena

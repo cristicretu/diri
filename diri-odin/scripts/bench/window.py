@@ -6,7 +6,7 @@ macOS stops drawing a covered window. Times are from the input to the display sh
 (CAMetalDrawable.presentedTime); macOS gives none for the
 first frame of a launch or after a long rest, nor for frames of a window being resized. Streaming runs use the real Claude CLI against a fake API here.
 
-usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize] [--at X,Y] [--size 1600x1000] [--secs 20]
+usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize,views,tour,marks,think,term,hidden,first,shot] [--at X,Y] [--size 1600x1000] [--secs 20]
 """
 import argparse, json, os, shutil, socket, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer
