@@ -76,9 +76,10 @@ static LONG CALLBACK crash_trace(EXCEPTION_POINTERS *e) {
     __typeof__(&SymFromAddr) from = (void *)GetProcAddress(m, "SymFromAddr");
     __typeof__(&SymGetLineFromAddr64) line = (void *)GetProcAddress(m, "SymGetLineFromAddr64");
     init(p, NULL, TRUE);
-    fprintf(stderr, "exception 0x%08lx, %s %p\n", code, e->ExceptionRecord->NumberParameters > 1 && e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+    fprintf(stderr, "exception 0x%08lx, %s %p\n", code, e->ExceptionRecord->NumberParameters > 1 && e->ExceptionRecord->ExceptionInformation[0] == 8 ? "running" : e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
             e->ExceptionRecord->NumberParameters > 1 ? (void *)e->ExceptionRecord->ExceptionInformation[1] : NULL);
     CONTEXT c = *e->ContextRecord;
+    if (!c.Rip) { c.Rip = *(DWORD64 *)c.Rsp; c.Rsp += 8; } // called a null function: start at the caller
     for (int i = 0; i < 40 && c.Rip; i++) {
         struct { SYMBOL_INFO s; char name[256]; } sym = {.s = {.SizeOfStruct = sizeof(SYMBOL_INFO), .MaxNameLen = 255}};
         DWORD64 off = 0;

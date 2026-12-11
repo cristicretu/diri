@@ -82,6 +82,7 @@ jobs:
           name: windows
           path: |
             diri-odin/build/shots/windows
+            diri-odin/build/shots/windows-trace
             diri-odin/build/windows/diri-odin.exe
       - name: Tests
         if: ${{ !cancelled() }}

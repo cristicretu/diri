@@ -83,7 +83,7 @@ acc_mkdirs :: proc(path: string) {
 	cur := ""
 	for p, i in parts {
 		if i == 0 && len(p) == 0 do continue
-		cur = fmt.tprintf("%s/%s", cur, p)
+		cur = i == 0 ? p : fmt.tprintf("%s/%s", cur, p) // "C:" on Windows, "" before a leading slash
 		if !os.exists(cur) do diri_posix_mkdir_0700(strings.clone_to_cstring(cur, context.temp_allocator))
 	}
 }
