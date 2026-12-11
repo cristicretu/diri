@@ -17,12 +17,9 @@ the agents and accounts you already have.
 
 ## Install
 
-| | |
-| :--- | :--- |
-| **Diri 2.0 beta** for macOS 14 or newer | Get the newest "Diri Odin" DMG from [Releases](https://github.com/cristicretu/diri/releases). It installs next to 1.0 and updates itself. |
-| **Diri 1.0** for macOS 15 or newer | `brew install --cask diri`, or the [DMG](https://github.com/cristicretu/diri/releases/latest) |
-| **Diri 1.0 beta** for Ubuntu | [Linux guide](diri/LINUX.md) |
-| **iPhone beta** for iOS 17 or newer | [TestFlight](https://testflight.apple.com/join/82BeaW5c) |
+- **Diri 2.0 beta** (macOS 14 or newer): get the newest "Diri Odin" DMG from [Releases](https://github.com/cristicretu/diri/releases). It installs next to 1.0 and updates itself.
+- **Diri 1.0** (macOS 15 or newer): `brew install --cask diri`, or the [DMG](https://github.com/cristicretu/diri/releases/latest). On Ubuntu, see the [Linux guide](diri/LINUX.md).
+- **iPhone beta** (iOS 17 or newer): [TestFlight](https://testflight.apple.com/join/82BeaW5c)
 
 The pictures and the list below show 2.0. Version 1.0 has [its own docs](https://diri.sh/docs/1.0/).
 
@@ -61,12 +58,10 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 ## Build it
 
-| Folder | What it is | Run it |
-| :--- | :--- | :--- |
-| [`diri-odin/`](https://github.com/cristicretu/diri/tree/feat/diri-odin/diri-odin) on the `feat/diri-odin` branch | Diri 2.0 for Mac, in Odin and Metal | `./build.sh` |
-| [`diri/`](diri/) | Diri 1.0, in Rust | `cargo run -p diri-app` |
-| [`ios/`](ios/) | The iPhone app, in Swift | [Build steps](ios/README.md#build) |
-| [`website/`](website/) | diri.sh | `npm run dev` |
+- **Diri 2.0:** [`diri-odin/`](https://github.com/cristicretu/diri/tree/feat/diri-odin/diri-odin) on the `feat/diri-odin` branch, in Odin and Metal. Run `./build.sh` there.
+- **Diri 1.0:** [`diri/`](diri/), in Rust. Run `cargo run -p diri-app` there.
+- **iPhone app:** [`ios/`](ios/), in Swift. See its [build steps](ios/README.md#build).
+- **Website:** [`website/`](website/). Run `npm run dev` there.
 
 Bug fixes, clearer docs and support for new agents are welcome. Start with the
 [contributor guide](CONTRIBUTING.md).
