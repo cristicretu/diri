@@ -468,6 +468,8 @@ global_key :: proc(ev: Event) -> bool {
 	#partial switch ev.key {
 	case .K, .P, .N, .T, .J, .B, .L, .Slash, .Backslash, .Comma, .LBracket, .RBracket, .Equal, .Minus, .Num_0, .Num_1 ..= .Num_9:
 		return true
+	case .Up, .Down: // previous / next session, unless a field is being edited
+		return ev.mods == MOD_CMD && !sched_ed_takes_text(&g_app)
 	}
 	return false
 }

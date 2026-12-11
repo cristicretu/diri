@@ -129,6 +129,7 @@ fam_app_is_known :: proc(id: string) -> bool {
 fam_app_add :: proc(app: ^App_State, id: string, o: json.Object) -> int {
 	row := make(json.Object, allocator = context.temp_allocator)
 	for k in ([]string{"agent", "cwd", "resume", "project", "title"}) do row[k] = json.String(json_obj_str(o, k, ""))
+	row["named"] = json.Boolean(json_obj_bool(o, "named", false))
 	row["ts"] = json.Integer(json_obj_i64(o, "active_at", 0))
 	row["dt"] = json.String(id)
 	_ = layout_make_terminal(app, row)
@@ -154,6 +155,7 @@ fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
 	if at := json_obj_i64(o, "active_at", 0); at > 0 do a.sort_ts = at
 	if app_term_for_agent(app, i) != nil do return // its own copy of the screen says the rest (poll_all_terminals)
+	if _, says := o["named"]; says do a.named = json_obj_bool(o, "named", false) // session_rename.odin
 	if t := json_obj_str(o, "title", ""); len(t) > 0 && !diri1_title_hold(a) {
 		a.title_len = set_buf(a.title_buf[:], t)
 		a.has_key = false

@@ -187,7 +187,7 @@ title_prompt_is_title :: proc(prompt: string) -> bool {
 // Name this thread from the message just added? Once, for the first message with something to name;
 // "hi" then "fix the login form" is named after the second. A title someone typed stays.
 title_due :: proc(th: ^Store_Thread, is_new_thread: bool) -> bool {
-	if len(th.parent_id) > 0 do return false
+	if len(th.parent_id) > 0 || th.named do return false
 	first, last := "", ""
 	for &m in th.messages {
 		if !m.from_user do continue
@@ -982,7 +982,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	} else {
 		th := &d.state.threads[tidx]
 		// Opened empty (from a phone): still called after its model, so the first message names it.
-		if len(th.messages) == 0 && len(prompt) > 0 && th.title == model_spec_by_id(th.model_id).short {
+		if len(th.messages) == 0 && len(prompt) > 0 && !th.named && th.title == model_spec_by_id(th.model_id).short {
 			is_new_thread = true
 			delete(th.title)
 			th.title = clean_provisional_title(prompt, context.allocator)
@@ -1303,6 +1303,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				th.archived = json_obj_bool(obj, "archived", th.archived)
 				if th.archived do th.pinned = false
 			}
+			if _, has_n := obj["named"]; has_n do th.named = json_obj_bool(obj, "named", th.named) // session_rename.odin
 			if nt := strings.trim_space(json_obj_str(obj, "title", "")); len(nt) > 0 && nt != th.title {
 				delete(th.title)
 				th.title = strings.clone(nt)
@@ -2783,7 +2784,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if tj.exited && tj.stdout_fd < 0 {
 				if tj.exit_code == 0 && len(tj.out_buf) > 0 {
 					if clean_t, ok := sanitize_generated_title(string(tj.out_buf[:]), context.allocator); ok {
-						if tidx := store_find_thread(&d.state, tj.thread_id); tidx >= 0 {
+						if tidx := store_find_thread(&d.state, tj.thread_id); tidx >= 0 && !d.state.threads[tidx].named {
 							delete(d.state.threads[tidx].title)
 							d.state.threads[tidx].title = clean_t
 							journal_daemon_title(&d, tj.thread_id, clean_t)

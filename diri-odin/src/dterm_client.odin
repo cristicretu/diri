@@ -359,6 +359,7 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 		row["resume"] = json.String(json_obj_str(o, "resume", ""))
 		row["project"] = json.String(json_obj_str(mo, "project", ""))
 		row["title"] = json.String(json_obj_str(o, "title", json_obj_str(mo, "title", "")))
+		row["named"] = json.Boolean(json_obj_bool(mo, "named", false))
 		row["ts"] = json.Integer(json_obj_i64(o, "active_at", json_obj_i64(mo, "ts", 0)))
 		row["parent"] = json.String(json_obj_str(o, "parent", ""))
 		row["dt"] = json.String(id)
@@ -404,6 +405,7 @@ dterm_row_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 	json_write_str(&sb, string(a.term_group_path_buf[:a.term_group_path_len]))
 	strings.write_string(&sb, `,"title":`)
 	json_write_str(&sb, string(a.title_buf[:a.title_len]))
+	if a.named do strings.write_string(&sb, `,"named":true`) // session_rename.odin
 	fmt.sbprintf(&sb, `,"ts":%d`, a.sort_ts)
 	strings.write_string(&sb, d1_rows_meta(app, a)) // diri1_rows.odin: how Diri 1.0 launched it
 	strings.write_byte(&sb, '}')

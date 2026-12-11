@@ -751,7 +751,7 @@ sbsel_pointer_down :: proc(app: ^App_State, sg: ^Sidebar_Geom, sb_interactive: b
 sbsel_card_filter :: proc(app: ^App_State, cand: u64) -> u64 {
 	st := &app.sbsel
 	if cand == 0 do return 0
-	if st.units >= 2 do return 0
+	if st.units >= 2 || rename_active() do return 0
 	if st.quiet_key != 0 {
 		if cand == st.quiet_key do return 0
 		st.quiet_key = 0

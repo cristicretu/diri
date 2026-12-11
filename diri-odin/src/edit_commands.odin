@@ -441,7 +441,6 @@ text_unit_range :: proc(s: string, i: int, clicks: int) -> (lo, hi: int) {
 	return
 }
 
-@(private = "file")
 pointer_select :: proc(f: ^Text_Field, anchor, head: int) {
 	field_sync_cursor(f)
 	f.select_all = false

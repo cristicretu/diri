@@ -645,7 +645,17 @@ fam_project :: proc(t: ^Dterm) -> string {
 	return json_obj_str(o, "project", "")
 }
 
+// The name the person gave the terminal (session_rename.odin), "" when there is none.
+fam_named :: proc(t: ^Dterm) -> string {
+	if !strings.contains(t.meta, `"named":true`) do return ""
+	v, err := json.parse(transmute([]u8)t.meta, allocator = context.temp_allocator)
+	if err != .None do return ""
+	o, _ := v.(json.Object)
+	return json_obj_bool(o, "named", false) ? json_obj_str(o, "title", "") : ""
+}
+
 fam_title :: proc(t: ^Dterm) -> string {
+	if n := fam_named(t); len(n) > 0 do return n
 	if len(t.fam.title) > 0 do return t.fam.title
 	v, err := json.parse(transmute([]u8)t.meta, allocator = context.temp_allocator)
 	if err == .None {
@@ -674,6 +684,7 @@ fam_write_fields :: proc(sb: ^strings.Builder, t: ^Dterm) {
 	json_write_str(sb, fmt.tprint(a))
 	strings.write_string(sb, `,"title":`)
 	json_write_str(sb, fam_title(t))
+	fmt.sbprintf(sb, `,"named":%v`, len(fam_named(t)) > 0)
 	strings.write_string(sb, `,"project":`)
 	json_write_str(sb, fam_project(t))
 	strings.write_string(sb, `,"status":`)
@@ -734,6 +745,11 @@ fam_publish :: proc() {
 }
 
 // ── From other threads ───────────────────────────────────────────────────────
+
+// What a terminal's row says changed outside this file: publish it again.
+fam_touch :: proc() {
+	g_fam.dirty = true
+}
 
 fam_gen :: proc() -> u32 {
 	return sync.atomic_load(&g_fam.gen)
@@ -866,6 +882,14 @@ fam_request :: proc(o: json.Object) -> string {
 		t := dterm_int_find(id)
 		if t == nil || t.closed do return fam_err("no such terminal")
 		fam_set(&t.fam.parent, json_obj_str(o, "parent", ""))
+		g_dterm.index_dirty = true
+		g_fam.dirty = true
+		return `{"ok":true}`
+
+	case "term_meta": // session_rename.odin: a terminal the app isn't attached to
+		t := dterm_int_find(id)
+		if t == nil || t.closed do return fam_err("no such terminal")
+		if m := json_obj_str(o, "meta", ""); len(m) > 0 do fam_set(&t.meta, m)
 		g_dterm.index_dirty = true
 		g_fam.dirty = true
 		return `{"ok":true}`

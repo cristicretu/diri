@@ -37,6 +37,7 @@ Remote_Record :: struct {
 	cwd:     string,
 	project: string,
 	title:   string,
+	named:   bool, // session_rename.odin
 	parent:  string,
 	ts:      i64,
 	// term_end.odin: launch reconcile and the ended state
@@ -202,6 +203,7 @@ remote_sessions_json :: proc(recs: []Remote_Record, allocator := context.temp_al
 		json_write_str(&sb, r.project)
 		strings.write_string(&sb, `,"title":`)
 		json_write_str(&sb, r.title)
+		if r.named do strings.write_string(&sb, `,"named":true`)
 		strings.write_string(&sb, `,"parent":`)
 		json_write_str(&sb, r.parent)
 		if len(r.d1) > 0 {
@@ -240,6 +242,7 @@ remote_parse_sessions :: proc(data: []u8, allocator := context.allocator) -> [dy
 			cwd = strings.clone(json_obj_str(o, "cwd", ""), allocator),
 			project = strings.clone(json_obj_str(o, "project", ""), allocator),
 			title = strings.clone(json_obj_str(o, "title", ""), allocator),
+			named = json_obj_bool(o, "named", false),
 			parent = strings.clone(json_obj_str(o, "parent", ""), allocator),
 			ts = json_obj_i64(o, "ts", 0),
 			touched = json_obj_bool(o, "touched", false), from_disk = true,
@@ -376,7 +379,23 @@ remote_make_row :: proc(app: ^App_State, r: Remote_Record, at_front: bool) -> in
 	a.term_group_path_len = copy(a.term_group_path_buf[:], r.project)
 	title := len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent)
 	a.title_len = copy(a.title_buf[:], title)
+	a.named = r.named
 	return idx
+}
+
+// Saves the row's name with its session on a host. False when the row isn't one.
+remote_rename :: proc(a: ^Agent_Thread) -> bool {
+	sid := remote_agent_sid(a)
+	if len(sid) == 0 do return false
+	for &r in g_remote.records {
+		if r.sid != sid do continue
+		delete(r.title)
+		r.title = strings.clone(string(a.title_buf[:a.title_len]))
+		r.named = a.named
+		remote_save_sessions()
+		break
+	}
+	return true
 }
 
 // ── Hosts ────────────────────────────────────────────────────────────────────

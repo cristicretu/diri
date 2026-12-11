@@ -2173,6 +2173,7 @@ static int32_t translate_key(unsigned short kc) {
         case 29: case 82: return DIRI_KEY_0;
         case 35: return DIRI_KEY_P;
         case 2: return DIRI_KEY_D;
+        case 15: return DIRI_KEY_R;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -2296,7 +2297,8 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
     bool app_global = (key >= DIRI_KEY_1 && key <= DIRI_KEY_9) ||
                       key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
                       key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
-                      ch == '+' || ch == '=' || ch == '-' || ch == '_' || ch == '0';
+                      ch == '+' || ch == '=' || ch == '-' || ch == '_' || ch == '0' ||
+                      (mods == 8 && (key == DIRI_KEY_UP || key == DIRI_KEY_DOWN)); // previous / next session
     if (app_global) return 1;
     if (web_focused) return 0;
     bool text_nav = key == DIRI_KEY_ENTER || key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
@@ -5169,6 +5171,25 @@ static void position_traffic_lights(NSWindow *win) {
     }
 }
 
+static __weak NSView *g_focus_back;
+
+void diri_os_focus_take(void) {
+    DiriMetalView *v = g_active_view;
+    if (!v || !v.window) return;
+    NSResponder *fr = v.window.firstResponder;
+    if (fr == v) return;
+    g_focus_back = [fr isKindOfClass:[NSView class]] ? (NSView *)fr : nil;
+    [v.window makeFirstResponder:v];
+}
+
+void diri_os_focus_return(void) {
+    NSView *back = g_focus_back;
+    g_focus_back = nil;
+    DiriMetalView *v = g_active_view;
+    if (back && v && back.window == v.window && v.window.firstResponder == v && !back.hiddenOrHasHiddenAncestor)
+        [back.window makeFirstResponder:back];
+}
+
 static void show_and_focus_main_window(void) {
     if (!g_main_window) return;
     if (g_main_window.isMiniaturized) {
@@ -5357,6 +5378,7 @@ static void setup_menu(NSString *app_name) {
     add_key_menu_item(file_menu, @"New Launchpad", @"n", NSEventModifierFlagCommand, DIRI_KEY_N, 8);
     add_key_menu_item(file_menu, @"New Terminal", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
     [file_menu addItem:[NSMenuItem separatorItem]];
+    add_key_menu_item(file_menu, @"Rename Session", @"r", NSEventModifierFlagCommand, DIRI_KEY_R, 8);
     add_key_menu_item(file_menu, @"Close Tab", @"w", NSEventModifierFlagCommand, DIRI_KEY_W, 8);
     add_key_menu_item(file_menu, @"Reopen Closed Tab", @"t",
                       NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_T, 8 | 1);

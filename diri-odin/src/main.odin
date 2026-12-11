@@ -165,6 +165,7 @@ Agent_Thread :: struct {
 	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
 	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
 	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
+	named:                bool, // session_rename.odin: the person chose the name; programs and pages don't change it
 	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
 	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
@@ -252,6 +253,7 @@ Ctx_Action :: enum {
 	Msg_Action_5,
 	Unarchive_Sessions, // sidebar_select.odin: bulk menu only
 	Open_In_Split,      // sidebar_select.odin: bulk menu only
+	Rename_Session,     // session_rename.odin
 	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
 }
 
@@ -319,6 +321,7 @@ Cmd_Item_Kind :: enum {
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
 	Restart_Update,   // update_ready.odin
+	Rename_Session,   // session_rename.odin
 }
 
 Cmd_Entry :: struct {
@@ -345,6 +348,8 @@ App_State :: struct {
 	sidebar_width:      f32,          // User-resizable [192..360]
 	resizing_sidebar:   bool,
 	resize_sb_off:      f32, // sidebar width less the pointer's, when grabbed
+	sb_reveal:          int, // session_rename.odin: frames left to bring sb_reveal_idx's row into view
+	sb_reveal_idx:      int,
 	sidebar_peeking:    bool,         // Hover-to-peek floating sidebar when closed!
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
@@ -2562,6 +2567,7 @@ cycle_sidebar_session :: proc(app: ^App_State, sg: ^Sidebar_Geom, dir: int) {
 	} else {
 		select_agent(app, row.agent_idx)
 	}
+	sidebar_reveal(app, app.active_agent)
 }
 
 stop_session_at :: proc(app: ^App_State, idx: int) {
@@ -2826,6 +2832,10 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false}
 			n += 1
 		}
+		if len(agent_id(a)) > 0 {
+			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false}
+			n += 1
+		}
 		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
 		sbg_ctx_items(app, idx, out, &n)
 		if si, _ := find_split_for_agent(app, idx); si >= 0 {
@@ -2910,6 +2920,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action) {
 		if app.ctx_menu.target_kind == .Agent {
 			status_mark_unread(app, app.ctx_menu.target_idx)
 		}
+	case .Rename_Session:
+		if app.ctx_menu.target_kind == .Agent do _ = rename_start(app, app.ctx_menu.target_idx)
 	case .Snooze_Session:
 		if app.ctx_menu.target_kind == .Agent do sbg_ctx_snooze(app, app.ctx_menu.target_idx)
 	case .Settle_Session:
@@ -2976,6 +2988,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = "⌘R"}
+		n += 1
+	}
 	n = remote_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
@@ -3018,6 +3034,8 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 
 execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Rect, open_in_split: bool = false) {
 	switch entry.kind {
+	case .Rename_Session:
+		_ = rename_start(app, app.active_agent)
 	case .New_Chat:
 		start_new_chat_home(app)
 	case .New_Terminal:
@@ -3853,7 +3871,7 @@ app_frame :: proc "c" (
 		if bt == nil || bt.native_slot < 0 do continue
 		ns: Browser_Native_State
 		if diri_os_browser_get_state(bt.native_slot, &ns) {
-			if browser_tab_sync_native(bt, &ns) {
+			if browser_tab_sync_native(bt, &ns) && !g_app.agents[ai].named {
 				tbuf: [128]u8
 				lbl := browser_tab_display_title(bt, tbuf[:])
 				tn := min(len(lbl), len(g_app.agents[ai].title_buf))
@@ -3863,6 +3881,8 @@ app_frame :: proc "c" (
 			if bt.is_loading do term_ambient_anim = true
 		}
 	}
+
+	browser_links_tick(&g_app) // session_rename.odin
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
@@ -4185,6 +4205,7 @@ app_frame :: proc "c" (
 			welcome_open(&g_app, true)
 			continue
 		}
+		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -4333,7 +4354,7 @@ app_frame :: proc "c" (
 			}
 
 			// Hover-to-Peek Sidebar when closed (exact Fluid Functionalism peek!)
-			if !g_app.sidebar_open && g_app.beh.overlay_count == 0 {
+			if !g_app.sidebar_open && g_app.beh.overlay_count == 0 && !rename_active() {
 				if ev.x < 0 || ev.y < 0 {
 					g_app.sidebar_peeking = false
 				} else if !g_app.sidebar_peeking {
@@ -4746,10 +4767,43 @@ app_frame :: proc "c" (
 		case .Middle_Click:
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
-			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.kind == .None do sbc_middle_click(&g_app, &sg, ev.x, ev.y)
+			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.kind == .None {
+				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					sbc_middle_click(&g_app, &sg, ev.x, ev.y)
+					continue
+				}
+			}
+			if g_app.beh.overlay_count > 0 do continue
+			if active_si >= 0 { // the terminal under the pointer, focused or not
+				sp := &g_app.splits[active_si]
+				for pi in 0 ..< sp.pane_count {
+					pr := g_app.split_vis.pane_rects[pi]
+					if !rect_contains(pr, ev.x, ev.y) || split_is_draft(sp, pi) do continue
+					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev)
+				}
+			} else if active_is_term {
+				_ = term_middle_click(app_term_for_agent(&g_app, g_app.active_agent), term_vp, ev)
+			}
+			if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
+				for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
+					if !rect_contains(lk.r, ev.x, ev.y) do continue
+					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
+					break
+				}
+			}
 
 		case .Key_Down:
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if ev.mods == MOD_CMD && g_app.beh.overlay_count == 0 {
+				if ev.key == .Up || ev.key == .Down {
+					cycle_sidebar_session(&g_app, &sg, ev.key == .Up ? -1 : 1)
+					continue
+				}
+				if ev.key == .R {
+					_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
+					continue
+				}
+			}
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if settings_events_key(&g_app, ev) do continue
@@ -5569,7 +5623,9 @@ app_frame :: proc "c" (
 							case .New_Chat:
 								start_new_chat_home(&g_app)
 							case .Agent:
-								if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
+								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
+									// session_rename.odin
+								} else if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
 									close_session_at(&g_app, row.agent_idx)
 								} else if row.agent_idx >= 0 && row.agent_idx < g_app.agent_count {
 									if g_app.agents[row.agent_idx].archived {
@@ -5603,6 +5659,8 @@ app_frame :: proc "c" (
 									if rect_contains(seg, ev.x, ev.y) {
 										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
 											split_remove_pane(&g_app, row.split_idx, pi)
+										} else if !split_is_draft(sp, pi) && rename_double_click(&g_app, sp.panes[pi], ev, seg.x + 22, seg.x + seg.w - 18, size_metrics(g_app.size_tier).cap_pt) {
+											// session_rename.odin
 										} else {
 											split_drag_arm(&g_app, row, ev.x, ev.y) // split_drag.odin: click focuses on release
 										}
@@ -5982,6 +6040,12 @@ app_frame :: proc "c" (
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
 	g_app.sidebar_scroll.content_h = active_sg.content_h
 
+	if sidebar_reveal_step(&g_app, g_app.sidebar_open ? &pinned_sg : &peek_sg) { // session_rename.odin
+		pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+		peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+	}
+	anim |= g_app.sb_reveal > 0
+
 	// Smooth top/bottom edge auto-scroll during sidebar drag (with live cross-project & sibling reorder!)
 	if g_app.sb_drag.active && !g_app.sb_drag.detached {
 		vel := drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
@@ -6307,6 +6371,8 @@ app_frame :: proc "c" (
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if rename_cursor_at(mx, my) {
+		cursor = .IBeam
 	} else if msg_rail_hov {
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
@@ -7318,7 +7384,8 @@ app_frame :: proc "c" (
 					{.Cmd_New_Terminal, "⌘J"},
 					{.Ctx_Close_Session, "⌘W"},
 					{.Sc_Reopen_Closed, "⌘⇧T / ⌘Z"},
-					{.Sc_Switch_Tabs, "⌘1–9 · ⌘[ ]"},
+					{.Sc_Switch_Tabs, "⌘↑ ⌘↓ · ⌘1–9"},
+					{.Cmd_Rename_Session, "⌘R"},
 					{.Search_Row, "⌘K"},
 					{.History_Title, "⌘Y"},
 					{.Tip_Sidebar, "⌘B"},
@@ -7542,6 +7609,7 @@ app_frame :: proc "c" (
 		}
 	}
 
+	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
