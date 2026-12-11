@@ -313,6 +313,7 @@ when ODIN_OS == .Darwin {
 		diri_os_login_item_set            :: proc(plist: cstring, on: bool, err: [^]u8, err_cap: i32) -> i32 ---
 		diri_os_login_items_open_settings :: proc() ---
 		diri_bundle_string                :: proc(app_path, key: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_quit                      :: proc() ---
 		diri_os_main_bundle               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_other_copy                :: proc(bundle_id, exe_name: cstring, action: i32) -> bool ---
 

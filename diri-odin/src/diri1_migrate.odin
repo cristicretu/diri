@@ -59,6 +59,7 @@ Diri1_Migrated_Session :: struct {
 	// diri1_earlier.odin
 	created_unix:      i64,
 	was_closed:        bool, // closed in an earlier Odin that kept no list
+	not_run:           bool, // came from Odin and 1.0 hasn't started it since (hand_back.odin)
 }
 
 Diri1_Migration_Scan :: struct {
@@ -312,6 +313,15 @@ diri1_obj_first_str :: proc(obj: json.Object, keys: []string) -> string {
 		if len(s) > 0 do return s
 	}
 	return ""
+}
+
+// {"status":{"exited":{"_0":{"reason":"external"}}}}: 1.0 writes it for a session it took in from
+// Odin, and another status once the session has run there.
+d1_ended_outside :: proc(obj: json.Object) -> bool {
+	st, _ := obj["status"].(json.Object)
+	ex, _ := st["exited"].(json.Object)
+	info, _ := ex["_0"].(json.Object)
+	return json_obj_str(info, "reason", "") == "external"
 }
 
 // Checks whether a Diri 1.0 SessionRecord JSON object represents an archived/deleted session.
@@ -686,6 +696,7 @@ diri1_scan_dir :: proc(diri_home: string, agy_db_path := "") -> Diri1_Migration_
 									titled            = titled,
 									launch            = d1_launch_clone(launch),
 									created_unix      = diri1_timestamp_to_unix_sec(sobj, {"createdAt", "created_at"}),
+									not_run           = d1_ended_outside(sobj),
 								})
 								sid_key := scan.sessions[sidx].source_id
 								seen_sessions[sid_key] = true

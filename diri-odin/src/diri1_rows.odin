@@ -71,6 +71,7 @@ D1_Rows :: struct {
 	notice_s: f32,  // how long the line about them has been up
 	scan:     Diri1_Migration_Scan, // arrived before the saved state did
 	has_scan: bool,
+	back_waits: bool, // it has sessions that started here, and what is here isn't known yet
 	rescan_s: f32,
 	src_mtime: i64,
 }
@@ -338,6 +339,17 @@ d1_rows_merge :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (added: i
 		if len(s.source_id) == 0 do continue
 		arch := s.archived ? max(s.archived_unix, s.updated_unix, 1) : 0
 		r := d1_row_find(d, d1_sid_hash(s.source_id))
+		if r == nil && strings.has_prefix(s.source_id, HAND_BACK_PREFIX) && !d1_back_known(app) {
+			d.back_waits = true
+			continue
+		}
+		back, back_chat := hand_back_row(app, s.source_id) // hand_back.odin: it started here
+		if r != nil && r.taken && back_chat && !s.not_run { // the chat went on in 1.0 as a terminal: that is the row now
+			daemon_client_set_thread_archived(&app.client, back)
+			r.taken, d.dirty = false, true
+			_ = d1_set(&r.row, "")
+			_ = d1_set(&r.resume, s.resume_id)
+		}
 		if r == nil {
 			n := D1_Row{
 				sid = strings.clone(s.source_id), h = d1_sid_hash(s.source_id), agent = s.agent,
@@ -349,7 +361,12 @@ d1_rows_merge :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) -> (added: i
 				launch = d1_launch_clone(s.launch),
 			}
 			if len(s.launch.bad_host) > 0 do d1_set(&n.project, "") // a folder on that machine
-			if at := d1_existing_row(app, &s); len(at) > 0 do n.taken, n.row = true, strings.clone(at)
+			at := len(back) > 0 ? back : d1_existing_row(app, &s)
+			if back_chat && !s.not_run {
+				daemon_client_set_thread_archived(&app.client, back)
+				at = ""
+			}
+			if len(at) > 0 do n.taken, n.row = true, strings.clone(at)
 			n.closed = s.was_closed && !n.taken
 			d1_rows_append(d, n)
 			d.dirty = true
@@ -622,15 +639,25 @@ d1_rows_restore :: proc(app: ^App_State) {
 	_ = d1_rows_show(app)
 }
 
+// The daemon has said which chats and terminals there are, so a session that came back from 1.0 can
+// be matched to its own.
+@(private = "file")
+d1_back_known :: proc(app: ^App_State) -> bool {
+	return len(app.d1_rows.path) == 0 || (app.client.has_state && fam_app_heard(app))
+}
+
 // Every frame; once a second it does something.
 d1_rows_tick :: proc(app: ^App_State) {
 	d := &app.d1_rows
 	if len(d.path) == 0 || !d1_rows_ready(app) do return
-	if d.has_scan {
-		d.has_scan = false
+	if d.has_scan && (!d.back_waits || d1_back_known(app)) {
+		d.back_waits = false
 		_ = apply_diri1_migration_scan(app, &d.scan)
-		diri1_scan_destroy(&d.scan)
-		term_old_d1_done(app) // term_family_app.odin
+		if !d.back_waits {
+			d.has_scan = false
+			diri1_scan_destroy(&d.scan)
+			term_old_d1_done(app) // term_family_app.odin
+		}
 	}
 	if app.elapsed_sec < d.next_s do return
 	d.next_s = app.elapsed_sec + 1
@@ -657,6 +684,7 @@ d1_rows_take_scan :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) {
 	if d.has_scan do diri1_scan_destroy(&d.scan)
 	d.scan = scan^
 	d.has_scan = true
+	d.back_waits = false
 	scan^ = {}
 	d1_rows_tick(app)
 }

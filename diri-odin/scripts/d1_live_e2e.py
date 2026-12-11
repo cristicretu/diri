@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dterm_e2e import CLOSE, EXIT, INPUT, META, RESIZE, Term  # noqa: E402
 import struct  # noqa: E402
 
-R = "/private/tmp/d1r"
+R = os.environ.get("D1R_ROOT", "/private/tmp/d1r")  # another script's rig has its own
 AS, HOME = R + "/as", R + "/home"
 SANDBOX = """(version 1)(allow default)
 (deny file-write* (subpath "/Users"))
@@ -78,12 +78,15 @@ int main(int c,char**v){struct sockaddr_un a={0};a.sun_family=AF_UNIX;strcpy(a.s
 
 def pids_of_rig():
     out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
-    me = {os.getpid(), os.getppid()}
-    rows = []
-    for l in out.splitlines():
-        p, pp, cmd = l.split(None, 2)
-        if int(p) not in me and "d1_live_e2e" not in cmd and (R in cmd or R.replace("/private", "") in cmd):
-            rows.append((int(p), int(pp), cmd))
+    all_ = [(int(p), int(pp), cmd) for p, pp, cmd in (l.split(None, 2) for l in out.splitlines() if len(l.split(None, 2)) == 3)]
+    parent = {p: pp for p, pp, _ in all_}
+    me, up = set(), os.getpid()  # this run and whoever started it, whose command line may name the folder
+    while up > 1 and up not in me:
+        me.add(up)
+        up = parent.get(up, 0)
+    # A path at the start of a word: a shell script that only mentions the folder isn't one of ours.
+    ours = re.compile(r"(^|\s|=)(/private)?" + re.escape(R.replace("/private", "", 1)) + "/")
+    rows = [(p, pp, cmd) for p, pp, cmd in all_ if p not in me and "d1_live_e2e" not in cmd and "shell-snapshots" not in cmd and ours.search(cmd)]
     return rows
 
 

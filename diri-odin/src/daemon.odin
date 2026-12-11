@@ -2558,6 +2558,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
+		when !ODIN_TEST do hand_back_return(&d, diri_data_dir(context.temp_allocator), d1m_dir()) // hand_back.odin: before anything runs
 		when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
 		limit_daemon_boot(&d) // usage_limit.odin
 		_ = approvals_daemon_boot(&d)
@@ -2581,7 +2582,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	defer dlife_end(&d)
 	when !ODIN_TEST do crash_test_from_env("daemon") // crash_reports.odin: end-to-end test only
 	if !dterm_service_start(sock_path, state_path) do dlog("terminal socket unavailable; terminals run in the app") // dterm_daemon.odin
-	defer dterm_service_stop(false)
+	defer {
+		dterm_service_stop(false)
+		hand_back_daemon(&d) // hand_back.odin
+	}
 	phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
 	dterm_catch_sigterm()

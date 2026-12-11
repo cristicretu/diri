@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Rehearses the cut-over on this Mac without touching the installed app or its data: a copy of
 # Diri 1.0 in a scratch folder is updated to the Odin build by 1.0's own updater code, then
-# Odin's first launch, the daemon, and the way back are checked. One command, repeatable.
+# Odin's first launch and the daemon are checked. One command, repeatable. The way back has its own:
+# scripts/go_back_e2e.py.
 #
 # usage: scripts/rehearse_cutover.sh [<packaged cut-over dir>]
 #        The argument is an output folder of scripts/package_cutover.sh; without it, one is built.
 # env:   DIRI1_APP         1.0 app to copy (default: the installed diri.app; read only)
 #        DIRI_UPDATER_SRC  a checkout of the 1.0 repo whose updater is used. It must be 0.12's,
-#                          the one that reads appcast-v2.json (default: this checkout)
+#                          the one with the Diri 2 beta channel (default: this checkout)
 #        KEEP=1            keep the scratch folder
 #
 # What it never does: open, Finder or `lsregister -f` on a scratch bundle, launchctl, windows,
@@ -44,7 +45,7 @@ runnable() {
 # A clean environment: no session variables of the Diri this may run in, scratch HOME, no launchd.
 D1="${H}/Library/Application Support/Dirijor"
 CLEAN=(env -i HOME="${H}" TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/sh LANG=en_US.UTF-8
-    DIRI_OFFSCREEN=1 DIRI_DAEMON_NO_LAUNCHD=1 DIRIJOR_APP_SUPPORT="${D1}" DIRIJOR_SOCKET="${D1}/daemon.sock")
+    DIRI_OFFSCREEN=1 DIRI_DAEMON_NO_LAUNCHD=1 DIRI_DAEMON_NO_REHOME=1 DIRIJOR_APP_SUPPORT="${D1}" DIRIJOR_SOCKET="${D1}/daemon.sock")
 clean() { "${CLEAN[@]}" "$@"; }
 snapshot() { (cd "${D1}" && find . -type f ! -name '.DS_Store' -print0 | sort -z | xargs -0 shasum -a 256); }
 alive() { kill -0 "$1" 2>/dev/null; }
@@ -68,16 +69,16 @@ if [[ -z "${DIRI1}" ]]; then
 fi
 [[ -d "${DIRI1}" ]] || { echo "error: no Diri 1.0 app; set DIRI1_APP" >&2; exit 1; }
 UPDATER_SRC="${DIRI_UPDATER_SRC:-$(cd "${ROOT}/.." && pwd)}"
-grep -q 'feed_v2_url' "${UPDATER_SRC}/diri/crates/diri-updater/src/lib.rs" \
-    || { echo "error: the updater in ${UPDATER_SRC} predates 0.12 and can't take Odin; set DIRI_UPDATER_SRC" >&2; exit 1; }
+grep -q 'diri2_beta_feed_url' "${UPDATER_SRC}/diri/crates/diri-updater/src/lib.rs" \
+    || { echo "error: the updater in ${UPDATER_SRC} has no Diri 2 beta channel; set DIRI_UPDATER_SRC" >&2; exit 1; }
 PKG="${1:-}"
 if [[ -z "${PKG}" ]]; then
     PKG="${WORK}/package"
-    DIRI1_APP="${DIRI1}" DIRI_CUTOVER_OUT="${PKG}" SKIP_CHANNEL_CHECK=1 "${HERE}/package_cutover.sh" "${VERSION}" >"${WORK}/package.log" 2>&1 \
+    DIRI1_APP="${DIRI1}" DIRI_APPCAST_PY="${UPDATER_SRC}/diri/scripts/appcast.py" DIRI_CUTOVER_OUT="${PKG}" SKIP_CHANNEL_CHECK=1 "${HERE}/package_cutover.sh" "${VERSION}" >"${WORK}/package.log" 2>&1 \
         || { tail -20 "${WORK}/package.log" >&2; exit 1; }
 fi
-ZIP="${PKG}/diri-${VERSION}-arm64.zip"
-[[ -f "${ZIP}" && -f "${PKG}/appcast-v2-entry.json" ]] || { echo "error: no package in ${PKG}" >&2; exit 1; }
+ZIP="$(ls "${PKG}/diri-${VERSION}"-*.zip 2>/dev/null || true)"
+[[ -f "${ZIP}" && -f "${PKG}/appcast-diri2-beta.json" ]] || { echo "error: no package in ${PKG}" >&2; exit 1; }
 
 echo "== Diri 1.0 as a person has it"
 ditto --noqtn "${DIRI1}" "${APP}"
@@ -123,25 +124,33 @@ python3 -I "${HERE}/cutover_rehearsal/feed_server.py" "${WORK}/feed" "${WORK}/tl
 pids+=($!); disown
 for _ in $(seq 1 100); do [[ -s "${WORK}/port" ]] && break; sleep 0.05; done
 HOST="localhost:$(cat "${WORK}/port")"
-python3 -I - "${PKG}/appcast-v2-entry.json" "${WORK}/feed" "${HOST}" "${OLD_VERSION}" <<'PY'
+python3 -I - "${PKG}/appcast-diri2-beta.json" "${WORK}/feed" "${HOST}" "${OLD_VERSION}" <<'PY'
 import json, sys
-entry, feed, host, old = sys.argv[1:]
-row = json.load(open(entry))
+beta, feed, host, old = sys.argv[1:]
+row = json.load(open(beta))["releases"][0]
 row["url"] = f"https://{host}/" + row["url"].rsplit("/", 1)[1]
 one = {"version": old, "url": f"https://{host}/diri-{old}-universal.zip", "size": 1, "sha256": "0" * 64, "minimum_system_version": "15.0"}
 json.dump({"feed_version": 1, "releases": [one]}, open(f"{feed}/appcast.json", "w"))
-json.dump({"feed_version": 1, "releases": [row, one]}, open(f"{feed}/appcast-v2.json", "w"))
+# The beta's row in everyone's feed too, as if by mistake: without its "everyone" mark it reaches no one.
+json.dump({"feed_version": 1, "releases": [row, dict(one, architectures=["arm64", "x86_64"])]}, open(f"{feed}/appcast-v2.json", "w"))
+json.dump({"feed_version": 1, "releases": [row]}, open(f"{feed}/appcast-diri2-beta.json", "w"))
+print(" ".join(row["architectures"]), file=open(f"{feed}/../archs", "w"))
 json.dump({"feed_version": 1, "releases": []}, open(f"{feed}/nightly.json", "w"))
 PY
 CACHE="${H}/Library/Caches/diri/updates"
 up() { CURL_CA_BUNDLE="${WORK}/tls/cert.pem" "${REHEARSE}" "$@"; }
-[[ "$(up check "${APP}" "${HOST}" "${CACHE}" arm64)" == "${VERSION}" ]] && ok "an Apple silicon Mac is offered ${VERSION}" || bad "an Apple silicon Mac is offered ${VERSION}"
-[[ "$(up check "${APP}" "${HOST}" "${CACHE}" x86_64)" == "none" ]] && ok "an Intel Mac is offered nothing" || bad "an Intel Mac is offered nothing"
+offered() { up check "${APP}" "${HOST}" "${CACHE}" "$1" "$2"; }
+check "Stable is offered nothing" test "$(offered stable arm64)" = none
+check "Nightly is offered nothing" test "$(offered nightly arm64)" = none
+for cpu in arm64 x86_64; do
+    want=none; [[ " $(cat "${WORK}/archs") " == *" ${cpu} "* ]] && want="${VERSION}"
+    check "the Diri 2 beta channel on ${cpu} is offered: ${want}" test "$(offered diri2_beta "${cpu}")" = "${want}"
+done
 
 # Gatekeeper, on its own: the same question 1.0 asks.
 notarized=0
 spctl --assess --type execute "${PKG}/diri.app" >/dev/null 2>&1 && notarized=1
-verdict="$(up stage "${APP}" "${HOST}" "${CACHE}" || true)"
+verdict="$(up stage "${APP}" "${HOST}" "${CACHE}" diri2_beta || true)"
 if [[ "${notarized}" -eq 1 ]]; then
     [[ "${verdict}" == accepted* ]] && ok "1.0 accepts the notarized build" || bad "1.0 refused the notarized build: ${verdict}"
 else
@@ -161,7 +170,7 @@ MCP=$!; pids+=("${MCP}"); disown
 exec 7>"${WORK}/mcp.in"
 sleep 0.5
 check "a 1.0 helper runs from the old bundle" alive "${MCP}"
-log="$(up install "${APP}" "${HOST}" "${CACHE}")"
+log="$(up install "${APP}" "${HOST}" "${CACHE}" diri2_beta)"
 for _ in $(seq 1 200); do [[ "$(pl "${APP}" CFBundleExecutable || true)" == "diri-odin" ]] && break; sleep 0.1; done
 sleep 0.5
 if [[ "$(pl "${APP}" CFBundleExecutable)" != "diri-odin" ]]; then bad "the swap happened"; cat "${log}" >&2; exit 1; fi

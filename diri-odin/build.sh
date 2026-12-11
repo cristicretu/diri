@@ -129,6 +129,11 @@ if [[ "${build_app}" -eq 1 ]]; then
     cp -R build/host "${app_dir}/Contents/Resources/host"
     rm -rf "${app_dir}/Contents/Resources/cua"
     cp -R build/cua "${app_dir}/Contents/Resources/cua"
+    # The way back, in the build that takes Diri 1.0's place (docs/cutover.md, "Going back").
+    rm -f "${app_dir}/Contents/Resources/go-back-to-diri-1.sh"
+    if [[ "${DIRI_BUNDLE_ID:-}" == "com.dirijor.diri" ]]; then
+        cp scripts/go-back-to-diri-1.sh "${app_dir}/Contents/Resources/"
+    fi
     chmod +x "${app_dir}/Contents/MacOS/diri-odin" "${app_dir}/Contents/Resources/cua/diri-cua"
     # The notices third-party licences ask to travel with every copy.
     rm -rf "${app_dir}/Contents/Resources/licenses"

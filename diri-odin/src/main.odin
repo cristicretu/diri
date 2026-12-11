@@ -4210,6 +4210,7 @@ app_frame :: proc "c" (
 	pre_ev_agent := g_app.active_agent
 
 	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
+	go_back_tick() // go_back.odin
 
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
@@ -5504,6 +5505,7 @@ app_frame :: proc "c" (
 						set_g = compute_settings_geom(&g_app, width, height)
 					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
 						update_row_press(&g_app) // update_row.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && go_back_click(ev.x, ev.y) { // go_back.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
@@ -7455,6 +7457,7 @@ app_frame :: proc "c" (
 				// Version + update check first, then the shortcut list as plain rows.
 				ry := set_g.pane_r.y + 64
 				g_app.settings_update_btn_r = update_row_draw(&dl, &g_app, Rect{px, ry, pw, 32}, &th, mx, my, is_top) // update_row.odin
+				if go_back_available() do ry += 36 + go_back_draw(&dl, &g_app, Rect{px, ry + 36, pw, 32}, &th, mx, my, is_top) - 32 // go_back.odin
 				ry += 56
 				draw_text_ellipsized(&dl, tr(g_app.locale, .Shortcuts_Title), px, Rect{px, ry, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 				ry += 28
@@ -8185,6 +8188,7 @@ main :: proc() {
 	d1_raise_file_limit() // diri1_auto.odin
 	is_daemon := false
 	is_daemon_stop := false
+	is_hand_back := false
 	is_tui := false
 	is_mcp := false
 	custom_sock := ""
@@ -8230,6 +8234,8 @@ main :: proc() {
 			is_daemon = true
 		case "--daemon-stop":
 			is_daemon_stop = true
+		case "--hand-back": // hand_back.odin
+			is_hand_back = true
 		case "--daemon-status", "--daemon-upgrade", "--force", "--wait", "--daemon-spawn": // daemon_handoff.odin, daemon_launchd.odin
 			daemon_cli_flags[arg] = true
 		case "--started-by": // daemon_life.odin
@@ -8273,6 +8279,7 @@ main :: proc() {
 		delete(sock_path); delete(state_path); delete(log_path)
 		os.exit(code)
 	}
+	if is_hand_back do os.exit(hand_back_main(sock_path, state_path))
 	if daemon_cli_flags["--daemon-spawn"] do os.exit(daemon_spawn_cli(sock_path, state_path, log_path))
 	if is_daemon_stop || daemon_cli_flags["--daemon-status"] || daemon_cli_flags["--daemon-upgrade"] {
 		os.exit(daemon_cli_main(is_daemon_stop, sock_path, state_path, log_path))

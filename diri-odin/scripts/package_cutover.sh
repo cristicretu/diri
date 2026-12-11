@@ -3,22 +3,25 @@
 # bundle id com.dirijor.diri, named diri, with 1.0's last Contents/Resources/bin and wake helper
 # inside so agents 1.0 started keep working. Signing and packaging are package_beta.sh's.
 #
-#   <out>/diri-<version>-arm64.zip   what 1.0's updater and Sparkle download
-#   <out>/diri-<version>-arm64.dmg   first install
-#   <out>/appcast-v2-entry.json      the row for 1.0's architecture-aware feed
-#   <out>/appcast-v2.json            the published feed with that row, once 0.12 has created it
-#   <out>/diri-appcast.xml           the Sparkle feed for later Odin updates
-# It publishes nothing; it prints the commands that do.
+#   <out>/diri-<version>-mac.zip     what 1.0's updater and Sparkle download
+#   <out>/diri-<version>-mac.dmg     first install
+#   <out>/<feed>                     the published feed of 1.0 with this build in it
+#   <out>/diri-appcast.xml           the Sparkle feed for later Odin updates (NOTARIZE=1 only)
+#   <out>/go-back-to-diri-1.sh       the way back, for someone whose Diri won't open
+# It publishes nothing; it prints the commands that do, and the ones that take it back.
 #
-# usage: scripts/package_cutover.sh <version>      e.g. 2.0.0
+# usage: scripts/package_cutover.sh <version>              the pilot: only people who picked
+#                                                          "Diri 2 beta" in Diri 1.0 are offered it
+#        scripts/package_cutover.sh <version> --everyone   everyone on 1.0 from 0.12 on
 # env:   DIRI1_APP            the 1.0 app to take bin/ from (default: the installed diri.app).
 #                             Read only; its signature, id and team are checked.
 #        DIRI_CUTOVER_OUT     output dir (default dist/cutover-<version>)
+#        DIRI_ARCHS           default "arm64 x86_64"; "arm64" alone leaves Intel Macs on 1.0
 #        DIRI_BUILD_NUMBER    CFBundleVersion (default YYYYMMDD01). Must be above 1.0's, or
 #                             macOS prefers an old copy of 1.0 that is still on the disk.
 #        NOTARIZE=1           submit to Apple. Off by default: without it 1.0's updater refuses
 #                             the app (Gatekeeper), which is what a rehearsal expects.
-#        DIRI_FEED_V2_BASE    feed to add the row to (default: the published one)
+#        DIRI_FEED_BASE       feed to add the row to (default: the published one)
 #        DIRI_APPCAST_PY      1.0's feed tool (default ../diri/scripts/appcast.py, from 0.12 on)
 #        SKIP_BUILD=1         reuse build/Diri Odin.app from an earlier run of this script
 #        SKIP_CHANNEL_CHECK=1 offline rehearsal: don't look at the published feeds
@@ -61,14 +64,18 @@ if [[ "${1:-}" == "--stage" ]]; then
     exit 0
 fi
 
-VERSION="${1:?usage: package_cutover.sh <version>}"
+VERSION="${1:?usage: package_cutover.sh <version> [--everyone]}"
+EVERYONE=""
+case "${2:-}" in "") ;; --everyone) EVERYONE=1 ;; *) fail "unknown option $2" ;; esac
 [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must be X.Y.Z"
 (( ${VERSION%%.*} >= 2 )) || fail "version must be 2.0.0 or later: 1.0's updater only goes up"
 OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
 BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
-TAG="v${VERSION}"
-BASE="diri-${VERSION}-arm64"
-export DIRI_ARCHS=arm64 # docs/cutover.md: Intel Macs stay on 1.0 for now
+export DIRI_ARCHS="${DIRI_ARCHS:-arm64 x86_64}"
+BASE="diri-${VERSION}-mac"
+[[ "${DIRI_ARCHS}" == *" "* ]] || BASE="diri-${VERSION}-${DIRI_ARCHS}"
+# Homebrew and 1.0's update mirror act on tags like v2.0.0, so the pilot has another kind.
+if [[ -n "${EVERYONE}" ]]; then TAG="v${VERSION}" FEED=appcast-v2.json; else TAG="odin-v${VERSION}" FEED=appcast-diri2-beta.json; fi
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"
@@ -78,6 +85,8 @@ check_channels() {
     python3 -I scripts/check_release_channels.py --tag "${TAG}" --asset "${BASE}.zip" --asset "${BASE}.dmg" "$@"
 }
 check_channels
+APPCAST_PY="${DIRI_APPCAST_PY:-../diri/scripts/appcast.py}"
+grep -q 'add-beta' "${APPCAST_PY}" 2>/dev/null || fail "no ${APPCAST_PY} with add-beta: it comes with 1.0's 0.12; or set DIRI_APPCAST_PY"
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
     DIRI_BUNDLE_ID="${BUNDLE_ID}" DIRI_VERSION="${VERSION}" DIRI_UPDATES=1 \
@@ -92,6 +101,7 @@ skip_notarize=1
 DIRI1_APP="${DIRI1}" DIRI_BETA_OUT="${OUT}" SKIP_BUILD=1 SKIP_NOTARIZE="${skip_notarize}" \
     DIRI_PKG_VERSION="${VERSION}" DIRI_PKG_LABEL="" DIRI_PKG_APP="diri" DIRI_PKG_BASE="${BASE}" \
     DIRI_PKG_VOLUME="diri" DIRI_PKG_FEED="diri-appcast.xml" DIRI_PKG_TAG="${TAG}" DIRI_PKG_NO_STEPS=1 \
+    DIRI_PKG_NO_FEED="${skip_notarize}" \
     DIRI_PKG_STAGE="${SELF}" scripts/package_beta.sh 0 "${BN}"
 
 APP="${OUT}/diri.app"
@@ -105,6 +115,8 @@ codesign --verify --deep --strict -R="${requirement}" "${APP}" || fail "the app 
     || fail "the app's own requirement differs from 1.0's, so macOS would ask for permissions again"
 diff -r "${DIRI1}/Contents/Resources/bin" "${APP}/Contents/Resources/bin" >/dev/null || fail "bin/ differs from 1.0's"
 cmp "${DIRI1}/${WAKE_PLIST}" "${APP}/${WAKE_PLIST}" || fail "the wake helper's plist differs from 1.0's"
+cmp scripts/go-back-to-diri-1.sh "${APP}/Contents/Resources/go-back-to-diri-1.sh" || fail "the app has no way back inside"
+cp scripts/go-back-to-diri-1.sh "${OUT}/"
 python3 -I - "${ZIP}" <<'PY'
 import os, posixpath, stat, sys, zipfile
 path = sys.argv[1]
@@ -131,41 +143,25 @@ with zipfile.ZipFile(path) as archive:
 print(f"==> Zip passes 1.0's archive checks ({len(entries)} entries, {len(links)} links inside the bundle)")
 PY
 
-base="${DIRI_FEED_V2_BASE:-}"
-if [[ -z "${base}" && -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
-    if curl -fsSL --proto '=https' "https://github.com/cristicretu/diri/releases/download/updates/appcast-v2.json" \
-        -o "${OUT}/published-v2.json" 2>/dev/null; then base="${OUT}/published-v2.json"; fi
-fi
+# 1.0's own tool writes the feed, so both release lines agree on it (diri/UPDATING.md, "Diri 2").
+# It starts from the published one: earlier rows, and 1.0's own in appcast-v2.json, stay.
 URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip"
-python3 -I - "${OUT}/appcast-v2-entry.json" "${VERSION}" "${ZIP}" "${URL}" <<'PY'
-import datetime, hashlib, json, os, sys
-out, version, archive, url = sys.argv[1:]
-with open(archive, "rb") as f:
-    digest = hashlib.sha256(f.read()).hexdigest()
-row = {
-    "version": version,
-    "url": url,
-    "size": os.path.getsize(archive),
-    "sha256": digest,
-    "minimum_system_version": "15.0",
-    "architectures": ["arm64"],
-    "published": datetime.date.today().isoformat(),
-}
-with open(out, "w", encoding="utf-8") as f:
-    json.dump(row, f, indent=2)
-    f.write("\n")
-PY
-# 1.0's own tool writes the feed, so both release lines agree on it (diri/UPDATING.md, "Two
-# feeds"). Intel Macs read this feed too: it always starts from the published one.
-if [[ -n "${base}" ]]; then
-    APPCAST_PY="${DIRI_APPCAST_PY:-../diri/scripts/appcast.py}"
-    [[ -f "${APPCAST_PY}" ]] || fail "no ${APPCAST_PY}: it comes with 1.0's 0.12; or set DIRI_APPCAST_PY"
-    cp "${base}" "${OUT}/appcast-v2.json"
-    python3 -I "${APPCAST_PY}" add-v2 "${OUT}/appcast-v2.json" --version "${VERSION}" \
-        --zip "${ZIP}" --url "${URL}" --architectures arm64
+if [[ -n "${DIRI_FEED_BASE:-}" ]]; then
+    cp "${DIRI_FEED_BASE}" "${OUT}/${FEED}"
+elif [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
+    # --fail: nothing is saved for a 404, which means nothing is published yet.
+    code="$(curl -sSL --fail --proto '=https' -o "${OUT}/${FEED}" -w '%{http_code}' "https://github.com/cristicretu/diri/releases/download/updates/${FEED}" 2>/dev/null || true)"
+    [[ "${code}" == 200 || "${code}" == 404 ]] || fail "could not read the published ${FEED} (${code})"
 fi
-rm -f "${OUT}/published-v2.json" "${OUT}/appcast.xml"
-if [[ -f "${OUT}/appcast-v2.json" ]]; then check_channels --v2-feed "${OUT}/appcast-v2.json"; fi
+row=(--version "${VERSION}" --zip "${ZIP}" --url "${URL}" --architectures "${DIRI_ARCHS// /,}")
+if [[ -n "${EVERYONE}" ]]; then
+    [[ -f "${OUT}/${FEED}" ]] || fail "--everyone needs the published ${FEED}: release 1.0's 0.12 first, or set DIRI_FEED_BASE"
+    python3 -I "${APPCAST_PY}" add-v2 "${OUT}/${FEED}" "${row[@]}" --everyone
+    check_channels --v2-feed "${OUT}/${FEED}"
+else
+    python3 -I "${APPCAST_PY}" add-beta "${OUT}/${FEED}" "${row[@]}"
+    check_channels --beta-feed "${OUT}/${FEED}"
+fi
 
 FULL_SHA="$(git rev-parse HEAD)"
 echo
@@ -174,17 +170,24 @@ if [[ -n "${skip_notarize}" ]]; then
     echo "It is NOT notarized: Gatekeeper and 1.0's updater refuse it. Run again with NOTARIZE=1 to release."
     exit 0
 fi
+if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
 cat <<EOT
 To publish, in this order:
 
   # "latest" must stay on the 1.0 line: 1.0 finds its feeds there
-  gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} --latest=false \\
-    --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS"
+  gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} ${kind} \\
+    --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
   gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/diri-appcast.xml"
-  # last: this is the moment 0.12 on Apple silicon is offered ${VERSION}
-  gh release upload updates --repo cristicretu/diri --clobber "${OUT}/appcast-v2.json"
+  # last: this is the moment ${who} offered ${VERSION}
+  gh release upload updates --repo cristicretu/diri --clobber "${OUT}/${FEED}"
   scripts/check_release_channels.py --tag ${TAG}
 
-To withdraw the offer, upload appcast-v2.json again without the ${VERSION} row.
+To withdraw the offer:
+
 EOT
-[[ -f "${OUT}/appcast-v2.json" ]] || echo "appcast-v2.json is not published yet: release 1.0's 0.12 first (it creates the feed)."
+if [[ -n "${EVERYONE}" ]]; then
+    echo "  upload ${FEED} again without the ${VERSION} row"
+else
+    echo "  python3 ${APPCAST_PY} withdraw-beta ${OUT}/${FEED} --version ${VERSION}"
+    echo "  gh release upload updates --repo cristicretu/diri --clobber ${OUT}/${FEED}"
+fi

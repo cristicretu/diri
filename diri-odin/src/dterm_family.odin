@@ -361,7 +361,10 @@ fam_eval :: proc(t: ^Dterm, now: i64) {
 			f.draft = prev == .Working ? f.draft : 0
 		}
 	}
-	if prev == .Working && f.status != .Working do fam_touch(t)
+	if prev == .Working && f.status != .Working {
+		fam_touch(t)
+		dterm_conversation_update(t) // term_conversation.odin
+	}
 	title := fam_label(t)
 	if len(title) > 0 && title != f.title {
 		fam_set(&f.title, title)

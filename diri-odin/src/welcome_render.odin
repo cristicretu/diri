@@ -205,6 +205,18 @@ wl_render_main :: proc(out: string) -> int {
 		wl_r_settle()
 		wl_r_shot(fmt.tprintf("settings-phone-app-%v", l))
 	}
+	// About in the build that replaced Diri 1.0 (go_back.odin), in each language, light and dark.
+	go_back_init(wl_r.out, wl_r.out)
+	g_app.settings_tab = SETTINGS_TAB_ABOUT
+	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
+		g_app.locale, g_app.dark_mode = l, dark
+		for p in ([]Go_Back_Phase{.Idle, .Ask, .Offline}) {
+			g_go_back.phase = p
+			wl_r_settle()
+			wl_r_shot(fmt.tprintf("settings-go-back-%v-%v-%s", p, l, dark ? "dark" : "light"))
+		}
+	}
+	g_go_back = {checked = true}
 	g_app.locale = .EN
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 	wl_r_settle()

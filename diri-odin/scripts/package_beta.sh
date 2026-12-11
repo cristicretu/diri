@@ -16,6 +16,7 @@
 #        DIRI_PKG_TAG      the release tag (default odin-v<version>)
 #        DIRI_PKG_STAGE    command run with the unsigned app's path, to add files before signing
 #        DIRI_PKG_NO_STEPS set: don't print the publishing steps
+#        DIRI_PKG_NO_FEED  set: no Sparkle feed, so the key that signs it is not used
 set -euo pipefail
 cd "$(dirname "$0")/.."
 N="${1:?usage: package_beta.sh <n> <build-number>}"
@@ -96,9 +97,13 @@ if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     spctl -a -t open --context context:primary-signature -v "${DMG}"
 fi
 
-DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/${FEED}"
-cp "${OUT}/${FEED}" "${OUT}/appcast.xml"
-(cd "${OUT}" && shasum -a 256 "$(basename "${DMG}")" "$(basename "${ZIP}")" "${FEED}" > SHA256SUMS)
+sums=("$(basename "${DMG}")" "$(basename "${ZIP}")")
+if [[ -z "${DIRI_PKG_NO_FEED:-}" ]]; then
+    DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/${FEED}"
+    [[ "${FEED}" != odin-appcast.xml ]] || cp "${OUT}/${FEED}" "${OUT}/appcast.xml"
+    sums+=("${FEED}")
+fi
+(cd "${OUT}" && shasum -a 256 "${sums[@]}" > SHA256SUMS)
 [[ -z "${DIRI_PKG_NO_STEPS:-}" ]] || exit 0
 
 cat <<EOF
