@@ -10,7 +10,7 @@ herdr is an open-source terminal multiplexer for coding agents: one Rust binary 
 | | Diri | herdr |
 | --- | --- | --- |
 | Interface | Native Mac app with chats and terminals | TUI in any terminal, keyboard and mouse |
-| Platforms | Mac with Apple silicon, macOS 14 or newer; iPhone app in TestFlight beta. Intel Macs and Linux use Diri 1.0 | macOS, Linux, Windows |
+| Platforms | macOS 14 or newer; iPhone app in TestFlight beta. Linux uses Diri 1.0 | macOS, Linux, Windows |
 | License | AGPL-3.0 | Apache-2.0 |
 | Agents | Chats with Claude, Codex, Gemini, Cursor, Copilot, OpenCode and others; 20 agents recognised in terminals, plus any command | Over 20 agent CLIs detected by screen manifests, plus agents that self-report their state |
 | Status | Working, done and needs you, read from each chat or terminal | Screen reading, replaced by integration reports where available; working, blocked, idle |
@@ -37,7 +37,7 @@ herdr's API can prompt an agent and wait until it is blocked or idle. Diri's too
 Diri has notes your agents can edit, a browser beside the chat, [schedules and events](/docs/scheduled-tasks/) that start agents, an iPhone app for answering them, several Claude Code and Codex accounts, and an estimate of what you spend. See [Accounts and usage](/docs/accounts/).
 
 ## Where herdr is a better fit
-- **Windows, and anywhere a terminal runs.** herdr runs on macOS, Linux and Windows and lives inside the terminal you already use. Diri 2.0 needs a Mac with Apple silicon.
+- **Windows, and anywhere a terminal runs.** herdr runs on macOS, Linux and Windows and lives inside the terminal you already use. Diri 2.0 needs a Mac.
 - **Multiplexer model.** If you think in tmux-style sessions, panes and tabs with detach and reattach, herdr gives you that model with agent awareness on top.
 - **Plugins.** herdr has executable workflow plugins with event hooks and a marketplace to share them. Diri has no plugins.
 - **Broader agent detection.** herdr's list includes agents Diri does not recognise in a terminal, such as Qwen Code and Letta Code, and supports agents that report their own state.

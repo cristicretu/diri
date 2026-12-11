@@ -34,9 +34,9 @@ Diri runs Claude Code, Codex, Gemini and other coding agents side by side on you
 - [Security and privacy](/docs/security/)
 - [Troubleshooting](/docs/troubleshooting/)
 
-## On an Intel Mac, Linux or Windows
+## On Linux or Windows
 
-Diri 2.0 needs an Apple silicon Mac. Everything else runs Diri 1.0, which has [its own docs](/docs/1.0/).
+Diri 2.0 is for the Mac. On Linux and Windows, use Diri 1.0, which has [its own docs](/docs/1.0/).
 
 ## Read these docs from an agent
 
