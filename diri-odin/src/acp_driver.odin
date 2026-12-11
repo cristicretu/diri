@@ -20,7 +20,8 @@ package diri
 //                                "Failed: ..." when it fails; diffs name the edited file
 //   plan                         todos (agent_events.odin) + an "Updated plan" step
 //   usage_update                 context window gauge
-//   others (commands, modes, config, session info, user chunks) are not shown.
+//   available_commands_update    the composer's "/" menu (agent_commands.odin)
+//   others (modes, config, session info, user chunks) are not shown.
 // session/request_permission goes to the approval seam (approval_hook.odin). Without an approval
 // UI the driver allows once, as the native chats run today.
 // fs/* and terminal/* are declined in initialize; agents then use their own tools. Any request
@@ -669,6 +670,13 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		}
 		return
 	}
+	if method == "session/update" && r.phase != .Prompt && r.phase != .Closing {
+		// Agents say what commands they have as soon as the session exists, before the prompt.
+		if upd, ok := acp_obj(params, "update"); ok && json_obj_str(upd, "sessionUpdate", "") == "available_commands_update" {
+			cmd_acp_update(d, job, upd) // agent_commands.odin
+		}
+		return
+	}
 	if method == "session/update" && (r.phase == .Prompt || r.phase == .Closing) {
 		if sid := json_obj_str(params, "sessionId", ""); len(sid) > 0 && sid != r.session_id do return
 		upd, ok := acp_obj(params, "update")
@@ -870,6 +878,10 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
 	kind := json_obj_str(upd, "sessionUpdate", "")
+	if kind == "available_commands_update" {
+		cmd_acp_update(d, job, upd) // the "/" menu (agent_commands.odin)
+		return
+	}
 	switch kind {
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
 		new_tool := false
