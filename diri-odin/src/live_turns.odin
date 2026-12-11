@@ -92,7 +92,7 @@ Live :: struct {
 	bg:        int,  // background tasks running (Claude)
 	saw_sub:   bool, // a subagent was started (agents that don't report them)
 	idle_ms:   i64,  // since when nothing is left to wait for; 0 = not waiting
-	closed_ms: i64,  // since when its stdin is closed
+	closed_ms: i64,  // since when its stdin is closed and it has said nothing
 	replay_ms: i64,  // until when `replay` messages are waited for
 	effort:    Effort_Level,
 	seq:       int,
@@ -633,6 +633,9 @@ live_claude_background :: proc(job: ^Daemon_Job, tool_id: string) {
 live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 	l := &job.live
 	if l.way != .Claude_Stdin do return false
+	// It is still talking (it can start a turn by itself after its stdin closed): the grace that
+	// ends a turn counts from its last line, not from the close (live_tick).
+	l.closed_ms = 0
 	has :: strings.contains
 	is_delta := has(line, `"content_block_delta"`)
 	if is_delta || has(line, `"parent_tool_use_id":"`) do return false
