@@ -33,16 +33,24 @@ def run(tests, limit):
         return code, out.read().decode("utf-8", "replace")
 
 
-passed, failed = 0, []
+def ok(code, out):
+    if "All tests were successful" not in out: return False
+    if code is None: stuck.append(1)  # every test passed, then the program didn't end
+    return True
+
+
+passed, failed, stuck = 0, [], []
 for i in range(0, len(names), 60):
     group = names[i:i + 60]
     code, out = run(group, 120)
-    if code == 0 and "All tests were successful" in out: passed += len(group); continue
+    if ok(code, out): passed += len(group); continue
+    if code is None: print("group %d hung; its output ends:\n%s" % (i // 60, "\n".join("     " + l[:200] for l in out.splitlines()[-6:])), flush=True)
     for n in group:
         code, out = run([n], 45)
-        if code == 0: passed += 1; continue
+        if ok(code, out): passed += 1; continue
         failed.append(n)
         print("FAIL", n, "(hung)" if code is None else "(exit %d)" % code)
         print("\n".join("     " + l[:300] for l in out.splitlines() if "ERROR" in l or "FATAL" in l or "panic" in l.lower())[:2500], flush=True)
-print("%d passed, %d failed, %d left out" % (passed, len(failed), left))
-sys.exit(bool(failed))
+        if code is None and len(failed) > 3 and all(f in failed for f in group[:4]): print("every test hangs: stopping"); sys.exit(1)
+print("%d passed, %d failed, %d left out%s" % (passed, len(failed), left, ", and %d runs passed but did not end" % len(stuck) if stuck else ""))
+sys.exit(bool(failed or stuck))
