@@ -466,7 +466,7 @@ test_cua_ask_daemon_round_trip :: proc(t: ^testing.T) {
 
 // Adds the chat's identity to the diri-computer-use entry's env, so the browser extension
 // groups this chat's tabs under its title and approval cards land in this chat.
-cua_mcp_config_for_thread :: proc(cfg, thread_id, sock, title: string, allocator := context.temp_allocator, agent_name := "Claude") -> string {
+cua_mcp_config_for_thread :: proc(cfg, thread_id, sock, title: string, allocator := context.temp_allocator, agent_name := "Claude", fast_worker := false) -> string {
 	key :: `"env":{`
 	i := strings.index(cfg, key)
 	if i < 0 do return cfg
@@ -475,7 +475,13 @@ cua_mcp_config_for_thread :: proc(cfg, thread_id, sock, title: string, allocator
 	strings.write_string(&sb, cfg[:i + len(key)])
 	label := strings.trim_space(title)
 	if len(label) > 40 do label = fmt.tprintf("%s…", label[:39])
-	pairs := [4][2]string{{"DIRI_SESSION_ID", thread_id}, {"DIRI_SOCKET", sock}, {"DIRI_CUA_LABEL", label}, {"DIRI_CUA_AGENT", agent_name}}
+	pairs := [5][2]string{
+		{"DIRI_SESSION_ID", thread_id},
+		{"DIRI_SOCKET", sock},
+		{"DIRI_CUA_LABEL", label},
+		{"DIRI_CUA_AGENT", agent_name},
+		{"DIRI_CUA_FAST_WORKER", fast_worker ? "1" : ""},
+	}
 	for p in pairs {
 		if len(p[1]) == 0 do continue
 		json_write_str(&sb, p[0])
@@ -507,5 +513,18 @@ test_cua_mcp_config_for_thread :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_obj_str(env, "DIRI_SESSION_ID", ""), "t-1")
 	testing.expect_value(t, json_obj_str(env, "DIRI_CUA_LABEL", ""), `Check "mail"`)
 	testing.expect_value(t, json_obj_str(env, "CUA_DRIVER_EMBEDDED", ""), "1")
+	testing.expect_value(t, json_obj_str(env, "DIRI_CUA_FAST_WORKER", ""), "")
 	testing.expect_value(t, cua_mcp_config_name("../t 1"), "cua-mcp-___t_1.json")
+
+	out_fast := cua_mcp_config_for_thread(cfg, "t-2", "/s/d.sock", "Fast UI", fast_worker = true)
+	vf, errf := json.parse(transmute([]u8)out_fast, allocator = context.temp_allocator)
+	testing.expect(t, errf == .None, out_fast)
+	envf := vf.(json.Object)["mcpServers"].(json.Object)[CUA_MCP_SERVER_NAME].(json.Object)["env"].(json.Object)
+	testing.expect_value(t, json_obj_str(envf, "DIRI_CUA_FAST_WORKER", ""), "1")
+
+	testing.expect(t, model_is_fast_executor("claude-haiku-5-5"))
+	testing.expect(t, model_is_fast_executor("gemini-2.5-flash"))
+	testing.expect(t, model_is_fast_executor("claude-opus-5-5", .Low))
+	testing.expect(t, !model_is_fast_executor("gemini-4-neon-high", .High))
+	testing.expect(t, !model_is_fast_executor("claude-opus-5-5", .Default))
 }

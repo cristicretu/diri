@@ -134,6 +134,10 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	if int(slot) >= MAX_SESSIONS do return
 	s := &sm.sessions[slot]
 	if !s.active do return
+	if cua_hal_overlay_loop_running() {
+		hide_ev := Cua_Cursor_Overlay_Event{agent_slot = slot, kind = u8(Motion_Kind.Hide)}
+		cua_hal_cursor_overlay(&hide_ev)
+	}
 	coord_lease_release(s.surface_id)
 	delete(s.agent_id)
 	delete(s.surface_id)

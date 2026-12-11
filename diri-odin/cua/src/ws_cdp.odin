@@ -783,10 +783,11 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 	g := (ev.rgba >> 16) & 0xFF
 	b := (ev.rgba >> 8) & 0xFF
 	is_click := ev.kind == .Click || ev.kind == .Fill
+	is_typing := ev.kind == .Fill
 
 	head := fmt.tprintf(
-		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__lbl=",
-		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false",
+		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__ty=%s,__lbl=",
+		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false", is_typing ? "true" : "false",
 	)
 	body :: `;(() => {
 		let host = document.getElementById('__diri_cua_cursor');
@@ -796,7 +797,7 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 			host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
 			host.setAttribute('aria-hidden', 'true'); // keep it out of the AX tree the agent reads
 			const sh = host.attachShadow({mode:'open'});
-			sh.innerHTML = '<style>.p{position:fixed;top:0;left:0;will-change:transform,opacity;transition:transform 190ms cubic-bezier(.22,1,.36,1),opacity 220ms ease;display:flex;align-items:flex-start;gap:4px}.pill{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap}.ring{position:fixed;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:999px;border:2px solid currentColor;opacity:0;transform:scale(.4);pointer-events:none;transition:transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease}</style><div class="p"><svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="pill"></span></div><div class="ring"></div>';
+			sh.innerHTML = '<style>@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}.p{position:fixed;top:0;left:0;will-change:transform,opacity;transition:transform 190ms cubic-bezier(.22,1,.36,1),opacity 220ms ease;display:flex;align-items:flex-start;gap:4px}.ic{position:relative;width:18px;height:22px}.ar,.ib{position:absolute;top:0;left:0;transition:transform 170ms cubic-bezier(.22,1,.36,1),opacity 170ms ease}.ib{opacity:0;transform:scale(.65)}.typing .ar{opacity:0;transform:scale(.55)}.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}.pill{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap}.ring{position:fixed;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:999px;border:2px solid currentColor;opacity:0;transform:scale(.4);pointer-events:none;transition:transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease}</style><div class="p"><span class="ic"><svg class="ar" width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><svg class="ib" width="14" height="22" viewBox="0 0 14 22"><path d="M2 2h10v2H8.2v14H12v2H2v-2h3.8V4H2V2z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg></span><span class="pill"></span></div><div class="ring"></div>';
 			document.documentElement.appendChild(host);
 		}
 		const sh = host.shadowRoot;
@@ -804,6 +805,7 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 		const col = 'rgb(' + __r + ',' + __g + ',' + __b + ')';
 		const x = Math.round(window.innerWidth * __nx), y = Math.round(window.innerHeight * __ny);
 		p.style.color = col; pill.style.background = col; pill.textContent = __lbl;
+		p.classList.toggle('typing', __ty);
 		p.style.opacity = '1'; p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
 		if (__ck) {
 			ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
@@ -813,7 +815,7 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 			ring.style.opacity = '0'; ring.style.transform = 'scale(1.6)';
 		}
 		clearTimeout(host.__t);
-		host.__t = setTimeout(() => { p.style.opacity = '0'; }, 1800);
+		host.__t = setTimeout(() => { p.style.opacity = '0'; }, 45000);
 	})()`
 
 	expr_sb: strings.Builder

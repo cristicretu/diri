@@ -163,6 +163,8 @@ foreign cua_shims {
 	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---
 	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
 	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_app_bundle_info        :: proc(pid: i32, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
+	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 
 	cua_sim_list                   :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
 	cua_sim_any_booted             :: proc() -> bool ---

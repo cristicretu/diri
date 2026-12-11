@@ -122,3 +122,110 @@ cua_ask :: proc(kind, tab_title, tab_url: string) -> (allow: bool, why: string) 
 cua_ask_tab :: proc(title, url: string) -> (allow: bool, why: string) {
 	return cua_ask("tab", title, url)
 }
+
+// ── Fast UI Handoff via Diri Daemon (`@Fast` / low-effort child executor) ────
+
+// Streams daemon lines skipping giant `ev:"state"` broadcasts until a small line
+// starting with `prefix` passes `want_key == want_val` (or `want_key == ""`).
+@(private = "file")
+cua_daemon_wait_event :: proc(
+	fd: posix.FD,
+	prefix: string,
+	want_key: string,
+	want_val: string,
+	timeout_ms: int,
+	allocator := context.temp_allocator,
+) -> (obj: json.Object, ok: bool) {
+	line := make([dynamic]u8, 0, 512, context.temp_allocator)
+	skipping := false
+	start := time.tick_now()
+	tmp: [8192]u8
+	for {
+		left := timeout_ms - int(time.duration_milliseconds(time.tick_since(start)))
+		if left <= 0 do return nil, false
+		pfd := posix.pollfd{fd = fd, events = {.IN}}
+		if posix.poll(&pfd, 1, i32(min(left, 30_000))) <= 0 do continue
+		n := posix.read(fd, &tmp[0], len(tmp))
+		if n <= 0 do return nil, false
+		for b in tmp[:n] {
+			if b == '\n' {
+				if !skipping && len(line) > 0 {
+					if v, err := json.parse(line[:], allocator = allocator); err == .None {
+						if o, is_o := v.(json.Object); is_o {
+							if len(want_key) == 0 || ext_obj_str(o, want_key) == want_val {
+								return o, true
+							}
+						}
+					}
+				}
+				clear(&line)
+				skipping = false
+				continue
+			}
+			if skipping do continue
+			append(&line, b)
+			k := len(line)
+			if k <= len(prefix) && line[k - 1] != prefix[k - 1] {
+				skipping = true
+				clear(&line)
+			} else if k > 128 * 1024 {
+				skipping = true
+				clear(&line)
+			}
+		}
+	}
+}
+
+// Hands off a multi-step UI goal from a slow reasoning model to Diri's `@Fast`
+// low-effort executor (e.g. Haiku at low effort) over `DIRI_SOCKET` and waits
+// for its completion event (`ev:"done"`). Returns `delegated=false` if no Diri
+// daemon session is attached (e.g. standalone CLI or tests).
+cua_fast_handoff :: proc(goal, surface: string, allocator := context.allocator) -> (reply: string, delegated: bool, err: string) {
+	if os.get_env("DIRI_CUA_FAST_WORKER", context.temp_allocator) == "1" do return "", false, ""
+	sock := cua_ask_socket()
+	parent := cua_ask_thread()
+	if len(sock) == 0 || len(parent) == 0 do return "", false, ""
+
+	addr, aok := ext_sockaddr(sock)
+	if !aok do return "", false, ""
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return "", false, ""
+	defer posix.close(fd)
+	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
+		return "", false, ""
+	}
+
+	prompt := goal
+	if len(surface) > 0 {
+		prompt = fmt.tprintf("Execute this UI task in the background on surface %s using diri-computer-use tools (batch actions with cua_act, never bring apps to front), and reply concisely with the result:\n\n%s", surface, goal)
+	} else {
+		prompt = fmt.tprintf("Execute this UI task in the background using diri-computer-use tools (for Mac apps check cua_skills list first to replay any learned skill with zero extra clicks; otherwise cua_open returns surface + snapshot, batch actions with cua_act, close temp tabs with cua_close, never bring apps to front), and reply concisely with the result:\n\n%s", goal)
+	}
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"op":"tag_agent","parent_session_id":`)
+	write_json_string(&sb, parent)
+	strings.write_string(&sb, `,"sender_model_id":"cua_handoff","agent":"@Fast","effort":"low","split":"none","prompt":`)
+	write_json_string(&sb, prompt)
+	strings.write_string(&sb, "}\n")
+	if !ext_write_all(fd, transmute([]u8)strings.to_string(sb)) {
+		return "", false, ""
+	}
+
+	res_obj, rok := cua_daemon_wait_event(fd, `{"ev":"mcp_result"`, "", "", 5000, context.temp_allocator)
+	if !rok do return "", false, ""
+	child_sid := ext_obj_str(res_obj, "session_id")
+	if len(child_sid) == 0 do return "", false, ""
+
+	done_obj, dok := cua_daemon_wait_event(fd, `{"ev":"done"`, "thread_id", child_sid, 180_000, context.temp_allocator)
+	if !dok {
+		return "", true, fmt.aprintf("fast UI executor (%s) timed out after 180s", child_sid, allocator = allocator)
+	}
+	d_err := ext_obj_str(done_obj, "error")
+	d_rep := ext_obj_str(done_obj, "reply")
+	if len(d_err) > 0 && len(d_rep) == 0 {
+		return "", true, strings.clone(d_err, allocator)
+	}
+	return strings.clone(len(d_rep) > 0 ? d_rep : "(completed)", allocator), true, ""
+}

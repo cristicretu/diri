@@ -100,7 +100,8 @@ focus_guard_with :: proc(
 Open_Report :: struct {
 	ok:         bool,
 	error:      string,
-	surface:    string, // tab:<id> when opened as a Chrome background tab
+	surface:    string, // tab:<id> or win:<id>
+	snapshot:   string, // initial compact AX tree when a desktop window is ready
 	app:        string,
 	pid:        i32,
 	via:        string,
@@ -139,27 +140,69 @@ open_target :: proc(
 	}
 
 	before := focus_frontmost()
+	watch: u64 = !foreground ? cua_hal_focus_watch_begin(before, 0) : 0
 	r := cua_hal_open(
 		strings.clone_to_cstring(url, context.temp_allocator),
 		strings.clone_to_cstring(app, context.temp_allocator),
 		foreground,
 	)
 	if !r.ok {
+		if watch != 0 {
+			taken, restored: bool
+			cua_hal_focus_watch_end(watch, &taken, &restored)
+		}
 		rep.error = strings.clone(cstr_buf_to_string(r.error[:]), allocator)
 		return rep
 	}
 	rep.ok = true
 	rep.pid = r.pid
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
+
+	// Find the opened app's primary window right away (up to 900 ms) so callers don't
+	// have to spend 2 extra LLM turns on `cua_list_surfaces` + `cua_observe`.
+	if r.pid > 0 && reg != nil && !reg.mock_only {
+		t_wait := time.tick_now()
+		win_buf: [128]Cua_Window_Info
+		for {
+			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
+			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
+			found_wid: u32 = 0
+			for i := 0; i < int(n); i += 1 {
+				if win_buf[i].pid == r.pid && win_buf[i].layer == 0 {
+					found_wid = win_buf[i].window_id
+					break
+				}
+			}
+			if found_wid > 0 {
+				rep.surface = fmt.aprintf("win:%d", found_wid, allocator = allocator)
+				// Brief settle (120ms) so self-activating apps are still caught by focus guard.
+				if !foreground && elapsed < 120 {
+					time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)
+				}
+				break
+			}
+			if elapsed >= 2500 do break
+			time.sleep(40 * time.Millisecond)
+		}
+	}
+
 	if foreground {
 		rep.via = strings.clone("opened in front, as asked", allocator)
 		rep.foreground = fmt.aprintf("%s was brought to the front because foreground was requested.", rep.app, allocator = allocator)
 		return rep
 	}
 	rep.via = strings.clone("opened behind the current app", allocator)
-	// Apps like Chrome and Safari may activate themselves after launch; watch long enough to
-	// catch that and undo it.
-	fr := focus_guard_after(before, r.pid, "open", 1500, allocator)
+	watch_taken, watch_restored: bool
+	if watch != 0 {
+		cua_hal_focus_watch_end(watch, &watch_taken, &watch_restored)
+	}
+	fr := focus_guard_after(before, r.pid, "open", 200, allocator)
+	if !fr.taken && watch_taken {
+		fr.taken = true
+		fr.restored = watch_restored
+		prev_name := focus_native_app_name(before, context.temp_allocator)
+		fr.note = watch_restored ? fmt.aprintf("%s came to the front during open; %s was put back in front.", rep.app, prev_name, allocator = allocator) : fmt.aprintf("%s came to the front during open and %s could not be put back in front.", rep.app, prev_name, allocator = allocator)
+	}
 	trace_focus(fr.taken, fr.restored) // trace.odin
 	rep.foreground = fr.note
 	return rep
@@ -183,6 +226,10 @@ open_report_json :: proc(rep: Open_Report, allocator := context.allocator) -> st
 		write_json_string(&sb, rep.foreground)
 	} else {
 		strings.write_string(&sb, `,"foreground":false`)
+	}
+	if len(rep.snapshot) > 0 {
+		strings.write_string(&sb, `,"snapshot":`)
+		write_json_string(&sb, rep.snapshot)
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)

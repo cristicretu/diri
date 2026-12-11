@@ -437,6 +437,12 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	json_write_str(&sb, t.gemini_sid)
 	strings.write_string(&sb, ",\"last_provider\":")
 	json_write_str(&sb, t.last_provider)
+	if len(t.parent_id) > 0 && msg_idx >= 0 && msg_idx < len(t.messages) {
+		reply := t.messages[msg_idx].text
+		if len(reply) > 16384 do reply = reply[:16384]
+		strings.write_string(&sb, ",\"reply\":")
+		json_write_str(&sb, reply)
+	}
 	limit_write_thread_json(&sb, t) // usage_limit.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
@@ -793,10 +799,11 @@ daemon_launch_thread_turn :: proc(
 
 	// Also inject Diri Computer Use MCP automatically if cua-driver is installed!
 	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+		fast_exec := model_is_fast_executor(spec.id, spec.effort)
 		switch spec.provider {
 		case .Claude:
 			if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
-				cua_json = cua_mcp_config_for_thread(cua_json, th.id, d.sock_path, th.title) // cua_ask.odin
+				cua_json = cua_mcp_config_for_thread(cua_json, th.id, d.sock_path, th.title, fast_worker = fast_exec) // cua_ask.odin
 				if written, ok := mcp_write_config_file_atomic(
 					mcp_default_inject_dir(context.temp_allocator),
 					cua_mcp_config_name(th.id),
@@ -808,7 +815,7 @@ daemon_launch_thread_turn :: proc(
 				}
 			}
 		case .Codex:
-			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator, th.id, d.sock_path, th.title, "Codex"); ok_c {
+			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator, th.id, d.sock_path, th.title, "Codex", fast_exec); ok_c {
 				for ca in cua_args do append(&extra, ca)
 			}
 		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)

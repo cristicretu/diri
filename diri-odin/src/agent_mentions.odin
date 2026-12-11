@@ -182,7 +182,51 @@ mention_find_in_catalog :: proc(cat: []Model_Spec, prov: Agent_Provider, needle:
 	return {}, false
 }
 
-// Resolves a mention query (`@Opus`, `codex`, `@neon`, `gpt-6.2-astra`, `@claude`, etc.)
+// Returns true when this model + effort tier is already a fast UI executor
+// (used to set DIRI_CUA_FAST_WORKER=1 so fast workers execute directly and never re-delegate).
+model_is_fast_executor :: proc(model_id: string, effort: Effort_Level = .Default) -> bool {
+	if effort == .Low do return true
+	low := strings.to_lower(strings.trim_space(model_id), context.temp_allocator)
+	if len(low) == 0 do return false
+	return strings.contains(low, "haiku") ||
+		strings.contains(low, "flash") ||
+		strings.contains(low, "-mini") ||
+		strings.contains(low, "luna") ||
+		strings.has_suffix(low, "-low")
+}
+
+// Picks the fastest authenticated model available in `cat` and clamps it to Low effort.
+mention_find_fast_in_catalog :: proc(cat: []Model_Spec) -> (spec: Model_Spec, found: bool) {
+	candidates := [4]struct{ prov: Agent_Provider, needle: string }{
+		{.Claude, "haiku"},
+		{.Gemini, "flash"},
+		{.Codex, "mini"},
+		{.Codex, "luna"},
+	}
+	for c in candidates {
+		for m in cat {
+			if m.provider != c.prov do continue
+			if contains_ci(m.id, c.needle) || contains_ci(m.label, c.needle) || contains_ci(m.short, c.needle) {
+				out := m
+				out.effort = effort_clamp(out, .Low)
+				return out, true
+			}
+		}
+	}
+	if m, ok := mention_find_in_catalog(cat, .Claude, "sonnet"); ok {
+		out := m
+		out.effort = effort_clamp(out, .Low)
+		return out, true
+	}
+	if len(cat) > 0 {
+		out := cat[0]
+		out.effort = effort_clamp(out, .Low)
+		return out, true
+	}
+	return {}, false
+}
+
+// Resolves a mention query (`@Opus`, `codex`, `@neon`, `@Fast`, `gpt-6.2-astra`, `@claude`, etc.)
 // against the live `model_catalog_slice()`.
 mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool) {
 	q := strings.trim_space(raw_query)
@@ -208,6 +252,8 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 
 	// 2. Canonical well-known agent & model family aliases
 	switch low {
+	case "fast", "quick", "flash", "cua-fast":
+		return mention_find_fast_in_catalog(cat)
 	case "claude", "anthropic", "claude-code":
 		return mention_find_in_catalog(cat, .Claude)
 	case "opus":
