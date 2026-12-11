@@ -2991,7 +2991,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		}
 	}
 	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && contains_ci(lbl, query) && n < len(out) {
-		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = "⌘R"}
+		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = key_label("⌘R")}
 		n += 1
 	}
 	n = remote_cmd_append(app, query, out, n)
