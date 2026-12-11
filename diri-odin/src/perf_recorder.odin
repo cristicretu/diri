@@ -225,6 +225,7 @@ perf_trigger_name :: proc(t: i32) -> string {
 	switch t {
 	case 1: return "anim"
 	case 2: return "input"
+	case 3: return "data"
 	}
 	return "direct"
 }

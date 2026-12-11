@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Runs "Diri Bench.app" (window_app.sh) on a made-up home and reports what its real window does.
+
+The window opens behind everything else and never takes focus; it has to stay partly visible, since
+macOS stops drawing a covered window. Times are from the input to the display showing the frame
+(CAMetalDrawable.presentedTime). Streaming runs use the real Claude CLI against a fake API here.
+
+usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize] [--at X,Y] [--size 1600x1000] [--secs 20]
+"""
+import argparse, json, os, shutil, socket, subprocess, sys, threading, time
+from http.server import ThreadingHTTPServer
+import tokens
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--app", required=True); ap.add_argument("--work", required=True); ap.add_argument("--arena", required=True)
+ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); ap.add_argument("--at", default="200,120")
+ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
+ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20")
+ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
+a = ap.parse_args()
+a.app, a.arena, a.work = os.path.abspath(a.app), os.path.realpath(a.arena), os.path.realpath(a.work)
+exe = f"{a.app}/Contents/MacOS/diri-odin"
+home = f"{a.work}/home"; data = f"{home}/.diri-odin"; W, H = map(int, a.size.split("x")); X, Y = map(int, a.at.split(","))
+
+
+class App:
+    def __init__(self, env):
+        self.t0 = time.time()
+        self.p = subprocess.Popen([exe], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{a.work}/app.err", "a"), text=True, bufsize=1)
+
+    def do(self, cmd, quiet=False):
+        self.p.stdin.write(cmd + "\n"); self.p.stdin.flush()
+        if cmd in ("front", "back"): return {}
+        for line in self.p.stdout:
+            if line.startswith('{"cmd"') or line.startswith('{"error"'):
+                r = json.loads(line)
+                if not quiet: print(f"  {cmd[:40]:<40}", json.dumps({k: v for k, v in r.items() if k not in ("cmd", "t_ms")})[1:-1].replace('"', ""), flush=True)
+                return r
+        raise SystemExit("the app went away: " + open(f"{a.work}/app.err").read()[-600:])
+
+    def cpu(self, secs, label):
+        s0 = self.do("stat", True); time.sleep(secs); s1 = self.do("stat", True)
+        dt = (s1["t_ms"] - s0["t_ms"]) / 1000
+        print(f"  {label:<40} cpu {100 * (s1['cpu_s'] - s0['cpu_s']) / dt:.2f} % of a core, {(s1['frames'] - s0['frames']) / dt:.1f} frames/s, {s1['footprint_mb']:.0f} MB, covered {s1['covered']}", flush=True)
+        return s1
+
+    def quit(self):
+        try: self.p.stdin.write("quit\n"); self.p.stdin.close(); self.p.wait(8)
+        except Exception: self.p.kill()
+
+
+shutil.rmtree(a.work, ignore_errors=True)
+for d in (f"{home}/.claude", data, f"{a.work}/bin", f"{home}/tmp"): os.makedirs(d, mode=0o700)
+here = os.path.dirname(os.path.abspath(__file__))
+subprocess.run([sys.executable, f"{here}/make_states.py", f"{a.work}/states", a.arena], check=True, capture_output=True)
+shutil.copy(f"{a.work}/states/{a.state}.json", f"{data}/state.json")
+json.dump({"x": X, "y": Y, "w": W, "h": H, "zoomed": False, "fullscreen": False}, open(f"{data}/window.json", "w"))
+json.dump({"hasCompletedOnboarding": True, "bypassPermissionsModeAccepted": True, "projects": {a.arena: {"hasTrustDialogAccepted": True}}}, open(f"{home}/.claude.json", "w"))
+os.symlink(os.path.realpath(shutil.which("claude")), f"{a.work}/bin/claude")
+srv = ThreadingHTTPServer(("127.0.0.1", 0), tokens.StreamH); srv.daemon_threads = True; srv.think = 0
+srv.read_files, srv.cwd, srv.secs = False, a.arena, a.secs; srv.handle_error = lambda *x: None
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+env = {"HOME": home, "CFFIXED_USER_HOME": home, "TMPDIR": f"{home}/tmp", "PATH": f"{a.work}/bin:/usr/bin:/bin", "USER": "bench", "DIRI_DAEMON_NO_LAUNCHD": "1",
+       "DIRI_TELEMETRY": "0", "DO_NOT_TRACK": "1", "ANTHROPIC_API_KEY": "sk-bench-dummy", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{srv.server_port}",
+       "ENABLE_TOOL_SEARCH": "true", "WB_RESIZE_SHOTS": a.work, **{k: v for k, v in os.environ.items() if k.startswith(("WB_", "DIRI_PERF"))}, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
+sock = f"{data}/daemon.sock"
+daemon = subprocess.Popen([exe, "--daemon", "--sock", sock, "--state", f"{data}/state.json"], env=env, stdout=open(f"{a.work}/daemon.out", "w"), stderr=subprocess.STDOUT)
+app = None
+
+
+def send(prompt, tid):
+    s = socket.socket(socket.AF_UNIX); s.connect(sock)
+    s.sendall((json.dumps({"op": "send", "thread_id": tid, "group_idx": 0, "model_id": tokens.MODEL, "effort": "high", "mode": "auto", "perm_mode": "full", "prompt": prompt, "cwd": a.arena}) + "\n").encode())
+    time.sleep(0.3); s.close()
+
+
+try:
+    for _ in range(100):
+        if os.path.exists(sock): break
+        time.sleep(0.05)
+    cases = a.cases.split(",")
+    if "start" in cases:
+        for i in range(6):
+            app = App(env); s = app.do("stat", True); time.sleep(0.6); s = app.do("stat", True)
+            print(f"start {i}: process start to the first frame on the display {s['first_shown_ms']:.0f} ms, {s['footprint_mb']:.0f} MB", flush=True); app.quit()
+    app = App(env); time.sleep(2.5)
+    if a.front: app.do("front")
+    s = app.do("stat")
+    if s["covered"]: app.do("front"); time.sleep(0.5); print("was covered: moved above the other windows"); app.do("stat")
+    mid = f"{W // 2} {H // 2}"
+    for c in cases:
+        print(c, flush=True)
+        if c == "rest": time.sleep(12); app.cpu(10, "at rest, nothing running")
+        elif c == "type": app.do("type 60 130"); app.do("clear", True)
+        elif c == "scroll": app.do("combo 22 8"); time.sleep(0.3); app.do(f"scroll {mid} 60 240"); app.do(f"scroll {mid} -60 240")
+        elif c == "long":
+            for k in (22, 18, 22, 19, 22): app.do(f"combo {k} 8")
+        elif c == "shot": app.do(f"shot {a.work}/shot.png")
+        elif c == "new":
+            for _ in range(5): app.do("combo 17 8"); app.do("combo 18 8", True)
+        elif c == "resize": app.do("combo 22 8", True); app.do(f"resize {W - 500} {H - 200} 120"); app.do(f"resize {W} {H} 120")
+        elif c == "think":  # a reply that hasn't started: the logo breathes
+            srv.think = 9; send("replay think", "t-1796700000-c0"); time.sleep(2); app.do("combo 18 8"); time.sleep(1)
+            app.cpu(3, "waiting for a reply to start")
+            for i in range(4): app.do(f"shot {a.work}/think{i}.png", True); time.sleep(0.3)
+            srv.think = 0
+        elif c == "term":
+            def run(line): app.do("text " + line, True); app.do("combo 36", True)
+            app.do("combo 38 8"); time.sleep(1.5)
+            run("printf '\\033]9;4;3\\a'; while sleep 0.02; do date +%N; done"); time.sleep(1)
+            app.cpu(3, "terminal printing 50 lines/s, shown"); app.do("watch 3000")
+            for i in range(3): app.do(f"shot {a.work}/term{i}.png", True); time.sleep(0.3)
+            app.do("combo 19 8"); time.sleep(1); app.cpu(4, "the same terminal, hidden"); app.do(f"shot {a.work}/term-hidden.png", True)
+        elif c == "stream":
+            for i in range(5): send(f"replay stream {i}", f"t-1796700000-c{i}")
+            time.sleep(4); app.do("combo 18 8"); time.sleep(1)
+            app.do("watch 4000"); app.do("type 60 130"); app.do("clear", True); app.do(f"scroll {mid} 30 240"); app.do(f"scroll {mid} -60 240")
+            app.cpu(4, "five chats streaming")
+finally:
+    if app: app.quit()
+    daemon.terminate()
+    try: daemon.wait(6)
+    except subprocess.TimeoutExpired: daemon.kill()

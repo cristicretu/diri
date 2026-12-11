@@ -152,6 +152,8 @@ bench_main :: proc(args: []string) -> int {
 	case "newthread": return bench_newthread(state_path)
 	case "typing":    return bench_typing(state_path)
 	case "draft":     return bench_draft(state_path)
+	case "reply":     return bench_reply(state_path)
+	case "open":      return bench_open(state_path, secs_s)
 	case "memory":    return bench_memory(state_path)
 	case "vt":        return bench_vt(dir)
 	case "dterm":     return bench_dterm(dir) // bench_dterm.odin
@@ -396,6 +398,72 @@ bench_draft :: proc(state_path: string) -> int {
 		}
 		fmt.printf(`{{"case":"draft","chars":%d,"still_p50_ms":%.3f,"still_p95_ms":%.3f,"key_p50_ms":%.3f,"key_p95_ms":%.3f,"key_max_ms":%.3f}}` + "\n",
 			want, pct(hold[:], 0.5), pct(hold[:], 0.95), pct(keys[:], 0.5), pct(keys[:], 0.95), pct(keys[:], 1.0))
+	}
+	return 0
+}
+
+// ── a long reply still streaming: one frame per delta ───────────────────────
+@(private = "file")
+bench_reply :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	_ = bench_select_thread("t-bench-0")
+	_, _ = bench_settle(600)
+	ti := store_find_thread(&g_app.client.state, "t-bench-0")
+	if ti < 0 do return 1
+	g_app.client.state.threads[ti].running = true
+	mi := len(g_app.client.state.threads[ti].messages) - 1
+	PART :: `The ledger rounds **each line** before adding them up, so ` + "`sum_lines()`" + ` is off by a cent on long invoices.\n\n- keep cents as integers\n- round once, at the end\n\n` + "```odin\\ntotal := 0\\nfor l in lines {\\n\\ttotal += l.cents\\n}\\n```" + `\n\n`
+	size := 0
+	for want in ([]int{2_000, 20_000, 90_000, 400_000}) {
+		for size < want {
+			line := fmt.tprintf(`{{"ev":"delta","thread_id":"t-bench-0","msg_idx":%d,"text":"%s"}}`, mi, PART)
+			if !daemon_client_apply_line(&g_app.client, line) do return 1
+			size = len(g_app.client.state.threads[ti].messages[mi].text)
+			free_all(context.temp_allocator)
+		}
+		_, _ = bench_settle(600)
+		ms: [120]f64
+		for i in 0 ..< len(ms) {
+			_ = daemon_client_apply_line(&g_app.client, fmt.tprintf(`{{"ev":"delta","thread_id":"t-bench-0","msg_idx":%d,"text":"word "}}`, mi))
+			ms[i], _ = bench_frame(nil)
+			free_all(context.temp_allocator)
+		}
+		fmt.printf(`{{"case":"reply","kb":%d,"frame_p50_ms":%.3f,"frame_p95_ms":%.3f,"max_ms":%.3f}}` + "\n", size / 1000, pct(ms[:], 0.5), pct(ms[:], 0.95), pct(ms[:], 1.0))
+	}
+	return 0
+}
+
+// ── opening each chat: its first frame, never seen and seen before ──────────
+@(private = "file")
+bench_open :: proc(state_path, rounds_s: string) -> int {
+	if !bench_load(state_path) do return 1
+	diri_os_headless_images_async()
+	_, _ = bench_settle(600)
+	if rounds_s == "warm" { // as width_warm.odin leaves things a moment after launch
+		t0 := time.tick_now()
+		n := 0
+		for &t in g_app.client.state.threads do for &m in t.messages do n += width_warm_text(m.text, m.from_user, size_metrics(g_app.size_tier).body_pt)
+		fmt.printf(`{{"case":"open","warmed_words":%d,"ms":%.0f}}` + "\n", n, time.duration_milliseconds(time.tick_since(t0)))
+	}
+	for round in 0 ..< max(2, bench_atoi(rounds_s)) {
+		ms := make([dynamic]f64, 0, 256)
+		defer delete(ms)
+		worst, worst_ai := 0.0, 0
+		for ai in 0 ..< g_app.agent_count {
+			if g_app.agents[ai].kind != .Chat do continue
+			select_agent(&g_app, ai)
+			d, _ := bench_frame(nil)
+			append(&ms, d)
+			if d > worst do worst, worst_ai = d, ai
+			_, _ = bench_settle(600)
+			free_all(context.temp_allocator)
+		}
+		if len(ms) == 0 do return 1
+		st := g_app.client.state.threads[max(0, store_find_thread(&g_app.client.state, agent_id(&g_app.agents[worst_ai])))]
+		bytes := 0
+		for m in st.messages do bytes += len(m.text)
+		fmt.printf(`{{"case":"open","round":"%s","chats":%d,"p50_ms":%.2f,"p95_ms":%.2f,"max_ms":%.2f,"max_chat_messages":%d,"max_chat_kb":%d}}` + "\n",
+			round == 0 ? "first" : "again", len(ms), pct(ms[:], 0.5), pct(ms[:], 0.95), pct(ms[:], 1.0), len(st.messages), bytes / 1000)
 	}
 	return 0
 }

@@ -199,7 +199,12 @@ when ODIN_OS == .Darwin {
 		diri_os_first_frame_ms         :: proc() -> f32 ---
 		diri_os_begin_titlebar_drag    :: proc() ---
 		diri_os_set_after_first_frame_cb :: proc(cb: Void_Fn, ctx: rawptr) ---
+		diri_os_set_will_quit_fn :: proc(cb: Void_Fn) ---
+		diri_os_width_warm  :: proc(utf8: [^]u8, len: i32, size_pt: f32, style: i32) -> bool --- // width_warm.odin
+		diri_os_widths_load :: proc(path: cstring) -> i32 ---
+		diri_os_widths_save :: proc(path: cstring, min_new: i32) -> bool ---
 		diri_os_dispatch_async_bg      :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---
+		diri_os_dispatch_async_low     :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---
 		diri_os_request_render         :: proc() ---
 		diri_os_request_render_after   :: proc(delay_ms: f64) ---
 		diri_os_window_is_key          :: proc() -> bool ---
@@ -213,11 +218,14 @@ when ODIN_OS == .Darwin {
 		diri_os_fd_take          :: proc(fd: i32, out: [^]u8, cap: i32) -> i32 ---
 		diri_os_fd_watch_pump    :: proc(fd: i32) -> i32 ---
 		diri_os_fd_pending       :: proc(fd: i32) -> i32 ---
+		diri_os_fd_ready         :: proc(fd: i32) -> bool --- // buffered output or EOF
+		diri_os_request_term_pump_after :: proc(delay_ms: f64) --- // term_pump.odin
 		diri_os_fd_write         :: proc(fd: i32, buf: [^]u8, n: i32) -> i32 ---
 		diri_os_fd_watches_rearm :: proc() ---
 		diri_os_set_anim_fps     :: proc(fps: i32) ---
 		diri_os_anim_fps         :: proc() -> i32 ---
 		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
+		diri_os_set_term_pump_fn      :: proc(fn: proc "c" () -> bool) ---
 		// The welcome's closing wave (wave.odin, wave_bridge.m)
 		diri_os_wave_prepare     :: proc() ---
 		diri_os_wave_frame       :: proc(f: ^Wave_Frame) ---
@@ -231,12 +239,16 @@ when ODIN_OS == .Darwin {
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
+		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
+		diri_os_sprites_set :: proc(sprites: [^]Ca_Sprite_Out, n: i32) --- // ca_sprites.odin
+		diri_os_sprites_count :: proc() -> i32 ---
 		diri_os_marks_test_attach :: proc(w, h: f32) ---
 		diri_os_marks_frames     :: proc(out_xywh: [^]f32, out_keys: [^]u64, cap: i32, out_builds: ^i32) -> i32 ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
+		diri_pacing_drain          :: proc(wait_ms, work_ms, vsync_ms, ms_since_drain: f64) -> bool ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_os_open_url         :: proc(url: cstring) ---
 		diri_os_clipboard_use_private :: proc(on: bool) ---
@@ -577,7 +589,9 @@ draw_text :: proc(
 	style: Font_Style = .Regular,
 ) -> f32 {
 	if len(text) == 0 do return 0
-	glyphs: [256]Shaped_Glyph
+	// Outside the clip nothing of it shows: only the width matters, which needs no glyphs.
+	if c := dl.clip; c.w < 0 || c.h < 0 || (c.w > 0 && c.h > 0 && (baseline_y - size_pt * 2 > c.y + c.h || baseline_y + size_pt < c.y)) do return measure_text(text, size_pt, style)
+	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
 	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)
 	for i in 0 ..< n {

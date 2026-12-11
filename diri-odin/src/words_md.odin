@@ -1791,7 +1791,7 @@ draw_words_code_block :: proc(
 }
 
 // Complete Metal measure + draw pass for a parsed Words_Doc!
-words_layout_or_draw_metal :: proc(
+words_layout_or_draw_whole :: proc(
 	dl: ^Draw_List, // nil = measure only!
 	raw_src: string,
 	streaming: bool,
@@ -1804,6 +1804,7 @@ words_layout_or_draw_metal :: proc(
 	blocked: bool,
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
+	first := true, // false: a later piece of a longer text (words_segments.odin)
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
 	doc := words_parse(raw_src, streaming, context.temp_allocator)
@@ -1818,7 +1819,7 @@ words_layout_or_draw_metal :: proc(
 			y += h + 10.0
 
 		case .Heading:
-			if bi > 0 do y += 6.0
+			if bi > 0 || !first do y += 6.0
 			h_pt: f32 = 14.0
 			h_lh: f32 = 22.0
 			switch blk.level {

@@ -30,22 +30,6 @@ def tree(root):
     return out
 
 
-class H(tokens.H):
-    def reply_claude(self, b):
-        S = self.server
-        msg = {"id": f"msg_{time.time_ns()}", "type": "message", "role": "assistant", "model": b.get("model"), "content": [], "stop_reason": None,
-               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
-        self.send_response(200); self.send_header("content-type", "text/event-stream"); self.send_header("connection", "close"); self.end_headers()
-        def ev(e): self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()); self.wfile.flush()
-        ev({"type": "message_start", "message": msg}); ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
-        end = time.time() + (S.secs if b.get("tools") else 0); n = 0
-        while time.time() < end:
-            t = "the parser reads a token and " if n % 12 else "\n\n```ts\nconst x = read(line);\n```\n\n"
-            ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}); n += 1; time.sleep(0.08)
-        ev({"type": "content_block_stop", "index": 0}); ev({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}})
-        ev({"type": "message_stop"}); self.close_connection = True
-
-
 ap = argparse.ArgumentParser()
 ap.add_argument("--work", required=True); ap.add_argument("--arena", required=True); ap.add_argument("--diri", default="build/diri-odin")
 ap.add_argument("--secs", type=float, default=60)
@@ -53,7 +37,7 @@ a = ap.parse_args()
 a.diri = os.path.abspath(a.diri); a.arena = os.path.realpath(a.arena); a.work = os.path.realpath(a.work)
 shutil.rmtree(a.work, ignore_errors=True); os.makedirs(f"{a.work}/home/.claude"); os.makedirs(f"{a.work}/bin")
 os.symlink(os.path.realpath(shutil.which("claude")), f"{a.work}/bin/claude")
-srv = ThreadingHTTPServer(("127.0.0.1", 0), H); srv.daemon_threads = True; srv.read_files, srv.cwd, srv.secs = False, a.arena, a.secs; srv.handle_error = lambda *x: None
+srv = ThreadingHTTPServer(("127.0.0.1", 0), tokens.StreamH); srv.daemon_threads = True; srv.read_files, srv.cwd, srv.secs = False, a.arena, a.secs; srv.handle_error = lambda *x: None
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = {"HOME": f"{a.work}/home", "PATH": f"{a.work}/bin:/usr/bin:/bin", "USER": "bench", "ANTHROPIC_API_KEY": "sk-bench-dummy",
        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "ENABLE_TOOL_SEARCH": "true", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}

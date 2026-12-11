@@ -194,6 +194,24 @@ def run_codex(a, env, prompt):
     open(f"{a.work}/codex.out", "wb").write(r.stdout + r.stderr)
 
 
+class StreamH(H):
+    """Answers every chat with about 80 tokens a second of prose and code, for server.secs seconds."""
+    def reply_claude(self, b):
+        S = self.server
+        msg = {"id": f"msg_{time.time_ns()}", "type": "message", "role": "assistant", "model": b.get("model"), "content": [], "stop_reason": None,
+               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        self.send_response(200); self.send_header("content-type", "text/event-stream"); self.send_header("connection", "close"); self.end_headers()
+        def ev(e): self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()); self.wfile.flush()
+        ev({"type": "message_start", "message": msg}); ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+        if b.get("tools"): time.sleep(getattr(S, "think", 0))
+        end = time.time() + (S.secs if b.get("tools") else 0); n = 0
+        while time.time() < end:
+            t = "the parser reads a token and " if n % 12 else "\n\n```ts\nconst x = read(line);\n```\n\n"
+            ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}); n += 1; time.sleep(0.08)
+        ev({"type": "content_block_stop", "index": 0}); ev({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}})
+        ev({"type": "message_stop"}); self.close_connection = True
+
+
 class Daemon:
     def __init__(self, a, env):
         self.a, self.sock = a, f"{a.work}/d.sock"

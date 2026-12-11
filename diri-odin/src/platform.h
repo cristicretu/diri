@@ -116,7 +116,8 @@ typedef struct {
 
 #define DIRI_TRIGGER_DIRECT 0 /* click/key/resize rendered immediately */
 #define DIRI_TRIGGER_ANIM   1 /* display link tick while animating */
-#define DIRI_TRIGGER_INPUT  2 /* display link tick after scroll/pointer/data */
+#define DIRI_TRIGGER_INPUT  2 /* display link tick after scroll/pointer */
+#define DIRI_TRIGGER_DATA   3 /* display link tick after streamed data or a timer */
 
 #define DIRI_TICK_PAUSE 0 /* nothing to draw: pause the display link (0 Hz idle) */
 #define DIRI_TICK_SKIP  1 /* ambient animation not due yet at this vsync */
@@ -125,6 +126,7 @@ typedef struct {
 int32_t diri_os_anim_fps(void);
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
+bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
 
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
@@ -228,15 +230,36 @@ typedef bool (*DiriFrameFn)(
     float *out_ime_rect // x, y, w, h of focused text caret for CJK IME popup!
 );
 
-typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; uint64_t key; const float *keys; int32_t steps; float period; } DiriMark; // key: owner id (thread), stable across frames; keys: brightness, 9 x (steps + 1)
+typedef struct { float cx, cy, dot, gap, r, g, b, a, speed; uint64_t key; const float *keys; int32_t steps; float period; float clip[4], fade[4]; } DiriMark; // key: owner id (thread), stable across frames; keys: brightness, 9 x (steps + 1)
+// One quad that loops (ca_sprites.odin): opacity and offsets over a cycle, steps + 1 values each.
+typedef struct {
+    float x, y, w, h;         // at rest
+    float tx, ty, tw, th;     // everything it covers while moving
+    float r, g, b, a, radius;
+    float u0, v0, u1, v1;     // glyph atlas, when glyph
+    float clip[4], fade[4];   // the quad's: x y w h, and y0 y1 size ab (w or size 0 = none)
+    uint64_t key;
+    const float *opacity, *dx, *dy;
+    int32_t steps, glyph;
+    float period;
+} DiriSprite;
+void diri_os_sprites_set(const DiriSprite *sprites, int32_t n);
+int32_t diri_os_sprites_count(void);
 bool diri_os_marks_supported(void);
 double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
+void diri_os_headless_images_async(void);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 void diri_os_marks_test_attach(float w, float h);
 int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds);
 typedef bool (*DiriPumpFn)(void);
 void diri_os_set_pump_fn(DiriPumpFn fn);
+void diri_os_set_term_pump_fn(DiriPumpFn fn);
+void diri_os_request_term_pump_after(double delay_ms);
+bool diri_os_fd_ready(int32_t fd);
+bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style);
+int32_t diri_os_widths_load(const char *path);
+bool diri_os_widths_save(const char *path, int32_t min_new);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
 // font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
 int32_t diri_os_shape_text(
@@ -265,6 +288,8 @@ float diri_os_first_frame_ms(void);
 void diri_os_begin_titlebar_drag(void);
 void diri_os_set_after_first_frame_cb(DiriVoidFn cb, void *ctx);
 void diri_os_dispatch_async_bg(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
+void diri_os_dispatch_async_low(DiriVoidFn bg_fn, DiriVoidFn main_done_fn, void *ctx);
+void diri_os_set_will_quit_fn(DiriVoidFn fn);
 void diri_os_request_render(void);
 void diri_os_request_render_after(double delay_ms); /* one-shot, main thread */
 bool diri_os_scroller_overlay(void); /* NSScroller.preferredScrollerStyle == overlay, observed */
