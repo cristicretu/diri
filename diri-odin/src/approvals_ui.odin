@@ -2,9 +2,10 @@ package diri
 
 // App side of approvals.odin:
 // - the approval card, docked above the composer under any open question (ask_ui.odin routes its
-//   dock pad, drawing, clicks, keys and submit through here first). Enter allows once, Esc denies,
-//   text sent from the composer denies with that text as the note. Several requests queue; the
-//   card shows the oldest with "1 of 3".
+//   dock pad, drawing, clicks, keys, text and submit through here first). Uses the Fluid
+//   Functionalism AskUserQuestions (`qa9aa`) card: 1–3 pick an option, Up/Down move the gliding
+//   highlight, Enter confirms (defaulting to Allow once), Esc denies, and text sent from the
+//   composer denies with that text as the note. Several requests queue with "Approval 1 of 3".
 // - the permission mode control beside the model picker, with its menu.
 // - the "Always allowed" list on Settings > General.
 
@@ -12,13 +13,14 @@ import "core:fmt"
 import "core:strings"
 
 Perm_UI :: struct {
-	// Approval card (last frame's rects)
-	card_r:      Rect,
-	allow_r:     Rect,
-	always_r:    Rect,
-	deny_r:      Rect,
+	// Approval card (qa9aa state + last frame's hit rects)
+	card_hit:    FF_Ask_Hit,
+	card_anim:   FF_Ask_Anim,
+	bound_buf:   [96]u8, // id currently bound to card_anim
+	bound_len:   int,
 	sent_buf:    [96]u8, // id of the request already answered, hidden until the state catches up
 	sent_len:    int,
+	swallow:     u8,     // digit whose Text event follows a consumed Key_Down
 	// Mode control + menu
 	ctrl_r:      Rect,
 	menu_open:   bool,
@@ -51,157 +53,182 @@ approval_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Tool_Approval) 
 	return live, a
 }
 
+@(private = "file")
+approval_ui_bind :: proc(u: ^Perm_UI, a: ^Tool_Approval) {
+	if a == nil do return
+	if u.bound_len == len(a.id) && string(u.bound_buf[:u.bound_len]) == a.id do return
+	ff_ask_anim_reset(&u.card_anim)
+	u.bound_len = copy(u.bound_buf[:], a.id)
+}
+
+@(private = "file")
+approval_ui_option_count :: proc(a: ^Tool_Approval) -> int {
+	if a == nil do return 0
+	return len(a.rule_label) > 0 ? 3 : 2
+}
+
+@(private = "file")
+approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: bool, opts_buf: ^[3]FF_Ask_Option) -> FF_Ask_Spec {
+	n := 0
+	opts_buf[n] = FF_Ask_Option{title = cua_ask_allow_label(a)}
+	n += 1
+	if len(a.rule_label) > 0 {
+		opts_buf[n] = FF_Ask_Option{title = a.rule_label}
+		n += 1
+	}
+	opts_buf[n] = FF_Ask_Option{title = cua_ask_deny_label(a)}
+	n += 1
+
+	header := ""
+	if live != nil && len(live.tool_approvals) > 1 {
+		pos := 1
+		if g_perm_ui.sent_len > 0 && live.tool_approvals[0].id == string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]) do pos = 2
+		header = fmt.tprintf("Approval %d of %d", pos, len(live.tool_approvals))
+	}
+
+	return FF_Ask_Spec{
+		header      = header,
+		title       = a.title,
+		detail      = a.detail,
+		detail_mono = a.tool == "Bash",
+		detail_max  = APPR_MAX_DETAIL_LINES,
+		note        = a.reason,
+		note_max    = APPR_MAX_REASON_LINES,
+		options     = opts_buf[:n],
+		compact     = compact,
+	}
+}
+
 approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
 	if app.client.connected do _ = daemon_client_approval_decide(&app.client, live.id, a.id, decision, note)
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
+	ff_ask_anim_reset(&g_perm_ui.card_anim)
 }
 
-APPR_PAD     :: f32(14.0)
-APPR_MONO_PT :: f32(12.5)
-APPR_LINE_H  :: f32(18.0)
+@(private = "file")
+approval_ui_pick :: proc(app: ^App_State, a: ^Tool_Approval, idx: int) -> bool {
+	if a == nil do return false
+	has_always := len(a.rule_label) > 0
+	deny_idx := has_always ? 2 : 1
+	switch {
+	case idx == 0:
+		approval_ui_decide(app, "allow")
+		return true
+	case has_always && idx == 1:
+		approval_ui_decide(app, "always")
+		return true
+	case idx == deny_idx:
+		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
+		approval_ui_decide(app, "deny", note)
+		if len(note) > 0 do field_clear(&app.composer_field)
+		return true
+	}
+	return false
+}
+
 APPR_MAX_DETAIL_LINES :: 6
 APPR_MAX_REASON_LINES :: 2
 
-@(private = "file")
-approval_detail_h :: proc(a: ^Tool_Approval, w: f32) -> f32 {
-	if len(a.detail) == 0 do return 0
-	style: Font_Style = a.tool == "Bash" ? .Mono : .Regular
-	n, _ := measure_text_wrapped(a.detail, w, APPR_MONO_PT, APPR_LINE_H, style)
-	return f32(min(n, APPR_MAX_DETAIL_LINES)) * APPR_LINE_H
-}
-
-@(private = "file")
-approval_reason_h :: proc(a: ^Tool_Approval, w: f32) -> f32 {
-	if len(a.reason) == 0 do return 0
-	n, _ := measure_text_wrapped(a.reason, w, 12.5, 17.0)
-	return f32(min(n, APPR_MAX_REASON_LINES)) * 17.0
-}
-
-approval_card_height :: proc(a: ^Tool_Approval, w: f32) -> f32 {
+approval_card_height :: proc(a: ^Tool_Approval, w: f32, live: ^Store_Thread = nil, compact: bool = false) -> f32 {
 	if a == nil do return 0
-	iw := max(40, w - APPR_PAD * 2)
-	h: f32 = 12.0 + 18.0 + 6.0 + approval_detail_h(a, iw)
-	if rh := approval_reason_h(a, iw); rh > 0 do h += 4.0 + rh
-	return h + 12.0 + 28.0 + 12.0
+	opts: [3]FF_Ask_Option
+	spec := approval_ui_build_spec(live, a, compact, &opts)
+	return ff_ask_card_height(&spec, w)
 }
 
 approval_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
-	_, a := approval_ui_pending(app)
-	if a == nil do return 0
-	return approval_card_height(a, max(160.0, comp_w - 12.0)) + 6.0
-}
-
-// Draws the card `below_h` above the composer. Returns its height including the gap (0 = none).
-draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_h: f32, th: ^Theme, mx, my: f32, blocked: bool) -> f32 {
-	u := &g_perm_ui
-	u.card_r, u.allow_r, u.always_r, u.deny_r = {}, {}, {}, {}
 	live, a := approval_ui_pending(app)
 	if a == nil do return 0
-	w := max(160.0, comp_r.w - 12.0)
-	h := approval_card_height(a, w)
-	r := Rect{comp_r.x + 6.0, comp_r.y - below_h - 6.0 - h, w, h}
-	u.card_r = r
-	s := th.surfaces[2]
-	draw_rect(dl, r, Color{s[0], s[1], s[2], 0.99}, 12.0, th.border, 1.0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
+	return approval_card_height(a, max(160.0, comp_w), live, app.size_tier == .Compact) + 8.0
+}
 
-	x := r.x + APPR_PAD
-	iw := r.w - APPR_PAD * 2
-	hy := r.y + 12.0
-	right := r.x + r.w - APPR_PAD
-	waiting := len(live.tool_approvals)
-	if waiting > 1 {
-		pos := 1
-		if g_perm_ui.sent_len > 0 && live.tool_approvals[0].id == string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]) do pos = 2
-		cnt := fmt.tprintf("%d of %d", pos, waiting)
-		cw := measure_text(cnt, 11.5, .Regular)
-		draw_text_ellipsized(dl, cnt, right - cw, Rect{right - cw, hy, cw + 2, 18.0}, cw + 2, 11.5, th.text_muted, .Regular)
-		right -= cw + 10.0
-	}
-	draw_text_ellipsized(dl, a.title, x, Rect{x, hy, right - x, 18.0}, right - x, 12.0, th.text_secondary, .Medium)
+// Draws the card `below_h` above the composer. Returns its height including the gap (0 = none)
+// and whether any Fluid_Hover / arrow spring needs another frame.
+draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_h: f32, th: ^Theme, mx, my: f32, blocked: bool, dt: f32 = 0.016) -> (used_h: f32, anim: bool) {
+	u := &g_perm_ui
+	u.card_hit = {}
+	live, a := approval_ui_pending(app)
+	if a == nil do return 0, false
+	approval_ui_bind(u, a)
 
-	y := hy + 18.0 + 6.0
-	if dh := approval_detail_h(a, iw); dh > 0 {
-		style: Font_Style = a.tool == "Bash" ? .Mono : .Regular
-		dold := clip_push(dl, Rect{x, y, iw, dh})
-		_ = draw_text_wrapped(dl, a.detail, x, y, iw, APPR_MONO_PT, APPR_LINE_H, th.text, style)
-		dl.clip = dold
-		y += dh
-	}
-	if rh := approval_reason_h(a, iw); rh > 0 {
-		y += 4.0
-		rold := clip_push(dl, Rect{x, y, iw, rh})
-		_ = draw_text_wrapped(dl, a.reason, x, y, iw, 12.5, 17.0, th.text_muted, .Regular)
-		dl.clip = rold
-		y += rh
-	}
-
-	// Buttons, right-aligned: Deny · Always · Allow
-	by := r.y + r.h - 12.0 - 28.0
-	bx := r.x + r.w - APPR_PAD
-	allow_lbl := cua_ask_allow_label(a) // "Allow once", or the browser card's own words (cua_ask.odin)
-	aw := max(72.0, measure_text(allow_lbl, 12.0, .Regular) + 28.0)
-	u.allow_r = Rect{bx - aw, by, aw, 28}
-	draw_ff_button(dl, u.allow_r, allow_lbl, .Primary, th, .Compact, !blocked && rect_contains(u.allow_r, mx, my), false, false)
-	tip(u.allow_r, "Allow once", "Enter", 70, blocked)
-	bx = u.allow_r.x - 6.0
-	if len(a.rule_label) > 0 {
-		lbl := a.rule_label
-		max_w := max(80.0, (bx - x) * 0.7)
-		lw := min(max_w, measure_text(lbl, 12.0, .Regular) + 28.0)
-		u.always_r = Rect{bx - lw, by, lw, 28}
-		hov := !blocked && rect_contains(u.always_r, mx, my)
-		draw_rect(dl, u.always_r, hov ? th.hover_fill : Color{0, 0, 0, 0}, 14.0, th.border_strong, 1.0)
-		draw_text_ellipsized(dl, lbl, u.always_r.x + 14, u.always_r, u.always_r.w - 28, 12.0, th.text, .Regular)
-		tip(u.always_r, "Allow this from now on in this project", "", 71, blocked)
-		bx = u.always_r.x - 6.0
-	}
-	deny_lbl := cua_ask_deny_label(a)
-	dw := max(64.0, measure_text(deny_lbl, 12.0, .Regular) + 24.0)
-	u.deny_r = Rect{bx - dw, by, dw, 28}
-	draw_ff_button(dl, u.deny_r, deny_lbl, .Ghost, th, .Compact, !blocked && rect_contains(u.deny_r, mx, my), false, false)
-	tip(u.deny_r, "Deny", "Esc", 72, blocked)
-	return h + 6.0
+	compact := app.size_tier == .Compact
+	opts: [3]FF_Ask_Option
+	spec := approval_ui_build_spec(live, a, compact, &opts)
+	w := max(160.0, comp_r.w)
+	h := ff_ask_card_height(&spec, w)
+	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
+	u.card_hit, anim = draw_ff_ask_card(dl, r, &spec, &u.card_anim, th, mx, my, blocked, dt, 70)
+	return h + 8.0, anim
 }
 
 approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	u := &g_perm_ui
-	if u.card_r.w <= 0 || !rect_contains(u.card_r, mx, my) do return false
-	switch {
-	case u.allow_r.w > 0 && rect_contains(u.allow_r, mx, my):
-		approval_ui_decide(app, "allow")
-	case u.always_r.w > 0 && rect_contains(u.always_r, mx, my):
-		approval_ui_decide(app, "always")
-	case u.deny_r.w > 0 && rect_contains(u.deny_r, mx, my):
-		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
-		approval_ui_decide(app, "deny", note)
-		if len(note) > 0 do field_clear(&app.composer_field)
+	if u.card_hit.card_r.w <= 0 || !rect_contains(u.card_hit.card_r, mx, my) do return false
+	_, a := approval_ui_pending(app)
+	if a == nil do return true
+	for i in 0 ..< u.card_hit.opt_n {
+		if rect_contains(u.card_hit.opt_r[i], mx, my) {
+			_ = approval_ui_pick(app, a, i)
+			return true
+		}
 	}
 	return true
 }
 
-// Enter (empty composer) allows once; Esc denies, with the composer text as the note.
+// 1-3 pick an option, Up/Down move highlight, Enter confirms (defaulting to Allow once), Esc denies.
 approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if perm_menu_handle_key(app, ev) do return true
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return false
+	u := &g_perm_ui
+	approval_ui_bind(u, a)
+	empty := app.composer_field.len == 0
+	n := approval_ui_option_count(a)
 	#partial switch ev.key {
 	case .Escape:
 		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
 		approval_ui_decide(app, "deny", note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
-	case .Enter:
-		if app.composer_field.len > 0 || (ev.mods & MOD_SHIFT) != 0 do return false
-		approval_ui_decide(app, "allow")
+	case .Num_1 ..= .Num_9:
+		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
+		oi := int(ev.key) - int(Key_Code.Num_1)
+		if oi >= n do return false
+		if approval_ui_pick(app, a, oi) {
+			u.swallow = u8('1' + oi)
+			return true
+		}
+	case .Up, .Down:
+		if !empty || n == 0 do return false
+		ff_ask_move_highlight(&u.card_anim, n, ev.key == .Down)
 		return true
+	case .Enter:
+		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
+		idx := (u.card_anim.highlight >= 0 && u.card_anim.highlight < n) ? u.card_anim.highlight : 0
+		return approval_ui_pick(app, a, idx)
 	}
 	return false
+}
+
+// Handles digit Text events on macOS (where IME emits Text without Key_Down for '1'..'9'),
+// and swallows duplicate Text events on platforms that emit both.
+approval_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	u := &g_perm_ui
+	if u.swallow != 0 {
+		c := u.swallow
+		u.swallow = 0
+		if ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c do return true
+	}
+	if app.beh.overlay_count > 0 || app.composer_field.len > 0 do return false
+	_, a := approval_ui_pending(app)
+	if a == nil do return false
+	oi, ok := ff_ask_digit_from_text(ev)
+	if !ok || oi >= approval_ui_option_count(a) do return false
+	return approval_ui_pick(app, a, oi)
 }
 
 // Composer submit while a request waits: the text is a note, and the request is denied.

@@ -1,17 +1,18 @@
 package diri
 
-// Card for a question the agent is waiting on (ask_user.odin), docked above the composer like
-// T3 Code's ComposerPendingUserInputPanel: header + n/m count + dismiss, the question, the options
-// (radio for one answer, checkbox for several) with 1-9 shortcuts. A single-select click picks and
-// moves on after 200 ms; multi-select uses Next / Submit. Text typed in the composer while the card
-// is up is the free-text answer to the current question. Esc dismisses. Answered questions stay in
-// the thread as compact rows under the reply that asked them (ask_answered_rows).
+// Card for a question the agent is waiting on (ask_user.odin), docked above the composer using the
+// Fluid Functionalism AskUserQuestions (`qa9aa`) card: quiet caption + count + dismiss, the
+// question, pill option rows with gliding Fluid_Hover and right-side 1–9 shortcuts that morph into
+// a circular submit arrow on hover/focus. A single-select click picks and moves on after 200 ms;
+// multi-select uses Continue / Submit (⌘↵). Text typed in the composer while the card is up is the
+// free-text answer to the current question. Esc dismisses. Answered questions stay in the thread as
+// compact rows under the reply that asked them (ask_answered_rows).
 
 import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-ASK_UI_ADVANCE_DELAY :: f32(0.2) // T3: auto-advance after a single-select pick
+ASK_UI_ADVANCE_DELAY :: f32(0.2) // auto-advance after a single-select pick
 
 Ask_UI :: struct {
 	key_buf:    [160]u8, // thread id + request id the state belongs to
@@ -19,17 +20,11 @@ Ask_UI :: struct {
 	q_index:    int,
 	selected:   [ASK_MAX_QUESTIONS]u32, // option bitmask per question
 	custom:     [ASK_MAX_QUESTIONS]string, // free-text answer per question (heap)
-	highlight:  int, // keyboard row, -1 = none
+	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
 	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
 	swallow:    u8, // digit whose Text event follows a consumed Key_Down
-	// Last frame's hit rects.
-	card_r:     Rect,
-	opt_r:      [ASK_MAX_OPTIONS]Rect,
-	opt_n:      int,
-	dismiss_r:  Rect,
-	back_r:     Rect,
-	next_r:     Rect,
+	hit:        FF_Ask_Hit, // last frame's hit rects
 }
 
 g_ask_ui: Ask_UI
@@ -42,7 +37,7 @@ ask_ui_reset :: proc(u: ^Ask_UI) {
 	}
 	u.q_index = 0
 	u.selected = {}
-	u.highlight = -1
+	ff_ask_anim_reset(&u.anim)
 	u.advance_at = 0
 	u.sent = false
 	u.swallow = 0
@@ -125,7 +120,7 @@ ask_ui_advance :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) ->
 	if len(ask_ui_answer_for(u, &p.questions[qi], qi)) == 0 do return false
 	if qi < len(p.questions) - 1 {
 		u.q_index = qi + 1
-		u.highlight = -1
+		ff_ask_anim_reset(&u.anim)
 		return true
 	}
 	ask_ui_submit(app, live, p)
@@ -139,7 +134,7 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 	if oi < 0 || oi >= len(q.options) || oi >= 32 do return
 	delete(u.custom[qi])
 	u.custom[qi] = ""
-	u.highlight = oi
+	u.anim.highlight = oi
 	if q.multi_select {
 		u.selected[qi] ~= 1 << u32(oi)
 		return
@@ -151,6 +146,7 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 ask_ui_dismiss :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	if app.client.connected do _ = daemon_client_ask_dismiss(&app.client, live.id, p.id)
 	g_ask_ui.sent = true
+	ff_ask_anim_reset(&g_ask_ui.anim)
 }
 
 // Runs a due auto-advance. Returns true while one is pending (keep frames coming).
@@ -190,16 +186,25 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 	return tr(app.locale, .Ask_Own_Answer), true
 }
 
-// Keys for the card while the composer is empty: 1-9 pick, Up/Down move, Enter confirms, Esc
-// dismisses. With text in the composer only Esc belongs to the card.
+// Keys for the card stack above the composer (tool approvals -> agent questions -> event
+// approvals). While the composer is empty: 1-9 pick, Up/Down move the Fluid_Hover highlight,
+// Left steps back, Enter confirms, Esc dismisses. ⌘↵ commits multi-select.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
-	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+	if app.beh.overlay_count > 0 do return false
 	live, p := ask_ui_pending(app)
-	if p == nil do return false
+	if p == nil do return events_approval_handle_key(app, ev) // events_view.odin
 	u := &g_ask_ui
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
 	q := &p.questions[qi]
+	// ⌘↵ / Ctrl+↵ commits multi-select from anywhere in the chat.
+	if ev.key == .Enter && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 && (ev.mods & MOD_ALT) == 0 && q.multi_select {
+		if len(ask_ui_answer_for(u, q, qi)) > 0 {
+			_ = ask_ui_advance(app, live, p)
+			return true
+		}
+	}
+	if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	empty := app.composer_field.len == 0
 	#partial switch ev.key {
 	case .Escape:
@@ -214,23 +219,24 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	case .Up, .Down:
 		if !empty || len(q.options) == 0 do return false
-		n := len(q.options)
-		if u.highlight < 0 {
-			u.highlight = ev.key == .Down ? 0 : n - 1
-		} else {
-			u.highlight = (u.highlight + (ev.key == .Down ? 1 : n - 1)) % n
-		}
+		ff_ask_move_highlight(&u.anim, min(len(q.options), FF_ASK_MAX_OPTS), ev.key == .Down)
+		return true
+	case .Left:
+		if !empty || u.q_index <= 0 do return false
+		u.q_index -= 1
+		ff_ask_anim_reset(&u.anim)
+		u.advance_at = 0
 		return true
 	case .Enter:
 		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
 		if q.multi_select {
-			if len(ask_ui_answer_for(u, q, qi)) == 0 && u.highlight >= 0 {
-				ask_ui_pick(app, live, p, u.highlight)
+			if len(ask_ui_answer_for(u, q, qi)) == 0 && u.anim.highlight >= 0 {
+				ask_ui_pick(app, live, p, u.anim.highlight)
 			} else {
 				_ = ask_ui_advance(app, live, p)
 			}
-		} else if u.highlight >= 0 {
-			ask_ui_pick(app, live, p, u.highlight)
+		} else if u.anim.highlight >= 0 {
+			ask_ui_pick(app, live, p, u.anim.highlight)
 			_ = ask_ui_advance(app, live, p)
 		} else {
 			_ = ask_ui_advance(app, live, p)
@@ -240,7 +246,28 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Drops the Text event of a digit the card already consumed as a shortcut.
+// Handles digit Text events on macOS (where IME sends Text without Key_Down for '1'..'9'),
+// and drops duplicate Text events after a consumed Key_Down on other platforms.
+ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	if approval_ui_handle_text(app, ev) do return true // approvals_ui.odin
+	u := &g_ask_ui
+	if u.swallow != 0 {
+		c := u.swallow
+		u.swallow = 0
+		if ev.kind == .Text && ev.text_len == 1 && ev.text[0] == c do return true
+	}
+	if app.beh.overlay_count > 0 || app.composer_field.len > 0 do return false
+	live, p := ask_ui_pending(app)
+	if p == nil do return events_approval_handle_text(app, ev) // events_view.odin
+	oi, ok := ff_ask_digit_from_text(ev)
+	if !ok do return false
+	qi := clamp(u.q_index, 0, len(p.questions) - 1)
+	if oi >= len(p.questions[qi].options) do return false
+	ask_ui_pick(app, live, p, oi)
+	return true
+}
+
+// Legacy helper kept for callers/tests that pass only an Event without App_State.
 ask_ui_swallow_text :: proc(ev: Event) -> bool {
 	u := &g_ask_ui
 	if u.swallow == 0 do return false
@@ -251,25 +278,25 @@ ask_ui_swallow_text :: proc(ev: Event) -> bool {
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	u := &g_ask_ui
-	if u.card_r.w <= 0 || !rect_contains(u.card_r, mx, my) do return false
+	if u.hit.card_r.w <= 0 || !rect_contains(u.hit.card_r, mx, my) do return false
 	live, p := ask_ui_pending(app)
 	if p == nil do return true
-	if rect_contains(u.dismiss_r, mx, my) {
+	if u.hit.dismiss_r.w > 0 && rect_contains(u.hit.dismiss_r, mx, my) {
 		ask_ui_dismiss(app, live, p)
 		return true
 	}
-	if u.back_r.w > 0 && rect_contains(u.back_r, mx, my) {
+	if u.hit.back_r.w > 0 && rect_contains(u.hit.back_r, mx, my) {
 		u.q_index = max(0, u.q_index - 1)
-		u.highlight = -1
+		ff_ask_anim_reset(&u.anim)
 		u.advance_at = 0
 		return true
 	}
-	if u.next_r.w > 0 && rect_contains(u.next_r, mx, my) {
+	if u.hit.submit_r.w > 0 && rect_contains(u.hit.submit_r, mx, my) {
 		_ = ask_ui_advance(app, live, p)
 		return true
 	}
-	for i in 0 ..< u.opt_n {
-		if rect_contains(u.opt_r[i], mx, my) {
+	for i in 0 ..< u.hit.opt_n {
+		if rect_contains(u.hit.opt_r[i], mx, my) {
 			ask_ui_pick(app, live, p, i)
 			return true
 		}
@@ -279,27 +306,61 @@ ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 
 // ── Layout + drawing ─────────────────────────────────────────────────────────
 
-ASK_CARD_PAD    :: f32(14.0)
-ASK_Q_PT        :: f32(13.5)
-ASK_Q_LINE_H    :: f32(19.0)
-ASK_OPT_H       :: f32(30.0)
-ASK_OPT_DESC_H  :: f32(44.0)
-ASK_FOOTER_H    :: f32(40.0)
-
 @(private = "file")
-ask_ui_has_footer :: proc(u: ^Ask_UI, q: ^Agent_Question) -> bool {
-	return q.multi_select || u.q_index > 0
+ask_ui_build_spec :: proc(u: ^Ask_UI, p: ^Pending_Ask, loc: Locale, compact: bool, opts_buf: ^[FF_ASK_MAX_OPTS]FF_Ask_Option) -> FF_Ask_Spec {
+	qi := clamp(u.q_index, 0, len(p.questions) - 1)
+	q := &p.questions[qi]
+	mask := u.selected[qi]
+	has_custom := len(strings.trim_space(u.custom[qi])) > 0
+
+	n := min(len(q.options), FF_ASK_MAX_OPTS)
+	for oi in 0 ..< n {
+		o := &q.options[oi]
+		on := !has_custom && oi < 32 && (mask & (1 << u32(oi))) != 0
+		opts_buf[oi] = FF_Ask_Option{
+			title       = o.label,
+			description = o.description,
+			selected    = on,
+		}
+	}
+
+	header := ""
+	counter := ""
+	if len(p.questions) > 1 {
+		if len(q.header) > 0 {
+			header = q.header
+			counter = fmt.tprintf("%d of %d", qi + 1, len(p.questions))
+		} else {
+			header = fmt.tprintf("Question %d of %d", qi + 1, len(p.questions))
+		}
+	} else {
+		header = len(q.header) > 0 ? q.header : tr(loc, .Ask_Question)
+	}
+
+	return FF_Ask_Spec{
+		header       = header,
+		counter      = counter,
+		title        = q.question,
+		options      = opts_buf[:n],
+		multi        = q.multi_select,
+		can_dismiss  = true,
+		dismiss_tip  = tr(loc, .Ask_Dismiss),
+		show_back    = qi > 0,
+		back_label   = tr(loc, .Ask_Back),
+		show_submit  = q.multi_select,
+		submit_label = qi < len(p.questions) - 1 ? tr(loc, .Q_Next) : tr(loc, .Q_Submit),
+		submit_ready = len(ask_ui_answer_for(u, q, qi)) > 0,
+		submit_key   = "⌘↵",
+		compact      = compact,
+	}
 }
 
-ask_card_height :: proc(p: ^Pending_Ask, w: f32) -> f32 {
+ask_card_height :: proc(p: ^Pending_Ask, w: f32, loc: Locale = .EN, compact: bool = false) -> f32 {
 	u := &g_ask_ui
 	if p == nil || len(p.questions) == 0 do return 0
-	q := &p.questions[clamp(u.q_index, 0, len(p.questions) - 1)]
-	_, qh := measure_text_wrapped(q.question, max(40, w - ASK_CARD_PAD * 2), ASK_Q_PT, ASK_Q_LINE_H)
-	h := 12.0 + 18.0 + 4.0 + qh + 8.0
-	for &o in q.options do h += len(o.description) > 0 ? ASK_OPT_DESC_H : ASK_OPT_H
-	h += ask_ui_has_footer(u, q) ? ASK_FOOTER_H : 0
-	return h + 8.0
+	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
+	spec := ask_ui_build_spec(u, p, loc, compact, &opts)
+	return ff_ask_card_height(&spec, w)
 }
 
 // Space the docked card takes above the composer (0 when no question is open).
@@ -307,128 +368,30 @@ ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 	ap := approval_dock_pad(app, comp_w) // approvals_ui.odin: tool approvals dock under the question
 	_, p := ask_ui_pending(app)
 	if p == nil do return ap
-	return ap + ask_card_height(p, max(160.0, comp_w - 12.0)) + 6.0
+	return ap + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact) + 8.0
 }
 
-@(private = "file")
-ask_draw_choice_mark :: proc(dl: ^Draw_List, cx, cy: f32, multi, on: bool, th: ^Theme) {
-	d: f32 = 15.0
-	r := Rect{cx - d * 0.5, cy - d * 0.5, d, d}
-	if multi {
-		if on {
-			draw_rect(dl, r, th.text, 4.0)
-			draw_ui_icon(dl, .Check, cx, cy, 11.0, th.surfaces[0])
-		} else {
-			draw_rect(dl, r, Color{0, 0, 0, 0}, 4.0, th.text_muted, 1.25)
-		}
-		return
-	}
-	if on {
-		draw_rect(dl, r, th.text, d * 0.5)
-		draw_rect(dl, Rect{cx - 3, cy - 3, 6, 6}, th.surfaces[0], 3)
-	} else {
-		draw_rect(dl, r, Color{0, 0, 0, 0}, d * 0.5, th.text_muted, 1.25)
-	}
-}
-
-// Draws the card above the composer stack. `below_h` is what already sits between the card and
-// the composer (queue tray, approval card). Returns true while an auto-advance is pending.
-draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f32, th: ^Theme, mx, my: f32, blocked: bool) -> bool {
-	below_h := below_in + draw_approval_card(dl, app, comp_r, below_in, th, mx, my, blocked) // approvals_ui.odin
+// Draws the card above the composer stack. `below_in` is what already sits between the card and
+// the composer (queue tray, event approval card). Returns true while an auto-advance or spring
+// animation needs another frame.
+draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f32, th: ^Theme, mx, my: f32, blocked: bool, dt: f32 = 0.016) -> bool {
+	appr_h, appr_anim := draw_approval_card(dl, app, comp_r, below_in, th, mx, my, blocked, dt) // approvals_ui.odin
+	below_h := below_in + appr_h
 	u := &g_ask_ui
-	u.card_r = {}
-	u.opt_n = 0
-	u.dismiss_r, u.back_r, u.next_r = {}, {}, {}
-	animating := ask_ui_tick(app)
+	u.hit = {}
+	animating := appr_anim || ask_ui_tick(app)
 	_, p := ask_ui_pending(app)
 	if p == nil do return animating
 
-	w := max(160.0, comp_r.w - 12.0)
-	h := ask_card_height(p, w)
-	r := Rect{comp_r.x + 6.0, comp_r.y - below_h - 6.0 - h, w, h}
-	u.card_r = r
-	s := th.surfaces[2]
-	draw_rect(dl, r, Color{s[0], s[1], s[2], 0.99}, 12.0, th.border, 1.0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	qi := clamp(u.q_index, 0, len(p.questions) - 1)
-	q := &p.questions[qi]
-	x := r.x + ASK_CARD_PAD
-	inner_w := r.w - ASK_CARD_PAD * 2
-
-	// Header row: header · n/m · dismiss
-	hy := r.y + 12.0
-	u.dismiss_r = Rect{r.x + r.w - 8.0 - 24.0, hy - 3.0, 24.0, 24.0}
-	d_hov := !blocked && rect_contains(u.dismiss_r, mx, my)
-	if d_hov do draw_rect(dl, u.dismiss_r, th.hover_fill, 7.0)
-	draw_ui_icon(dl, .X_Close, u.dismiss_r.x + 12.0, u.dismiss_r.y + 12.0, 12.0, d_hov ? th.text : th.text_muted)
-	tip(u.dismiss_r, tr(app.locale, .Ask_Dismiss), "Esc", 0, blocked)
-	right := u.dismiss_r.x - 6.0
-	if len(p.questions) > 1 {
-		cnt := fmt.tprintf("%d/%d", qi + 1, len(p.questions))
-		cw := measure_text(cnt, 11.5, .Regular)
-		draw_text_ellipsized(dl, cnt, right - cw, Rect{right - cw, hy, cw + 2, 18.0}, cw + 2, 11.5, th.text_muted, .Regular)
-		right -= cw + 10.0
-	}
-	header := len(q.header) > 0 ? q.header : tr(app.locale, .Ask_Question)
-	draw_text_ellipsized(dl, header, x, Rect{x, hy, right - x, 18.0}, right - x, 11.5, th.text_muted, .Medium)
-
-	// Question
-	qy := hy + 18.0 + 4.0
-	qh := draw_text_wrapped(dl, q.question, x, qy, inner_w, ASK_Q_PT, ASK_Q_LINE_H, th.text, .Regular)
-
-	// Options
-	oy := qy + qh + 8.0
-	mask := u.selected[qi]
-	has_custom := len(strings.trim_space(u.custom[qi])) > 0
-	for &o, oi in q.options {
-		if oi >= ASK_MAX_OPTIONS do break
-		rh := len(o.description) > 0 ? ASK_OPT_DESC_H : ASK_OPT_H
-		row := Rect{r.x + 6.0, oy, r.w - 12.0, rh - 2.0}
-		u.opt_r[oi] = row
-		u.opt_n = oi + 1
-		on := !has_custom && oi < 32 && (mask & (1 << u32(oi))) != 0
-		hov := !blocked && rect_contains(row, mx, my)
-		if hov || u.highlight == oi do draw_rect(dl, row, th.hover_fill, 8.0)
-		line1 := Rect{row.x, row.y + (len(o.description) > 0 ? 5.0 : 0.0), row.w, len(o.description) > 0 ? 20.0 : row.h}
-		ask_draw_choice_mark(dl, x + 8.0, line1.y + line1.h * 0.5, q.multi_select, on, th)
-		lx := x + 26.0
-		kw: f32 = oi < 9 ? 22.0 : 0.0
-		draw_text_ellipsized(dl, o.label, lx, line1, row.x + row.w - kw - 8.0 - lx, 13.0, on || hov ? th.text : th.text_secondary, .Regular)
-		if len(o.description) > 0 {
-			dr := Rect{row.x, line1.y + 18.0, row.w, 18.0}
-			draw_text_ellipsized(dl, o.description, lx, dr, row.x + row.w - kw - 8.0 - lx, 11.5, th.text_muted, .Regular)
-		}
-		if oi < 9 {
-			kr := Rect{row.x + row.w - 8.0 - 18.0, line1.y + line1.h * 0.5 - 9.0, 18.0, 18.0}
-			draw_rect(dl, kr, Color{0, 0, 0, 0}, 5.0, th.border, 1.0)
-			draw_text_center(dl, fmt.tprintf("%d", oi + 1), kr, 10.5, th.text_muted, .Regular)
-		}
-		oy += rh
-	}
-
-	// Footer: Back / Next or Submit
-	if ask_ui_has_footer(u, q) {
-		fy := oy + 6.0
-		bh: f32 = 28.0
-		bx := r.x + r.w - ASK_CARD_PAD
-		if q.multi_select {
-			lbl := qi < len(p.questions) - 1 ? tr(app.locale, .Q_Next) : tr(app.locale, .Q_Submit)
-			bw := max(72.0, measure_text(lbl, 12.0, .Regular) + 28.0)
-			u.next_r = Rect{bx - bw, fy, bw, bh}
-			ready := len(ask_ui_answer_for(u, q, qi)) > 0
-			draw_ff_button(dl, u.next_r, lbl, ready ? .Primary : .Outline, th, .Compact, ready && !blocked && rect_contains(u.next_r, mx, my), false, false)
-			bx = u.next_r.x - 6.0
-		}
-		if qi > 0 {
-			lbl := tr(app.locale, .Ask_Back)
-			bw := max(64.0, measure_text(lbl, 12.0, .Regular) + 24.0)
-			u.back_r = Rect{bx - bw, fy, bw, bh}
-			draw_ff_button(dl, u.back_r, lbl, .Ghost, th, .Compact, !blocked && rect_contains(u.back_r, mx, my), false, false)
-		}
-	}
-	return animating || u.advance_at > 0
+	compact := app.size_tier == .Compact
+	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
+	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
+	w := max(160.0, comp_r.w)
+	h := ff_ask_card_height(&spec, w)
+	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
+	card_anim := false
+	u.hit, card_anim = draw_ff_ask_card(dl, r, &spec, &u.anim, th, mx, my, blocked, dt, 0)
+	return animating || card_anim || u.advance_at > 0
 }
 
 // ── History: answered questions under the reply that asked them ──────────────
@@ -526,8 +489,24 @@ ask_ui_multi_select_and_layout :: proc(t: ^testing.T, app: ^App_State) {
 	h_multi := ask_card_height(p, 600)
 	p.questions[0].multi_select = false
 	h_single := ask_card_height(p, 600)
-	testing.expect_value(t, h_multi - h_single, ASK_FOOTER_H)
-	testing.expect(t, h_single >= 3 * ASK_OPT_H + 40)
+	testing.expect(t, h_multi - h_single >= 36.0 && h_multi - h_single <= 48.0)
+	testing.expect(t, h_single >= 3 * 40.0 + 40.0)
+
+	// macOS sends printable digits as .Text events (no .Key_Down): '2' picks option 1 when empty.
+	app.client.has_state = true
+	app.active_agent = 0
+	append(&app.client.state.threads, th)
+	defer delete(app.client.state.threads) // th's owned fields are destroyed by store_thread_destroy above
+	ask_ui_reset(u)
+	ev_digit := Event{kind = .Text, text_len = 1}
+	ev_digit.text[0] = '2'
+	testing.expect(t, ask_ui_handle_text(app, ev_digit))
+	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[0], 0), "Blue")
+	// Once composer has text, digits pass through to the composer instead of picking.
+	ask_ui_reset(u)
+	field_append_text(&app.composer_field, "hi", false)
+	testing.expect(t, !ask_ui_handle_text(app, ev_digit))
+	field_clear(&app.composer_field)
 
 	m: Store_Message
 	testing.expect_value(t, ask_answered_rows(nil, &m, 0, 0, 400, nil, .EN), f32(0))
