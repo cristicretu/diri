@@ -83,9 +83,18 @@ mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
 	return false
 }
 
+// Whoever started this server is still there (on Windows a parent's exit isn't visible this way).
+mcp_asker_alive :: proc() -> bool {
+	when ODIN_OS == .Windows {
+		return true
+	} else {
+		return posix.getppid() != 1
+	}
+}
+
 // Stdin is closed: replies still owed are written first, unless whoever asked is gone.
 mcp_waits_drain :: proc() {
-	for posix.getppid() != 1 {
+	for mcp_asker_alive() {
 		open := false
 		for w in g_waits do if !sync.atomic_load(&w.done) && !sync.atomic_load(&w.cancelled) do open = true
 		if !open do return
