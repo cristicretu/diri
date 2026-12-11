@@ -399,6 +399,15 @@ int32_t diri_os_image_slot(
     float *out_v1
 );
 
+// Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
+bool    diri_os_video_open(const char *path);
+void    diri_os_video_close(void);
+void    diri_os_video_set_playing(bool playing);
+void    diri_os_video_seek_ms(double ms);
+void    diri_os_video_set_rate(float rate);
+bool    diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing);
+void    diri_os_reveal_in_finder(const char *path);
+
 // macOS Sparkle 2 dynamic bridge + NSURLSession Appcast fallback (src/sparkle_bridge.m)
 void    diri_os_updater_init(void);
 bool    diri_os_updater_has_sparkle(void);

@@ -197,9 +197,9 @@ cua_fast_handoff :: proc(goal, surface: string, allocator := context.allocator) 
 
 	prompt := goal
 	if len(surface) > 0 {
-		prompt = fmt.tprintf("Execute this UI task in the background on surface %s using diri-computer-use tools (batch actions with cua_act, never bring apps to front), and reply concisely with the result:\n\n%s", surface, goal)
+		prompt = fmt.tprintf("Execute this UI task in the background on surface %s using diri-computer-use tools (batch actions with cua_act, never bring apps to front; if asked to record/QA, use cua_record start/chapter/check/stop and include its markdown link verbatim), and reply concisely with the result:\n\n%s", surface, goal)
 	} else {
-		prompt = fmt.tprintf("Execute this UI task in the background using diri-computer-use tools (for Mac apps check cua_skills list first to replay any learned skill with zero extra clicks; otherwise cua_open returns surface + snapshot, batch actions with cua_act, close temp tabs with cua_close, never bring apps to front), and reply concisely with the result:\n\n%s", goal)
+		prompt = fmt.tprintf("Execute this UI task in the background using diri-computer-use tools (for Mac apps check cua_skills list first; if asked to record/QA, use cua_record start/chapter/check/stop and include its markdown link verbatim; otherwise cua_open returns surface + snapshot, batch actions with cua_act, close temp tabs with cua_close, never bring apps to front), and reply concisely with the result:\n\n%s", goal)
 	}
 
 	sb: strings.Builder

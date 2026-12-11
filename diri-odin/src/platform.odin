@@ -285,6 +285,15 @@ when ODIN_OS == .Darwin {
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 
+		// Native AVPlayer -> Metal video bridge (video_bridge.m)
+		diri_os_video_open        :: proc(path: cstring) -> bool ---
+		diri_os_video_close       :: proc() ---
+		diri_os_video_set_playing :: proc(playing: bool) ---
+		diri_os_video_seek_ms     :: proc(ms: f64) ---
+		diri_os_video_set_rate    :: proc(rate: f32) ---
+		diri_os_video_poll        :: proc(out_time_ms, out_dur_ms: ^f64, out_w, out_h: ^f32, out_playing: ^bool) -> bool ---
+		diri_os_reveal_in_finder  :: proc(path: cstring) ---
+
 		// macOS Sparkle 2 dynamic updater bridge + Appcast fallback
 		diri_os_updater_init              :: proc() ---
 		diri_os_updater_has_sparkle       :: proc() -> bool ---
@@ -527,6 +536,25 @@ draw_image_rect :: proc(
 		border_width = border_w,
 		kind = 3,
 		u0 = u0, v0 = v0, u1 = u1, v1 = v1,
+	})
+}
+
+draw_video_rect :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	radius: f32 = 10.0,
+	border: Color = {0, 0, 0, 0},
+	border_w: f32 = 0,
+	alpha: f32 = 1.0,
+) {
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1, g = 1, b = 1, a = alpha,
+		border_r = border[0], border_g = border[1], border_b = border[2], border_a = border[3],
+		corner_radius = radius,
+		border_width = border_w,
+		kind = 12,
+		u0 = 0, v0 = 0, u1 = 1, v1 = 1,
 	})
 }
 
