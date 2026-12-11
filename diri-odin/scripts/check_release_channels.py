@@ -45,7 +45,11 @@ def fetch(name, url):
     if folder:
         path = os.path.join(folder, name)
         return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else None
-    request = urllib.request.Request(url, headers={"User-Agent": "diri-release-check"})
+    headers = {"User-Agent": "diri-release-check"}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):  # 60 requests an hour without one
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as reply:
             return json.load(reply)
