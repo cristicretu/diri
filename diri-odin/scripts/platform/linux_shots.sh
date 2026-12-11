@@ -72,10 +72,12 @@ if start linux-use left dark; then
     check "the message and its answer are saved" 'grep -rqs "Shorten the pricing page intro" "$HOME/.diri-odin"'
     xdotool key --window "$win" ctrl+r; sleep 0.5; xdotool type --window "$win" --delay 12 "Pricing intro"; shot linux-rename; xdotool key --window "$win" Return; sleep 1.5
     check "Ctrl+R renames the session" 'grep -rqs "Pricing intro" "$HOME/.diri-odin"'
-    xdotool key --window "$win" ctrl+Down; sleep 1; at 100 220; xdotool click 2; sleep 1; park; shot linux-next-session # and the row below it, closed with the middle button
+    xdotool key --window "$win" ctrl+Down; sleep 1; at 100 220; xdotool click 2; sleep 1; park; sleep 1; shot linux-next-session # and the row below it, closed with the middle button
     xdotool key --window "$win" ctrl+Up; sleep 1
     xdotool key --window "$win" ctrl+k; sleep 1; shot linux-palette; xdotool key --window "$win" Escape; sleep 0.5
-    xdotool key --window "$win" ctrl+comma; sleep 1; shot linux-settings; xdotool key --window "$win" Escape; sleep 0.5
+    xdotool key --window "$win" ctrl+comma; sleep 1; shot linux-settings
+    n=0; for y in 108 216 252 288 324 360; do n=$((n + 1)); at 140 "$y" 0.2; xdotool click 1; sleep 0.8; shot "linux-settings-$n"; done
+    park; xdotool key --window "$win" Escape; sleep 0.5
     xdotool key --window "$win" ctrl+j; sleep 3
     xdotool type --window "$win" --delay 12 'echo typed-$((40+2)) > "$HOME/term.txt"; uname -s'; xdotool key --window "$win" Return; sleep 1
     check "a terminal runs what is typed" '[[ "$(cat "$HOME/term.txt" 2>/dev/null)" == typed-42 ]]'

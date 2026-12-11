@@ -127,7 +127,7 @@ if start("windows-use", "left", "dark"):
     check("its answer is saved", any("goes to the back of it" in read(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(home, ".diri-odin")) for f in fs))
     press("ctrl+r", 0.5); typed("Pricing intro"); shot("windows-rename"); press("enter", 1.5)
     check("Ctrl+R renames the session", any("Pricing intro" in read(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(home, ".diri-odin")) for f in fs))
-    press("ctrl+down"); move(x + 100, y + 220); button(True, (64, 32)); button(False, (64, 32)); time.sleep(1); park(); shot("windows-next-session") # and the row below it, closed with the middle button
+    press("ctrl+down"); move(x + 100, y + 220); button(True, (64, 32)); button(False, (64, 32)); time.sleep(1); park(); time.sleep(1); shot("windows-next-session") # and the row below it, closed with the middle button
     press("ctrl+up")
     press("ctrl+k"); shot("windows-palette"); press("esc", 0.5)
     press("ctrl+,"); shot("windows-settings"); press("esc", 0.5)
