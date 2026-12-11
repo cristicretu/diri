@@ -38,7 +38,8 @@ $libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.l
 if ($Test) {
     Run odin build src -build-mode:test -o:minimal -define:ODIN_TEST_FANCY=false "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs"
     $only = if ($Names) { @("-tests:$Names") } else { @() } # given to the program: odin's own command line is too short for them all
-    Run "$out\diri-tests.exe" @only
+    & "$out\diri-tests.exe" @only 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { throw "tests failed ($LASTEXITCODE)" }
     exit
 }
 $opt = if ($Release) { @("-o:speed", "-define:DIRI_RELEASE=true") } else { @("-o:minimal", "-define:DIRI_RELEASE=false") }
