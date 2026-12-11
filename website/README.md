@@ -17,6 +17,10 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 - `npm run docs` rebuilds the generated pages from `docs-src/` and `scripts/`. `docs-src/` is Diri 2.0 and `docs-src/1.0/` is Diri 1.0, for the Intel Macs, Linux and Windows machines that stay on it.
 - `docs-src/mcp-tools.json` is the 2.0 app’s own `tools/list` reply. Refresh it when the tools change, and describe new ones in `scripts/mcp-words.mjs`; the build fails until you do. `npm run og` redraws share cards; raise `CARD_DESIGN` in `scripts/site.mjs` when their design changes.
 
+## Moving between pages
+
+`nav.js` runs before the first paint and fetches a page when you hover its link. `scripts/inline-icons.mjs` puts the icons inside the CSS and HTML, and holds the cache times and the rules that let Chrome draw a page ahead. Keep anything in the header or sidebar from arriving after the first paint.
+
 ## App pictures
 
 The home page shows the whole Mac window once, at the top. Every other feature gets a form of its own instead of another screenshot: `home.js` runs the phone and the Mac’s rows beside it, the terminal, the chat, the session tree and the note. Those are the app’s own parts drawn in HTML: take their colours, shapes and states from the app (`diri-odin/src/status_indicator.odin`, `mention_tokens.odin`, `notes_view.odin`), never invent new ones. The dotted scenes from `scene.js` belong to the top and the bottom of the page only.
