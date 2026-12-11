@@ -1,4 +1,4 @@
--- Activation funnel (diri/TELEMETRY.md, Activation). One row per install and
+-- Activation funnel (telemetry/TELEMETRY.md, Activation). One row per install and
 -- milestone: the client records each `activation.*` event once per install,
 -- and INSERT OR IGNORE keeps the first copy if a batch is ever re-sent. At
 -- most six rows per install, written only by the batches that carry one.

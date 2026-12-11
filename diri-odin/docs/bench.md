@@ -9,7 +9,7 @@ same machine. Diri 1.0 and competitor numbers come from two places:
   pixel from screen recordings, counts every process the app starts (agents included), and uses a
   replay server instead of the model. Tokens and reliability are under "Tokens" and "When an agent
   or the app stops" (2026-12-11).
-- **Diri 1.0's own benches** (`diri/PERF.md`, `diri/crates/*/examples`, `benches`). The terminal
+- **Diri 1.0's own benches** (`diri/PERF.md`, `diri/crates/*/examples`, `benches`, at the `v0.12.0` tag). The terminal
   core bench was re-run on this machine; other 1.0 numbers are quoted from PERF.md.
 
 ADEMark itself cannot run here: it needs a dedicated macOS user, sudo, Accessibility and Screen

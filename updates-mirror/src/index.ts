@@ -1,5 +1,5 @@
 // diri update mirror: a second route to the macOS update feed and archives
-// for networks that cannot reach GitHub (see diri/crates/diri-updater/src/
+// for networks that cannot reach GitHub (see, at the v0.12.0 tag, diri/crates/diri-updater/src/
 // mirror.rs for the client side and its trust model).
 //
 // It proxies exactly three things from the public GitHub release, byte for byte:

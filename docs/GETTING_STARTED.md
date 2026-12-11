@@ -1,5 +1,8 @@
 # Getting started
 
+This page describes Diri 1.0, whose source is at the `v0.12.0` tag. For Diri 2, see
+[diri.sh/docs](https://diri.sh/docs/).
+
 ## Install
 
 On macOS 15 or newer, install the signed and notarized universal build:
@@ -15,7 +18,7 @@ updates; it never installs one until you click restart.
 On x86_64 or arm64 Ubuntu 22.04 or 24.04, use an AppImage or Debian package from a
 [GitHub release](https://github.com/cristicretu/diri/releases) that includes Linux
 artifacts, or build from source. Linux packages are not included in every
-release. The [Linux beta guide](../diri/LINUX.md) covers installation, source
+release. The [Linux beta guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md) covers installation, source
 builds, and current platform limits.
 
 ## Your first session
@@ -98,9 +101,9 @@ so the remote host needs neither `tmux` nor a preinstalled Diri service.
 
 Diri reports whether the host can keep user processes alive after logout. Use
 a dedicated non-admin account when possible, and avoid forwarding credentials
-the remote job does not need. The [remote architecture](../diri/REMOTE_PORT.md)
+the remote job does not need. The [remote architecture](https://github.com/cristicretu/diri/blob/v0.12.0/diri/REMOTE_PORT.md)
 documents the transport and persistence model. The
-[remote-node guide](../diri/NODE.md) covers the optional enhanced mode for VPS
+[remote-node guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/NODE.md) covers the optional enhanced mode for VPS
 accounts, fleet usage, and transactional handoff.
 
 ## Diagnostics

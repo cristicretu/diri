@@ -8,7 +8,8 @@
 #        The argument is an output folder of scripts/package_cutover.sh; without it, one is built.
 # env:   DIRI1_APP         1.0 app to copy (default: the installed diri.app; read only)
 #        DIRI_UPDATER_SRC  a checkout of the 1.0 repo whose updater is used. It must be 0.12's,
-#                          the one with the Diri 2 beta channel (default: this checkout)
+#                          the one with the Diri 2 beta channel (default: tag v0.12.0, through
+#                          scripts/diri1_updater_src.sh; DIRI_UPDATER_REF picks another tag)
 #        KEEP=1            keep the scratch folder
 #
 # What it never does: open, Finder or `lsregister -f` on a scratch bundle, launchctl, windows,
@@ -68,13 +69,13 @@ if [[ -z "${DIRI1}" ]]; then
     for a in /Applications/diri.app "${HOME}/Applications/diri.app"; do [[ -x "${a}/Contents/MacOS/diri" ]] && DIRI1="${a}" && break; done
 fi
 [[ -d "${DIRI1}" ]] || { echo "error: no Diri 1.0 app; set DIRI1_APP" >&2; exit 1; }
-UPDATER_SRC="${DIRI_UPDATER_SRC:-$(cd "${ROOT}/.." && pwd)}"
+UPDATER_SRC="$("${HERE}/diri1_updater_src.sh")"
 grep -q 'diri2_beta_feed_url' "${UPDATER_SRC}/diri/crates/diri-updater/src/lib.rs" \
     || { echo "error: the updater in ${UPDATER_SRC} has no Diri 2 beta channel; set DIRI_UPDATER_SRC" >&2; exit 1; }
 PKG="${1:-}"
 if [[ -z "${PKG}" ]]; then
     PKG="${WORK}/package"
-    DIRI1_APP="${DIRI1}" DIRI_APPCAST_PY="${UPDATER_SRC}/diri/scripts/appcast.py" DIRI_CUTOVER_OUT="${PKG}" SKIP_CHANNEL_CHECK=1 "${HERE}/package_cutover.sh" "${VERSION}" >"${WORK}/package.log" 2>&1 \
+    DIRI1_APP="${DIRI1}" DIRI_CUTOVER_OUT="${PKG}" SKIP_CHANNEL_CHECK=1 "${HERE}/package_cutover.sh" "${VERSION}" >"${WORK}/package.log" 2>&1 \
         || { tail -20 "${WORK}/package.log" >&2; exit 1; }
 fi
 ZIP="$(ls "${PKG}/diri-${VERSION}"-*.zip 2>/dev/null || true)"
