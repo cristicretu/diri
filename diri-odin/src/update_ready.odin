@@ -82,6 +82,8 @@ Update_Note :: struct {
 	asked:      bool,   // Restarting: the updater was told to go
 	back_due:   bool,   // this launch follows a Restart that updated the app
 	back_alive: bool,   // sessions were running when the app came back
+	ask:        bool,   // not staged: it needs Install in Settings › About first (update_row.odin)
+	about:      bool,   // the entry was clicked for that
 
 	// Drawing
 	grow:       Spring, // 0 = the entry, 1 = the note
@@ -114,6 +116,7 @@ g_un_clock: f32 = -1 // headless renders and tests drive the clock
 
 Un_In :: struct {
 	staged:   string, // "" = none
+	ask:      bool,   // `staged` is only found: the entry opens Settings › About
 	now:      f32,
 	key:      bool, // the window is in front
 	clear:    bool, // there's a place for it, and no press, drag or menu is under way there
@@ -137,6 +140,11 @@ un_enter :: proc(n: ^Update_Note, p: Un_Phase, now: f32) {
 
 // One frame. `wake` is when something happens by itself (0 = never); `install` tells the updater.
 un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
+	if n.ask && len(in_.staged) == 0 { // gone from the feed, or a check is under way
+		n.ver_len = 0
+		if n.phase == .Small do un_enter(n, .None, in_.now)
+	}
+	n.ask = in_.ask
 	if len(in_.staged) > 0 && in_.staged != un_ver(n) {
 		n.ver_len = copy(n.ver[:], in_.staged)
 		// A newer update over one whose note is open: same words, same note.
@@ -161,7 +169,7 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
 		un_enter(n, .Small, in_.now)
 		return UN_OPEN_AFTER, false
 	case .Small:
-		if un_was_shown(n) do return 0, false
+		if n.ask || un_was_shown(n) do return 0, false
 		if !in_.key || !in_.clear { // wait for a better moment, then the same beat again
 			n.since = in_.now
 			return 0, false
@@ -201,6 +209,10 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
 }
 
 un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f32) {
+	if n.ask {
+		n.about ||= n.phase == .Small && hit == .Entry
+		return
+	}
 	#partial switch n.phase {
 	case .Small:
 		if hit == .Entry do un_enter(n, .Open, now)
@@ -274,7 +286,7 @@ update_staged_version :: proc(buf: []u8) -> string {
 	return string(buf[:max(0, n)])
 }
 
-update_staged :: proc() -> bool {return g_un.ver_len > 0}
+update_staged :: proc() -> bool {return g_un.ver_len > 0 && !g_un.ask}
 
 // ⌘K "Restart to update", and the same item in the app menu.
 update_note_restart :: proc() {un_act(&g_un, .Restart, un_now(&g_app))}
@@ -325,6 +337,8 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	n := &g_un
 	vbuf: [64]u8
 	staged := update_staged_version(vbuf[:])
+	ask := len(staged) == 0 && app.updater.sparkle_available && app.updater.status == .Update_Available
+	if ask do staged = string(app.updater.version_buf[:app.updater.version_len])
 	if len(staged) == 0 && n.phase == .None && !n.back_due && n.vis.value <= 0 do return false
 
 	now := un_now(app)
@@ -338,6 +352,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	if diri_os_updater_take_restart() do un_act(n, .Restart, now)
 	wake, install := un_step(n, Un_In {
 		staged  = staged,
+		ask     = ask,
 		now     = now,
 		key     = key && place && app.beh.overlay_count == 0,
 		clear   = !app.mouse_down && !app.sb_drag.active && !app.resizing_sidebar && !rect_contains(under, mx, my),

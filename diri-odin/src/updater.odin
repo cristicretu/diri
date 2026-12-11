@@ -15,10 +15,8 @@ import "core:testing"
 //   extracting both child-element (`<sparkle:shortVersionString>`) and
 //   enclosure-attribute (`sparkle:shortVersionString="..."`) metadata while
 //   skipping nested `<sparkle:deltas>` enclosures.
-// - Fixed-buffer `Updater_State` machine (`Idle`, `Checking`, `Up_To_Date`,
-//   `Update_Available`, `Error`, `Sparkle_Native`) so raw dev binaries get a
-//   real Appcast status check without `Sparkle.framework`, and release
-//   `Diri.app` bundles seamlessly delegate to native `SPUStandardUpdaterController`.
+// - `Updater_State`: what Settings > About says (update_row.odin). Packaged builds take it from
+//   Sparkle (sparkle_bridge.m); builds without Sparkle read the feed themselves.
 // ═════════════════════════════════════════════════════════════════════════════
 
 // Odin's own feed (releases tagged odin-v*), never Diri 1.0's. Same value as build.sh's SUFeedURL.
@@ -26,13 +24,20 @@ DEFAULT_APPCAST_URL :: "" when UPDATE_NOTE_DEV else "https://github.com/cristicr
 DEFAULT_APP_VERSION :: "2.0.0"
 DEFAULT_APP_BUILD   :: "200"
 
-Updater_Status :: enum {
+// Same order as DiriUpdateState in sparkle_bridge.h.
+Updater_Status :: enum i32 {
 	Idle,
 	Checking,
 	Up_To_Date,
 	Update_Available,
 	Error,
-	Sparkle_Native,
+	Downloading,
+	Installing,
+	Ready,
+	On_Quit,
+	Install_Failed,
+	Move_App,
+	Old_Macos,
 }
 
 Semver :: struct {
@@ -71,6 +76,8 @@ Appcast_Release :: struct {
 
 Updater_State :: struct {
 	status:              Updater_Status,
+	seen:                bool, // the row has shown this status, since `seen_at`
+	seen_at:             f32,
 	sparkle_available:   bool,
 	current_version_buf: [64]u8,
 	current_version_len: int,
@@ -80,12 +87,21 @@ Updater_State :: struct {
 	feed_url_len:        int,
 	latest:              Appcast_Release,
 	has_latest:          bool,
+	version_buf:         [64]u8, // what the status is about: the version found
+	version_len:         int,
 	error_buf:           [256]u8,
 	error_len:           int,
 	last_check_unix:     i64,
 	check_in_flight:     bool,
 	display_label_buf:   [64]u8, // "dev 1a2b3c4" for non-release builds; empty for releases
 	display_label_len:   int,
+}
+
+updater_set :: proc(u: ^Updater_State, status: Updater_Status, version: string = "") {
+	if u.status == status && string(u.version_buf[:u.version_len]) == version do return
+	u.status = status
+	u.version_len = copy(u.version_buf[:], version)
+	u.seen = false
 }
 
 // ── Fixed-Buffer Helpers ─────────────────────────────────────────────────────
@@ -714,17 +730,12 @@ updater_init :: proc(
 	u.current_version_len = copy_str_into(u.current_version_buf[:], len(current_version) > 0 ? current_version : DEFAULT_APP_VERSION)
 	u.current_build_len = copy_str_into(u.current_build_buf[:], len(current_build) > 0 ? current_build : DEFAULT_APP_BUILD)
 	u.feed_url_len = copy_str_into(u.feed_url_buf[:], len(feed_url) > 0 ? feed_url : DEFAULT_APPCAST_URL)
-	u.status = .Sparkle_Native if sparkle_available else .Idle
 }
 
 updater_begin_check :: proc(u: ^Updater_State) {
 	if u == nil do return
 	u.error_len = 0
-	if u.sparkle_available {
-		u.status = .Sparkle_Native
-		return
-	}
-	u.status = .Checking
+	updater_set(u, .Checking)
 	u.check_in_flight = true
 }
 
@@ -733,7 +744,7 @@ updater_set_error :: proc(u: ^Updater_State, msg: string, now_unix: i64 = 0) {
 	u.check_in_flight = false
 	u.last_check_unix = now_unix
 	u.error_len = copy_str_into(u.error_buf[:], msg)
-	u.status = .Error
+	updater_set(u, .Error)
 }
 
 updater_apply_appcast_xml :: proc(u: ^Updater_State, xml: string, now_unix: i64 = 0) -> Updater_Status {
@@ -745,7 +756,7 @@ updater_apply_appcast_xml :: proc(u: ^Updater_State, xml: string, now_unix: i64 
 	rel, ok := appcast_parse_latest(xml)
 	if !ok {
 		u.error_len = copy_str_into(u.error_buf[:], "Invalid or empty appcast feed")
-		u.status = .Error
+		updater_set(u, .Error)
 		return u.status
 	}
 
@@ -759,35 +770,11 @@ updater_apply_appcast_xml :: proc(u: ^Updater_State, xml: string, now_unix: i64 
 		appcast_version(&rel),
 	)
 	if cmp > 0 {
-		u.status = .Update_Available
+		updater_set(u, .Update_Available, appcast_short_version(&rel))
 	} else {
-		u.status = .Up_To_Date
+		updater_set(u, .Up_To_Date)
 	}
 	return u.status
-}
-
-updater_status_text :: proc(u: ^Updater_State, buf: []u8) -> string {
-	if u == nil do return ""
-	switch u.status {
-	case .Idle:
-		vb: [80]u8
-		return fmt.bprintf(buf, "%s", updater_display_version(u, vb[:]))
-	case .Checking:
-		return fmt.bprintf(buf, "Checking for updates…")
-	case .Up_To_Date:
-		vb: [80]u8
-		return fmt.bprintf(buf, "Up to date (%s)", updater_display_version(u, vb[:]))
-	case .Update_Available:
-		return fmt.bprintf(buf, "v%s available", appcast_short_version(&u.latest))
-	case .Error:
-		err := updater_error(u)
-		if len(err) > 0 do return fmt.bprintf(buf, "Check failed: %s", err)
-		return fmt.bprintf(buf, "Update check failed")
-	case .Sparkle_Native:
-		vb: [80]u8
-		return fmt.bprintf(buf, "%s · Automatic updates on", updater_display_version(u, vb[:]))
-	}
-	return ""
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -929,9 +916,7 @@ test_updater_appcast_rejects_malformed_and_insecure :: proc(t: ^testing.T) {
 @(test)
 test_updater_state_machine :: proc(t: ^testing.T) {
 	u: Updater_State
-	status_buf: [128]u8
 
-	// 1. Dev build (no Sparkle.framework bundled)
 	updater_init(&u, "2.0.0", "200", DEFAULT_APPCAST_URL, false)
 	testing.expect_value(t, u.status, Updater_Status.Idle)
 
@@ -947,7 +932,6 @@ test_updater_state_machine :: proc(t: ^testing.T) {
 	st := updater_apply_appcast_xml(&u, newer_xml, 1733160000)
 	testing.expect_value(t, st, Updater_Status.Update_Available)
 	testing.expect(t, !u.check_in_flight, "check_in_flight should clear")
-	testing.expect_value(t, updater_status_text(&u, status_buf[:]), "v2.1.0 available")
 
 	same_xml := `<rss><channel><item>
 		<sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
@@ -956,17 +940,9 @@ test_updater_state_machine :: proc(t: ^testing.T) {
 	</item></channel></rss>`
 	st2 := updater_apply_appcast_xml(&u, same_xml, 1733160100)
 	testing.expect_value(t, st2, Updater_Status.Up_To_Date)
-	testing.expect_value(t, updater_status_text(&u, status_buf[:]), "Up to date (v2.0.0)")
 
 	updater_set_error(&u, "offline", 1733160200)
 	testing.expect_value(t, u.status, Updater_Status.Error)
-	testing.expect_value(t, updater_status_text(&u, status_buf[:]), "Check failed: offline")
-
-	// 2. Release bundle with Sparkle.framework present
-	updater_init(&u, "2.0.0", "200", DEFAULT_APPCAST_URL, true)
-	testing.expect_value(t, u.status, Updater_Status.Sparkle_Native)
-	updater_begin_check(&u)
-	testing.expect_value(t, u.status, Updater_Status.Sparkle_Native)
 }
 
 @(test)
@@ -974,11 +950,9 @@ test_updater_dev_build_label :: proc(t: ^testing.T) {
 	u: Updater_State
 	updater_init(&u, "2.0.0", "200", DEFAULT_APPCAST_URL, false)
 	buf: [96]u8
-	testing.expect_value(t, updater_status_text(&u, buf[:]), "v2.0.0")
+	testing.expect_value(t, updater_display_version(&u, buf[:]), "v2.0.0")
 	updater_set_display_label(&u, "dev 1a2b3c4")
-	testing.expect_value(t, updater_status_text(&u, buf[:]), "dev 1a2b3c4")
-	u.status = .Up_To_Date
-	testing.expect_value(t, updater_status_text(&u, buf[:]), "Up to date (dev 1a2b3c4)")
+	testing.expect_value(t, updater_display_version(&u, buf[:]), "dev 1a2b3c4")
 	// The label is display-only: update comparisons still use the bundle version.
 	testing.expect_value(t, updater_current_version(&u), "2.0.0")
 }

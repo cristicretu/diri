@@ -12,13 +12,33 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// "open_app" -> "open app"; "diri_list_sessions" on the diri server -> "list sessions".
+// The part of a server's name a person knows it by: Claude Code calls a plugin's server
+// "plugin_<plugin>_<server>" (usually the same word twice) and a claude.ai connector "claude_ai_<name>".
+@(private = "file")
+mcp_server_base :: proc(server: string) -> string {
+	if s := strings.trim_prefix(server, "claude_ai_"); len(s) > 0 && len(s) < len(server) do return s
+	s := strings.trim_prefix(server, "plugin_")
+	if len(s) == 0 || len(s) == len(server) do return server
+	if h := len(s) / 2; len(s) % 2 == 1 && s[h] == '_' && s[:h] == s[h + 1:] do return s[:h]
+	return s
+}
+
+// "open_app" -> "open app"; "diri_list_sessions" on the diri server -> "list sessions";
+// "slack_get_file_upload_url" on a Slack server -> "get file upload URL".
 mcp_tool_words :: proc(server, tool: string, allocator := context.temp_allocator) -> string {
 	t := tool
-	if server == AGY_MCP_DIRI_NAME do t = strings.trim_prefix(t, "diri_")
+	base := server == CUA_MCP_SERVER_NAME ? "cua" : mcp_server_base(server)
+	if n := len(base); n > 0 && len(t) > n + 1 && t[n] == '_' && strings.equal_fold(t[:n], base) do t = t[n + 1:]
 	out, _ := strings.replace_all(t, "_", " ", context.temp_allocator)
 	out, _ = strings.replace_all(out, "-", " ", context.temp_allocator)
-	return strings.clone(strings.trim_space(out), allocator)
+	words := strings.fields(out, context.temp_allocator)
+	for &w in words {
+		switch w {
+		case "url": w = "URL"
+		case "id":  w = "ID"
+		}
+	}
+	return strings.join(words, " ", allocator)
 }
 
 mcp_server_display :: proc(server: string, allocator := context.temp_allocator) -> string {
@@ -27,10 +47,11 @@ mcp_server_display :: proc(server: string, allocator := context.temp_allocator) 
 	case AGY_MCP_DIRI_NAME:   return strings.clone("Diri", allocator)
 	}
 	if len(server) == 0 do return strings.clone("Tool", allocator)
-	if server[0] >= 'a' && server[0] <= 'z' {
-		return fmt.aprintf("%c%s", rune(server[0] - 32), server[1:], allocator = allocator)
+	name, _ := strings.replace_all(mcp_server_base(server), "_", " ", context.temp_allocator)
+	if name[0] >= 'a' && name[0] <= 'z' {
+		return fmt.aprintf("%c%s", rune(name[0] - 32), name[1:], allocator = allocator)
 	}
-	return strings.clone(server, allocator)
+	return strings.clone(name, allocator)
 }
 
 // "Computer use · open app".
@@ -163,6 +184,11 @@ test_mcp_tool_display_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, mcp_tool_display(CUA_MCP_SERVER_NAME, "open_app"), "Computer use · open app")
 	testing.expect_value(t, mcp_tool_display("diri", "diri_list_sessions"), "Diri · list sessions")
 	testing.expect_value(t, mcp_tool_display("paper", "get-page"), "Paper · get page")
+	testing.expect_value(t, mcp_tool_display("plugin_slack_slack", "slack_get_file_upload_url"), "Slack · get file upload URL")
+	testing.expect_value(t, mcp_tool_display(CUA_MCP_SERVER_NAME, "cua_list_surfaces"), "Computer use · list surfaces")
+	testing.expect_value(t, mcp_tool_display("plugin_tools_search", "find"), "Tools search · find")
+	testing.expect_value(t, mcp_tool_display("claude_ai_Gmail", "list_labels"), "Gmail · list labels")
+	testing.expect_value(t, mcp_tool_display("slack", "slack_"), "Slack · slack")
 	s, tool, ok := mcp_split_claude_name("mcp__diri-computer-use__click")
 	testing.expect(t, ok)
 	testing.expect_value(t, s, "diri-computer-use")

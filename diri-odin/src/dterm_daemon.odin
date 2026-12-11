@@ -1376,6 +1376,18 @@ dterm_running_count :: proc() -> int {
 	return n
 }
 
+// A tab still open here whose program ended. Its text only survives an upgrade (dt_load_index), so
+// the daemon doesn't quit by itself under it (daemon_rest.odin).
+dterm_has_ended_tab :: proc() -> bool {
+	if !g_dterm.started do return false
+	sync.mutex_lock(&g_dterm.mu)
+	defer sync.mutex_unlock(&g_dterm.mu)
+	for t in g_dterm.terms do if dterm_ended_tab(t) do return true
+	return false
+}
+
+dterm_ended_tab :: proc(t: ^Dterm) -> bool {return t.exited && !t.running && !t.closed}
+
 // Handoff, old daemon: park the thread (it saves every snapshot first), then list what the new
 // build must adopt. App connections are closed: the app reattaches and gets a snapshot.
 g_dterm_handoff_fds: [dynamic]i32
