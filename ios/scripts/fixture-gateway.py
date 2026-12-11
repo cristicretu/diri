@@ -141,6 +141,46 @@ def step(label, kind="other", **extra):
     return {"label": label, "kind": kind, **extra}
 
 
+LONG_TOPICS = ["the cache", "the importer", "search ranking", "the sync worker", "the billing export", "image uploads",
+               "the settings page", "rate limits", "the migration", "push notifications", "the sidebar", "error reporting"]
+
+
+def long_chat(turns=180):
+    """A long synthetic chat: prose, lists, inline code, code blocks, tables,
+    quotes and steps, so scrolling it is a fair test."""
+    t = now() - turns * 4 * MINUTE
+    log = []
+    for i in range(turns):
+        topic = LONG_TOPICS[i % len(LONG_TOPICS)]
+        log.append({"id": f"m_{2 * i + 1}", "role": "user", "startedAt": t + i * 4 * MINUTE, "state": "done",
+                    "text": f"Turn {i + 1}: look at {topic} again." + (" It still feels slow when the list is long, and the "
+                    "numbers on the dashboard do not match what people see." if i % 3 == 0 else "")})
+        parts = [f"I looked at {topic}. The slow part is `load_{i % 7}()`, which reads every row before it filters, "
+                 f"so a list of {100 + i * 13} rows costs about {4 + i % 9} ms on this Mac. Reading only what is on screen fixes it."]
+        if i % 2 == 0:
+            parts.append("What changed:\n\n- **Fewer reads.** The query now stops at the first page.\n"
+                         f"- **One cache key per page.** `page-{i}` replaces the old global key.\n"
+                         "- **A test** that fills the list with 5,000 rows and checks the first page arrives in under 20 ms.")
+        if i % 3 == 0:
+            parts.append("```swift\nfunc firstPage(of rows: [Row], size: Int = 40) -> ArraySlice<Row> {\n"
+                         f"    // Turn {i + 1}: stop at what fits.\n    let end = min(rows.count, size)\n"
+                         "    return rows[0 ..< end]\n}\n```")
+        if i % 5 == 0:
+            parts.append("| Case | Before | After |\n| --- | --- | --- |\n"
+                         f"| 100 rows | {12 + i % 5} ms | 3 ms |\n| 1,000 rows | {90 + i % 11} ms | 4 ms |\n| 5,000 rows | 410 ms | 6 ms |")
+        if i % 7 == 0:
+            parts.append("> The first page has to be quick. The rest can arrive while the person reads.")
+        if i % 4 == 1:
+            parts.append(f"### What is left\n\nThe export still reads everything. That is fine for now: it runs at night, and "
+                         f"takes {2 + i % 6} minutes.")
+        kinds = ["read", "search", "edit", "command", "other"]
+        steps = [step(f"{['Read', 'Search', 'Edited', 'Run', 'Checked'][k % 5]} src/{topic.replace(' ', '_')}/{k}.rs", kinds[k % 5])
+                 for k in range(3 + i % 10)]
+        log.append({"id": f"m_{2 * i + 2}", "role": "agent", "model": "Opus 5.5", "text": "\n\n".join(parts),
+                    "startedAt": t + i * 4 * MINUTE, "workedSeconds": 60 + i % 300, "state": "done", "steps": steps})
+    return log
+
+
 def build_state(settled=0, laptop=False):
     if laptop:
         return laptop_state()
@@ -299,6 +339,18 @@ def icon_png(side=64):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+LONG_REPLY = """Here is where the time goes. The list asks for every row, sorts them, and only then keeps the first page, so the
+cost grows with the history rather than with the screen. I moved the cut before the sort.
+
+- `rows.prefix(40)` comes first now, and the sort runs on those.
+- The cache is keyed by page, so scrolling back up reads nothing.
+
+```swift
+let page = rows.prefix(40).sorted(by: \\.date)
+```
+
+That brings the first page from 410 ms to 6 ms on the sample library."""
+
 BUSY = "This conversation is running in another app on your Mac. Close it there first."
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
@@ -368,7 +420,19 @@ class Fixture:
             return self.publish("session.removed", {"seq": 1, "params": {"sessionID": sid}})
         return self.publish("session.updated", {"seq": 1, "params": {"session": self.public(s)}})
 
-    def agent_turn(self, sid, text):
+    def add_long(self):
+        if self.session("s_long"):
+            return
+        t = now()
+        for sid, title, paged in (("s_long", "Speed up the long lists", False), ("s_long_paged", "Speed up the long lists, paged", True)):
+            self.state["sessions"].insert(0, {
+                "id": sid, "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store", "title": title,
+                "status": {"idle": {}}, "createdAt": t - 900 * MINUTE, "updatedAt": t, "lastSeenAt": t, "pinned": False,
+                "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}, "paged": paged})
+            self.state["messages"][sid] = long_chat()
+            self.row(sid)
+
+    def agent_turn(self, sid, text, pause=0.25, chunk=4, wait=2):
         """A short made-up turn, so sending something looks alive."""
         with self.lock:
             s = self.session(sid)
@@ -385,16 +449,16 @@ class Fixture:
             self.changed(sid, last)
 
         def run():
-            time.sleep(2)
+            time.sleep(wait)
             base = last["text"] + ("\n\n" if last["text"] else "")
             words = text.split(" ")
-            for i in range(0, len(words), 4):
+            for i in range(0, len(words), chunk):
                 with self.lock:
                     for one in last["steps"]:
                         one.pop("running", None)
-                    last["text"] = base + " ".join(words[: i + 4])
+                    last["text"] = base + " ".join(words[: i + chunk])
                     self.changed(sid, last)
-                time.sleep(0.25)
+                time.sleep(pause)
             with self.lock:
                 last["state"] = "done"
                 last["workedSeconds"] = (now() - last["startedAt"]) // 1000
@@ -541,6 +605,12 @@ class Handler(BaseHTTPRequestHandler):
                             "createdAt": t - 900 * MINUTE, "updatedAt": t - (600 + i) * MINUTE, "lastSeenAt": t,
                             "pinned": False, "surface": "chat"})
                 f.publish("sidebar", {})
+            elif parts[1] == "long":  # a long chat, whole or paged like a real Mac
+                with f.lock:
+                    f.add_long()
+            elif parts[1] == "stream":  # a long reply arrives a few words at a time
+                f.agent_turn(body.get("sid", "s_long"), " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
+                             pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
             elif parts[1] == "log":
                 return self.reply(f.served)
             return self.reply({"ok": True})
@@ -718,7 +788,11 @@ class Handler(BaseHTTPRequestHandler):
             return {"error": "no such endpoint"}, 404
         match (method, rest):
             case ("GET", ["messages"]):
-                return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"]}
+                if not s.get("paged"):
+                    return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"]}
+                end = next((i for i, m in enumerate(log) if m["id"] == query.get("before")), len(log))
+                start = max(0, end - int(query.get("limit", 40)))
+                return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"]}
             case ("GET", ["messages", "stream"]):
                 return lambda: self.sse([], sid=sid)
             case ("POST", ["approval"]):

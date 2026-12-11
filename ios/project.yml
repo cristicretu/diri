@@ -37,6 +37,9 @@ targets:
         NSLocalNetworkUsageDescription: Connect to Diri on your Mac to control your coding sessions.
         NSMicrophoneUsageDescription: Dictation turns what you say into a message. It is transcribed on this iPhone.
         NSSpeechRecognitionUsageDescription: Dictation turns what you say into a message. Recognition runs on this iPhone.
+        # Without it iOS holds the app's own animations to 60 Hz on ProMotion
+        # iPhones; scrolling is 120 Hz either way.
+        CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:

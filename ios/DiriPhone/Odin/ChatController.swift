@@ -15,7 +15,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let dock = UIView(), fade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
     private let composer: ComposerView
     private var card: (key: String, view: CardView)?
-    private var turns: [(id: String, view: TurnView, spacing: CGFloat)] = []
+    /// Every turn, measured; views exist only for those near the screen.
+    private var rows: [Row] = []
+    private var shown: [String: (view: TurnView, version: Int)] = [:]
+    private var spare: [TurnView] = []
+    private var versions = 0
+    /// Steps someone opened or closed, which stay that way.
+    private var opened: [String: Bool] = [:]
+    private var lastSession: SessionRecord?
+    private var columnFrame = CGRect.zero
+    private var earlier: Task<Void, Never>?
     private let status = UILabel(Odin.font(Odin.body), Odin.Ink.muted, lines: 0)
     private var reading: Task<Void, Never>?
     private var keyboard: CGFloat = 0
@@ -81,11 +90,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        Perf.moving = { [weak scroll] in scroll.map { $0.isDragging || $0.isDecelerating } ?? false }
+        Perf.watchFrames(true)
         cameBack()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        Perf.watchFrames(false)
         wentAway()
     }
 
@@ -103,7 +115,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     // MARK: - Contents
 
-    private func sync() {
+    private func sync() { Perf.measure("sync") { syncNow() } }
+
+    private func syncNow() {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
@@ -115,52 +129,63 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         default: status.text = entries.isEmpty && outbox.isEmpty ? "No messages yet" : nil
         }
 
-        let known = Dictionary(turns.map { ($0.id, $0.view) }, uniquingKeysWith: { first, _ in first })
-        var next: [(id: String, view: TurnView, spacing: CGFloat)] = []
+        var old = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var next: [Row] = []
+        func add(_ id: String, _ kind: Row.Kind, spacing: CGFloat) {
+            if var row = old.removeValue(forKey: id) {
+                if row.kind != kind {
+                    versions += 1
+                    row.kind = kind
+                    row.version = versions
+                    row.shape = nil
+                    row.measured = nil
+                }
+                row.spacing = spacing
+                next.append(row)
+            } else {
+                versions += 1
+                next.append(Row(id: id, kind: kind, spacing: spacing, version: versions))
+            }
+        }
+        let lastAgent = entries.lastIndex { !$0.message.isUser }
+        let mark = session.map { $0.effectiveKind.displayName } ?? ""
         for (index, entry) in entries.enumerated() {
             if entry.message.isUser {
-                let view = known[entry.id] as? UserTurn ?? UserTurn()
-                view.load = { [weak self] in await self?.picture($0) }
                 let queued = entry.message.isQueued
-                view.set(entry.message.text, pictures: (entry.message.attachments ?? []).compactMap(\.url),
-                         note: queued ? "Queued" : nil, dim: queued, action: queued ? "Remove" : nil) { [weak self] in
-                    self?.unqueue(entry.message)
-                }
-                next.append((entry.id, view, index == 0 ? 0 : 24))
+                let content = UserTurn.Content(text: entry.message.text, pictures: (entry.message.attachments ?? []).compactMap(\.url),
+                                               note: queued ? "Queued" : nil, dim: queued, action: queued ? "Remove" : nil)
+                add(entry.id, .user(content, run: queued ? .unqueue(entry.message) : .none, remove: .none), spacing: index == 0 ? 0 : 24)
             } else {
-                let view = known[entry.id] as? AgentTurn ?? AgentTurn()
-                view.set(entry, session: session, live: index == entries.lastIndex { !$0.message.isUser } && session?.attention == .working)
-                view.onResize = { [weak self] in self?.settle() }
-                next.append((entry.id, view, index == 0 ? 0 : 16))
+                let live = index == lastAgent && session?.attention == .working
+                add(entry.id, .agent(entry, live: live, activity: live ? session?.activity : nil, mark: mark), spacing: index == 0 ? 0 : 16)
             }
         }
         for item in outbox {
-            let view = known[item.id] as? UserTurn ?? UserTurn()
+            var content = UserTurn.Content(text: item.text, dim: true)
+            var run = Row.Tap.none, remove = Row.Tap.none
             switch item.state {
-            case .sending: view.set(item.text, dim: true)
+            case .sending: break
             case .waiting:
-                view.set(item.text, note: "Waiting for \(session.map(model.computerName) ?? "your Mac")", dim: true, action: "Remove") { [weak self] in
-                    self?.takeBack(item.id)
-                }
+                content.note = "Waiting for \(session.map(model.computerName) ?? "your Mac")"
+                content.action = "Remove"
+                run = .takeBack(item.id)
             case let .refused(sentence):
-                view.set(item.text, note: sentence, dim: true, action: "Send again", remove: { [weak self] in self?.takeBack(item.id) }) { [weak self] in
-                    guard let self else { return }
-                    Task { await self.store.deliver(item.id) }
-                }
+                content.note = sentence
+                content.action = "Send again"
+                content.removable = true
+                (run, remove) = (.resend(item.id), .takeBack(item.id))
             case .uncertain:
-                view.set(item.text, note: "May not have arrived", dim: true, action: "Send again", remove: { [weak self] in self?.takeBack(item.id) }) { [weak self] in
-                    guard let self else { return }
-                    Task { await self.store.deliver(item.id) }
-                }
+                content.note = "May not have arrived"
+                content.action = "Send again"
+                content.removable = true
+                (run, remove) = (.resend(item.id), .takeBack(item.id))
             }
-            next.append((item.id, view, 24))
+            add(item.id, .user(content, run: run, remove: remove), spacing: 24)
         }
-        let keep = Set(next.map(\.id))
-        for turn in turns where !keep.contains(turn.id) { turn.view.removeFromSuperview() }
-        for turn in next where turn.view.superview !== column { column.addSubview(turn.view) }
-        let grewAbove = !turns.isEmpty && next.first?.id != turns.first?.id && !atEnd
+        let grewAbove = !rows.isEmpty && next.first?.id != rows.first?.id && !atEnd
         let before = scroll.contentSize.height - scroll.contentOffset.y
-        turns = next
+        rows = next
+        lastSession = session
 
         feel(session, outbox)
         showCard(session)
@@ -308,6 +333,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        Perf.measure("layout") { place() }
+    }
+
+    private func place() {
         let margin = Odin.pt(view.bounds.width >= 700 ? 32 : 15)
         let column = min(Odin.pt(640), view.bounds.width - margin * 2)
         let left = (view.bounds.width - column) / 2
@@ -338,20 +367,146 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             scroll.verticalScrollIndicatorInsets = insets
         }
         var y = Odin.pt(20)
-        for turn in turns {
-            y += Odin.pt(turn.spacing)
-            let height = turn.view.height(column)
-            let frame = CGRect(x: left, y: y, width: column, height: height)
-            if turn.view.frame != frame {
-                if turn.view.frame == .zero { UIView.performWithoutAnimation { turn.view.frame = frame; turn.view.layoutIfNeeded() } } else { turn.view.frame = frame }
-            }
-            y += height
+        for index in rows.indices {
+            y += Odin.pt(rows[index].spacing)
+            measure(&rows[index], column)
+            rows[index].y = y
+            y += rows[index].height
         }
         y += Odin.pt(24)
         self.column.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: y)
+        columnFrame = CGRect(x: left, y: 0, width: column, height: y)
         scroll.contentSize = self.column.bounds.size
         if wasAtEnd, !scroll.isDragging, !scroll.isDecelerating { toEnd(animated: false) }
-        if !turns.isEmpty { laidOut = true }
+        tile()
+        if !rows.isEmpty { laidOut = true }
+    }
+
+    private func isOpen(_ row: Row) -> Bool {
+        guard case let .agent(entry, live, _, _) = row.kind else { return false }
+        return opened[row.id] ?? AgentTurn.opensByItself(entry.message, live: live)
+    }
+
+    /// Heights are kept until the turn, its width, the text size or its open
+    /// steps change.
+    private func measure(_ row: inout Row, _ width: CGFloat) {
+        let open = isOpen(row)
+        if let measured = row.measured, measured.width == width, measured.open == open, measured.scale == Odin.scale { return }
+        if let measured = row.measured, measured.scale != Odin.scale {
+            // Set again in the new size, and shown again.
+            row.shape = nil
+            versions += 1
+            row.version = versions
+        }
+        switch row.kind {
+        case let .agent(entry, _, _, _):
+            let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks)
+            row.shape = shape
+            row.height = AgentTurn.height(shape, open: open, width)
+        case let .user(content, _, _):
+            row.height = UserTurn.height(content, width)
+        }
+        row.measured = (width, open, Odin.scale)
+    }
+
+    /// Shows the turns within a screen of what is visible, reusing the views
+    /// of those that scrolled away.
+    private func tile() {
+        guard columnFrame.width > 0 else { return }
+        let reach = scroll.bounds.insetBy(dx: 0, dy: -max(scroll.bounds.height, 400))
+        var low = 0, high = rows.count
+        while low < high {
+            let middle = (low + high) / 2
+            if rows[middle].y + rows[middle].height < reach.minY { low = middle + 1 } else { high = middle }
+        }
+        var wanted: [Int] = []
+        var index = low
+        while index < rows.count, rows[index].y <= reach.maxY {
+            wanted.append(index)
+            index += 1
+        }
+        let keep = Set(wanted.map { rows[$0].id })
+        for (id, item) in shown where !keep.contains(id) {
+            item.view.removeFromSuperview()
+            shown[id] = nil
+            if spare.count < 12 { spare.append(item.view) }
+        }
+        let start = Perf.on ? CACurrentMediaTime() : 0
+        let before = shown.count
+        // What is on screen shows now. Turns that are only near it are made
+        // one per frame, so a fling never pays for several at once.
+        var ahead = 1
+        for index in wanted {
+            let row = rows[index]
+            if shown[row.id] == nil, row.y > scroll.bounds.maxY || row.y + row.height < scroll.bounds.minY {
+                guard ahead > 0 else { continueTiling(); continue }
+                ahead -= 1
+            }
+            show(row)
+        }
+        if Perf.on, shown.count != before || CACurrentMediaTime() - start > 0.002 { Perf.note("tile", (CACurrentMediaTime() - start) * 1000) }
+    }
+
+    private var tiling = false
+
+    /// Comes back next frame for the turns near the screen still to be made.
+    private func continueTiling() {
+        guard !tiling else { return }
+        tiling = true
+        DispatchQueue.main.async { [weak self] in
+            self?.tiling = false
+            self?.tile()
+        }
+    }
+
+    private func reuse<View: TurnView>(_ make: () -> View) -> View {
+        if let index = spare.firstIndex(where: { $0 is View }), let view = spare.remove(at: index) as? View { return view }
+        return make()
+    }
+
+    private func show(_ row: Row) {
+        let current = shown[row.id]
+        var view = current?.view
+        if current?.version != row.version {
+            switch row.kind {
+            case let .agent(entry, live, _, _):
+                let turn = view as? AgentTurn ?? reuse { AgentTurn() }
+                let id = row.id
+                turn.set(entry, shape: row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks), session: lastSession, live: live, open: isOpen(row))
+                turn.onToggle = { [weak self] open in
+                    self?.opened[id] = open
+                    self?.settle()
+                }
+                view = turn
+            case let .user(content, run, remove):
+                let turn = view as? UserTurn ?? reuse { UserTurn() }
+                turn.load = { [weak self] in await self?.picture($0) }
+                turn.set(content, remove: remove == .none ? nil : { [weak self] in self?.tap(remove) }, run == .none ? nil : { [weak self] in self?.tap(run) })
+                view = turn
+            }
+            if let current, current.view !== view { current.view.removeFromSuperview() }
+        }
+        guard let view else { return }
+        shown[row.id] = (view, row.version)
+        let frame = CGRect(x: columnFrame.minX, y: row.y, width: columnFrame.width, height: row.height)
+        if view.superview !== column {
+            column.addSubview(view)
+            UIView.performWithoutAnimation {
+                view.frame = frame
+                view.layoutIfNeeded()
+            }
+        } else if view.frame != frame {
+            view.frame = frame
+        }
+    }
+
+    private func tap(_ what: Row.Tap) {
+        switch what {
+        case .none: break
+        case let .unqueue(message): unqueue(message)
+        case let .takeBack(id): takeBack(id)
+        case let .resend(id): Task { await store.deliver(id) }
+        }
     }
 
     /// A step list opened or closed: the rest of the chat moves with it.
@@ -359,7 +514,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         // What was tapped stays under the finger.
         atEnd = false
         view.setNeedsLayout()
-        Odin.animate { self.view.layoutIfNeeded(); self.turns.forEach { $0.view.layoutIfNeeded() } }
+        Odin.animate { self.view.layoutIfNeeded(); self.shown.values.forEach { $0.view.layoutIfNeeded() } }
         scrollViewDidScroll(scroll)
     }
 
@@ -382,7 +537,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         if scroll.isDragging || scroll.isDecelerating { atEnd = away < 24 }
         let show = away > 240
         if (jump.alpha > 0) != show { Odin.animate(0.18) { self.jump.alpha = show ? 1 : 0 } }
-        if scroll.isDragging || scroll.isDecelerating, scroll.contentOffset.y < 400 { Task { await store.loadEarlier() } }
+        tile()
+        // One page at a time, asked for a few screens before the top so it
+        // is usually there before the reader is.
+        if scroll.isDragging || scroll.isDecelerating, scroll.contentOffset.y < max(400, scroll.bounds.height * 3), store.hasEarlier, earlier == nil {
+            Perf.note("earlier", 0)
+            earlier = Task { [weak self, store] in
+                await store.loadEarlier()
+                self?.earlier = nil
+            }
+        }
     }
 
     @objc private func keyboardMoved(_ note: Notification) {
@@ -397,6 +561,31 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             self.view.layoutIfNeeded()
         }
     }
+}
+
+/// A turn as the chat holds it: what it shows, and where it goes once measured.
+private struct Row {
+    enum Tap: Equatable {
+        case none
+        case unqueue(ChatMessage)
+        case takeBack(String)
+        case resend(String)
+    }
+
+    enum Kind: Equatable {
+        case agent(ChatStore.Entry, live: Bool, activity: String?, mark: String)
+        case user(UserTurn.Content, run: Tap, remove: Tap)
+    }
+
+    let id: String
+    var kind: Kind
+    var spacing: CGFloat
+    /// Changes whenever `kind` does, so a view knows to show it again.
+    var version: Int
+    var shape: AgentTurn.Shape?
+    var height: CGFloat = 0
+    var measured: (width: CGFloat, open: Bool, scale: CGFloat)?
+    var y: CGFloat = 0
 }
 
 /// Text dissolves into the page above the composer.
