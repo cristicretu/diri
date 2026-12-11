@@ -83,6 +83,15 @@ path_base :: proc(p: string) -> string {
 	return s
 }
 
+// The program behind a path: on Windows "C:/…/pwsh.exe" is "pwsh".
+prog_base :: proc(p: string) -> string {
+	b := path_base(p)
+	when ODIN_OS == .Windows {
+		if len(b) > 4 && strings.equal_fold(b[len(b) - 4:], ".exe") do return b[:len(b) - 4]
+	}
+	return b
+}
+
 @(private = "file")
 strip_script_ext :: proc(n: string) -> string {
 	for ext in ([]string{".js", ".mjs", ".cjs", ".ts", ".mts", ".py", ".rb", ".pl", ".sh"}) {
@@ -99,7 +108,7 @@ is_one_of :: proc(s: string, set: []string) -> bool {
 
 term_is_shell_name :: proc(n: string) -> bool {
 	s := strings.trim_prefix(n, "-") // login shells: argv[0] "-zsh"
-	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"})
+	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"}) || (ODIN_OS == .Windows && (strings.equal_fold(s, "powershell") || strings.equal_fold(s, "cmd")))
 }
 
 // "python3.12" -> "python", "Python" -> "python", "ruby3.3" -> "ruby".
@@ -254,7 +263,7 @@ set_name :: proc(p: ^Term_Prog, name: string) {
 
 // Classifies the foreground program from its executable path and argv. Pure: unit-tested.
 term_prog_classify :: proc(exe_path: string, argv: []string) -> (p: Term_Prog) {
-	exe := len(exe_path) > 0 ? path_base(exe_path) : (len(argv) > 0 ? path_base(argv[0]) : "")
+	exe := len(exe_path) > 0 ? prog_base(exe_path) : (len(argv) > 0 ? prog_base(argv[0]) : "")
 	args := len(argv) > 1 ? argv[1:] : []string{}
 	name := interp_family(exe)
 	if strings.has_prefix(name, "-") do name = name[1:]
@@ -555,7 +564,7 @@ term_fg_raw_pgid :: proc(pgid: i32, cwd_buf, args_buf: []u8, argv: []string) -> 
 	path_buf: [1024]u8
 	leader_exe := pid_exe(pgid, path_buf[:])
 	target := pgid
-	if term_is_shell_name(path_base(leader_exe)) {
+	if term_is_shell_name(prog_base(leader_exe)) {
 		cwd = term_pid_cwd(pgid, cwd_buf)
 		// fish -c / sh -c run their command in the shell's own group: a live child in the
 		// foreground group is the real program.

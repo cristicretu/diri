@@ -482,6 +482,7 @@ int32_t diri_proc_args(int32_t pid, uint8_t *out, int32_t cap) {
     int32_t n = 0;
     wchar_t **argv = CommandLineToArgvW(line, &argc);
     for (int i = 0; argv && i < argc; i++) {
+        if (i == 0 || (argv[i][0] && argv[i][1] == ':')) for (wchar_t *p = argv[i]; *p; p++) if (*p == '\\') *p = '/';
         char *s = win_utf8(argv[i], -1);
         int32_t len = (int32_t)strlen(s) + 1;
         if (n + len <= cap) { memcpy(out + n, s, (size_t)len); n += len; }

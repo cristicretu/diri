@@ -108,6 +108,7 @@ __attribute__((constructor)) static void crash_trace_on(void) { AddVectoredExcep
 __attribute__((constructor)) static void win_setup(void) {
     WSADATA d;
     WSAStartup(MAKEWORD(2, 2), &d);
+    SetConsoleCtrlHandler(NULL, FALSE); // Ctrl+C ends a program in a terminal again: ignoring it is inherited, and a detached daemon starts that way
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX); // a missing disk is an error, not a dialog
     wchar_t w[1024];
     DWORD n = GetEnvironmentVariableW(L"HOME", w, 1024);

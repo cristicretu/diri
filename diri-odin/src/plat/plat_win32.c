@@ -442,7 +442,11 @@ static void draw_now(void) {
 static void dark_frame(void) {
     static int last = -1;
     BOOL d = plat_dark();
-    if (last != d) { last = d; DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &d, sizeof d); }
+    if (last == d) return;
+    last = d;
+    DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &d, sizeof d);
+    COLORREF edge = d ? RGB(46, 46, 49) : RGB(208, 208, 212); // Windows 11; before that the system picks
+    DwmSetWindowAttribute(g_hwnd, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof edge);
 }
 
 static bool g_press_drag;

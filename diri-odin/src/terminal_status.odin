@@ -133,7 +133,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	} else if fg := term_fg_proc(ts); len(fg) > 0 {
 		if ak, ok := term_identify_agent_from_str(fg); ok {
 			detected = ak
-		} else if fg == "zsh" || fg == "bash" || fg == "fish" || fg == "sh" {
+		} else if fg == "zsh" || fg == "bash" || fg == "fish" || fg == "sh" || (ODIN_OS == .Windows && term_is_shell_name(fg)) {
 			detected = .Shell
 		}
 	}
