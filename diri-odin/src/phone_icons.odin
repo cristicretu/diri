@@ -31,18 +31,24 @@ phone_styles_read :: proc(dir: string, al: mem.Allocator) -> map[string]string {
 }
 
 // `,"style":{…}` when one was picked, else `,"icon":"<changes with the picture>"`; "0" when nobody
-// looked for the project's icon yet (asking for it does), nothing when it has none.
-phone_project_tile :: proc(sb: ^strings.Builder, f: ^Phone_Files, root: string) {
+// looked for the project's icon lately (asking for it does), nothing when it had none at the last look.
+// A "none" goes stale like a found icon does (PROJECT_ICON_STALE_SEC): a repo that gains an icon
+// shows it on the phone without the Mac drawing the project first.
+phone_project_tile :: proc(sb: ^strings.Builder, f: ^Phone_Files, root: string, cache_dir := "", now_unix: i64 = 0) {
 	dir := strings.trim_right(root, "/")
 	if len(dir) == 0 do return
 	if f != nil do if style, ok := f.styles[dir]; ok {
 		fmt.sbprintf(sb, `,"style":%s`, style)
 		return
 	}
-	png := project_icon_png_path(project_icon_cache_dir(), dir)
+	png := project_icon_png_path(len(cache_dir) > 0 ? cache_dir : project_icon_cache_dir(), dir)
 	if fi, err := os.stat(png, context.temp_allocator); err == nil {
 		fmt.sbprintf(sb, `,"icon":"%x"`, time.to_unix_nanoseconds(fi.modification_time))
-	} else if !os.exists(strings.concatenate({png, ".meta"}, context.temp_allocator)) {
+		return
+	}
+	now := now_unix != 0 ? now_unix : time.to_unix_seconds(time.now())
+	mi, merr := os.stat(strings.concatenate({png, ".meta"}, context.temp_allocator), context.temp_allocator)
+	if merr != nil || now - time.to_unix_seconds(mi.modification_time) >= PROJECT_ICON_STALE_SEC {
 		strings.write_string(sb, `,"icon":"0"`)
 	}
 }
@@ -70,6 +76,7 @@ phone_project_icon :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		return
 	}
 	defer delete(q.root)
+	if len(q.root) == 0 && strings.has_prefix(id, "/") && phone_row_root_known(id) do q.root = strings.clone(id)
 	if len(q.root) == 0 {
 		phone_error(res, 404, "no such project")
 		return

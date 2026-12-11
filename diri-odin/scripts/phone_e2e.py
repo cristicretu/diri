@@ -443,6 +443,50 @@ def t_icons(env):
     assert tile(plain)["style"] == {"icon": "", "color": "teal"}
 
 
+def t_folders(env):
+    """Every row's folder is among the projects: named, and with its icon when it is on this Mac."""
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#07a"/></svg>'
+    far = os.path.join(env.work, "lighthouse")
+    os.makedirs(far)
+    open(os.path.join(far, "favicon.svg"), "w").write(svg)
+    env.up()
+    p = env.phone
+    d1_rows(env, {"sid": "far", "resume": "conv-far-1", "project": far, "cwd": os.path.join(far, "worktrees", "fix-light")},
+            {"sid": "box", "resume": "conv-box-1", "project": "/srv/api", "cwd": "/srv/api", "host": "build-box"})
+    until(lambda: len(p.rows()) == 2, what="Diri 1.0's rows")
+    by = {q["id"]: q for q in p("GET", "/api/sessions")["projects"]}
+    assert set(by) >= {far, "/srv/api", "none"}, list(by)
+    assert by[far]["name"] == "lighthouse" and by[far]["root"] == far and by[far].get("icon") == "0", by[far]
+    assert by["/srv/api"]["host"] == "build-box" and "icon" not in by["/srv/api"], by["/srv/api"]
+    ask = lambda root: p.raw("GET", "/api/project/icon?id=" + urllib.parse.quote(root, safe=""))
+    st, png, _ = ask(far)
+    assert st == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", (st, png[:80])
+    assert ask("/srv/api")[0] == 404 and ask(env.home)[0] == 404, "only folders the list names"
+    assert p("GET", "/api/sessions")["projects"][0]["id"] in by
+
+
+def t_staleicon(env):
+    """A project that had no icon is looked at again once that look is old, like the Mac's own sidebar does."""
+    env.up()
+    p = env.phone
+    plain = os.path.join(env.work, "plain")
+    os.makedirs(plain)
+    p("POST", "/api/spawn", {"kind": "note", "cwd": plain, "markdown": "x"})
+    tile = lambda: next(q for q in p("GET", "/api/sessions")["projects"] if q["root"] == plain)
+    ask = lambda: p.raw("GET", "/api/project/icon?id=" + urllib.parse.quote(plain, safe=""))
+    assert ask()[0] == 404 and "icon" not in tile(), tile()
+    h = 0xcbf29ce484222325
+    for b in plain.encode(): h = (h ^ b) * 0x100000001b3 & (1 << 64) - 1
+    meta = os.path.join(env.home, ".diri-odin", "favicons", "projects", "%016x.png.meta" % h)
+    old = int(time.time()) - 4 * 86400
+    assert open(meta).read().startswith("\n"), "the look found nothing"
+    open(meta, "w").write("\n0\n%d\n" % old)  # as written four days ago
+    os.utime(meta, (old, old))
+    assert tile().get("icon") == "0", tile()
+    open(os.path.join(plain, "favicon.svg"), "w").write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#a70"/></svg>')
+    assert ask()[0] == 200 and tile()["icon"] != "0", tile()
+
+
 def t_handoff(env):
     env.up()
     p = env.phone
@@ -889,7 +933,7 @@ def t_d1(env):
     return "1500 rows listed in %.0f ms" % ms
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
 
 
 def serve(env):

@@ -79,6 +79,7 @@ phone_d1_list :: proc(l: ^Phone_List, have: ^map[string]bool) {
 		if r.archived > view.unsettled_at do settled = r.archived // the app hasn't made this row yet
 		sb := strings.builder_make(l.al)
 		phone_row_head(&sb, id, phone_kind_id(r.agent), r.cwd, strings.trim_right(r.project, "/"), entry_title(&r), "terminal")
+		phone_list_saw_project(l, strings.trim_right(r.project, "/"), r.host)
 		phone_row_parent(&sb, parent_id(d, &r), r.agent == .Shell)
 		if len(r.host) > 0 do phone_row_str(&sb, "host", r.host)
 		else if len(r.cwd) > 0 && len(r.launch.bad_host) == 0 {
