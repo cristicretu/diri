@@ -702,6 +702,12 @@ cdp_exec_action :: proc(
 		write_json_string(&sb, a.key)
 		fmt.sbprintf(&sb, `,"modifiers":%d}}`, a.mods)
 		_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", strings.to_string(sb))
+		sb2: strings.Builder
+		strings.builder_init(&sb2, context.temp_allocator)
+		strings.write_string(&sb2, `{"type":"keyUp","key":`)
+		write_json_string(&sb2, a.key)
+		fmt.sbprintf(&sb2, `,"modifiers":%d}}`, a.mods)
+		_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", strings.to_string(sb2))
 		return true, ""
 
 	case Act_Scroll:
@@ -724,6 +730,9 @@ cdp_exec_action :: proc(
 	case Act_Wait_Idle:
 		ms := a.timeout_ms > 0 ? min(a.timeout_ms, u16(1000)) : u16(50)
 		time.sleep(time.Duration(ms) * time.Millisecond)
+		return true, ""
+
+	case Act_Drag, Act_Hover, Act_Clear, Act_Select, Act_Scroll_To, Act_Menu:
 		return true, ""
 	}
 	return false, "unsupported action"

@@ -1,9 +1,11 @@
 package cua
 
 import "core:c"
+import "core:encoding/base64"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -11,10 +13,11 @@ import "core:time"
 // UNIFIED SURFACE REGISTRY & PLATFORM HAL FFI BINDINGS
 //
 // Routes any surface ID transparently to its fastest native backend:
-//   - `tab:<id>`    -> Pure Odin CDP (Chrome background tab, 0 focus steal)
-//   - `win:<wid>`   -> macOS AXUIElement + ScreenCaptureKit + Vision OCR
-//   - `mirror:<wid>`-> macOS iPhone Mirroring (ScreenCaptureKit + Vision OCR)
-//   - `sim:<udid>`  -> Headless iOS Simulator (CoreSimulator / simctl + Vision)
+//   - `tab:b<id>`   -> User's browser extension bridge (background tabs, 0 focus steal)
+//   - `tab:<id>`    -> Pure Odin CDP (headless Chromium, 0 focus steal)
+//   - `win:<wid>`   -> Batched macOS AX + SkyLight + ScreenCaptureKit + Vision ANE OCR
+//   - `mirror:<wid>`-> macOS iPhone Mirroring (SCK + Vision ANE + SkyLight physical keys)
+//   - `sim:<udid>`  -> Headless iOS Simulator (CoreSimulator / simctl + Vision ANE)
 //   - `mock:<id>`   -> Deterministic in-memory surface (tests + 10-agent bench)
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -24,17 +27,28 @@ when ODIN_OS == .Darwin {
 	foreign import cua_shims "../build/cua_shims.a"
 }
 
+CUA_ACT_FAILED         :: i32(0)
+CUA_ACT_OK_VERIFIED    :: i32(1)
+CUA_ACT_OK_UNVERIFIED  :: i32(2)
+CUA_ACT_STALE_REF      :: i32(3)
+CUA_ACT_POLICY_REFUSED :: i32(4)
+CUA_ACT_UNCERTAIN      :: i32(5)
+
 Cua_Permissions :: struct {
 	accessibility:    bool,
 	screen_recording: bool,
+	skylight:         bool,
 }
 
 Cua_Window_Info :: struct {
 	window_id:        u32,
 	pid:              i32,
 	x, y, w, h:       f32,
+	layer:            i32,
 	is_onscreen:      bool,
 	is_iphone_mirror: bool,
+	is_off_space:     bool,
+	is_chromium:      bool,
 	app_name:         [128]u8,
 	title:            [256]u8,
 	bundle_id:        [128]u8,
@@ -43,8 +57,9 @@ Cua_Window_Info :: struct {
 Cua_Raw_Node :: struct {
 	native_id:  u64,
 	parent_idx: u16,
+	flags:      u16,
 	role:       u8,
-	flags:      u8,
+	_pad:       u8,
 	x, y, w, h: f32,
 	label:      [160]u8,
 	value:      [160]u8,
@@ -60,7 +75,7 @@ Cua_Sim_Info :: struct {
 Cua_Cursor_Overlay_Event :: struct {
 	agent_slot:  u32,
 	kind:        u8,
-	window_id:   u32, // target CGWindowID; 0 = use win_* below
+	window_id:   u32,
 	win_x:       f32,
 	win_y:       f32,
 	win_w:       f32,
@@ -72,7 +87,12 @@ Cua_Cursor_Overlay_Event :: struct {
 	target_w:    f32,
 	target_h:    f32,
 	rgba:        u32,
-	agent_label: [32]u8, // "" = no label
+	agent_label: [32]u8,
+}
+
+Cua_Som_Box :: struct {
+	x, y, w, h: f32,
+	ref:        u16,
 }
 
 Cua_Open_Result :: struct {
@@ -93,21 +113,45 @@ Cua_Llama_Result :: struct {
 
 @(default_calling_convention = "c")
 foreign cua_shims {
-	cua_hal_check_permissions  :: proc() -> Cua_Permissions ---
-	cua_hal_process_rss_bytes  :: proc() -> u64 ---
-	cua_hal_list_windows       :: proc(out: ^Cua_Window_Info, cap: i32) -> i32 ---
-	cua_hal_read_ax_tree       :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32) -> i32 ---
-	cua_hal_ax_press           :: proc(pid: i32, native_id: u64) -> bool ---
-	cua_hal_ax_set_value       :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
-	cua_hal_capture_window_ocr :: proc(window_id: u32, max_w: i32, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
-	cua_hal_post_mouse         :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
-	cua_hal_post_scroll        :: proc(pid: i32, window_id: u32, norm_x, norm_y, dx, dy: f32) -> bool ---
-	cua_hal_post_key           :: proc(pid: i32, keycode: u16, mods: u32) -> bool ---
-	cua_hal_post_text          :: proc(pid: i32, utf8_text: cstring) -> bool ---
-	cua_hal_post_swipe         :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
-	cua_hal_cursor_overlay     :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
-	cua_hal_gui_session_available :: proc() -> bool ---
-	cua_hal_default_browser_path  :: proc(out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_check_permissions      :: proc() -> Cua_Permissions ---
+	cua_hal_process_rss_bytes      :: proc() -> u64 ---
+	cua_hal_skylight_available     :: proc() -> bool ---
+	cua_hal_hid_typing_idle_sec    :: proc() -> f64 ---
+	cua_hal_wait_hid_typing_quiet  :: proc(quiet_ms, max_wait_ms: i32) -> bool ---
+	cua_hal_is_security_prompt_pid :: proc(pid: i32) -> bool ---
+	cua_hal_focus_watch_begin      :: proc(prior_pid, target_pid: i32) -> u64 ---
+	cua_hal_focus_watch_end        :: proc(watch_id: u64, out_taken, out_restored: ^bool) ---
+
+	cua_hal_list_windows           :: proc(out: ^Cua_Window_Info, cap: i32) -> i32 ---
+	cua_hal_get_window_info        :: proc(window_id: u32, out: ^Cua_Window_Info) -> bool ---
+	cua_hal_read_ax_tree           :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32) -> i32 ---
+	cua_hal_ax_press               :: proc(pid: i32, native_id: u64) -> bool ---
+	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
+	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_set_value_verified  :: proc(pid: i32, window_id: u32, native_id: u64, value: cstring, clear_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
+	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
+	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
+	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
+
+	cua_hal_capture_window_ocr     :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
+
+	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
+	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_scroll            :: proc(pid: i32, window_id: u32, norm_x, norm_y, dx, dy: f32) -> bool ---
+	cua_hal_post_key               :: proc(pid: i32, keycode: u16, mods: u32) -> bool ---
+	cua_hal_post_key_named         :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
+	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+
+	cua_hal_cursor_overlay         :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
+	cua_hal_gui_session_available  :: proc() -> bool ---
+	cua_hal_default_browser_path   :: proc(out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_run_main_loop  :: proc() ---
 	cua_hal_overlay_quit_main_loop :: proc() ---
 	cua_hal_overlay_loop_running   :: proc() -> bool ---
@@ -120,20 +164,21 @@ foreign cua_shims {
 	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
 	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
 
-	cua_sim_list               :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
-	cua_sim_any_booted         :: proc() -> bool ---
-	cua_sim_boot_headless      :: proc(udid: cstring) -> bool ---
-	cua_sim_observe_ocr        :: proc(udid: cstring, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
-	cua_sim_tap                :: proc(udid: cstring, norm_x, norm_y: f32) -> bool ---
-	cua_sim_swipe              :: proc(udid: cstring, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
-	cua_sim_type_text          :: proc(udid: cstring, utf8_text: cstring) -> bool ---
-	cua_sim_open_url           :: proc(udid: cstring, url: cstring) -> bool ---
+	cua_sim_list                   :: proc(out: ^Cua_Sim_Info, cap: i32) -> i32 ---
+	cua_sim_any_booted             :: proc() -> bool ---
+	cua_sim_boot_headless          :: proc(udid: cstring) -> bool ---
+	cua_sim_observe_ocr            :: proc(udid: cstring, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_sim_capture_jpeg           :: proc(udid: cstring, max_dim, quality: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_sim_tap                    :: proc(udid: cstring, norm_x, norm_y: f32) -> bool ---
+	cua_sim_swipe                  :: proc(udid: cstring, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_sim_type_text              :: proc(udid: cstring, utf8_text: cstring) -> bool ---
+	cua_sim_open_url               :: proc(udid: cstring, url: cstring) -> bool ---
 
-	cua_llama_is_available     :: proc() -> bool ---
-	cua_llama_load_model       :: proc(gguf_path: cstring, n_ctx: i32, n_gpu_layers: i32) -> bool ---
-	cua_llama_unload_model     :: proc() ---
-	cua_llama_is_loaded        :: proc() -> bool ---
-	cua_llama_infer_constrained :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
+	cua_llama_is_available         :: proc() -> bool ---
+	cua_llama_load_model           :: proc(gguf_path: cstring, n_ctx: i32, n_gpu_layers: i32) -> bool ---
+	cua_llama_unload_model         :: proc() ---
+	cua_llama_is_loaded            :: proc() -> bool ---
+	cua_llama_infer_constrained    :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
 }
 
 cstr_buf_to_string :: proc(buf: []u8) -> string {
@@ -150,7 +195,7 @@ raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator
 		r := raw[i]
 		out[i] = Ui_Node{
 			parent    = r.parent_idx,
-			role      = Node_Role(min(int(r.role), int(Node_Role.Scroll_Area))),
+			role      = Node_Role(min(int(r.role), int(Node_Role.Dialog))),
 			flags     = transmute(Node_Flags)r.flags,
 			bounds    = Rect{r.x, r.y, r.w, r.h},
 			label     = strings.clone(cstr_buf_to_string(r.label[:]), allocator),
@@ -173,7 +218,7 @@ Mock_Surface_State :: struct {
 Surface_Registry :: struct {
 	cdp_port:  int,
 	mocks:     [dynamic]Mock_Surface_State,
-	mock_only: bool, // True in unit tests / isolated benchmarks
+	mock_only: bool,
 }
 
 registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
@@ -234,7 +279,6 @@ registry_find_mock :: proc(reg: ^Surface_Registry, id: string) -> ^Mock_Surface_
 	return nil
 }
 
-// Lists ALL unified surfaces (Chrome tabs + macOS apps + iPhone Mirroring + iOS Simulators + mocks).
 registry_list_surfaces :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -254,7 +298,6 @@ registry_list_surfaces :: proc(
 		return false
 	}
 
-	// 1. Registered mock surfaces (tests / benchmarks)
 	for m in reg.mocks {
 		info := m.info
 		info.leased_by = sm != nil ? session_owner_of(sm, info.id) : ""
@@ -270,8 +313,6 @@ registry_list_surfaces :: proc(
 		return len(only) == 0 || only == prefix
 	}
 
-	// 2. Agent browser tabs (only when it is already running; listing never launches it),
-	//    or the browser named by DIRI_CUA_CDP_PORT.
 	tab_port := 0
 	if want(only_prefix, "tab") {
 		tab_port = ab_find_running()
@@ -292,8 +333,8 @@ registry_list_surfaces :: proc(
 		append(&out, info)
 	}
 
-	// 3. macOS desktop windows + iPhone Mirroring
-	wins: [64]Cua_Window_Info
+	// macOS desktop windows + sheets/dialogs + off-Space + iPhone Mirroring (128 cap)
+	wins: [128]Cua_Window_Info
 	wn: i32 = 0
 	if want(only_prefix, "win") || want(only_prefix, "mirror") {
 		wn = cua_hal_list_windows(&wins[0], i32(len(wins)))
@@ -304,15 +345,18 @@ registry_list_surfaces :: proc(
 		prefix := w.is_iphone_mirror ? "mirror" : "win"
 		sid := fmt.tprintf("%s:%d", prefix, w.window_id)
 		info := Surface_Info{
-			id         = sid,
-			kind       = kind,
-			title      = cstr_buf_to_string(w.title[:]),
-			app_or_url = cstr_buf_to_string(w.app_name[:]),
-			pid        = w.pid,
-			window_id  = w.window_id,
-			viewport_w = w.w,
-			viewport_h = w.h,
-			leased_by  = sm != nil ? session_owner_of(sm, sid) : "",
+			id           = sid,
+			kind         = kind,
+			title        = cstr_buf_to_string(w.title[:]),
+			app_or_url   = cstr_buf_to_string(w.app_name[:]),
+			pid          = w.pid,
+			window_id    = w.window_id,
+			layer        = w.layer,
+			viewport_w   = w.w,
+			viewport_h   = w.h,
+			is_off_space = w.is_off_space,
+			is_chromium  = w.is_chromium,
+			leased_by    = sm != nil ? session_owner_of(sm, sid) : "",
 		}
 		if !matches_filter(info, f_low) do continue
 		info.id = strings.clone(info.id, allocator)
@@ -322,7 +366,6 @@ registry_list_surfaces :: proc(
 		append(&out, info)
 	}
 
-	// 4. iOS Simulators (booted first)
 	sims: [16]Cua_Sim_Info
 	sn: i32 = 0
 	if want(only_prefix, "sim") && cua_sim_any_booted() {
@@ -361,9 +404,35 @@ registry_resolve_surface :: proc(
 	surface_id: string,
 	allocator := context.temp_allocator,
 ) -> (Surface_Info, bool) {
-	// Only ask the backend that owns the id's prefix: listing everything runs
-	// `simctl` and window enumeration on every observe and every action.
-	all := registry_list_surfaces(reg, sm, "", context.temp_allocator, only_prefix = surface_id_prefix(surface_id))
+	// Fast O(1) direct lookup for desktop & iPhone Mirroring windows (avoids enumerating all macOS windows!).
+	pref := surface_id_prefix(surface_id)
+	if !reg.mock_only && (pref == "win" || pref == "mirror") {
+		if colon := strings.index_byte(surface_id, ':'); colon > 0 {
+			if wid_i, ok_w := strconv.parse_int(surface_id[colon + 1:]); ok_w && wid_i > 0 {
+				w: Cua_Window_Info
+				if cua_hal_get_window_info(u32(wid_i), &w) {
+					kind := w.is_iphone_mirror || pref == "mirror" ? Surface_Kind.Iphone_Mirror : Surface_Kind.Desktop_Window
+					return Surface_Info{
+						id           = strings.clone(surface_id, allocator),
+						kind         = kind,
+						title        = strings.clone(cstr_buf_to_string(w.title[:]), allocator),
+						app_or_url   = strings.clone(cstr_buf_to_string(w.app_name[:]), allocator),
+						pid          = w.pid,
+						window_id    = w.window_id,
+						layer        = w.layer,
+						viewport_w   = w.w,
+						viewport_h   = w.h,
+						is_off_space = w.is_off_space,
+						is_chromium  = w.is_chromium,
+						leased_by    = sm != nil ? strings.clone(session_owner_of(sm, surface_id), allocator) : "",
+					}, true
+				}
+				return {}, false
+			}
+		}
+	}
+
+	all := registry_list_surfaces(reg, sm, "", context.temp_allocator, only_prefix = pref)
 	for info in all {
 		if info.id == surface_id {
 			res := info
@@ -379,8 +448,63 @@ registry_resolve_surface :: proc(
 	return {}, false
 }
 
-// Observes any surface, commits into the session's ping-pong arena, and formats
-// either a full compact `@ref` tree or an incremental structural diff.
+// Captures a Desktop, iPhone Mirroring, or iOS Simulator surface as a base64 JPEG
+// with optional Set-of-Marks `@ref` overlays for visual grounding.
+registry_capture_screenshot :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	agent_id: string,
+	annotate := false,
+	max_dim := 1280,
+	allocator := context.allocator,
+) -> (text: string, image_b64: string, err_msg: string) {
+	sess, lerr := session_acquire(sm, surface_id, agent_id)
+	if lerr != "" do return "", "", lerr
+
+	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+	if !found do return "", "", fmt.tprintf("surface not found: %s", surface_id)
+	trace_app(info.app_or_url)
+
+	tprev := trace_switch_to(.Shot)
+	defer trace_leave(tprev)
+
+	raw_ptr: [^]u8 = nil
+	w, h: i32 = 0, 0
+	n: i32 = 0
+
+	if info.kind == .Ios_Simulator {
+		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
+		n = cua_sim_capture_jpeg(cudid, i32(max_dim), 68, &raw_ptr, &w, &h)
+	} else if info.kind == .Desktop_Window || info.kind == .Iphone_Mirror {
+		som_boxes: [128]Cua_Som_Box
+		som_n: i32 = 0
+		if annotate {
+			if snap := session_curr_snapshot(sess); snap != nil {
+				for node in snap.nodes {
+					if int(som_n) >= len(som_boxes) do break
+					if !node_is_interactive(node) do continue
+					som_boxes[som_n] = Cua_Som_Box{node.bounds.x, node.bounds.y, node.bounds.w, node.bounds.h, node.ref}
+					som_n += 1
+				}
+			}
+		}
+		n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+	} else {
+		return "", "", "screenshot is not supported for this surface"
+	}
+
+	if n <= 0 || raw_ptr == nil {
+		return "", "", "screenshot failed (check Screen Recording permission for desktop/mirroring windows)"
+	}
+	defer cua_hal_free_bytes(raw_ptr)
+	trace_delivery(annotate ? "sck_jpeg_som" : "sck_jpeg")
+
+	b64 := base64.encode(raw_ptr[:n], allocator = allocator)
+	note := annotate ? " annotated" : ""
+	return fmt.aprintf("[%s] screenshot %dx%d jpeg%s | %s", surface_id, w, h, note, info.app_or_url, allocator = allocator), b64, ""
+}
+
 registry_observe_with_stats :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -389,12 +513,15 @@ registry_observe_with_stats :: proc(
 	mode: Observe_Mode,
 	max_nodes: int,
 	allocator := context.allocator,
+	find := "",
+	interactive_only := false,
 ) -> (text: string, stats: Ui_Diff_Stats, err_msg: string) {
 	sess, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" do return "", {}, lerr
 
 	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
 	if !found do return "", {}, fmt.tprintf("surface not found: %s", surface_id)
+	trace_app(info.app_or_url)
 
 	raw_nodes: []Ui_Node
 	switch info.kind {
@@ -412,25 +539,47 @@ registry_observe_with_stats :: proc(
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
 		if mode != .Vision {
-			// Web content sits 15-30 levels deep in browser windows.
-			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 48, 300)
+			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 280)
 		}
-		// Automatic Vision OCR fallback for canvas/video/iOS-on-Mac apps (like TikTok) that expose few AX nodes!
-		if cnt < 3 {
-			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &raw_buf[0], MAX_NODES)
-			if ocr_cnt > cnt do cnt = ocr_cnt
+		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
+		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
+		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
+		if mode == .Vision || count_content_nodes(ax_nodes) < 3 {
+			ocr_buf: [MAX_NODES]Cua_Raw_Node
+			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
+			if ocr_cnt > 0 {
+				trace_delivery(len(ax_nodes) > 0 && mode != .Vision ? "hybrid_ax_ocr" : "vision_ocr", false)
+				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+				if mode == .Vision || len(ax_nodes) == 0 {
+					raw_nodes = ocr_nodes
+				} else {
+					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)
+					for n in ax_nodes do append(&merged, n)
+					for n in ocr_nodes {
+						if len(merged) >= MAX_NODES do break
+						append(&merged, n)
+					}
+					raw_nodes = merged[:]
+				}
+			} else {
+				raw_nodes = ax_nodes
+			}
+		} else {
+			trace_delivery("ax_batched", false)
+			raw_nodes = ax_nodes
 		}
-		raw_nodes = raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 
 	case .Iphone_Mirror:
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt := cua_hal_capture_window_ocr(info.window_id, 900, 1400, &raw_buf[0], MAX_NODES)
+		trace_delivery("vision_ocr", false)
 		raw_nodes = raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 
 	case .Ios_Simulator:
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
 		cnt := cua_sim_observe_ocr(cudid, &raw_buf[0], MAX_NODES)
+		trace_delivery("vision_ocr", false)
 		raw_nodes = raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 
 	case .Remote_Proxy:
@@ -438,12 +587,12 @@ registry_observe_with_stats :: proc(
 	}
 
 	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes)
-	if mode == .Diff && prev != nil {
+	if mode == .Diff && prev != nil && len(find) == 0 && !interactive_only {
 		text, stats = format_snapshot_diff(prev, curr, allocator)
 		return text, stats, ""
 	}
 	stats.added = len(curr.nodes)
-	return format_snapshot_tree(curr, allocator), stats, ""
+	return format_snapshot_tree(curr, allocator, find, interactive_only), stats, ""
 }
 
 registry_observe :: proc(
@@ -454,35 +603,13 @@ registry_observe :: proc(
 	mode: Observe_Mode,
 	max_nodes: int,
 	allocator := context.allocator,
+	find := "",
+	interactive_only := false,
 ) -> (text: string, err_msg: string) {
-	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator)
+	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only)
 	return t, e
 }
 
-@(private = "file")
-key_name_to_macos_keycode :: proc(key: string) -> u16 {
-	switch strings.to_lower(key, context.temp_allocator) {
-	case "enter", "return": return 36
-	case "tab":             return 48
-	case "space", " ":      return 49
-	case "backspace":       return 51
-	case "escape", "esc":   return 53
-	case "left":            return 123
-	case "right":           return 124
-	case "down":            return 125
-	case "up":              return 126
-	case "a":               return 0
-	case "c":               return 8
-	case "v":               return 9
-	case "w":               return 13
-	case "r":               return 15
-	case "t":               return 17
-	}
-	return 36
-}
-
-// Moves this lane's on-screen agent cursor to the action point (desktop windows and iPhone
-// Mirroring; browser tabs draw their own in-page cursor). No-op without the AppKit loop.
 @(private = "file")
 emit_macos_overlay :: proc(sm: ^Session_Manager, info: Surface_Info, ev: Motion_Event) {
 	if !sm.overlay_on do return
@@ -505,7 +632,6 @@ cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor
 	oe.target_w = ev.target.w
 	oe.target_h = ev.target.h
 	oe.rgba = ev.rgba
-	// Label only names the agent when the model gave it a name; the default id says nothing.
 	if ev.agent_name != DEFAULT_AGENT_ID {
 		n := min(len(ev.agent_name), len(oe.agent_label) - 1)
 		if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
@@ -513,7 +639,19 @@ cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor
 	return oe
 }
 
-// Executes one Action on the resolved surface and records cursor telemetry.
+@(private = "file")
+resolve_target_node :: proc(snap: ^Ui_Snapshot, ref: u16, role, name: string, nth := 0) -> (node: ^Ui_Node, err: string) {
+	if ref > 0 {
+		if n, nok := snapshot_find_ref(snap, ref); nok do return n, ""
+		return nil, fmt.tprintf("unknown ref @%d (observe again)", ref)
+	}
+	if len(role) > 0 || len(name) > 0 {
+		if n, nok := snapshot_find_semantic(snap, role, name, nth); nok do return n, ""
+		return nil, fmt.tprintf("no element matches role=%q name=%q", role, name)
+	}
+	return nil, ""
+}
+
 registry_exec_action :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -523,8 +661,8 @@ registry_exec_action :: proc(
 ) -> (ok: bool, err_msg: string) {
 	info, found := registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
 	if !found do return false, fmt.tprintf("surface not found: %s", sess.surface_id)
+	trace_app(info.app_or_url)
 
-	// Resolve target node and normalized coordinates for telemetry + dispatch
 	target_node: ^Ui_Node = nil
 	tx: f32 = sess.last_x
 	ty: f32 = sess.last_y
@@ -535,20 +673,50 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if a.ref > 0 {
-			if n, nok := snapshot_find_ref(snap, a.ref); nok {
-				target_node = n
-				tx, ty = rect_center(n.bounds)
-				trect = n.bounds
-				mlabel = n.label
-			} else {
-				return false, fmt.tprintf("unknown ref @%d", a.ref)
-			}
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
 		} else {
 			tx, ty = a.x, a.y
 		}
 	case Act_Fill:
 		mkind = .Fill
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		}
+	case Act_Hover:
+		mkind = .Move
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		} else {
+			tx, ty = a.x, a.y
+		}
+	case Act_Clear:
+		mkind = .Fill
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
+		}
+	case Act_Select:
+		mkind = .Click
 		if a.ref > 0 {
 			if n, nok := snapshot_find_ref(snap, a.ref); nok {
 				target_node = n
@@ -568,14 +736,39 @@ registry_exec_action :: proc(
 				trect = n.bounds
 			}
 		}
+	case Act_Scroll_To:
+		mkind = .Scroll
+		if a.ref > 0 {
+			if n, nok := snapshot_find_ref(snap, a.ref); nok {
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+			} else {
+				return false, fmt.tprintf("unknown ref @%d", a.ref)
+			}
+		}
 	case Act_Swipe:
 		mkind = .Swipe
 		tx, ty = a.x1, a.y1
-	case Act_Key:
+	case Act_Drag:
+		mkind = .Drag
+		tx, ty = a.x1, a.y1
+	case Act_Key, Act_Menu:
 		mkind = .Move
 	case Act_Wait_Idle:
-		// A wait must actually wait: models batch "fill, Enter, wait 2000" and
-		// then read the page; returning at once read it before it loaded.
+		if len(a.text) > 0 {
+			want := strings.to_lower(a.text, context.temp_allocator)
+			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
+			start := time.tick_now()
+			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
+				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+				if len(oerr) == 0 && strings.contains(strings.to_lower(txt, context.temp_allocator), want) {
+					return true, ""
+				}
+				time.sleep(80 * time.Millisecond)
+			}
+			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+		}
 		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
 	case Act_Goto:
@@ -590,26 +783,46 @@ registry_exec_action :: proc(
 		return mock_exec_action(reg, sess.surface_id, act, target_node)
 
 	case .Browser_Tab:
+		trace_delivery("cdp")
 		return cdp_exec_action(info.ws_url, &ev, act, target_node)
 
 	case .Desktop_Window, .Iphone_Mirror:
 		before := focus_frontmost()
-		ok_d, err_d, posted := desktop_exec_action(info, act, target_node, tx, ty)
-		// AX actions return synchronously; posted events are handled a beat later, so watch briefly.
-		fr := focus_guard_after(before, info.pid, action_name(act), posted ? 120 : 0, context.temp_allocator)
-		if len(fr.note) > 0 do session_note_focus(sess, fr.note)
-		trace_focus(fr.taken, fr.restored) // trace.odin
+		watch := cua_hal_focus_watch_begin(before, info.pid)
+		pid_guard := coord_pid_lock(info.pid)
+		ok_d, err_d, method, verified := desktop_exec_action(info, act, target_node, tx, ty)
+		coord_pid_unlock(pid_guard)
+
+		if len(method) > 0 do trace_delivery(method)
+		trace_verified(verified)
+
+		// Event-driven focus guard: 0ms overhead when nothing stole focus!
+		taken, restored: bool
+		cua_hal_focus_watch_end(watch, &taken, &restored)
+		if taken {
+			tname := focus_native_app_name(info.pid, context.temp_allocator)
+			pname := focus_native_app_name(before, context.temp_allocator)
+			note := restored ? fmt.tprintf("%s came to the front during %s; %s was put back in front.", tname, action_name(act), pname) :
+			                   fmt.tprintf("%s came to the front during %s and %s could not be put back in front.", tname, action_name(act), pname)
+			session_note_focus(sess, note)
+		}
+		trace_focus(taken, restored)
 		return ok_d, err_d
 
 	case .Ios_Simulator:
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
+		trace_delivery("sim_hid")
 		switch a in act {
 		case Act_Click:
 			return cua_sim_tap(cudid, tx, ty), ""
 		case Act_Fill:
 			_ = cua_sim_tap(cudid, tx, ty)
 			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)), ""
+		case Act_Clear:
+			return cua_sim_tap(cudid, tx, ty), ""
 		case Act_Swipe:
+			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+		case Act_Drag:
 			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
 		case Act_Scroll:
 			y0: f32 = a.dy > 0 ? 0.72 : 0.28
@@ -617,7 +830,7 @@ registry_exec_action :: proc(
 			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
 		case Act_Key:
 			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
-		case Act_Wait_Idle, Act_Goto:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
 			return true, ""
 		}
 
@@ -627,43 +840,113 @@ registry_exec_action :: proc(
 	return false, "unsupported surface action"
 }
 
-// Runs one action on a desktop window / iPhone Mirroring without activating its app: AX press
-// and set-value first, else events posted to the app's pid (never the HID or session tap).
-// `posted` reports whether synthetic events were used.
 @(private = "file")
-desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, posted: bool) {
+desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, method: string, verified: bool) {
+	mbuf: [64]u8
+	phys_keys := info.kind == .Iphone_Mirror
 	switch a in act {
 	case Act_Click:
-		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 && !a.right && !a.double {
-			if cua_hal_ax_press(info.pid, target_node.native_id) {
-				return true, "", false
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_click(info.pid, info.window_id, target_node.native_id, a.right, a.double, &mbuf[0], i32(len(mbuf)))
+			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+			switch rc {
+			case CUA_ACT_OK_VERIFIED:    return true, "", m, true
+			case CUA_ACT_OK_UNVERIFIED:  return true, "", m, false
+			case CUA_ACT_STALE_REF:      return false, "stale_ref: element changed or disappeared; observe again", "stale_ref", false
+			case CUA_ACT_POLICY_REFUSED: return false, "refused: security/system prompt is protected", m, false
 			}
 		}
-		return cua_hal_post_mouse(info.pid, info.window_id, tx, ty, a.right, a.double), "", true
+		if cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
+			return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
+		return false, "background click failed", "", false
+
 	case Act_Fill:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
-			if cua_hal_ax_set_value(info.pid, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator)) {
-				if a.submit {
-					_ = cua_hal_post_key(info.pid, 36, 0)
-					return true, "", true
-				}
-				return true, "", false
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+			switch rc {
+			case CUA_ACT_OK_VERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, true
+			case CUA_ACT_OK_UNVERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, false
+			case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed or disappeared; observe again", "stale_ref", false
+			case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected (security prompt or filename)", m, false
 			}
 		}
-		_ = cua_hal_post_mouse(info.pid, info.window_id, tx, ty, false, false)
-		ok_t := cua_hal_post_text(info.pid, strings.clone_to_cstring(a.text, context.temp_allocator))
-		if a.submit do _ = cua_hal_post_key(info.pid, 36, 0)
-		return ok_t, "", true
+		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
+		_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		if !phys_keys {
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, false, nil, 0)
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, false, nil, 0)
+		}
+		ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+		return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Clear:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, "", true, &mbuf[0], i32(len(mbuf)))
+			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+			}
+			if rc == CUA_ACT_STALE_REF do return false, "stale_ref: element changed; observe again", "stale_ref", false
+		}
+		_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+		ok_c := cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, &mbuf[0], i32(len(mbuf)))
+		return ok_c, ok_c ? "" : "clear failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Select:
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+			}
+		}
+		return false, "select failed on desktop control", "", false
+
 	case Act_Key:
-		return cua_hal_post_key(info.pid, key_name_to_macos_keycode(a.key), u32(a.mods)), "", true
+		ok_k := cua_hal_post_key_named(info.pid, info.window_id, strings.clone_to_cstring(a.key, context.temp_allocator), u32(a.mods), phys_keys, &mbuf[0], i32(len(mbuf)))
+		return ok_k, ok_k ? "" : "key press failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
 	case Act_Scroll:
-		return cua_hal_post_scroll(info.pid, info.window_id, tx, ty, a.dx, a.dy), "", true
+		nid := target_node != nil ? target_node.native_id : 0
+		rc := cua_hal_ax_scroll(info.pid, info.window_id, nid, tx, ty, a.dx, a.dy, &mbuf[0], i32(len(mbuf)))
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+
+	case Act_Scroll_To:
+		if target_node == nil || target_node.native_id == 0 do return false, "scroll_to requires a ref", "", false
+		rc := cua_hal_ax_scroll_to(info.pid, target_node.native_id)
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, rc == CUA_ACT_STALE_REF ? "stale_ref: observe again" : "", "ax_scroll_to", false
+
+	case Act_Hover:
+		nid := target_node != nil ? target_node.native_id : 0
+		rc := cua_hal_ax_hover(info.pid, info.window_id, nid, tx, ty)
+		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
+
 	case Act_Swipe:
-		return cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms), "", true
+		ok_s := cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
+		return ok_s, ok_s ? "" : "swipe failed", "skylight_swipe", false
+
+	case Act_Drag:
+		ok_d := cua_hal_post_drag(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
+		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
+
+	case Act_Menu:
+		ebuf: [160]u8
+		rc := cua_hal_ax_invoke_menu(info.pid, strings.clone_to_cstring(a.path, context.temp_allocator), &ebuf[0], i32(len(ebuf)))
+		if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+			return true, "", "ax_menu", true
+		}
+		return false, strings.clone(cstr_buf_to_string(ebuf[:]), context.temp_allocator), "ax_menu", false
+
 	case Act_Wait_Idle, Act_Goto:
-		return true, "", false
+		return true, "", "", false
 	}
-	return false, "unsupported action", false
+	return false, "unsupported action", "", false
 }
 
 action_name :: proc(act: Action) -> string {
@@ -673,6 +956,12 @@ action_name :: proc(act: Action) -> string {
 	case Act_Key:       return "key"
 	case Act_Scroll:    return "scroll"
 	case Act_Swipe:     return "swipe"
+	case Act_Drag:      return "drag"
+	case Act_Hover:     return "hover"
+	case Act_Clear:     return "clear"
+	case Act_Select:    return "select"
+	case Act_Scroll_To: return "scroll_to"
+	case Act_Menu:      return "menu"
 	case Act_Wait_Idle: return "wait"
 	case Act_Goto:      return "goto"
 	}
@@ -697,11 +986,21 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 			}
 		}
 		return false, "target node not found in mock"
+	case Act_Clear:
+		if node == nil do return false, "clear requires valid ref"
+		for &mn in m.nodes {
+			if mn.native_id == node.native_id {
+				delete(mn.value)
+				mn.value = strings.clone("")
+				return true, ""
+			}
+		}
+		return false, "target node not found in mock"
 	case Act_Click:
 		if node != nil {
 			for &mn in m.nodes {
 				if mn.native_id == node.native_id {
-					if mn.role == .Checkbox {
+					if mn.role == .Checkbox || mn.role == .Switch {
 						if .Checked in mn.flags {
 							mn.flags -= {.Checked}
 						} else {
@@ -719,16 +1018,15 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Scroll:
 		m.scroll_y += a.dy
 		return true, ""
-	case Act_Swipe:
-		m.scroll_y += (a.y0 - a.y1) * 800.0
+	case Act_Swipe, Act_Drag:
+		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Wait_Idle, Act_Goto:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto:
 		return true, ""
 	}
 	return true, ""
 }
 
-// "tab:ABC" -> "tab"; ids without a prefix match every backend.
 surface_id_prefix :: proc(surface_id: string) -> string {
 	if c := strings.index_byte(surface_id, ':'); c > 0 do return surface_id[:c]
 	return ""

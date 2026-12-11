@@ -59,7 +59,7 @@ TRACE_PHASE_NAMES := [Trace_Phase]string{
 	.Browser = "browser",
 }
 
-TRACE_TOOLS :: [?]string{"cua_open", "cua_act", "cua_observe", "cua_list_surfaces", "cua_lease", "cua_run_task", "check_permissions"}
+TRACE_TOOLS :: [?]string{"cua_open", "cua_act", "cua_observe", "cua_find", "cua_close", "cua_list_surfaces", "cua_lease", "cua_run_task", "check_permissions"}
 
 Tool_Trace :: struct {
 	tool:      string,
@@ -69,6 +69,10 @@ Tool_Trace :: struct {
 	is_err:    bool,
 	err:       string,
 	backend:   string,
+	app:       string,
+	delivery:  string,
+	steps:     int,
+	verified:  bool,
 	origin:    string,
 	retries:   int,
 	focus:     string, // "" | restored | not_restored
@@ -79,19 +83,25 @@ Tool_Trace :: struct {
 
 // State of the call in flight. Thread-local: the MCP worker runs one call at a time.
 Trace_Call :: struct {
-	active:     bool,
-	cur:        Trace_Phase,
-	mark:       time.Tick,
-	start:      time.Tick,
-	ph:         [Trace_Phase]f64,
-	backend:    string, // static strings only
-	err:        [32]u8,
-	err_len:    int,
-	origin:     [96]u8,
-	origin_len: int,
-	retries:    int,
-	focus:      string,
-	req_bytes:  int,
+	active:       bool,
+	cur:          Trace_Phase,
+	mark:         time.Tick,
+	start:        time.Tick,
+	ph:           [Trace_Phase]f64,
+	backend:      string, // static strings only
+	app:          [64]u8,
+	app_len:      int,
+	delivery:     [32]u8,
+	delivery_len: int,
+	steps:        int,
+	verified:     bool,
+	err:          [32]u8,
+	err_len:      int,
+	origin:       [96]u8,
+	origin_len:   int,
+	retries:      int,
+	focus:        string,
+	req_bytes:    int,
 }
 
 Trace_Writer :: struct {
@@ -128,8 +138,22 @@ trace_tokens_estimate :: proc(bytes: int) -> int {
 }
 
 trace_meta_json :: proc(sb: ^strings.Builder, tr: Tool_Trace) {
-	fmt.sbprintf(sb, `"_meta":{{"diri.cua/ms":%.2f,"diri.cua/bytes":%d,"diri.cua/tokens_est":%d}}`,
+	fmt.sbprintf(sb, `"_meta":{{"diri.cua/ms":%.2f,"diri.cua/bytes":%d,"diri.cua/tokens_est":%d`,
 		tr.ms, tr.bytes, trace_tokens_estimate(tr.bytes))
+	if len(tr.backend) > 0 && tr.backend != "none" {
+		strings.write_string(sb, `,"diri.cua/backend":`)
+		write_json_string(sb, tr.backend)
+	}
+	if len(tr.delivery) > 0 {
+		strings.write_string(sb, `,"diri.cua/delivery":`)
+		write_json_string(sb, tr.delivery)
+	}
+	if len(tr.app) > 0 {
+		strings.write_string(sb, `,"diri.cua/app":`)
+		write_json_string(sb, tr.app)
+	}
+	if tr.verified do strings.write_string(sb, `,"diri.cua/verified":true`)
+	strings.write_byte(sb, '}')
 }
 
 // ── Phases ──────────────────────────────────────────────────────────────────
@@ -167,6 +191,43 @@ trace_scope_default :: proc(p: Trace_Phase) -> Trace_Phase {
 
 trace_backend :: proc(b: string) {
 	g_tc.backend = b
+}
+
+trace_app :: proc(name: string) {
+	n := 0
+	for i in 0 ..< len(name) {
+		if n >= len(g_tc.app) do break
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ' '
+		if ok {
+			g_tc.app[n] = c
+			n += 1
+		}
+	}
+	g_tc.app_len = n
+}
+
+trace_delivery :: proc(method: string, overwrite := true) {
+	if !overwrite && g_tc.delivery_len > 0 do return
+	n := 0
+	for i in 0 ..< len(method) {
+		if n >= len(g_tc.delivery) do break
+		c := method[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			g_tc.delivery[n] = c
+			n += 1
+		}
+	}
+	g_tc.delivery_len = n
+}
+
+trace_steps :: proc(count: int) {
+	g_tc.steps = count
+}
+
+trace_verified :: proc(v: bool) {
+	if v do g_tc.verified = true
 }
 
 trace_retry :: proc() {
@@ -454,6 +515,10 @@ trace_call_end :: proc(tool: string, resp_bytes: int, is_err: bool, err_msg: str
 		req_bytes = g_tc.req_bytes,
 		is_err    = is_err,
 		backend   = len(g_tc.backend) > 0 ? g_tc.backend : "none",
+		app       = string(g_tc.app[:g_tc.app_len]),
+		delivery  = string(g_tc.delivery[:g_tc.delivery_len]),
+		steps     = g_tc.steps,
+		verified  = g_tc.verified,
 		origin    = string(g_tc.origin[:g_tc.origin_len]),
 		retries   = g_tc.retries,
 		focus     = g_tc.focus,
@@ -484,6 +549,10 @@ trace_call_end :: proc(tool: string, resp_bytes: int, is_err: bool, err_msg: str
 trace_line_json :: proc(sb: ^strings.Builder, tr: Tool_Trace, now_ms: i64, thread, agent: string, ovh_us: f64) {
 	fmt.sbprintf(sb, `{{"v":1,"k":"call","ts":%d,"pid":%d,"thread":"%s","agent":"%s","step":%d,"tool":"%s","backend":"%s"`,
 		now_ms, posix.getpid(), thread, agent, tr.step, tr.tool, tr.backend)
+	if len(tr.app) > 0 do fmt.sbprintf(sb, `,"app":"%s"`, tr.app)
+	if len(tr.delivery) > 0 do fmt.sbprintf(sb, `,"delivery":"%s"`, tr.delivery)
+	if tr.steps > 0 do fmt.sbprintf(sb, `,"steps":%d`, tr.steps)
+	if tr.verified do strings.write_string(sb, `,"verified":true`)
 	if len(tr.origin) > 0 do fmt.sbprintf(sb, `,"origin":"%s"`, tr.origin)
 	fmt.sbprintf(sb, `,"ms":%.3f,"ph":{{`, tr.ms)
 	first := true

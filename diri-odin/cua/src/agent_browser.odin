@@ -38,11 +38,12 @@ Ab_Tab :: struct {
 }
 
 Agent_Browser :: struct {
-	port:     int,
-	attached: bool, // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
-	process:  os.Process,
-	launched: bool,
-	tabs:     [dynamic]Ab_Tab,
+	port:       int,
+	browser_ws: string, // cached browser-level CDP ws url (avoids /json/version every open)
+	attached:   bool,   // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
+	process:    os.Process,
+	launched:   bool,
+	tabs:       [dynamic]Ab_Tab,
 }
 
 g_ab: Agent_Browser
@@ -126,8 +127,19 @@ ab_read_port_file :: proc(profile: string) -> int {
 
 ab_alive :: proc(port: int) -> bool {
 	if port <= 0 do return false
-	_, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/version", "", "", 400, context.temp_allocator)
-	return ok
+	body, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/version", "", "", 400, context.temp_allocator)
+	if !ok do return false
+	if len(body) > 0 {
+		if val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator); perr == .None {
+			if obj, is_obj := val.(json.Object); is_obj {
+				if ws := cdp_json_str(obj, "webSocketDebuggerUrl"); len(ws) > 0 && ws != g_ab.browser_ws {
+					delete(g_ab.browser_ws)
+					g_ab.browser_ws = strings.clone(ws)
+				}
+			}
+		}
+	}
+	return true
 }
 
 // Finds a running agent browser without launching one.
@@ -151,10 +163,25 @@ ab_find_running :: proc() -> int {
 }
 
 // Returns the CDP port of the agent browser, launching it if needed.
+// Serialized across parallel diri-cua processes via OS-kernel flock so 10 cold-starting
+// agents launch exactly one shared headless Chromium without SingletonLock races.
 ab_ensure :: proc() -> (port: int, err: string) {
-	if p := ab_find_running(); p > 0 do return p, ""
+	if p := ab_find_running(); p > 0 {
+		if !g_ab.attached do coord_browser_register_client(ab_profile_dir())
+		return p, ""
+	}
 	if len(os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator)) > 0 {
 		return 0, fmt.tprintf("no browser answers on DIRI_CUA_CDP_PORT=%d", cdp_resolve_port())
+	}
+
+	profile := ab_profile_dir()
+	launch_guard := coord_browser_launch_lock(profile)
+	defer coord_pid_unlock(launch_guard)
+
+	// Double-check after acquiring launch lock: a peer may have just launched it!
+	if p := ab_find_running(); p > 0 {
+		coord_browser_register_client(profile)
+		return p, ""
 	}
 
 	trace_scope(.Launch) // trace.odin
@@ -162,7 +189,6 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	if len(bin) == 0 {
 		return 0, "no Chromium-family browser found (install Google Chrome or set DIRI_CUA_BROWSER)"
 	}
-	profile := ab_profile_dir()
 	if merr := os.make_directory_all(profile, {.Read_User, .Write_User, .Execute_User}); merr != nil && !os.exists(profile) {
 		return 0, fmt.tprintf("could not create the agent browser profile at %s", profile)
 	}
@@ -185,9 +211,10 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	for time.duration_milliseconds(time.tick_since(deadline)) < 10_000 {
 		if p := ab_read_port_file(profile); p > 0 && ab_alive(p) {
 			g_ab.port = p
+			coord_browser_register_client(profile)
 			return p, ""
 		}
-		time.sleep(15 * time.Millisecond)
+		time.sleep(12 * time.Millisecond)
 	}
 	return 0, "the agent browser did not start within 10 s"
 }
@@ -338,13 +365,13 @@ AB_SETTLE_JS :: `new Promise((res) => {
     let need = quiet;
     if (P) {
       // Pending fetches, and short timers for 1.5 s after load, mean the
-      // page is still building itself; once idle, 50 ms of quiet is enough.
+      // page is still building itself; once idle, 25 ms of quiet is enough.
       const sinceLoad = now - (P.loaded || now);
       busy = busy || P.f > 0 || (P.timers() > 0 && sinceLoad < 1500);
-      need = 50;
+      need = 25;
     }
     if (!busy && now - last >= need) { mo.disconnect(); res('settled'); return; }
-    later.call(window, tick, 10);
+    later.call(window, tick, 8);
   };
   tick();
 })`
@@ -381,7 +408,7 @@ AB_PENDING_JS :: `(() => {
 AB_SNAPSHOT_JS :: `(() => {
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, IFRAME: 1, CANVAS: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   const out = [];
   let n = window.__diriRefN || 0;
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -452,12 +479,23 @@ AB_SNAPSHOT_JS :: `(() => {
   };
   const walk = (e) => {
     if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (e.tagName === 'IFRAME') {
+      try { const d = e.contentDocument; if (d && d.body) { walk(d.body); return; } } catch {}
+      const r = e.getBoundingClientRect();
+      if (r.width >= 32 && r.height >= 24) out.push('@' + ref(e) + ' iframe ' + q(cut(clean(e.getAttribute('title') || e.getAttribute('aria-label') || e.getAttribute('src') || 'embedded frame'), 80)));
+      return;
+    }
+    if (e.tagName === 'CANVAS') {
+      const r = e.getBoundingClientRect();
+      if (r.width >= 48 && r.height >= 32) out.push('@' + ref(e) + ' canvas ' + q(cut(clean(e.getAttribute('aria-label') || e.getAttribute('title') || (Math.round(r.width) + 'x' + Math.round(r.height))), 60)));
+      return;
+    }
     if (e.matches(INTER)) { out.push(control(e)); return; }
-    const txt = clean(e.innerText);
-    if (!txt && !e.querySelector(FIELD)) return;
+    const rawTxt = clean(e.textContent);
+    if (!rawTxt && !e.querySelector(FIELD + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
     const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.querySelector(FIELD) && txt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
+    if (row && e !== document.body && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
       const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
       const line = cut(clean(inline(e)), 400);
       if (line && line !== out[out.length - 1]) out.push(pre + line);
@@ -651,7 +689,12 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	// Target.createTarget background:true, shared with cua_open's Chrome path:
 	// the tab is never selected, so an attached headed browser stays put too.
 	tprev := trace_switch_to(.Browser)
-	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator)
+	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator, g_ab.browser_ws)
+	if !ok && len(g_ab.browser_ws) > 0 {
+		delete(g_ab.browser_ws)
+		g_ab.browser_ws = ""
+		info, ok = cdp_spawn_background_tab("about:blank", port, context.temp_allocator)
+	}
 	trace_leave(tprev)
 	if !ok || len(info.ws_url) == 0 do return "", "", "the agent browser refused to open a tab"
 	tid := info.ws_url
@@ -701,9 +744,8 @@ ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
 			if e := cdp_json_str(res, "errorText"); len(e) > 0 do return fmt.tprintf("could not open %s: %s", u, e)
 		}
 	}
-	// 200 ms of DOM quiet after load catches pages that render their content
-	// from script shortly after load (the common case for blogs and apps).
-	ab_settle(t, 8000, 200)
+	// 80 ms fallback quiet (25 ms when __diriPend confirms 0 fetches & 0 timers).
+	ab_settle(t, 8000, 80)
 	return ""
 }
 
@@ -781,7 +823,7 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 		}
 		executed += 1
 	}
-	ab_settle(t, 5000, 80)
+	ab_settle(t, 5000, 40)
 	snap, ok := ab_snapshot(t)
 	if !ok do return "", "could not read the page after the steps"
 
@@ -972,6 +1014,58 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ window.scrollBy(%.0f, %.0f); return ''; }})()`, (a.x0 - a.x1) * 1280, (a.y0 - a.y1) * 900))
 		return ""
 
+	case Act_Drag:
+		dims, _ := ab_eval(t, `innerWidth + ',' + innerHeight`)
+		parts := strings.split(dims, ",", context.temp_allocator)
+		w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
+		h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
+		x0, y0 := f64(a.x0) * w, f64(a.y0) * h
+		x1, y1 := f64(a.x1) * w, f64(a.y1) * h
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x0, y0))
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, x0, y0))
+		for s in 1 ..= 6 {
+			frac := f64(s) / 6.0
+			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f,"buttons":1}}`, x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac))
+		}
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, x1, y1))
+		return ""
+
+	case Act_Hover:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if has_ref {
+			x, y, lerr := ab_locate(t, ref, .Move)
+			if len(lerr) > 0 do return lerr
+			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y))
+			return ""
+		}
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, f64(a.x) * 1280, f64(a.y) * 900))
+		return ""
+
+	case Act_Clear:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if has_ref {
+			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return ''; e.focus(); if ('value' in e) {{ e.value = ''; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); }} else if (e.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} return ''; }})()`, ab_ref_js(ref)))
+		}
+		return ""
+
+	case Act_Select:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref do return "select requires a ref"
+		v, ok := ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; if (e.tagName !== 'SELECT') return 'not-select'; const want = %s.toLowerCase(); const o = [...e.options].find(o => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want); if (!o) return 'no-option'; e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'ok'; }})()`, ab_ref_js(ref), ab_json_quote(a.text)))
+		if !ok do return "select failed"
+		if v == "missing" do return fmt.tprintf("@%s is not on the page any more", strings.trim_prefix(ref, "@"))
+		if v == "no-option" do return fmt.tprintf("no option %q", a.text)
+		return ""
+
+	case Act_Scroll_To:
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref do return "scroll_to requires a ref"
+		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.scrollIntoView({{block:'center',inline:'center'}}); return ''; }})()`, ab_ref_js(ref)))
+		return ""
+
+	case Act_Menu:
+		return "menu action applies to desktop apps, not browser tabs"
+
 	case Act_Wait_Idle:
 		if len(a.text) > 0 {
 			start := time.tick_now()
@@ -1004,10 +1098,31 @@ ab_json_quote :: proc(s: string) -> string {
 	return strings.to_string(sb)
 }
 
+ab_close :: proc(surface_id: string) -> (ok: bool, err: string) {
+	port := g_ab.port > 0 ? g_ab.port : ab_find_running()
+	for i := 0; i < len(g_ab.tabs); i += 1 {
+		if g_ab.tabs[i].surface_id != surface_id do continue
+		t := &g_ab.tabs[i]
+		ab_tab_drop_conn(t)
+		if port > 0 && len(t.target_id) > 0 {
+			_, _, _ = cdp_http_request("127.0.0.1", port, "GET", fmt.tprintf("/json/close/%s", t.target_id), "", "", 500, context.temp_allocator)
+		}
+		delete(t.surface_id)
+		delete(t.target_id)
+		delete(t.ws_url)
+		delete(t.last_snap)
+		delete(t.last_url)
+		ordered_remove(&g_ab.tabs, i)
+		return true, ""
+	}
+	return false, fmt.tprintf("tab %s not found", surface_id)
+}
+
 // Called when `diri-cua mcp` exits: close our tabs, and close the agent
-// browser once no pages are left in it (other diri-cua processes share it).
+// browser ONLY once no other live diri-cua client holds a refcount lock and no pages remain.
 ab_shutdown :: proc() {
 	port := g_ab.port
+	profile := ab_profile_dir()
 	for &t in g_ab.tabs {
 		ab_tab_drop_conn(&t)
 		if t.opened && port > 0 {
@@ -1021,8 +1136,9 @@ ab_shutdown :: proc() {
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
+	delete(g_ab.browser_ws)
 
-	if port > 0 && !g_ab.attached && ab_alive(port) {
+	if port > 0 && !g_ab.attached && !coord_browser_has_other_clients(profile) && ab_alive(port) {
 		busy := false
 		for info in cdp_list_tabs(port, context.temp_allocator) {
 			if info.app_or_url != "about:blank" {
@@ -1032,6 +1148,7 @@ ab_shutdown :: proc() {
 		}
 		if !busy do ab_close_browser(port)
 	}
+	coord_browser_unregister_client()
 	if g_ab.launched {
 		_, _ = os.process_wait(g_ab.process, 3 * time.Second)
 	}

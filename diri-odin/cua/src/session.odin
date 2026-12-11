@@ -75,10 +75,10 @@ session_owner_of :: proc(sm: ^Session_Manager, surface_id: string) -> string {
 	if s := session_find_by_surface(sm, surface_id); s != nil {
 		return s.agent_id
 	}
-	return ""
+	return coord_lease_owner(surface_id, context.temp_allocator)
 }
 
-// Acquires an exclusive lease on `surface_id` for `agent_id`.
+// Acquires an exclusive lease on `surface_id` for `agent_id` (both in-process and cross-process via flock).
 // Idempotent if `agent_id` already owns `surface_id`; fails cleanly if leased by another agent.
 session_acquire :: proc(
 	sm: ^Session_Manager,
@@ -95,6 +95,10 @@ session_acquire :: proc(
 		return nil, fmt.tprintf("surface %s is already leased by %s", surface_id, existing.agent_id)
 	}
 
+	if cok, cerr := coord_lease_acquire(surface_id, eff_agent); !cok {
+		return nil, cerr
+	}
+
 	free_slot := -1
 	for i := 0; i < MAX_SESSIONS; i += 1 {
 		if !sm.sessions[i].active {
@@ -103,6 +107,7 @@ session_acquire :: proc(
 		}
 	}
 	if free_slot < 0 {
+		coord_lease_release(surface_id)
 		return nil, fmt.tprintf("all %d concurrent agent session slots are in use", MAX_SESSIONS)
 	}
 
@@ -129,6 +134,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	if int(slot) >= MAX_SESSIONS do return
 	s := &sm.sessions[slot]
 	if !s.active do return
+	coord_lease_release(s.surface_id)
 	delete(s.agent_id)
 	delete(s.surface_id)
 	delete(s.focus_note)
@@ -238,6 +244,8 @@ Batch_Report :: struct {
 	diff_stats:    Ui_Diff_Stats,
 	error_msg:     string,
 	foreground:    string, // what came to the front, and whether it was undone ("" = nothing did)
+	delivery:      string,
+	verified:      bool,
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
