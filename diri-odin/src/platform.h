@@ -361,6 +361,7 @@ void diri_os_notify_refresh_status(void);
 int32_t diri_os_notify_auth_status(void);
 bool diri_os_notify_sound_muted_by_system(void);
 void diri_os_open_notification_settings(void);
+void diri_os_allow_computer_use(int32_t which);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);

@@ -14,6 +14,9 @@ import "core:time"
 
 SETTINGS_TAB_PHONE :: 8
 
+// Where an iPhone gets the app.
+PHONE_APP_URL :: "https://testflight.apple.com/join/82BeaW5c"
+
 // ── Daemon side ──────────────────────────────────────────────────────────────
 
 @(private = "file")
@@ -106,6 +109,18 @@ Phone_Set_Device :: struct {
 	id, name: string, // heap
 }
 
+Phone_Qr :: struct {
+	mods: [PHONE_QR_MAX * PHONE_QR_MAX]u8,
+	side: int, // 0 = no code
+}
+
+phone_qr_make :: proc(q: ^Phone_Qr, link: string) {
+	q.side = 0
+	if len(link) == 0 do return
+	n := int(diri_os_qr_modules(raw_data(link), i32(len(link)), &q.mods[0], i32(len(q.mods))))
+	if n * n <= len(q.mods) do q.side = n
+}
+
 Phone_Settings_View :: struct {
 	known:    bool,
 	enabled:  bool,
@@ -113,15 +128,16 @@ Phone_Settings_View :: struct {
 	state:    Phone_State,
 	link:     string, // heap
 	devices:  [dynamic]Phone_Set_Device,
-	qr:       [PHONE_QR_MAX * PHONE_QR_MAX]u8,
-	qr_side:  int,
+	qr:       Phone_Qr, // the pairing link
+	app_qr:   Phone_Qr, // PHONE_APP_URL
+	show_app: bool, // the app's code is shown in place of the pairing one
 	stale:    bool,
 	drawn_at: time.Tick,
 	asked_at: time.Tick,
 	copied_at: time.Tick,
 	confirm:  bool, // "Disconnect all iPhones" was clicked once
 	has_app:  bool, // Tailscale is installed
-	on_r, each_r, copy_r, reset_r, ts_r: Rect,
+	on_r, app_r, each_r, copy_r, reset_r, ts_r: Rect,
 	remove_r: [PHONE_SET_ROWS]Rect,
 }
 
@@ -140,11 +156,7 @@ phone_settings_event :: proc(ev: string, obj: json.Object) {
 	for s in Phone_State do if state_name(s) == name do v.state = s
 	if link := json_obj_str(obj, "link", ""); link != v.link {
 		replace_str(&v.link, link)
-		v.qr_side = 0
-		if len(link) > 0 {
-			n := int(diri_os_qr_modules(raw_data(link), i32(len(link)), &v.qr[0], i32(len(v.qr))))
-			if n * n <= len(v.qr) do v.qr_side = n
-		}
+		phone_qr_make(&v.qr, link)
 	}
 	for d in v.devices {
 		delete(d.id)
@@ -163,6 +175,7 @@ phone_settings_refresh :: proc(app: ^App_State) {
 	v.drawn_at = now
 	if reopened {
 		v.confirm = false
+		v.show_app = false
 		v.has_app = os.exists("/Applications/Tailscale.app")
 	}
 	// A one-iPhone code runs out, so an open page renews it.
@@ -179,6 +192,11 @@ phone_settings_refresh :: proc(app: ^App_State) {
 Pstr :: enum {
 	Title,
 	On,
+	App,
+	Get_App,
+	Done,
+	App_Scan,
+	App_Note,
 	Scan,
 	Same,
 	Copy,
@@ -204,6 +222,9 @@ Pstr :: enum {
 pstr :: proc(loc: Locale, s: Pstr) -> string {
 	en := [Pstr]string{
 		.Title = "Phone access", .On = "Use Diri from your iPhone",
+		.App = "iPhone app", .Get_App = "Get", .Done = "Done",
+		.App_Scan = "Point your iPhone's camera here to install Diri.",
+		.App_Note = "It installs with TestFlight, Apple's app for betas.",
 		.Scan = "In Diri on your iPhone, choose Scan pairing code and point it here.",
 		.Same = "Tailscale must be connected on both, with the same account.",
 		.Copy = "Copy link", .Copied = "Copied",
@@ -221,6 +242,9 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 	}
 	es := [Pstr]string{
 		.Title = "Acceso del teléfono", .On = "Usar Diri desde tu iPhone",
+		.App = "App para iPhone", .Get_App = "Obtener", .Done = "Listo",
+		.App_Scan = "Apunta aquí la cámara del iPhone para instalar Diri.",
+		.App_Note = "Se instala con TestFlight, la app de Apple para versiones beta.",
 		.Scan = "En Diri en tu iPhone, elige «Scan pairing code» y apunta aquí.",
 		.Same = "Tailscale debe estar conectado en ambos, con la misma cuenta.",
 		.Copy = "Copiar enlace", .Copied = "Copiado",
@@ -238,6 +262,9 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 	}
 	zh := [Pstr]string{
 		.Title = "手机访问", .On = "在 iPhone 上使用 Diri",
+		.App = "iPhone 应用", .Get_App = "获取", .Done = "完成",
+		.App_Scan = "用 iPhone 相机对准这里即可安装 Diri。",
+		.App_Note = "通过 TestFlight（Apple 的测试版应用）安装。",
 		.Scan = "在 iPhone 的 Diri 中选择“Scan pairing code”，对准这里。",
 		.Same = "两台设备都需连接 Tailscale，并使用同一账户。",
 		.Copy = "拷贝链接", .Copied = "已拷贝",
@@ -292,24 +319,71 @@ para :: proc(dl: ^Draw_List, s: string, x, y, w, px: f32, col: Color) -> f32 {
 	return cy + line
 }
 
+// A code to scan with the words and Copy link beside it. Returns where the page goes on.
+@(private = "file")
+code_block :: proc(dl: ^Draw_List, v: ^Phone_Settings_View, q: ^Phone_Qr, what, note: string, x, y, w: f32, loc: Locale, th: ^Theme, mx, my: f32, live: bool) -> f32 {
+	side := f32(0)
+	if q.side > 0 {
+		m := max(f32(3), f32(int(196 / f32(q.side + 8)))) // whole pixels, so every module is square
+		side = m * f32(q.side + 8)
+		// Black on white in every theme: that is what cameras read.
+		draw_rect(dl, Rect{x, y, side, side}, Color{1, 1, 1, 1}, 10)
+		for r in 0 ..< q.side do for c := 0; c < q.side; {
+			if q.mods[r * q.side + c] == 0 {
+				c += 1
+				continue
+			}
+			n := 1
+			for c + n < q.side && q.mods[r * q.side + c + n] != 0 do n += 1
+			draw_rect(dl, Rect{x + f32(c + 4) * m, y + f32(r + 4) * m, f32(n) * m, m}, Color{0, 0, 0, 1})
+			c += n
+		}
+	}
+	tx, tw := x + side + 24, w - side - 24
+	ty := para(dl, what, tx, y + 6, tw, 13.5, th.text) + 8
+	ty = para(dl, note, tx, ty, tw, 12.5, th.text_muted) + 14
+	if q.side > 0 {
+		done := v.copied_at != {} && time.duration_seconds(time.tick_since(v.copied_at)) < 1.6
+		if done do diri_os_request_render_after(1700)
+		v.copy_r = Rect{tx, ty, max(measure_text(pstr(loc, .Copy), 12.5, .Regular), measure_text(pstr(loc, .Copied), 12.5, .Regular)) + 28, 30}
+		draw_ff_button(dl, v.copy_r, pstr(loc, done ? .Copied : .Copy), .Outline, th, .Compact, live && rect_contains(v.copy_r, mx, my), false, false)
+		ty += 30
+	}
+	return max(y + side, ty) + 24
+}
+
 phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool) {
 	v := &g_phone_set
 	loc := app.locale
 	phone_settings_refresh(app)
 	px, pw := pane.x + 28, max(260, pane.w - 56)
-	y := pane.y + 62
-	v.on_r, v.each_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}
+	y := pane.y + 69
+	v.on_r, v.app_r, v.each_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}, {}
 	v.remove_r = {}
 	if !v.known do return
 	hot :: proc(r: Rect, mx, my: f32, live: bool) -> bool {return live && rect_contains(r, mx, my)}
 
-	draw_text_ellipsized(dl, pstr(loc, .On), px, Rect{px, y + 5, pw - 60, 20}, pw - 60, 13.5, th.text, .Regular)
-	v.on_r = Rect{px + pw - 34, y + 5, 34, 20}
+	draw_text_ellipsized(dl, pstr(loc, .On), px, Rect{px, y + 7, pw - 60, 20}, pw - 60, 13.5, th.text, .Regular)
+	v.on_r = Rect{px + pw - 34, y + 7, 34, 20}
 	draw_settings_switch(dl, v.on_r, v.enabled, hot(v.on_r, mx, my, live), th)
-	y += 48
+	draw_rect(dl, Rect{px, y + 47, pw, 1}, th.border)
+	y += SETTINGS_ROW_PITCH
+
+	lbl := pstr(loc, v.show_app ? .Done : .Get_App)
+	bw := measure_text(lbl, 12.5, .Regular) + 28
+	v.app_r = Rect{px + pw - bw, y + 2, bw, 30}
+	draw_text_ellipsized(dl, pstr(loc, .App), px, Rect{px, y + 7, pw - bw - 16, 20}, pw - bw - 16, 13.5, th.text, .Regular)
+	draw_ff_button(dl, v.app_r, lbl, .Outline, th, .Compact, hot(v.app_r, mx, my, live), false, false)
+	y += SETTINGS_ROW_PITCH
+	if v.enabled || v.show_app {
+		draw_rect(dl, Rect{px, y - 13, pw, 1}, th.border)
+		y += 8
+	}
+	if v.show_app { // one code at a time: the camera takes whichever it sees
+		_ = code_block(dl, v, &v.app_qr, pstr(loc, .App_Scan), pstr(loc, .App_Note), px, y, pw, loc, th, mx, my, live)
+		return
+	}
 	if !v.enabled do return
-	draw_rect(dl, Rect{px, y - 14, pw, 1}, th.border)
-	y += 6
 
 	if v.state != .On {
 		msg := Pstr.Starting
@@ -326,35 +400,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 			y += 44
 		}
 	} else {
-		side := f32(0)
-		if v.qr_side > 0 {
-			m := max(f32(3), f32(int(196 / f32(v.qr_side + 8)))) // whole pixels, so every module is square
-			side = m * f32(v.qr_side + 8)
-			// Black on white in every theme: that is what cameras read.
-			draw_rect(dl, Rect{px, y, side, side}, Color{1, 1, 1, 1}, 10)
-			for r in 0 ..< v.qr_side do for c := 0; c < v.qr_side; {
-				if v.qr[r * v.qr_side + c] == 0 {
-					c += 1
-					continue
-				}
-				n := 1
-				for c + n < v.qr_side && v.qr[r * v.qr_side + c + n] != 0 do n += 1
-				draw_rect(dl, Rect{px + f32(c + 4) * m, y + f32(r + 4) * m, f32(n) * m, m}, Color{0, 0, 0, 1})
-				c += n
-			}
-		}
-		tx, tw := px + side + 24, pw - side - 24
-		ty := para(dl, pstr(loc, .Scan), tx, y + 6, tw, 13.5, th.text) + 8
-		ty = para(dl, pstr(loc, v.tailnet ? .Once : .Same), tx, ty, tw, 12.5, th.text_muted) + 14
-		if len(v.link) > 0 {
-			done := v.copied_at != {} && time.duration_seconds(time.tick_since(v.copied_at)) < 1.6
-			if done do diri_os_request_render_after(1700)
-			lbl := pstr(loc, done ? .Copied : .Copy)
-			v.copy_r = Rect{tx, ty, max(measure_text(pstr(loc, .Copy), 12.5, .Regular), measure_text(pstr(loc, .Copied), 12.5, .Regular)) + 28, 30}
-			draw_ff_button(dl, v.copy_r, lbl, .Outline, th, .Compact, hot(v.copy_r, mx, my, live), false, false)
-			ty += 30
-		}
-		y = max(y + side, ty) + 24
+		y = code_block(dl, v, &v.qr, pstr(loc, .Scan), pstr(loc, v.tailnet ? .Once : .Same), px, y, pw, loc, th, mx, my, live)
 	}
 
 	draw_rect(dl, Rect{px, y, pw, 1}, th.border)
@@ -396,11 +442,16 @@ phone_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		v.enabled = !v.enabled // shown at once; the daemon's answer confirms
 		v.state = .Starting
 		_ = daemon_client_write_line(&app.client, v.enabled ? `{"op":"phone_set","enabled":true}` : `{"op":"phone_set","enabled":false}`)
+	case rect_contains(v.app_r, x, y) && v.app_r.w > 0:
+		v.show_app = !v.show_app
+		v.copied_at = {}
+		if v.app_qr.side == 0 do phone_qr_make(&v.app_qr, PHONE_APP_URL)
 	case rect_contains(v.each_r, x, y) && v.each_r.w > 0:
 		v.tailnet = !v.tailnet
 		_ = daemon_client_write_line(&app.client, v.tailnet ? `{"op":"phone_set","tailnet":true}` : `{"op":"phone_set","tailnet":false}`)
 	case rect_contains(v.copy_r, x, y) && v.copy_r.w > 0:
-		diri_os_clipboard_set(raw_data(v.link), i32(len(v.link)))
+		link := v.show_app ? PHONE_APP_URL : v.link
+		diri_os_clipboard_set(raw_data(link), i32(len(link)))
 		v.copied_at = time.tick_now()
 	case rect_contains(v.ts_r, x, y) && v.ts_r.w > 0:
 		diri_os_open_url(v.has_app ? "file:///Applications/Tailscale.app" : "https://tailscale.com/download")

@@ -1,5 +1,6 @@
 package diri
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -66,6 +67,12 @@ wl_r_shot :: proc(name_tmp: string) {
 	_ = wl_r_frame(nil, 0.0001)
 	wl_r_png(name)
 	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+wl_r_phone :: proc(state: string) {
+	v, _ := json.parse(transmute([]u8)state, allocator = context.temp_allocator)
+	phone_settings_event("phone_state", v.(json.Object))
 }
 
 wl_render_main :: proc(out: string) -> int {
@@ -139,12 +146,10 @@ wl_render_main :: proc(out: string) -> int {
 
 	// Settings shows the choices: General (sidebar, language, new sessions), then Appearance.
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-	// The rows a person who has used it for a while sees: their browser, and what they always allow.
+	// What a person who has used it for a while always allows.
 	for tool in ([]string{"mcp__plugin_slack_slack__slack_get_file_upload_url", "mcp__plugin_slack_slack__slack_read_channel", "mcp__diri-computer-use__cua_open"}) {
 		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
 	}
-	g_bext.status, g_bext.last_draw = .Connected, time.tick_now()
-	g_bext.browser_len = copy(g_bext.browser_buf[:], "Helium")
 	g_app.settings_tab = 0
 	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
@@ -155,6 +160,45 @@ wl_render_main :: proc(out: string) -> int {
 	g_app.settings_tab = 1
 	wl_r_settle()
 	wl_r_shot("settings-appearance")
+	// Computer use: one permission still off, then everything set up. No real checks here.
+	g_app.settings_tab = SETTINGS_TAB_CUA
+	g_app.computer_use.status = .Ready
+	g_cua_set.looking, g_bext.in_flight = true, true
+	g_cua_set.ax, g_cua_set.sr, g_bext.status = .Granted, .Denied, .Not_Set_Up
+	wl_r_settle()
+	wl_r_shot("settings-computer-use")
+	g_cua_set.sr, g_bext.status = .Granted, .Connected
+	g_bext.browser_len = copy(g_bext.browser_buf[:], "Helium")
+	wl_r_settle()
+	wl_r_shot("settings-computer-use-ready")
+	// Phone access: off, the app's code, then a made-up pairing code.
+	g_app.settings_tab = SETTINGS_TAB_PHONE
+	wl_r_phone(`{"enabled":false,"state":"off","link":""}`)
+	wl_r_settle()
+	wl_r_shot("settings-phone-off")
+	_ = phone_settings_click(&g_app, g_phone_set.app_r.x + 4, g_phone_set.app_r.y + 4)
+	wl_r_settle()
+	wl_r_shot("settings-phone-app")
+	_ = phone_settings_click(&g_app, g_phone_set.app_r.x + 4, g_phone_set.app_r.y + 4)
+	wl_r_phone(`{"enabled":true,"state":"on","link":"http://100.64.0.1:8791/?token=made-up-for-a-screenshot"}`)
+	wl_r_settle()
+	wl_r_shot("settings-phone-on")
+	wl_r_phone(`{"enabled":true,"state":"no_tailscale","link":""}`)
+	g_phone_set.has_app = false
+	wl_r_settle()
+	wl_r_shot("settings-phone-no-tailscale")
+	for l in ([]Locale{.ES, .ZH}) {
+		g_app.locale = l
+		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_cua_set.sr, g_bext.status = .Denied, .Not_Set_Up
+		wl_r_settle()
+		wl_r_shot(fmt.tprintf("settings-computer-use-%v", l))
+		g_app.settings_tab = SETTINGS_TAB_PHONE
+		g_phone_set.show_app = true
+		wl_r_settle()
+		wl_r_shot(fmt.tprintf("settings-phone-app-%v", l))
+	}
+	g_app.locale = .EN
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 	wl_r_settle()
 

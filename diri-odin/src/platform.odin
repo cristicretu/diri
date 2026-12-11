@@ -271,6 +271,7 @@ when ODIN_OS == .Darwin {
 		diri_os_notify_auth_status      :: proc() -> i32 ---
 		diri_os_notify_sound_muted_by_system :: proc() -> bool ---
 		diri_os_open_notification_settings :: proc() ---
+		diri_os_allow_computer_use      :: proc(which: i32) ---
 		diri_os_play_sound              :: proc(name: cstring) ---
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---

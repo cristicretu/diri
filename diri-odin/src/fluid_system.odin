@@ -1068,6 +1068,7 @@ UI_Icon :: enum i32 {
 	Book_Open     = 85,
 	// Remote hosts (remote_ui.odin): Server above is shared
 	Laptop        = 86,
+	Mouse_Pointer = 87, // Settings › Computer use
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

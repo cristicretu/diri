@@ -183,8 +183,6 @@ Bext_State :: struct {
 	in_flight:   bool,
 	setting_up:  bool,
 	next_check:  time.Tick,
-	last_draw:   time.Tick,
-	btn_r:       Rect,
 }
 
 g_bext: Bext_State
@@ -239,23 +237,6 @@ bext_apply_setup :: proc(s: ^Bext_State, raw: string) {
 	bext_set_str(s.browser_buf[:], &s.browser_len, json_obj_str(o, "preferred", ""))
 }
 
-// What the row shows: status text (muted, or red for an error) and the button ("" = none).
-bext_row_text :: proc(s: ^Bext_State) -> (status: string, button: string, is_error: bool) {
-	switch s.status {
-	case .Unknown:    return "", "", false
-	case .Not_Set_Up: return "", s.setting_up ? "Setting up…" : "Set up", false
-	case .Waiting:
-		b := string(s.browser_buf[:s.browser_len])
-		if len(b) == 0 do b = "your browser"
-		return fmt.tprintf("Load the Diri extension in %s", b), "Open again", false
-	case .Connected:
-		b := string(s.browser_buf[:s.browser_len])
-		return len(b) > 0 ? b : "Connected", "", false
-	case .Error:      return string(s.error_buf[:s.error_len]), "Try again", true
-	}
-	return "", "", false
-}
-
 @(private = "file") g_bext_out: [4096]u8
 @(private = "file") g_bext_out_len: int
 @(private = "file") g_bext_job_setup: bool
@@ -298,59 +279,20 @@ bext_trigger_setup :: proc() {
 	diri_os_dispatch_async_bg(bext_work, bext_done, nil)
 }
 
-// Per frame while Settings > General is open: one status check on open, then once a
-// second only while waiting for the extension. Returns true while a check is pending, so
-// the caller keeps frames coming.
-bext_poll :: proc() -> bool {
-	if g_bext.in_flight do return true
-	wait_ms := g_bext.status == .Unknown ? 0 : 1000
-	if g_bext.status == .Connected || g_bext.status == .Not_Set_Up || g_bext.status == .Error {
-		return false
+// Per frame while Settings › Computer use is open: a status check when it opens, then one a
+// second while waiting for the extension. The last answer stays on screen meanwhile.
+bext_poll :: proc(opened: bool) {
+	if g_bext.in_flight do return
+	if !opened {
+		if g_bext.status != .Waiting && g_bext.status != .Unknown do return
+		if left := 1000 - time.duration_milliseconds(time.tick_since(g_bext.next_check)); left > 0 {
+			diri_os_request_render_after(left + 10)
+			return
+		}
 	}
-	if g_bext.next_check != {} && time.duration_milliseconds(time.tick_since(g_bext.next_check)) < f64(wait_ms) do return true
 	g_bext.in_flight = true
 	g_bext_job_setup = false
 	diri_os_dispatch_async_bg(bext_work, bext_done, nil)
-	return true
-}
-
-
-// Draws the row at `cy` (same pitch as the rows above). Returns true to keep animating.
-bext_settings_draw :: proc(dl: ^Draw_List, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> bool {
-	g_bext.btn_r = {}
-	// Settings just opened: look again (the extension may have connected or gone away).
-	if g_bext.last_draw == {} || time.duration_milliseconds(time.tick_since(g_bext.last_draw)) > 500 {
-		if !g_bext.in_flight && g_bext.status != .Waiting do g_bext.status = .Unknown
-	}
-	g_bext.last_draw = time.tick_now()
-	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-	label := "Your browser"
-	l_r := Rect{px, cy + 7, measure_text(label, 13.5, .Regular) + 4, 20}
-	draw_text_ellipsized(dl, label, px, l_r, max(60, pw - 160), 13.5, th.text, .Regular)
-	tip(l_r, "Agents open background tabs in your browser, where you're signed in", "", 43, !live)
-	status, button, is_error := bext_row_text(&g_bext)
-	right := px + pw
-	if len(button) > 0 {
-		bw := measure_text(button, 12.5, .Regular) + 28.0
-		g_bext.btn_r = Rect{right - bw, cy + 2, bw, 30}
-		draw_ff_button(dl, g_bext.btn_r, button, .Outline, th, .Compact, live && !g_bext.setting_up && rect_contains(g_bext.btn_r, mx, my), false, false)
-		right = g_bext.btn_r.x - 12
-	}
-	if len(status) > 0 {
-		sx := px + 140
-		sw := max(40, right - sx)
-		col := is_error ? rgba_hex(0xEF4444) : th.text_muted
-		tw := min(sw, measure_text(status, 12.5, .Regular) + 2)
-		if tw < sw do draw_text_right(dl, status, Rect{sx, cy + 7, sw, 20}, 0, 12.5, col, .Regular)
-		else do draw_text_ellipsized(dl, status, right - tw, Rect{right - tw, cy + 7, tw, 20}, tw, 12.5, col, .Regular)
-	}
-	return bext_poll()
-}
-
-bext_settings_click :: proc(mx, my: f32) -> bool {
-	if g_bext.btn_r.w <= 0 || !rect_contains(g_bext.btn_r, mx, my) do return false
-	if !g_bext.setting_up do bext_trigger_setup()
-	return true
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -377,31 +319,6 @@ test_cua_ask_never_auto_allowed :: proc(t: ^testing.T) {
 	testing.expect_value(t, approval_auto_decision(&s, "/p", .Full, CUA_TAB_TOOL, nil), Approval_Auto.Ask)
 	testing.expect_value(t, approval_auto_decision(&s, "/p", .Plan, CUA_SETUP_TOOL, nil), Approval_Auto.Ask)
 	testing.expect_value(t, approval_auto_decision(&s, "/p", .Full, "Bash", nil), Approval_Auto.Allow)
-}
-
-@(test)
-test_bext_status_rows :: proc(t: ^testing.T) {
-	s: Bext_State
-	bext_apply_status(&s, `{"connected":false,"set_up":false,"browser":""}`)
-	st, btn, _ := bext_row_text(&s)
-	testing.expect_value(t, st, "")
-	testing.expect_value(t, btn, "Set up")
-	bext_apply_setup(&s, `{"ok":true,"browsers":["Helium"],"preferred":"Helium"}`)
-	st, btn, _ = bext_row_text(&s)
-	testing.expect_value(t, st, "Load the Diri extension in Helium")
-	testing.expect_value(t, btn, "Open again")
-	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"Helium"}`)
-	st, btn, _ = bext_row_text(&s)
-	testing.expect_value(t, st, "Helium")
-	testing.expect_value(t, btn, "")
-	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"{\"op\":"}`)
-	st, _, _ = bext_row_text(&s)
-	testing.expect_value(t, st, "Connected")
-	bext_apply_setup(&s, `{"ok":false,"error":"no supported browser found"}`)
-	is_err: bool
-	st, btn, is_err = bext_row_text(&s)
-	testing.expect_value(t, st, "No supported browser found")
-	testing.expect(t, is_err && btn == "Try again")
 }
 
 @(private = "file")

@@ -1788,6 +1788,13 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 2.0);
             break;
         }
+        case 87: { // MousePointer2 (lucide geometry)
+            static const char *const p[] = {
+                "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 2.0);
+            break;
+        }
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
@@ -5991,6 +5998,21 @@ void diri_os_open_notification_settings(void) {
     if (!url || ![[NSWorkspace sharedWorkspace] openURL:url]) {
         [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension"]];
     }
+}
+
+// Settings › Computer use: puts Diri in macOS's list for a permission (the first time, macOS asks)
+// and opens that list. 0 = Accessibility, 1 = Screen Recording.
+void diri_os_allow_computer_use(int32_t which) {
+    if (!diri_alerts_live()) return;
+    NSString *page = @"Privacy_Accessibility";
+    if (which == 1) {
+        page = @"Privacy_ScreenCapture";
+        CGRequestScreenCaptureAccess();
+    } else {
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+    }
+    NSString *u = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:page];
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:u]];
 }
 
 // System Sound Services: plays at the user's alert volume on the sound-effects output device,

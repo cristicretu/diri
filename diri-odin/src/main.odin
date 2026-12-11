@@ -475,7 +475,6 @@ App_State :: struct {
 	computer_use:           Computer_Use_State,
 	mention_popup:          Mention_Popup_State,
 	settings_update_btn_r:  Rect,
-	settings_cua_btn_r:     Rect,
 	voice_last_spoken_len:  int,
 	voice_last_spoken_tid:  [64]u8,
 	voice_last_spoken_tlen: int,
@@ -3652,6 +3651,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // accounts_view.odin
 	case SETTINGS_TAB_PHONE:
 		sg.row_count = 0 // phone_settings.odin
+	case SETTINGS_TAB_CUA:
+		sg.row_count = 0 // cua_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -5399,9 +5400,7 @@ app_frame :: proc "c" (
 						set_g = compute_settings_geom(&g_app, width, height)
 					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
 						update_row_press(&g_app) // update_row.odin
-					} else if g_app.settings_tab == 0 && g_app.settings_cua_btn_r.w > 0 && rect_contains(g_app.settings_cua_btn_r, ev.x, ev.y) {
-						trigger_bg_cua_install()
-					} else if g_app.settings_tab == 0 && bext_settings_click(ev.x, ev.y) { // cua_ask.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
@@ -7248,6 +7247,7 @@ app_frame :: proc "c" (
 				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
 				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
 				phone_settings_title(g_app.locale), // phone_settings.odin
+				tr(g_app.locale, .Computer_Use), // cua_settings.odin
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -7268,6 +7268,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7286,28 +7287,25 @@ app_frame :: proc "c" (
 
 			if g_app.settings_tab == 2 {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				_ = draw_usage_settings_page(&dl, set_g.pane_r, &g_app.usage_today, &g_app.usage_view, &th, mx, my, is_top)
 			} else if g_app.settings_tab == 3 {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
 				anim |= ev_anim
 			} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
 			} else if g_app.settings_tab == SETTINGS_TAB_PHONE {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
+				g_app.settings_update_btn_r = {}
+				cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // cua_settings.odin
 			} else if g_app.settings_tab == 4 {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_ABOUT {
 				// Clean About / Keyboard Shortcuts panel
@@ -7339,7 +7337,6 @@ app_frame :: proc "c" (
 				}
 			} else {
 				g_app.settings_update_btn_r = {}
-				g_app.settings_cua_btn_r = {}
 				// Rows: title left, select or switch right, hairline between rows.
 				pitch := settings_row_pitch(g_app.settings_tab)
 				row_base := settings_rows_y(&g_app, set_g.pane_r)
@@ -7378,32 +7375,8 @@ app_frame :: proc "c" (
 						draw_rect(&dl, Rect{px, by + 34 + (pitch - 34) * 0.5, pw, 1}, th.border)
 					}
 				}
-				// Computer use on General: one line, and an action only while there is one to take.
 				if g_app.settings_tab == 0 {
-					cy := row_base + f32(set_g.row_count) * pitch
-					draw_rect(&dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-					cu_t := tr(g_app.locale, .Computer_Use)
-					cu_r := Rect{px, cy + 7, measure_text(cu_t, 13.5, .Regular) + 4, 20}
-					draw_text_ellipsized(&dl, cu_t, px, cu_r, max(60, pw - 160), 13.5, th.text, .Regular)
-					tip(cu_r, tr(g_app.locale, .Tip_Computer_Use), "", 40, !is_top)
-					cb_lbl := settings_cua_action(&g_app)
-					if len(cb_lbl) == 0 {
-						cbuf: [96]u8
-						cstatus := g_app.computer_use.accessibility == .Denied || g_app.computer_use.screen_recording == .Denied ? computer_use_status_text(&g_app.computer_use, cbuf[:]) : tr(g_app.locale, .Cu_Installed)
-						draw_text_right(&dl, cstatus, Rect{px, cy, pw, 34}, 0, 12.5, th.text_muted, .Regular)
-					} else {
-						if g_app.computer_use.status == .Error {
-							cbuf: [96]u8
-							err_w := max(60, pw - 300)
-							draw_text_ellipsized(&dl, computer_use_status_text(&g_app.computer_use, cbuf[:]), px + 140, Rect{px + 140, cy + 7, err_w, 20}, err_w, 12.0, rgba_hex(0xEF4444), .Regular)
-						}
-						cb_w := measure_text(cb_lbl, 12.5, .Regular) + 28.0
-						cb_r := Rect{px + pw - cb_w, cy + 2, cb_w, 30}
-						g_app.settings_cua_btn_r = cb_r
-						draw_ff_button(&dl, cb_r, cb_lbl, .Outline, &th, .Compact, is_top && rect_contains(cb_r, mx, my), false, false)
-					}
-					anim |= bext_settings_draw(&dl, px, cy + pitch, pw, &th, mx, my, is_top) // cua_ask.odin
-					end := perm_settings_draw(&dl, &g_app, px, cy + 2 * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					end := perm_settings_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll
