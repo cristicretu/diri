@@ -181,7 +181,7 @@ open_target :: proc(
 				}
 				break
 			}
-			if elapsed >= 900 do break
+			if elapsed >= 2500 do break
 			time.sleep(40 * time.Millisecond)
 		}
 	}

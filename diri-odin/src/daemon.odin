@@ -425,6 +425,12 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	json_write_str(&sb, t.gemini_sid)
 	strings.write_string(&sb, ",\"last_provider\":")
 	json_write_str(&sb, t.last_provider)
+	if len(t.parent_id) > 0 && msg_idx >= 0 && msg_idx < len(t.messages) {
+		reply := t.messages[msg_idx].text
+		if len(reply) > 16384 do reply = reply[:16384]
+		strings.write_string(&sb, ",\"reply\":")
+		json_write_str(&sb, reply)
+	}
 	limit_write_thread_json(&sb, t) // usage_limit.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))

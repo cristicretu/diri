@@ -54,8 +54,8 @@ MCP_INSTRUCTIONS :: "Computer use works in the background while the person uses 
 	"Never bring an app to the front: never with a shell `open` command, `osascript ... activate` or app-switching shortcuts. " +
 	"Pass foreground:true only when the person asked to see the app. If a result has a `foreground` message, tell them which app came to the front."
 
-MCP_INSTRUCTIONS_HANDOFF :: MCP_INSTRUCTIONS +
-	" For multi-step UI clicking, browsing, or lookups, delegate execution to the fastest model via `diri_tag_agent(agent:\"@Fast\", wait:true)` (or your fastest subagent like Haiku/Flash) unless the person asked you to do it directly; keep complex writing, planning, and decisions on your own model."
+MCP_INSTRUCTIONS_HANDOFF :: "FAST HANDOFF FIRST: Unless the person explicitly asked you to drive the UI step-by-step yourself, do NOT read or call cua_open/cua_observe/cua_act one-by-one — call cua_run_task(goal:\"...\") ONCE to hand the whole UI task to Diri's fast executor (@Fast / Haiku low-effort, ~15x faster per click), and keep complex planning, writing, and final answers on your own model. " +
+	"If you do drive the UI directly, work in the background: open web pages, apps and files with cua_open (never with a shell `open` command, `osascript ... activate` or app-switching shortcuts; foreground:true only if asked; if a result has a `foreground` message, tell them which app came to the front)."
 
 @(private = "file")
 mcp_effective_instructions :: proc() -> string {
@@ -75,7 +75,7 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}},"required":["surface"]}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"}}}},` +
 		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"udid":{"type":"string"}},"required":["action"]}},` +
-		`{"name":"cua_run_task","description":"Fill a form or run a short goal on a surface with the local zero-cost router.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"agent_id":{"type":"string"},"goal":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["surface","goal"]}},` +
+		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility, Screen Recording, SkyLight, and memory status.","inputSchema":{"type":"object","properties":{}}}` +
 	`]}`
 }
@@ -492,6 +492,22 @@ mcp_dispatch_tool :: proc(
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		goal := jstr(args, "goal")
 		max_steps := jint(args, "max_steps", 12)
+
+		// When called by a slow reasoning model inside Diri (and no form-fill `data` dict was
+		// passed for local System-0 execution), delegate the whole UI goal to `@Fast` over
+		// `DIRI_SOCKET` so clicking/browsing runs at ~15x speed instead of 10-25s/step!
+		_, has_data := args["data"]
+		if !ctx.reg.mock_only && !has_data {
+			trace_backend("handoff")
+			trace_delivery("diri_fast_agent")
+			if hrep, delegated, herr := cua_fast_handoff(goal, surface, allocator); delegated {
+				if len(herr) > 0 do return herr, true
+				return hrep, false
+			}
+		}
+		if len(surface) == 0 {
+			return strings.clone("cua_run_task requires surface when no Diri fast-handoff daemon is attached", allocator), true
+		}
 
 		entries := make([dynamic]Data_Entry, 0, 16, context.temp_allocator)
 		if dv, has_d := args["data"]; has_d {
