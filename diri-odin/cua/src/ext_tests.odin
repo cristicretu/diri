@@ -388,3 +388,41 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
 }
+
+@(test)
+test_ext_enrich_paste_steps :: proc(t: ^testing.T) {
+	prev_set, prev_txt, prev_html := g_cua_test_clipboard_set, g_cua_test_clipboard_text, g_cua_test_clipboard_html
+	defer {
+		g_cua_test_clipboard_set = prev_set
+		g_cua_test_clipboard_text = prev_txt
+		g_cua_test_clipboard_html = prev_html
+	}
+	g_cua_test_clipboard_set = true
+	g_cua_test_clipboard_text = "Pasted line"
+	g_cua_test_clipboard_html = "<b>Pasted</b> line"
+
+	// Non-paste batches stay untouched.
+	nop := `[{"op":"fill","ref":"@e1","text":"hi","mode":"start"},{"op":"key","key":"c","mods":8}]`
+	out_nop := ext_enrich_paste_steps(nop, context.temp_allocator)
+	testing.expect_value(t, out_nop, nop)
+
+	// Cmd+V gets both plain text and HTML; Cmd+Shift+V gets plain text only; Ctrl+V gets both.
+	paste_batch := `[{"op":"key","key":"v","mods":8},{"op":"key","key":"V","mods":9},{"op":"press","key":"v","mods":2}]`
+	enriched := ext_enrich_paste_steps(paste_batch, context.temp_allocator)
+	v, perr := json.parse(transmute([]u8)enriched, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None, enriched)
+	arr := v.(json.Array)
+	testing.expect_value(t, len(arr), 3)
+
+	s0 := arr[0].(json.Object)
+	testing.expect_value(t, ext_obj_str(s0, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s0, "clipboard_html"), "<b>Pasted</b> line")
+
+	s1 := arr[1].(json.Object)
+	testing.expect_value(t, ext_obj_str(s1, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s1, "clipboard_html"), "")
+
+	s2 := arr[2].(json.Object)
+	testing.expect_value(t, ext_obj_str(s2, "clipboard"), "Pasted line")
+	testing.expect_value(t, ext_obj_str(s2, "clipboard_html"), "<b>Pasted</b> line")
+}

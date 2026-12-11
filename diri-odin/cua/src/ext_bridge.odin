@@ -497,13 +497,67 @@ ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int,
 	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator), "", ""
 }
 
-// `actions_json` is the tool call's actions array, passed through as written.
+@(private = "file")
+ext_is_paste_step :: proc(o: json.Object) -> (is_paste: bool, plain_only: bool) {
+	op := strings.to_lower(ext_obj_str(o, "op"), context.temp_allocator)
+	if op != "key" && op != "press" do return false, false
+	key := strings.to_lower(ext_obj_str(o, "key"), context.temp_allocator)
+	if key != "v" do return false, false
+	mods := ext_obj_int(o, "mods")
+	if ((mods & 8) != 0 || (mods & 2) != 0) && (mods & 4) == 0 {
+		return true, (mods & 1) != 0
+	}
+	return false, false
+}
+
+// Attaches system clipboard contents to any Cmd+V / Ctrl+V step in `actions_json` so
+// background extension tabs can dispatch a real ClipboardEvent('paste') + insert without stealing focus.
+ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(actions_json, "key") && !strings.contains(actions_json, "press") {
+		return actions_json
+	}
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json
+
+	has_paste := false
+	for item in arr {
+		o := item.(json.Object) or_continue
+		if p, _ := ext_is_paste_step(o); p {
+			if _, exists := o["clipboard"]; !exists {
+				has_paste = true
+				break
+			}
+		}
+	}
+	if !has_paste do return actions_json
+
+	clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
+	if len(clip_text) == 0 && len(clip_html) == 0 do return actions_json
+
+	for item in arr {
+		o, ok_o := item.(json.Object)
+		if !ok_o do continue
+		p, plain_only := ext_is_paste_step(o)
+		if !p do continue
+		if _, exists := o["clipboard"]; exists do continue
+		if len(clip_text) > 0 do o["clipboard"] = json.String(clip_text)
+		if !plain_only && len(clip_html) > 0 do o["clipboard_html"] = json.String(clip_html)
+	}
+	raw, merr := json.marshal(arr, allocator = allocator)
+	if merr != nil do return actions_json
+	return string(raw)
+}
+
+// `actions_json` is the tool call's actions array, passed through as written (with clipboard attached for Cmd+V).
 ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", strings.clone(cerr, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	url_before := strings.clone(t.last_url, context.temp_allocator)
-	r := ext_with_approval(c, "act", tab, fmt.tprintf(`"steps":%s`, actions_json), 120_000)
+	enriched := ext_enrich_paste_steps(actions_json, context.temp_allocator)
+	r := ext_with_approval(c, "act", tab, fmt.tprintf(`"steps":%s`, enriched), 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
 	steps := 0
 	if v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator); perr == .None {

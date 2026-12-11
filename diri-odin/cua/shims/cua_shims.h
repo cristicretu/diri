@@ -202,6 +202,9 @@ int32_t cua_hal_capture_window_jpeg(
 );
 void cua_hal_free_bytes(uint8_t *ptr);
 
+// Reads UTF-8 plain text and optional HTML from the macOS pasteboard. Caller frees non-NULL buffers with cua_hal_free_bytes.
+int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len);
+
 // Targeted background input (SkyLight SLEventPostToPid + full window/click fields)
 bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double);
 bool cua_hal_post_mouse_ex(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double, bool is_chromium, char *method_out, int32_t method_cap);
