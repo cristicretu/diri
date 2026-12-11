@@ -366,7 +366,7 @@ welcome_frame :: proc(dl: ^Draw_List, events: []Event, w, h, dt: f32) -> bool {
 	if wl.intro_on {
 		wl_intro_draw(dl, &th, w, h, wl.intro_t)
 		a := 1 - wl_ease_out((wl.intro_t - wl_intro_reveal_at()) / 0.4)
-		if a > 0 {
+		if a > 0 && HAS_SOUNDS {
 			wl_hit_add(WL_ID_MUTE, wl_intro_mute_rect(w, h))
 			wl_intro_draw_mute(dl, &th, w, h, a)
 		}
@@ -501,6 +501,7 @@ wl_go_to :: proc(s: Wl_Section) {
 
 wl_go_chapter :: proc(dir: int) {
 	i := int(wl.section) + dir
+	for i >= 0 && i < len(Wl_Section) && !wl_section_here(Wl_Section(i)) do i += dir
 	if i < 0 || i >= len(Wl_Section) do return
 	wl_go_to(Wl_Section(i))
 }
@@ -527,8 +528,10 @@ wl_handle_event :: proc(ev: Event, w, h: f32) {
 		case .Mouse_Move:
 			wl.mx, wl.my = ev.x, ev.y
 		case .Mouse_Down:
-			if rect_contains(wl_intro_mute_rect(w, h), ev.x, ev.y) {
+			if HAS_SOUNDS && rect_contains(wl_intro_mute_rect(w, h), ev.x, ev.y) {
 				wl_toggle_mute()
+			} else if !chrome_mac() && ev.y < toolbar_row_height(toolbar_row_center_y()) {
+				diri_os_begin_titlebar_drag()
 			} else {
 				wl_intro_skip()
 			}
@@ -564,6 +567,8 @@ wl_handle_event :: proc(ev: Event, w, h: f32) {
 	case .Mouse_Down:
 		wl.mx, wl.my = ev.x, ev.y
 		wl.pressed = wl_hit_at(ev.x, ev.y)
+		// macOS moves the window by its own title bar; elsewhere the top row is ours.
+		if wl.pressed < 0 && !chrome_mac() && ev.y < toolbar_row_height(toolbar_row_center_y()) do diri_os_begin_titlebar_drag()
 	case .Mouse_Up:
 		id := wl_hit_at(ev.x, ev.y)
 		if id >= 0 && id == wl.pressed {

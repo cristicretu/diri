@@ -1069,6 +1069,7 @@ UI_Icon :: enum i32 {
 	// Remote hosts (remote_ui.odin): Server above is shared
 	Laptop        = 86,
 	Mouse_Pointer = 87, // Settings › Computer use
+	Window_Close  = 88, // window_chrome.odin: Windows' thin close cross
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

@@ -117,6 +117,7 @@ wl_render_main :: proc(out: string) -> int {
 	wl_r_settle()
 
 	for s in Wl_Section {
+		if !wl_section_here(s) do continue
 		wl_set_section(s)
 		wl_r_settle()
 		sc := wl_scene_for(s)

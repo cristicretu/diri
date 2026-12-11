@@ -57,4 +57,48 @@ for theme in dark light; do
         stop
     done
 done
+
+# Using it: a message and its answer, the palette, a terminal, paste, and the window's own gestures.
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+geom() { xdotool getwindowgeometry --shell "$win" | grep -E '^(X|Y|WIDTH|HEIGHT)=' | tr '\n' ' '; }
+if start linux-use left dark; then
+    xdotool key --window "$win" ctrl+n; sleep 1; shot linux-new
+    xdotool type --window "$win" --delay 12 "Shorten the pricing page intro"; sleep 0.5; shot linux-typed
+    xdotool key --window "$win" Return; sleep 5; shot linux-reply
+    check "the message and its answer are saved" 'grep -rqs "Shorten the pricing page intro" "$HOME/.diri-odin"'
+    xdotool key --window "$win" ctrl+k; sleep 1; shot linux-palette; xdotool key --window "$win" Escape; sleep 0.5
+    xdotool key --window "$win" ctrl+comma; sleep 1; shot linux-settings; xdotool key --window "$win" Escape; sleep 0.5
+    xdotool key --window "$win" ctrl+j; sleep 3
+    xdotool type --window "$win" --delay 12 'echo typed-$((40+2)) > "$HOME/term.txt"; uname -s'; xdotool key --window "$win" Return; sleep 1
+    check "a terminal runs what is typed" '[[ "$(cat "$HOME/term.txt" 2>/dev/null)" == typed-42 ]]'
+    printf 'echo pasted > "$HOME/paste.txt"' | xclip -selection clipboard -i
+    xdotool key --window "$win" ctrl+shift+v; sleep 1; xdotool key --window "$win" Return; sleep 1
+    check "Ctrl+Shift+V pastes into it" '[[ "$(cat "$HOME/paste.txt" 2>/dev/null)" == pasted ]]'
+    xdotool type --window "$win" 'sleep 60'; xdotool key --window "$win" Return; sleep 0.5; xdotool key --window "$win" ctrl+c; sleep 0.5
+    xdotool type --window "$win" 'touch "$HOME/interrupted"'; xdotool key --window "$win" Return; sleep 1
+    check "Ctrl+C reaches the program" '[[ -f "$HOME/interrupted" ]]'
+    shot linux-terminal
+    before="$(geom)"; at 600 20; xdotool click --repeat 2 --delay 80 1; sleep 1; max="$(geom)"
+    check "double click on the title bar maximizes" '[[ "$before" != "$max" && "$max" == *"WIDTH=1280 "* ]]'; shot linux-maximized
+    xdotool click --repeat 2 --delay 80 1; sleep 1; check "and restores" '[[ "$(geom)" == "$before" ]]'
+    at 600 20; xdotool mousedown 1; for d in 4 12 24 40; do xdotool mousemove_relative -- -"$d" "$d"; sleep 0.05; done; xdotool mouseup 1; sleep 1
+    check "dragging the title bar moves the window" '[[ "$(geom)" != "$before" ]]'
+    moved="$(geom)"; eval "$moved"; at $((WIDTH - 1)) $((HEIGHT - 1)); xdotool mousedown 1; xdotool mousemove_relative -- -60 -40; sleep 0.2; xdotool mouseup 1; sleep 1
+    check "dragging the corner resizes it" '[[ "$(geom)" != "$moved" ]]'
+    eval "$(geom)"; at $((WIDTH - 20)) 22; xdotool click 1; sleep 2
+    check "the close button closes it" '! xdotool getwindowname "$win" >/dev/null 2>&1 || ! kill -0 "$pid" 2>/dev/null'
+    stop
+fi
+
+# A desktop with its buttons on the left, and a 2x screen.
+export GSETTINGS_BACKEND=keyfile DESKTOP_WAS="$XDG_CURRENT_DESKTOP" XDG_CURRENT_DESKTOP=GNOME
+for side in left right; do
+    mkdir -p "$tmp/linux-buttons-left-$side/.config/glib-2.0/settings"
+    printf "[org/gnome/desktop/wm/preferences]\nbutton-layout='close,minimize,maximize:'\n" > "$tmp/linux-buttons-left-$side/.config/glib-2.0/settings/keyfile"
+    start "linux-buttons-left-$side" "$side" dark || continue
+    shot "linux-buttons-left-$side"; xdotool key --window "$win" ctrl+b; sleep 1; shot "linux-buttons-left-$side-closed"; stop
+done
+unset GSETTINGS_BACKEND; XDG_CURRENT_DESKTOP="$DESKTOP_WAS"
+screen 2560x1600 2
+start linux-2x right dark && { shot linux-2x; stop; }
 echo "$fails failed"; exit "$fails"

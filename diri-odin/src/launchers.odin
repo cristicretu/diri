@@ -262,6 +262,7 @@ launchers_build_project_picker :: proc(
 		{kind = .Files, id = "tool:files", label = tr(loc, .Launch_Files), installed = true, soon = true},
 	}
 	for t in tools {
+		if t.kind == .Browser && !HAS_BROWSER do continue
 		if n < len(out) {
 			out[n] = t
 			n += 1
@@ -378,10 +379,11 @@ compute_launchpad_geom :: proc(
 		{kind = .Browser, id = "tool:browser", label = tr(app.locale, .Launch_Browser), installed = true, soon = false},
 		{kind = .Files, id = "tool:files", label = tr(app.locale, .Launch_Files), installed = true, soon = true},
 	}
-	for i in 0 ..< 4 {
-		lg.row2[i] = Launchpad_Chip{item = tools[i]}
+	for t in tools {
+		if t.kind == .Browser && !HAS_BROWSER do continue
+		lg.row2[lg.row2_count] = Launchpad_Chip{item = t}
+		lg.row2_count += 1
 	}
-	lg.row2_count = 4
 
 	chip_h: f32 = 32.0
 	gap: f32 = 8.0

@@ -499,6 +499,7 @@ App_State :: struct {
 	split_home_draft:       u32, // split_panes.odin: draft pane shown while active_agent == -1 (0 = plain home)
 	split_draft_seq:        u32,
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
+	win_w:                  f32, // this frame's
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
@@ -565,7 +566,6 @@ Shell_Layout :: struct {
 	sheet_hdr_x:       f32,
 }
 
-SHELL_INSET :: f32(8.0)
 
 compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: f32, open_t_in: f32 = 1.0, side_t_in: f32 = -1.0) -> Shell_Layout {
 	max_sb := min(360.0, max(192.0, width * 0.42))
@@ -583,22 +583,22 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	right_slide_x := sb_clip_x
 	sb_content_x := left_slide_x * (1.0 - side_t) + right_slide_x * side_t
 
-	left_pad := SHELL_INSET * (side_t + (1.0 - side_t) * (1.0 - open_t))
-	right_pad := SHELL_INSET * ((1.0 - side_t) + side_t * (1.0 - open_t))
+	inset := shell_inset() // window_chrome.odin
+	left_pad := inset * (side_t + (1.0 - side_t) * (1.0 - open_t))
+	right_pad := inset * ((1.0 - side_t) + side_t * (1.0 - open_t))
 	sheet_x := main_x + left_pad
 	sheet_w := max(0, main_w - left_pad - right_pad)
-	sheet_r := Rect{sheet_x, SHELL_INSET, sheet_w, max(0, height - SHELL_INSET * 2)}
+	sheet_r := Rect{sheet_x, inset, sheet_w, max(0, height - inset * 2)}
 
-	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET + 12, max(0, height - SHELL_INSET * 2 - 24)) // seams.odin
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, height - SHELL_INSET_MAC * 2 - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
-	// When Left: toggle sits at left edge of sheet (gliding clear of traffic lights on collapse).
-	// When Right: toggle sits at RIGHT edge of sheet (directly beside the right sidebar!).
-	zoom_safe := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
-	tl_clear := max(86.0, 84.0 / zoom_safe)
-	needed_left := max(12.0, tl_clear - sheet_x)
-	left_toggle_x := 12.0 + (needed_left - 12.0) * (1.0 - open_t)
-	right_toggle_x := max(12.0, sheet_w - 12.0 - 28.0)
+	// When Left: toggle sits at left edge of sheet (gliding clear of the window's buttons on collapse).
+	// When Right: toggle sits at RIGHT edge of sheet (directly beside the right sidebar!), or beside
+	// the window's buttons once the sheet reaches under them.
+	needed_left := max(12.0, chrome_left_clear() - sheet_x)
+	left_toggle_x := chrome_mac() ? 12.0 + (needed_left - 12.0) * (1.0 - open_t) : needed_left
+	right_toggle_x := max(12.0, sheet_header_right(sheet_r, width) - sheet_x - 12.0 - 28.0)
 	sheet_hdr_x := left_toggle_x * (1.0 - side_t) + right_toggle_x * side_t
 
 	return Shell_Layout{
@@ -615,7 +615,7 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 // Floating peek sidebar card rect when collapsed + hovered!
 compute_peek_card_rect :: proc(width, height: f32, side: Sidebar_Side, full_sb_w: f32, peek_t: f32) -> Rect {
 	pad: f32 = 10.0
-	top_y: f32 = (side == .Left) ? 48.0 : 12.0
+	top_y: f32 = !chrome_over_sidebar(side) ? 12.0 : chrome_mac() ? 48.0 : toolbar_row_height(toolbar_row_center_y()) + 6.0
 	h := max(180.0, height - top_y - pad)
 	if side == .Left {
 		x := pad - (1.0 - peek_t) * (full_sb_w + pad + 8.0)
@@ -2970,9 +2970,11 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Open_Onboarding, .Cmd_Welcome_Import, ""},
 	}
 	for act in actions {
+		if act.kind == .New_Browser && !HAS_BROWSER do continue
+		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
 		lbl := tr(app.locale, act.key)
 		if contains_ci(lbl, query) && n < len(out) {
-			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = act.sc}
+			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = key_label(act.sc)}
 			n += 1
 		}
 	}
@@ -2982,7 +2984,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
 		n += 1
 	}
-	if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
+	if lbl := "Read replies aloud"; HAS_VOICE && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
 	}
@@ -3609,6 +3611,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
 	for i in 0 ..< SETTINGS_TAB_COUNT {
+		if !settings_tab_here(i) do continue
 		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(i)) * 36, rail_w - 24, 32}
 	}
 
@@ -3627,9 +3630,15 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[3] = .Followup_Mode
 		sg.row_kinds[4] = .New_Chat_Perm
 		sg.row_kinds[5] = .Confirm_Close
-		sg.row_kinds[6] = .Share_Usage
-		sg.row_kinds[7] = .Open_At_Login
-		sg.row_count = 8
+		sg.row_count = 6
+		when HAS_CRASHES {
+			sg.row_kinds[sg.row_count] = .Share_Usage
+			sg.row_count += 1
+		}
+		when HAS_LOGIN_ITEMS {
+			sg.row_kinds[sg.row_count] = .Open_At_Login
+			sg.row_count += 1
+		}
 	case 1:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
@@ -3779,6 +3788,9 @@ app_frame :: proc "c" (
 	defer free_all(context.temp_allocator)
 	ca_marks_frame_begin() // ca_marks.odin
 	perf_frame_begin(events, event_count)
+	g_app.win_w = width
+	chrome_frame_begin() // window_chrome.odin
+	platform_keys_filter(events[:event_count]) // platform_keys.odin
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
@@ -3938,6 +3950,7 @@ app_frame :: proc "c" (
 			dl := Draw_List{quads = out_quads, cap = max_quads}
 			diri_os_browser_hide_all() // a replay opens over the app, web pages included
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
+			chrome_draw(&dl, &th, width) // window_chrome.odin
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
@@ -3968,11 +3981,11 @@ app_frame :: proc "c" (
 	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
-	hdr_cy := diri_os_titlebar_center_y()
+	hdr_cy := toolbar_row_center_y()
 	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
 	sb_toggle_r := Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	ws_btn_r := Rect{
-		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet.x + sheet.w - 38.0),
+		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
 		hdr_cy - 14.0,
 		28.0,
 		28.0,
@@ -4944,7 +4957,7 @@ app_frame :: proc "c" (
 				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				continue
 			}
-			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .B {
+			if HAS_BROWSER && (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .B {
 				for g_app.beh.overlay_count > 0 {
 					behavior_dismiss_top(&g_app.beh)
 				}
@@ -5619,8 +5632,8 @@ app_frame :: proc "c" (
 				continue
 			}
 
-			// Empty top titlebar strip inside left sidebar (beside macOS traffic lights!)
-			if g_app.sidebar_open && g_app.sidebar_side == .Left && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
+			// Empty top titlebar strip inside the sidebar (beside the window's buttons)
+			if g_app.sidebar_open && (g_app.sidebar_side == .Left || !chrome_mac()) && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
 				diri_os_begin_titlebar_drag()
 				continue
 			}
@@ -6042,7 +6055,7 @@ app_frame :: proc "c" (
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	ws_btn_r = Rect{
-		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet.x + sheet.w - 38.0),
+		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
 		hdr_cy - 14.0,
 		28.0,
 		28.0,
@@ -6369,7 +6382,7 @@ app_frame :: proc "c" (
 
 	perf_lap(.Sidebar)
 	// ── 2. Inset Floating Translucent Workspace Sheet (`level 1`, `14pt`) ────
-	draw_surface(&dl, sheet, 1, 14.0, &th, 0)
+	draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 	{
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
@@ -6613,14 +6626,14 @@ app_frame :: proc "c" (
 				for pi in 0 ..< sp.pane_count {
 					if pi == sp.focused do continue
 					dl.clip = g_app.split_vis.pane_rects[pi]
-					draw_rect(&dl, sheet, veil, 14.0)
+					draw_rect(&dl, sheet_drawn_rect(sheet, width, height), veil, 14.0)
 				}
 				dl.clip = clip_old
 			}
 		}
 		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
-				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet.x + sheet.w - 14.0, hdr_cy, 0)
+				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet_header_right(sheet, width) - 14.0, hdr_cy, 0)
 			}
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
@@ -7252,6 +7265,7 @@ app_frame :: proc "c" (
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
+				if nr.w == 0 do continue
 				sel := (ni == g_app.settings_tab)
 				if sel {
 					draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
@@ -7333,7 +7347,7 @@ app_frame :: proc "c" (
 				for sc_item in shortcuts {
 					rr := Rect{px, ry, pw, 30}
 					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 120), 13.0, th.text_secondary, .Regular)
-					draw_text_right(&dl, sc_item.k, rr, 0, 12.5, th.text_muted, .Regular)
+					draw_text_right(&dl, key_label(sc_item.k), rr, 0, 12.5, th.text_muted, .Regular)
 					ry += 30
 				}
 			} else {
@@ -7566,6 +7580,7 @@ app_frame :: proc "c" (
 		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
 	}
 
+	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
@@ -8248,7 +8263,7 @@ test_sidebar_left_right_resize_and_peek :: proc(t: ^testing.T) {
 
 	c := compute_shell_layout(1080, 720, .Left, 244.0, 0.0)
 	testing.expect_value(t, c.sidebar_clip_r.w, f32(0))
-	testing.expect_value(t, c.sheet_r.w, f32(1080 - SHELL_INSET * 2))
+	testing.expect_value(t, c.sheet_r.w, 1080 - shell_inset() * 2)
 
 	pk := compute_peek_card_rect(1080, 720, .Left, 244.0, 1.0)
 	testing.expect_value(t, pk.x, f32(10.0))

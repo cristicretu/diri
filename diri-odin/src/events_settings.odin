@@ -537,6 +537,7 @@ events_view_handle_click :: proc(
 		ev_ui.menu.target = -1
 		// Integrations first; the generic kinds under a quiet separator.
 		for k in Event_Source_Kind {
+			if k == .Slack && !HAS_SLACK do continue
 			ev_ui.menu.items[ev_ui.menu.count] = Events_Menu_Item{action = .Add_Preset, arg = int(k), sep_before = k == .Webhook}
 			ev_ui.menu.count += 1
 		}

@@ -711,6 +711,11 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
             break;
         }
+        case 88: { // Windows' close button: ten pixels corner to corner, one pixel thick
+            static const char *const p[] = { "M1 1 23 23M23 1 1 23" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 2.2);
+            break;
+        }
         default: { // 39: BarChart01 (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M18 20V10m-6 10V4M6 20v-6" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);

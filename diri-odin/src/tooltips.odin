@@ -112,7 +112,7 @@ tip :: proc(r: Rect, label: string, shortcut := "", key := 0, blocked := false) 
 	g_tip.cand_id = tip_hash(label, key)
 	g_tip.cand_r = r
 	g_tip.cand_lbl = label
-	g_tip.cand_sc = shortcut
+	g_tip.cand_sc = key_label(shortcut)
 }
 
 // Same, for a control that already computed its own hover (with its own blocking rules).
@@ -121,7 +121,7 @@ tip_hov :: proc(hov: bool, r: Rect, label: string, shortcut := "", key := 0) {
 	g_tip.cand_id = tip_hash(label, key)
 	g_tip.cand_r = r
 	g_tip.cand_lbl = label
-	g_tip.cand_sc = shortcut
+	g_tip.cand_sc = key_label(shortcut)
 }
 
 // Runs the timing machine. `pressed` = the mouse button is down. Returns true while animating.
