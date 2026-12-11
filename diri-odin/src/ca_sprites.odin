@@ -135,6 +135,9 @@ test_ca_sprites_host_or_draw :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	g_ca_marks_force = true
 	defer g_ca_marks_force = false
+	// Moving marks, also on a Mac with Reduce Motion on (CI's are).
+	g_marks_still, g_marks_still_fixed = false, true
+	defer g_marks_still, g_marks_still_fixed = false, false
 	quads: [16]Quad
 	dl := Draw_List{quads = raw_data(quads[:]), cap = 16}
 	dot :: proc(dl: ^Draw_List) {

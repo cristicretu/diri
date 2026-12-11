@@ -185,7 +185,7 @@ test_going_back_waits_for_the_script :: proc(t: ^testing.T) {
 	saved, quit := g_go_back, g_go_back_no_quit
 	g_go_back = {}
 	g_go_back_no_quit = true
-	dir := fmt.tprintf("/private/tmp/gbt-%d", os.get_pid())
+	dir := fmt.tprintf("%s/gbt-%d", ODIN_OS == .Darwin ? "/private/tmp" : "/tmp", os.get_pid())
 	defer {
 		delete(g_go_back.bundle)
 		delete(g_go_back.dir)

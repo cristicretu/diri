@@ -150,6 +150,9 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	g_ca_marks_force = true
 	g_ca_marks_test_view = true
+	// Moving marks, also on a Mac with Reduce Motion on (CI's are).
+	g_marks_still, g_marks_still_fixed = false, true
+	defer g_marks_still, g_marks_still_fixed = false, false
 	diri_os_marks_test_attach(SPIN_W, SPIN_H)
 	defer {
 		g_ca_marks_force = false
@@ -234,6 +237,9 @@ test_ca_marks_png_scrolled_right_sidebar :: proc(t: ^testing.T) {
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	g_ca_marks_force = true
 	g_ca_marks_test_view = true
+	// Moving marks, also on a Mac with Reduce Motion on (CI's are).
+	g_marks_still, g_marks_still_fixed = false, true
+	defer g_marks_still, g_marks_still_fixed = false, false
 	diri_os_marks_test_attach(SPIN_W, SPIN_H)
 	defer {
 		g_ca_marks_force = false

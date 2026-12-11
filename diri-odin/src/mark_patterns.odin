@@ -35,6 +35,7 @@ Mark_Keys :: [9][MARK_STEPS + 1]f32
 
 g_mark_pattern: Mark_Pattern // the person's pick; saved with the other settings
 g_marks_still: bool // Reduce Motion: marks hold one frame of their pattern
+g_marks_still_fixed: bool // tests: g_marks_still stays as the test set it, whatever the Mac's setting
 
 // Seconds per cycle at speed 1.
 MARK_PERIOD := [Mark_Pattern]f64 {
