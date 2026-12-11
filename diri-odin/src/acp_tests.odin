@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -439,4 +440,28 @@ test_acp_agent_model :: proc(t: ^testing.T) {
 	th = &d.state.threads[0]
 	testing.expect(t, strings.has_prefix(th.last_error, "OpenCode can't use broken/one"), th.last_error)
 	testing.expect(t, !strings.contains(acp_test_read(log), `"session/prompt"`))
+}
+
+// The agent's available_commands_update (sent before the prompt) is the folder's "/" list, and a
+// "/review main" prompt reaches the agent as typed.
+@(test)
+test_acp_available_commands :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := acp_test_setup("cmds")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	d: Daemon
+	acp_test_daemon(&d, "acp:opencode")
+	defer acp_test_cleanup(&d)
+	delete(d.state.threads[0].cwd)
+	d.state.threads[0].cwd = strings.clone(dir)
+	acp_test_turn(t, &d, "/review main")
+	testing.expect(t, acp_test_pump(&d, nil), "turn finishes")
+	testing.expect_value(t, d.state.threads[0].messages[1].text, "/review main")
+	testing.expect(t, strings.contains(acp_test_read(log), `"prompt":[{"type":"text","text":"/review main"}]`), "sent as typed")
+	sync.guard(&g_cmd_daemon.mu)
+	e := cmd_cache_find(&g_cmd_daemon, "acp:opencode", dir)
+	testing.expect(t, e != nil && e.from_agent && len(e.items) == 2, "list kept")
+	if e != nil && len(e.items) == 2 do testing.expect_value(t, e.items[1].hint, "<target>")
 }

@@ -22,6 +22,7 @@ import "core:unicode/utf8"
 // ═════════════════════════════════════════════════════════════════════════════
 
 MAX_MENTION_CANDIDATES :: 12
+MENTION_POPUP_MAX      :: 64 // rows the popup can hold: agents and files use the first 12, commands all
 
 Parsed_Mention :: struct {
 	start:     int,        // Byte offset of '@' in source string
@@ -39,14 +40,15 @@ Mention_Text_Run :: struct {
 
 Mention_Candidate :: struct {
 	model:            Model_Spec,
-	handle_buf:       [48]u8,
+	handle_buf:       [64]u8,
 	handle_len:       int,
-	subtitle_buf:     [64]u8,
+	subtitle_buf:     [128]u8,
 	subtitle_len:     int,
 	provider_buf:     [16]u8,
 	provider_len:     int,
 	score:            int,
 	is_file:          bool, // a project file (path in path_buf) rather than an agent
+	is_command:       bool, // an agent's command or skill: "/name" in handle_buf (slash_menu.odin)
 	path_buf:         [240]u8,
 	path_len:         int,
 }
@@ -57,12 +59,12 @@ Mention_Popup_State :: struct {
 	trigger_end:     int,
 	query_buf:       [64]u8,
 	query_len:       int,
-	candidates:      [MAX_MENTION_CANDIDATES]Mention_Candidate,
+	candidates:      [MENTION_POPUP_MAX]Mention_Candidate,
 	candidate_count: int,
 	selected:        int,
 	hover:           Fluid_Hover,
 	open_sp:         Spring,
-	item_rects:      [MAX_MENTION_CANDIDATES]Rect,
+	item_rects:      [MENTION_POPUP_MAX]Rect,
 	popup_rect:      Rect,
 }
 
@@ -603,13 +605,14 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 }
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {
+	if slash_popup_sync(st, text, cursor_byte) do return // "/" at the start: the agent's commands (slash_menu.odin)
 	q, trig, active := mention_query_at_cursor(text, cursor_byte)
 	if !active {
 		mention_popup_close(st)
 		return
 	}
-	cnt := mention_build_candidates(q, st.candidates[:])
-	cnt = mention_add_file_candidates(q, mention_project_root(), st.candidates[:], cnt) // mention_picker.odin
+	cnt := mention_build_candidates(q, st.candidates[:MAX_MENTION_CANDIDATES])
+	cnt = mention_add_file_candidates(q, mention_project_root(), st.candidates[:MAX_MENTION_CANDIDATES], cnt) // mention_picker.odin
 	if cnt == 0 {
 		mention_popup_close(st)
 		return
@@ -656,6 +659,7 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	idx := candidate_idx >= 0 ? candidate_idx : st.selected
 	if idx < 0 || idx >= st.candidate_count do return false
 
+	if st.candidates[idx].is_command do return slash_apply_completion(f, st, idx) // slash_menu.odin
 	handle := mention_candidate_handle(&st.candidates[idx])
 	if st.candidates[idx].is_file {
 		handle = mention_candidate_file_handle(&st.candidates[idx])
