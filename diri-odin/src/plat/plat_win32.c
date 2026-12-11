@@ -194,7 +194,11 @@ static void drop_at(POINTL p, int32_t kind, int32_t count) {
     e->key = count;
 }
 static FORMATETC g_hdrop = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-static HRESULT STDMETHODCALLTYPE dt_query(IDropTarget *t, REFIID id, void **p) { (void)id; *p = t; return S_OK; }
+static HRESULT STDMETHODCALLTYPE dt_query(IDropTarget *t, REFIID id, void **p) {
+    bool ok = IsEqualGUID(id, &IID_IUnknown) || IsEqualGUID(id, &IID_IDropTarget);
+    *p = ok ? t : NULL;
+    return ok ? S_OK : E_NOINTERFACE;
+}
 static ULONG STDMETHODCALLTYPE dt_ref(IDropTarget *t) { (void)t; return 1; }
 static HRESULT STDMETHODCALLTYPE dt_over(IDropTarget *t, DWORD keys, POINTL p, DWORD *effect) {
     (void)t; (void)keys;
