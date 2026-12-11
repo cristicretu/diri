@@ -39,7 +39,7 @@ final class AppModel {
     }
     /// Notes are kept on this phone and matched with the Mac's.
     let notes: NoteStore
-    let icons = ProjectIcons()
+    let icons: ProjectIcons
     /// `-session <id>`, the companion to `-endpoint`: opens straight into one
     /// session so the detail screen can be driven without a human tapping.
     let initialSessionID: String? = {
@@ -51,10 +51,15 @@ final class AppModel {
     var banner: String?
 
     private let store: SecretStore
+    /// Tests put a stub `URLProtocol` here; nil is the real network.
+    private let transport: URLSessionConfiguration?
     /// False for a `-endpoint` launch: a seeded gateway is not written back.
     private var persists = true
     private var clients: [String: DiriClient] = [:]
     private var probeClients: [String: DiriClient] = [:]
+    /// The endpoint each client was made for: a gateway whose address and
+    /// token are unchanged keeps its clients, and its answers in flight.
+    private var clientEndpoints: [String: DiriClient.Endpoint] = [:]
     private var payloads: [String: DiriClient.SessionsResponse] = [:]
     private var sessionOwner: [String: String] = [:]
     private var eventTasks: [String: Task<Void, Never>] = [:]
@@ -63,8 +68,17 @@ final class AppModel {
     /// Something changed while a fetch was under way: its answer may be older.
     private var stale: Set<String> = []
     /// Gateways whose open stream brings every change as a whole row, so the
-    /// regular check does not download a long list again and again.
+    /// regular check does not download a long list again and again. Only
+    /// after a list fetched *since the stream said "ready"*: otherwise
+    /// whatever changed between the last list and the stream is never seen.
     private var following: Set<String> = []
+    /// Streams that said "ready" and wait for a list fetched after that.
+    private var awaitingList: Set<String> = []
+    /// When each gateway stopped answering. Its last list stays a while, so
+    /// one missed probe on a weak network does not empty the sidebar.
+    private var lostSince: [String: ContinuousClock.Instant] = [:]
+    /// Probes or fetches that failed in a row; the next look comes sooner.
+    private var failures = 0
     private var probing = false
     private var probeQueued = false
     private var active = true
@@ -73,20 +87,38 @@ final class AppModel {
     /// How often gateways are re-probed and lists refetched when the event
     /// streams are quiet. The streams are the fast path; this exists so a
     /// silently dropped connection — or a host coming back — is noticed.
-    private let backstopInterval: Duration = .seconds(15)
-    private let probeTimeout: Duration = .seconds(3)
+    var backstopInterval: Duration = .seconds(15)
+    var probeTimeout: Duration = .seconds(3)
+    /// After a failure the next look is this soon, then twice as late each
+    /// time, up to `backstopInterval`.
+    var firstRetry: Duration = .seconds(1)
+    /// How long an unreachable gateway's sessions are still listed.
+    var keepUnreachable: Duration = .seconds(60)
+    /// How long a dropped event stream waits before it is opened again.
+    var streamRetry: Duration = .seconds(2)
 
-    init(store: SecretStore = KeychainSecretStore()) {
+    init(store: SecretStore = KeychainSecretStore(), transport: URLSessionConfiguration? = nil) {
         self.store = store
+        self.transport = transport
+        icons = transport == nil ? ProjectIcons() : ProjectIcons(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("project-icons-\(UUID().uuidString)", isDirectory: true))
         // `-endpoint <enrolment url>` seeds one gateway without going through
         // the keychain, which is how the simulator gets pointed at a real host.
+        // Each `-endpoint` is one more Mac, for tests of several at once.
         var isSeeded = false
-        if let index = CommandLine.arguments.firstIndex(of: "-endpoint"),
-           index + 1 < CommandLine.arguments.count,
-           let seeded = DiriClient.Endpoint(enrolmentURL: CommandLine.arguments[index + 1])
-        {
+        let arguments = CommandLine.arguments
+        let seeded = arguments.indices.dropLast().filter { arguments[$0] == "-endpoint" }
+            .compactMap { DiriClient.Endpoint(enrolmentURL: arguments[$0 + 1]) }
+        if transport != nil {
+            // A test's model: only what the test gives it.
             isSeeded = true
-            gateways = [Gateway(id: "endpoint", name: Gateway.provisionalName(for: seeded), endpoint: seeded)]
+            persists = false
+            gateways = GatewayStore.load(from: store)
+        } else if !seeded.isEmpty {
+            isSeeded = true
+            gateways = seeded.enumerated().map { index, endpoint in
+                Gateway(id: index == 0 ? "endpoint" : "endpoint-\(index + 1)", name: Gateway.provisionalName(for: endpoint), endpoint: endpoint)
+            }
             persists = false
         } else if CommandLine.arguments.contains("-unpaired") {
             // The first screen, for tests: nothing is read or saved.
@@ -96,8 +128,10 @@ final class AppModel {
             gateways = GatewayStore.load(from: store)
         }
         // A seeded launch never touches the person's own notes.
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
+        let folder = transport != nil
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString)", isDirectory: true)
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
         if CommandLine.arguments.contains("-forgetNotes"), isSeeded { try? FileManager.default.removeItem(at: folder) }
         notes = NoteStore(directory: folder)
         notes.reach = { [weak self] id in
@@ -155,20 +189,28 @@ final class AppModel {
 
     // MARK: - Lifecycle
 
+    /// The list of gateways changed. A gateway still there keeps its last
+    /// list and, when its address and token are the same, its clients: an
+    /// answer on its way is not thrown away.
     private func restart() {
-        eventTasks.values.forEach { $0.cancel() }
-        eventTasks = [:]
-        following = []
-        pollTask?.cancel()
-        pollTask = nil
-        clients = [:]
-        probeClients = [:]
-        payloads = [:]
+        let kept = Set(gateways.map(\.id))
+        for (id, task) in eventTasks where clientEndpoints[id] != gateways.first(where: { $0.id == id })?.endpoint {
+            task.cancel()
+            eventTasks[id] = nil
+            following.remove(id)
+            awaitingList.remove(id)
+        }
+        payloads = payloads.filter { kept.contains($0.key) }
+        outcomes = outcomes.filter { kept.contains($0.key) }
+        lostSince = lostSince.filter { kept.contains($0.key) }
         features = [:] // the Mac may have been updated
-        outcomes = [:]
-        liveGatewayID = nil
+        if !kept.contains(liveGatewayID ?? "") { liveGatewayID = nil }
 
         guard !gateways.isEmpty else {
+            stopWatching()
+            clients = [:]
+            probeClients = [:]
+            clientEndpoints = [:]
             connection = .unconfigured
             sessions = []
             projectOrder = []
@@ -182,41 +224,78 @@ final class AppModel {
             return
         }
 
+        var nextClients: [String: DiriClient] = [:], nextProbes: [String: DiriClient] = [:]
         for gateway in gateways {
-            clients[gateway.id] = DiriClient(endpoint: gateway.endpoint)
-            probeClients[gateway.id] = DiriClient(
-                endpoint: gateway.endpoint, configuration: DiriClient.probeConfiguration()
+            if clientEndpoints[gateway.id] == gateway.endpoint, let client = clients[gateway.id], let probe = probeClients[gateway.id] {
+                nextClients[gateway.id] = client
+                nextProbes[gateway.id] = probe
+                continue
+            }
+            nextClients[gateway.id] = DiriClient(endpoint: gateway.endpoint, configuration: transport.map(Self.copy))
+            nextProbes[gateway.id] = DiriClient(
+                endpoint: gateway.endpoint, configuration: transport.map(Self.copy) ?? DiriClient.probeConfiguration()
             )
         }
-        connection = .connecting
+        clients = nextClients
+        probeClients = nextProbes
+        clientEndpoints = Dictionary(uniqueKeysWithValues: gateways.map { ($0.id, $0.endpoint) })
+        if payloads.isEmpty { connection = .connecting }
+        rebuild()
         guard active else { return }
-
+        failures = 0
         Task { await reprobe() }
-        let backstop = backstopInterval
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: backstop)
-                guard let self, !Task.isCancelled else { return }
-                await self.reprobe()
-            }
+    }
+
+    private static func copy(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+        configuration.copy() as? URLSessionConfiguration ?? configuration
+    }
+
+    /// Coming back keeps the lists on screen and looks again at once;
+    /// leaving stops every stream, retry and check until then.
+    func setActive(_ active: Bool) {
+        guard active != self.active else { return }
+        self.active = active
+        if active {
+            features = [:] // the Mac may have been updated meanwhile
+            failures = 0
+            Task { await reprobe() }
+        } else {
+            notes.flushAll()
+            stopWatching()
         }
     }
 
-    func setActive(_ active: Bool) {
-        self.active = active
-        if active {
-            restart()
-        } else {
-            notes.flushAll()
-            eventTasks.values.forEach { $0.cancel() }
-            eventTasks = [:]
-            pollTask?.cancel()
+    private func stopWatching() {
+        eventTasks.values.forEach { $0.cancel() }
+        eventTasks = [:]
+        following = []
+        awaitingList = []
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// The next check: soon after a failure, later each time it fails again,
+    /// at the backstop when all is well. Nothing while in the background.
+    private func scheduleCheck() {
+        pollTask?.cancel()
+        pollTask = nil
+        guard active, !gateways.isEmpty else { return }
+        let delay = failures == 0 ? backstopInterval : min(backstopInterval, firstRetry * (1 << min(failures - 1, 10)))
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.reprobe()
         }
+    }
+
+    private func failed() {
+        failures += 1
+        scheduleCheck()
     }
 
     /// Probes every gateway, picks the live one, and refetches what is reachable.
     func reprobe() async {
-        guard !gateways.isEmpty else { return }
+        guard !gateways.isEmpty, active else { return }
         if probing { probeQueued = true; return }
         probing = true
         defer { probing = false }
@@ -237,8 +316,11 @@ final class AppModel {
             }
             guard list == gateways else { continue }
             apply(results)
-            await refreshAll()
+            let fetched = await refreshAll() // a failed fetch counts itself
+            let answered = results.values.allSatisfy { if case .unreachable = $0 { false } else { true } }
+            if !answered { failures += 1 } else if fetched { failures = 0 }
         } while probeQueued
+        scheduleCheck()
     }
 
     private func apply(_ results: [String: GatewayProbe.Outcome]) {
@@ -274,13 +356,21 @@ final class AppModel {
         }
         if previousLive != liveGatewayID { Task { await loadAgents() } }
 
+        let now = ContinuousClock.now
         for gateway in gateways {
             let reachable = results[gateway.id]?.isReachable == true
-            if reachable, eventTasks[gateway.id] == nil, active {
-                startEvents(for: gateway.id)
-            } else if !reachable {
-                eventTasks.removeValue(forKey: gateway.id)?.cancel()
-                following.remove(gateway.id)
+            if reachable {
+                lostSince[gateway.id] = nil
+                if eventTasks[gateway.id] == nil, active { startEvents(for: gateway.id) }
+                continue
+            }
+            eventTasks.removeValue(forKey: gateway.id)?.cancel()
+            following.remove(gateway.id)
+            awaitingList.remove(gateway.id)
+            let since = lostSince[gateway.id] ?? now
+            lostSince[gateway.id] = since
+            // A refused token ends the list at once; silence only after a while.
+            if results[gateway.id] == .unauthorized || now - since >= keepUnreachable {
                 payloads.removeValue(forKey: gateway.id)
             }
         }
@@ -289,24 +379,37 @@ final class AppModel {
 
     private func startEvents(for id: String) {
         guard let client = clients[id] else { return }
+        let retry = streamRetry, longest = backstopInterval
         eventTasks[id] = Task { [weak self] in
             // The stream ends whenever the network moves; re-subscribing in a
             // loop is what makes a tunnel change invisible to the user.
+            var wait = retry
             while !Task.isCancelled {
+                let opened = ContinuousClock.now
                 for await event in await client.events() {
                     if Task.isCancelled { return }
+                    // Whatever changed before the stream opened is only in a
+                    // list fetched after it did.
+                    if event.name == "ready" { self?.awaitList(id) }
                     if self?.take(event, from: id) != true { await self?.refresh(gateway: id) }
-                    if event.name == "ready" { self?.follow(id) }
                 }
                 self?.following.remove(id)
+                self?.awaitingList.remove(id)
                 if Task.isCancelled { return }
+                // A stream that keeps closing at once is not hammered.
+                wait = ContinuousClock.now - opened > .seconds(10) ? retry : min(wait * 2, longest)
                 // A dropped stream is the first sign a host went away: probe
-                // now rather than at the next backstop tick.
-                try? await Task.sleep(for: .seconds(2))
+                // soon rather than at the next backstop tick.
+                try? await Task.sleep(for: wait)
                 if Task.isCancelled { return }
                 await self?.reprobe()
             }
         }
+    }
+
+    private func awaitList(_ id: String) {
+        following.remove(id)
+        awaitingList.insert(id)
     }
 
     // MARK: - Reads
@@ -315,12 +418,14 @@ final class AppModel {
         await reprobe()
     }
 
-    private func refreshAll() async {
+    /// False when a list could not be fetched.
+    private func refreshAll() async -> Bool {
         let ids = gateways.map(\.id).filter {
             outcomes[$0]?.isReachable == true && (payloads[$0] == nil || !following.contains($0))
         }
-        await withTaskGroup(of: Void.self) { group in
+        return await withTaskGroup(of: Bool.self) { group in
             for id in ids { group.addTask { await self.refresh(gateway: id) } }
+            return await group.reduce(true) { $0 && $1 }
         }
     }
 
@@ -336,36 +441,46 @@ final class AppModel {
         return true
     }
 
-    private func follow(_ id: String) {
-        if payloads[id]?.sessions.contains(where: { $0.surface != nil }) == true { following.insert(id) }
-    }
-
-    private func refresh(gateway id: String) async {
-        guard !refreshing.contains(id) else { stale.insert(id); return }
+    /// True when a list arrived. A fetch already under way is asked to fetch
+    /// again instead; that is no news yet, so it is false too, and the one
+    /// under way reports its own failure.
+    @discardableResult
+    private func refresh(gateway id: String) async -> Bool {
+        guard !refreshing.contains(id) else { stale.insert(id); return false }
         refreshing.insert(id)
         defer { refreshing.remove(id) }
+        var fetched: Bool
         repeat {
             stale.remove(id)
-            await fetch(gateway: id)
-        } while stale.contains(id) && !Task.isCancelled
+            fetched = await fetch(gateway: id)
+        } while fetched && stale.contains(id) && !Task.isCancelled
+        return fetched
     }
 
-    private func fetch(gateway id: String) async {
-        guard let client = clients[id] else { return }
+    private func fetch(gateway id: String) async -> Bool {
+        guard let client = clients[id] else { return false }
+        let afterReady = awaitingList.contains(id)
         do {
             let payload = try await client.sessions()
-            guard clients[id] === client, !Task.isCancelled else { return }
+            // A newer client for this gateway asks again itself.
+            guard clients[id] === client else { return true }
             payloads[id] = payload
+            if afterReady, awaitingList.remove(id) != nil, payload.sessions.contains(where: { $0.surface != nil }) {
+                following.insert(id)
+            }
         } catch DiriClient.Failure.unauthorized {
-            guard clients[id] === client else { return }
+            guard clients[id] === client else { return true }
             outcomes[id] = .unauthorized
             payloads.removeValue(forKey: id)
         } catch {
-            guard clients[id] === client, !Task.isCancelled else { return }
-            // Keep the last list; the next probe decides whether to fail over.
-            return
+            guard clients[id] === client else { return true }
+            // Keep the last list, and look again soon rather than at the
+            // next backstop.
+            if active { failed() }
+            return false
         }
         rebuild()
+        return true
     }
 
     private func rebuild() {

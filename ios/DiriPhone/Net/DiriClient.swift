@@ -181,6 +181,25 @@ actor DiriClient {
         /// behind it, which then orders the way the Mac would by default.
         var sidebar: SidebarLayout?
 
+        init(host: String, sessions: [SessionRecord], projects: [Project]? = nil, sidebar: SidebarLayout? = nil) {
+            self.host = host
+            self.sessions = sessions
+            self.projects = projects
+            self.sidebar = sidebar
+        }
+
+        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar }
+
+        /// A row this build cannot read is left out, not the whole list: one
+        /// odd session from a newer Mac must not empty the sidebar.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+            sessions = try container.decode([Lossy<SessionRecord>].self, forKey: .sessions).compactMap(\.value)
+            projects = try container.decodeIfPresent([Lossy<Project>].self, forKey: .projects)?.compactMap(\.value)
+            sidebar = try? container.decodeIfPresent(SidebarLayout.self, forKey: .sidebar)
+        }
+
         /// This list with one event's row changed, added or removed; nil when
         /// the event does not carry everything the list would.
         func applying(_ event: ServerEvent) -> SessionsResponse? {
@@ -465,6 +484,15 @@ actor DiriClient {
 
     func escape(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
+    }
+}
+
+/// One element of a list, or nil when it does not decode.
+struct Lossy<Value: Decodable>: Decodable {
+    var value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
     }
 }
 

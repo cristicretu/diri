@@ -108,7 +108,9 @@ enum ProjectStyles {
     ]
 }
 
-/// Projects' own icons, fetched once and kept.
+/// Projects' own icons, fetched once and kept. A fetch that fails on the
+/// way (a dropped link, a Mac that is busy) is tried again; only "this
+/// project has no icon" is remembered.
 @MainActor
 @Observable
 final class ProjectIcons {
@@ -116,33 +118,57 @@ final class ProjectIcons {
     /// The picture each image came from, and what was asked for already.
     @ObservationIgnored private var stamps: [String: String] = [:]
     @ObservationIgnored private var asked: Set<String> = []
-    @ObservationIgnored private let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("project-icons", isDirectory: true)
+    @ObservationIgnored private let directory: URL
+    /// The first wait after a failed fetch; it doubles for each of the few
+    /// tries that follow.
+    @ObservationIgnored var retryAfter: Duration = .seconds(1)
+    @ObservationIgnored var tries = 5
+
+    init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("project-icons", isDirectory: true)) {
+        self.directory = directory
+    }
 
     /// The icon if it is here; otherwise it is fetched, and showing it later
     /// is up to whoever follows `images`.
     func image(_ project: Project, from client: DiriClient?) -> UIImage? {
         guard let stamp = project.icon else { return nil }
         let key = "\(project.gateway ?? "") \(project.id)"
-        if stamps[key] != stamp, asked.insert("\(key) \(stamp)").inserted {
+        // No client yet is no answer: ask once there is one.
+        if stamps[key] != stamp, let client, asked.insert("\(key) \(stamp)").inserted {
             Task { await load(project.id, key: key, stamp: stamp, client) }
         }
         return images[key]
     }
 
-    private func load(_ project: String, key: String, stamp: String, _ client: DiriClient?) async {
+    private func load(_ project: String, key: String, stamp: String, _ client: DiriClient) async {
         let name = (key + stamp).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let file = directory.appendingPathComponent(String(name.suffix(200)))
         // "0" is a project the Mac has not looked into yet.
         var data = stamp == "0" ? nil : try? Data(contentsOf: file)
-        if data == nil {
-            data = try? await client?.projectIcon(project)
+        var wait = retryAfter
+        for attempt in 1 ... max(tries, 1) where data == nil {
+            do {
+                data = try await client.projectIcon(project)
+            } catch let DiriClient.Failure.http(code, _) where (400 ..< 500).contains(code) {
+                return // It has none, or it is not this Mac's: asking again changes nothing.
+            } catch {
+                guard attempt < tries, !Task.isCancelled else { break }
+                try? await Task.sleep(for: wait)
+                wait = wait * 2
+                continue
+            }
             if let data, stamp != "0" {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? data.write(to: file, options: .atomic)
             }
         }
-        guard let data, let image = UIImage(data: data) else { return }
+        guard let data else {
+            // Still nothing: the next look at the project asks again.
+            asked.remove("\(key) \(stamp)")
+            return
+        }
+        guard let image = UIImage(data: data) else { return }
         stamps[key] = stamp
         images[key] = image
     }

@@ -11,7 +11,21 @@ app's fallbacks can be looked at too. Point a simulator at it with
         -endpoint 'http://127.0.0.1:7391/?token=fixture'
 
 `POST /fixture/reset` puts everything back; `POST /fixture/down {"seconds": n}`
-makes every request hang up for a while, like a train tunnel.
+makes every request hang up for a while, like a train tunnel. To misbehave on
+purpose, for the app's reliability tests:
+
+    /fixture/fail  {"path": "/api/sessions", "times": 2, "status": 503}
+                   the next requests to a path fail; status 0 hangs up
+    /fixture/slow  {"path": "/api/project/icon", "seconds": 3, "times": 1}
+                   the next requests to a path answer late
+    /fixture/drop-streams     every open event stream ends, as in a restart
+    /fixture/quiet {"id": "s_receipts", "title": "…"}
+                   a session changes and no event says so (a lost event)
+    /fixture/many  {"count": 400}   that many more sessions
+    GET /fixture/log          how many requests each path answered with 200
+
+`--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
+own and one project named the same as the first Mac's.
 """
 
 import argparse
@@ -167,10 +181,12 @@ def long_chat(turns=180):
     return log
 
 
-def build_state(settled=0):
+def build_state(settled=0, laptop=False):
+    if laptop:
+        return laptop_state()
     t = now()
     projects = [
-        {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront", "icon": "18f3a"},
+        {"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront", "icon": "%x" % time.time_ns()},  # new each reset: no cached picture,
         {"id": "p_tide", "name": "tidepool", "root": "/Users/sam/code/tidepool",
          "style": {"icon": "anchor", "color": "teal"}},
         {"id": "p_site", "name": "field-notes", "root": "/Users/sam/code/field-notes"},
@@ -292,6 +308,23 @@ def build_state(settled=0):
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
 
 
+def laptop_state():
+    """The second Mac: few sessions, one project with the first Mac's name and id."""
+    t = now()
+    projects = [{"id": "p_store", "name": "storefront", "root": "/Users/sam/code/storefront"},
+                {"id": "p_lab", "name": "lab", "root": "/Users/sam/lab"}]
+    def session(sid, project, title, age):
+        root = next(p["root"] for p in projects if p["id"] == project)
+        return {"id": sid, "kind": {"claudeCode": {}}, "cwd": root, "projectID": project, "title": title,
+                "status": {"idle": {}}, "createdAt": t - 500 * MINUTE, "updatedAt": t - age * MINUTE,
+                "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}}
+    sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
+                session("l_store", "p_store", "Try checkout on Safari", 12)]
+    messages = {s["id"]: [] for s in sessions}
+    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+            "notes": {}, "takesNotes": True}
+
+
 def icon_png(side=64):
     """A shopfront: an orange square with a striped awning."""
     def pixel(x, y):
@@ -330,12 +363,21 @@ NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes
 class Fixture:
     settled = 0
 
-    def __init__(self, today):
+    def __init__(self, today, laptop=False):
         self.today = today
+        self.laptop = laptop
         self.lock = threading.RLock()
         self.listeners = []
         self.down_until = 0
-        self.state = build_state(Fixture.settled)
+        self.rules = {}  # path -> list of ("fail", status) / ("slow", seconds), used up in order
+        self.served = {}  # path -> requests answered with 200
+        self.streams = 0  # bumped to end every open event stream
+        self.state = build_state(Fixture.settled, laptop)
+
+    def rule(self, path):
+        with self.lock:
+            queue_ = self.rules.get(path)
+            return queue_.pop(0) if queue_ else None
 
     def session(self, sid):
         return next((s for s in self.state["sessions"] if s["id"] == sid), None)
@@ -373,7 +415,7 @@ class Fixture:
         """Odin sends the whole row with an event; 1.0 only says which one."""
         s = self.session(sid)
         if self.today:
-            return self.row(sid)
+            return self.publish("updated", {})
         if s is None:
             return self.publish("session.removed", {"seq": 1, "params": {"sessionID": sid}})
         return self.publish("session.updated", {"seq": 1, "params": {"session": self.public(s)}})
@@ -499,12 +541,13 @@ class Handler(BaseHTTPRequestHandler):
         q = queue.Queue()
         entry = (q, sid)
         self.fixture.listeners.append(entry)
+        generation = self.fixture.streams
         try:
             for name, data in events:
                 self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
             while True:
-                if time.time() < self.fixture.down_until:
+                if time.time() < self.fixture.down_until or self.fixture.streams != generation:
                     return
                 try:
                     name, data = q.get(timeout=1)
@@ -531,7 +574,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == "fixture":
             if parts[1] == "reset":
                 with f.lock:
-                    f.state = build_state(Fixture.settled)
+                    f.rules, f.served = {}, {}
+                    f.state = build_state(Fixture.settled, f.laptop)
                 f.publish("updated", {})
             elif parts[1] == "note":  # someone edits it on the Mac
                 with f.lock:
@@ -540,24 +584,61 @@ class Handler(BaseHTTPRequestHandler):
                 f.state["takesNotes"] = bool(body.get("on"))
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
+            elif parts[1] == "fail":
+                with f.lock:
+                    f.rules.setdefault(body["path"], []).extend([("fail", int(body.get("status", 503)))] * int(body.get("times", 1)))
+            elif parts[1] == "slow":
+                with f.lock:
+                    f.rules.setdefault(body["path"], []).extend([("slow", float(body.get("seconds", 3)))] * int(body.get("times", 1)))
+            elif parts[1] == "drop-streams":
+                f.streams += 1
+            elif parts[1] == "quiet":
+                with f.lock:
+                    f.session(body["id"])["title"] = body["title"]
+            elif parts[1] == "many":
+                with f.lock:
+                    t, base = now(), len(f.state["sessions"])
+                    for i in range(int(body.get("count", 100))):
+                        f.state["sessions"].append({
+                            "id": f"s_many_{base + i}", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/field-notes",
+                            "projectID": "p_site", "title": f"Batch job {i + 1}", "status": {"idle": {}},
+                            "createdAt": t - 900 * MINUTE, "updatedAt": t - (600 + i) * MINUTE, "lastSeenAt": t,
+                            "pinned": False, "surface": "chat"})
+                f.publish("sidebar", {})
             elif parts[1] == "long":  # a long chat, whole or paged like a real Mac
                 with f.lock:
                     f.add_long()
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
+            elif parts[1] == "log":
+                return self.reply(f.served)
             return self.reply({"ok": True})
         if time.time() < f.down_until:
             self.close_connection = True
             self.connection.close()
             return None
+        rule = f.rule(url.path)
+        if rule and rule[0] == "slow":
+            time.sleep(rule[1])
+        elif rule and rule[0] == "fail":
+            if rule[1] == 0:
+                self.close_connection = True
+                self.connection.close()
+                return None
+            return self.reply({"error": "the Mac is busy"}, rule[1])
         if self.headers.get("X-Diri-Token") != TOKEN:
             return self.reply({"error": "not paired"}, 401)
         with f.lock:
             handled = self.route(method, parts, query, body)
         if callable(handled):
+            with f.lock:
+                f.served[url.path] = f.served.get(url.path, 0) + 1
             return handled()
         value, status = handled if isinstance(handled, tuple) else (handled, 200)
+        if status == 200:
+            with f.lock:
+                f.served[url.path] = f.served.get(url.path, 0) + 1
         return self.reply(value, status)
 
     def route(self, method, parts, query, body):
@@ -566,10 +647,10 @@ class Handler(BaseHTTPRequestHandler):
         missing = ({"error": "no such endpoint"}, 404)
         match (method, parts):
             case ("GET", ["api", "health"]):
-                return {"ok": True, "host": "Studio", "daemon": "connected",
+                return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",
                         **({"app": "odin", "features": [x for x in FEATURES if x != "notes" or f.state["takesNotes"]]} if new else {})}
             case ("GET", ["api", "sessions"]):
-                return {"host": "Studio", "projects": f.state["projects"],
+                return {"host": "Laptop" if f.laptop else "Studio", "projects": f.state["projects"],
                         "sessions": [f.public(s) for s in f.state["sessions"] if new or not s.get("settled")],
                         "sidebar": {"projectOrder": [p["id"] for p in f.state["projects"]],
                                     "sessionOrder": [s["id"] for s in f.state["sessions"]],
@@ -773,10 +854,14 @@ def main():
     parser.add_argument("--port", type=int, default=7391)
     parser.add_argument("--settled", type=int, default=0, help="add this many settled 1.0 sessions")
     parser.add_argument("--today", action="store_true", help="only the routes a Diri 1.0 Mac has")
+    parser.add_argument("--also-port", type=int, help="serve a second Mac on this port")
     options = parser.parse_args()
     Fixture.settled = options.settled
     Handler.fixture = Fixture(options.today)
     ThreadingHTTPServer.daemon_threads = True
+    if options.also_port:
+        second = type("LaptopHandler", (Handler,), {"fixture": Fixture(options.today, laptop=True)})
+        threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", options.also_port), second).serve_forever, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", options.port), Handler).serve_forever()
 
 
