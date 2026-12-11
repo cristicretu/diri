@@ -442,6 +442,7 @@ bench_open :: proc(state_path, rounds_s: string) -> int {
 	if rounds_s == "warm" { // as width_warm.odin leaves things a moment after launch
 		t0 := time.tick_now()
 		n := 0
+		g_ww_glyphs = true
 		for &t in g_app.client.state.threads do for &m in t.messages do n += width_warm_text(m.text, m.from_user, size_metrics(g_app.size_tier).body_pt)
 		fmt.printf(`{{"case":"open","warmed_words":%d,"ms":%.0f}}` + "\n", n, time.duration_milliseconds(time.tick_since(t0)))
 	}

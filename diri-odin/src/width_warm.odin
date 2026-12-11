@@ -9,10 +9,12 @@ import "core:testing"
 // 15 ms for a typical chat, 120 ms for a long one, all inside the frame that should show it. The
 // widths are kept (platform_macos.m, g_width_cache), so here a low-priority thread measures the
 // words of chats that aren't open yet, newest text first seen first, and the result is saved to
-// ~/.diri-odin/text-widths (hashes and widths, no text) for the next launch.
+// ~/.diri-odin/text-widths (hashes and widths, no text) for the next launch. For the newest text of
+// a chat, what opening it shows, the words' glyphs are kept too (in memory only).
 
 WIDTH_WARM_GAP_SEC :: f32(1.0)
 WIDTH_WARM_CHAT_MAX :: 2 << 20 // bytes of one chat, newest messages first
+WIDTH_WARM_GLYPHS_MAX :: 48 << 10 // of those, how much also keeps its glyphs
 
 @(private = "file")
 Width_Warm_Msg :: struct {
@@ -32,6 +34,8 @@ Width_Warm :: struct {
 
 @(private = "file")
 g_ww: Width_Warm
+@(thread_local)
+g_ww_glyphs: bool // also keep the glyphs of what width_warm_text measures
 
 width_warm_load :: proc() {
 	g_ww.path = strings.clone_to_cstring(strings.concatenate({diri_data_dir(context.temp_allocator), "/text-widths"}, context.temp_allocator))
@@ -68,7 +72,10 @@ width_warm_tick :: proc(app: ^App_State) {
 width_warm_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	size := 0
 	for &m in g_ww.msgs {
+		size += len(m.text)
+		g_ww_glyphs = size <= WIDTH_WARM_GLYPHS_MAX
 		_ = width_warm_text(m.text, m.user, g_ww.body_pt)
 		delete(m.text)
 		free_all(context.temp_allocator)
@@ -83,6 +90,7 @@ width_warm_done :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	g_ww.in_flight = false
 	g_ww.next_sec = 0
+	diri_os_glyphs_ahead()
 	width_warm_tick(&g_app) // straight on to the next one, without drawing
 }
 
@@ -124,7 +132,7 @@ width_warm_text :: proc(text: string, user: bool, body_pt: f32) -> (added: int) 
 @(private = "file")
 width_warm_word :: proc(w: string, pt: f32, style: Font_Style) -> int {
 	if len(w) == 0 || style == .Mono do return 0 // code is fixed width
-	return diri_os_width_warm(raw_data(w), i32(len(w)), pt, i32(style)) ? 1 : 0
+	return diri_os_width_warm(raw_data(w), i32(len(w)), pt, i32(style), g_ww_glyphs) ? 1 : 0
 }
 
 @(private = "file")
@@ -146,10 +154,10 @@ test_width_warm_matches_measuring :: proc(t: ^testing.T) {
 	// The background width is the one drawing uses: a word measured by drawing it agrees.
 	for st in ([]Font_Style{.Regular, .Semibold, .Italic}) {
 		w := "zqxsame"
-		testing.expect(t, diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, i32(st)), "measured")
+		testing.expect(t, diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, i32(st), true), "measured")
 		warm := measure_text(w, 13.5, st)
 		drawn: f32
-		g: [32]Shaped_Glyph
+		g: [64]Shaped_Glyph
 		_ = diri_os_shape_text(raw_data(w), i32(len(w)), 13.5, i32(st), raw_data(g[:]), len(g), &drawn)
 		testing.expect_value(t, drawn, warm)
 	}
@@ -159,7 +167,7 @@ test_width_warm_matches_measuring :: proc(t: ^testing.T) {
 test_widths_survive_a_restart :: proc(t: ^testing.T) {
 	path := strings.clone_to_cstring(strings.concatenate({diri_data_dir(context.temp_allocator), "/text-widths-test"}, context.temp_allocator), context.temp_allocator)
 	w := "zqxkept"
-	_ = diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0)
+	_ = diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0, false)
 	testing.expect(t, diri_os_widths_save(path, 1), "saved")
 	testing.expect(t, diri_os_widths_load(path) > 0, "read back")
 	testing.expect(t, !diri_os_widths_save(path, 1000), "nothing much new: not written again")

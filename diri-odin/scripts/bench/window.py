@@ -15,7 +15,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--app", required=True); ap.add_argument("--work", required=True); ap.add_argument("--arena", required=True)
 ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); ap.add_argument("--at", default="200,120")
 ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
-ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20")
+ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20; or a path")
 ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
 a = ap.parse_args()
 a.app, a.arena, a.work = os.path.abspath(a.app), os.path.realpath(a.arena), os.path.realpath(a.work)
@@ -53,7 +53,7 @@ shutil.rmtree(a.work, ignore_errors=True)
 for d in (f"{home}/.claude", data, f"{a.work}/bin", f"{home}/tmp"): os.makedirs(d, mode=0o700)
 here = os.path.dirname(os.path.abspath(__file__))
 subprocess.run([sys.executable, f"{here}/make_states.py", f"{a.work}/states", a.arena], check=True, capture_output=True)
-shutil.copy(f"{a.work}/states/{a.state}.json", f"{data}/state.json")
+shutil.copy(a.state if "/" in a.state else f"{a.work}/states/{a.state}.json", f"{data}/state.json")
 json.dump({"x": X, "y": Y, "w": W, "h": H, "zoomed": False, "fullscreen": False}, open(f"{data}/window.json", "w"))
 json.dump({"hasCompletedOnboarding": True, "bypassPermissionsModeAccepted": True, "projects": {a.arena: {"hasTrustDialogAccepted": True}}}, open(f"{home}/.claude.json", "w"))
 os.symlink(os.path.realpath(shutil.which("claude")), f"{a.work}/bin/claude")
@@ -95,6 +95,10 @@ try:
         elif c == "scroll": app.do("combo 22 8"); time.sleep(0.3); app.do(f"scroll {mid} 60 240"); app.do(f"scroll {mid} -60 240")
         elif c == "long":
             for k in (22, 18, 22, 19, 22): app.do(f"combo {k} 8")
+        elif c == "tour":  # every chat once, scrolled both ways
+            for k in (18, 19, 20, 21, 23, 22) * 2:
+                app.do(f"combo {k} 8"); app.do(f"scroll {mid} 80 120"); app.do(f"scroll {mid} -80 120")
+            app.do(f"scroll 120 {H // 2} -40 120")
         elif c == "shot": app.do(f"shot {a.work}/shot.png")
         elif c == "new":
             for _ in range(5): app.do("combo 17 8"); app.do("combo 18 8", True)

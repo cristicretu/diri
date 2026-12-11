@@ -200,7 +200,8 @@ when ODIN_OS == .Darwin {
 		diri_os_begin_titlebar_drag    :: proc() ---
 		diri_os_set_after_first_frame_cb :: proc(cb: Void_Fn, ctx: rawptr) ---
 		diri_os_set_will_quit_fn :: proc(cb: Void_Fn) ---
-		diri_os_width_warm  :: proc(utf8: [^]u8, len: i32, size_pt: f32, style: i32) -> bool --- // width_warm.odin
+		diri_os_glyphs_ahead :: proc() --- // draws the glyphs width_warm found, between frames
+		diri_os_width_warm  :: proc(utf8: [^]u8, len: i32, size_pt: f32, style: i32, glyphs: bool) -> bool --- // width_warm.odin
 		diri_os_widths_load :: proc(path: cstring) -> i32 ---
 		diri_os_widths_save :: proc(path: cstring, min_new: i32) -> bool ---
 		diri_os_dispatch_async_bg      :: proc(bg_fn, main_done_fn: Void_Fn, ctx: rawptr) ---

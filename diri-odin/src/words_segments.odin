@@ -9,7 +9,8 @@ import "core:testing"
 // frame parsed, wrapped and drew all of it twice (its height, then its text) to show the last
 // screenful: 3.3 ms a frame at 89 KB. Text above the last paragraph no longer changes, so a long
 // reply is cut at blank lines where a new block starts, and each piece keeps its height. A piece
-// outside the visible area costs a hash instead of a layout.
+// outside the visible area costs a hash instead of a layout. Short replies are one piece: opening a
+// chat measures all of them and then draws the last few, not all of them again.
 
 WORDS_SEGMENT_MIN :: 2048 // shorter text is laid out whole, and no piece is shorter
 
@@ -19,7 +20,7 @@ Words_Seg_H :: struct {
 	h:   f32,
 }
 @(private = "file")
-WORDS_SEG_SLOTS :: 4096
+WORDS_SEG_SLOTS :: 16384 // 256 KB
 @(private = "file", thread_local)
 g_words_seg_h: []Words_Seg_H // thread_local: tests lay out text on several threads
 
@@ -93,13 +94,12 @@ words_layout_or_draw_metal :: proc(
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
 ) -> f32 {
-	if len(raw_src) < WORDS_SEGMENT_MIN * 2 do return words_layout_or_draw_whole(dl, raw_src, streaming, x, start_y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel)
 	_, _, _, _, selecting := words_selection_bounds(sel)
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
 	y := start_y
 	for pos := 0; pos < len(raw_src); {
-		end := pos + words_segment_end(raw_src[pos:])
+		end := len(raw_src) < WORDS_SEGMENT_MIN * 2 ? len(raw_src) : pos + words_segment_end(raw_src[pos:])
 		src := raw_src[pos:end]
 		first, last := pos == 0, end == len(raw_src)
 		pos = end
