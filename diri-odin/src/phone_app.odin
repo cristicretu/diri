@@ -30,7 +30,37 @@ phone_app_tick :: proc(app: ^App_State) {
 	}
 }
 
+// A note written on the phone. An open one follows its file by itself (note_editor_sync_disk).
+@(private = "file")
+phone_app_note :: proc(app: ^App_State, id: string, fresh: bool) {
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	if !note_doc_load(id, &doc, g_notes_closed.dir) || doc.id != id do return
+	idx := find_note_agent_by_id(app, id)
+	title := note_title_is_default(doc.title) ? NOTE_UNTITLED : doc.title
+	if idx < 0 {
+		if !fresh || note_doc_is_blank(&doc) do return
+		group := -1
+		for gi in 0 ..< app.group_count {
+			g := &app.groups[gi]
+			p := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
+			if len(p) > 0 && p == strings.trim_right(doc.project_path, "/") do group = gi
+		}
+		idx = create_note_session(app, group, id, title, false)
+		if idx < 0 do return
+	}
+	a := &app.agents[idx]
+	if a.note_slot < 0 do a.title_len = copy(a.title_buf[:], phone_clip(title, len(a.title_buf)))
+	a.sort_ts = max(a.sort_ts, doc.updated_at)
+	sbg_mark_dirty(app, true)
+}
+
 phone_app_apply :: proc(app: ^App_State, o: json.Object) {
+	action := json_obj_str(o, "action", "")
+	if action == "new_note" || action == "note" {
+		phone_app_note(app, json_obj_str(o, "id", ""), action == "new_note")
+		return
+	}
 	idx := -1
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 do idx = dterm_agent_index(app, dt)
 	else if id := json_obj_str(o, "id", ""); len(id) > 0 do idx = find_agent_idx_by_id(app, id)

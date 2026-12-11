@@ -31,6 +31,7 @@ Phone_Files :: struct {
 	hosts:    []Remote_Host_Entry,
 	notes:    []Phone_Note_Row,
 	d1:       D1_Rows, // sessions from Diri 1.0 (phone_d1.odin)
+	styles:   map[string]string, // project root -> the tile picked for it, as JSON (phone_icons.odin)
 }
 
 @(private = "file")
@@ -58,7 +59,7 @@ stat_stamp :: proc(path: string) -> (stamp: u64, mtime: i64) {
 files_stamp :: proc() -> u64 {
 	dir := phone_data_dir()
 	h := u64(1)
-	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed", "diri1_rows.json"}) {
+	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed", "diri1_rows.json", "project-style.json"}) {
 		s, _ := stat_stamp(fmt.tprintf("%s/%s", dir, name))
 		h = h * 1099511628211 ~ s
 	}
@@ -90,6 +91,7 @@ phone_files :: proc() -> ^Phone_Files {
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", dir), context.temp_allocator); err == nil do f.remotes = remote_parse_sessions(data, al)[:]
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/hosts.json", dir), context.temp_allocator); err == nil do f.hosts = remote_parse_hosts(data, al)[:]
 	read_notes(f, al)
+	f.styles = phone_styles_read(dir, al)
 	phone_d1_load(&f.d1, dir, al)
 	return f
 }
@@ -103,7 +105,7 @@ phone_files_reset :: proc() {
 	if g_files.loaded do mem.dynamic_arena_destroy(&g_files.arena)
 	g_files.loaded, g_files.stamp = false, 0
 	g_files.views, g_files.remotes, g_files.hosts, g_files.notes = nil, nil, nil, nil
-	g_files.d1 = {}
+	g_files.d1, g_files.styles = {}, nil
 }
 
 @(private = "file")
@@ -239,6 +241,9 @@ Phone_List :: struct {
 	al:       mem.Allocator,
 	only:     string, // build just this chat
 	have:     map[string]bool, // ids and conversations listed so far
+	ps:       strings.Builder, // the projects while they are listed; `projects` once closed
+	listed:   map[string]bool, // project ids in `ps`
+	unlisted: map[string]string, // rows' projects that are no Mac project: id -> host ("" = this Mac)
 }
 
 @(private = "file")
@@ -495,27 +500,83 @@ phone_activity :: proc(th: ^Store_Thread) -> string {
 list_main :: proc(d: ^Daemon, l: ^Phone_List) {
 	list_chats(d, l)
 	if len(l.only) > 0 do return
-	ps := strings.builder_make(l.al)
+	l.ps = strings.builder_make(l.al)
 	po := strings.builder_make(l.al)
-	strings.write_byte(&ps, '[')
+	strings.write_byte(&l.ps, '[')
 	strings.write_byte(&po, '[')
 	for &g, i in d.state.groups {
-		if i > 0 {
-			strings.write_byte(&ps, ',')
-			strings.write_byte(&po, ',')
-		}
+		if i > 0 do strings.write_byte(&po, ',')
 		id := phone_group_id(&g)
-		strings.write_string(&ps, `{"id":`)
-		phone_json_str(&ps, id)
-		kv_str(&ps, "name", g.name)
-		kv_str(&ps, "root", g.path)
-		strings.write_byte(&ps, '}')
+		phone_list_project(l, id, g.name, g.path)
 		phone_json_str(&po, id)
 	}
-	if len(d.state.groups) > 0 do strings.write_byte(&ps, ',')
-	strings.write_string(&ps, `{"id":"none","name":"No project","root":""}]`)
 	strings.write_byte(&po, ']')
-	l.projects, l.order = strings.to_string(ps), strings.to_string(po)
+	l.order = strings.to_string(po)
+}
+
+// One entry of the projects array, with its tile.
+phone_list_project :: proc(l: ^Phone_List, id, name, root: string, host := "") {
+	if l.listed == nil do l.listed = make(map[string]bool, 16, l.al)
+	if len(l.listed) > 0 do strings.write_byte(&l.ps, ',')
+	l.listed[strings.clone(id, l.al)] = true
+	strings.write_string(&l.ps, `{"id":`)
+	phone_json_str(&l.ps, id)
+	kv_str(&l.ps, "name", name)
+	kv_str(&l.ps, "root", root)
+	if len(host) > 0 do kv_str(&l.ps, "host", host)
+	else do phone_project_tile(&l.ps, l.files, root)
+	strings.write_byte(&l.ps, '}')
+}
+
+// A row's project. Terminals, notes, sessions on hosts and Diri 1.0's rows can sit in a folder that is
+// no project of the Mac's; the phone still needs its name, and its icon when it is on this Mac.
+phone_list_saw_project :: proc(l: ^Phone_List, project, host: string) {
+	if !strings.has_prefix(project, "/") || project in l.listed do return
+	if l.unlisted == nil do l.unlisted = make(map[string]string, 16, l.al)
+	if project in l.unlisted do return
+	l.unlisted[strings.clone(project, l.al)] = strings.clone(host, l.al)
+}
+
+// Closes the projects array: the rows' own folders, then "No project".
+phone_list_close_projects :: proc(l: ^Phone_List) {
+	extra := make([dynamic]string, 0, len(l.unlisted), context.temp_allocator)
+	for id in l.unlisted do if id not_in l.listed do append(&extra, id)
+	slice.sort(extra[:])
+	roots := make([dynamic]string, 0, len(extra), context.temp_allocator)
+	for id in extra {
+		host := l.unlisted[id]
+		phone_list_project(l, id, phone_path_base(id), id, host)
+		if len(host) == 0 do append(&roots, id)
+	}
+	phone_list_project(l, PHONE_NO_PROJECT, "No project", "")
+	strings.write_byte(&l.ps, ']')
+	l.projects = strings.to_string(l.ps)
+	phone_row_roots_set(roots[:])
+}
+
+phone_path_base :: proc(p: string) -> string {
+	t := strings.trim_right(p, "/")
+	i := strings.last_index_byte(t, '/')
+	return i < 0 ? t : t[i + 1:]
+}
+
+// The folders the last list named that are no Mac project: the icon route serves those too, and nothing
+// else of the phone's choosing.
+@(private = "file")
+g_row_roots_mu: sync.Mutex
+@(private = "file")
+g_row_roots: map[string]bool
+
+phone_row_roots_set :: proc(roots: []string) {
+	sync.mutex_guard(&g_row_roots_mu)
+	for k in g_row_roots do delete(k)
+	clear(&g_row_roots)
+	for r in roots do g_row_roots[strings.clone(r)] = true
+}
+
+phone_row_root_known :: proc(root: string) -> bool {
+	sync.mutex_guard(&g_row_roots_mu)
+	return root in g_row_roots
 }
 
 // The rows, newest first as in the Mac's sidebar, snoozed ones after, settled ones last. `l.al` holds
@@ -543,6 +604,7 @@ phone_list_build :: proc(al: mem.Allocator, only := "") -> (l: Phone_List, ok: b
 		list_remotes(&l)
 		phone_d1_list(&l, &l.have)
 		list_notes(&l)
+		phone_list_close_projects(&l)
 	}
 	for &r in l.rows do r.hash = hash.fnv64a(transmute([]u8)r.json)
 	slice.stable_sort_by(l.rows[:], proc(a, b: Phone_Row) -> bool {
@@ -570,6 +632,7 @@ list_terms :: proc(l: ^Phone_List) {
 		_ = sbg_step(&view, {status = asking ? .Awaiting_Input : busy ? .Working : .Idle, working = busy}, now)
 		sb := strings.builder_make(l.al)
 		row_head(&sb, t.id, phone_kind_id(t.launch), t.cwd, project_or(t.project, t.cwd), t.title, "terminal")
+		phone_list_saw_project(l, project_or(t.project, t.cwd), "")
 		phone_row_parent(&sb, t.parent, t.launch == .Shell)
 		l.have[strings.clone(t.id, l.al)] = true
 		if len(t.resume) > 0 do l.have[strings.clone(t.resume, l.al)] = true
@@ -603,6 +666,7 @@ list_remotes :: proc(l: ^Phone_List) {
 		_ = sbg_step(&view, {status = .Idle}, now)
 		sb := strings.builder_make(l.al)
 		row_head(&sb, id, phone_kind_id(r.agent), r.cwd, project_or(r.project, r.cwd), len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent), "terminal")
+		phone_list_saw_project(l, project_or(r.project, r.cwd), r.host)
 		phone_row_parent(&sb, r.parent, r.agent == .Shell)
 		l.have[id] = true
 		kv_str(&sb, "host", r.host)
@@ -619,15 +683,20 @@ list_notes :: proc(l: ^Phone_List) {
 	for n in l.files.notes {
 		view := l.files.views[n.id]
 		_ = sbg_step(&view, {status = .Idle}, now)
-		sb := strings.builder_make(l.al)
-		row_head(&sb, n.id, "note", n.project, project_or(n.project, ""), n.title, "note")
-		kv_str(&sb, "noteId", n.id)
-		phone_row_parent(&sb, phone_d1_row_id(&l.files.d1, n.parent), false)
-		strings.write_string(&sb, `,"status":{"idle":{}}`)
-		row_times(&sb, n.created, n.updated, n.updated, false, view.settled_at)
-		strings.write_byte(&sb, '}')
-		append(&l.rows, Phone_Row{id = strings.clone(n.id, l.al), json = strings.to_string(sb), sort = n.updated, snoozed = view.snoozed_until > 0, settled = view.settled_at > 0})
+		phone_list_saw_project(l, project_or(n.project, ""), "")
+		append(&l.rows, Phone_Row{id = strings.clone(n.id, l.al), json = phone_note_row(n, view.settled_at, l.al, phone_d1_row_id(&l.files.d1, n.parent)), sort = n.updated, snoozed = view.snoozed_until > 0, settled = view.settled_at > 0})
 	}
+}
+
+phone_note_row :: proc(n: Phone_Note_Row, settled_at: i64, al: mem.Allocator, parent := "") -> string {
+	sb := strings.builder_make(al)
+	row_head(&sb, n.id, "note", n.project, project_or(n.project, ""), n.title, "note")
+	kv_str(&sb, "noteId", n.id)
+	phone_row_parent(&sb, parent, false)
+	strings.write_string(&sb, `,"status":{"idle":{}}`)
+	row_times(&sb, n.created, n.updated, n.updated, false, settled_at)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
 }
 
 phone_list_json :: proc(sb: ^strings.Builder, l: ^Phone_List) {
@@ -677,6 +746,11 @@ phone_surface :: proc(id: string) -> Phone_Surface {
 		f := phone_files()
 		for n in f.notes do if n.id == id do note = true
 		phone_files_done(f)
+	}
+	// A note without a word isn't listed, but the phone that just made it can open it.
+	if !note && strings.has_prefix(id, "note-") {
+		p, safe := note_file_path(id, phone_notes_dir())
+		note = safe && os.is_file(p)
 	}
 	if note do return .Note
 	q := Is_Chat{id = id}
