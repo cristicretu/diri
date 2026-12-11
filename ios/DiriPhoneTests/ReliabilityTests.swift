@@ -16,8 +16,10 @@ final class ReliabilityTests: XCTestCase {
     private var models: [AppModel] = []
 
     override func tearDown() {
-        models.forEach { $0.setActive(false) }
-        models = []
+        MainActor.assumeIsolated {
+            models.forEach { $0.setActive(false) }
+            models = []
+        }
         FakeMac.reset()
         super.tearDown()
     }

@@ -128,8 +128,10 @@ final class AppModel {
             gateways = GatewayStore.load(from: store)
         }
         // A seeded launch never touches the person's own notes.
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
+        let folder = transport != nil
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString)", isDirectory: true)
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent(isSeeded ? "notes-endpoint" : "notes", isDirectory: true)
         if CommandLine.arguments.contains("-forgetNotes"), isSeeded { try? FileManager.default.removeItem(at: folder) }
         notes = NoteStore(directory: folder)
         notes.reach = { [weak self] id in
@@ -439,11 +441,12 @@ final class AppModel {
         return true
     }
 
-    /// False when the list could not be fetched. A fetch already under way
-    /// is asked to fetch again instead, and counts as fetched.
+    /// True when a list arrived. A fetch already under way is asked to fetch
+    /// again instead; that is no news yet, so it is false too, and the one
+    /// under way reports its own failure.
     @discardableResult
     private func refresh(gateway id: String) async -> Bool {
-        guard !refreshing.contains(id) else { stale.insert(id); return true }
+        guard !refreshing.contains(id) else { stale.insert(id); return false }
         refreshing.insert(id)
         defer { refreshing.remove(id) }
         var fetched: Bool
