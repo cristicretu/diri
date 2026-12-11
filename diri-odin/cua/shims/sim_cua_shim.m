@@ -6,8 +6,18 @@
 #include <libproc.h>
 #include <string.h>
 
-// Implemented in macos_cua_shim.m (Apple Vision Neural Engine OCR)
+// Implemented in macos_cua_shim.m (Apple Vision Neural Engine OCR & JPEG encoder)
 extern int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap);
+extern int32_t cua_encode_cgimage_jpeg(
+    CGImageRef img,
+    int32_t max_dim,
+    int32_t quality,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
 
 static NSData *run_tool_capture(NSString *launchPath, NSArray<NSString *> *args, int *out_exit) {
     @autoreleasepool {
@@ -137,6 +147,27 @@ int32_t cua_sim_observe_ocr(const char *udid, CuaRawNode *out, int32_t cap) {
     }
 }
 
+int32_t cua_sim_capture_jpeg(const char *udid, int32_t max_dim, int32_t quality, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h) {
+    if (!valid_udid(udid) || !out_bytes) return 0;
+    *out_bytes = NULL;
+    @autoreleasepool {
+        int code = 0;
+        NSString *u = [NSString stringWithUTF8String:udid];
+        NSData *png = run_tool_capture(@"/usr/bin/xcrun", @[@"simctl", @"io", u, @"screenshot", @"--type=png", @"-"], &code);
+        if (code != 0 || !png || png.length < 32) return 0;
+
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
+        if (!src) return 0;
+        CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+        CFRelease(src);
+        if (!img) return 0;
+
+        int32_t n = cua_encode_cgimage_jpeg(img, max_dim > 64 ? max_dim : 1024, quality, NULL, 0, out_bytes, out_w, out_h);
+        CGImageRelease(img);
+        return n;
+    }
+}
+
 // Finds an open Simulator.app window if present, or delegates to `idb` if available for pure headless HID.
 static bool try_idb_command(NSArray<NSString *> *args) {
     NSArray<NSString *> *cands = @[@"/opt/homebrew/bin/idb", @"/usr/local/bin/idb"];
@@ -213,7 +244,7 @@ bool cua_sim_type_text(const char *udid, const char *utf8_text) {
         int32_t n = cua_hal_list_windows(wins, 32);
         for (int32_t i = 0; i < n; i++) {
             if (strcmp(wins[i].bundle_id, "com.apple.iphonesimulator") == 0) {
-                return cua_hal_post_text(wins[i].pid, utf8_text);
+                return cua_hal_post_text_ex(wins[i].pid, wins[i].window_id, utf8_text, true, NULL, 0);
             }
         }
         return false;

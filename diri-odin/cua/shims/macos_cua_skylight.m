@@ -1,0 +1,595 @@
+// Dynamic SkyLight SPI, AX remote-token, off-Space window, HID quiet-gate,
+// security-prompt guard, and event-driven focus-steal suppression for diri-cua.
+//
+// Every private symbol is loaded lazily via dlopen/dlsym so future macOS builds
+// degrade cleanly to public APIs without crashing or failing to link.
+
+#import <ApplicationServices/ApplicationServices.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <libproc.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <pthread.h>
+#import <stdatomic.h>
+
+#include "cua_shims.h"
+#include <string.h>
+#include <unistd.h>
+
+// ── Private Symbol Function Pointer Table ────────────────────────────────────
+
+typedef uint32_t CGSConnectionID;
+typedef uint64_t CGSSpaceID;
+
+typedef void (*fn_SLEventPostToPid)(pid_t pid, CGEventRef event);
+typedef void (*fn_SLEventSetIntegerValueField)(CGEventRef event, uint32_t field, int64_t value);
+typedef void (*fn_SLEventSetAuthenticationMessage)(CGEventRef event, id msg);
+typedef void (*fn_CGEventSetWindowLocation)(CGEventRef event, double x, double y);
+typedef CGSConnectionID (*fn_CGSMainConnectionID)(void);
+typedef int32_t (*fn_SLSGetWindowOwner)(CGSConnectionID cid, uint32_t wid, CGSConnectionID *out_cid);
+typedef int32_t (*fn_SLSGetConnectionPSN)(CGSConnectionID cid, ProcessSerialNumber *psn);
+typedef int32_t (*fn_SLPSPostEventRecordTo)(const ProcessSerialNumber *psn, const uint8_t *bytes);
+typedef int32_t (*fn_SLPSGetFrontProcess)(ProcessSerialNumber *psn);
+typedef int32_t (*fn_SLPSStealKeyFocusReturningID)(CGSConnectionID cid, uint32_t flags, uint32_t *out_id);
+typedef int32_t (*fn_SLPSReleaseKeyFocusWithID)(uint32_t token_id);
+typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
+typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
+typedef CFArrayRef (*fn_SLSHWCaptureWindowList)(CGSConnectionID cid, const uint32_t *wids, uint32_t count, uint32_t opts);
+
+typedef AXError (*fn_AXUIElementGetWindow)(AXUIElementRef el, CGWindowID *out);
+typedef CFDataRef (*fn_AXUIElementRemoteTokenCreate)(AXUIElementRef el);
+typedef AXUIElementRef (*fn_AXUIElementCreateWithRemoteToken)(CFDataRef token);
+
+typedef struct {
+    fn_SLEventPostToPid                  post_to_pid;
+    fn_SLEventSetIntegerValueField       set_int_field;
+    fn_SLEventSetAuthenticationMessage   set_auth_msg;
+    fn_CGEventSetWindowLocation          set_win_loc;
+    fn_CGSMainConnectionID               main_cid;
+    fn_SLSGetWindowOwner                 get_win_owner;
+    fn_SLSGetConnectionPSN               get_conn_psn;
+    fn_SLPSPostEventRecordTo             post_event_record;
+    fn_SLPSGetFrontProcess               get_front_psn;
+    fn_SLPSStealKeyFocusReturningID      steal_key_focus;
+    fn_SLPSReleaseKeyFocusWithID         release_key_focus;
+    fn_SLSGetActiveSpace                 get_active_space;
+    fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
+    fn_SLSHWCaptureWindowList            hw_capture_window_list;
+
+    fn_AXUIElementGetWindow              ax_get_window;
+    fn_AXUIElementRemoteTokenCreate      ax_remote_token_create;
+    fn_AXUIElementCreateWithRemoteToken  ax_create_with_remote_token;
+
+    Class                                auth_msg_class;
+    SEL                                  auth_msg_sel;
+    bool                                 auth_msg_supported;
+    bool                                 loaded;
+} CuaSkyLight;
+
+static CuaSkyLight g_sl;
+static dispatch_once_t g_sl_once;
+
+static void cua_sl_init(void) {
+    dispatch_once(&g_sl_once, ^{
+        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_GLOBAL);
+        void *sym_src = sl ? sl : RTLD_DEFAULT;
+
+        g_sl.post_to_pid            = (fn_SLEventPostToPid)dlsym(sym_src, "SLEventPostToPid");
+        g_sl.set_int_field          = (fn_SLEventSetIntegerValueField)dlsym(sym_src, "SLEventSetIntegerValueField");
+        g_sl.set_auth_msg           = (fn_SLEventSetAuthenticationMessage)dlsym(sym_src, "SLEventSetAuthenticationMessage");
+        g_sl.set_win_loc            = (fn_CGEventSetWindowLocation)dlsym(sym_src, "CGEventSetWindowLocation");
+        if (!g_sl.set_win_loc) {
+            g_sl.set_win_loc        = (fn_CGEventSetWindowLocation)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+        }
+        g_sl.main_cid               = (fn_CGSMainConnectionID)dlsym(sym_src, "CGSMainConnectionID");
+        if (!g_sl.main_cid) {
+            g_sl.main_cid           = (fn_CGSMainConnectionID)dlsym(sym_src, "SLSMainConnectionID");
+        }
+        g_sl.get_win_owner          = (fn_SLSGetWindowOwner)dlsym(sym_src, "SLSGetWindowOwner");
+        g_sl.get_conn_psn           = (fn_SLSGetConnectionPSN)dlsym(sym_src, "SLSGetConnectionPSN");
+        g_sl.post_event_record      = (fn_SLPSPostEventRecordTo)dlsym(sym_src, "SLPSPostEventRecordTo");
+        g_sl.get_front_psn          = (fn_SLPSGetFrontProcess)dlsym(sym_src, "_SLPSGetFrontProcess");
+        g_sl.steal_key_focus        = (fn_SLPSStealKeyFocusReturningID)dlsym(sym_src, "SLPSStealKeyFocusReturningID");
+        g_sl.release_key_focus      = (fn_SLPSReleaseKeyFocusWithID)dlsym(sym_src, "SLPSReleaseKeyFocusWithID");
+        g_sl.get_active_space       = (fn_SLSGetActiveSpace)dlsym(sym_src, "SLSGetActiveSpace");
+        g_sl.copy_spaces_for_windows = (fn_SLSCopySpacesForWindows)dlsym(sym_src, "SLSCopySpacesForWindows");
+        g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
+
+        g_sl.ax_get_window               = (fn_AXUIElementGetWindow)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+        g_sl.ax_remote_token_create      = (fn_AXUIElementRemoteTokenCreate)dlsym(RTLD_DEFAULT, "_AXUIElementRemoteTokenCreate");
+        g_sl.ax_create_with_remote_token = (fn_AXUIElementCreateWithRemoteToken)dlsym(RTLD_DEFAULT, "_AXUIElementCreateWithRemoteToken");
+
+        // macOS 15+ Sequoia/Tahoe keyboard event authentication message.
+        Class cls = NSClassFromString(@"SLSEventAuthenticationMessage");
+        SEL sel = NSSelectorFromString(@"messageWithEventRecord:pid:version:");
+        if (cls && g_sl.set_auth_msg && [cls respondsToSelector:sel]) {
+            g_sl.auth_msg_class = cls;
+            g_sl.auth_msg_sel = sel;
+            g_sl.auth_msg_supported = true;
+        }
+        g_sl.loaded = (g_sl.post_to_pid != NULL);
+    });
+}
+
+bool cua_hal_skylight_available(void) {
+    cua_sl_init();
+    return g_sl.loaded;
+}
+
+// ── Event Posting & Field Stamping ───────────────────────────────────────────
+
+static void cua_sl_maybe_stamp_keyboard_auth(CGEventRef ev, pid_t pid) {
+    if (!g_sl.auth_msg_supported || !ev || pid <= 0) return;
+    // __CGEvent layout on arm64/x86_64: CFRuntimeBase (16 B) + u32 + pad + SLSEventRecord* (offset 24).
+    const uint8_t *raw = (const uint8_t *)ev;
+    static const size_t offsets[3] = {24, 32, 16};
+    for (int i = 0; i < 3; i++) {
+        void *rec = NULL;
+        memcpy(&rec, raw + offsets[i], sizeof(void *));
+        uintptr_t addr = (uintptr_t)rec;
+        // Sanity-check heap pointer alignment & non-null range before passing to SkyLight.
+        if (addr > 0x100000000ULL && (addr & 0x7ULL) == 0) {
+            typedef id (*msg_fn)(id, SEL, void *, pid_t, uint32_t);
+            id msg = ((msg_fn)objc_msgSend)((id)g_sl.auth_msg_class, g_sl.auth_msg_sel, rec, pid, 0);
+            if (msg) {
+                g_sl.set_auth_msg(ev, msg);
+                return;
+            }
+        }
+    }
+}
+
+void cua_sl_post_event_to_pid(int32_t pid, CGEventRef ev, bool keyboard_auth) {
+    if (pid <= 0 || !ev) return;
+    cua_sl_init();
+    if (keyboard_auth) {
+        cua_sl_maybe_stamp_keyboard_auth(ev, (pid_t)pid);
+    }
+    if (g_sl.post_to_pid) {
+        g_sl.post_to_pid((pid_t)pid, ev);
+    } else {
+        CGEventPostToPid((pid_t)pid, ev);
+    }
+}
+
+void cua_sl_set_int_field(CGEventRef ev, uint32_t field, int64_t val) {
+    if (!ev) return;
+    cua_sl_init();
+    if (g_sl.set_int_field) {
+        g_sl.set_int_field(ev, field, val);
+    } else {
+        CGEventSetIntegerValueField(ev, (CGEventField)field, val);
+    }
+}
+
+void cua_sl_set_window_location(CGEventRef ev, double wx, double wy) {
+    if (!ev) return;
+    cua_sl_init();
+    if (g_sl.set_win_loc) {
+        g_sl.set_win_loc(ev, wx, wy);
+    }
+}
+
+void cua_sl_stamp_mouse_fields(
+    CGEventRef ev,
+    int32_t pid,
+    uint32_t wid,
+    int64_t click_group,
+    int64_t event_num,
+    int64_t click_state,
+    int64_t button_num,
+    int64_t subtype,
+    double wx,
+    double wy
+) {
+    if (!ev) return;
+    // Always overwrite flags so physically held Shift/Cmd/Ctrl never pollute agent clicks.
+    CGEventSetFlags(ev, 0);
+    cua_sl_set_int_field(ev, 0,  event_num);    // kCGMouseEventNumber
+    cua_sl_set_int_field(ev, 1,  click_state);  // kCGMouseEventClickState
+    cua_sl_set_int_field(ev, 3,  button_num);   // kCGMouseEventButtonNumber (0=L, 1=R, 2=M)
+    cua_sl_set_int_field(ev, 7,  subtype);      // kCGMouseEventSubtype (3=touch/click, 0=drag)
+    cua_sl_set_int_field(ev, 40, (int64_t)pid); // kCGEventTargetUnixProcessID
+    if (wid != 0) {
+        cua_sl_set_int_field(ev, 51, (int64_t)wid); // windowNumber
+        cua_sl_set_int_field(ev, 91, (int64_t)wid); // kCGMouseEventWindowUnderMousePointer
+        cua_sl_set_int_field(ev, 92, (int64_t)wid); // kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent
+    }
+    if (click_group != 0) {
+        cua_sl_set_int_field(ev, 58, click_group);  // click group for Chromium/WS coalescing
+    }
+    cua_sl_set_window_location(ev, wx, wy);
+}
+
+// ── Background Window Key-Focus Priming (Without Raising or Stealing Focus) ──
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static bool cua_sl_resolve_psn(int32_t pid, uint32_t wid, ProcessSerialNumber *out_psn) {
+    if (!out_psn || pid <= 0) return false;
+    cua_sl_init();
+    if (wid != 0 && g_sl.main_cid && g_sl.get_win_owner && g_sl.get_conn_psn) {
+        CGSConnectionID cid = g_sl.main_cid();
+        CGSConnectionID owner_cid = 0;
+        if (cid != 0 && g_sl.get_win_owner(cid, wid, &owner_cid) == 0 && owner_cid != 0) {
+            if (g_sl.get_conn_psn(owner_cid, out_psn) == 0) {
+                return true;
+            }
+        }
+    }
+    return GetProcessForPID((pid_t)pid, out_psn) == noErr;
+}
+#pragma clang diagnostic pop
+
+// Sends synthetic AppKit activation (0x0D / 0x8A=1) and optional make-key pair (0x01, 0x02)
+// directly to `pid` for `wid`. Never defocuses the user's frontmost process and never raises `wid`.
+bool cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key) {
+    cua_sl_init();
+    if (!g_sl.post_event_record || pid <= 0 || wid == 0) return false;
+    ProcessSerialNumber psn;
+    if (!cua_sl_resolve_psn(pid, wid, &psn)) return false;
+
+    uint8_t act[248];
+    memset(act, 0, sizeof(act));
+    act[0x04] = 0xF8;
+    act[0x08] = 0x0D; // NSEventTypeAppKitDefined
+    memcpy(act + 0x3C, &wid, sizeof(wid));
+    act[0x8A] = 0x01; // ApplicationActivated (targeted process only)
+    int32_t r1 = g_sl.post_event_record(&psn, act);
+
+    if (make_key && r1 == 0) {
+        for (uint8_t kind = 1; kind <= 2; kind++) {
+            uint8_t mk[248];
+            memset(mk, 0, sizeof(mk));
+            mk[0x04] = 0xF8;
+            mk[0x08] = kind;
+            memset(mk + 0x20, 0xFF, 16);
+            mk[0x3A] = 0x10;
+            memcpy(mk + 0x3C, &wid, sizeof(wid));
+            (void)g_sl.post_event_record(&psn, mk);
+        }
+    }
+    return r1 == 0;
+}
+
+// ── Space Queries & Off-Space Window Capture ─────────────────────────────────
+
+bool cua_sl_is_window_off_space(uint32_t wid) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.get_active_space || !g_sl.copy_spaces_for_windows) {
+        return false;
+    }
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return false;
+    CGSSpaceID active = g_sl.get_active_space(cid);
+    if (active == 0) return false;
+
+    @autoreleasepool {
+        NSArray *wids = @[@(wid)];
+        CFArrayRef spaces = g_sl.copy_spaces_for_windows(cid, 0x7, (__bridge CFArrayRef)wids);
+        if (!spaces) return false;
+        CFIndex n = CFArrayGetCount(spaces);
+        if (n == 0) {
+            CFRelease(spaces);
+            return false; // Hidden helper window (no Space), not an off-Space user window.
+        }
+        bool on_active = false;
+        for (CFIndex i = 0; i < n; i++) {
+            NSNumber *sid = (__bridge NSNumber *)CFArrayGetValueAtIndex(spaces, i);
+            if ([sid unsignedLongLongValue] == active) {
+                on_active = true;
+                break;
+            }
+        }
+        CFRelease(spaces);
+        return !on_active;
+    }
+}
+
+CGImageRef cua_sl_capture_window_hw(uint32_t wid) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.hw_capture_window_list) return NULL;
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return NULL;
+    // (1 << 11) = IGNORE_GLOBAL_CLIP_SHAPE | (1 << 8) = BEST_RESOLUTION
+    uint32_t opts = (1u << 11) | (1u << 8);
+    CFArrayRef arr = g_sl.hw_capture_window_list(cid, &wid, 1, opts);
+    if (!arr) return NULL;
+    CGImageRef out = NULL;
+    if (CFArrayGetCount(arr) > 0) {
+        CGImageRef img = (CGImageRef)CFArrayGetValueAtIndex(arr, 0);
+        if (img && CGImageGetWidth(img) > 0 && CGImageGetHeight(img) > 0) {
+            out = CGImageRetain(img);
+        }
+    }
+    CFRelease(arr);
+    return out;
+}
+
+// ── AX Remote Token Helpers & Off-Space AX Window Recovery ───────────────────
+
+bool cua_sl_ax_get_window(AXUIElementRef el, CGWindowID *out_wid) {
+    cua_sl_init();
+    if (!el || !out_wid || !g_sl.ax_get_window) return false;
+    return g_sl.ax_get_window(el, out_wid) == kAXErrorSuccess;
+}
+
+CFDataRef cua_sl_ax_create_remote_token(AXUIElementRef el) {
+    cua_sl_init();
+    if (!el || !g_sl.ax_remote_token_create) return NULL;
+    return g_sl.ax_remote_token_create(el);
+}
+
+AXUIElementRef cua_sl_ax_from_remote_token(CFDataRef token) {
+    cua_sl_init();
+    if (!token || !g_sl.ax_create_with_remote_token) return NULL;
+    return g_sl.ax_create_with_remote_token(token);
+}
+
+// Synthesizes 20-byte 'coco' AX remote tokens to recover an off-Space AXWindow
+// without switching macOS Spaces (stolen from agent-desktop & cua-driver).
+AXUIElementRef cua_sl_find_off_space_ax_window(int32_t pid, uint32_t target_wid) {
+    cua_sl_init();
+    if (pid <= 0 || target_wid == 0 || !g_sl.ax_create_with_remote_token || !g_sl.ax_get_window) {
+        return NULL;
+    }
+    double deadline = CACurrentMediaTime() + 0.25;
+    uint8_t raw[20];
+    int32_t p32 = pid;
+    int32_t zero = 0;
+    int32_t coco = 0x636f636f; // 'coco'
+    memcpy(raw + 0, &p32, 4);
+    memcpy(raw + 4, &zero, 4);
+    memcpy(raw + 8, &coco, 4);
+
+    for (uint64_t elem_id = 0; elem_id < 1024; elem_id++) {
+        if ((elem_id & 31) == 0 && CACurrentMediaTime() > deadline) break;
+        memcpy(raw + 12, &elem_id, 8);
+        CFDataRef data = CFDataCreate(kCFAllocatorDefault, raw, sizeof(raw));
+        if (!data) continue;
+        AXUIElementRef el = g_sl.ax_create_with_remote_token(data);
+        CFRelease(data);
+        if (!el) continue;
+
+        AXUIElementSetMessagingTimeout(el, 0.04f);
+        CGWindowID wid = 0;
+        if (g_sl.ax_get_window(el, &wid) == kAXErrorSuccess && wid == target_wid) {
+            CFTypeRef role = NULL;
+            bool is_win = false;
+            if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+                if (CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, kAXWindowRole)) {
+                    is_win = true;
+                }
+                CFRelease(role);
+            }
+            if (is_win) {
+                AXUIElementSetMessagingTimeout(el, 0.0f); // restore default
+                return el; // +1 retained
+            }
+        }
+        CFRelease(el);
+    }
+    return NULL;
+}
+
+// ── Process Fingerprinting & Toolkit Detection ───────────────────────────────
+
+uint64_t cua_sl_proc_start_token(int32_t pid) {
+    if (pid <= 0) return 0;
+    struct proc_bsdinfo info;
+    int n = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+    if (n != (int)sizeof(info)) return 0;
+    return ((uint64_t)info.pbi_start_tvsec << 20) ^ (uint64_t)info.pbi_start_tvusec;
+}
+
+bool cua_sl_pid_is_chromium_family(int32_t pid, const char *bundle_id) {
+    if (bundle_id && bundle_id[0]) {
+        if (strcasestr(bundle_id, "chrom") || strcasestr(bundle_id, "electron") ||
+            strcasestr(bundle_id, "brave") || strcasestr(bundle_id, "helium") ||
+            strcasestr(bundle_id, "vivaldi") || strcasestr(bundle_id, "edgemac") ||
+            strcasestr(bundle_id, "arc") || strcasestr(bundle_id, "dia") ||
+            strcasestr(bundle_id, "vscode") || strcasestr(bundle_id, "cursor") ||
+            strcasestr(bundle_id, "slack") || strcasestr(bundle_id, "discord") ||
+            strcasestr(bundle_id, "notion") || strcasestr(bundle_id, "figma") ||
+            strcasestr(bundle_id, "linear") || strcasestr(bundle_id, "obsidian")) {
+            return true;
+        }
+    }
+    if (pid <= 0) return false;
+    char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath((int)pid, pathbuf, sizeof(pathbuf)) <= 0) return false;
+    // Check Contents/Frameworks for Electron Framework or Chromium Embedded Framework.
+    char *contents = strstr(pathbuf, "/Contents/MacOS/");
+    if (!contents) return false;
+    size_t prefix_len = (size_t)(contents - pathbuf);
+    if (prefix_len + 80 >= sizeof(pathbuf)) return false;
+
+    char probe[PROC_PIDPATHINFO_MAXSIZE + 96];
+    snprintf(probe, sizeof(probe), "%.*s/Contents/Frameworks/Electron Framework.framework", (int)prefix_len, pathbuf);
+    if (access(probe, F_OK) == 0) return true;
+    snprintf(probe, sizeof(probe), "%.*s/Contents/Frameworks/Chromium Embedded Framework.framework", (int)prefix_len, pathbuf);
+    if (access(probe, F_OK) == 0) return true;
+    return false;
+}
+
+bool cua_hal_is_security_prompt_pid(int32_t pid) {
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = app.bundleIdentifier ?: @"";
+        if ([bid isEqualToString:@"com.apple.SecurityAgent"] ||
+            [bid isEqualToString:@"com.apple.LocalAuthentication.UIAgent"] ||
+            [bid isEqualToString:@"com.apple.CoreAuthUI"] ||
+            [bid isEqualToString:@"com.apple.UserNotificationCenter"]) {
+            return true;
+        }
+        return false;
+    }
+}
+
+// ── HID Typing-Quiet Gate (Zero Permissions Needed; Ignores PID-Posted Input) ─
+
+double cua_hal_hid_typing_idle_sec(void) {
+    CFTimeInterval k = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventKeyDown);
+    CFTimeInterval f = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventFlagsChanged);
+    double idle = (k < f) ? (double)k : (double)f;
+    return idle < 0.0 ? 999.0 : idle;
+}
+
+static double cua_hid_any_user_idle_sec(void) {
+    double k = cua_hal_hid_typing_idle_sec();
+    CFTimeInterval l = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown);
+    CFTimeInterval r = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventRightMouseDown);
+    double m = (l < r) ? (double)l : (double)r;
+    return (k < m) ? k : m;
+}
+
+bool cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms) {
+    if (quiet_ms <= 0) return true;
+    if (getenv("DIRI_CUA_NO_HID_QUIET")) return true;
+    double need = (double)quiet_ms / 1000.0;
+    double cap = (double)(max_wait_ms > 0 ? max_wait_ms : 4000) / 1000.0;
+    double t0 = CACurrentMediaTime();
+    while (true) {
+        double idle = cua_hal_hid_typing_idle_sec();
+        if (idle >= need) return true;
+        double elapsed = CACurrentMediaTime() - t0;
+        if (elapsed >= cap) return false;
+        double rem = fmin(need - idle, cap - elapsed);
+        useconds_t sleep_us = (useconds_t)fmax(10000.0, fmin(rem * 1000000.0, 50000.0));
+        usleep(sleep_us);
+    }
+}
+
+// ── Event-Driven Reactive Focus-Steal Guard (Background NSOperationQueue) ───
+
+#define CUA_FOCUS_WATCH_SLOTS 16
+
+typedef struct {
+    uint64_t id;
+    int32_t  prior_pid;
+    int32_t  target_pid;
+    double   deadline;
+    bool     active;
+    bool     taken;
+    bool     restored;
+} CuaFocusWatch;
+
+static pthread_mutex_t   g_fw_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaFocusWatch     g_fw_slots[CUA_FOCUS_WATCH_SLOTS];
+static uint64_t          g_fw_next_id = 1;
+static dispatch_once_t   g_fw_obs_once;
+static NSOperationQueue *g_fw_queue = nil;
+static id                g_fw_observer = nil;
+
+static void cua_fw_ensure_observer(void) {
+    dispatch_once(&g_fw_obs_once, ^{
+        g_fw_queue = [[NSOperationQueue alloc] init];
+        g_fw_queue.maxConcurrentOperationCount = 1;
+        g_fw_queue.name = @"dev.diri.cua.focus_guard";
+
+        NSNotificationCenter *nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+        g_fw_observer = [nc addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                                        object:nil
+                                         queue:g_fw_queue
+                                    usingBlock:^(NSNotification *note) {
+            NSRunningApplication *activated = note.userInfo[NSWorkspaceApplicationKey];
+            if (!activated) return;
+            int32_t act_pid = (int32_t)activated.processIdentifier;
+
+            // Never fight a genuine user-initiated click/Cmd-Tab (< 0.5s HID activity).
+            if (cua_hid_any_user_idle_sec() < 0.35) return;
+
+            int32_t restore_pid = 0;
+            double now = CACurrentMediaTime();
+            pthread_mutex_lock(&g_fw_mu);
+            for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+                CuaFocusWatch *w = &g_fw_slots[i];
+                if (!w->active) continue;
+                if (now > w->deadline) {
+                    w->active = false;
+                    continue;
+                }
+                if (w->target_pid == act_pid && w->prior_pid > 0 && w->prior_pid != act_pid) {
+                    w->taken = true;
+                    restore_pid = w->prior_pid;
+                }
+            }
+            pthread_mutex_unlock(&g_fw_mu);
+
+            if (restore_pid > 0) {
+                bool ok = cua_hal_activate_pid(restore_pid);
+                pthread_mutex_lock(&g_fw_mu);
+                for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+                    CuaFocusWatch *w = &g_fw_slots[i];
+                    if (w->active && w->target_pid == act_pid && w->prior_pid == restore_pid) {
+                        if (ok) w->restored = true;
+                    }
+                }
+                pthread_mutex_unlock(&g_fw_mu);
+            }
+        }];
+    });
+}
+
+uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
+    if (prior_pid <= 0 || target_pid <= 0 || prior_pid == target_pid) return 0;
+    cua_fw_ensure_observer();
+    pthread_mutex_lock(&g_fw_mu);
+    uint64_t wid = 0;
+    double now = CACurrentMediaTime();
+    for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+        if (!g_fw_slots[i].active || now > g_fw_slots[i].deadline) {
+            wid = g_fw_next_id++;
+            g_fw_slots[i] = (CuaFocusWatch){
+                .id         = wid,
+                .prior_pid  = prior_pid,
+                .target_pid = target_pid,
+                .deadline   = now + 3.0,
+                .active     = true,
+                .taken      = false,
+                .restored   = false,
+            };
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_fw_mu);
+    return wid;
+}
+
+void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_restored) {
+    if (out_taken) *out_taken = false;
+    if (out_restored) *out_restored = false;
+    if (watch_id == 0) return;
+
+    int32_t prior_pid = 0;
+    int32_t target_pid = 0;
+    bool taken = false;
+    bool restored = false;
+
+    pthread_mutex_lock(&g_fw_mu);
+    for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+        if (g_fw_slots[i].id == watch_id) {
+            prior_pid  = g_fw_slots[i].prior_pid;
+            target_pid = g_fw_slots[i].target_pid;
+            taken      = g_fw_slots[i].taken;
+            restored   = g_fw_slots[i].restored;
+            g_fw_slots[i].active = false;
+            g_fw_slots[i].id = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_fw_mu);
+
+    // Final synchronous check via Process Manager / SkyLight frontmost PID.
+    if (!taken && target_pid > 0 && prior_pid > 0 && cua_hal_frontmost_pid() == target_pid) {
+        taken = true;
+        restored = cua_hal_activate_pid(prior_pid);
+    }
+
+    if (out_taken) *out_taken = taken;
+    if (out_restored) *out_restored = restored;
+}
