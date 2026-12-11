@@ -2,8 +2,8 @@ package diri
 
 // The daemon quits by itself once the app is closed and nothing is left for it to do, so a closed
 // Diri uses no memory. Opening the app starts it again (daemon_client_connect_or_spawn). It stays
-// for anything that has to go on without the app: a running agent or terminal, a schedule, an
-// event route, the iPhone app, a session waiting for its usage limit, a takeover from Diri 1.0.
+// for anything that has to go on without the app: a running agent or terminal, an ended tab whose
+// text only it has, a schedule, an event route, the iPhone app, a session waiting for its usage limit, a takeover from Diri 1.0.
 
 import "core:testing"
 import "core:time"
@@ -24,7 +24,7 @@ daemon_rest_busy :: proc(d: ^Daemon) -> bool {
 	for &r in d.events.config.routes do if r.enabled do return true
 	for &a in d.state.pending_approvals do if a.status == .Pending do return true
 	for &th in d.state.threads do if th.running || th.background || th.limit.resume_at > 0 || th.auto.at > 0 do return true
-	return dterm_running_count() > 0 || phone_daemon_fd() >= 0 || d1_takeover_fd(d) >= 0
+	return dterm_running_count() > 0 || dterm_has_ended_tab() || phone_daemon_fd() >= 0 || d1_takeover_fd(d) >= 0
 }
 
 // Each loop turn. True: time to quit.
@@ -69,4 +69,11 @@ test_daemon_rests_only_with_nothing_to_do :: proc(t: ^testing.T) {
 	append(&d.state.threads, Store_Thread{limit = {resume_at = 5}})
 	defer delete(d.state.threads)
 	testing.expect(t, !daemon_rest_tick(&d, later), "a paused session resumes by itself")
+}
+
+@(test)
+test_an_ended_tab_keeps_its_text :: proc(t: ^testing.T) {
+	testing.expect(t, dterm_ended_tab(&Dterm{exited = true}), "ended, still open in the app")
+	testing.expect(t, !dterm_ended_tab(&Dterm{exited = true, closed = true}), "closed by the person")
+	testing.expect(t, !dterm_ended_tab(&Dterm{running = true}), "running is counted on its own")
 }

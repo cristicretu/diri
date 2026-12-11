@@ -286,8 +286,10 @@ when ODIN_OS == .Darwin {
 		// macOS Sparkle 2 dynamic updater bridge + Appcast fallback
 		diri_os_updater_init              :: proc() ---
 		diri_os_updater_has_sparkle       :: proc() -> bool ---
-		diri_os_updater_can_check         :: proc() -> bool ---
 		diri_os_updater_check_for_updates :: proc() ---
+		diri_os_updater_install_available :: proc() ---
+		diri_os_updater_state             :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // Updater_Status
+		diri_os_updater_take_about        :: proc() -> bool --- // app menu › Check for Updates…
 		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---

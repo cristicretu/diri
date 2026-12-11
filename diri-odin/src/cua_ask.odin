@@ -206,7 +206,11 @@ bext_apply_status :: proc(s: ^Bext_State, raw: string) {
 	set_up := json_obj_bool(o, "set_up", false)
 	if connected {
 		s.status = .Connected
-		bext_set_str(s.browser_buf[:], &s.browser_len, json_obj_str(o, "browser", ""))
+		b := json_obj_str(o, "browser", "")
+		// A helper from beta 5 or older, still running until the browser restarts, names the browser
+		// with a piece of a request.
+		if strings.contains_any(b, `{"`) do b = ""
+		bext_set_str(s.browser_buf[:], &s.browser_len, b)
 	} else if set_up {
 		s.status = .Waiting
 	} else {
@@ -246,7 +250,7 @@ bext_row_text :: proc(s: ^Bext_State) -> (status: string, button: string, is_err
 		return fmt.tprintf("Load the Diri extension in %s", b), "Open again", false
 	case .Connected:
 		b := string(s.browser_buf[:s.browser_len])
-		return len(b) > 0 ? fmt.tprintf("Using %s", b) : "Connected", "", false
+		return len(b) > 0 ? b : "Connected", "", false
 	case .Error:      return string(s.error_buf[:s.error_len]), "Try again", true
 	}
 	return "", "", false
@@ -337,7 +341,8 @@ bext_settings_draw :: proc(dl: ^Draw_List, px, cy, pw: f32, th: ^Theme, mx, my: 
 		sw := max(40, right - sx)
 		col := is_error ? rgba_hex(0xEF4444) : th.text_muted
 		tw := min(sw, measure_text(status, 12.5, .Regular) + 2)
-		draw_text_ellipsized(dl, status, right - tw, Rect{right - tw, cy + 7, tw, 20}, tw, 12.5, col, .Regular)
+		if tw < sw do draw_text_right(dl, status, Rect{sx, cy + 7, sw, 20}, 0, 12.5, col, .Regular)
+		else do draw_text_ellipsized(dl, status, right - tw, Rect{right - tw, cy + 7, tw, 20}, tw, 12.5, col, .Regular)
 	}
 	return bext_poll()
 }
@@ -387,8 +392,11 @@ test_bext_status_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, btn, "Open again")
 	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"Helium"}`)
 	st, btn, _ = bext_row_text(&s)
-	testing.expect_value(t, st, "Using Helium")
+	testing.expect_value(t, st, "Helium")
 	testing.expect_value(t, btn, "")
+	bext_apply_status(&s, `{"connected":true,"set_up":true,"browser":"{\"op\":"}`)
+	st, _, _ = bext_row_text(&s)
+	testing.expect_value(t, st, "Connected")
 	bext_apply_setup(&s, `{"ok":false,"error":"no supported browser found"}`)
 	is_err: bool
 	st, btn, is_err = bext_row_text(&s)

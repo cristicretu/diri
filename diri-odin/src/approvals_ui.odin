@@ -28,8 +28,8 @@ Perm_UI :: struct {
 	hl:          int,
 	draft:       Perm_Mode, // home composer: mode for the next new chat
 	// Settings list
-	rule_x_r:    [16]Rect,
-	rule_idx:    [16]int,
+	rule_x_r:    [64]Rect,
+	rule_idx:    [64]int,
 	rule_n:      int,
 }
 
@@ -456,11 +456,12 @@ approval_base_project :: proc(path: string) -> string {
 }
 
 // Lists saved rules by project, each removable on hover. Draws nothing when there are none.
-perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) {
+// Returns where the page ends.
+perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_perm_ui
 	u.rule_n = 0
 	rules := app.client.state.approval_rules[:]
-	if len(rules) == 0 do return
+	if len(rules) == 0 do return y - 20
 	draw_rect(dl, Rect{px, y - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 	draw_text_ellipsized(dl, "Always allowed", px, Rect{px, y + 7, pw, 20}, pw, 13.5, th.text, .Regular)
 	cy := y + 36
@@ -468,6 +469,7 @@ perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: 
 	for &r, i in rules {
 		if u.rule_n >= len(u.rule_x_r) {
 			draw_text_ellipsized(dl, fmt.tprintf("%d more", len(rules) - i), px, Rect{px, cy, pw, 24}, pw, 12.0, th.text_muted, .Regular)
+			cy += 24
 			break
 		}
 		if r.project != last_project {
@@ -491,6 +493,7 @@ perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: 
 		u.rule_n += 1
 		cy += 28
 	}
+	return cy
 }
 
 perm_settings_click :: proc(app: ^App_State, mx, my: f32) -> bool {

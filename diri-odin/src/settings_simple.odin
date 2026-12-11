@@ -11,6 +11,16 @@ SETTINGS_ROW_PITCH :: f32(60.0)
 SETTINGS_GENERAL_PITCH :: f32(49.0)
 SETTINGS_GENERAL_GAP :: (SETTINGS_GENERAL_PITCH - 34.0) * 0.5 // from a row's control to the line under it
 
+// Where the rows start. General scrolls once its list is longer than the dialog.
+settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
+	return pane.y + 96 + settings_content_shift(app.settings_tab) - (app.settings_tab == 0 ? app.settings_scroll.offset : 0)
+}
+
+// The part of the pane General's rows scroll in: all of it under the title.
+settings_general_vp :: proc(pane: Rect) -> Rect {
+	return Rect{pane.x, pane.y + 60, pane.w, max(0, pane.h - 60)}
+}
+
 settings_row_pitch :: proc(tab: int) -> f32 {
 	return tab == 0 ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
 }
@@ -216,4 +226,17 @@ test_settings_sound_preview_does_not_restack :: proc(t: ^testing.T) {
 	g_settings_preview.sound_t = 0.5 // already playing
 	testing.expect(t, settings_preview_click(.EN, 1.0, 10, 10))
 	testing.expect_value(t, g_settings_preview.sound_t, f32(0.5))
+}
+
+@(test)
+test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	top := compute_settings_geom(app, 1280, 800)
+	app.settings_scroll.offset = 70
+	down := compute_settings_geom(app, 1280, 800)
+	testing.expect_value(t, down.row_sel_r[1].y, top.row_sel_r[1].y - 70)
+	testing.expect(t, !rect_contains(settings_general_vp(down.pane_r), down.row_sel_r[0].x + 4, down.row_sel_r[0].y + 4), "under the title: takes no clicks")
+	app.settings_tab = 1
+	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y)
 }

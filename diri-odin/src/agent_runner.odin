@@ -291,8 +291,6 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 	}
 }
 
-// Builds direct argv for execvp (ZERO shell string interpolation!).
-// Returned cstrings and backing strings are allocated in `allocator` (typically temp_allocator).
 // Claude Code tools that cannot work in an Odin chat, where the process ends with the turn:
 // - wakeups and cron jobs live in the process, so "Scheduled" was said and nothing ever ran
 //   (diri_schedule_agent does this and survives the session);
@@ -301,6 +299,8 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 // Terminals keep them all. They also cost about 1,900 tokens on every request.
 CLAUDE_CHAT_NO_TOOLS :: "ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings"
 
+// Builds direct argv for execvp (ZERO shell string interpolation!).
+// Returned cstrings and backing strings are allocated in `allocator` (typically temp_allocator).
 build_provider_argv :: proc(
 	spec: Model_Spec,
 	sid: string,

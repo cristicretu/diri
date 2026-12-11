@@ -5251,19 +5251,16 @@ static void show_and_focus_main_window(void) {
     (void)sender;
     if (diri_os_updater_staged(NULL, 0) > 0) {
         diri_os_updater_menu_restart();
-    } else if (diri_os_updater_has_sparkle()) {
-        diri_os_updater_check_for_updates();
-    } else if (g_active_view) {
-        [g_active_view dispatchSyntheticKey:DIRI_KEY_SLASH mods:8];
+        return;
     }
+    diri_os_updater_menu_check(); // Settings > About says what it finds
+    if (g_main_window && (!g_main_window.isVisible || g_main_window.isMiniaturized)) show_and_focus_main_window();
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem {
     if (menuItem.action == @selector(menuCheckForUpdates:)) {
         bool staged = diri_os_updater_staged(NULL, 0) > 0;
         menuItem.title = staged ? @"Restart to Update" : @"Check for Updates…";
-        if (staged || !diri_os_updater_has_sparkle()) return YES;
-        return diri_os_updater_can_check() ? YES : NO;
     }
     return YES;
 }
