@@ -68,6 +68,7 @@ OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
 BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
 TAG="v${VERSION}"
 BASE="diri-${VERSION}-arm64"
+export DIRI_ARCHS=arm64 # docs/cutover.md: Intel Macs stay on 1.0 for now
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"

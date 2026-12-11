@@ -24,6 +24,7 @@ BN="${2:?build number}"
 OUT="${DIRI_BETA_OUT:-dist/beta${N}}"
 ID="${DIRI_SIGN_IDENTITY:-Developer ID Application: CRISTIAN EMANUEL CRETU (A56RVNJ69X)}"
 NOTARY="${NOTARY_PROFILE:-dirijor-notary}"
+ARCHS="${DIRI_ARCHS:-arm64 x86_64}" # one app for Apple silicon and Intel
 SHA="$(git rev-parse --short HEAD)"
 FULL_SHA="$(git rev-parse HEAD)"
 VERSION="${DIRI_PKG_VERSION:-2.0.0-beta.${N}}"
@@ -35,7 +36,7 @@ FEED="${DIRI_PKG_FEED:-odin-appcast.xml}"
 TAG="${DIRI_PKG_TAG:-odin-v${VERSION}}"
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
-    DIRI_UPDATES=1 DIRI_BUILD_NUMBER="${BN}" ./build.sh --release
+    DIRI_ARCHS="${ARCHS}" DIRI_UPDATES=1 DIRI_BUILD_NUMBER="${BN}" ./build.sh --release
 fi
 
 rm -rf "${OUT}"; mkdir -p "${OUT}"
@@ -47,6 +48,10 @@ plutil -replace DiriBuildLabel -string "${LABEL}" "${P}"
 /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "${P}" >/dev/null 2>&1 || { echo "error: no SUFeedURL; build with DIRI_UPDATES=1" >&2; exit 1; }
 
 [[ -z "${DIRI_PKG_STAGE:-}" ]] || "${DIRI_PKG_STAGE}" --stage "${APP}"
+
+for f in "${APP}/Contents/MacOS/diri-odin" "${APP}/Contents/Resources/cua/diri-cua" "${APP}/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"; do
+    lipo "${f}" -verify_arch ${ARCHS} || { echo "error: ${f} lacks one of: ${ARCHS}" >&2; exit 1; }
+done
 
 # Inside out, hardened runtime, secure timestamp; never --deep (it drops nested entitlements).
 sign() { codesign --force --options runtime --timestamp --sign "${ID}" "$@"; }

@@ -104,6 +104,7 @@ test_chat_opens_at_its_end_and_holds_still_while_older_messages_arrive :: proc(t
 		moved = max(moved, abs(screen_y(look) - y0))
 		if !more && !chat_open_more(live()) do break
 	}
+	_ = frame() // the rail lists what the frame before laid out
 	testing.expect(t, live().load_from == 0 && !chat_open_more(live()), "all of it is laid out")
 	testing.expectf(t, moved < 0.6, "what is on screen stayed put (moved %.1f)", moved)
 	testing.expectf(t, g_app.chat_scroll.content_h > first_h * 4, "the chat is whole (%.0f, was %.0f)", g_app.chat_scroll.content_h, first_h)

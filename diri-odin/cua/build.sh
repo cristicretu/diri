@@ -16,6 +16,15 @@ for arg in "$@"; do
     esac
 done
 
+archs="${DIRI_ARCHS:-$(uname -m)}" # as in ../build.sh
+arch_flags=()
+for a in ${archs}; do arch_flags+=(-arch "${a}"); done
+has_archs() { # file
+    local have a
+    have=" $(lipo -archs "$1" 2>/dev/null) "
+    for a in ${archs}; do [[ "${have}" == *" ${a} "* ]] || return 1; done
+}
+
 llama_inc=""
 if [[ -f /opt/homebrew/include/llama.h ]]; then
     llama_inc="-I/opt/homebrew/include"
@@ -23,26 +32,34 @@ elif [[ -f /usr/local/include/llama.h ]]; then
     llama_inc="-I/usr/local/include"
 fi
 
-if [[ ! -f build/cua_shims.a \
+if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/cua_shims.h -nt build/cua_shims.a \
    || shims/macos_cua_skylight.m -nt build/cua_shims.a \
    || shims/macos_cua_shim.m -nt build/cua_shims.a \
    || shims/macos_cua_overlay.m -nt build/cua_shims.a \
    || shims/sim_cua_shim.m -nt build/cua_shims.a \
    || shims/llama_cua_shim.c -nt build/cua_shims.a ]]; then
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_skylight.m -o build/macos_cua_skylight.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_shim.m -o build/macos_cua_shim.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
-    clang -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
-    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_skylight.m -o build/macos_cua_skylight.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_shim.m -o build/macos_cua_shim.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
     rm -f build/cua_shims.a
-    ar rcs build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/sim_cua_shim.o build/llama_cua_shim.o
+    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
-odin build src "${opt_flag}" \
-    -minimum-os-version:14.0 \
-    -out:../build/cua/diri-cua \
-    -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers"
+slices=()
+for a in ${archs}; do
+    mkdir -p "build/bin/${a}"
+    odin build src "${opt_flag}" \
+        "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
+        -minimum-os-version:14.0 \
+        -out:"build/bin/${a}/diri-cua" \
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers"
+    slices+=("build/bin/${a}/diri-cua")
+done
+rm -f ../build/cua/diri-cua
+if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" ../build/cua/diri-cua; else lipo -create "${slices[@]}" -output ../build/cua/diri-cua; fi
 
 chmod 700 ../build/cua/diri-cua
 

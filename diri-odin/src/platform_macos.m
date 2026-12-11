@@ -361,6 +361,11 @@ static void set_backing_scale(float sc) {
 
 float diri_os_pixel_scale(void) { return g_backing_scale; }
 
+// For textures the CPU fills or reads. Macs with an Intel or AMD GPU have no shared ones.
+static MTLStorageMode cpu_texture_mode(void) {
+    return [g_device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+}
+
 static void ensure_img_atlas(void) {
     if (g_img_tex || !g_device) return;
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -368,7 +373,7 @@ static void ensure_img_atlas(void) {
                                                                                   height:IMG_ATLAS_SIZE
                                                                                mipmapped:NO];
     itd.usage = MTLTextureUsageShaderRead;
-    itd.storageMode = MTLStorageModeShared;
+    itd.storageMode = cpu_texture_mode();
     g_img_tex = [g_device newTextureWithDescriptor:itd];
 }
 
@@ -3269,7 +3274,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModeShared;
+        td.storageMode = cpu_texture_mode();
         id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
         if (!tex) return false;
         // Opaque backdrop stands in for the window's NSVisualEffectView glass.
@@ -3279,6 +3284,11 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         if (g_headless_glass) clear = MTLClearColorMake(r * a, g * a, b * a, a);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode_frame(cb, tex, clear, quad_count, logical_w, logical_h, sc);
+        if (td.storageMode == MTLStorageModeManaged) { // bring the GPU's pixels back for getBytes
+            id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+            [be synchronizeResource:tex];
+            [be endEncoding];
+        }
         [cb commit];
         [cb waitUntilCompleted];
 
@@ -3348,7 +3358,7 @@ static void setup_metal(void) {
                                                                                  height:ATLAS_SIZE
                                                                               mipmapped:NO];
     td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
+    td.storageMode = cpu_texture_mode();
     g_atlas_tex = [g_device newTextureWithDescriptor:td];
     atlas_init_empty();
 
@@ -3363,7 +3373,7 @@ static void setup_metal(void) {
                                                                                   height:1
                                                                                mipmapped:NO];
     ptd.usage = MTLTextureUsageShaderRead;
-    ptd.storageMode = MTLStorageModeShared;
+    ptd.storageMode = cpu_texture_mode();
     g_img_placeholder_tex = [g_device newTextureWithDescriptor:ptd];
 
     MTLSamplerDescriptor *isd = [[MTLSamplerDescriptor alloc] init];
@@ -3868,7 +3878,7 @@ void diri_os_snapshot_upload(int32_t owner, CGImageRef img) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                   width:w height:h mipmapped:NO];
     td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
+    td.storageMode = cpu_texture_mode();
     id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
     if (tex) {
         [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
