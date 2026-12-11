@@ -111,11 +111,14 @@ desk_format :: proc(k: Desk_Kind) -> string {
 }
 
 // How this copy was installed, from where it runs. `exe` uses forward slashes (diri_exe_path).
-desk_kind_of :: proc(os_name, exe, appimage: string) -> Desk_Kind {
+// `packaged`: the files the packages put beside the app are there (host/, licenses/), so a Windows
+// build run from where it was built is not taken for an unpacked zip.
+desk_kind_of :: proc(os_name, exe, appimage: string, packaged := true) -> Desk_Kind {
 	if len(exe) == 0 do return .None
 	if os_name == "windows" {
 		lower := strings.to_lower(exe, context.temp_allocator)
-		return strings.contains(lower, "/programs/diri/versions/") ? .Setup : .Zip
+		if strings.contains(lower, "/programs/diri/versions/") do return .Setup
+		return packaged ? .Zip : .None
 	}
 	if len(appimage) > 0 && strings.has_suffix(strings.to_lower(appimage, context.temp_allocator), ".appimage") do return .AppImage
 	if strings.has_prefix(exe, "/usr/lib/diri/") do return .Deb
@@ -283,7 +286,10 @@ desk_updater_init :: proc(current_version: string) {
 	when !DESK_UPDATES do return
 	buf: [4096]u8
 	n := diri_exe_path(raw_data(buf[:]), i32(len(buf)))
-	g_desk.kind = desk_kind_of(desk_os(), string(buf[:max(n, 0)]), os.get_env("APPIMAGE", context.temp_allocator))
+	exe := string(buf[:max(n, 0)])
+	dir := exe[:max(0, strings.last_index_byte(exe, '/'))]
+	packaged := os.exists(fmt.tprintf("%s/host/manifest.tsv", dir)) && os.exists(fmt.tprintf("%s/licenses", dir))
+	g_desk.kind = desk_kind_of(desk_os(), exe, os.get_env("APPIMAGE", context.temp_allocator), packaged)
 	g_desk.current_len = copy(g_desk.current[:], current_version)
 }
 
@@ -369,6 +375,7 @@ test_desk_kind_of :: proc(t: ^testing.T) {
 	testing.expect_value(t, desk_kind_of("linux", "/usr/lib/diri/diri-odin", "/home/me/not-an-image"), Desk_Kind.Deb)
 	testing.expect_value(t, desk_kind_of("windows", "C:/Users/me/AppData/Local/Programs/Diri/versions/2.0.1/diri-odin.exe", ""), Desk_Kind.Setup)
 	testing.expect_value(t, desk_kind_of("windows", "D:/tools/diri-2.0.1-windows-x86_64/diri-odin.exe", ""), Desk_Kind.Zip)
+	testing.expect_value(t, desk_kind_of("windows", "D:/a/diri/diri-odin/build/windows/diri-odin.exe", "", false), Desk_Kind.None)
 	testing.expect_value(t, desk_kind_of("linux", "", ""), Desk_Kind.None)
 }
 
