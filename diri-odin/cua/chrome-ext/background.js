@@ -168,7 +168,7 @@ async function addToGroup(s, msg, tab) {
 function pageSnapshot() {
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, IFRAME: 1, CANVAS: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   if (!window.__diriMO) {
     window.__diriLast = performance.now();
     window.__diriMO = new MutationObserver(() => { window.__diriLast = performance.now(); });
@@ -245,12 +245,33 @@ function pageSnapshot() {
   };
   const walk = (e) => {
     if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (e.tagName === 'IFRAME') {
+      try {
+        const doc = e.contentDocument;
+        if (doc && doc.body) { walk(doc.body); return; }
+      } catch {}
+      const r = e.getBoundingClientRect();
+      if (r.width >= 32 && r.height >= 24) {
+        const lbl = cut(clean(e.getAttribute('title') || e.getAttribute('aria-label') || e.getAttribute('src') || 'embedded frame'), 80);
+        out.push('@' + ref(e) + ' iframe ' + q(lbl));
+      }
+      return;
+    }
+    if (e.tagName === 'CANVAS') {
+      const r = e.getBoundingClientRect();
+      if (r.width >= 48 && r.height >= 32) {
+        const lbl = cut(clean(e.getAttribute('aria-label') || e.getAttribute('title') || `${Math.round(r.width)}x${Math.round(r.height)}`), 60);
+        out.push('@' + ref(e) + ' canvas ' + q(lbl));
+      }
+      return;
+    }
     if (e.matches(INTER)) { out.push(control(e)); return; }
-    const txt = clean(e.innerText);
-    if (!txt && !e.querySelector(FIELD)) return;
+    // Fast textContent check avoids O(N^2) innerText layout reflows on empty containers.
+    const rawTxt = clean(e.textContent);
+    if (!rawTxt && !e.querySelector(FIELD + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
     const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.querySelector(FIELD) && txt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
+    if (row && e !== document.body && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
       const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
       const line = cut(clean(inline(e)), 400);
       if (line && line !== out[out.length - 1]) out.push(pre + line);
@@ -307,16 +328,29 @@ function pagePump() {
   return { timers: soon, fetches: T.f, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
-// Draws the agent cursor at the element (or viewport point) and returns its centre.
-// One fixed overlay in a shadow root; pointer-events none, hidden from the snapshot.
+// Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
+// click squish, impact ripple, target highlight, and pure-CSS 1.2s auto-fade (zero JS timers).
 function pageCursor(sel, nx, ny, tint, who, click) {
-  let x, y, w = 1, h = 1;
+  const findEl = (s) => {
+    if (!s) return null;
+    let el = document.querySelector(s);
+    if (el) return el;
+    for (const fr of document.querySelectorAll('iframe')) {
+      try { el = fr.contentDocument && fr.contentDocument.querySelector(s); if (el) return el; } catch {}
+    }
+    return null;
+  };
+  let x, y, w = 1, h = 1, rx = 0, ry = 0;
   if (sel) {
-    const e = document.querySelector(sel);
+    const e = findEl(sel);
     if (!e) return { missing: true };
-    e.scrollIntoView({ block: 'center', inline: 'center' });
-    const r = e.getBoundingClientRect();
-    x = r.left + r.width / 2; y = r.top + r.height / 2; w = r.width; h = r.height;
+    let r = e.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+      e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      r = e.getBoundingClientRect();
+    }
+    rx = r.left; ry = r.top; w = r.width; h = r.height;
+    x = r.left + r.width / 2; y = r.top + r.height / 2;
   } else {
     x = innerWidth * nx; y = innerHeight * ny;
   }
@@ -327,19 +361,88 @@ function pageCursor(sel, nx, ny, tint, who, click) {
     host.setAttribute('aria-hidden', 'true');
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     const sh = host.attachShadow({ mode: 'closed' });
-    sh.innerHTML = '<style>.p{position:fixed;top:0;left:0;transition:transform 160ms cubic-bezier(.22,1,.36,1);display:flex;align-items:flex-start;gap:4px}.l{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;white-space:nowrap}.l:empty{display:none}.r{position:fixed;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;border:2px solid currentColor;opacity:0}</style><div class="p"><svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="l"></span></div><div class="r"></div>';
+    sh.innerHTML = '<style>' +
+      '.wrap{position:fixed;inset:0;opacity:1}' +
+      '.p{position:fixed;top:0;left:0;display:flex;align-items:flex-start;gap:4px;will-change:transform}' +
+      '.svg{transform-origin:1px 1px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32))}' +
+      '.l{font:600 10.5px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:4px;margin-top:15px;white-space:nowrap}' +
+      '.l:empty{display:none}' +
+      '.r{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid currentColor;opacity:0}' +
+      '.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0}' +
+      '.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
+      '</style>' +
+      '<div class="wrap">' +
+      '<div class="box"></div>' +
+      '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
+      '<div class="r"></div>' +
+      '<div class="p"><svg class="svg" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="l"></span></div>' +
+      '</div>';
     host.__sh = sh;
+    host.__pos = null;
     document.documentElement.appendChild(host);
   }
   const sh = host.__sh;
   if (sh) {
-    const p = sh.querySelector('.p'), l = sh.querySelector('.l'), ring = sh.querySelector('.r');
+    const wrap = sh.querySelector('.wrap'), p = sh.querySelector('.p'), svg = sh.querySelector('.svg');
+    const l = sh.querySelector('.l'), ring = sh.querySelector('.r'), box = sh.querySelector('.box'), arcPath = sh.querySelector('.arc path');
     const col = '#' + (/^[0-9a-f]{6}$/i.test(tint || '') ? tint : '059669');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     p.style.color = col; l.style.background = col; l.textContent = who || '';
-    p.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
+    const prev = host.__pos;
+    host.__pos = { x, y };
+
+    // Pure-CSS auto-fade 1.2s after last action (zero timers in background worker or page!).
+    wrap.getAnimations().forEach((a) => a.cancel());
+    wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.85 }, { opacity: 0, offset: 1 }], { duration: 1450, fill: 'forwards' });
+
+    let dur = 0;
+    if (!prev || reduce) {
+      p.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+    } else {
+      const dx = x - prev.x, dy = y - prev.y, d = Math.hypot(dx, dy);
+      if (d < 4) {
+        p.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+      } else {
+        dur = Math.max(140, Math.min(320, Math.round(120 + 50 * Math.log2(d / 24 + 1))));
+        const ux = dx / d, uy = dy / d;
+        const nxv = -uy, nyv = ux;
+        const side = nyv > 0.15 ? -1 : 1; // bow upward in y-down viewport
+        const bow = Math.min(d * 0.16, 84) * side;
+        const c1x = prev.x + ux * d * 0.26 + nxv * bow, c1y = prev.y + uy * d * 0.26 + nyv * bow;
+        const c2x = x - ux * d * 0.22 + nxv * bow * 0.72, c2y = y - uy * d * 0.22 + nyv * bow * 0.72;
+        const frames = [];
+        for (let i = 0; i <= 20; i++) {
+          const t = i / 20;
+          const s = t * t * t * (10 + t * (-15 + 6 * t)); // MinJerk
+          const inv = 1 - s;
+          const px = inv * inv * inv * prev.x + 3 * inv * inv * s * c1x + 3 * inv * s * s * c2x + s * s * s * x;
+          const py = inv * inv * inv * prev.y + 3 * inv * inv * s * c1y + 3 * inv * s * s * c2y + s * s * s * y;
+          frames.push({ transform: `translate(${px.toFixed(1)}px,${py.toFixed(1)}px)` });
+        }
+        p.getAnimations().forEach((a) => a.cancel());
+        p.animate(frames, { duration: dur, fill: 'forwards' });
+        p.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+
+        if (d > 28) {
+          arcPath.setAttribute('d', `M${prev.x.toFixed(1)},${prev.y.toFixed(1)} C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}`);
+          arcPath.setAttribute('stroke', col);
+          arcPath.getAnimations().forEach((a) => a.cancel());
+          arcPath.animate([{ opacity: 0.34 }, { opacity: 0 }], { duration: dur + 180, easing: 'ease-out', fill: 'forwards' });
+        }
+      }
+    }
     if (click) {
+      const hitDelay = Math.round(dur * 0.9);
+      if (!reduce) {
+        svg.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.88)', offset: 0.35 }, { transform: 'scale(1)' }], { duration: 200, delay: hitDelay });
+      }
       ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
-      ring.animate([{ opacity: 0.8, transform: 'scale(.4)' }, { opacity: 0, transform: 'scale(1.5)' }], { duration: 260, easing: 'ease-out' });
+      ring.animate([{ opacity: 0.85, transform: 'scale(.3)' }, { opacity: 0, transform: 'scale(1.38)' }], { duration: 300, delay: hitDelay, easing: 'ease-out' });
+    }
+    if (sel && w > 2 && h > 2) {
+      box.style.color = col; box.style.left = (rx - 2) + 'px'; box.style.top = (ry - 2) + 'px';
+      box.style.width = (w + 4) + 'px'; box.style.height = (h + 4) + 'px';
+      box.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 600, easing: 'ease-in' });
     }
   }
   return { x, y, w, h, vw: innerWidth, vh: innerHeight };
@@ -438,6 +541,43 @@ function pageStep(step, sel) {
     case 'key':
       press(step.key || 'Enter', step.mods || 0);
       return {};
+    case 'hover': {
+      const t = e || document.elementFromPoint(step.x, step.y) || document.body;
+      const r = t.getBoundingClientRect();
+      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+      fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
+      fire(t, 'pointerenter', pt, PointerEvent); fire(t, 'mouseenter', pt, MouseEvent);
+      fire(t, 'pointermove', pt, PointerEvent); fire(t, 'mousemove', pt, MouseEvent);
+      return {};
+    }
+    case 'clear': {
+      const t = e || document.activeElement;
+      if (!t) return { err: 'nothing is focused' };
+      t.focus({ preventScroll: true });
+      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') {
+        setValue(t, '');
+        fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
+        fire(t, 'change', {}, Event);
+      } else if (t.isContentEditable) {
+        document.execCommand('selectAll');
+        document.execCommand('delete');
+      }
+      return {};
+    }
+    case 'scroll_to': {
+      if (e) e.scrollIntoView({ block: 'center', inline: 'center' });
+      return {};
+    }
+    case 'select': {
+      const t = e || document.activeElement;
+      if (!t || t.tagName !== 'SELECT') return { err: 'not a select element' };
+      const want = String(step.text || '').toLowerCase();
+      const o = [...t.options].find((o) => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want);
+      if (!o) return { err: 'no-option' };
+      t.value = o.value;
+      fire(t, 'input', {}, Event); fire(t, 'change', {}, Event);
+      return {};
+    }
     case 'scroll':
       (e || window).scrollBy(step.dx || 0, step.dy || 600);
       return {};
@@ -544,31 +684,28 @@ async function settleRaw(tabId, capMs, quietMs) {
       // The page's own timers and fetches tell "still building" from "done"; once idle,
       // a short quiet is enough.
       busy = busy || p.fetches > 0 || (p.timers > 0 && p.sinceLoad < 1500);
-      need = Math.min(quietMs, 50);
+      need = Math.min(quietMs, 35);
     }
     if (!busy && q.quiet >= need) return;
     await sleep(busy ? 10 : Math.max(10, Math.min(40, need - q.quiet)));
   }
 }
 
-// While a command runs, documents of the site the agent tab is on get timers.js before their
-// scripts: a content script registered for that one site, removed when the command ends.
-// (Executing it on "loading" instead races the page's inline scripts and loses.)
-let primeSeq = 0;
-async function watchTab(tabId, url) {
-  let site = "";
-  try {
-    const u = new URL(url || (await chrome.tabs.get(tabId)).url || "");
-    if (/^https?:$/.test(u.protocol)) site = `${u.protocol}//${u.hostname}/*`;
-  } catch {}
-  if (!site) return () => {};
-  const id = `diri-timers-${++primeSeq}`;
-  try {
-    await chrome.scripting.registerContentScripts([{ id, matches: [site], js: ["timers.js"], runAt: "document_start", world: "MAIN", persistAcrossSessions: false }]);
-  } catch {
-    return () => {};
-  }
-  return () => chrome.scripting.unregisterContentScripts({ ids: [id] }).catch(() => {});
+// Per-tab timer injection ONLY for the owned agent tab: never registers a host-wide
+// content script, so the user's own tabs on Gmail/GitHub are NEVER touched and parallel
+// agents on the same origin never collide.
+async function watchTab(tabId) {
+  const inject = () => {
+    chrome.scripting.executeScript({ target: { tabId }, files: ["timers.js"], world: "MAIN" }).catch(() => {});
+  };
+  const onUpd = (id, ch) => {
+    if (id === tabId && ch.status === "loading") inject();
+  };
+  chrome.tabs.onUpdated.addListener(onUpd);
+  inject();
+  return () => {
+    chrome.tabs.onUpdated.removeListener(onUpd);
+  };
 }
 
 // ── Debugger (trusted input, screenshots): attached for one batch, then detached ──
@@ -637,7 +774,7 @@ async function doStep(tab, msg, step, trusted) {
       if (step.url === "back") await chrome.tabs.goBack(tabId);
       else await chrome.tabs.update(tabId, { url: step.url });
       await waitLoad(tabId, 8000);
-      await settle(tabId, 3000, 200);
+      await settle(tabId, 3000, 100);
       return "";
     }
     case "wait": {
@@ -657,16 +794,18 @@ async function doStep(tab, msg, step, trusted) {
       return `"${step.text}" did not appear within ${limit} ms`;
     }
   }
-  const point = step.op === "click" || step.op === "fill" || (step.op === "scroll" && sel);
+  const point = step.op === "click" || step.op === "fill" || step.op === "hover" || step.op === "select" || step.op === "clear" || (step.op === "scroll" && sel);
   let at = null;
   if (point) {
     at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click"]);
     if (at && at.missing) return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
   }
-  if (trusted && step.op !== "scroll") {
+  if (trusted && (step.op === "click" || step.op === "fill" || step.op === "key" || step.op === "hover")) {
     await attach(tabId);
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
+    } else if (step.op === "hover") {
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
     } else if (step.op === "fill") {
       if (sel) await run(tabId, (s) => { const e = document.querySelector(s); e.focus(); if (e.select) e.select(); else document.execCommand('selectAll'); }, [sel]);
       if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
@@ -713,11 +852,11 @@ const OPS = {
     s.owned[tab.id] = msg.lane;
     await addToGroup(s, msg, tab);
     await save();
-    const unwatch = await watchTab(tab.id, msg.url);
+    const unwatch = await watchTab(tab.id);
     try {
       if (msg.url && msg.url !== "about:blank") await chrome.tabs.update(tab.id, { url: msg.url });
       await waitLoad(tab.id, 10000);
-      await settle(tab.id, 3000, 200);
+      await settle(tab.id, 3000, 120);
     } finally {
       await unwatch();
     }
@@ -735,19 +874,18 @@ const OPS = {
     const t0 = performance.now();
     let executed = 0;
     let error = "";
-    const unwatch = await watchTab(tab.id, tab.url);
+    const unwatch = await watchTab(tab.id);
     try {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["timers.js"], world: "MAIN" }).catch(() => {});
       for (const step of msg.steps || []) {
         const trusted = msg.via === "cdp" || !!step.trusted;
         error = await doStep(tab, msg, step, trusted);
         if (error) break;
         executed++;
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
-          await settle(tab.id, 1500, 40);
+          await settle(tab.id, 1500, 35);
         }
       }
-      await settle(tab.id, 5000, 60);
+      await settle(tab.id, 5000, 45);
     } finally {
       await unwatch();
       await detach(tab.id);

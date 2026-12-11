@@ -6,11 +6,11 @@ import "core:slice"
 import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// UI TREE COMPACTION, FNV-1A STRUCTURAL HASHING, AND INCREMENTAL DIFFING
+// UI TREE COMPACTION, FNV-1A STRUCTURAL HASHING, SEMANTIC FIND & DIFFING
 //
-// Shrinks raw 15,000-token DOM/AX trees down to ~200–600 tokens of numbered
-// interactive `@ref` lines, and emits only `+added / -removed / ~changed`
-// deltas between consecutive turns.
+// Shrinks raw 15,000-token DOM/AX trees down to ~150–500 tokens of numbered
+// interactive `@ref` lines, supports live semantic queries (`find`), and emits
+// only `+added / -removed / ~changed` deltas between consecutive turns.
 // ═════════════════════════════════════════════════════════════════════════════
 
 FNV1A_OFFSET :: u64(14695981039346656037)
@@ -36,29 +36,38 @@ fnv1a_u64 :: proc(h: u64, v: u64) -> u64 {
 	return fnv1a_bytes(h, (^[8]u8)(&x)[:])
 }
 
-node_is_interesting :: proc(n: Ui_Node) -> bool {
+node_is_interactive :: proc(n: Ui_Node) -> bool {
 	#partial switch n.role {
-	case .Button, .Link, .Text_Field, .Checkbox, .Select, .Tab, .Menu_Item:
+	case .Button, .Link, .Text_Field, .Checkbox, .Select, .Tab, .Menu_Item, .Slider, .Switch, .Row, .Cell, .Disclosure:
 		return true
-	case .Scroll_Area:
+	}
+	return .Focusable in n.flags || .Editable in n.flags || .Ocr_Derived in n.flags
+}
+
+node_is_interesting :: proc(n: Ui_Node) -> bool {
+	if node_is_interactive(n) do return true
+	#partial switch n.role {
+	case .Scroll_Area, .Table, .Menu, .Dialog, .Image:
 		return len(strings.trim_space(n.label)) > 0
 	case .Static_Text:
-		return len(strings.trim_space(n.label)) > 0 || len(strings.trim_space(n.value)) > 0
-	case .Image:
-		return len(strings.trim_space(n.label)) > 0
-	}
-	if .Focusable in n.flags || .Editable in n.flags || .Ocr_Derived in n.flags {
 		return len(strings.trim_space(n.label)) > 0 || len(strings.trim_space(n.value)) > 0
 	}
 	return false
 }
 
+// Counts meaningful non-titlebar-chrome nodes (used to decide when to auto-merge Vision OCR).
+count_content_nodes :: proc(raw: []Ui_Node) -> int {
+	n := 0
+	for node in raw {
+		if .Window_Chrome in node.flags do continue
+		if node_is_interesting(node) do n += 1
+	}
+	return n
+}
+
 // Stable structural fingerprint for a node (used to match nodes across snapshots for diffing).
 node_identity_key :: proc(n: Ui_Node) -> u64 {
 	h := FNV1A_OFFSET
-	// macOS AX tokens (bit 61) and OCR boxes (bit 60) are minted per read, so
-	// they cannot match across snapshots; using them made every diff a full
-	// "-old tree / +new tree" (about 2x the tree, every action).
 	if n.native_id != 0 && n.native_id & NATIVE_ID_EPHEMERAL_MASK == 0 {
 		h = fnv1a_u64(h, n.native_id)
 		h = fnv1a_u64(h, u64(n.role))
@@ -66,7 +75,6 @@ node_identity_key :: proc(n: Ui_Node) -> u64 {
 	}
 	h = fnv1a_u64(h, u64(n.role))
 	h = fnv1a_str(h, n.label)
-	// Quantize position to 2% grid buckets so slight scroll jitter doesn't break identity
 	qx := u64(int(n.bounds.x * 50.0))
 	qy := u64(int(n.bounds.y * 50.0))
 	h = fnv1a_u64(h, (qx << 16) | (qy & 0xFFFF))
@@ -79,16 +87,13 @@ snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
 	h = fnv1a_str(h, snap.url_or_app)
 	for n in snap.nodes {
 		h = fnv1a_u64(h, u64(n.role))
-		h = fnv1a_u64(h, u64(transmute(u8)n.flags))
+		h = fnv1a_u64(h, u64(transmute(u16)n.flags))
 		h = fnv1a_str(h, n.label)
 		h = fnv1a_str(h, n.value)
 	}
 	return h
 }
 
-// Filters raw nodes to semantic/interactive elements, sorts in reading order
-// (top-to-bottom, left-to-right), caps at `max_nodes`, clones strings into
-// `arena_alloc`, and assigns sequential `@1..@N` refs.
 compact_nodes_into_snapshot :: proc(
 	raw: []Ui_Node,
 	out: ^Ui_Snapshot,
@@ -142,7 +147,32 @@ snapshot_find_ref :: proc(snap: ^Ui_Snapshot, ref: u16) -> (^Ui_Node, bool) {
 	return nil, false
 }
 
-// Formats a single compact node line: `@12 input "Account number" val="123" [focused]`
+// Semantic selector resolution (stolen from agent-desktop/cua-driver): lets agents act on
+// `{role:"button", name:"Save"}` directly without extra round trips!
+snapshot_find_semantic :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
+	if snap == nil do return nil, false
+	want_role, has_role := parse_role_filter(role_str)
+	want_name := strings.to_lower(strings.trim_space(name_str), context.temp_allocator)
+	if !has_role && len(want_name) == 0 do return nil, false
+
+	// Pass 1: exact case-insensitive label match; Pass 2: substring match.
+	for exact in ([2]bool{true, false}) {
+		seen := 0
+		for &n in snap.nodes {
+			if has_role && n.role != want_role do continue
+			if len(want_name) > 0 {
+				nl := strings.to_lower(n.label, context.temp_allocator)
+				nv := strings.to_lower(n.value, context.temp_allocator)
+				matched := exact ? (nl == want_name || nv == want_name) : (strings.contains(nl, want_name) || strings.contains(nv, want_name))
+				if !matched do continue
+			}
+			if seen == nth do return &n, true
+			seen += 1
+		}
+	}
+	return nil, false
+}
+
 format_node_line :: proc(sb: ^strings.Builder, prefix: string, n: Ui_Node) {
 	fmt.sbprintf(sb, "%s@%d %-6s", prefix, n.ref, node_role_short(n.role))
 	if len(n.label) > 0 {
@@ -157,6 +187,9 @@ format_node_line :: proc(sb: ^strings.Builder, prefix: string, n: Ui_Node) {
 	}
 	if .Focused in n.flags do strings.write_string(sb, " focused")
 	if .Checked in n.flags do strings.write_string(sb, " checked")
+	if .Selected in n.flags do strings.write_string(sb, " selected")
+	if .Expanded in n.flags do strings.write_string(sb, " expanded")
+	if .Secure in n.flags do strings.write_string(sb, " secure")
 	if !(.Enabled in n.flags) && n.role != .Static_Text && n.role != .Generic {
 		strings.write_string(sb, " disabled")
 	}
@@ -164,8 +197,7 @@ format_node_line :: proc(sb: ^strings.Builder, prefix: string, n: Ui_Node) {
 	strings.write_byte(sb, '\n')
 }
 
-// Formats a complete compact snapshot tree.
-format_snapshot_tree :: proc(snap: ^Ui_Snapshot, allocator := context.allocator) -> string {
+format_snapshot_tree :: proc(snap: ^Ui_Snapshot, allocator := context.allocator, find := "", interactive_only := false) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "[%s] %s | %s | seq=%d nodes=%d\n",
@@ -175,8 +207,32 @@ format_snapshot_tree :: proc(snap: ^Ui_Snapshot, allocator := context.allocator)
 		snap.seq,
 		len(snap.nodes),
 	)
+	terms := make([dynamic]string, 0, 4, context.temp_allocator)
+	for t in strings.split(find, "|", context.temp_allocator) {
+		tt := strings.to_lower(strings.trim_space(t), context.temp_allocator)
+		if len(tt) > 0 do append(&terms, tt)
+	}
+	matched := 0
 	for n in snap.nodes {
+		if interactive_only && !node_is_interactive(n) do continue
+		if len(terms) > 0 {
+			hit := false
+			ll := strings.to_lower(n.label, context.temp_allocator)
+			lv := strings.to_lower(n.value, context.temp_allocator)
+			lr := node_role_short(n.role)
+			for tt in terms {
+				if strings.contains(ll, tt) || strings.contains(lv, tt) || strings.contains(lr, tt) {
+					hit = true
+					break
+				}
+			}
+			if !hit do continue
+		}
 		format_node_line(&sb, "", n)
+		matched += 1
+	}
+	if len(terms) > 0 && matched == 0 {
+		fmt.sbprintf(&sb, "(no nodes match %q; %d total nodes)\n", find, len(snap.nodes))
 	}
 	return strings.to_string(sb)
 }
@@ -188,8 +244,6 @@ Ui_Diff_Stats :: struct {
 	same:    bool,
 }
 
-// Computes and formats an incremental structural diff (`+`, `-`, `~`) between
-// `prev` and `curr`. If `prev` is nil or empty, falls back to the full tree.
 format_snapshot_diff :: proc(
 	prev: ^Ui_Snapshot,
 	curr: ^Ui_Snapshot,
@@ -213,7 +267,7 @@ format_snapshot_diff :: proc(
 	curr_seen := make([]bool, len(prev.nodes), context.temp_allocator)
 
 	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
+	strings.builder_init(&sb, context.temp_allocator)
 	fmt.sbprintf(&sb, "[%s] diff %d->%d | %s\n",
 		curr.surface_id, prev.seq, curr.seq,
 		len(curr.title) > 0 ? curr.title : curr.url_or_app,
@@ -241,5 +295,11 @@ format_snapshot_diff :: proc(
 		}
 	}
 
-	return strings.to_string(sb), stats
+	// Token budget optimization (stolen from cua-driver): if >65% of the view changed
+	// (e.g. page/dialog transition), emit the clean full tree instead of noisy -old/+new pairs.
+	diff_s := strings.to_string(sb)
+	if len(curr.nodes) > 4 && (stats.added + stats.removed) * 10 > len(curr.nodes) * 13 {
+		return format_snapshot_tree(curr, allocator), stats
+	}
+	return strings.clone(diff_s, allocator), stats
 }

@@ -307,32 +307,56 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	return strings.to_string(sb), ""
 }
 
+ext_close :: proc(surface: string) -> (ok: bool, err: string) {
+	tab := ext_tab_of(surface)
+	r := ext_call("close", fmt.tprintf(`"tab":%s`, tab))
+	if !r.ok do return false, len(r.error) > 0 ? r.error : "could not close tab"
+	for i := 0; i < len(g_ab.tabs); i += 1 {
+		if g_ab.tabs[i].surface_id == surface {
+			delete(g_ab.tabs[i].surface_id)
+			delete(g_ab.tabs[i].target_id)
+			delete(g_ab.tabs[i].last_snap)
+			delete(g_ab.tabs[i].last_url)
+			ordered_remove(&g_ab.tabs, i)
+			break
+		}
+	}
+	return true, ""
+}
+
 // The person's tabs and this chat's, for cua_list_surfaces. Titles and URLs only.
+// Bounded to 40 tabs (prioritizing agent-owned & approved tabs first) to keep tokens tiny.
 ext_list_surfaces_json :: proc(sb: ^strings.Builder, filter: string, first: bool) -> int {
 	r := ext_call("tabs", "")
 	if !r.ok do return 0
 	arr, _ := r.obj["tabs"].(json.Array)
 	n := 0
 	low := strings.to_lower(filter, context.temp_allocator)
-	for v in arr {
-		o := v.(json.Object) or_continue
-		title := ext_obj_str(o, "title")
-		url := ext_obj_str(o, "url")
-		if len(low) > 0 && !strings.contains(strings.to_lower(title, context.temp_allocator), low) && !strings.contains(strings.to_lower(url, context.temp_allocator), low) && !strings.contains("browser_tab", low) do continue
-		if !first || n > 0 do strings.write_byte(sb, ',')
-		strings.write_string(sb, `{"id":`)
-		write_json_string(sb, fmt.tprintf("%s%d", EXT_SURFACE_PREFIX, ext_obj_int(o, "tab")))
-		strings.write_string(sb, `,"kind":"browser_tab","title":`)
-		write_json_string(sb, title)
-		strings.write_string(sb, `,"app_or_url":`)
-		write_json_string(sb, url)
-		mine, _ := o["mine"].(json.Boolean)
-		approved, _ := o["approved"].(json.Boolean)
-		access := mine ? "yours" : (approved ? "allowed" : "ask")
-		strings.write_string(sb, `,"access":`)
-		write_json_string(sb, access)
-		strings.write_byte(sb, '}')
-		n += 1
+	MAX_TABS :: 40
+	for pass in 0 ..< 2 {
+		for v in arr {
+			if n >= MAX_TABS do break
+			o := v.(json.Object) or_continue
+			mine, _ := o["mine"].(json.Boolean)
+			approved, _ := o["approved"].(json.Boolean)
+			if pass == 0 && !mine && !approved do continue
+			if pass == 1 && (mine || approved) do continue
+			title := ext_obj_str(o, "title")
+			url := ext_obj_str(o, "url")
+			if len(low) > 0 && !strings.contains(strings.to_lower(title, context.temp_allocator), low) && !strings.contains(strings.to_lower(url, context.temp_allocator), low) && !strings.contains("browser_tab", low) do continue
+			if !first || n > 0 do strings.write_byte(sb, ',')
+			strings.write_string(sb, `{"id":`)
+			write_json_string(sb, fmt.tprintf("%s%d", EXT_SURFACE_PREFIX, ext_obj_int(o, "tab")))
+			strings.write_string(sb, `,"kind":"browser_tab","title":`)
+			write_json_string(sb, title)
+			strings.write_string(sb, `,"app_or_url":`)
+			write_json_string(sb, url)
+			access := mine ? "yours" : (approved ? "allowed" : "ask")
+			strings.write_string(sb, `,"access":`)
+			write_json_string(sb, access)
+			strings.write_byte(sb, '}')
+			n += 1
+		}
 	}
 	return n
 }
