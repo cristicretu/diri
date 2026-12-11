@@ -27,6 +27,10 @@ The home page shows the whole Mac window once, at the top. Every other feature g
 
 Everything in `assets/app/` is the real Mac and iPhone app showing made-up projects, once per theme. Each picture comes in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Render the Mac app at 4x, scale down, and encode with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text. Never use real session titles, prompts or project names. On a narrow screen `style.css` shows one pane of each Mac window, because a whole window would be unreadable there.
 
+## Share video
+
+`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg`. `npm run og:video` draws it again from `og/video/` with headless Chrome and `ffmpeg`. The page there takes its colours and parts from `style.css` and its landscape from `scene.js`, so run it after changing the top of the home page. `render(t)` in `video.js` draws any moment, the timings are at its top, and anything that has to start over does so behind the phone, so the loop has no jump. To watch it, run `npm run dev` and open http://localhost:4177/og/video/?play in dark mode.
+
 ## Downloads
 
 The main button points to `releases/latest` and `downloads.js` swaps in the current macOS DMG. `diri-odin/docs/cutover.md` covers what has to change here on the day Diri 2.0 replaces 1.0.

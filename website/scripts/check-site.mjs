@@ -79,4 +79,14 @@ assert.ok(search.length > 50 && search.every(entry => entry.t && entry.u), 'docs
 await stat(resolve(root, 'docs-search.js'));
 for (const entry of await readdir(root)) assert.ok(!['README.md','CLOUDFLARE.md','package.json','server.mjs','scripts','.wrangler','node_modules'].includes(entry), `Source file leaked into build: ${entry}`);
 assert.ok((await stat(resolve(root, 'assets/social-card.jpg'))).size < 300_000);
+// The video apps play in place of the share card: the tags, the file itself, and nothing it is made from.
+const video = html.match(/property="og:video" content="https:\/\/diri\.sh\/([^"]+)"/)?.[1];
+assert.ok(video, 'index.html: share video');
+assert.ok(html.includes(`property="og:video:secure_url" content="https://diri.sh/${video}"`), 'index.html: the same secure video');
+assert.match(html, /property="og:video:type" content="video\/mp4"/);
+const film = await readFile(resolve(root, video));
+assert.equal(film.toString('latin1', 4, 8), 'ftyp', `${video}: an mp4`);
+assert.ok(film.length < 3_000_000, `${video}: under 3 MB`);
+assert.ok(film.indexOf('moov') < film.indexOf('mdat'), `${video}: starts before it has fully loaded`);
+assert.ok((await readdir(resolve(root, 'og'))).every(file => file.endsWith('.jpg')), 'og: only the cards are published');
 console.log('SEO/build checks passed: canonical metadata, schema, crawl files, preview exclusion, local assets, and public output.');
