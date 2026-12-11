@@ -22,7 +22,7 @@ Run "$sdk\rc.exe" /nologo /fo "$out\diri.res" windows\diri.rc
 
 $stb = Join-Path (odin root) "vendor\stb\src"
 $flags = @("--target=x86_64-pc-windows-msvc", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-missing-braces", "-Wno-missing-field-initializers",
-    "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-DDIRI_VERSION=`"$version`"", "-DDIRI_BUILD_LABEL=`"$label`"")
+    "-Dstrdup=_strdup", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-DDIRI_VERSION=`"$version`"", "-DDIRI_BUILD_LABEL=`"$label`"")
 $objs = @()
 foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", "plat\plat_stubs.c", "plat\plat_win32.c", "plat\posix_win32.c", "plat\plat_text_dw.cpp", "plat\plat_d3d.cpp", "daemon_win32.c") {
     $o = "$out\$([IO.Path]::GetFileNameWithoutExtension($f)).obj"
@@ -32,7 +32,7 @@ foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", 
 }
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
-$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib /OPT:REF /OPT:ICF"
+$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /OPT:REF /OPT:ICF"
 if ($Test) {
     $define = if ($Names) { @("-define:ODIN_TEST_NAMES=$Names") } else { @() }
     Run odin test src -o:minimal "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs" @define
