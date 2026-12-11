@@ -39,6 +39,7 @@ def ok(code, out):
     return False
 
 
+if sys.argv[3:] == ["names"]: print(",".join(names)); sys.exit(0)
 import time
 for probe, how in ((["-help"], "file"), (["-help"], "inherit"), (["-help"], "pipe"), (["-tests:test_agent_events_parse"], "file")):  # how the program starts, and how long one quick test takes
     t0 = time.time()
@@ -50,7 +51,6 @@ for probe, how in ((["-help"], "file"), (["-help"], "inherit"), (["-help"], "pip
         f.seek(0)
         got += f.read()
         print("probe %s via %s: exit %s after %.1f s; %s" % (probe[0], how, code, time.time() - t0, got.decode("utf-8", "replace")[-300:].replace("\n", " | ")), flush=True)
-if sys.argv[3:] == ["probe"]: sys.exit(0)
 passed, failed, stuck = 0, [], []
 for i in range(0, len(names), 60):
     group = names[i:i + 60]
