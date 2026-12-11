@@ -86,8 +86,7 @@ user_text_measure :: proc(text: string, max_w, size_pt, line_h: f32) -> (used_w,
 	if len(text) == 0 || max_w <= 0 do return 0, 0
 	th: Theme // measuring draws nothing; the layout only reads theme tokens
 	if pthread_main_np() == 0 do return user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
-	hh: u64 = 14695981039346656037
-	for i in 0 ..< len(text) do hh = (hh ~ u64(text[i])) * 1099511628211
+	hh := text_hash(text)
 	for &e in g_bubble_measure {
 		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h do return e.w, e.h
 	}

@@ -683,7 +683,7 @@ subagents_draw :: proc(
 			switch st {
 			case .Running:
 				draw_working_mark(dl, x + 7.0, mid, g_app.elapsed_sec, th.text_secondary)
-				animating = true
+				idle_label_tick_seconds() // only its time changes; the mark runs in Core Animation
 			case .Done:
 				draw_ui_icon(dl, .Check, x + 7.0, mid, 11.5, th.text_muted)
 			case .Failed:

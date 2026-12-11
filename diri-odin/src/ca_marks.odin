@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 // The working mark (the 3x3 matrix loader) animated by Core Animation instead of by frames.
@@ -9,11 +10,10 @@ import "core:testing"
 // out and drew the entire window to move nine dots. Besides the CPU, any frame keeps the GPU
 // driver's ~193 MB per-process allocation alive (it is freed ~1 s after the last pass; docs/
 // bench.md round 4). Now each frame records where loaders were drawn. A loader that nothing later
-// in the frame covers, and that sits fully inside its clip and outside scroll-edge fades, is
-// handed to the platform: its quads are made transparent and a layer above the Metal surface
+// in the frame covers is handed to the platform (with its clip and scroll-edge fade as a mask): its quads are made transparent and a layer above the Metal surface
 // runs the same animation in the window server (platform_macos.m, diri_os_marks_set). The app
 // renders nothing more for it, so a window whose only motion is working marks does zero frames.
-// Any loader that can't be hosted (covered by a menu or card, clipped, fading) is drawn and
+// Any loader that can't be hosted (covered by a menu or card, not just dimmed) is drawn and
 // animated by frames as before.
 
 CA_MARKS_MAX :: 64
@@ -38,6 +38,7 @@ Ca_Mark_Out :: struct {
 	keys:             ^f32, // brightness, 9 dots x (steps + 1), from the pattern's table (mark_patterns.odin)
 	steps:            i32,
 	period:           f32, // seconds per cycle at speed 1
+	clip, fade:       [4]f32, // its quads' clip and scroll-edge fade
 }
 
 g_ca_marks: [CA_MARKS_MAX]Ca_Mark
@@ -70,6 +71,7 @@ loader_phase :: proc(elapsed_sec, speed: f32, base_rate: f64 = 5.2) -> f32 {
 ca_marks_frame_begin :: proc() {
 	g_ca_mark_count = 0
 	g_ca_marks_unhosted = 0
+	g_ca_sprite_count = 0
 }
 
 // Called by draw_matrix_loader after it drew quads q0 ..< dl.count.
@@ -92,16 +94,18 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 	can_host := !moving && (g_ca_marks_force || diri_os_marks_supported())
 	for mi in 0 ..< g_ca_mark_count {
 		m := &g_ca_marks[mi]
-		if !can_host || main == nil || m.dl != uintptr(main) || !ca_mark_hostable(main, m) {
+		col := m.color
+		if !can_host || main == nil || m.dl != uintptr(main) || !ca_mark_hostable(main, m, &col) {
 			g_ca_marks_unhosted += 1
 			continue
 		}
 		for qi in m.q0 ..< m.q1 do main.quads[qi].a = 0
-		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = m.color[0], g = m.color[1], b = m.color[2], a = m.color[3], speed = m.speed, key = m.key != 0 ? m.key : (u64(1) << 63) | u64(mi), keys = &mark_keys(m.pattern)[0][0], steps = MARK_STEPS, period = f32(MARK_PERIOD[m.pattern])}
+		out[n] = Ca_Mark_Out{cx = m.cx, cy = m.cy, dot = m.dot, gap = m.gap, r = col[0], g = col[1], b = col[2], a = col[3], speed = m.speed, key = m.key != 0 ? m.key : (u64(1) << 63) | u64(mi), keys = &mark_keys(m.pattern)[0][0], steps = MARK_STEPS, period = f32(MARK_PERIOD[m.pattern]), clip = quad_clip(&main.quads[m.q0]), fade = quad_fade(&main.quads[m.q0])}
 		n += 1
 	}
 	if !g_ca_marks_force || g_ca_marks_test_view do diri_os_marks_set(raw_data(out[:]), i32(n))
 	g_ca_mark_hosted_last = n
+	ca_sprites_finish(main, can_host) // ca_sprites.odin
 	return g_ca_marks_unhosted > 0
 }
 
@@ -115,16 +119,20 @@ ca_mark_key_for :: proc(id: string) -> u64 {
 }
 
 @(private = "file")
-ca_mark_hostable :: proc(dl: ^Draw_List, m: ^Ca_Mark) -> bool {
+ca_mark_hostable :: proc(dl: ^Draw_List, m: ^Ca_Mark, col: ^Color) -> bool {
 	total := m.dot * 3 + m.gap * 2
-	r := Rect{m.cx - total * 0.5 - 1, m.cy - total * 0.5 - 1, total + 2, total + 2}
-	q := dl.quads[m.q0]
-	if q.clip_w > 0 && q.clip_h > 0 {
-		if r.x < q.clip_x || r.y < q.clip_y || r.x + r.w > q.clip_x + q.clip_w || r.y + r.h > q.clip_y + q.clip_h do return false
-	}
-	if q.fade_size > 0 && (r.y < q.fade_y0 + q.fade_size || r.y + r.h > q.fade_y1 - q.fade_size) do return false
-	// Anything drawn after the loader over its square (a menu, a card, a drag ghost) covers it.
-	for qi in m.q1 ..< dl.count {
+	return ca_uncovered(dl, Rect{m.cx - total * 0.5 - 1, m.cy - total * 0.5 - 1, total + 2, total + 2}, m.q1, col)
+}
+
+quad_clip :: proc(q: ^Quad) -> [4]f32 {return {q.clip_x, q.clip_y, q.clip_w, q.clip_h}}
+quad_fade :: proc(q: ^Quad) -> [4]f32 {return {q.fade_y0, q.fade_y1, q.fade_size, q.fade_ab}}
+
+// Nothing drawn from quad `from` on touches r, except a see-through sheet over all of it: the dimming
+// behind a dialog. A layer sits above that dimming, so its colour is dimmed instead, which looks the
+// same: dim(mark over page) = dim(mark) over dim(page).
+ca_uncovered :: proc(dl: ^Draw_List, r: Rect, from: i32, col: ^Color) -> bool {
+	// Anything drawn later over its square (a menu, a card, a drag ghost) covers it.
+	for qi in from ..< dl.count {
 		o := dl.quads[qi]
 		if o.a <= 0.003 && o.border_a <= 0.003 do continue
 		x0, y0, x1, y1 := o.x, o.y, o.x + o.w, o.y + o.h
@@ -135,13 +143,19 @@ ca_mark_hostable :: proc(dl: ^Draw_List, m: ^Ca_Mark) -> bool {
 			x0 = max(x0, o.clip_x); y0 = max(y0, o.clip_y)
 			x1 = min(x1, o.clip_x + o.clip_w); y1 = min(y1, o.clip_y + o.clip_h)
 		}
-		if x1 > r.x && x0 < r.x + r.w && y1 > r.y && y0 < r.y + r.h do return false
+		if x1 > r.x && x0 < r.x + r.w && y1 > r.y && y0 < r.y + r.h {
+			in_x, in_y := min(r.x - x0, x1 - r.x - r.w), min(r.y - y0, y1 - r.y - r.h)
+			if o.kind != 0 || o.a > 0.95 || o.fade_size > 0 || in_x < 0 || in_y < 0 || (o.corner_radius > 0 && max(in_x, in_y) < o.corner_radius) || (o.border_a > 0 && min(in_x, in_y) < o.border_width) do return false
+			for c in 0 ..< 3 do col[c] += ([3]f32{o.r, o.g, o.b}[c] - col[c]) * o.a
+		}
 	}
 	return true
 }
 
 @(test)
 test_ca_marks_host_uncovered_loaders_only :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	g_ca_marks_force = true
 	defer g_ca_marks_force = false
 	quads: [256]Quad
@@ -171,7 +185,7 @@ test_ca_marks_host_uncovered_loaders_only :: proc(t: ^testing.T) {
 	dl.clip = Rect{0, 0, 200, 102}
 	draw_matrix_loader(&dl, 100, 100, 0, white)
 	dl.clip = {}
-	testing.expect(t, ca_marks_finish(&dl), "half-clipped loader needs frames")
+	testing.expect(t, !ca_marks_finish(&dl), "a half-clipped loader is cut by its layer's mask")
 
 	// A frame that is animating anyway keeps drawing it.
 	dl.count = 0

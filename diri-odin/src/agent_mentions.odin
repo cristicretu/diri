@@ -1038,13 +1038,10 @@ draw_agent_typing_bubble :: proc(
 	base_x := pill_r.x + 13.0
 	base_y := pill_r.y + pill_h * 0.5
 	for di in 0 ..< 3 {
-		wave := math.sin(phase_sec * 4.8 - f32(di) * 0.85)
-		bounce := max(0.0, wave)
-		dy := -bounce * 3.0
-		a := 0.34 + 0.62 * (0.5 + 0.5 * wave)
-		dcol := Color{th.text_secondary[0], th.text_secondary[1], th.text_secondary[2], a}
 		cx := base_x + f32(di) * 11.0
-		draw_rect(dl, Rect{cx - dot_sz * 0.5, base_y + dy - dot_sz * 0.5, dot_sz, dot_sz}, dcol, dot_sz * 0.5)
+		q0 := dl.count
+		draw_rect(dl, Rect{cx - dot_sz * 0.5, base_y - dot_sz * 0.5, dot_sz, dot_sz}, Color{th.text_secondary[0], th.text_secondary[1], th.text_secondary[2], 1}, dot_sz * 0.5)
+		ca_sprite_record(dl, q0, ca_mark_key_for("typing-bubble"), TYPING_DOT_S, ca_curve_typing, f32(di) + 30) // ca_sprites.odin
 	}
 
 	hit_r = pill_r
