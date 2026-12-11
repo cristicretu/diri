@@ -1,6 +1,5 @@
 package diri
 
-import "core:fmt"
 import "core:os"
 
 import "base:runtime"
@@ -184,10 +183,19 @@ test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
 	testing.expect(t, !ts.exited && ts.pid > 0)
 	testing.expect(t, strings.contains(string(term_extract_all_for_test(ts)), "exit 3"))
 
+	before, prompted := prompts(ts), false
+	for _ in 0 ..< 1500 {
+		_ = term_session_poll(ts, 0)
+		if prompted = prompts(ts) > before; prompted do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, prompted, "prompt after restart")
 	time.sleep(1200 * time.Millisecond)
-	term_write_str(ts, "exit\r")
+	// `exit 0`, not a bare `exit`: that returns the last status, and macOS's /etc/bashrc ends on a
+	// test for /etc/bashrc_$TERM_PROGRAM that fails for any terminal but Apple's, so a login bash
+	// starts with $? = 1.
+	term_write_str(ts, "exit 0\r")
 	closed := run_until(app, ts, 15_000, proc(app: ^App_State, ts: ^Term_Session) -> bool {return app.agent_count == 0})
-	if !closed do fmt.printf("DIAG term: kind=%v code=%d exited=%v count=%d shell=%s\n---\n%s\n---\n", ts.end.kind, ts.end.code, ts.exited, app.agent_count, os.get_env("SHELL", context.temp_allocator), term_extract_all_for_test(ts))
 	testing.expect(t, closed)
 }
 

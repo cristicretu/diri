@@ -1,7 +1,6 @@
 package diri
 
 import "base:runtime"
-import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:sync"
@@ -127,8 +126,9 @@ wave_test_run :: proc(t: ^testing.T) {
 	for wave_covers() do frame(&r)
 	frame(&r)
 	testing.expect(t, wave_playing(), "the edge colour goes on")
-	fmt.printf("DIAG wave bytes=%d\n", diri_os_wave_bytes())
-	testing.expect(t, diri_os_wave_bytes() < 1024, "without the pictures")
+	// What stays is the 1x1 placeholder texture and the pipelines: a few hundred bytes on Apple
+	// GPUs, a 16 KiB page on the paravirtual GPU of a macOS VM. A picture is 4 MB at this size.
+	testing.expect(t, diri_os_wave_bytes() <= 64 * 1024, "without the pictures")
 	n := 0
 	for wave_playing() && n < 400 {
 		frame(&r)

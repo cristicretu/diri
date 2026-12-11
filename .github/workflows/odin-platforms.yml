@@ -35,7 +35,7 @@ jobs:
       - name: Tests
         run: |
           mkdir -p "$RUNNER_TEMP/home"
-          HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" -define:ODIN_TEST_NAMES=diri.test_agent_commands_disk_scan,diri.test_dup_scan_live_owner_file_deleted,diri.wave_test_run,diri.test_term_end_real_shell_error_restart_close \
+          HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" \
             "-extra-linker-flags:-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -framework CoreMedia -framework CoreVideo -framework AVKit -lsqlite3"
 
   linux:
