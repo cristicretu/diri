@@ -93,19 +93,18 @@ The rules:
 1. `latest` is always a 1.0 release. Every Odin release is created with `--latest=false`. If one
    became `latest`, every 1.0 feed above would be a 404 at once, on all three systems.
 2. Every Odin release is tagged `odin-v2.x.y`: a pilot build as a prerelease, the general release as
-   an ordinary one. No `v2` tag is ever pushed, so Homebrew's cask, which reads any `vX.Y.Z` tag as a
-   new 1.0 version, never sees one. The zip is `diri-2.x.y-mac.zip`; no Odin file is called
-   `universal`, which is how the 1.0 line names its own.
+   an ordinary one. The zip is `diri-2.x.y-mac.zip`.
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
    there.
-4. Homebrew's `diri` cask reads `v<version>` tags (its regex is anchored, so `odin-v` tags never
-   match) and stays on 0.12.0, which then updates itself to Odin. To install Odin directly, the cask
-   needs the change in `packaging/homebrew/README.md`, "Diri 2": `odin-v` tags, the `-mac.dmg`, and
-   macOS 14. One app for both CPUs, so no split by CPU.
+4. Homebrew. BrewTestBot bumps the `diri` cask by itself whenever a `vX.Y.Z` tag carries
+   `diri-X.Y.Z-universal.dmg`. So each general release also gets a second release, `vX.Y.Z`,
+   `--latest=false`, with only the Mac DMG copied under that name (2.0.1 was the first). Never for a
+   pilot build. Nothing to submit to Homebrew; `packaging/homebrew/README.md` "Diri 2" is only needed
+   if the cask should ever move to `odin-v` tags.
 
-`scripts/check_release_channels.py` checks 1 to 4 against GitHub, read only, and
-`package_cutover.sh` runs it before building and on the finished feed. Rule 4 is a warning there,
-because Homebrew merges that change, not us. Run it once more after publishing.
+`scripts/check_release_channels.py` checks 1 to 3 against GitHub, read only, and
+`package_cutover.sh` runs it before building and on the finished feed. Run it once more after
+publishing.
 
 Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or every Mac
 before 0.12 stops finding its feed. The website and README no longer use `latest`: they list the
@@ -279,7 +278,7 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 ### Everyone
 
 1. Odin betas, `com.diri.odin`, stay on Odin's own Sparkle feed, side by side with 1.0.
-2. Optional: the Homebrew change, so `brew install` gets Odin directly (rule 4). The update mirror
+2. Homebrew follows from the `vX.Y.Z` release the script prints (rule 4). The update mirror
    serves `odin-v` tags' zips once deployed with this change; before that, people who can't reach
    GitHub stay on 1.0.
 3. `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone`, the same checks, then the commands it

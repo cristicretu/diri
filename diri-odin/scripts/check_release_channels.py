@@ -255,12 +255,6 @@ def main():
         return 2
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
-    try:
-        if not (options.tag or "").startswith("odin-") and cask_takes_odin(cask_text()):
-            print("warning: Homebrew's diri cask takes any vX.Y.Z tag for a new 1.0 version. Get the change in "
-                  "packaging/homebrew/README.md merged before pushing a v2 tag", file=sys.stderr)
-    except OSError as error:
-        print(f"warning: could not read Homebrew's cask: {error}", file=sys.stderr)
     if not problems:
         print("==> Release channels are safe: latest is on the 1.0 line, and only the beta channel or an everyone row offers Odin")
     return 1 if problems else 0
