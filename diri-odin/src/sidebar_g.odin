@@ -1817,6 +1817,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 			lw := measure_text(lbl, slot_pt, .Regular)
 			draw_text_centered_y(dl, lbl, right - lw, r, slot_pt, dim(th.status_waiting, row_a), .Regular)
 			slot_w = lw + 20
+			// approval_breath.odin: the row breathes with the card, gathered at the words.
+			if !sel && lifted < 0.01 do breath_row(dl, r, {right - lw * 0.5, mid}, ca_mark_key_for(string(a.id_buf[:a.id_len])), th)
 		} else {
 			cx := r.x + r.w - SBG_SLOT_DOT_INSET
 			anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)

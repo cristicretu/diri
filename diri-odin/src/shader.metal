@@ -341,6 +341,66 @@ static inline float4 diri_shade(
         return float4(pm, a);
     }
 
+    // Kind 20: the breath (approval_breath.odin), the edge light of a card or sidebar row whose agent
+    // waits for the person. The quad is the rounded rect grown by shadow_blur on every side. The
+    // light is the welcome wave's rim (wave.metal): a band inside the edge that thickens and thins in
+    // slow lumps travelling round it, a hairline on the edge and a faint halo outside, each colour
+    // channel set a little apart (the spectral split, widest where the band is thickest).
+    // color = tint and level, border_width = band width, uv.x = breath clock, uv.y = 1 in dark
+    // themes. border = a ripple (centre from the quad's centre, radius, strength) or, with a negative
+    // strength, a spot the light gathers round (centre, radius).
+    if (in.kind > 19.5 && in.kind < 20.5) {
+        float2 p = in.local_pos;
+        float m = in.shadow_blur;
+        float2 hb = max(in.half_size - m, float2(1.0));
+        float d = sd_rounded_box(p, hb, in.radius);
+        // Deep inside, with no ripple, nothing is lit: leave before the edge maths.
+        if (d > m || (in.border_color.a <= 0.0 && d < -in.border_width * 4.0)) discard_fragment();
+        float t = in.uv.x;
+        float dark = in.uv.y;
+        float ang = atan2(p.y / hb.y, p.x / hb.x);
+        float lump = 0.5 + 0.5 * sin(ang * 2.0 + t * 0.31) * cos(ang * 3.0 - t * 0.19 + 1.3);
+        float thick = in.border_width * (0.55 + 0.9 * lump);
+        float split = 0.35 + 0.9 * lump; // points between neighbouring channels
+        float3 dd = float3(d + split, d, d - split); // red outermost, blue innermost
+        float3 inside = 1.0 - smoothstep(-0.6, 0.6, dd);
+        float3 k = max(-dd, 0.0) / thick;
+        float3 band = exp(-k * k) * inside * (0.55 + 0.45 * lump);
+        float3 ho = max(dd, 0.0) / (m * 0.45);
+        float3 halo = exp(-ho * ho) * (1.0 - inside) * 0.2;
+        float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
+        float3 light = (band + halo + hair) * in.color.a;
+        float2 rc = float2(in.border_color.r, in.border_color.g);
+        float rr = in.border_color.b, rs = in.border_color.a;
+        if (rs < 0.0) {
+            float q = length(p - rc) / max(rr, 1.0);
+            light *= 0.03 + 0.97 * exp(-q * q);
+        } else if (rs > 0.0) {
+            float3 dr = (length(p - rc) - rr + float3(1.5, 0.0, -1.5) * split) / 7.0;
+            light += exp(-dr * dr) * (1.0 - smoothstep(-0.6, 0.6, float3(d))) * rs;
+        }
+        // The wave's "colorful" palette, slowly round the edge, under the waiting tint.
+        const float3 pal[7] = {
+            float3(1.0, 0.788, 0.082), float3(0.494, 0.769, 1.0), float3(0.706, 0.157, 0.902),
+            float3(0.922, 0.392, 0.627), float3(1.0, 0.690, 0.478), float3(0.604, 0.627, 1.0),
+            float3(0.498, 0.851, 0.933)};
+        float x = fract(ang * 0.15915494 + 0.5 + t * 0.025) * 7.0;
+        int i = min(int(x), 6);
+        float f = fract(x);
+        float3 hue = mix(pal[i], pal[i == 6 ? 0 : i + 1], f * f * (3.0 - 2.0 * f));
+        float3 col = mix(in.color.rgb, hue, 0.35);
+        col = mix(col, float3(1.0), hair / max(band.g + halo.g + hair, 1e-3) * 0.5 * dark);
+        float peak = mix(0.22, 0.3, dark);
+        float3 rgb = col * light * peak;
+        float lum = (light.r + light.g + light.b) * (1.0 / 3.0) * peak;
+        // Dark themes add the light; light themes lay it over, so it shows on white.
+        float a = saturate(lum * mix(1.0, 0.3, dark));
+        float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        rgb = max(rgb + n * (1.5 / 255.0) * step(0.002, lum), 0.0);
+        if (a < 0.001 && lum < 0.001) discard_fragment();
+        return float4(rgb, a);
+    }
+
     // Kind 9: theme canvas field. x = hue 0..360, y = chroma (uv.y at the top) .. 0, lightness uv.x.
     if (in.kind > 8.5 && in.kind < 9.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);

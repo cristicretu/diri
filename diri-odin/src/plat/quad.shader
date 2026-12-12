@@ -279,6 +279,65 @@ STATIC float4 beam_layer(float2 local, float2 half_size, float radius, float bw,
     return float4(rgb * a, a);
 }
 
+// The breath (approval_breath.odin): shader.metal's kind 20, line for line.
+STATIC float3 breath_hue(int i) { // the welcome wave's "colorful" palette
+    if (i == 0) return float3(1.0, 0.788, 0.082);
+    if (i == 1) return float3(0.494, 0.769, 1.0);
+    if (i == 2) return float3(0.706, 0.157, 0.902);
+    if (i == 3) return float3(0.922, 0.392, 0.627);
+    if (i == 4) return float3(1.0, 0.690, 0.478);
+    if (i == 5) return float3(0.604, 0.627, 1.0);
+    return float3(0.498, 0.851, 0.933);
+}
+STATIC float4 breath(float2 p, float2 half_size, float2 uv, float4 color, float4 border, float4 shape, float2 pixel) {
+    float m = shape.z;
+    float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
+    float d = box(p, hb, shape.x);
+    if (d > m || (border.w <= 0.0 && d < -shape.y * 4.0)) return float4(0.0, 0.0, 0.0, 0.0);
+    float t = uv.x, dark = uv.y;
+#ifdef HLSL
+    float ang = atan2(p.y / hb.y, p.x / hb.x);
+#else
+    float ang = atan(p.y / hb.y, p.x / hb.x);
+#endif
+    float lump = 0.5 + 0.5 * sin(ang * 2.0 + t * 0.31) * cos(ang * 3.0 - t * 0.19 + 1.3);
+    float thick = shape.y * (0.55 + 0.9 * lump);
+    float split = 0.35 + 0.9 * lump;
+    float3 dd = float3(d + split, d, d - split);
+    float3 inside = float3(1.0, 1.0, 1.0) - smoothstep(float3(-0.6, -0.6, -0.6), float3(0.6, 0.6, 0.6), dd);
+    float3 k = max(-dd, float3(0.0, 0.0, 0.0)) / thick;
+    float3 band = exp(-k * k) * inside * (0.55 + 0.45 * lump);
+    float3 ho = max(dd, float3(0.0, 0.0, 0.0)) / (m * 0.45);
+    float3 halo = exp(-ho * ho) * (float3(1.0, 1.0, 1.0) - inside) * 0.2;
+    float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
+    float3 light = (band + halo + float3(hair, hair, hair)) * color.a;
+    float2 rc = border.xy;
+    float rr = border.z, rs = border.w;
+    if (rs < 0.0) {
+        float q = length(p - rc) / max(rr, 1.0);
+        light = light * (0.03 + 0.97 * exp(-q * q));
+    } else if (rs > 0.0) {
+        float3 dr = (float3(1.0, 1.0, 1.0) * (length(p - rc) - rr) + float3(1.5, 0.0, -1.5) * split) / 7.0;
+        light = light + exp(-dr * dr) * (1.0 - smoothstep(-0.6, 0.6, d)) * rs;
+    }
+    float xa = ang * 0.15915494 + 0.5 + t * 0.025;
+    float x = (xa - floor(xa)) * 7.0;
+    int i = int(min(floor(x), 6.0));
+    float f = x - floor(x);
+    float3 hue = lerp(breath_hue(i), breath_hue(i == 6 ? 0 : i + 1), f * f * (3.0 - 2.0 * f));
+    float3 col = lerp(color.rgb, hue, 0.35);
+    col = lerp(col, float3(1.0, 1.0, 1.0), hair / max(band.y + halo.y + hair, 1e-3) * 0.5 * dark);
+    float peak = lerp(0.22, 0.3, dark);
+    float3 rgb = col * light * peak;
+    float lum = (light.x + light.y + light.z) * (1.0 / 3.0) * peak;
+    float a = saturate(lum * lerp(1.0, 0.3, dark));
+    float nd = dot(pixel, float2(0.06711056, 0.00583715));
+    float n1 = 52.9829189 * (nd - floor(nd));
+    float n = (n1 - floor(n1)) - 0.5;
+    rgb = max(rgb + float3(n, n, n) * (1.5 / 255.0) * step(0.002, lum), float3(0.0, 0.0, 0.0));
+    return float4(rgb, a);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -303,6 +362,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float4 c = beam_layer(local, half_size, shape.x, shape.y, color.r, color.g, color.b, uv.x, uv.y, border.r, border.g, border.b, border.a, shape.z);
         return c * saturate(color.a);
     }
+    if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);

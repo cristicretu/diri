@@ -104,6 +104,12 @@ approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
 	if !app.client.connected || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
+	// The card's light lets go from the option chosen (approval_breath.odin).
+	hit := &g_perm_ui.card_hit
+	idx := decision == "allow" ? 0 : decision == "always" ? 1 : approval_ui_option_count(a) - 1
+	from := [2]f32{hit.card_r.x + hit.card_r.w * 0.5, hit.card_r.y + hit.card_r.h}
+	if idx >= 0 && idx < hit.opt_n do from = {hit.opt_r[idx].x + hit.opt_r[idx].w * 0.5, hit.opt_r[idx].y + hit.opt_r[idx].h * 0.5}
+	breath_answer(hit.card_r, FF_ASK_CARD_RADIUS, from)
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 	ff_ask_anim_reset(&g_perm_ui.card_anim)
 }
@@ -162,6 +168,7 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
 	u.card_hit, anim = draw_ff_ask_card(dl, r, &spec, &u.card_anim, th, mx, my, blocked, dt, 70)
+	breath_card(dl, r, FF_ASK_CARD_RADIUS, ca_mark_key_for(a.id), th) // approval_breath.odin: the agent waits on you
 	return h + 8.0, anim
 }
 
