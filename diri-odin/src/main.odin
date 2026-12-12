@@ -5421,6 +5421,10 @@ app_frame :: proc "c" (
 						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(rv))
 						break
 					}
+					if model_picker_code_mode_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y) {
+						code_mode_toggle(&g_app) // code_mode.odin; the menu stays open to show the check
+						break
+					}
 					if col_i, e, hit := model_picker_effort_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); hit {
 						if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
 						effort_select(model_cat[col_i].provider, e)
