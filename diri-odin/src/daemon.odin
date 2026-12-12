@@ -846,7 +846,7 @@ daemon_launch_thread_turn :: proc(
 	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
 	if spawn_rc != 0 {
 		th.running = false
-		th.last_error = strings.clone(fmt.tprintf("Failed to launch %s CLI", spec.label))
+		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
 		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
 		th = &d.state.threads[store_find_thread(&d.state, th.id)]
 		daemon_save_state(d)
@@ -1755,6 +1755,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
 		phone_daemon_op(d, client_fd, op, obj)
 
+	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin
+		wtc_daemon_op(d, client_fd, op, obj)
+
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
 
@@ -2577,6 +2580,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}
 	accounts_daemon_boot(&d) // accounts.odin
+	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
+	defer wtc_daemon_shutdown()
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
@@ -2828,6 +2833,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		events_tick(&d)
 		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
+		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)

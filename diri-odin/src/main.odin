@@ -4852,6 +4852,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
@@ -5524,6 +5525,7 @@ app_frame :: proc "c" (
 					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && go_back_click(ev.x, ev.y) { // go_back.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
+					} else if g_app.settings_tab == 0 && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -7539,6 +7541,7 @@ app_frame :: proc "c" (
 				}
 				if g_app.settings_tab == 0 {
 					end := perm_settings_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					end = wtc_settings_draw(&dl, &g_app, px, end + 20, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll

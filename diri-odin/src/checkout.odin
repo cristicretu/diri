@@ -111,7 +111,8 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 				} else {
 					// Normalize `<gd>/../..` relative paths
 					parts := make([dynamic]string, 0, 16, context.temp_allocator)
-					for seg in strings.split_iterator(&gd, "/") {
+					gd_it := gd // split_iterator consumes its string; gd is returned below
+					for seg in strings.split_iterator(&gd_it, "/") {
 						if len(seg) > 0 do append(&parts, seg)
 					}
 					r_it := rel
