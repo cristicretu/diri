@@ -247,7 +247,20 @@ vertex VSOut diri_vs(
     // Kind 3 (RGBA Image): ZERO pad so UV [0..1] maps cleanly to image bounds with rounded SDF clip!
     float2 pos;
     bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
-    if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
+    bool streak = q.kind > 14.5 && q.kind < 15.5;
+    float2 uv0 = float2(q.u0, q.v0), uv1 = float2(q.u1, q.v1);
+    if (streak) {
+        // Kind 15: the glyph grown to hold its smear behind it and a little lead ahead, not
+        // snapped (it is moving); uv runs on past the glyph's own at the same rate.
+        float2 s = float2(q.corner_radius, q.border_width);
+        float2 o = float2(q.x, q.y), sz = float2(q.w, q.h);
+        float2 lo = o + min(min(-s, s * 0.15), float2(0.0)) - 1.0;
+        float2 hi = o + sz + max(max(-s, s * 0.15), float2(0.0)) + 1.0;
+        pos = mix(lo, hi, c);
+        float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
+        uv0 = float2(q.u0, q.v0) + (lo - o) * duv;
+        uv1 = float2(q.u0, q.v0) + (hi - o) * duv;
+    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
@@ -266,9 +279,9 @@ vertex VSOut diri_vs(
     out.local_pos = pos - center;
     out.half_size = float2(q.w * 0.5, q.h * 0.5);
     out.screen_pos = pos;
-    out.uv = mix(float2(q.u0, q.v0), float2(q.u1, q.v1), c);
+    out.uv = mix(uv0, uv1, c);
     out.color = float4(q.r, q.g, q.b, q.a);
-    out.border_color = float4(q.border_r, q.border_g, q.border_b, q.border_a);
+    out.border_color = streak ? float4(q.u0, q.v0, q.u1, q.v1) : float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
     out.fade = float4(q.fade_y0, q.fade_y1, q.fade_size, 0.0);
     float ab = q.fade_ab;
@@ -278,6 +291,13 @@ vertex VSOut diri_vs(
     out.shadow_blur = q.shadow_blur;
     out.kind = q.kind;
     return out;
+}
+
+// Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kind 15).
+static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 uv, float4 box) {
+    float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
+    if (any(uv < lo) || any(uv > hi)) return 0.0;
+    return atlas.sample(samp, uv).r;
 }
 
 static inline float4 diri_shade(
@@ -299,6 +319,40 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 15: a glyph of the prompt carried from the home's composer (home_send.odin), with its
+    // smear: the path it covered in the last instant, fading toward the tail. Red runs furthest
+    // back and blue a little ahead, so the tail splits like light through the wave's lens. At rest
+    // the smear is zero and it is kind 1 again. radius / border_width = smear in points (the way
+    // it moves), border = the glyph's uv box, shadow_blur = how much of the split shows.
+    if (in.kind > 14.5 && in.kind < 15.5) {
+        float4 box = in.border_color;
+        float2 duv = (box.zw - box.xy) / max(in.half_size * 2.0, float2(1e-3));
+        float2 s = float2(in.radius, in.border_width) * duv;
+        float c0 = streak_cov(atlas, samp, in.uv, box);
+        float3 acc = float3(0.0);
+        float wsum = 0.0;
+        // Taps start at a per-pixel offset, so a long smear reads as a blur and not a stack of copies.
+        float j = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
+        for (int i = 0; i < 16; i++) {
+            float f = (float(i) + j) / 16.0;
+            float w = pow(1.0 - f * 0.92, 1.6);
+            acc.r += w * streak_cov(atlas, samp, in.uv + s * f, box);
+            acc.g += w * streak_cov(atlas, samp, in.uv + s * (f * 0.8), box);
+            acc.b += w * streak_cov(atlas, samp, in.uv + s * (f * 0.75 - 0.15), box);
+            wsum += w;
+        }
+        float3 ch = max(float3(c0), acc / wsum * 0.7);
+        float m = max(ch.r, max(ch.g, ch.b));
+        if (m < 0.002) discard_fragment();
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float gamma = mix(1.0, 0.80, smoothstep(0.20, 0.82, lum));
+        float a = pow(m, gamma) * in.color.a;
+        float d = (ch.r - ch.b) / m; // > 0 the tail, < 0 the lead
+        float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
+        float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.4) * in.shadow_blur);
+        return float4(rgb * a, a);
     }
 
     // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with

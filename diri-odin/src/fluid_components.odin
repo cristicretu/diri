@@ -1052,6 +1052,7 @@ draw_ff_multiline_input :: proc(
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	}
 
+	if field == &g_app.composer_field do home_send_note_text(r, field.scroll_y) // home_send.odin
 	sel_lo, sel_hi, has_sel := field_sel_range(field)
 	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24}
 
