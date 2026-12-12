@@ -815,12 +815,21 @@ static void cua_ax_enable_web_tree_if_needed(AXUIElementRef app, int32_t pid, ui
 
     NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     NSString *bid = ra.bundleIdentifier ?: @"";
-    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String)) {
+    bool is_iwork_or_excel = [bid hasPrefix:@"com.apple.iWork."] || [bid isEqualToString:@"com.microsoft.Excel"];
+    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String) && !is_iwork_or_excel) {
         return; // Native AppKit/SwiftUI apps need zero web-AX activation and zero stall!
     }
 
     AXUIElementSetMessagingTimeout(app, 0.25f);
-    AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    AXError err = kAXErrorFailure;
+    if (is_iwork_or_excel) {
+        // Apple Numbers/Pages/Keynote and Excel lazily populate AXLayoutArea/AXTable/AXCell
+        // when AXEnhancedUserInterface is toggled (even if the setter returns -25208).
+        err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        usleep(50 * 1000);
+        return;
+    }
+    err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
     if (err != kAXErrorSuccess) {
         err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     }

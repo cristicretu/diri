@@ -173,7 +173,7 @@ async function addToGroup(s, msg, tab) {
 // Compact page text: title, URL, then one line per block or control, with @eN refs stamped
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   if (!window.__diriMO) {
@@ -239,6 +239,8 @@ function pageSnapshot() {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    const sort = e.getAttribute('aria-sort');
+    if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
     if (e.disabled || e.getAttribute('aria-disabled') === 'true') s += ' disabled';
     if (document.activeElement === e) s += ' focused';
@@ -249,7 +251,17 @@ function pageSnapshot() {
     for (const c of e.childNodes) {
       if (c.nodeType === 3) { s += c.data; continue; }
       if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
-      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      if (c.matches(INTER)) {
+        let lbl = name(c) || kind(c);
+        const r = c.getAttribute('role');
+        if (r === 'gridcell') {
+          const val = cut(clean(c.innerText || c.textContent), 60);
+          if (val && val !== lbl && !lbl.includes(val)) lbl += ': ' + val;
+        }
+        const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
+        if (sort && sort !== 'none') lbl += ' sort=' + sort;
+        s += ' [' + lbl + '](@' + ref(c) + ') ';
+      }
       else s += ' ' + inline(c) + ' ';
     }
     return s;
@@ -334,7 +346,7 @@ function pageAnnotate(show) {
   const prev = document.getElementById('__diri_som');
   if (!show) { if (prev) prev.remove(); return { count: 0 }; }
   if (prev) prev.remove();
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   let n = window.__diriRefN || 0;
   const host = document.createElement('div');
   host.id = '__diri_som';
@@ -438,7 +450,7 @@ function pagePump() {
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
 // walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
 function pageReadRef(sel, role, name, nth, maxChars) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -569,7 +581,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -635,6 +647,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -926,7 +940,7 @@ function pageRelease() {
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (el) => {
     const r = el.getAttribute && el.getAttribute('role');
@@ -992,6 +1006,8 @@ function pageStep(step, sel) {
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -1587,14 +1603,29 @@ function pageStep(step, sel) {
     case 'click': {
       const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
-      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: step.right ? 2 : 0, view: win };
+      // Preserve exact viewport (step.x, step.y) for coordinate clicks on <canvas> / grids!
+      const cx = (!e && typeof step.x === 'number') ? step.x : (r.left + r.width / 2);
+      const cy = (!e && typeof step.y === 'number') ? step.y : (r.top + r.height / 2);
+      const pt = { clientX: cx, clientY: cy, button: step.right ? 2 : 0, view: win };
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
       fire(t, 'pointerup', pt, PointerEvent); fire(t, 'mouseup', pt, MouseEvent);
       if (step.right) { fire(t, 'contextmenu', pt, MouseEvent); return {}; }
-      t.click();
-      if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      if (!e && t.tagName === 'CANVAS') {
+        fire(t, 'click', Object.assign({ detail: 1 }, pt), MouseEvent);
+        if (step.double) {
+          fire(t, 'pointerdown', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mousedown', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'pointerup', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mouseup', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'click', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent);
+        }
+      } else {
+        t.click();
+        if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      }
       return {};
     }
     case 'fill':
@@ -2508,6 +2539,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
       const kname = String(step.key || "Enter");
       const kmods = step.mods || 0;
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
+      const isCopy = (kname.toLowerCase() === "c" || kname.toLowerCase() === "x") && ((kmods & 8) || (kmods & 2)) && !(kmods & 5);
       const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");
       const effHtml = (batchState && batchState.copied) ? "" : (step.clipboard_html || "");
       if (isPaste && (effClip || effHtml)) {
@@ -2536,6 +2568,36 @@ async function doStep(tab, msg, step, trusted, batchState) {
         if ((!res || !res.done) && effClip) {
           await cdp(tabId, "Input.insertText", { text: effClip });
         }
+      } else if (isCopy) {
+        // Capture TSV / text from canvas spreadsheets (Google Sheets, Airtable, AG-Grid) and text selections!
+        const evName = kname.toLowerCase() === "x" ? "cut" : "copy";
+        const cap = await run(tabId, (evType) => {
+          let d = document;
+          let t = d.activeElement || d.body;
+          while (t && t.tagName === "IFRAME") {
+            try { if (t.contentDocument && t.contentDocument.activeElement) { d = t.contentDocument; t = d.activeElement; continue; } } catch {}
+            break;
+          }
+          let txt = "";
+          if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
+            const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0;
+            if (en > s) txt = t.value.slice(s, en);
+          } else {
+            const w = d.defaultView || window;
+            const sl = w.getSelection && w.getSelection();
+            if (sl) txt = sl.toString();
+          }
+          try {
+            const dt = new DataTransfer();
+            if (txt) dt.setData("text/plain", txt);
+            t.dispatchEvent(new ClipboardEvent(evType, { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+            const fromDt = dt.getData("text/plain");
+            if (fromDt) txt = fromDt;
+          } catch {}
+          return { copied: txt };
+        }, [evName]).catch(() => null);
+        if (cap && cap.copied && batchState) batchState.copied = cap.copied;
+        if (!cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
       }

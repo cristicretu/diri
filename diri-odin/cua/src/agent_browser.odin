@@ -476,7 +476,7 @@ AB_PENDING_JS :: `(() => {
 // headings) become one line with links inline as [text](@eN); controls get
 // their own `@eN role "name"` line. Hidden elements are skipped.
 AB_SNAPSHOT_JS :: `(() => {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   const out = [];
@@ -537,6 +537,8 @@ AB_SNAPSHOT_JS :: `(() => {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    const sort = e.getAttribute('aria-sort');
+    if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
     if (e.disabled || e.getAttribute('aria-disabled') === 'true') s += ' disabled';
     if (document.activeElement === e) s += ' focused';
@@ -547,7 +549,17 @@ AB_SNAPSHOT_JS :: `(() => {
     for (const c of e.childNodes) {
       if (c.nodeType === 3) { s += c.data; continue; }
       if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
-      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      if (c.matches(INTER)) {
+        let lbl = name(c) || kind(c);
+        const r = c.getAttribute('role');
+        if (r === 'gridcell') {
+          const val = cut(clean(c.innerText || c.textContent), 60);
+          if (val && val !== lbl && !lbl.includes(val)) lbl += ': ' + val;
+        }
+        const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
+        if (sort && sort !== 'none') lbl += ' sort=' + sort;
+        s += ' [' + lbl + '](@' + ref(c) + ') ';
+      }
       else s += ' ' + inline(c) + ' ';
     }
     return s;
@@ -1018,7 +1030,7 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 
 AB_ANNOTATE_ON_JS :: `(() => {
   const prev = document.getElementById('__diri_som'); if (prev) prev.remove();
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   let n = window.__diriRefN || 0, cnt = 0;
   const host = document.createElement('div'); host.id = '__diri_som'; host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
   const sh = host.attachShadow({mode:'closed'});
@@ -1227,7 +1239,7 @@ ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
 ab_semantic_js :: proc(role, name: string, nth := 0, include_dropzones := false) -> string {
 	sel_extra := include_dropzones ? `,[draggable=true],[role=region],[data-col],[data-card],[data-droppable]` : ``
 	return fmt.tprintf(
-		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? (e.innerText || e.textContent) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} return null; }})(%s, %s, %d)`,
+		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? (e.innerText || e.textContent) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) || ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) || ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader'); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} return null; }})(%s, %s, %d)`,
 		sel_extra,
 		ab_json_quote(strings.to_lower(strings.trim_space(role), context.temp_allocator)),
 		ab_json_quote(strings.to_lower(strings.trim_space(name), context.temp_allocator)),
@@ -1492,6 +1504,13 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		return ""
 
 	case Act_Key:
+		if strings.to_lower(a.key, context.temp_allocator) == "c" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 5) == 0 {
+			copied, cok := ab_eval(t, `(() => { const t = document.activeElement || document.body; let txt = ''; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) { const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0; if (en > s) txt = t.value.slice(s, en); } else { const sl = window.getSelection && window.getSelection(); if (sl) txt = sl.toString(); } try { const dt = new DataTransfer(); if (txt) dt.setData('text/plain', txt); t.dispatchEvent(new ClipboardEvent('copy', {bubbles:true,cancelable:true,composed:true,clipboardData:dt})); const fromDt = dt.getData('text/plain'); if (fromDt) txt = fromDt; } catch {} return txt; })()`)
+			if cok && len(copied) > 0 {
+				_ = cua_clipboard_write(copied)
+				return ""
+			}
+		}
 		if strings.to_lower(a.key, context.temp_allocator) == "v" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 4) == 0 {
 			clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
 			plain_only := (a.mods & 1) != 0
