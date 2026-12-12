@@ -37,6 +37,9 @@ ARCHIVE_URL = re.compile(
     r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/v\d+\.\d+\.\d+/diri-[\w.-]+\.zip"
 )
 
+ODIN_URL = re.compile(
+    r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/odin-v\d+\.\d+\.\d+/diri-[\w.-]+\.zip"
+)
 
 SUCCESSOR_MAJOR = 2  # diri-updater's constant of the same name
 BETA_URL = re.compile(
@@ -196,12 +199,15 @@ def add_v2(options):
     architectures = options.architectures.split(",")
     if not set(architectures) <= set(UNIVERSAL):
         fail(f"unknown architectures {options.architectures!r}")
-    if not ARCHIVE_URL.fullmatch(options.url):
-        fail(f"{options.url} is not a v<version>/diri-*.zip release asset; the app or the mirror would refuse it")
-    check_archive(options.zip, architectures)
     successor = version_key(options.version)[0] >= SUCCESSOR_MAJOR
     if successor and not options.everyone:
         fail(f"{options.version} is Diri 2: use add-beta for the people trying it, or --everyone")
+    # Diri 2 is tagged odin-v<version> (docs/cutover.md, rule 2). 1.0's updater takes any tag;
+    # only the update mirror is limited to v<version>, and it falls back to GitHub.
+    if not (ARCHIVE_URL if not successor else ODIN_URL).fullmatch(options.url):
+        want = "odin-v<version>" if successor else "v<version>"
+        fail(f"{options.url} is not a {want}/diri-*.zip release asset; the app or the mirror would refuse it")
+    check_archive(options.zip, architectures)
     row = make_row(options, architectures)
     if successor:
         row["everyone"] = True
