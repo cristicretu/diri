@@ -643,25 +643,29 @@ re-measured.
 
 `--bench canvas`: 46 threads in 7 projects plus 4 terminals with output, 50 sessions on the canvas,
 2560x1600 headless, `-o:minimal` build. Times are app_frame CPU per frame (budget 8.3 ms at 120 Hz).
-Two runs each; `canvas.json` has 6 running threads, `canvas-still.json` none.
+Two runs on `canvas.json` (6 running threads), one on `canvas-still.json` (none). "Grid" is the first
+version (uniform cells, cards far out); "islands" is the current one (projects as islands, tiles drawn
+the same way at every zoom, momentum).
 
-| Step | canvas.json | canvas-still.json |
+| Step | Grid | Islands |
 |---|---|---|
-| Pinch out from a session, 48 magnify frames, p50 / p95 / max | 0.28 / 1.95-2.22 / 4.3-4.6 ms | 0.27-0.28 / 1.92-1.99 / 3.8-4.4 ms |
-| Everything in view (z 0.09), quads | 1,385 | 1,328 |
-| Pan, everything in view, p95 / max | 0.28-0.31 / 0.39 ms | 0.29-0.35 / 0.34-0.59 ms |
-| First frame of live miniatures (6 built) | 0.72-0.93 ms | 0.67-0.90 ms |
-| Pan over miniatures, p95 / max | 0.33 / 0.36-0.40 ms | 0.32 / 0.37-0.40 ms |
-| Threads streaming 80 tokens/s on screen, p95 | 0.49 ms | - |
-| Click a tile and fly in: frames, p95 | 42 frames (0.34 s), 0.28 ms | 42 frames, 0.27-0.30 ms |
-| Idle frames asking for another, of 120 | 120 (see below) | **0** |
-| Memory before opening / with miniatures cached | 40.6-44.4 / 43.7-47.5 MB | 40.5-40.7 / 43.4-43.6 MB |
+| Pinch out from a session, 48 magnify frames, p50 / p95 / max | 0.27-0.31 / 1.9-2.2 / 3.8-4.6 ms | 0.36-0.38 / 1.6-1.9 / 2.4-2.7 ms |
+| Momentum after the fingers lift (still state) | none | 67 frames, then stops |
+| Everything in view, quads | 1,328-1,385 (cards) | 6,720-6,777 (miniatures as lines, dots) |
+| Pan, everything in view, p95 / max | 0.28-0.35 / 0.34-0.59 ms | 0.53-0.56 / 0.59-0.62 ms |
+| Pan over miniatures, p95 / max | 0.32-0.33 / 0.36-0.40 ms | 0.39-0.45 / 0.41-0.50 ms |
+| Threads streaming 80 tokens/s on screen, p95 | 0.49 ms | 0.39-0.42 ms |
+| Click a tile and fly in (still state): frames, p95 | 42, 0.27-0.30 ms | 43, 0.35 ms |
+| Idle frames asking for another, of 120 (still state) | **0** | **0** |
+| Memory before opening / with miniatures cached | 40.5-40.7 / 43.4-43.6 MB | 40.3-40.6 / 44.9-45.1 MB |
 
-The 120 idle frames in `canvas.json` are the running threads' working marks: headless there is no
-Core Animation to run them, and `--bench idle` on the same state with the canvas closed also counts
-120. With nothing running the canvas asks for no frames. Miniature caches hold at most 40,000 quads
-(about 3,300 at this view) and are freed when the canvas closes. `--png` adds about 250 MB of
-footprint from the PNG encoder, so memory is measured without it.
+`canvas.json` keeps asking for frames while idle (120 of 120) for the same reason as before: the
+running threads' working marks have no Core Animation headless; `--bench idle` with the canvas closed
+counts 120 too. Miniature caches hold at most 60,000 quads and are freed when the canvas closes.
+`--png` adds about 250 MB of footprint from the PNG encoder, so memory is measured without it.
+`--bench canvas_sweep` shoots a slow zoom out of one session (and a miniature at zoom 1 beside its
+session: 360 of 4.1 M pixels differ, the caret and the folder button); `--bench canvas_tour` shoots
+pinch out, a thrown pan and a fly-in, every other frame.
 
 ## Reproduce
 

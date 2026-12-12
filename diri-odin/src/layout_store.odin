@@ -239,9 +239,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
-	if g_canvas.has_saved { // canvas.odin: in tiles from the plane's corner
-		fmt.sbprintf(sb, `,"canvas":{{"x":%.4f,"y":%.4f,"z":%.4f}}`, g_canvas.saved.x, g_canvas.saved.y, g_canvas.saved.z)
-	}
+	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
 }
 
@@ -485,7 +483,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
-		canvas_set_saved(json_obj_f32(co, "x", 0), json_obj_f32(co, "y", 0), json_obj_f32(co, "z", 0))
+		canvas_read_json(co)
 	}
 	ao, _ := root["active"].(json.Object)
 	active_k := json_obj_int(ao, "split", -1)

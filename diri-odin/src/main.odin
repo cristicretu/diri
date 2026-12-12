@@ -4251,7 +4251,7 @@ app_frame :: proc "c" (
 	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
 	go_back_tick() // go_back.odin
 
-	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))) // canvas.odin
+	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), sb_toggle_r) // canvas.odin
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
@@ -6548,14 +6548,18 @@ app_frame :: proc "c" (
 
 	perf_lap(.Sidebar)
 	// ── 2. Inset Floating Translucent Workspace Sheet (`level 1`, `14pt`) ────
+	// canvas.odin: with the canvas open, every session is a tile on one plane. The session you are in
+	// still draws itself here, into the sheet, and is then moved onto its tile: one object at every zoom.
 	canvas_on := canvas_is_open()
-	if !canvas_on do draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
-	if canvas_on { // canvas.odin: every session on one plane; this frame's sheet is a tile on it
-		canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))), blocked)
-		t_hov := !blocked && rect_contains(sb_toggle_r, mx, my)
-		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 14.0)
-		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
-	} else {
+	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), sb_toggle_r), blocked)
+	live_q0 := dl.count
+	sheet_mx, sheet_my := mx, my
+	if canvas_live_is_small() {
+		mx, my = -1e6, -1e6 // the pointer is on the plane, not on the session's controls
+		g_caret_hidden = true
+	}
+	if !canvas_on || canvas_live_visible(&g_app) {
+		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 
@@ -7310,6 +7314,17 @@ app_frame :: proc "c" (
 			}
 			}
 		}
+	}
+
+	if canvas_on {
+		mx, my = sheet_mx, sheet_my
+		g_caret_hidden = false
+		canvas_place_live(&dl, live_q0, &g_app)
+		if canvas_live_is_small() {
+			vis_browser_slots = {-1, -1, -1, -1} // a page's native view can't shrink with its tile
+			vis_browser_n = 0
+		}
+		canvas_draw_over(&dl, &g_app, &th, blocked)
 	}
 
 	perf_lap(.Sheet)

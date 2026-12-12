@@ -169,6 +169,8 @@ bench_main :: proc(args: []string) -> int {
 	case "soak":      return bench_soak(state_path, secs_s)
 	case "idlewake":  return bench_idlewake(state_path, sock, secs_s) // idle_probe.odin
 	case "canvas":    return bench_canvas(state_path) // canvas.odin
+	case "canvas_sweep": return bench_canvas_sweep(state_path)
+	case "canvas_tour": return bench_canvas_tour(state_path)
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -988,11 +990,9 @@ bench_canvas_agent :: proc(id: string) -> ^Agent_Thread {
 	return nil
 }
 
+// The canvas fixture: 4 terminals with output, four sessions waiting on you, three unread replies.
 @(private = "file")
-bench_canvas :: proc(state_path: string) -> int {
-	if !bench_load(state_path) do return 1
-	prefix := g_bench.png
-	g_bench.png = ""
+bench_canvas_setup :: proc() {
 	CSI :: "\x1b["
 	tests := strings.concatenate({
 		"$ go test ./ledger/...\r\n",
@@ -1027,6 +1027,129 @@ bench_canvas :: proc(state_path: string) -> int {
 	g_app.sbg.valid = false
 	_ = bench_select_thread("t-bench-100")
 	_, _ = bench_settle(600)
+}
+
+// A slow zoom out of one session, the camera held on its centre: the frames show whether anything
+// on the tile moves other than by the zoom itself.
+@(private = "file")
+bench_canvas_sweep :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	canvas_request(.Out)
+	_, _ = bench_settle(600)
+	t := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-100"))
+	if t < 0 do return 1
+	r := g_canvas.tiles[t].r
+	vp := g_canvas.fr.vp
+	zs := [?]f32{1.0, 0.7, 0.5, 0.36, 0.28, 0.23, 0.21, 0.19, 0.17, 0.14, 0.11, 0.08}
+	for z, i in zs {
+		g_canvas.anim = false
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, fmt.tprintf("sweep-%02d", i))
+	}
+	// A miniature at zoom 1 next to its session: the closer they match, the less a landing shows.
+	if m := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-104")); m >= 0 {
+		mr := g_canvas.tiles[m].r
+		g_canvas.cam = canvas_cam_on_tile(mr, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, "mini")
+		canvas_close()
+		_ = bench_select_thread("t-bench-104")
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "real")
+	}
+	fmt.printf(`{{"case":"canvas_sweep","frames":%d}}` + "\n", len(zs))
+	return 0
+}
+
+// For the GIF: pinch out of a session, throw the plane sideways, click a tile and fly into it.
+// Every other frame is shot (60 per second of a 120 Hz display).
+@(private = "file")
+bench_canvas_tour :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	n := 0
+	shoot :: proc(prefix: string, n: ^int) {
+		if n^ % 2 == 0 do bench_canvas_shot(prefix, fmt.tprintf("tour-%03d", n^ / 2))
+		n^ += 1
+	}
+	for _ in 0 ..< 16 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	cx, cy := BENCH_W * 0.6, BENCH_H * 0.45
+	for i in 0 ..< 44 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = -0.035, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		_, _ = bench_frame(ev[:])
+		shoot(prefix, &n)
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	for i := 0; i < 240; i += 1 {
+		_, more := bench_frame(nil)
+		shoot(prefix, &n)
+		if !more do break
+	}
+	for _ in 0 ..< 20 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	// Grab open water and throw the plane to the left.
+	area := g_canvas.fr.area
+	gx, gy: f32 = -1, -1
+	search: for y := area.y + area.h * 0.55; y < area.y + area.h - 10; y += 9 {
+		for x := area.x + area.w * 0.5; x < area.x + area.w - 10; x += 9 {
+			if canvas_hit(x, y) < 0 {gx, gy = x, y; break search}
+		}
+	}
+	if gx >= 0 {
+		dn := [2]Event{{kind = .Mouse_Move, x = gx, y = gy}, {kind = .Mouse_Down, x = gx, y = gy}}
+		_, _ = bench_frame(dn[:])
+		shoot(prefix, &n)
+		for i in 1 ..= 14 {
+			mv := [1]Event{{kind = .Mouse_Move, x = gx - f32(i) * 5, y = gy - f32(i) * 2}}
+			_, _ = bench_frame(mv[:])
+			shoot(prefix, &n)
+		}
+		up := [1]Event{{kind = .Mouse_Up, x = gx - 14 * 5, y = gy - 14 * 2}}
+		_, _ = bench_frame(up[:])
+		for i := 0; i < 240; i += 1 {
+			_, more := bench_frame(nil)
+			shoot(prefix, &n)
+			if !more do break
+		}
+	}
+	for _ in 0 ..< 24 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	// Click the waiting tile nearest the middle and fly into it.
+	vp := g_canvas.fr.vp
+	best, best_d := -1, f32(1e30)
+	for i in 0 ..< g_canvas.n {
+		ai := int(g_canvas.tiles[i].agent)
+		if !g_app.agents[ai].needs_attention do continue
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[i].r)
+		dx, dy := sr.x + sr.w * 0.5 - (area.x + area.w * 0.5), sr.y + sr.h * 0.5 - (area.y + area.h * 0.5)
+		if !rect_contains(area, sr.x + sr.w * 0.5, sr.y + sr.h * 0.5) do continue
+		if d := dx * dx + dy * dy; d < best_d do best, best_d = i, d
+	}
+	if best >= 0 {
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[best].r)
+		px, py := sr.x + sr.w * 0.5, sr.y + sr.h * 0.5
+		mv := [1]Event{{kind = .Mouse_Move, x = px, y = py}}
+		for _ in 0 ..< 16 {_, _ = bench_frame(mv[:]); shoot(prefix, &n)}
+		cl := [2]Event{{kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Up, x = px, y = py}}
+		_, _ = bench_frame(cl[:])
+		shoot(prefix, &n)
+		for i := 0; i < 120 && canvas_is_open(); i += 1 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	}
+	for _ in 0 ..< 40 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	fmt.printf(`{{"case":"canvas_tour","frames":%d}}` + "\n", n)
+	return 0
+}
+
+bench_canvas :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
 	sessions := g_app.agent_count
 	mb_closed := diri_os_footprint_mb()
 	bench_canvas_shot(prefix, "0-session")
@@ -1047,6 +1170,12 @@ bench_canvas :: proc(state_path: string) -> int {
 	}
 	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
 	_, _ = bench_frame(end[:])
+	glide := 0 // frames the pinch's momentum carries on for
+	for {
+		_, more := bench_frame(nil)
+		if !more || glide > 240 do break
+		glide += 1
+	}
 	z_after_pinch := g_canvas.cam.z
 	vp = g_canvas.fr.vp
 
@@ -1115,12 +1244,12 @@ bench_canvas :: proc(state_path: string) -> int {
 	mb_open := diri_os_footprint_mb()
 	cache_quads := g_canvas.mini_quads
 
-	// The card / miniature crossfade, for the stills.
+	// Text halfway between lines and glyphs, for the stills.
 	if t0 >= 0 {
 		r := g_canvas.tiles[t0].r
-		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, CANVAS_Z_CARD, vp)
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.36, vp)
 		_, _ = bench_frame(nil)
-		bench_canvas_shot(prefix, "1b-threshold")
+		bench_canvas_shot(prefix, "1b-band")
 		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.42, vp)
 		_, _ = bench_frame(nil)
 	}
@@ -1155,12 +1284,12 @@ bench_canvas :: proc(state_path: string) -> int {
 		if g_app.active_agent >= 0 do landed_id = agent_id(&g_app.agents[g_app.active_agent])
 	}
 	fmt.printf(
-		`{{"case":"canvas","sessions":%d,"pinch_frames":%d,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,"z_after_pinch":%.3f,` +
+		`{{"case":"canvas","sessions":%d,"pinch_frames":%d,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,"glide_frames":%d,"z_after_pinch":%.3f,` +
 		`"far_z":%.3f,"far_quads":%d,"idle_frames_wanting_more":%d,"pan_far_p50_ms":%.3f,"pan_far_p95_ms":%.3f,"pan_far_max_ms":%.3f,` +
 		`"middle_first_frame_ms":%.3f,"middle_quads":%d,"pan_middle_p50_ms":%.3f,"pan_middle_p95_ms":%.3f,"pan_middle_max_ms":%.3f,` +
 		`"stream_middle_p50_ms":%.3f,"stream_middle_p95_ms":%.3f,"land_frames":%d,"land_p95_ms":%.3f,"landed":"%s","canvas_open":%v,` +
 		`"cache_quads":%d,"footprint_closed_mb":%.1f,"footprint_open_mb":%.1f,"footprint_after_mb":%.1f}}` + "\n",
-		sessions, len(pinch), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1), z_after_pinch,
+		sessions, len(pinch), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1), glide, z_after_pinch,
 		far_z, far_quads, idle_want, pct(pan_far[:], 0.5), pct(pan_far[:], 0.95), pct(pan_far[:], 1),
 		mid_cold, mid_quads, pct(pan_mid[:], 0.5), pct(pan_mid[:], 0.95), pct(pan_mid[:], 1),
 		pct(stream_mid[:], 0.5), pct(stream_mid[:], 0.95), len(land), pct(land[:], 0.95), landed_id, canvas_is_open(),
