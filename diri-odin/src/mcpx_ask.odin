@@ -43,6 +43,7 @@ Mcpx_Ask :: struct {
 	target:  string, // the URL, or the full command line
 	local:   bool,   // target is a command
 	from:    string, // the asking session's title
+	session: string, // the asking session's id (the app names its agent, and a notification opens it)
 	op_line: string, // the mcpx_* op that runs on Allow
 	auth:    Mcpx_Auth,
 }
@@ -54,7 +55,7 @@ g_mcpx_ask_test_app: bool // tests: act as if the app were connected
 @(private = "file")
 ask_destroy :: proc(a: ^Mcpx_Ask) {
 	h := runtime.heap_allocator() // made in mcpx_tool_op, whose allocator is the heap's
-	delete(a.id, h); delete(a.kind, h); delete(a.name, h); delete(a.to, h); delete(a.target, h); delete(a.from, h); delete(a.op_line, h)
+	delete(a.id, h); delete(a.kind, h); delete(a.name, h); delete(a.to, h); delete(a.target, h); delete(a.from, h); delete(a.session, h); delete(a.op_line, h)
 }
 
 @(private = "file")
@@ -151,6 +152,8 @@ mcpx_asks_event :: proc(allocator := context.temp_allocator) -> string {
 		json_write_str(&sb, a.target)
 		fmt.sbprintf(&sb, `,"local":%v,"from":`, a.local)
 		json_write_str(&sb, a.from)
+		strings.write_string(&sb, `,"session":`)
+		json_write_str(&sb, a.session)
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
@@ -336,6 +339,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	a.to = strings.clone(a.to)
 	a.target = strings.clone(a.target)
 	a.from = strings.clone(session_title(d, json_obj_str(obj, "session")))
+	a.session = strings.clone(json_obj_str(obj, "session"))
 	a.op_line = strings.clone(strings.to_string(sb))
 	append(&g_mcpx_asks, a)
 	broadcast_asks(d)
@@ -612,8 +616,8 @@ status_of :: proc(event, key: string) -> (string, bool) {
 // ── App side: the Allow / Deny dialog ────────────────────────────────────────
 
 Mcpx_Ask_Item :: struct {
-	id, kind, name, to, target, from: string,
-	local:                            bool,
+	id, kind, name, to, target, from, session: string,
+	local:                                     bool,
 }
 
 Mcpx_Ask_Ui :: struct {
@@ -624,6 +628,7 @@ Mcpx_Ask_Ui :: struct {
 	allow_r:  Rect,
 	deny_r:   Rect,
 	answered: [8]Ask_Id, // answered here; hidden until the daemon's next list drops them
+	notify:   Mcpx_Ask_Notify,
 }
 
 // Ids outlive the event they came in (its arena), so they are kept by value.
@@ -655,6 +660,7 @@ mcpx_ask_client_apply :: proc(obj: json.Object) {
 			to     = strings.clone(json_obj_str(o, "to"), a),
 			target = strings.clone(json_obj_str(o, "target"), a),
 			from   = strings.clone(json_obj_str(o, "from"), a),
+			session = strings.clone(json_obj_str(o, "session"), a),
 			local  = json_obj_bool(o, "local"),
 		})
 	}
@@ -774,7 +780,7 @@ geom :: proc(app: ^App_State, a: ^Mcpx_Ask_Item, width, height: f32) -> Geom {
 	g.title_lines, _ = measure_text_wrapped(mcpx_ask_title(app.locale, a), tw, 15, LINE_T, .Medium)
 	g.cmd_lines, _ = measure_text_wrapped(a.target, tw - 20, 13, LINE_C, .Regular)
 	h: f32 = 18 + f32(max(1, g.title_lines)) * LINE_T + 10
-	if a.local do h += 20
+	if a.local && a.kind == "add" do h += 20 // "Runs this command…": only adding starts it
 	if len(a.target) > 0 do h += f32(max(1, g.cmd_lines)) * LINE_C + 16 + 10
 	h += 20 + 18 + 30 + 18
 	g.dlg = Rect{(width - w) * 0.5, (height - h) * 0.42, w, h}
@@ -798,7 +804,7 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	x, tw := r.x + 20, r.w - 40
 	y := r.y + 18
 	y += draw_text_wrapped(dl, mcpx_ask_title(app.locale, a), x, y, tw, 15, LINE_T, th.text, .Medium) + 10
-	if a.local {
+	if a.local && a.kind == "add" {
 		draw_text_ellipsized(dl, t[.Runs], x, Rect{x, y, tw, 18}, tw, 13.0, th.text_secondary, .Regular)
 		y += 20
 	}
@@ -819,6 +825,135 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	draw_ff_button(dl, u.deny_r, t[.Deny], .Outline, th, .Compact, rect_contains(u.deny_r, mx, my), false, false)
 	draw_ff_button(dl, u.allow_r, t[.Allow], .Primary, th, .Compact, rect_contains(u.allow_r, mx, my), false, false)
 	return false
+}
+
+// ── When Diri is behind other windows ───────────────────────────────────────
+// A question nobody sees waits five minutes and then refuses. So when one comes up while Diri
+// isn't the frontmost app, or its window is hidden or minimised, a system notification names the
+// change (through alerts.odin's bridge) and the Dock icon bounces once. Clicking it brings Diri
+// forward with the question on screen, on the asking session. The notification goes as soon as
+// the question is answered, times out, or its agent gives up.
+
+Mcpx_Ask_Notify :: struct {
+	seen:   Ask_Id, // the question the last decision was made for
+	posted: Ask_Id, // the question whose notification is up
+}
+
+Mcpx_Ask_Notify_Step :: struct {
+	post:   bool,   // notify about the question on screen and bounce the Dock icon
+	remove: Ask_Id, // take this question's notification down
+}
+
+// Once per frame with the question on screen ("" for none). Decides once per question, when it
+// first shows: one that came up while the person was looking at Diri never notifies later.
+mcpx_ask_notify_step :: proc(n: ^Mcpx_Ask_Notify, shown: string, frontmost: bool) -> (st: Mcpx_Ask_Notify_Step) {
+	if n.posted.n > 0 && !id_is(&n.posted, shown) {
+		st.remove = n.posted
+		n.posted.n = 0
+	}
+	if len(shown) == 0 {
+		n.seen.n = 0
+		return
+	}
+	if id_is(&n.seen, shown) do return
+	id_set(&n.seen, shown)
+	if frontmost do return
+	st.post = true
+	id_set(&n.posted, shown)
+	return
+}
+
+mcpx_ask_notify_ident :: proc(ask_id: string) -> string {
+	return strings.concatenate({"diri-mcp-ask-", ask_id}, context.temp_allocator)
+}
+
+Mcpx_Notify_Str :: enum {
+	Add, Remove, Rename, Turn_On, Turn_Off, Rename_Body, Someone,
+}
+
+MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
+	.EN = {
+		.Add         = "%s wants to add an MCP server",
+		.Remove      = "%s wants to remove an MCP server",
+		.Rename      = "%s wants to rename an MCP server",
+		.Turn_On     = "%s wants to turn on an MCP server",
+		.Turn_Off    = "%s wants to turn off an MCP server",
+		.Rename_Body = "\"%s\" to \"%s\"",
+		.Someone     = "An agent",
+	},
+	.ES = {
+		.Add         = "%s quiere añadir un servidor MCP",
+		.Remove      = "%s quiere quitar un servidor MCP",
+		.Rename      = "%s quiere renombrar un servidor MCP",
+		.Turn_On     = "%s quiere activar un servidor MCP",
+		.Turn_Off    = "%s quiere desactivar un servidor MCP",
+		.Rename_Body = "\"%s\" a \"%s\"",
+		.Someone     = "Un agente",
+	},
+	.ZH = {
+		.Add         = "%s 想添加一个 MCP 服务器",
+		.Remove      = "%s 想移除一个 MCP 服务器",
+		.Rename      = "%s 想重命名一个 MCP 服务器",
+		.Turn_On     = "%s 想开启一个 MCP 服务器",
+		.Turn_Off    = "%s 想关闭一个 MCP 服务器",
+		.Rename_Body = "“%s”改为“%s”",
+		.Someone     = "一个智能体",
+	},
+}
+
+// "Claude wants to add an MCP server" / "Slack — Team B". `agent` "" reads as "An agent".
+mcpx_ask_notify_text :: proc(loc: Locale, agent: string, a: ^Mcpx_Ask_Item) -> (title, body: string) {
+	t := &MCPX_NOTIFY_STRINGS[loc]
+	who := len(agent) > 0 ? agent : t[.Someone]
+	k := Mcpx_Notify_Str.Add
+	switch a.kind {
+	case "remove":   k = .Remove
+	case "rename":   k = .Rename
+	case "turn_on":  k = .Turn_On
+	case "turn_off": k = .Turn_Off
+	}
+	title = fmt.tprintf(t[k], who)
+	body = a.kind == "rename" ? fmt.tprintf(t[.Rename_Body], a.name, a.to) : a.name
+	return
+}
+
+// The asking session's agent as the sidebar knows it: "Claude", "Codex", "Claude Code", ….
+mcpx_ask_agent_name :: proc(app: ^App_State, session: string) -> string {
+	if len(session) == 0 do return ""
+	for i in 0 ..< app.agent_count {
+		a := &app.agents[i]
+		if agent_id(a) != session do continue
+		if a.kind == .Terminal && a.term_agent != .Shell do return tui_agent_display_name(a.term_agent)
+		if a.kind == .Chat {
+			if th := app_store_thread_for_agent(app, i); th != nil && len(th.model_id) > 0 {
+				if p := model_spec_by_id(th.model_id).provider; p != .Acp do return mention_provider_display(p)
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// From alerts_tick, once per frame. Free while no question is up.
+mcpx_ask_notify_tick :: proc(app: ^App_State, br: ^Notify_Bridge) {
+	u := &g_mcpx_ask
+	a := current()
+	if a == nil && u.notify.posted.n == 0 && u.notify.seen.n == 0 do return
+	mcpx_ask_notify_run(app, br, &u.notify, a)
+}
+
+// `a` is the question on screen, or nil.
+mcpx_ask_notify_run :: proc(app: ^App_State, br: ^Notify_Bridge, n: ^Mcpx_Ask_Notify, a: ^Mcpx_Ask_Item) {
+	shown := a != nil ? a.id : ""
+	front := a != nil && br.app_active() && br.window_shown()
+	st := mcpx_ask_notify_step(n, shown, front)
+	if st.remove.n > 0 do br.remove(mcpx_ask_notify_ident(string(st.remove.b[:st.remove.n])))
+	if !st.post do return
+	br.attention()
+	if !app.alerts_on do return // Settings › Notifications is off: the bounce alone
+	title, body := mcpx_ask_notify_text(app.locale, mcpx_ask_agent_name(app, a.session), a)
+	// The session id routes a click to that session (alerts_open_thread); the window comes forward either way.
+	br.post(mcpx_ask_notify_ident(a.id), len(a.session) > 0 ? a.session : "diri-mcp-ask", title, body)
 }
 
 // While a question is up it takes every input. Esc denies; Return does nothing, so typing that

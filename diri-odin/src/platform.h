@@ -377,6 +377,8 @@ void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at 
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
+bool diri_os_window_is_shown(void);   /* on screen: not hidden, not minimised */
+void diri_os_request_attention(void); /* one Dock bounce (informational) while Diri isn't active */
 void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);

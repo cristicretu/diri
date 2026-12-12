@@ -124,6 +124,7 @@ void diri_os_allow_computer_use(int32_t which) { (void)which; }
 void diri_os_play_sound(const char *name) { (void)name; }
 void diri_os_play_alert_sound(void) {}
 void diri_os_set_dock_badge(int32_t n) { (void)n; }
+void diri_os_request_attention(void) {} // no Dock to bounce; the notice above is the signal
 void diri_os_popup_edit_menu(float x, float y, int32_t flags) { (void)x; (void)y; (void)flags; }
 
 // Notices work (win_notify); there is no permission to ask for and nothing to take back.

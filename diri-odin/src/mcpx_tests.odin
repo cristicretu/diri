@@ -704,3 +704,131 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	for x in cv.(json.Object)["tools"].(json.Array) do if mcpx_is_tool(json_obj_str(x.(json.Object), "name")) do n += 1
 	testing.expect_value(t, n, 3)
 }
+
+// An agent's question while Diri is behind: notify once, only when not frontmost, and take the
+// notification down when the question is answered or times out.
+@(test)
+test_mcpx_ask_notify_decision :: proc(t: ^testing.T) {
+	n: Mcpx_Ask_Notify
+	str :: proc(x: Ask_Id) -> string {
+		x := x
+		return strings.clone(string(x.b[:x.n]), context.temp_allocator)
+	}
+	defer free_all(context.temp_allocator)
+
+	st := mcpx_ask_notify_step(&n, "ask-1", true)
+	testing.expect(t, !st.post && st.remove.n == 0, "frontmost: the dialog is enough")
+	st = mcpx_ask_notify_step(&n, "ask-1", false)
+	testing.expect(t, !st.post, "seen while frontmost: switching away later doesn't notify")
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "answered: nothing was posted, nothing to take down")
+
+	st = mcpx_ask_notify_step(&n, "ask-2", false)
+	testing.expect(t, st.post, "behind other windows: notify")
+	st = mcpx_ask_notify_step(&n, "ask-2", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "once per question")
+	st = mcpx_ask_notify_step(&n, "ask-2", true)
+	testing.expect(t, !st.post && st.remove.n == 0, "brought forward: stays until answered")
+	st = mcpx_ask_notify_step(&n, "", true)
+	testing.expect_value(t, str(st.remove), "ask-2") // answered
+
+	st = mcpx_ask_notify_step(&n, "ask-3", false)
+	testing.expect(t, st.post, "next question, still behind")
+	st = mcpx_ask_notify_step(&n, "ask-4", false)
+	testing.expect(t, st.post && str(st.remove) == "ask-3", "replaced by the one after it")
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect_value(t, str(st.remove), "ask-4") // timed out: the daemon dropped it
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "nothing left")
+}
+
+@(private = "file")
+Ask_Fake :: struct {
+	active, hidden: bool,
+	bounces:        int,
+	posts, removes: [dynamic]string,
+}
+
+@(private = "file")
+g_ask_fake: ^Ask_Fake
+
+@(test)
+test_mcpx_ask_notify_bridge :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	fake := Ask_Fake{}
+	defer {
+		for s in fake.posts do delete(s)
+		for s in fake.removes do delete(s)
+		delete(fake.posts)
+		delete(fake.removes)
+	}
+	g_ask_fake = &fake
+	defer g_ask_fake = nil
+	br := Notify_Bridge{
+		post = proc(ident, thread_id, title, body: string) {
+			append(&g_ask_fake.posts, strings.concatenate({ident, "|", thread_id, "|", title, "|", body}))
+		},
+		remove = proc(ident: string) { append(&g_ask_fake.removes, strings.clone(ident)) },
+		app_active = proc() -> bool { return g_ask_fake.active },
+		window_shown = proc() -> bool { return !g_ask_fake.hidden },
+		attention = proc() { g_ask_fake.bounces += 1 },
+	}
+
+	app := new(App_State)
+	defer free(app)
+	defer store_state_destroy(&app.client.state)
+	app.locale = .EN
+	app.alerts_on = true
+	app.client.has_state = true
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("t-chat"), title = strings.clone("Triage the support inbox"), model_id = strings.clone("claude-opus-5-5")})
+	app.agent_count = 2
+	set_id :: proc(a: ^Agent_Thread, id: string) {a.id_len = copy(a.id_buf[:], id)}
+	app.agents[0].kind = .Chat
+	set_id(&app.agents[0], "t-chat")
+	app.agents[1].kind = .Terminal
+	app.agents[1].term_agent = .Codex
+	set_id(&app.agents[1], "dt-term")
+
+	n: Mcpx_Ask_Notify
+	add := Mcpx_Ask_Item{id = "ask-1", kind = "add", name = "Slack — Team B", session = "t-chat"}
+
+	// Diri active with the window up: no notification, no bounce.
+	fake.active = true
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	testing.expect_value(t, len(fake.posts), 0)
+	testing.expect_value(t, fake.bounces, 0)
+	mcpx_ask_notify_run(app, &br, &n, nil)
+
+	// Another app in front: one notification naming the agent and the server, one bounce.
+	fake.active = false
+	add.id = "ask-2"
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	testing.expect_value(t, len(fake.posts), 1)
+	if len(fake.posts) == 1 do testing.expect_value(t, fake.posts[0], "diri-mcp-ask-ask-2|t-chat|Claude wants to add an MCP server|Slack — Team B")
+	testing.expect_value(t, fake.bounces, 1)
+	// Answered (or timed out): taken down.
+	mcpx_ask_notify_run(app, &br, &n, nil)
+	testing.expect_value(t, len(fake.removes), 1)
+	if len(fake.removes) == 1 do testing.expect_value(t, fake.removes[0], "diri-mcp-ask-ask-2")
+
+	// Active but minimised counts as behind; a terminal agent goes by its own name.
+	fake.active = true
+	fake.hidden = true
+	ren := Mcpx_Ask_Item{id = "ask-3", kind = "rename", name = "Linear", to = "Linear (work)", session = "dt-term"}
+	mcpx_ask_notify_run(app, &br, &n, &ren)
+	testing.expect_value(t, len(fake.posts), 2)
+	if len(fake.posts) == 2 do testing.expect_value(t, fake.posts[1], `diri-mcp-ask-ask-3|dt-term|Codex wants to rename an MCP server|"Linear" to "Linear (work)"`)
+
+	// Settings › Notifications off: the bounce alone. An unknown session reads "An agent".
+	app.alerts_on = false
+	fake.hidden = false
+	fake.active = false
+	off := Mcpx_Ask_Item{id = "ask-4", kind = "remove", name = "Sentry"}
+	mcpx_ask_notify_run(app, &br, &n, &off)
+	testing.expect_value(t, len(fake.posts), 2)
+	testing.expect_value(t, fake.bounces, 3)
+	title, _ := mcpx_ask_notify_text(.EN, mcpx_ask_agent_name(app, ""), &off)
+	testing.expect_value(t, title, "An agent wants to remove an MCP server")
+	for loc in Locale do for s in MCPX_NOTIFY_STRINGS[loc] do testing.expect(t, len(s) > 0)
+}
