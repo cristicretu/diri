@@ -3703,6 +3703,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 	rw := col_w - reply_inset // reply content width
 	for mi in from ..< min(to, len(live.messages)) {
 		m := &live.messages[mi]
+		if reply_steered_away(m, live.running && mi == len(live.messages) - 1, live.id, mi) do continue // msg_header.odin
 		if m.from_user {
 			if !in_split {
 				u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
@@ -3733,7 +3734,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				if is_last do last_had_steps = true
 			}
 			if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
-			if len(m.text) > 0 {
+			if len(m.text) > 0 && m.text != STEERED_TEXT {
 				is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 			}
@@ -5875,11 +5876,6 @@ app_frame :: proc "c" (
 					}
 					submit_prompt(&g_app, txt, false, ov)
 				}
-			} else if !active_no_composer && g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, ev.x, ev.y) {
-				if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
-					daemon_client_steer_queued(&g_app.client, active_live.id, "")
-					chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
-				}
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
@@ -6467,7 +6463,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.promote_top_r.w > 0 && rect_contains(g_app.composer_followup_hit.promote_top_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -6639,6 +6635,7 @@ app_frame :: proc "c" (
 					for &m, mi in p_live.messages {
 						if mi < p_from do continue
 						m_live := p_live.running && mi == len(p_live.messages) - 1
+						if reply_steered_away(&m, m_live, p_live.id, mi) do continue // msg_header.odin
 						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
 						m_y := cy
 						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
@@ -6665,7 +6662,7 @@ app_frame :: proc "c" (
 							draw_agent_logo(&dl, mspec.logo_id, p_col_x + 7.0, cy + 8.0, 12.5, agent_logo_tint(mspec.logo_id, &th))
 							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
 							cy += 20.0
-							if len(m.text) > 0 {
+							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
@@ -6933,6 +6930,7 @@ app_frame :: proc "c" (
 					msg_from := chat_from(active_live) // chat_open.odin
 					for &m, mi in active_live.messages {
 						if mi < msg_from do continue
+						if reply_steered_away(&m, mi == grp_live, active_live.id, mi) do continue // msg_header.odin
 						msg_y_start := cy
 						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
 						chat_find_note_msg(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
@@ -7055,7 +7053,7 @@ app_frame :: proc "c" (
 								cy += sa_h
 								if sa_anim do ambient_anim = true
 							}
-							if len(m.text) > 0 {
+							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {

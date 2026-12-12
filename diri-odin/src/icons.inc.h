@@ -647,6 +647,16 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
             break;
         }
+        case 71: { // ListPlus (lucide geometry): queue the draft while the agent works
+            static const char *const p[] = { "M11 12H3", "M16 6H3", "M16 18H3", "M18 9v6", "M21 12h-6" };
+            draw_svg_stroke_paths(ctx, s, p, 5, 2.0);
+            break;
+        }
+        case 72: { // CornerUpRight (lucide geometry): steer the draft into the running turn
+            static const char *const p[] = { "m15 14 5-5-5-5", "M4 20v-7a4 4 0 0 1 4-4h12" };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
+            break;
+        }
         // Terminal program glyphs (lucide geometry): terminal_names.odin
         case 80: { // Server: ssh / mosh
             static const char *const p[] = {

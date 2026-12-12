@@ -398,3 +398,14 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 chat_reply_pre_h :: proc(m: ^Store_Message, k: Reply_Head, steps_drawn: bool) -> f32 {
 	return reply_head_h(k) + reply_content_pad(m, steps_drawn)
 }
+
+// What the daemon leaves in a reply the person steered away from before it said anything
+// (daemon.odin, live_turns.odin). It stays in the store as a marker and is never shown.
+STEERED_TEXT :: "(Steered)"
+
+// A steered-away reply with nothing else to show (no work, answers or tagged agents) is not drawn.
+reply_steered_away :: proc(m: ^Store_Message, live: bool, thread_id: string, mi: int) -> bool {
+	if m.from_user || live || m.text != STEERED_TEXT do return false
+	if len(m.steps) > 0 || len(m.asked) > 0 || m.mention.pending || m.mention.is_cross_agent || group_is_block(m) do return false
+	return len(subagents_parent_steps(m, thread_id, mi)) == 0
+}
