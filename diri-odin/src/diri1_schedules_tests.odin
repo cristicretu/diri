@@ -412,6 +412,8 @@ test_d1_owner_cadences_survive_edits :: proc(t: ^testing.T) {
 // fake 1.0 socket), and Odin's copy is turned on.
 @(test)
 test_d1_pause_one_from_the_list :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_sched_ui / g_sched_list are app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	dir := d1_scratch("pause1")
 	defer os.remove_all(dir)

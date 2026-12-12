@@ -11,6 +11,7 @@ package diri
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 FF_ASK_MAX_OPTS :: 9
@@ -515,6 +516,8 @@ ff_ask_digit_from_text :: proc(ev: Event) -> (idx: int, ok: bool) {
 
 @(test)
 test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_ask_ui / g_perm_ui are app-wide: test_answer_cards_keys_frames drives them too
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	opts := [3]FF_Ask_Option{
 		{title = "Allow once"},

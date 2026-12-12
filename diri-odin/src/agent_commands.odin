@@ -25,6 +25,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
@@ -370,11 +371,19 @@ cmd_project_dirs :: proc(cwd, home: string) -> [dynamic]string {
 	return out
 }
 
+// Listing order is the filesystem's (hash order on ext4, creation order elsewhere); sort by name
+// so the menu reads the same on every machine.
+@(private = "file")
+cmd_sort_entries :: proc(fis: []os.File_Info) {
+	slice.sort_by(fis, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+}
+
 // Skills: <dir>/<skill>/SKILL.md.
 @(private = "file")
 cmd_scan_skills :: proc(items: ^[dynamic]Agent_Command, dir: string, keep_path: bool) {
 	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
+	cmd_sort_entries(fis)
 	for fi in fis {
 		if len(fi.name) == 0 || (fi.name[0] == '.' && fi.name != ".system") do continue
 		p := fmt.tprintf("%s/%s/SKILL.md", dir, fi.name)
@@ -394,6 +403,7 @@ cmd_scan_skills :: proc(items: ^[dynamic]Agent_Command, dir: string, keep_path: 
 cmd_scan_claude_commands :: proc(items: ^[dynamic]Agent_Command, dir, ns: string, depth: int) {
 	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
+	cmd_sort_entries(fis)
 	for fi in fis {
 		if len(fi.name) == 0 || fi.name[0] == '.' do continue
 		if fi.type == .Directory {
