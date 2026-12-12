@@ -840,6 +840,7 @@ mcp_handle_line :: proc(
 			payload = fmt.tprintf("%s\n%s", payload, auto_hint)
 		}
 		recorder_observe_tool_call(ctx, tname, targs, is_err)
+		cua_live_emit_after_tool(ctx, tname, targs, payload, img_b64, is_err)
 		tr := trace_call_end(tname, len(payload) + len(img_b64), is_err, is_err ? payload : "")
 		strings.write_string(&sb, `,"result":{"isError":`)
 		strings.write_string(&sb, is_err ? "true" : "false")

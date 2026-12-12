@@ -4025,7 +4025,9 @@ app_frame :: proc "c" (
 		28.0,
 	}
 
-	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
+	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
@@ -5790,6 +5792,9 @@ app_frame :: proc "c" (
 				}
 				if handled_split_hdr do continue
 			}
+			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
+				continue
+			}
 			if rect_contains(sb_toggle_r, ev.x, ev.y) {
 				toggle_sidebar_open(&g_app)
 			} else if !is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
@@ -6190,7 +6195,9 @@ app_frame :: proc "c" (
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
-	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
+	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
@@ -6762,6 +6769,9 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
 				bc_right := ws_btn_r.x - 10.0
+				if !active_no_composer && active_si < 0 {
+					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
 				if active_live != nil && active_live.tainted {
 					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
@@ -6799,7 +6809,7 @@ app_frame :: proc "c" (
 				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
 			}
 
-			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(sheet, width, height), is_home)
+			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
@@ -7224,6 +7234,10 @@ app_frame :: proc "c" (
 				anim |= m_anim
 			}
 			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
+			if comp_pane_vis {
+				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
+				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
+			}
 			}
 		}
 	}

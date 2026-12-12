@@ -1733,6 +1733,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "cua_ask": // cua_ask.odin
 		cua_ask_daemon_op(d, client_fd, obj)
 
+	case "cua_live": // cua_live.odin
+		cua_live_daemon_op(d, obj)
+
 	case "approval_hook_answer": // approval_hook.odin
 		daemon_handle_approval_hook_op(d, obj)
 
@@ -2680,6 +2683,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				daemon_sched_send_state(&d, cfd)
 				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
 				fam_daemon_send(cfd) // term_family.odin
+				cua_live_replay_to_client(cfd) // cua_live.odin
 			}
 		}
 
