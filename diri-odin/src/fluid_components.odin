@@ -1077,6 +1077,11 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 
+		// The "/goal" word wears a small beam of its own (goal_beam.odin).
+		if visible && ln.start == 0 && field == &g_app.composer_field && g_goal_beam.fade > 0.002 && goal_beam_starts_goal(full) {
+			draw_goal_word_beam(dl, r.x, measure_text(GOAL_BEAM_WORD, pt, .Regular), line_box, pt, th)
+		}
+
 		// Render prefix text, optional IME marked text with underline, and suffix text
 		end_x := r.x
 		if visible {
@@ -1169,6 +1174,10 @@ draw_ff_input_message :: proc(
 	}
 	border := focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
 	draw_rect(dl, r, surface_color(th, level), rad, border, 1.0)
+	if field == &g_app.composer_field {
+		goal_beam_frame(field) // goal_beam.odin: a draft that starts with "/goal"
+		goal_beam_draw(dl, r, rad, .Md, th)
+	}
 
 	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 	att_offset: f32 = 0.0
