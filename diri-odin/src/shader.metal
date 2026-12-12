@@ -287,7 +287,9 @@ static inline float4 diri_shade(
     texture2d<float> img_atlas,
     sampler img_samp,
     texture2d<float> snap_tex,
-    texture2d<float> video_tex
+    texture2d<float> video_tex,
+    texture2d<float> zoom_tex,
+    sampler zoom_samp
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -297,6 +299,17 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with
+    // the rect and radius morphs per frame from the thumbnail's square to the whole image. Mipmapped,
+    // so it doesn't shimmer while still small, and premultiplied as CoreGraphics decoded it.
+    if (in.kind > 13.5 && in.kind < 14.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        return zoom_tex.sample(zoom_samp, in.uv) * (in.color.a * cov);
     }
 
     // Kind 13: one goal-beam layer (goal_beam.odin). color = layer, dark, sm, opacity; uv = turn,
@@ -463,9 +476,11 @@ fragment float4 diri_fs(
     texture2d<float> img_atlas [[texture(1)]],
     sampler img_samp [[sampler(1)]],
     texture2d<float> snap_tex [[texture(2)]],
-    texture2d<float> video_tex [[texture(3)]]
+    texture2d<float> video_tex [[texture(3)]],
+    texture2d<float> zoom_tex [[texture(4)]],
+    sampler zoom_samp [[sampler(2)]]
 ) {
-    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex);
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex, zoom_tex, zoom_samp);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;
         float t0 = saturate((y - in.fade.x) / in.fade.z);

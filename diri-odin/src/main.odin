@@ -4259,6 +4259,7 @@ app_frame :: proc "c" (
 		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
+		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		if chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
@@ -6331,7 +6332,7 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0 || history_is_open()
+	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open()
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -6517,6 +6518,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	diri_os_set_cursor(i32(cursor))
 
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
@@ -6996,7 +6998,7 @@ app_frame :: proc "c" (
 							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
-							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th)
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
 							cy += att_h
 							bw := min(max_bw, max(used_w + 28.0, 56.0))
 							bh := u_bub_h
@@ -7745,6 +7747,7 @@ app_frame :: proc "c" (
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
+	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	_ = mcpx_ask_draw(&dl, &g_app, &th, width, height, mx, my) // mcpx_ask.odin: above everything else
 	draw_tip(&dl, width, height, &th)
