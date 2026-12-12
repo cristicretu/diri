@@ -604,6 +604,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		} else if a.group < 0 || a.group >= app.group_count {
 			sec = .Ungrouped
 		}
+		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
 		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
@@ -818,6 +819,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	v, id, ok := sbg_view_for(app, idx)
 	if !ok do return
 	a := &app.agents[idx]
+	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
 	v.settled_at = diri_now_unix()
 	v.settled_working = a.is_thinking
 	v.unsettled_at = 0
@@ -1350,6 +1352,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		for k in 0 ..< 2 {
 			ar := g.act_r[ri][k]
 			if ar.w <= 0 || !rect_contains(ar, x, y) do continue
+			if ad_dissolving(row.agent_idx) do return true // archive_dissolve.odin: already going
 			if sbsel_row_action(app, sg, ri, k, ar) do return true // sidebar_select.odin: acts on the selection
 			idx := row.agent_idx
 			#partial switch g.meta[ri].section {
@@ -1485,7 +1488,15 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		draw_text_ellipsized(dl, tr(app.locale, si == 0 ? .Sbg_Snoozed : .Sbg_Settled), r.x + 12, r, max(0, r.w - 70), lbl_pt, col, .Regular)
 		cbuf: [12]u8
 		cs := fmt.bprintf(cbuf[:], "%d", g.shelf_n[si])
-		draw_text_right(dl, cs, r, 32, lbl_pt - 0.5, col, .Regular)
+		cr := r
+		ccol := col
+		if si == 1 { // archive_dissolve.odin: counted when the grains land, with one tick
+			cs = ad_count_text(cbuf[:], g.shelf_n[si])
+			dy, lift := ad_tick()
+			cr.y += dy
+			for k in 0 ..< 4 do ccol[k] += (th.text[k] - ccol[k]) * lift
+		}
+		draw_text_right(dl, cs, cr, 32, lbl_pt - 0.5, ccol, .Regular)
 		draw_ui_icon(dl, c.shelf_open[si] ? .Chevron_Down : .Chevron_Right, r.x + r.w - 15, r.y + r.h * 0.5, 11.0, col)
 		tip_hov(h, r, tr(app.locale, c.shelf_open[si] ? .Tip_Collapse : .Tip_Expand), "", 20 + si)
 	}
@@ -1575,7 +1586,11 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	for k in 0 ..< 2 {
 		if acts[k].w > 0 do acts[k].y += dy
 	}
-	return sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
+	marked := sbsel_row_marked(app, idx)
+	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
+	anim := sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
+	if crumbling do ad_row_end(dl, idx, q0, rr, (sel || marked) ? th.text : th.text_secondary)
+	return anim
 }
 
 Sbg_Slot_Kind :: enum u8 {

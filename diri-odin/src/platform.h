@@ -255,6 +255,9 @@ double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one c
 void diri_os_headless_images_async(void);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
+/* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
+   seed) and the ember colour, for the frame the app just built. */
+void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember);
 void diri_os_marks_test_attach(float w, float h);
 int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds);
 typedef bool (*DiriPumpFn)(void);

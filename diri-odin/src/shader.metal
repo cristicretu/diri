@@ -14,10 +14,20 @@ struct DiriQuad {
     float fade_y0, fade_y1, fade_size, fade_ab; // scroll-edge alpha mask (scroll_fade.odin)
 };
 
+// Archived rows crumbling (archive_dissolve.odin). Quads iid in [q0, q1) belong to one row; its
+// mask eats it from the right. rect = the row (points); p = q0, q1, progress 0..1, seed.
+#define DIRI_DISSOLVE_MAX 16
+struct Dissolve {
+    float4 rect;
+    float4 p;
+};
+
 struct Uniforms {
     float2 viewport;
     float scale;
-    float _pad;
+    float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
+    float4 ember;     // the colour at the dissolve's front, straight alpha
+    Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
 
 struct VSOut {
@@ -35,6 +45,9 @@ struct VSOut {
     float border_width;
     float shadow_blur;
     float kind;
+    float4 dis_rect [[flat]]; // archive dissolve: the row (z = 0: none)
+    float4 dis_p [[flat]];    // progress, seed, unused, unused
+    float4 dis_ember [[flat]];
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -290,6 +303,21 @@ vertex VSOut diri_vs(
     out.border_width = q.border_width;
     out.shadow_blur = q.shadow_blur;
     out.kind = q.kind;
+    out.dis_rect = float4(0.0);
+    out.dis_p = float4(0.0);
+    out.dis_ember = float4(0.0);
+    if (u.dissolve_n > 0.5) {
+        float fi = float(iid);
+        for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
+            Dissolve d = u.dissolve[k];
+            if (fi >= d.p.x && fi < d.p.y) {
+                out.dis_rect = d.rect;
+                out.dis_p = float4(d.p.z, d.p.w, 0.0, 0.0);
+                out.dis_ember = u.ember;
+                break;
+            }
+        }
+    }
     return out;
 }
 
@@ -298,6 +326,40 @@ static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 uv, 
     float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
     if (any(uv < lo) || any(uv > hi)) return 0.0;
     return atlas.sample(samp, uv).r;
+}
+
+// ── Archive dissolve (archive_dissolve.odin) ────────────────────────────────
+// A settled row crumbles from its right end, where its Settle button is: each point of it goes when a
+// threshold sweeping right to left passes its own value, which is its distance from the right end
+// mixed with grainy noise (fine sand on soft clumps), so the front is ragged and grains go a little
+// ahead of it. A thin ember line rides the front on whatever the row drew there. The particles that
+// lift off are ordinary quads (archive_dissolve.odin); this only takes the row away.
+static inline float dis_hash(float2 cell) {
+    uint2 q = uint2(int2(cell) + int2(32768));
+    uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+    h = (h ^ (h >> 16)) * 0x45d9f3bu;
+    h ^= h >> 16;
+    return float(h & 0xffffu) * (1.0 / 65535.0);
+}
+static inline float dis_vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dis_hash(i), dis_hash(i + float2(1, 0)), f.x), mix(dis_hash(i + float2(0, 1)), dis_hash(i + float2(1, 1)), f.x), f.y);
+}
+// The point's value; the CPU's particles use the same mix (AD_JAGGED).
+// `fill`: a plain rect (the row's backing): the line shows on it even where it is nearly clear.
+static inline float4 dis_mask(float4 c, float2 sp, float4 rect, float progress, float seed, float4 ember, bool fill) {
+    const float J = 0.26;
+    float u = saturate((rect.x + rect.z - sp.x) / max(rect.z, 1.0));
+    float2 o = float2(seed * 97.0, seed * 31.0);
+    float n = 0.62 * dis_vnoise((sp + o) / 4.5) + 0.38 * dis_hash(floor((sp + o) / 0.75));
+    float f = u * (1.0 - J) + n * J;
+    float d = f - mix(-0.02, 1.02, progress);
+    if (d < 0.0) return float4(0.0);
+    float heat = 1.0 - smoothstep(0.0, 2.6 / max(rect.z, 1.0), d);
+    float h = heat * heat * ember.a;
+    float a = fill && c.a > 0.0 ? mix(c.a, max(c.a, 0.8), h) : c.a;
+    return float4(mix(c.rgb * (a / max(c.a, 1e-4)), ember.rgb * a, h), a);
 }
 
 static inline float4 diri_shade(
@@ -593,6 +655,10 @@ fragment float4 diri_fs(
         float t0 = saturate((y - in.fade.x) / in.fade.z);
         float t1 = saturate((in.fade.y - y) / in.fade.z);
         c *= (1.0 - in.fade_k.x * (1.0 - t0)) * (1.0 - in.fade_k.y * (1.0 - t1));
+    }
+    if (in.dis_rect.z > 0.0) {
+        c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);
+        if (c.a < 0.002) discard_fragment();
     }
     return c;
 }

@@ -1404,6 +1404,37 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
     return pl;
 }
 
+// Archived rows crumbling (archive_dissolve.odin): Uniforms in shader.metal. The app sets them for
+// the frame it just built; with no row dissolving dissolve_n is 0 and the shader does one compare.
+#define DIRI_DISSOLVE_MAX 16
+typedef struct {
+    float viewport[2];
+    float scale;
+    float dissolve_n;
+    float ember[4];
+    float dissolve[DIRI_DISSOLVE_MAX][8];
+} DiriUniforms;
+static float g_dissolve[DIRI_DISSOLVE_MAX][8];
+static float g_dissolve_ember[4];
+static int32_t g_dissolve_n;
+
+void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
+    if (n < 0) n = 0;
+    if (n > DIRI_DISSOLVE_MAX) n = DIRI_DISSOLVE_MAX;
+    if (n > 0) memcpy(g_dissolve, rows, sizeof(float) * 8 * (size_t)n);
+    if (ember) memcpy(g_dissolve_ember, ember, sizeof(g_dissolve_ember));
+    g_dissolve_n = n;
+}
+
+static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0, 0, 0}, {{0}}};
+    if (g_dissolve_n > 0) {
+        memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
+        memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
+    }
+    return u;
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1413,10 +1444,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     rp.colorAttachments[0].clearColor = clear;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
-        float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+        DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         [enc setRenderPipelineState:g_pipeline];
         [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-        [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
         [enc setFragmentTexture:g_atlas_tex atIndex:0];
         [enc setFragmentSamplerState:g_sampler atIndex:0];
         [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
@@ -2332,10 +2363,10 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
                 NSUInteger w = (NSUInteger)fmin(W - x, sw * sc), h = (NSUInteger)fmin(H - y, sh * sc);
                 [enc setScissorRect:(MTLScissorRect){x, y, w, h}];
             }
-            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
             [enc setRenderPipelineState:g_pipeline];
             [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
             [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
