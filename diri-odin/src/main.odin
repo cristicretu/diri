@@ -2265,6 +2265,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
+				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				app.auto_scroll_chat = true
 				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
 				composer_clear_attachments(app)
@@ -2279,6 +2280,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
 			app.pending_select_newest = true
 			app.pending_split_anc_len = 0
@@ -6418,6 +6420,7 @@ app_frame :: proc "c" (
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
+	home_send_frame_begin() // home_send.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -6884,6 +6887,7 @@ app_frame :: proc "c" (
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
 				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
 			} else {
+			home_send_mark_lo(&dl) // the home that fades when its prompt is sent, the conversation that comes in (home_send.odin)
 			if is_home {
 				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)
 				{
@@ -7005,8 +7009,10 @@ app_frame :: proc "c" (
 							bh := u_bub_h
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
-							if bh > 0 do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
-							if bh > 0 {
+							// The prompt sent from the home is still on its way here (home_send.odin).
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
+							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
+							if bh > 0 && !carried {
 								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
 								u_body := user_bubble_body(m.text)
 								_ = has_m
@@ -7283,6 +7289,7 @@ app_frame :: proc "c" (
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
+			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
@@ -7300,6 +7307,7 @@ app_frame :: proc "c" (
 	perf_lap(.Sheet)
 	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
@@ -8297,6 +8305,11 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		when ODIN_OS == .Darwin {
+			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
+				os.exit(home_send_render_main(os.args[i + 1:]))
+			}
 		}
 		if os.args[i] == "--render-update-wave" && i + 1 < len(os.args) { // update_wave_render.odin
 			os.exit(update_wave_render_main(os.args[i + 1:]))
