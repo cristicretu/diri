@@ -414,6 +414,9 @@ int32_t diri_os_image_slot(
     float *out_u1,
     float *out_v1
 );
+// The attachment zoom view's full-size image (attachment_zoom.odin): 1 ready, 0 loading, -1 none.
+// NULL or "" releases it.
+int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h);
 
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);

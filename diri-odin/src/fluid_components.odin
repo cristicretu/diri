@@ -1200,12 +1200,19 @@ draw_ff_input_message :: proc(
 			pr := Rect{ax, ay, pill_w, 36.0}
 			draw_rect(dl, pr, th.surfaces[1], 10.0, th.border, 1.0)
 
+			// Remove 'x' badge
+			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+
 			if is_img {
+				ir := rect_inset(pr, 1.0)
 				iw, ih, u0, v0, u1, v1: f32
 				cp := strings.clone_to_cstring(p, context.temp_allocator)
 				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				if st == 1 {
-					draw_image_rect(dl, rect_inset(pr, 1.0), u0, v0, u1, v1, 9.0)
+				if field == &g_app.composer_field && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r) {
+					// attachment_zoom.odin: open full-window; its slot stays empty
+				} else if st == 1 {
+					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
+					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0)
 				} else {
 					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, th.text_muted)
 				}
@@ -1214,8 +1221,6 @@ draw_ff_input_message :: proc(
 				draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
 			}
 
-			// Remove 'x' badge
-			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
 			rhov := !blocked && rect_contains(rem_r, mx, my)
 			if is_img || rhov {
 				rbg := rhov ? th.primary_bg : th.surfaces[3]

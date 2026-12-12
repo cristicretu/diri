@@ -170,3 +170,6 @@ void diri_os_reveal_in_finder(const char *path) {
     win_open_url(dir);
     free(dir);
 }
+
+// The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
+int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
