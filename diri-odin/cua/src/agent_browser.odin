@@ -516,7 +516,7 @@ AB_SNAPSHOT_JS :: `(() => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -579,7 +579,13 @@ AB_SNAPSHOT_JS :: `(() => {
       if (r.width >= 48 && r.height >= 32) out.push('@' + ref(e) + ' canvas ' + q(cut(clean(e.getAttribute('aria-label') || e.getAttribute('title') || (Math.round(r.width) + 'x' + Math.round(r.height))), 60)));
       return;
     }
-    if (e.matches(INTER)) { out.push(control(e)); return; }
+    if (e.matches(INTER)) {
+      out.push(control(e));
+      if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
+        for (const c of e.children) walk(c);
+      }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -1075,7 +1081,7 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 	lim := max_chars > 0 ? max_chars : 16000
 	expr := fmt.tprintf(
-		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ try {{ const r = d.createRange(); r.selectNodeContents(e); r.setEnd(s.anchorNode, s.anchorOffset); s0 = r.toString().length; s1 = s0 + s.toString().length; }} catch {{}} }} }} return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
+		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1, sel = '', fmts = []; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; if (s0 >= 0 && s1 > s0) sel = String(e.value || '').slice(s0, s1).slice(0, 200); }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ sel = s.toString().slice(0, 200); try {{ const rg = s.getRangeAt(0); const r = d.createRange(); r.selectNodeContents(e); r.setEnd(rg.startContainer, rg.startOffset); s0 = Math.min(tot, r.toString().length); s1 = Math.min(tot, s0 + sel.length); }} catch {{}} try {{ for (const f of ['bold','italic','underline']) if (d.queryCommandState && d.queryCommandState(f)) fmts.push(f); }} catch {{}} }} }} const rc = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const bbox = rc ? (Math.round(rc.left)+','+Math.round(rc.top)+','+Math.round(rc.width)+','+Math.round(rc.height)+' ('+(w.innerWidth||0)+'x'+(w.innerHeight||0)+')') : ''; return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, sel, fmt: fmts.join(','), bbox, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
 		ab_ref_js(ref), lim, lim,
 	)
 	raw, ok := ab_eval(t, expr)
@@ -1091,6 +1097,9 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if lbl := ext_obj_str(o, "label"); len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
 	fmt.sbprintf(&sb, " | len=%d", ext_obj_int(o, "len"))
 	if s0 := ext_obj_int(o, "s0"); s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, ext_obj_int(o, "s1"))
+	if sel := ext_obj_str(o, "sel"); len(sel) > 0 do fmt.sbprintf(&sb, " | sel=%q", sel)
+	if fmt_s := ext_obj_str(o, "fmt"); len(fmt_s) > 0 do fmt.sbprintf(&sb, " | fmt=%s", fmt_s)
+	if bbox := ext_obj_str(o, "bbox"); len(bbox) > 0 do fmt.sbprintf(&sb, " | bbox=%s", bbox)
 	if ce, _ := o["ce"].(json.Boolean); ce do strings.write_string(&sb, " | contenteditable")
 	if tr, _ := o["tr"].(json.Boolean); tr do strings.write_string(&sb, " | truncated")
 	strings.write_byte(&sb, '\n')
@@ -1600,12 +1609,52 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if len(lerr) > 0 && lerr != "zero-size" do return lerr
 			}
 		}
-		drag_js := fmt.tprintf(
-			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; const x0 = sr ? sr.left + sr.width / 2 : %.4f * vw; const y0 = sr ? sr.top + sr.height / 2 : %.4f * vh; const x1 = dr ? dr.left + dr.width / 2 : %.4f * vw; const y1 = dr ? dr.top + dr.height / 2 : %.4f * vh; const src = se || document.elementFromPoint(x0, y0) || document.body; const dst = de || document.elementFromPoint(x1, y1) || document.body; const fire = (el, type, init, Ctor) => el && el.dispatchEvent(new Ctor(type, Object.assign({{bubbles:true,cancelable:true,composed:true,view:window}}, init))); const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined; const p0 = {{clientX:x0,clientY:y0,button:0,buttons:1}}; const p1 = {{clientX:x1,clientY:y1,button:0,buttons:0}}; fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent); if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({{dataTransfer:dt}}, p0), DragEvent); for (let i = 1; i <= 5; i++) {{ const f = i / 5; const pm = {{clientX:x0+(x1-x0)*f,clientY:y0+(y1-y0)*f,buttons:1}}; const over = document.elementFromPoint(pm.clientX, pm.clientY) || dst; fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent); if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({{dataTransfer:dt}}, pm), DragEvent); }} if (typeof DragEvent === 'function') {{ fire(dst, 'dragenter', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'dragover', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'drop', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(src, 'dragend', Object.assign({{dataTransfer:dt}}, p1), DragEvent); }} fire(dst, 'pointerup', p1, PointerEvent); fire(dst, 'mouseup', p1, MouseEvent); return 'ok'; }})()`,
-			src_js, dst_js, a.x0, a.y0, a.x1, a.y1,
+		edge_str := strings.to_lower(strings.trim_space(a.from_edge), context.temp_allocator)
+		geom_js := fmt.tprintf(
+			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const edge = %q; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; let x0 = %.4f * vw, y0 = %.4f * vh; if (sr) {{ const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25); x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2; if (edge === 'top') y0 = sr.top + iy; else if (edge === 'bottom') y0 = sr.bottom - iy; else if (edge === 'left') x0 = sr.left + ix; else if (edge === 'right') x0 = sr.right - ix; }} let x1 = %.4f * vw, y1 = %.4f * vh; if (dr) {{ x1 = dr.left + dr.width / 2; y1 = dr.top + dr.height / 2; }} else if (%s) {{ x1 = x0 + %.2f; y1 = y0 + %.2f; }} const hit = se || document.elementFromPoint(x0, y0); const isDnd = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true'))); return x0.toFixed(1) + ',' + y0.toFixed(1) + ',' + x1.toFixed(1) + ',' + y1.toFixed(1) + ',' + (isDnd ? '1' : '0'); }})()`,
+			src_js, dst_js, edge_str, a.x0, a.y0, a.x1, a.y1, a.has_delta ? "true" : "false", a.dx, a.dy,
 		)
-		v, ok := ab_eval(t, drag_js)
-		if !ok || v != "ok" do return "drag failed"
+		gv, gok := ab_eval(t, geom_js)
+		if !gok do return "drag failed"
+		gp := strings.split(gv, ",", context.temp_allocator)
+		if len(gp) != 5 do return "drag failed"
+		x0 := strconv.parse_f64(gp[0]) or_else 0
+		y0 := strconv.parse_f64(gp[1]) or_else 0
+		x1 := strconv.parse_f64(gp[2]) or_else 0
+		y1 := strconv.parse_f64(gp[3]) or_else 0
+		is_dnd := gp[4] == "1"
+
+		if is_dnd {
+			// HTML5 draggable="true" elements need DataTransfer DragEvents in headless Chromium.
+			dnd_js := fmt.tprintf(
+				`(() => {{ const x0 = %.1f, y0 = %.1f, x1 = %.1f, y1 = %.1f, mods = %d; const src = %s || document.elementFromPoint(x0, y0) || document.body; const dst = %s || document.elementFromPoint(x1, y1) || document.body; const mf = {{shiftKey:!!(mods&1),ctrlKey:!!(mods&2),altKey:!!(mods&4),metaKey:!!(mods&8)}}; const fire = (el, type, init, Ctor) => el && el.dispatchEvent(new Ctor(type, Object.assign({{bubbles:true,cancelable:true,composed:true,view:window}}, mf, init))); const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined; const p0 = {{clientX:x0,clientY:y0,button:0,buttons:1}}; const p1 = {{clientX:x1,clientY:y1,button:0,buttons:0}}; fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent); if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({{dataTransfer:dt}}, p0), DragEvent); for (let i = 1; i <= 6; i++) {{ const f = i / 6; const pm = {{clientX:x0+(x1-x0)*f,clientY:y0+(y1-y0)*f,buttons:1}}; const over = document.elementFromPoint(pm.clientX, pm.clientY) || dst; fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent); if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({{dataTransfer:dt}}, pm), DragEvent); }} if (typeof DragEvent === 'function') {{ fire(dst, 'dragenter', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'dragover', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'drop', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(src, 'dragend', Object.assign({{dataTransfer:dt}}, p1), DragEvent); }} fire(dst, 'pointerup', p1, PointerEvent); fire(dst, 'mouseup', p1, MouseEvent); return 'ok'; }})()`,
+				x0, y0, x1, y1, int(a.mods), src_js, dst_js,
+			)
+			v, ok := ab_eval(t, dnd_js)
+			if !ok || v != "ok" do return "drag failed"
+			return ""
+		}
+
+		// Direct pointer/mouse drag via real trusted CDP Input.dispatchMouseEvent (calendars, time-grids,
+		// resize handles, canvases, sliders, dnd-kit) — supports setPointerCapture, isTrusted, modifiers!
+		cdp_mods := ab_cdp_modifiers(a.mods)
+		_, _ = ab_call(t, "Emulation.setFocusEmulationEnabled", `{"enabled":true}`)
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f,"modifiers":%d}}`, x0, y0, cdp_mods))
+		if _, ok := ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","buttons":1,"clickCount":1,"modifiers":%d}}`, x0, y0, cdp_mods)); !ok {
+			return "drag failed"
+		}
+		steps := 10
+		step_ms := clamp(int(a.duration_ms) / steps, 4, 25)
+		for i in 1 ..= steps {
+			ft := f64(i) / f64(steps)
+			e := ft * ft * ft * (10.0 + ft * (-15.0 + 6.0 * ft))
+			mx := x0 + (x1 - x0) * e
+			my := y0 + (y1 - y0) * e
+			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f,"buttons":1,"modifiers":%d}}`, mx, my, cdp_mods))
+			time.sleep(time.Duration(step_ms) * time.Millisecond)
+		}
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1,"modifiers":%d}}`, x1, y1, cdp_mods))
+		ab_settle(t, 400, 15)
 		return ""
 
 	case Act_Hover:

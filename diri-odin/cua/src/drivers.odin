@@ -160,6 +160,7 @@ foreign cua_shims {
 	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
 
 	cua_hal_cursor_overlay         :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
 	cua_hal_gui_session_available  :: proc() -> bool ---
@@ -822,10 +823,21 @@ registry_exec_action :: proc(
 	case Act_Drag:
 		mkind = .Drag
 		da := a
+		vw := info.viewport_w > 1 ? info.viewport_w : f32(1280)
+		vh := info.viewport_h > 1 ? info.viewport_h : f32(800)
 		if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
 			n0, e0 := resolve_target_node(snap, da.from_ref, da.from_role, da.from_name, 0)
 			if len(e0) > 0 do return false, e0
-			da.x0, da.y0 = rect_center(n0.bounds)
+			cx, cy := rect_center(n0.bounds)
+			ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
+			iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
+			switch strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator) {
+			case "top":    da.x0, da.y0 = cx, n0.bounds.y + iy
+			case "bottom": da.x0, da.y0 = cx, n0.bounds.y + n0.bounds.h - iy
+			case "left":   da.x0, da.y0 = n0.bounds.x + ix, cy
+			case "right":  da.x0, da.y0 = n0.bounds.x + n0.bounds.w - ix, cy
+			case:          da.x0, da.y0 = cx, cy
+			}
 		}
 		if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
 			n1, e1 := resolve_target_node(snap, da.to_ref, da.to_role, da.to_name, 0)
@@ -833,6 +845,9 @@ registry_exec_action :: proc(
 			da.x1, da.y1 = rect_center(n1.bounds)
 			trect = n1.bounds
 			mlabel = n1.label
+		} else if da.has_delta {
+			da.x1 = clamp(da.x0 + da.dx / vw, f32(0.0), f32(1.0))
+			da.y1 = clamp(da.y0 + da.dy / vh, f32(0.0), f32(1.0))
 		}
 		tx, ty = da.x1, da.y1
 		resolved_act = da
@@ -1099,7 +1114,7 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		return ok_s, ok_s ? "" : "swipe failed", "skylight_swipe", false
 
 	case Act_Drag:
-		ok_d := cua_hal_post_drag(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
+		ok_d := cua_hal_post_drag_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))
 		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
 
 	case Act_Menu:

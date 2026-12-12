@@ -378,3 +378,34 @@ test_select_text_action_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, kacts[2].(Act_Key).key, "z")
 	testing.expect_value(t, kacts[2].(Act_Key).mods, u8(9))
 }
+
+@(test)
+test_drag_edge_delta_and_mods_parsing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	raw := `[{"op":"drag","from_name":"Design Review","from_edge":"bottom","dy":60},{"op":"drag","from_name":"Standup","to_name":"Thu 14:00","mods":["alt"]}]`
+	v, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, "drag actions json must parse")
+	acts := mcp_parse_actions_array(v.(json.Array))
+	testing.expect_value(t, len(acts), 2)
+	d0 := acts[0].(Act_Drag)
+	testing.expect_value(t, d0.from_name, "Design Review")
+	testing.expect_value(t, d0.from_edge, "bottom")
+	testing.expect_value(t, d0.dy, f32(60))
+	testing.expect(t, d0.has_delta, "dy sets has_delta")
+	d1 := acts[1].(Act_Drag)
+	testing.expect_value(t, d1.from_name, "Standup")
+	testing.expect_value(t, d1.to_name, "Thu 14:00")
+	testing.expect_value(t, d1.mods, u8(4))
+
+	sraw := `[{"op":"select_text","ref":"@e18","find":"typing in here","replace":"DIRI CUA"},{"op":"select_text","ref":"@e18","text":"examples"}]`
+	sv, serr := json.parse(transmute([]u8)sraw, allocator = context.temp_allocator)
+	testing.expect(t, serr == .None, "select_text op alias must parse")
+	sacts := mcp_parse_actions_array(sv.(json.Array))
+	testing.expect_value(t, len(sacts), 2)
+	sf0 := sacts[0].(Act_Fill)
+	testing.expect_value(t, sf0.select_text, "typing in here")
+	testing.expect_value(t, sf0.text, "DIRI CUA")
+	sf1 := sacts[1].(Act_Fill)
+	testing.expect_value(t, sf1.select_text, "examples")
+	testing.expect_value(t, sf1.text, "")
+}

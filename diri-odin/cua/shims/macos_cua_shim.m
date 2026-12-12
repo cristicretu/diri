@@ -2625,13 +2625,19 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
     return cua_hal_post_text_ex(pid, 0, utf8_text, false, NULL, 0);
 }
 
-bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
     CGRect bounds = CGRectZero;
     if (!cua_window_bounds(window_id, &bounds)) return false;
 
     (void)cua_hal_wait_hid_typing_quiet(320, 2500);
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
+
+    CGEventFlags flags = 0;
+    if (mods & 1) flags |= kCGEventFlagMaskShift;
+    if (mods & 2) flags |= kCGEventFlagMaskControl;
+    if (mods & 4) flags |= kCGEventFlagMaskAlternate;
+    if (mods & 8) flags |= kCGEventFlagMaskCommand;
 
     int steps = 14;
     uint32_t dur = (duration_ms > 20) ? duration_ms : 180;
@@ -2644,6 +2650,7 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
 
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
     if (mv) {
+        if (flags) CGEventSetFlags(mv, flags);
         cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 2, 0, 0, 0, wx0, wy0);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
@@ -2651,12 +2658,13 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
     if (!down) return false;
+    if (flags) CGEventSetFlags(down, flags);
     cua_sl_stamp_mouse_fields(down, pid, window_id, group, 3, 1, 0, 0, wx0, wy0);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
     usleep(12 * 1000);
 
-    for (int i = 1; i < steps; i++) {
+    for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
         // MinJerk quintic easing (10t^3 - 15t^4 + 6t^5) for smooth natural drag/swipe
         float e = t * t * t * (10.0f + t * (-15.0f + 6.0f * t));
@@ -2665,6 +2673,7 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
         if (drag) {
+            if (flags) CGEventSetFlags(drag, flags);
             cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 3, 1, 0, 0, wx, wy);
             cua_sl_post_event_to_pid(pid, drag, false);
             CFRelease(drag);
@@ -2672,13 +2681,19 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
         usleep(step_us);
     }
 
+    usleep(8 * 1000);
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
+        if (flags) CGEventSetFlags(up, flags);
         cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3, 1, 0, 0, wx1, wy1);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(up);
     }
     return true;
+}
+
+bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    return cua_hal_post_drag_ex(pid, window_id, x0, y0, x1, y1, duration_ms, 0);
 }
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
