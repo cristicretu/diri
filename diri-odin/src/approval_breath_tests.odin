@@ -262,7 +262,13 @@ test_breath_frames :: proc(t: ^testing.T) {
 	bt_push(peer, home, three)
 	bt_settle(40) // past any settling
 	probe := bt_probe(&peer, 0.3, 1.0)
-	testing.expectf(t, f64(probe.by_trigger[.Timer]) >= 10 && f64(probe.by_trigger[.Timer]) <= 17, "about 15 timed frames a second while waiting (got %d)", probe.by_trigger[.Timer])
+	// The next wake is asked for 1/15 s after a frame ends, so each frame's own time adds to the gap:
+	// about 15 a second in the app (frames of a millisecond or two), fewer on a loaded test runner
+	// whose unoptimized frames take tens of milliseconds. Expect the rate those frames allow.
+	timed := f64(probe.by_trigger[.Timer])
+	frame_s := probe.frame_ms / 1000 / f64(max(probe.frames, 1))
+	allowed := probe.secs / (1.0 / BREATH_FPS + frame_s)
+	testing.expectf(t, timed >= min(10, allowed * 0.7) && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms, which allows %.1f)", timed, frame_s * 1000, allowed)
 	testing.expectf(t, probe.by_trigger[.Anim] == 0, "no animation frames (got %d)", probe.by_trigger[.Anim])
 	hidden := bt_probe(&peer, 0.2, 1.0, true)
 	testing.expectf(t, hidden.frames == 0, "a covered window draws nothing (got %d)", hidden.frames)
