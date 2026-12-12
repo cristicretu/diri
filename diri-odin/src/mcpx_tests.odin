@@ -1,0 +1,834 @@
+package diri
+
+// Shared MCP servers (mcpx_*.odin) against testdata/fake_mcp_server.py: a fake MCP server in each
+// transport and a fake OAuth provider, on 127.0.0.1, with scratch folders for the list, the
+// secrets and HOME. Nothing reaches a real service or the person's own files.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+import "../sysport/posix"
+
+FAKE_MCP_SERVER :: #load("testdata/fake_mcp_server.py", string)
+
+@(private = "file")
+scratch :: proc(name: string) -> string {
+	dir := fmt.tprintf("%s/diri-mcpx-%s-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid(), time.to_unix_nanoseconds(time.now()))
+	_ = os.make_directory_all(dir)
+	return strings.clone(dir) // the caller deletes it; temp memory is cleared between steps
+}
+
+@(private = "file")
+Fake :: struct {
+	p:    os.Process,
+	port: int,
+	base: string,
+}
+
+@(private = "file")
+fake_start :: proc(t: ^testing.T, dir: string, args: ..string) -> (f: Fake, ok: bool) {
+	script := fmt.tprintf("%s/fake_mcp_server.py", dir)
+	if !os.exists(script) do _ = os.write_entire_file(script, FAKE_MCP_SERVER)
+	r, w, err := os.pipe()
+	if err != nil do return {}, false
+	cmd := make([dynamic]string, 0, 8, context.temp_allocator)
+	append(&cmd, "python3", script)
+	for a in args do append(&cmd, a)
+	p, perr := proc_start(os.Process_Desc{command = cmd[:], stdout = w})
+	os.close(w)
+	if perr != nil {
+		os.close(r)
+		return {}, false
+	}
+	defer os.close(r)
+	buf: [256]u8
+	n := 0
+	deadline := dterm_now_ms() + 15_000
+	for dterm_now_ms() < deadline && n < len(buf) {
+		pfd := posix.pollfd{fd = posix.FD(os.fd(r)), events = {.IN}}
+		if posix.poll(&pfd, 1, 200) <= 0 do continue
+		k, rerr := os.read(r, buf[n:])
+		if rerr != nil || k <= 0 do break
+		n += k
+		if nl := strings.index_byte(string(buf[:n]), '\n'); nl >= 0 {
+			line := strings.trim_space(string(buf[:nl]))
+			if strings.has_prefix(line, "PORT ") {
+				port, _ := phone_parse_uint(line[5:], 65535)
+				return Fake{p = p, port = port, base = fmt.aprintf("http://127.0.0.1:%d", port)}, true
+			}
+		}
+	}
+	_ = os.process_kill(p)
+	return {}, false
+}
+
+@(private = "file")
+fake_stop :: proc(f: ^Fake) {
+	if f.port == 0 do return
+	_ = os.process_kill(f.p)
+	_, _ = os.process_wait(f.p, 2 * time.Second)
+	delete(f.base)
+	f^ = {}
+}
+
+@(private = "file")
+fake_stats :: proc(f: ^Fake) -> json.Object {
+	r := mcpx_http("GET", strings.concatenate({f.base, "/admin/stats"}, context.temp_allocator), nil, "", 10)
+	defer mcpx_http_resp_destroy(&r)
+	v, _ := json.parse(transmute([]u8)r.body, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	return o
+}
+
+@(private = "file")
+op :: proc(d: ^Daemon, line: string) {
+	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+	assert(err == .None, line)
+	o := v.(json.Object)
+	_ = mcpx_daemon_handle_op(d, -1, json_obj_str(o, "op"), o)
+}
+
+@(private = "file")
+slug_id :: proc(slug: string) -> string {
+	sync.mutex_guard(&g_mcpx.mu)
+	s := mcpx_find_slug(&g_mcpx.cfg, slug)
+	return s == nil ? "" : strings.clone(s.id, context.temp_allocator)
+}
+
+// A tools/call through the gateway's JSON-RPC, as an agent of `session` sends it; the tool's text.
+@(private = "file")
+call :: proc(session, slug, tool: string, args := "{}") -> (text: string, is_error: bool) {
+	body := fmt.tprintf(`{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"%s","arguments":%s}}}}`, tool, args)
+	_, reply := mcpx_rpc(session, slug, body)
+	v, err := json.parse(transmute([]u8)reply, allocator = context.temp_allocator)
+	if err != .None do return reply, true
+	o := v.(json.Object)
+	if eo, has := o["error"].(json.Object); has do return json_obj_str(eo, "message"), true
+	res := o["result"].(json.Object)
+	content := res["content"].(json.Array)
+	if len(content) == 0 do return "", json_obj_bool(res, "isError")
+	return json_obj_str(content[0].(json.Object), "text"), json_obj_bool(res, "isError")
+}
+
+@(private = "file")
+tool_names :: proc(session, slug: string) -> (names: string, err: string) {
+	_, reply := mcpx_rpc(session, slug, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+	v, perr := json.parse(transmute([]u8)reply, allocator = context.temp_allocator)
+	if perr != .None do return "", reply
+	o := v.(json.Object)
+	if eo, has := o["error"].(json.Object); has do return "", json_obj_str(eo, "message")
+	sb := strings.builder_make(context.temp_allocator)
+	for x in o["result"].(json.Object)["tools"].(json.Array) {
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, json_obj_str(x.(json.Object), "name"))
+	}
+	return strings.to_string(sb), ""
+}
+
+@(private = "file")
+file_mode :: proc(path: string) -> u32 {
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return 0
+	return u32(posix.mode_number(st.st_mode)) & 0o777
+}
+
+// Signs `slug` in the way a person would: the app opens the page Diri made, the provider approves,
+// the browser comes back to the gateway.
+@(private = "file")
+sign_in :: proc(t: ^testing.T, d: ^Daemon, slug: string) -> bool {
+	context.allocator = runtime.heap_allocator() // g_mcpx's strings
+	id := slug_id(slug)
+	op(d, fmt.tprintf(`{{"op":"mcpx_signin","id":"%s"}}`, id))
+	url := ""
+	for _ in 0 ..< 200 {
+		sync.mutex_lock(&g_mcpx.mu)
+		if len(g_mcpx.open_url) > 0 {
+			url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+			replace_str(&g_mcpx.open_url, "")
+		}
+		notice := strings.clone(g_mcpx.notice, context.temp_allocator)
+		sync.mutex_unlock(&g_mcpx.mu)
+		if len(url) > 0 do break
+		if len(notice) > 0 {
+			testing.expectf(t, false, "sign-in to %s failed: %s", slug, notice)
+			return false
+		}
+		time.sleep(50 * time.Millisecond)
+	}
+	testing.expect(t, strings.contains(url, "code_challenge_method=S256"), url)
+	testing.expect(t, strings.contains(url, "resource="), url)
+	r := mcpx_http("GET", url, nil, "", 20) // follows the redirect to /oauth/callback
+	defer mcpx_http_resp_destroy(&r)
+	ok := strings.contains(r.body, "Signed in")
+	testing.expectf(t, ok, "callback page: %d %s", r.status, r.body)
+	return ok
+}
+
+@(test)
+test_mcpx_names_and_files :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	c: Mcpx_Config
+	defer mcpx_config_destroy(&c)
+	a := mcpx_make_slug(&c, "Slack — Team A", "a")
+	append(&c.servers, Mcpx_Server{id = strings.clone("a"), name = strings.clone("Slack — Team A"), slug = a, url = strings.clone("https://mcp.slack.com/mcp"), enabled = true, auth = .OAuth})
+	testing.expect_value(t, a, "slack-team-a")
+	b := mcpx_make_slug(&c, "slack team a", "b") // same words, another server
+	defer delete(b)
+	testing.expect_value(t, b, "slack-team-a-2")
+	again := mcpx_make_slug(&c, "Slack — Team A", "a") // renaming to itself keeps it
+	defer delete(again)
+	testing.expect_value(t, again, "slack-team-a")
+	r := mcpx_make_slug(&c, "Diri", "x")
+	defer delete(r)
+	testing.expect_value(t, r, "diri-mcp")
+	e := mcpx_make_slug(&c, "✳︎", "y")
+	defer delete(e)
+	testing.expect_value(t, e, "server")
+	testing.expect(t, mcpx_valid_slug("linear") && !mcpx_valid_slug("a b") && !mcpx_valid_slug(""))
+
+	dir := scratch("files")
+	defer delete(dir)
+	c.only_diri = true
+	testing.expect(t, mcpx_config_save(dir, &c))
+	back: Mcpx_Config
+	defer mcpx_config_destroy(&back)
+	testing.expect(t, mcpx_config_load(dir, &back))
+	testing.expect_value(t, len(back.servers), 1)
+	testing.expect(t, back.only_diri)
+	testing.expect_value(t, back.servers[0].slug, "slack-team-a")
+	testing.expect_value(t, back.servers[0].auth, Mcpx_Auth.OAuth)
+	testing.expect_value(t, file_mode(mcpx_config_path(dir)), 0o600)
+
+	sec: Mcpx_Secrets
+	defer mcpx_secrets_destroy(&sec)
+	x := mcpx_secret_for(&sec, "a", true)
+	append(&x.headers, Mcpx_Pair{strings.clone("Authorization"), strings.clone("Bearer k")})
+	x.token.access = strings.clone("at-1")
+	x.token.expires_at = 99
+	testing.expect(t, mcpx_secrets_save(dir, &sec))
+	testing.expect_value(t, file_mode(mcpx_secrets_path(dir)), 0o600)
+	sec2: Mcpx_Secrets
+	defer mcpx_secrets_destroy(&sec2)
+	mcpx_secrets_load(dir, &sec2)
+	y := mcpx_secret_for(&sec2, "a")
+	testing.expect(t, y != nil && y.token.access == "at-1" && y.token.expires_at == 99 && len(y.headers) == 1)
+	// The list itself never holds a secret.
+	cfg_text, _ := os.read_entire_file_from_path(mcpx_config_path(dir), context.temp_allocator)
+	testing.expect(t, !strings.contains(string(cfg_text), "Bearer k") && !strings.contains(string(cfg_text), "at-1"))
+	_ = os.remove_all(dir)
+}
+
+@(test)
+test_mcpx_session_tokens :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	k1, k2: [32]u8
+	k1[0], k2[0] = 1, 2
+	tok := mcpx_session_token(&k1, "t-abc")
+	sid, ok := mcpx_check_token(&k1, tok)
+	testing.expect(t, ok && sid == "t-abc")
+	_, ok = mcpx_check_token(&k2, tok) // another daemon's key
+	testing.expect(t, !ok)
+	forged := strings.concatenate({"dmcp1.t-other.", tok[len("dmcp1.t-abc."):]}, context.temp_allocator)
+	_, ok = mcpx_check_token(&k1, forged) // a signature moved to another session
+	testing.expect(t, !ok)
+	_, ok = mcpx_check_token(&k1, "")
+	testing.expect(t, !ok)
+	anon := mcpx_session_token(&k1, "")
+	sid, ok = mcpx_check_token(&k1, anon)
+	testing.expect(t, ok && sid == "-")
+}
+
+@(test)
+test_mcpx_sse_and_urls :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	Got :: struct {events: [dynamic]string}
+	g: Got
+	defer {
+		for e in g.events do delete(e)
+		delete(g.events)
+	}
+	fn :: proc(user: rawptr, ev: Mcpx_Sse_Event) -> bool {
+		g := (^Got)(user)
+		append(&g.events, fmt.aprintf("%s|%s", ev.event, ev.data))
+		return true
+	}
+	p: Mcpx_Sse_Parser
+	defer mcpx_sse_destroy(&p)
+	stream := ": hello\r\nevent: endpoint\r\ndata: /messages?sid=1\r\n\r\ndata: {\"a\":\ndata: 1}\n\nid: 9\ndata: x\n\n"
+	for i in 0 ..< len(stream) do _ = mcpx_sse_feed(&p, transmute([]u8)stream[i:i + 1], fn, &g) // a byte at a time
+	testing.expect_value(t, len(g.events), 3)
+	if len(g.events) == 3 {
+		testing.expect_value(t, g.events[0], "endpoint|/messages?sid=1")
+		testing.expect_value(t, g.events[1], "|{\"a\":\n1}")
+		testing.expect_value(t, g.events[2], "|x")
+	}
+	r1 := resolve_url("http://h:1/a/sse", "/messages?x=1")
+	defer delete(r1)
+	testing.expect_value(t, r1, "http://h:1/messages?x=1")
+	r2 := resolve_url("http://h:1/a/sse?k=v", "messages")
+	defer delete(r2)
+	testing.expect_value(t, r2, "http://h:1/a/messages")
+	r3 := resolve_url("http://h:1/sse", "https://o/m")
+	defer delete(r3)
+	testing.expect_value(t, r3, "https://o/m")
+	testing.expect_value(t, mcpx_www_auth_param(`Bearer realm="x", resource_metadata="https://a/b", scope="r w"`, "resource_metadata"), "https://a/b")
+	testing.expect_value(t, mcpx_www_auth_param(`Bearer realm="x", resource_metadata="https://a/b", scope="r w"`, "scope"), "r w")
+	testing.expect_value(t, mcpx_form("a", "x y", "b", "", "c", "é&"), "a=x%20y&c=%C3%A9%26")
+	// RFC 7636 appendix B.
+	testing.expect_value(t, mcpx_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+}
+
+@(test)
+test_mcpx_imports_read_only :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := scratch("home")
+	defer delete(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.codex", home))
+	claude := `{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"},"files":{"command":"npx","args":["-y","fs-server"],"env":{"ROOT":"/tmp"}},"diri":{"command":"x"}}}`
+	codex := "model = \"x\"\n[mcp_servers.sentry]\nurl = \"https://mcp.sentry.dev/mcp\"\n[mcp_servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--port\", \"0\"]\n[mcp_servers.docs.env]\nTOKEN = \"t\"\n[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", home), claude)
+	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", home), codex)
+	have: Mcpx_Config
+	defer mcpx_config_destroy(&have)
+	list: [dynamic]Mcpx_Import
+	defer mcpx_imports_destroy(&list)
+	mcpx_scan_imports(home, &have, &list)
+	names := make([dynamic]string, 0, 8, context.temp_allocator)
+	for m in list do append(&names, fmt.tprintf("%s:%s", m.from, m.name))
+	joined := strings.join(names[:], ",", context.temp_allocator)
+	testing.expect(t, strings.contains(joined, "Claude Code:linear") && strings.contains(joined, "Claude Code:files"), joined)
+	testing.expect(t, strings.contains(joined, "Codex:sentry") && strings.contains(joined, "Codex:docs"), joined)
+	testing.expect(t, !strings.contains(joined, ":diri"), joined) // Diri's own entry is never brought over
+	for m in list do if m.name == "docs" {
+		testing.expect_value(t, len(m.args), 2)
+		testing.expect(t, len(m.env) == 1 && m.env[0].key == "TOKEN")
+	}
+	// Reading never changed either file.
+	after, _ := os.read_entire_file_from_path(fmt.tprintf("%s/.claude.json", home), context.temp_allocator)
+	testing.expect_value(t, string(after), claude)
+	_ = os.remove_all(home)
+}
+
+// What each agent gets at launch, from the list, the gateway's port and its key.
+@(test)
+test_mcpx_inject_formats :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch("inject")
+	defer delete(dir)
+	g_test_data_dir = dir
+	defer g_test_data_dir = ""
+	g_mcpx_inject_no_probe = true
+	defer g_mcpx_inject_no_probe = false
+	saved_home := test_home_save()
+	defer test_home_restore(saved_home)
+	os.set_env("HOME", dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.codex", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", dir), "[mcp_servers.github]\nurl = \"https://x\"\n[mcp_servers.\"odd name\"]\ncommand = \"y\"\n")
+
+	c: Mcpx_Config
+	defer mcpx_config_destroy(&c)
+	append(&c.servers, Mcpx_Server{id = strings.clone("a"), name = strings.clone("Slack — Team A"), slug = strings.clone("slack-team-a"), url = strings.clone("https://s"), enabled = true})
+	append(&c.servers, Mcpx_Server{id = strings.clone("b"), name = strings.clone("Slack — Team B"), slug = strings.clone("slack-team-b"), url = strings.clone("https://s"), enabled = true})
+	append(&c.servers, Mcpx_Server{id = strings.clone("c"), name = strings.clone("Off"), slug = strings.clone("off"), url = strings.clone("https://o"), enabled = false})
+	testing.expect(t, mcpx_config_save(dir, &c))
+	_ = mcpx_write_private(mcpx_gateway_file(dir), `{"version":1,"port":45678}`)
+	key: [32]u8
+	testing.expect(t, mcpx_key_load(dir, &key, true))
+	want_tok := mcpx_session_token(&key, "t-1")
+
+	spec := Mcp_Inject_Spec{session_id = "t-1", sock_path = "/tmp/d.sock", exe_path = "/opt/diri-odin", inject_dir = dir}
+	// Claude: both Slack workspaces as http servers in the 0600 file, the token only in there.
+	cl := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl)
+	data, _ := os.read_entire_file_from_path(cl.config_path, context.temp_allocator)
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None, string(data))
+	servers := v.(json.Object)["mcpServers"].(json.Object)
+	testing.expect(t, "diri" in servers && "slack-team-a" in servers && "slack-team-b" in servers && !("off" in servers))
+	a := servers["slack-team-a"].(json.Object)
+	testing.expect_value(t, json_obj_str(a, "type"), "http")
+	testing.expect_value(t, json_obj_str(a, "url"), "http://127.0.0.1:45678/mcp/slack-team-a")
+	testing.expect_value(t, json_obj_str(a["headers"].(json.Object), "Authorization"), strings.concatenate({"Bearer ", want_tok}, context.temp_allocator))
+	testing.expect_value(t, file_mode(cl.config_path), 0o600)
+	for x in cl.extra_args do testing.expect(t, !strings.contains(x, want_tok) && x != "--strict-mcp-config")
+
+	// Codex: -c url + bearer_token_env_var; the token in the environment, never in argv.
+	cx := mcp_inject_env_and_args(.Codex, spec, true)
+	defer mcp_inject_result_destroy(&cx)
+	all := strings.join(cx.extra_args[:], " ", context.temp_allocator)
+	testing.expect(t, strings.contains(all, `mcp_servers.slack-team-b.url="http://127.0.0.1:45678/mcp/slack-team-b"`), all)
+	testing.expect(t, strings.contains(all, `mcp_servers.slack-team-a.bearer_token_env_var="DIRI_MCP_TOKEN"`), all)
+	testing.expect(t, !strings.contains(all, want_tok) && !strings.contains(all, "enabled=false"), all)
+	has_env := false
+	for e in cx.env_vars do if e.key == MCPX_TOKEN_ENV && e.value == want_tok do has_env = true
+	testing.expect(t, has_env)
+
+	// OpenCode: remote entries inside its inline config.
+	oc := mcp_inject_env_and_args(.OpenCode, spec, true)
+	defer mcp_inject_result_destroy(&oc)
+	for e in oc.env_vars do if e.key == "OPENCODE_CONFIG_CONTENT" {
+		ov, oerr := json.parse(transmute([]u8)e.value, allocator = context.temp_allocator)
+		testing.expect(t, oerr == .None, e.value)
+		mcp := ov.(json.Object)["mcp"].(json.Object)
+		testing.expect(t, "diri" in mcp && "slack-team-a" in mcp)
+		testing.expect_value(t, json_obj_str(mcp["slack-team-a"].(json.Object), "type"), "remote")
+	}
+
+	// Pi: the stdio bridge, the token in the entry's environment.
+	pi := mcp_inject_env_and_args(.Pi, spec, true)
+	defer mcp_inject_result_destroy(&pi)
+	pdata, _ := os.read_entire_file_from_path(pi.config_path, context.temp_allocator)
+	pv, _ := json.parse(pdata, allocator = context.temp_allocator)
+	pb := pv.(json.Object)["mcpServers"].(json.Object)["slack-team-a"].(json.Object)
+	testing.expect_value(t, json_obj_str(pb, "command"), "/opt/diri-odin")
+	testing.expect_value(t, json_obj_str(pb["env"].(json.Object), MCPX_TOKEN_ENV), want_tok)
+
+	// Only Diri's servers: Claude ignores its own list; Codex turns its own servers off, this run only.
+	c.only_diri = true
+	testing.expect(t, mcpx_config_save(dir, &c))
+	cl2 := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl2)
+	strict := false
+	for x in cl2.extra_args do if x == "--strict-mcp-config" do strict = true
+	testing.expect(t, strict)
+	cx2 := mcp_inject_env_and_args(.Codex, spec, true)
+	defer mcp_inject_result_destroy(&cx2)
+	all2 := strings.join(cx2.extra_args[:], " ", context.temp_allocator)
+	testing.expect(t, strings.contains(all2, "mcp_servers.github.enabled=false"), all2)
+	testing.expect(t, !strings.contains(all2, "odd name"), all2) // a name -c can't spell is left alone
+	cfg_after, _ := os.read_entire_file_from_path(fmt.tprintf("%s/.codex/config.toml", dir), context.temp_allocator)
+	testing.expect(t, strings.has_prefix(string(cfg_after), "[mcp_servers.github]"))
+
+	// Compact: one server, "diri-tools", for everything.
+	c.only_diri = false
+	c.compact = true
+	testing.expect(t, mcpx_config_save(dir, &c))
+	cl3 := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl3)
+	d3, _ := os.read_entire_file_from_path(cl3.config_path, context.temp_allocator)
+	v3, _ := json.parse(d3, allocator = context.temp_allocator)
+	s3 := v3.(json.Object)["mcpServers"].(json.Object)
+	testing.expect(t, "diri-tools" in s3 && !("slack-team-a" in s3))
+	testing.expect_value(t, json_obj_str(s3["diri-tools"].(json.Object), "url"), "http://127.0.0.1:45678/mcp")
+
+	// No gateway: nothing extra.
+	_ = os.remove(mcpx_gateway_file(dir))
+	cl4 := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl4)
+	d4, _ := os.read_entire_file_from_path(cl4.config_path, context.temp_allocator)
+	testing.expect(t, !strings.contains(string(d4), "diri-tools"))
+	_ = os.remove_all(dir)
+}
+
+// The whole path: the gateway, every transport, sessions, sign-in for two workspaces of one
+// server, refresh, the compact pair, idle stop. One test: g_mcpx is the daemon's only one.
+@(test)
+test_mcpx_end_to_end :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch("e2e")
+	defer delete(dir)
+
+	plain, ok1 := fake_start(t, dir, "--mode", "http", "--sse")
+	defer fake_stop(&plain)
+	legacy, ok2 := fake_start(t, dir, "--mode", "sse")
+	defer fake_stop(&legacy)
+	slack, ok3 := fake_start(t, dir, "--mode", "http", "--oauth")
+	defer fake_stop(&slack)
+	if !testing.expect(t, ok1 && ok2 && ok3, "python3 fakes didn't start") do return
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	script := fmt.tprintf("%s/fake_mcp_server.py", dir)
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Plain","url":"%s/mcp"}}}}`, plain.base))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Legacy","url":"%s/sse"}}}}`, legacy.base))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Local","command":"python3","args":["%s","--mode","stdio"],"env":{{"FAKE_ACCOUNT":"local-1"}}}}}}`, script))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Slack — Team A","url":"%s/mcp","auth":"oauth"}}}}`, slack.base))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Slack — Team B","url":"%s/mcp","auth":"oauth"}}}}`, slack.base))
+	testing.expect_value(t, len(g_mcpx.cfg.servers), 5)
+	port := int(sync.atomic_load(&g_mcpx.gw.port))
+	testing.expect(t, port > 0)
+	testing.expect_value(t, mcpx_gateway_port(dir), port)
+
+	// Over real HTTP, as an agent: the token is required, a browser's Origin is refused.
+	gw := fmt.tprintf("http://127.0.0.1:%d/mcp/plain", port)
+	tok := mcpx_session_token(&g_mcpx.key, "t-agent-1")
+	auth := strings.concatenate({"Authorization: Bearer ", tok}, context.temp_allocator)
+	hello := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+	r0 := mcpx_http("POST", gw, {"Content-Type: application/json"}, hello, 10)
+	testing.expect_value(t, r0.status, 401)
+	mcpx_http_resp_destroy(&r0)
+	r1 := mcpx_http("POST", gw, {"Content-Type: application/json", "Origin: https://evil.example", auth}, hello, 10)
+	testing.expect_value(t, r1.status, 403)
+	mcpx_http_resp_destroy(&r1)
+	r2 := mcpx_http("POST", gw, {"Content-Type: application/json", "Accept: application/json, text/event-stream", auth}, hello, 10)
+	testing.expect_value(t, r2.status, 200)
+	testing.expect(t, strings.contains(r2.body, `"serverInfo":{"name":"plain"`), r2.body)
+	mcpx_http_resp_destroy(&r2)
+	r3 := mcpx_http("POST", gw, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}`, 30)
+	testing.expect(t, r3.status == 200 && strings.contains(r3.body, "echo: hi") && strings.contains(r3.body, `"id":"x"`), r3.body)
+	mcpx_http_resp_destroy(&r3)
+	r4 := mcpx_http("POST", gw, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 10)
+	testing.expect_value(t, r4.status, 202)
+	mcpx_http_resp_destroy(&r4)
+
+	// One upstream connection for every agent.
+	for i in 0 ..< 4 {
+		txt, bad := call(fmt.tprintf("t-agent-%d", i), "plain", "echo", `{"message":"m"}`)
+		testing.expect(t, !bad && txt == "echo: m", txt)
+	}
+	st := fake_stats(&plain)
+	testing.expect_value(t, json_obj_int(st, "initialize"), 1)
+
+	// The server forgets the session: Diri says hello again and the call still works.
+	rf := mcpx_http("POST", strings.concatenate({plain.base, "/admin/forget-sessions"}, context.temp_allocator), nil, "", 10)
+	mcpx_http_resp_destroy(&rf)
+	txt, bad := call("t-agent-1", "plain", "echo", `{"message":"after"}`)
+	testing.expect(t, !bad && txt == "echo: after", txt)
+	testing.expect_value(t, json_obj_int(fake_stats(&plain), "initialize"), 2)
+
+	// The tool list is kept until the server says it changed.
+	names, lerr := tool_names("t-agent-1", "plain")
+	testing.expect(t, len(lerr) == 0 && names == "echo,whoami,ask,change_tools", names)
+	_, _ = tool_names("t-agent-2", "plain")
+	testing.expect_value(t, json_obj_int(fake_stats(&plain), "tools_list"), 1)
+	_, _ = call("t-agent-1", "plain", "change_tools")
+	names, _ = tool_names("t-agent-1", "plain")
+	testing.expect(t, strings.has_suffix(names, ",added"), names)
+
+	// A server's question back (elicitation) is declined for now, in a POST stream and on stdio.
+	txt, _ = call("t-agent-1", "plain", "ask")
+	testing.expect_value(t, txt, "answer: decline")
+
+	// Older HTTP+SSE server and a local one.
+	txt, bad = call("t-agent-1", "legacy", "echo", `{"message":"old"}`)
+	testing.expect(t, !bad && txt == "echo: old", txt)
+	txt, bad = call("t-agent-1", "local", "whoami")
+	testing.expect(t, !bad && txt == "stdio:local-1", txt)
+	txt, _ = call("t-agent-1", "local", "ask")
+	testing.expect_value(t, txt, "answer: decline")
+	// Nobody used it for a while: stopped, then started again on the next call.
+	up_local := mcpx_up_find(slug_id("local"))
+	testing.expect(t, up_local != nil && up_local.pid > 0)
+	_ = mcpx_up_stop_idle(up_local, dterm_now_ms() + MCPX_IDLE_MS + 1000)
+	testing.expect_value(t, up_local.pid, 0)
+	txt, bad = call("t-agent-1", "local", "echo", `{"message":"back"}`)
+	testing.expect(t, !bad && txt == "echo: back", txt)
+
+	// Two workspaces of one server: two sign-ins, two people, one registered client.
+	txt, bad = call("t-agent-1", "slack-team-a", "whoami")
+	testing.expect(t, bad && strings.contains(txt, "needs a sign-in"), txt)
+	testing.expect(t, sign_in(t, &d, "slack-team-a"))
+	testing.expect(t, sign_in(t, &d, "slack-team-b"))
+	txt, bad = call("t-agent-1", "slack-team-a", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+	txt, bad = call("t-agent-1", "slack-team-b", "whoami")
+	testing.expect(t, !bad && txt == "user-2", txt)
+	testing.expect_value(t, json_obj_int(fake_stats(&slack), "registrations"), 1)
+	// Tokens expire on the provider's side: refreshed once, the call goes through.
+	re := mcpx_http("POST", strings.concatenate({slack.base, "/admin/expire-tokens"}, context.temp_allocator), nil, "", 10)
+	mcpx_http_resp_destroy(&re)
+	txt, bad = call("t-agent-1", "slack-team-a", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+	testing.expect(t, json_obj_int(fake_stats(&slack), "refreshes") >= 1)
+
+	// What the app sees: states and counts, never a token or a header value.
+	ev := mcpx_state_event()
+	testing.expect(t, strings.contains(ev, `"slug":"slack-team-a"`) && strings.contains(ev, `"signed_in":true`), ev)
+	testing.expect(t, strings.contains(ev, `"status":"ready"`), ev)
+	testing.expect(t, strings.contains(ev, `"tool":"whoami"`), ev)
+	sec_text, _ := os.read_entire_file_from_path(mcpx_secrets_path(dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(sec_text), "at-"))
+	testing.expect(t, !strings.contains(ev, "at-") && !strings.contains(ev, "rt-") && !strings.contains(ev, "local-1"), ev)
+	testing.expect_value(t, file_mode(mcpx_secrets_path(dir)), 0o600)
+	testing.expect_value(t, file_mode(mcpx_key_path(dir)), 0o600)
+
+	// Compact: two tools over every server.
+	op(&d, `{"op":"mcpx_settings","compact":true}`)
+	names, _ = tool_names("t-agent-1", "")
+	testing.expect_value(t, names, "find_tools,call_tool")
+	txt, bad = call("t-agent-1", "", "find_tools", `{"query":"says the message"}`)
+	testing.expect(t, !bad && strings.contains(txt, `"server":"plain","name":"echo"`) && strings.contains(txt, `"inputSchema"`), txt)
+	txt, bad = call("t-agent-1", "", "call_tool", `{"server":"slack-team-b","name":"whoami"}`)
+	testing.expect(t, !bad && txt == "user-2", txt)
+	txt, bad = call("t-agent-1", "", "call_tool", `{"server":"nope","name":"x"}`)
+	testing.expect(t, bad && strings.contains(txt, "No server named nope"), txt)
+
+	// Agents changing the list with Diri's own tools (mcpx_ask.odin): every change waits for the
+	// person's Allow or Deny in the window; with no window, nothing changes.
+	{
+		sv: [2]posix.FD
+		testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK)
+		agent, mcp_end := i32(sv[0]), i32(sv[1])
+		defer posix.close(sv[0])
+		defer posix.close(sv[1])
+		rx: [dynamic]u8
+		defer delete(rx)
+		result := proc(fd: i32, rx: ^[dynamic]u8) -> (text: string, is_error: bool) {
+			line, ok := mcp_uds_read_line(fd, rx, 3000)
+			if !ok do return "(no answer)", true
+			v, _ := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+			o, _ := v.(json.Object)
+			return json_obj_str(o, "text"), json_obj_bool(o, "error")
+		}
+		tool := proc(d: ^Daemon, fd: i32, line: string) {
+			v, _ := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+			mcpx_tool_op(d, fd, v.(json.Object))
+		}
+		answer := proc(d: ^Daemon, allow: bool) {
+			id := g_mcpx_asks[0].id
+			v, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"id":"%s","allow":%v}}`, id, allow), allocator = context.temp_allocator)
+			mcpx_answer_op(d, -1, v.(json.Object))
+		}
+		count := len(g_mcpx.cfg.servers)
+
+		g_mcpx_ask_test_app = false // no window
+		tool(&d, mcp_end, `{"action":"add","preset":"slack","name":"Slack — Team C"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "window isn't open"), txt)
+		testing.expect_value(t, len(g_mcpx_asks), 0)
+
+		g_mcpx_ask_test_app = true
+		defer g_mcpx_ask_test_app = false
+		tool(&d, mcp_end, `{"action":"add","preset":"slack","name":"Slack — Team C"}`)
+		testing.expect_value(t, len(g_mcpx_asks), 1)
+		ev := mcpx_asks_event()
+		testing.expect(t, strings.contains(ev, `"kind":"add","name":"Slack — Team C"`) && strings.contains(ev, `"target":"https://mcp.slack.com/mcp"`), ev)
+		answer(&d, false)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "declined") && strings.contains(txt, "Slack — Team C"), txt)
+		testing.expect_value(t, len(g_mcpx.cfg.servers), count)
+
+		// A local server: the prompt carries the whole command line.
+		tool(&d, mcp_end, fmt.tprintf(`{{"action":"add","name":"Notes","command":"python3","args":["%s","--mode","stdio"]}}`, script))
+		testing.expect(t, g_mcpx_asks[0].local && strings.contains(g_mcpx_asks[0].target, "--mode stdio") && strings.has_prefix(g_mcpx_asks[0].target, "python3 "), g_mcpx_asks[0].target)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Added Notes as notes") && strings.contains(txt, "find_tools"), txt) // compact is on: running agents see it now
+		txt, bad = call("t-agent-1", "", "call_tool", `{"server":"notes","name":"echo","arguments":{"message":"new"}}`)
+		testing.expect(t, !bad && txt == "echo: new", txt)
+
+		// Rename and turn off, each asked; one change per call.
+		tool(&d, mcp_end, `{"action":"update","server":"Notes","name":"Notes 2","enabled":false}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "one at a time"), txt)
+		tool(&d, mcp_end, `{"action":"update","server":"notes","name":"Team notes"}`)
+		testing.expect_value(t, g_mcpx_asks[0].kind, "rename")
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "team-notes"), txt)
+		tool(&d, mcp_end, `{"action":"update","server":"team-notes","enabled":false}`)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Turned off Team notes"), txt)
+
+		// The agent gave up waiting: its question goes away.
+		tool(&d, mcp_end, `{"action":"remove","server":"team-notes"}`)
+		testing.expect_value(t, len(g_mcpx_asks), 1)
+		mcpx_ask_client_gone(&d, mcp_end)
+		testing.expect_value(t, len(g_mcpx_asks), 0)
+		tool(&d, mcp_end, `{"action":"remove","server":"team-notes"}`)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && txt == "Removed Team notes.", txt)
+		testing.expect_value(t, len(g_mcpx.cfg.servers), count)
+
+		// Sign-in needs no question: the page opens in the browser through the app.
+		op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, slug_id("slack-team-a")))
+		tool(&d, mcp_end, `{"action":"sign_in","server":"Slack — Team A"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Opening the sign-in page"), txt)
+		url := ""
+		for _ in 0 ..< 200 {
+			sync.mutex_lock(&g_mcpx.mu)
+			url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+			sync.mutex_unlock(&g_mcpx.mu)
+			if len(url) > 0 do break
+			time.sleep(50 * time.Millisecond)
+		}
+		testing.expect(t, strings.contains(url, "code_challenge"), url)
+		tool(&d, mcp_end, `{"action":"sign_in","server":"plain"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "doesn't sign in"), txt)
+
+		// What an agent reads: states in words, no secrets, no arguments.
+		listed := mcpx_tool_list_text(mcpx_state_event(), context.temp_allocator)
+		testing.expect(t, strings.contains(listed, `"id":"slack-team-a","status":"needs sign-in"`) && strings.contains(listed, `"id":"slack-team-b","status":"connected"`), listed)
+		testing.expect(t, strings.contains(listed, `"id":"plain","status":"connected"`), listed)
+		testing.expect(t, strings.contains(listed, `"command":"python3"`) && !strings.contains(listed, "--mode") && !strings.contains(listed, "local-1"), listed)
+	}
+
+	// Signed out, turned off, removed.
+	op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, slug_id("slack-team-b")))
+	txt, bad = call("t-agent-1", "slack-team-b", "whoami")
+	testing.expect(t, bad && strings.contains(txt, "needs a sign-in"), txt)
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"id":"%s","enabled":false}}}}`, slug_id("legacy")))
+	status, _ := mcpx_rpc("t-agent-1", "legacy", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	testing.expect_value(t, status, 404)
+	op(&d, fmt.tprintf(`{{"op":"mcpx_delete","id":"%s"}}`, slug_id("plain")))
+	status, _ = mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	testing.expect_value(t, status, 404)
+	_ = os.remove_all(dir)
+}
+
+@(test)
+test_mcpx_ask_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, mcpx_command_line("npx", {"-y", "@acme/docs mcp", `a"b`}), `npx -y "@acme/docs mcp" "a\"b"`)
+	a := Mcpx_Ask_Item{kind = "rename", name = "Linear", to = "Linear (work)"}
+	testing.expect_value(t, mcpx_ask_title(.EN, &a), `Rename "Linear" to "Linear (work)"?`)
+	for loc in Locale do for s in MCPX_ASK_STRINGS[loc] do testing.expect(t, len(s) > 0)
+	ev := `{"ev":"mcpx","compact":false,"servers":[` +
+		`{"name":"Slack — Team B","slug":"slack-team-b","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":false,"status":"idle","tools":0,"error":""},` +
+		`{"name":"Files","slug":"files","command":"npx","args":["-y","files","--token","sekrit"],"enabled":true,"auth":"none","status":"idle","tools":0},` +
+		`{"name":"Sentry","slug":"sentry","url":"https://mcp.sentry.dev/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"failed","tools":0,"error":"Couldn't reach mcp.sentry.dev."},` +
+		`{"name":"Linear","slug":"linear","url":"https://mcp.linear.app/mcp","enabled":false,"auth":"oauth","signed_in":true,"status":"idle","tools":0}]}`
+	out := mcpx_tool_list_text(ev, context.temp_allocator)
+	v, err := json.parse(transmute([]u8)out, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, out)
+	servers := v.(json.Object)["servers"].(json.Array)
+	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
+	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
+	testing.expect(t, !strings.contains(out, "sekrit"), out)
+	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry"]`), out)
+	// The tool catalog is valid JSON with the three new tools.
+	cat := mcp_build_tools_list_json(context.temp_allocator)
+	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
+	testing.expect(t, cerr == .None)
+	n := 0
+	for x in cv.(json.Object)["tools"].(json.Array) do if mcpx_is_tool(json_obj_str(x.(json.Object), "name")) do n += 1
+	testing.expect_value(t, n, 3)
+}
+
+// An agent's question while Diri is behind: notify once, only when not frontmost, and take the
+// notification down when the question is answered or times out.
+@(test)
+test_mcpx_ask_notify_decision :: proc(t: ^testing.T) {
+	n: Mcpx_Ask_Notify
+	str :: proc(x: Ask_Id) -> string {
+		x := x
+		return strings.clone(string(x.b[:x.n]), context.temp_allocator)
+	}
+	defer free_all(context.temp_allocator)
+
+	st := mcpx_ask_notify_step(&n, "ask-1", true)
+	testing.expect(t, !st.post && st.remove.n == 0, "frontmost: the dialog is enough")
+	st = mcpx_ask_notify_step(&n, "ask-1", false)
+	testing.expect(t, !st.post, "seen while frontmost: switching away later doesn't notify")
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "answered: nothing was posted, nothing to take down")
+
+	st = mcpx_ask_notify_step(&n, "ask-2", false)
+	testing.expect(t, st.post, "behind other windows: notify")
+	st = mcpx_ask_notify_step(&n, "ask-2", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "once per question")
+	st = mcpx_ask_notify_step(&n, "ask-2", true)
+	testing.expect(t, !st.post && st.remove.n == 0, "brought forward: stays until answered")
+	st = mcpx_ask_notify_step(&n, "", true)
+	testing.expect_value(t, str(st.remove), "ask-2") // answered
+
+	st = mcpx_ask_notify_step(&n, "ask-3", false)
+	testing.expect(t, st.post, "next question, still behind")
+	st = mcpx_ask_notify_step(&n, "ask-4", false)
+	testing.expect(t, st.post && str(st.remove) == "ask-3", "replaced by the one after it")
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect_value(t, str(st.remove), "ask-4") // timed out: the daemon dropped it
+	st = mcpx_ask_notify_step(&n, "", false)
+	testing.expect(t, !st.post && st.remove.n == 0, "nothing left")
+}
+
+@(private = "file")
+Ask_Fake :: struct {
+	active, hidden: bool,
+	bounces:        int,
+	posts, removes: [dynamic]string,
+}
+
+@(private = "file")
+g_ask_fake: ^Ask_Fake
+
+@(test)
+test_mcpx_ask_notify_bridge :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	fake := Ask_Fake{}
+	defer {
+		for s in fake.posts do delete(s)
+		for s in fake.removes do delete(s)
+		delete(fake.posts)
+		delete(fake.removes)
+	}
+	g_ask_fake = &fake
+	defer g_ask_fake = nil
+	br := Notify_Bridge{
+		post = proc(ident, thread_id, title, body: string) {
+			append(&g_ask_fake.posts, strings.concatenate({ident, "|", thread_id, "|", title, "|", body}))
+		},
+		remove = proc(ident: string) { append(&g_ask_fake.removes, strings.clone(ident)) },
+		app_active = proc() -> bool { return g_ask_fake.active },
+		window_shown = proc() -> bool { return !g_ask_fake.hidden },
+		attention = proc() { g_ask_fake.bounces += 1 },
+	}
+
+	app := new(App_State)
+	defer free(app)
+	defer store_state_destroy(&app.client.state)
+	app.locale = .EN
+	app.alerts_on = true
+	app.client.has_state = true
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("t-chat"), title = strings.clone("Triage the support inbox"), model_id = strings.clone("claude-opus-5-5")})
+	app.agent_count = 2
+	set_id :: proc(a: ^Agent_Thread, id: string) {a.id_len = copy(a.id_buf[:], id)}
+	app.agents[0].kind = .Chat
+	set_id(&app.agents[0], "t-chat")
+	app.agents[1].kind = .Terminal
+	app.agents[1].term_agent = .Codex
+	set_id(&app.agents[1], "dt-term")
+
+	n: Mcpx_Ask_Notify
+	add := Mcpx_Ask_Item{id = "ask-1", kind = "add", name = "Slack — Team B", session = "t-chat"}
+
+	// Diri active with the window up: no notification, no bounce.
+	fake.active = true
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	testing.expect_value(t, len(fake.posts), 0)
+	testing.expect_value(t, fake.bounces, 0)
+	mcpx_ask_notify_run(app, &br, &n, nil)
+
+	// Another app in front: one notification naming the agent and the server, one bounce.
+	fake.active = false
+	add.id = "ask-2"
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	mcpx_ask_notify_run(app, &br, &n, &add)
+	testing.expect_value(t, len(fake.posts), 1)
+	if len(fake.posts) == 1 do testing.expect_value(t, fake.posts[0], "diri-mcp-ask-ask-2|t-chat|Claude wants to add an MCP server|Slack — Team B")
+	testing.expect_value(t, fake.bounces, 1)
+	// Answered (or timed out): taken down.
+	mcpx_ask_notify_run(app, &br, &n, nil)
+	testing.expect_value(t, len(fake.removes), 1)
+	if len(fake.removes) == 1 do testing.expect_value(t, fake.removes[0], "diri-mcp-ask-ask-2")
+
+	// Active but minimised counts as behind; a terminal agent goes by its own name.
+	fake.active = true
+	fake.hidden = true
+	ren := Mcpx_Ask_Item{id = "ask-3", kind = "rename", name = "Linear", to = "Linear (work)", session = "dt-term"}
+	mcpx_ask_notify_run(app, &br, &n, &ren)
+	testing.expect_value(t, len(fake.posts), 2)
+	if len(fake.posts) == 2 do testing.expect_value(t, fake.posts[1], `diri-mcp-ask-ask-3|dt-term|Codex wants to rename an MCP server|"Linear" to "Linear (work)"`)
+
+	// Settings › Notifications off: the bounce alone. An unknown session reads "An agent".
+	app.alerts_on = false
+	fake.hidden = false
+	fake.active = false
+	off := Mcpx_Ask_Item{id = "ask-4", kind = "remove", name = "Sentry"}
+	mcpx_ask_notify_run(app, &br, &n, &off)
+	testing.expect_value(t, len(fake.posts), 2)
+	testing.expect_value(t, fake.bounces, 3)
+	title, _ := mcpx_ask_notify_text(.EN, mcpx_ask_agent_name(app, ""), &off)
+	testing.expect_value(t, title, "An agent wants to remove an MCP server")
+	for loc in Locale do for s in MCPX_NOTIFY_STRINGS[loc] do testing.expect(t, len(s) > 0)
+}

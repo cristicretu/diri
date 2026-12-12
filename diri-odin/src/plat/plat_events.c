@@ -218,6 +218,159 @@ static int32_t request(const char *url, const char *headers, const char *post, i
 }
 #endif
 
+
+// ── Streaming request (MCP servers) ──────────────────────────────────────────
+// Same contract as the macOS one in events_bridge.m: the head, then the body as it arrives, until
+// it ends, on_chunk returns 0, nothing arrives for idle_s seconds, or the request fails.
+#ifdef _WIN32
+int32_t diri_http_stream(const char *method, const char *url, const char *headers, const char *body, int32_t body_len, int32_t idle_s, DiriHttpHeadFn on_head, DiriHttpChunkFn on_chunk, void *ctx) {
+    if (!url || !url[0] || !method || !method[0]) return -1;
+    wchar_t wurl[4096], host[256], path[4096], wmethod[16], *wh = NULL;
+    if (!MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 4096)) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, 0, method, -1, wmethod, 16)) return -1;
+    URL_COMPONENTS u = {.dwStructSize = sizeof u, .lpszHostName = host, .dwHostNameLength = 256, .lpszUrlPath = path, .dwUrlPathLength = 4096};
+    if (!WinHttpCrackUrl(wurl, 0, 0, &u)) return -1;
+    if (headers && headers[0]) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, headers, -1, NULL, 0);
+        wh = malloc(sizeof(wchar_t) * (size_t)n);
+        if (wh) MultiByteToWideChar(CP_UTF8, 0, headers, -1, wh, n);
+    }
+    int ms = (idle_s > 0 ? idle_s : 30) * 1000;
+    int32_t status = -1;
+    HINTERNET s = WinHttpOpen(L"Diri-Odin/2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), c = NULL, r = NULL;
+    if (s) WinHttpSetTimeouts(s, ms, ms, ms, ms);
+    if (s) c = WinHttpConnect(s, host, u.nPort, 0);
+    if (c) r = WinHttpOpenRequest(c, wmethod, path, NULL, NULL, NULL, u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (r && WinHttpSendRequest(r, wh, wh ? (DWORD)-1 : 0, (void *)body, (DWORD)(body ? body_len : 0), (DWORD)(body ? body_len : 0), 0) && WinHttpReceiveResponse(r, NULL)) {
+        DWORD code = 0, size = sizeof code, got = 0;
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code, &size, NULL);
+        status = (int32_t)code;
+        DWORD hn = 0;
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &hn, WINHTTP_NO_HEADER_INDEX);
+        wchar_t *raw = hn ? malloc(hn + sizeof(wchar_t)) : NULL;
+        char *head = NULL;
+        if (raw && WinHttpQueryHeaders(r, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, raw, &hn, WINHTTP_NO_HEADER_INDEX)) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, raw, (int)(hn / sizeof(wchar_t)), NULL, 0, NULL, NULL);
+            head = calloc((size_t)n + 1, 1);
+            if (head) {
+                WideCharToMultiByte(CP_UTF8, 0, raw, (int)(hn / sizeof(wchar_t)), head, n, NULL, NULL);
+                char *line = strchr(head, '\n'); // drop the status line; names lowercased, LF endings
+                char *w = head;
+                for (char *p = line ? line + 1 : head + n; *p; p++) {
+                    if (*p == '\r') continue;
+                    *w++ = *p;
+                }
+                *w = 0;
+                for (char *p = head; *p;) {
+                    char *colon = strchr(p, ':'), *nl = strchr(p, '\n');
+                    for (char *q = p; colon && q < colon && (!nl || q < nl); q++) *q = (char)tolower((unsigned char)*q);
+                    if (!nl) break;
+                    p = nl + 1;
+                }
+            }
+        }
+        if (on_head) on_head(ctx, status, head ? head : "");
+        free(head);
+        free(raw);
+        char buf[16384];
+        while (WinHttpReadData(r, buf, sizeof buf, &got) && got) {
+            if (on_chunk && on_chunk(ctx, buf, (int32_t)got) == 0) break;
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    if (s) WinHttpCloseHandle(s);
+    free(wh);
+    return status;
+}
+#else
+typedef struct {
+    DiriHttpHeadFn on_head;
+    DiriHttpChunkFn on_chunk;
+    void *ctx;
+    long status;
+    bool head_sent, stopped;
+    Body head;
+} Stream;
+
+static void stream_head(Stream *st) {
+    if (st->head_sent) return;
+    st->head_sent = true;
+    if (st->on_head) st->on_head(st->ctx, (int32_t)st->status, st->head.p ? (const char *)st->head.p : "");
+}
+static size_t stream_header(char *p, size_t size, size_t n, void *ctx) {
+    Stream *st = ctx;
+    size_t len = size * n;
+    if (len >= 5 && memcmp(p, "HTTP/", 5) == 0) { // a new response (after a redirect or 100): start again
+        const char *sp = memchr(p, ' ', len);
+        st->status = sp ? strtol(sp + 1, NULL, 10) : -1;
+        st->head.n = 0;
+        if (st->head.p) st->head.p[0] = 0;
+        return len;
+    }
+    const char *colon = memchr(p, ':', len);
+    if (!colon) return len;
+    size_t k = (size_t)(colon - p), v0 = k + 1;
+    while (v0 < len && (p[v0] == ' ' || p[v0] == '\t')) v0++;
+    size_t v1 = len;
+    while (v1 > v0 && (p[v1 - 1] == '\r' || p[v1 - 1] == '\n' || p[v1 - 1] == ' ')) v1--;
+    char line[8192];
+    if (k + 3 + (v1 - v0) >= sizeof line) return len;
+    for (size_t i = 0; i < k; i++) line[i] = (char)tolower((unsigned char)p[i]);
+    size_t o = k;
+    line[o++] = ':';
+    line[o++] = ' ';
+    memcpy(line + o, p + v0, v1 - v0);
+    o += v1 - v0;
+    line[o++] = '\n';
+    body_add(&st->head, line, o);
+    return len;
+}
+static size_t stream_body(char *p, size_t size, size_t n, void *ctx) {
+    Stream *st = ctx;
+    stream_head(st);
+    if (st->on_chunk && st->on_chunk(st->ctx, p, (int32_t)(size * n)) == 0) {
+        st->stopped = true;
+        return 0;
+    }
+    return size * n;
+}
+
+enum { OPT_HEADERDATA = 10029, OPT_CUSTOMREQUEST = 10036, OPT_HEADERFUNCTION = 20079, OPT_LOW_SPEED_LIMIT = 19, OPT_LOW_SPEED_TIME = 20, OPT_NOBODY = 44 };
+
+int32_t diri_http_stream(const char *method, const char *url, const char *headers, const char *body, int32_t body_len, int32_t idle_s, DiriHttpHeadFn on_head, DiriHttpChunkFn on_chunk, void *ctx) {
+    if (!url || !url[0] || !method || !method[0]) return -1;
+    pthread_once(&g_curl_once, curl_open);
+    void *c = cu.init ? cu.init() : NULL, *list = NULL;
+    if (!c) return -1;
+    char *h = strdup(headers ? headers : "");
+    for (char *save = NULL, *l = strtok_r(h, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) list = cu.append(list, l);
+    Stream st = {.on_head = on_head, .on_chunk = on_chunk, .ctx = ctx, .status = -1};
+    cu.setopt(c, OPT_URL, url);
+    cu.setopt(c, OPT_USERAGENT, "Diri-Odin/2.0");
+    cu.setopt(c, OPT_NOSIGNAL, 1L);
+    cu.setopt(c, OPT_CONNECTTIMEOUT, 15L);
+    cu.setopt(c, OPT_LOW_SPEED_LIMIT, 1L);
+    cu.setopt(c, OPT_LOW_SPEED_TIME, (long)(idle_s > 0 ? idle_s : 30));
+    cu.setopt(c, OPT_FOLLOWLOCATION, 1L);
+    cu.setopt(c, OPT_HEADERFUNCTION, stream_header);
+    cu.setopt(c, OPT_HEADERDATA, &st);
+    cu.setopt(c, OPT_WRITEFUNCTION, stream_body);
+    cu.setopt(c, OPT_WRITEDATA, &st);
+    cu.setopt(c, OPT_CUSTOMREQUEST, method);
+    if (strcmp(method, "HEAD") == 0) cu.setopt(c, OPT_NOBODY, 1L);
+    if (list) cu.setopt(c, OPT_HTTPHEADER, list);
+    if (body && body_len > 0) { cu.setopt(c, OPT_POSTFIELDSIZE, (long)body_len); cu.setopt(c, OPT_POSTFIELDS, body); }
+    int rc = cu.perform(c);
+    if (rc == 0 || st.stopped || st.status > 0) stream_head(&st);
+    if (list) cu.free_all(list);
+    cu.cleanup(c);
+    free(h);
+    free(st.head.p);
+    return st.head_sent ? (int32_t)st.status : -1;
+}
+#endif
+
 int32_t plat_http_get(const char *url, uint8_t **out) {
     Body b = {0};
     int32_t code = request(url, "", NULL, 0, &b);

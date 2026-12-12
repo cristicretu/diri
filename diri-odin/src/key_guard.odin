@@ -23,7 +23,7 @@ g_key_guard: Key_Guard
 key_guard_destructive :: proc(ev: ^Event) -> bool {
 	if ev.kind != .Key_Down do return false
 	if ev.key == .Backspace || ev.key == .Delete do return true
-	return (ev.mods & MOD_CMD) != 0 && ev.key == .W
+	return ((ev.mods & MOD_CMD) != 0 && ev.key == .W) || keys_resolve(&g_keys, ev^, {}) == .Tab_Close // ⌘W, or the key close has now
 }
 
 // Turns destructive key events that arrive too soon after the window became key into no-ops.

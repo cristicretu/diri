@@ -453,6 +453,22 @@ void diri_os_updater_check_for_updates(void) {
     pump();
 }
 
+// The automatic update setting: Sparkle's "check automatically" (SUEnableAutomaticChecks).
+bool diri_os_updater_auto_checks(void) {
+    return g_updater && get_bool(g_updater, "automaticallyChecksForUpdates");
+}
+
+// The fast check (update_poll.odin) saw a newer version: Sparkle's quiet background check, the one
+// its own scheduler runs, now instead of hours later. Sparkle then finds, downloads, verifies and
+// stages the update exactly as it would have. False when it can't start now: Sparkle is in a
+// check already, somebody's own check is under way, or an update already waits.
+bool diri_os_updater_check_in_background(void) {
+    if (!g_updater || g_asked || g_update_staged || g_state == DIRI_UPDATE_ON_QUIT) return false;
+    if (app_replaced() || !start_updater() || get_bool(g_updater, "sessionInProgress")) return false;
+    call(g_updater, "checkForUpdatesInBackground");
+    return true;
+}
+
 // "Install", for an update Sparkle can't put in place by itself (DIRI_UPDATE_AVAILABLE).
 void diri_os_updater_install_available(void) {
     if (g_state != DIRI_UPDATE_AVAILABLE) return;

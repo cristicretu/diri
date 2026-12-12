@@ -212,6 +212,10 @@ Notify_Burst :: struct {
 notify_burst_note :: proc(b: ^Notify_Burst, now: f64, id, title: string) -> (summary, first_summary: bool) {
 	if b.count == 0 || now - b.last > NOTIFY_BURST_SECS do b^ = {}
 	b.last = now
+	// The same session again in one burst is not another session.
+	for i in 0 ..< min(b.count, NOTIFY_BURST_KEEP) {
+		if notify_burst_id(b, i) == id do return b.count >= NOTIFY_SUMMARY_AT, false
+	}
 	if b.count < NOTIFY_BURST_KEEP {
 		i := b.count
 		b.id_len[i] = min(len(id), ALERT_ID_CAP)
@@ -249,6 +253,8 @@ Notify_Bridge :: struct {
 	set_badge:    proc(n: i32),
 	app_active:   proc() -> bool,
 	window_key:   proc() -> bool,
+	window_shown: proc() -> bool, // not hidden, not minimised
+	attention:    proc(),         // one Dock bounce while Diri isn't active
 }
 
 @(private = "file")
@@ -272,6 +278,8 @@ NOTIFY_OS_BRIDGE :: Notify_Bridge{
 	set_badge = proc(n: i32) { diri_os_set_dock_badge(n) },
 	app_active = proc() -> bool { return diri_os_app_is_active() },
 	window_key = proc() -> bool { return diri_os_window_is_key() },
+	window_shown = proc() -> bool { return diri_os_window_is_shown() },
+	attention = proc() { diri_os_request_attention() },
 }
 
 // ── Tracker ──────────────────────────────────────────────────────────────────────────────────
@@ -537,6 +545,7 @@ alerts_tick :: proc(app: ^App_State) {
 	}
 
 	limit_alerts_tick(app, br) // usage_limit.odin: paused / resumed for a usage limit
+	mcpx_ask_notify_tick(app, br) // mcpx_ask.odin: an agent's MCP change waiting while Diri is behind
 
 	// Viewing a notified session (in the foreground) withdraws its notification.
 	if tr.any_unread || any_fire {
@@ -746,6 +755,8 @@ Fake_Notify :: struct {
 	plays:     [dynamic]string,
 	asks:      int,
 	badge:     i32,
+	hidden:    bool, // window hidden or minimised
+	bounces:   int,
 }
 
 g_fake_notify: ^Fake_Notify
@@ -763,6 +774,8 @@ fake_notify_bridge :: proc() -> Notify_Bridge {
 		set_badge = proc(n: i32) { g_fake_notify.badge = n },
 		app_active = proc() -> bool { return g_fake_notify.active },
 		window_key = proc() -> bool { return g_fake_notify.key },
+		window_shown = proc() -> bool { return !g_fake_notify.hidden },
+		attention = proc() { g_fake_notify.bounces += 1 },
 	}
 }
 
@@ -813,6 +826,14 @@ test_alert_deliver_coalesces_burst :: proc(t: ^testing.T) {
 	alert_deliver(tr, &br, .EN, .Needs_Input, Notify_Decision{post = true, request_auth = true, sound = true}, 31.0, "t-9", "Ask")
 	testing.expect_value(t, fake.asks, 1)
 	testing.expect_value(t, fake.posts[7], "diri-thread-t-9|t-9|Ask|Needs your input")
+
+	// A row whose status flaps finishes again and again: one session, never "3 sessions finished".
+	for k in 0 ..< 5 do alert_deliver(tr, &br, .EN, .Finished, d, 40.0 + f64(k) * 0.5, "t-10", "Odin")
+	testing.expect_value(t, len(fake.posts), 13)
+	testing.expect_value(t, fake.posts[12], "diri-thread-t-10|t-10|Odin|Finished")
+	alert_deliver(tr, &br, .EN, .Finished, d, 42.5, "t-11", "Docs")
+	alert_deliver(tr, &br, .EN, .Finished, d, 42.6, "t-12", "Bench")
+	testing.expect_value(t, fake.posts[len(fake.posts) - 1], "diri-batch-finished|t-10|3 sessions finished|Odin, Docs, Bench")
 	free_all(context.temp_allocator)
 }
 

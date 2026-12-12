@@ -253,6 +253,11 @@ void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
+// The edge light: stills and GIF frames (scene 0 one window, 1 three agents), GPU ms per frame,
+// and whether its GPU state is held (only while a lane shows it).
+bool    cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha);
+double  cua_hal_rim_gpu_ms(int32_t w_px, int32_t h_px, int32_t frames);
+bool    cua_hal_rim_gpu_alive(void);
 
 // ── Background-first focus control ───────────────────────────────────────────
 

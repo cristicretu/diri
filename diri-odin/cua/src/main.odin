@@ -121,6 +121,9 @@ main :: proc() {
 	case "selftest-cursor":
 		run_cursor_selftest()
 		return
+
+	case "render-rim":
+		os.exit(run_render_rim(os.args[2:]))
 	}
 
 	reg: Surface_Registry

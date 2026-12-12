@@ -825,6 +825,14 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	return strings.to_string(sb), ""
 }
 
+// The agent let go of the tab: its cursor and edge light fade out. Best effort (an older
+// extension answers bad_op, and the light then fades on its own after 180 s idle).
+ext_release :: proc(surface: string) {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return
+	_ = ext_call_conn(c, "release", fmt.tprintf(`"tab":%s`, tab), 3000)
+}
+
 ext_close :: proc(surface: string) -> (ok: bool, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return false, cerr

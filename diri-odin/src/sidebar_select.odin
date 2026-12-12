@@ -867,17 +867,17 @@ sbsel_ctx_facts :: proc(app: ^App_State, ids: []Sbsel_Id) -> (f: Sbsel_Ctx_Facts
 }
 
 // Bulk entries for build_ctx_menu_items. Returns false when the menu is for a single row.
-sbsel_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item, n: ^int) -> bool {
+sbsel_ctx_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item, n: ^int) -> bool {
 	st := &app.sbsel
 	if !st.ctx_bulk do return false
 	f := sbsel_ctx_facts(app, st.ctx[:st.ctx_n])
 	loc := app.locale
-	add :: proc(st: ^Sidebar_Select_State, out: ^[8]Ctx_Menu_Item, n: ^int, act: Ctx_Action, label: string, destructive := false) {
+	add :: proc(st: ^Sidebar_Select_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item, n: ^int, act: Ctx_Action, label: string, destructive := false) {
 		if n^ >= len(out) do return
 		k := n^
 		m := min(len(label), len(st.labels[k]))
 		copy(st.labels[k][:m], label[:m])
-		out[k] = Ctx_Menu_Item{act, string(st.labels[k][:m]), destructive}
+		out[k] = Ctx_Menu_Item{act, string(st.labels[k][:m]), destructive, 0}
 		n^ += 1
 	}
 	buf: [64]u8
@@ -1290,7 +1290,7 @@ test_sbsel_bulk_menu_copy :: proc(t: ^testing.T) {
 	for k in 0 ..< 5 do sbsel_id_set(&st.ctx[k], fmt.tprintf("s%d", k))
 	st.ctx_n = 5
 	st.ctx_bulk = true
-	items: [8]Ctx_Menu_Item
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
 	n := 0
 	testing.expect(t, sbsel_ctx_items(app, &items, &n), "bulk menu")
 	labels := [dynamic]string{}

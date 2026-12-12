@@ -202,7 +202,7 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	x, y = sc_at("s-e")
 	sc_frame(Event{kind = .Right_Mouse_Down, x = x, y = y})
 	sc_settle(3)
-	items: [8]Ctx_Menu_Item
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
 	n := build_ctx_menu_items(&g_app, &items)
 	testing.expect_value(t, items[n - 1].label, "Close 2 sessions")
 	row_y := y + 6 + f32(n - 1) * 30 + 14

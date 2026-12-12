@@ -829,8 +829,7 @@ Composer_Queue_Row_Hit :: struct {
 }
 
 Composer_Followup_Hit :: struct {
-	followup_r:    Rect, // "Queue" / "Steer" pill beside Stop when running with draft text
-	promote_top_r: Rect, // "Steer ⌘⇧↵" pill beside Stop when running with empty draft + queued items
+	followup_r:    Rect, // Queue / Steer icon button beside Stop when running with draft text
 	tray_r:        Rect, // Queued messages tray docked directly above composer
 	rows:          [MAX_VISIBLE_QUEUED]Composer_Queue_Row_Hit,
 	row_count:     int,
@@ -1077,6 +1076,11 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 
+		// The "/goal" word wears a small beam of its own (goal_beam.odin).
+		if visible && ln.start == 0 && field == &g_app.composer_field && g_goal_beam.fade > 0.002 && goal_beam_starts_goal(full) {
+			draw_goal_word_beam(dl, r.x, measure_text(GOAL_BEAM_WORD, pt, .Regular), line_box, pt, th)
+		}
+
 		// Render prefix text, optional IME marked text with underline, and suffix text
 		end_x := r.x
 		if visible {
@@ -1169,6 +1173,10 @@ draw_ff_input_message :: proc(
 	}
 	border := focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
 	draw_rect(dl, r, surface_color(th, level), rad, border, 1.0)
+	if field == &g_app.composer_field {
+		goal_beam_frame(field) // goal_beam.odin: a draft that starts with "/goal"
+		goal_beam_draw(dl, r, rad, .Md, th)
+	}
 
 	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 	att_offset: f32 = 0.0
@@ -1192,12 +1200,19 @@ draw_ff_input_message :: proc(
 			pr := Rect{ax, ay, pill_w, 36.0}
 			draw_rect(dl, pr, th.surfaces[1], 10.0, th.border, 1.0)
 
+			// Remove 'x' badge
+			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+
 			if is_img {
+				ir := rect_inset(pr, 1.0)
 				iw, ih, u0, v0, u1, v1: f32
 				cp := strings.clone_to_cstring(p, context.temp_allocator)
 				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				if st == 1 {
-					draw_image_rect(dl, rect_inset(pr, 1.0), u0, v0, u1, v1, 9.0)
+				if field == &g_app.composer_field && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r) {
+					// attachment_zoom.odin: open full-window; its slot stays empty
+				} else if st == 1 {
+					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
+					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0)
 				} else {
 					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, th.text_muted)
 				}
@@ -1206,8 +1221,6 @@ draw_ff_input_message :: proc(
 				draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
 			}
 
-			// Remove 'x' badge
-			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
 			rhov := !blocked && rect_contains(rem_r, mx, my)
 			if is_img || rhov {
 				rbg := rhov ? th.primary_bg : th.surfaces[3]
@@ -1236,14 +1249,10 @@ draw_ff_input_message :: proc(
 	if a_hov do draw_rect(dl, attach_r, th.hover_fill, btn_h * 0.5)
 	draw_plus_icon(dl, attach_r.x + btn_h * 0.5, attach_r.y + btn_h * 0.5, a_hov ? th.text : th.text_secondary, 4.5)
 
-	// The Queue / Steer pill beside Stop takes room on the right; the model pill never runs into it.
+	// The Queue / Steer button beside Stop takes room on the right; the model pill never runs into it.
 	q_extra: f32 = 0
-	if is_running && out_followup_hit != nil {
-		if field.len > 0 || field.marked_len > 0 || len(attachments) > 0 {
-			q_extra = measure_text(followup_mode == .Steer ? "Steer" : "Queue", 12.0, .Regular) + 28.0 + 6.0
-		} else if queued_count > 0 && !no_steer {
-			q_extra = measure_text("Steer", 12.0, .Regular) + 20.0 + 6.0
-		}
+	if is_running && out_followup_hit != nil && (field.len > 0 || field.marked_len > 0 || len(attachments) > 0) {
+		q_extra = btn_h + 6.0
 	}
 	mw := composer_model_pill_w(measure_text(mode_label, 12.5, .Regular), r.w, btn_h, q_extra) // composer_footer.odin
 	mode_r = Rect{attach_r.x + attach_r.w + 4, by, mw, btn_h}
@@ -1262,34 +1271,15 @@ draw_ff_input_message :: proc(
 
 	if out_followup_hit != nil {
 		out_followup_hit.followup_r = {}
-		out_followup_hit.promote_top_r = {}
 	}
-	if is_running && out_followup_hit != nil {
-		if has_text {
-			// T3 Code dual-action pill beside Stop: "Queue ↵" or "Steer ↵" (⌘↵ flips!)
-			f_lbl := (followup_mode == .Steer) ? "Steer" : "Queue"
-			f_w := measure_text(f_lbl, 12.0, .Regular) + 28.0
-			f_r := Rect{left_edge_x - 6.0 - f_w, by, f_w, btn_h}
-			out_followup_hit.followup_r = f_r
-			f_hov := !blocked && rect_contains(f_r, mx, my)
-			f_bg := (followup_mode == .Steer) ? (f_hov ? th.primary_bg : th.active_fill) : (f_hov ? th.active_fill : th.surfaces[1])
-			f_fg := (followup_mode == .Steer && f_hov) ? th.primary_fg : th.text
-			draw_rect(dl, f_r, f_bg, btn_h * 0.5, th.border_strong, 1.0)
-			draw_text_centered_y(dl, f_lbl, f_r.x + 11.0, f_r, 12.0, f_fg, .Regular)
-			draw_ui_icon(dl, .Arrow_Up, f_r.x + f_r.w - 12.0, f_r.y + btn_h * 0.5, 11.0, f_fg)
-			left_edge_x = f_r.x
-		} else if queued_count > 0 && !no_steer {
-			// Clean promote-next pill beside Stop when draft is empty + items are queued
-			p_lbl := "Steer"
-			p_w := measure_text(p_lbl, 12.0, .Regular) + 20.0
-			p_r := Rect{left_edge_x - 6.0 - p_w, by, p_w, btn_h}
-			out_followup_hit.promote_top_r = p_r
-			p_hov := !blocked && rect_contains(p_r, mx, my)
-			draw_rect(dl, p_r, p_hov ? th.active_fill : th.surfaces[1], btn_h * 0.5, th.border, 1.0)
-			pw := measure_text(p_lbl, 12.0, .Regular)
-			draw_text_centered_y(dl, p_lbl, p_r.x + (p_r.w - pw) * 0.5, p_r, 12.0, p_hov ? th.text : th.text_secondary, .Regular)
-			left_edge_x = p_r.x
-		}
+	if is_running && out_followup_hit != nil && has_text {
+		// Round icon button beside Stop, as in T3 Code: what Enter does with the draft (⌘-click does the other).
+		f_r := Rect{left_edge_x - 6.0 - btn_h, by, btn_h, btn_h}
+		out_followup_hit.followup_r = f_r
+		f_hov := !blocked && rect_contains(f_r, mx, my)
+		draw_rect(dl, f_r, f_hov ? th.active_fill : th.hover_fill, btn_h * 0.5)
+		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
+		left_edge_x = f_r.x
 	}
 
 	if out_voice_hit != nil do out_voice_hit^ = {}

@@ -129,7 +129,12 @@ update_row_press :: proc(app: ^App_State) {
 }
 
 settings_open_about :: proc(app: ^App_State, dlg_r, from: Rect) {
-	app.settings_tab = SETTINGS_TAB_ABOUT
+	settings_open_tab(app, SETTINGS_TAB_ABOUT, dlg_r, from)
+}
+
+settings_open_tab :: proc(app: ^App_State, tab: int, dlg_r, from: Rect) {
+	if tab != app.settings_tab do app.settings_scroll.offset = 0
+	app.settings_tab = tab
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return
 	if behavior_open_overlay(&app.beh, Overlay_Layer {
 		id = ID_SETTINGS_DIALOG, kind = .Modal,

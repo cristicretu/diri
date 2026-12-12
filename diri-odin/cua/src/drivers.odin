@@ -23,6 +23,7 @@ import "core:time"
 
 when ODIN_OS == .Darwin {
 	foreign import cua_shims "../build/cua_shims.a"
+	@(require) foreign import metal_framework "system:Metal.framework" // the edge light (macos_cua_rim.m)
 } else when ODIN_OS == .Linux {
 	foreign import cua_shims "system:c"
 } else {
@@ -168,6 +169,9 @@ foreign cua_shims {
 	cua_hal_overlay_window_count   :: proc() -> i32 ---
 	cua_hal_overlay_describe_lane  :: proc(slot: u32, out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32, rgba: [^]u32, labels: [^]cstring) -> bool ---
+	cua_hal_rim_render_png         :: proc(path: cstring, scene: i32, dark: bool, rim: bool, motion, alive, reveal, cursor_alpha: f32) -> bool ---
+	cua_hal_rim_gpu_ms             :: proc(w_px, h_px, frames: i32) -> f64 ---
+	cua_hal_rim_gpu_alive          :: proc() -> bool ---
 	cua_hal_frontmost_pid          :: proc() -> i32 ---
 	cua_hal_activate_pid           :: proc(pid: i32) -> bool ---
 	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---

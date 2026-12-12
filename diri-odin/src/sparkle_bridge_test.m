@@ -7,6 +7,7 @@
 @property(nonatomic) BOOL sessionInProgress;
 @property(nonatomic) int loud, quiet; // checks started
 @property(nonatomic) BOOL refuses;
+@property(nonatomic) BOOL automaticallyChecksForUpdates;
 @end
 @implementation DiriFakeUpdater
 - (BOOL)startUpdater:(NSError **)error {
@@ -400,6 +401,8 @@ void diri_updater_fake_end(void) {
     diri_updater_adopt(nil, nil, nil);
     u = nil;
 }
+void diri_updater_fake_auto(bool on) { u.automaticallyChecksForUpdates = on; }
+void diri_updater_fake_busy(bool busy) { u.sessionInProgress = busy; }
 // Checks started so far: the person's, the quiet ones.
 void diri_updater_fake_checks(int32_t *loud, int32_t *quiet) {
     *loud = u.loud;

@@ -84,6 +84,148 @@ static inline float3 diri_oklch_srgb(float L, float C, float h) {
     return select(1.055 * pow(lin, float3(1.0 / 2.4)) - 0.055, 12.92 * lin, lin <= float3(0.0031308));
 }
 
+#define BEAM_ERF fast_erf
+// ── Goal beam (goal_beam.odin) ─────────────────────────────────────────────
+// border-beam 1.6.0 (https://github.com/Jakubantalik/Libraries.dev, MIT, Copyright (c) 2026 Jakub
+// Antalik; docs/third-party/border-beam.txt): the rotate family's "colorful" md and sm beams, from
+// BorderBeamKit's beamRotateLayer and beam-spec.json. Colour blobs fixed to the box, seen through a
+// conic window that turns; a white (dark theme) or black (light) conic highlight on the stroke; the
+// CSS filter hue-rotate -> brightness -> saturate as W3C feColorMatrix maths.
+static inline float beam_mask_md(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = mix(0.0, 0.0, saturate((t - 0.0) / 0.3));
+    if (t > 0.3) v = mix(0.0, 0.1, saturate((t - 0.3) / 0.06));
+    if (t > 0.36) v = mix(0.1, 0.35, saturate((t - 0.36) / 0.08));
+    if (t > 0.44) v = mix(0.35, 1.0, saturate((t - 0.44) / 0.08));
+    if (t > 0.52) v = mix(1.0, 1.0, saturate((t - 0.52) / 0.28));
+    if (t > 0.8) v = mix(1.0, 0.35, saturate((t - 0.8) / 0.06));
+    if (t > 0.86) v = mix(0.35, 0.1, saturate((t - 0.86) / 0.06));
+    if (t > 0.92) v = mix(0.1, 0.0, saturate((t - 0.92) / 0.03));
+    if (t > 0.95) v = mix(0.0, 0.0, saturate((t - 0.95) / 0.05));
+    return v;
+}
+static inline float beam_mask_sm(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = mix(0.0, 0.0, saturate((t - 0.0) / 0.22));
+    if (t > 0.22) v = mix(0.0, 0.12, saturate((t - 0.22) / 0.06));
+    if (t > 0.28) v = mix(0.12, 0.4, saturate((t - 0.28) / 0.08));
+    if (t > 0.36) v = mix(0.4, 1.0, saturate((t - 0.36) / 0.1));
+    if (t > 0.46) v = mix(1.0, 1.0, saturate((t - 0.46) / 0.36));
+    if (t > 0.82) v = mix(1.0, 0.4, saturate((t - 0.82) / 0.06));
+    if (t > 0.88) v = mix(0.4, 0.12, saturate((t - 0.88) / 0.06));
+    if (t > 0.94) v = mix(0.12, 0.0, saturate((t - 0.94) / 0.03));
+    if (t > 0.97) v = mix(0.0, 0.0, saturate((t - 0.97) / 0.03));
+    return v;
+}
+static inline float beam_white(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.54) v = mix(0.0, mix(0.08, 0.1, dark), saturate((t - 0.54) / 0.03));
+    if (t > 0.57) v = mix(mix(0.08, 0.1, dark), mix(0.2, 0.3, dark), saturate((t - 0.57) / 0.03));
+    if (t > 0.6) v = mix(mix(0.2, 0.3, dark), mix(0.4, 0.6, dark), saturate((t - 0.6) / 0.03));
+    if (t > 0.63) v = mix(mix(0.4, 0.6, dark), mix(0.55, 0.75, dark), saturate((t - 0.63) / 0.03));
+    if (t > 0.66) v = mix(mix(0.55, 0.75, dark), mix(0.4, 0.6, dark), saturate((t - 0.66) / 0.03));
+    if (t > 0.69) v = mix(mix(0.4, 0.6, dark), mix(0.2, 0.3, dark), saturate((t - 0.69) / 0.03));
+    if (t > 0.72) v = mix(mix(0.2, 0.3, dark), mix(0.08, 0.1, dark), saturate((t - 0.72) / 0.03));
+    if (t > 0.75) v = mix(mix(0.08, 0.1, dark), 0.0, saturate((t - 0.75) / 0.03));
+    return v;
+}
+static inline float beam_bloom(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.58) v = mix(0.0, mix(0.02, 0.03, dark), saturate((t - 0.58) / 0.04));
+    if (t > 0.62) v = mix(mix(0.02, 0.03, dark), 0.08, saturate((t - 0.62) / 0.03));
+    if (t > 0.65) v = mix(0.08, 0.2, saturate((t - 0.65) / 0.02));
+    if (t > 0.67) v = mix(0.2, mix(0.4, 0.45, dark), saturate((t - 0.67) / 0.02));
+    if (t > 0.69) v = mix(mix(0.4, 0.45, dark), mix(0.6, 0.85, dark), saturate((t - 0.69) / 0.01));
+    if (t > 0.7) v = mix(mix(0.6, 0.85, dark), mix(0.6, 0.85, dark), saturate((t - 0.7) / 0.005));
+    if (t > 0.705) v = mix(mix(0.6, 0.85, dark), mix(0.4, 0.45, dark), saturate((t - 0.705) / 0.01));
+    if (t > 0.715) v = mix(mix(0.4, 0.45, dark), 0.2, saturate((t - 0.715) / 0.015));
+    if (t > 0.73) v = mix(0.2, 0.08, saturate((t - 0.73) / 0.02));
+    if (t > 0.75) v = mix(0.08, mix(0.02, 0.03, dark), saturate((t - 0.75) / 0.03));
+    if (t > 0.78) v = mix(mix(0.02, 0.03, dark), 0.0, saturate((t - 0.78) / 0.04));
+    return v;
+}
+static inline float4 beam_blob(float4 acc, float2 p, float2 size, float rx, float ry, float cx, float cy, float3 c, float a) {
+    float al = a * saturate(1.0 - length((p - float2(cx, cy) * size) / float2(max(rx, 0.001), max(ry, 0.001))));
+    return float4(c * al, al) + acc * (1.0 - al);
+}
+static inline float3 beam_filter(float3 rgb, float hue_deg, float bright, float sat) {
+    float h = hue_deg * 0.01745329, c = cos(h), s = sin(h);
+    float3 r = float3(
+        dot(float3(0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928), rgb),
+        dot(float3(0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283), rgb),
+        dot(float3(0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072), rgb)) * bright;
+    return saturate(float3(
+        dot(float3(0.213 + 0.787 * sat, 0.715 - 0.715 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 + 0.285 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 - 0.715 * sat, 0.072 + 0.928 * sat), r)));
+}
+static inline float beam_sdf(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r, r);
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+// One layer, premultiplied, before its opacity. layer: 0 stroke ring, 1 inner glow, 2 bloom.
+// local = from the box centre; angle = turn 0..1; hue in degrees.
+static inline float4 beam_layer(float2 local, float2 half_size, float radius, float bw, float layer, float dark, float sm,
+                         float angle, float hue, float bright, float sat, float shadow_a, float edge_px, float blur) {
+    float2 size = half_size * 2.0;
+    float2 p = local + half_size;
+    float outer = beam_sdf(local, half_size, radius);
+    float outer_cov = 1.0 - smoothstep(-1.0, 0.0, outer);
+    float inner_cov = 1.0 - smoothstep(-1.0, 0.0, beam_sdf(local, half_size - float2(bw, bw), max(radius - bw, 0.0)));
+    float conic = fract(atan2(local.x, -local.y) / 6.28318531 + 1.0);
+    float t = fract(conic - angle);
+    if (layer > 1.5) { // bloom: the ring under blur(blur px), no window, no hue drift
+        float sg = max(blur, 0.5) * 1.41421356;
+        float band = 0.5 * (BEAM_ERF((outer + bw) / sg) - BEAM_ERF(outer / sg));
+        float a = beam_bloom(t, dark) * saturate(band);
+        float3 rgb = beam_filter(float3(dark, dark, dark), 0.0, bright, sat);
+        return float4(rgb * a, a);
+    }
+    bool inner = layer > 0.5;
+    float geom = inner ? outer_cov : outer_cov - inner_cov;
+    float mask = (inner && sm > 0.5) ? beam_mask_sm(t, dark) : beam_mask_md(t, dark);
+    if (inner && edge_px > 0.0) {
+        float ev = max(1.0 - p.y / edge_px, 1.0 - (size.y - p.y) / edge_px);
+        float eh = max(1.0 - p.x / edge_px, 1.0 - (size.x - p.x) / edge_px);
+        mask *= saturate(max(ev, 0.0) + max(eh, 0.0));
+    }
+    if (geom <= 0.0 || mask <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
+    float k = (inner && sm < 0.5) ? 0.9 : 1.0;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    if (sm < 0.5) {
+        acc = beam_blob(acc, p, size, floor(52.0 * k + 0.5), floor(48.0 * k + 0.5), 1.0, 0.271, float3(0.7059, 0.1569, 0.9412), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(26.0 * k + 0.5), floor(42.0 * k + 0.5), 1.0, 0.271, float3(0.9412, 0.1961, 0.7059), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(74.0 * k + 0.5), floor(32.0 * k + 0.5), 0.939, 0.0, float3(1.0, 0.4706, 0.1569), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(85.0 * k + 0.5), floor(26.0 * k + 0.5), 0.55, 1.0, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(180.0 * k + 0.5), floor(32.0 * k + 0.5), 0.744, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(20.0 * k + 0.5), floor(35.0 * k + 0.5), 0.021, 0.683, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(40.0 * k + 0.5), floor(70.0 * k + 0.5), 0.021, 0.683, float3(0.1961, 0.7843, 0.3137), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(60.0 * k + 0.5), floor(35.0 * k + 0.5), 0.12, -0.05, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(70.0 * k + 0.5), floor(40.0 * k + 0.5), 0.33, -0.074, float3(1.0, 0.1961, 0.3922), inner ? 0.45 : 1.0);
+    } else {
+        acc = beam_blob(acc, p, size, 11.0, 12.0, 1.0, 0.27, float3(1.0, 0.1961, 0.3922), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 5.0, 10.0, 1.0, 0.27, float3(0.1569, 0.549, 1.0), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 18.0, 1.0, 0.27, float3(0.7059, 0.1569, 0.9412), inner ? 0.4 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 17.0, 1.0, 0.27, float3(0.9412, 0.1961, 0.7059), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 42.0, 7.0, 0.74, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 59.0, 9.0, 0.72, -0.03, float3(1.0, 0.4706, 0.1569), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 4.0, 8.0, 0.02, 0.68, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, 9.0, 18.0, 0.02, 0.68, float3(0.1961, 0.7843, 0.3137), inner ? 0.5 : 1.0);
+    }
+    if (!inner) {
+        float w = beam_white(t, dark);
+        acc = float4(float3(dark, dark, dark) * w, w) + acc * (1.0 - w);
+    } else if (shadow_a > 0.0 && blur > 0.0) { // inset shadow, strongest at the edge
+        float fall = saturate(1.0 + outer / (blur + 1.0));
+        float a = shadow_a * fall * fall;
+        acc = float4(float3(dark, dark, dark) * a, a) + acc * (1.0 - a);
+    }
+    if (acc.a <= 0.0001) return float4(0.0, 0.0, 0.0, 0.0);
+    float3 rgb = beam_filter(acc.rgb / acc.a, hue, bright, sat);
+    float a = acc.a * geom * mask;
+    return float4(rgb * a, a);
+}
+
 vertex VSOut diri_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -104,7 +246,8 @@ vertex VSOut diri_vs(
     // Kind 2 (Shadow): expand by shadow_blur * 2.5
     // Kind 3 (RGBA Image): ZERO pad so UV [0..1] maps cleanly to image bounds with rounded SDF clip!
     float2 pos;
-    if ((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) {
+    bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
+    if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
@@ -144,7 +287,9 @@ static inline float4 diri_shade(
     texture2d<float> img_atlas,
     sampler img_samp,
     texture2d<float> snap_tex,
-    texture2d<float> video_tex
+    texture2d<float> video_tex,
+    texture2d<float> zoom_tex,
+    sampler zoom_samp
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -154,6 +299,28 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with
+    // the rect and radius morphs per frame from the thumbnail's square to the whole image. Mipmapped,
+    // so it doesn't shimmer while still small, and premultiplied as CoreGraphics decoded it.
+    if (in.kind > 13.5 && in.kind < 14.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        return zoom_tex.sample(zoom_samp, in.uv) * (in.color.a * cov);
+    }
+
+    // Kind 13: one goal-beam layer (goal_beam.odin). color = layer, dark, sm, opacity; uv = turn,
+    // hue degrees; border = brightness, saturation, inset-shadow alpha, edge fade px; shadow_blur =
+    // inset-shadow or bloom blur.
+    if (in.kind > 12.5 && in.kind < 13.5) {
+        float4 c = beam_layer(in.local_pos, in.half_size, in.radius, in.border_width, in.color.r, in.color.g, in.color.b,
+                              in.uv.x, in.uv.y, in.border_color.r, in.border_color.g, in.border_color.b, in.border_color.a, in.shadow_blur);
+        c *= saturate(in.color.a);
+        if (c.a < 0.002) discard_fragment();
+        return c;
     }
 
     // Kind 12: Hardware-decoded AVPlayer video frame (BGRA8Unorm) with rounded SDF clip + border
@@ -309,9 +476,11 @@ fragment float4 diri_fs(
     texture2d<float> img_atlas [[texture(1)]],
     sampler img_samp [[sampler(1)]],
     texture2d<float> snap_tex [[texture(2)]],
-    texture2d<float> video_tex [[texture(3)]]
+    texture2d<float> video_tex [[texture(3)]],
+    texture2d<float> zoom_tex [[texture(4)]],
+    sampler zoom_samp [[sampler(2)]]
 ) {
-    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex);
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex, zoom_tex, zoom_samp);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;
         float t0 = saturate((y - in.fade.x) / in.fade.z);

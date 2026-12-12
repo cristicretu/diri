@@ -33,6 +33,7 @@
 #include <sys/resource.h>
 #include "platform.h"
 #include "wave_bridge.h"
+#include "drop_lens_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -72,6 +73,8 @@ static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overl
 extern id<MTLTexture> diri_os_video_texture(void);
 id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
+static id<MTLTexture> g_zoom_tex = nil; // the open attachment at full size (diri_os_zoom_image)
+static id<MTLSamplerState> g_zoom_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
 static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
@@ -1285,6 +1288,8 @@ static int32_t translate_key(unsigned short kc) {
         case 35: return DIRI_KEY_P;
         case 2: return DIRI_KEY_D;
         case 15: return DIRI_KEY_R;
+        case 3: return DIRI_KEY_F;
+        case 5: return DIRI_KEY_G;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -1419,6 +1424,8 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         id<MTLTexture> vtex = diri_os_video_texture();
         [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
         [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+        [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+        [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
     }
     if (over) over(enc);
@@ -1429,6 +1436,14 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
 static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
+        // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
+        id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
+        if (lens) {
+            encode_quads(cb, lens, clear, quad_count, logical_w, logical_h, sc, nil);
+            NSUInteger LW = target.width, LH = target.height;
+            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
+            return;
+        }
         encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
         return;
     }
@@ -1454,6 +1469,7 @@ static float g_seams[DIRI_MAX_SEAMS][5];
 static int g_seam_count = 0;
 
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
+void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
@@ -2327,6 +2343,8 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             id<MTLTexture> vtex2 = diri_os_video_texture();
             [enc setFragmentTexture:(vtex2 ? vtex2 : g_img_placeholder_tex) atIndex:3];
             [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+            [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
             [enc endEncoding];
             [cb commit];
@@ -3919,6 +3937,126 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
     if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
 }
 
+// ── Full-size attachment (attachment_zoom.odin) ─────────────────────────────
+// The atlas keeps images at 512 px, too soft for a full-window view. The one open image is decoded
+// again at up to the screen's pixel size into its own mipmapped texture (mips keep it clean while it
+// is small mid-flight), and released when the view closes.
+static char g_zoom_path[1024];
+static int32_t g_zoom_state = 0; // 0 none, 1 loading, 2 ready, -1 failed
+static uint32_t g_zoom_gen = 0;
+static float g_zoom_nat_w = 0, g_zoom_nat_h = 0;
+
+static DecodedImage decode_image_max(NSData *data, CGFloat max_side) {
+    DecodedImage out = {0};
+    if (!data || data.length == 0) return out;
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (!img) return out;
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) return out;
+    // Pixel size, not point size: a Retina screenshot keeps its full detail.
+    CGFloat nat_w = (CGFloat)CGImageGetWidth(cg), nat_h = (CGFloat)CGImageGetHeight(cg);
+    if (nat_w <= 0 || nat_h <= 0) return out;
+    CGFloat sc = fmin(1.0, max_side / fmax(nat_w, nat_h));
+    int32_t pw = (int32_t)fmax(1.0, round(nat_w * sc)), ph = (int32_t)fmax(1.0, round(nat_h * sc));
+    uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+    if (!rgba) return out;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)pw, (size_t)ph, 8, (size_t)pw * 4, cs,
+                                             (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(rgba); return out; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+    CGContextRelease(ctx);
+    // Natural size in points, like the atlas reports it.
+    return (DecodedImage){ rgba, pw, ph, (float)img.size.width, (float)img.size.height };
+}
+
+static void zoom_upload(DecodedImage im) {
+    if (!im.rgba || !g_device || !g_queue) { free(im.rgba); g_zoom_state = -1; return; }
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:YES];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+    MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:NO];
+    sd.storageMode = cpu_texture_mode();
+    id<MTLTexture> staging = [g_device newTextureWithDescriptor:sd];
+    if (!tex || !staging) { free(im.rgba); g_zoom_state = -1; return; }
+    [staging replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)im.pw, (NSUInteger)im.ph)
+               mipmapLevel:0
+                 withBytes:im.rgba
+               bytesPerRow:(NSUInteger)im.pw * 4];
+    free(im.rgba);
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:staging sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake((NSUInteger)im.pw, (NSUInteger)im.ph, 1)
+                toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit generateMipmapsForTexture:tex];
+    [blit endEncoding];
+    [cb commit]; // queued ahead of the next frame's draw on the same queue
+    if (!g_zoom_sampler) {
+        MTLSamplerDescriptor *zsd = [[MTLSamplerDescriptor alloc] init];
+        zsd.minFilter = MTLSamplerMinMagFilterLinear;
+        zsd.magFilter = MTLSamplerMinMagFilterLinear;
+        zsd.mipFilter = MTLSamplerMipFilterLinear;
+        zsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        zsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_zoom_sampler = [g_device newSamplerStateWithDescriptor:zsd];
+    }
+    g_zoom_tex = tex;
+    g_zoom_nat_w = im.nat_w;
+    g_zoom_nat_h = im.nat_h;
+    g_zoom_state = 2;
+}
+
+// 1 = ready (sizes out), 0 = loading, -1 = unavailable. NULL or "" releases the texture.
+int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
+    if (!path || !path[0]) {
+        if (g_zoom_state != 0 || g_zoom_tex) { g_zoom_tex = nil; g_zoom_state = 0; g_zoom_path[0] = 0; g_zoom_gen++; }
+        return 0;
+    }
+    if (!g_device) return -1;
+    if (g_zoom_state != 0 && strcmp(g_zoom_path, path) == 0) {
+        if (g_zoom_state == 2) {
+            if (out_w) *out_w = g_zoom_nat_w;
+            if (out_h) *out_h = g_zoom_nat_h;
+            return 1;
+        }
+        return g_zoom_state == 1 ? 0 : -1;
+    }
+    if (strlen(path) >= sizeof(g_zoom_path)) return -1;
+    strcpy(g_zoom_path, path);
+    g_zoom_tex = nil;
+    g_zoom_state = 1;
+    uint32_t gen = ++g_zoom_gen;
+    NSString *ps = [NSString stringWithUTF8String:path];
+    NSString *fpath = [ps hasPrefix:@"file://"] ? [[NSURL URLWithString:ps] path] : ps;
+    NSScreen *scr = NSScreen.mainScreen;
+    CGFloat max_side = scr ? fmax(scr.frame.size.width, scr.frame.size.height) * scr.backingScaleFactor : 4096.0;
+    max_side = fmin(fmax(max_side, 1024.0), 4096.0);
+    if (g_headless_images_inline) {
+        zoom_upload(decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side));
+        return diri_os_zoom_image(path, out_w, out_h);
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        DecodedImage im = decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != g_zoom_gen) { free(im.rgba); return; } // closed or replaced meanwhile
+            zoom_upload(im);
+            DiriMetalView *v = g_active_view;
+            if (v) [v requestDataFrame];
+        });
+    });
+    return 0;
+}
+
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
@@ -4230,6 +4368,7 @@ static void show_and_focus_main_window(void) {
     NSInteger tag = sender.tag;
     int32_t key = (int32_t)(tag & 0xFFFF);
     uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
+    uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
     if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
         return;
     }
@@ -4238,7 +4377,7 @@ static void show_and_focus_main_window(void) {
     }
     DiriMetalView *v = g_active_view;
     if (v) {
-        [v dispatchSyntheticKey:key mods:mods];
+        [v dispatchSyntheticKey:key mods:mods | from_menu];
     }
 }
 
@@ -4293,6 +4432,39 @@ static NSMenuItem *add_key_menu_item(
     item.tag = ((NSInteger)(diri_mods & 0xFFFF) << 16) | (NSInteger)(diri_key & 0xFFFF);
     [menu addItem:item];
     return item;
+}
+
+static NSMenuItem *find_key_menu_item(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *it in menu.itemArray) {
+        if (it.action == @selector(menuDispatchKey:) && it.tag == tag) return it;
+        if (it.submenu) {
+            NSMenuItem *f = find_key_menu_item(it.submenu, tag);
+            if (f) return f;
+        }
+    }
+    return nil;
+}
+
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) {
+    NSInteger tag = ((NSInteger)(mods & 0xFFFF) << 16) | (NSInteger)(key & 0xFFFF);
+    NSMenuItem *it = find_key_menu_item([NSApp mainMenu], tag);
+    if (!it) return;
+    if (!it.representedObject) { // the shortcut it was made with, to put back
+        it.representedObject = @[ it.keyEquivalent ?: @"", @(it.keyEquivalentModifierMask) ];
+    }
+    if (as_made) {
+        NSArray *orig = it.representedObject;
+        it.keyEquivalent = orig[0];
+        it.keyEquivalentModifierMask = [orig[1] unsignedIntegerValue];
+        return;
+    }
+    NSEventModifierFlags m = 0;
+    if (equiv_mods & 1) m |= NSEventModifierFlagShift;
+    if (equiv_mods & 2) m |= NSEventModifierFlagControl;
+    if (equiv_mods & 4) m |= NSEventModifierFlagOption;
+    if (equiv_mods & 8) m |= NSEventModifierFlagCommand;
+    it.keyEquivalent = (equiv && equiv[0]) ? [NSString stringWithUTF8String:equiv] : @"";
+    it.keyEquivalentModifierMask = m;
 }
 
 static void setup_menu(NSString *app_name) {
@@ -5067,6 +5239,17 @@ void diri_os_set_dock_badge(int32_t count) {
 
 bool diri_os_app_is_active(void) {
     return diri_alerts_live() && NSApp.isActive;
+}
+
+bool diri_os_window_is_shown(void) {
+    NSWindow *w = g_main_window;
+    if (!w) return !g_hl_occluded; // headless / tests
+    return w.isVisible && !w.isMiniaturized;
+}
+
+void diri_os_request_attention(void) {
+    if (!diri_alerts_live() || NSApp.isActive) return;
+    [NSApp requestUserAttention:NSInformationalRequest];
 }
 
 // ── System appearance (themes.odin "Auto") ───────────────────────────────────

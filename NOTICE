@@ -160,6 +160,8 @@ docs/third-party/distortion-waves.txt.
 
 The wave at the end of Diri Odin's welcome is a port of version 0.1.0 to Odin
 and Metal: `diri-odin/src/wave.odin`, `wave.metal` and `wave_bridge.m`.
+The edge light on windows an agent drives reuses its rim (edge measure, lumps,
+hairline): `diri-odin/cua/shims/cua_rim.metal`.
 
 Fluid Functionalism (https://github.com/mickadesign/fluid-functionalism)
 ------------------------------------------------------------------------
@@ -168,3 +170,11 @@ docs/third-party/fluid-functionalism.txt.
 
 Diri Odin redraws its card, checkbox, calendar and date picker natively in
 `diri-odin/src/fluid_form.odin`.
+
+border-beam (https://github.com/Jakubantalik/Libraries.dev)
+-----------------------------------------------------------
+MIT License. Copyright (c) 2026 Jakub Antalik. The full text is in
+docs/third-party/border-beam.txt.
+
+Diri Odin draws its rotating "colorful" beam natively in `diri-odin/src/goal_beam.odin`
+and the quad shaders.

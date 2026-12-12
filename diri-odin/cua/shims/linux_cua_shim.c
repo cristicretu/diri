@@ -582,6 +582,15 @@ bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, c
     (void)path; (void)dark; (void)lanes; (void)rgba; (void)labels;
     return false;
 }
+bool    cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha) {
+    (void)path; (void)scene; (void)dark; (void)rim; (void)motion; (void)alive; (void)reveal; (void)cursor_alpha;
+    return false;
+}
+double  cua_hal_rim_gpu_ms(int32_t w_px, int32_t h_px, int32_t frames) {
+    (void)w_px; (void)h_px; (void)frames;
+    return 0.0;
+}
+bool    cua_hal_rim_gpu_alive(void) { return false; }
 
 int32_t cua_hal_frontmost_pid(void) { return 0; }
 bool    cua_hal_activate_pid(int32_t pid) { (void)pid; return false; }
