@@ -36,10 +36,6 @@ Diri runs Claude Code, Codex, Gemini and other coding agents side by side on you
 - [Security and privacy](/docs/security/)
 - [Troubleshooting](/docs/troubleshooting/)
 
-## On Linux or Windows
-
-Diri 2.0 is for the Mac. On Linux and Windows, use Diri 1.0, which has [its own docs](/docs/1.0/).
-
 ## Read these docs from an agent
 
 Add `.md` to any page’s address for its Markdown, for example [/docs/chats.md](/docs/chats.md). [llms.txt](/llms.txt) lists every page. To let an agent search the docs, add the [docs MCP server](/docs/mcp/#docs-mcp):

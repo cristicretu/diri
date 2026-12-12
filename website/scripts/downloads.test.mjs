@@ -1,38 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { latestReleaseAPI, loadLatestRelease, releaseDownloads } from '../downloads.js';
+import { releasesAPI, loadRelease, pickRelease, releaseDownloads } from '../downloads.js';
 
-function fixture(version = '0.6.2') {
+const installers = version => [
+  `diri-${version}-mac.dmg`, `diri-${version}-mac.zip`,
+  `diri_${version}_x86_64.AppImage`, `diri_${version}_amd64.deb`,
+  `diri_${version}_aarch64.AppImage`, `diri_${version}_arm64.deb`,
+  `diri-${version}-windows-x86_64-setup.exe`, `diri-${version}-windows-x86_64.zip`,
+];
+
+function fixture(version = '2.0.1', tag = `odin-v${version}`) {
   return {
-    tag_name: `v${version}`, draft: false, prerelease: false,
+    tag_name: tag, draft: false, prerelease: false,
     assets: [
-      `diri-${version}-universal.dmg`, `diri-${version}-universal.zip`,
-      `diri_${version}_x86_64.AppImage`, `diri_${version}_amd64.deb`,
-      `diri_${version}_aarch64.AppImage`, `diri_${version}_arm64.deb`,
-      'appcast.json', 'SHA256SUMS', 'diri-remote-linux-x86_64',
+      ...installers(version),
+      'odin-release.json', 'SHA256SUMS-linux-windows', `diri_${version}_amd64.deb.sigstore.json`,
     ].map(name => ({
       name, state: 'uploaded', size: 1024,
-      browser_download_url: `https://github.com/cristicretu/diri/releases/download/v${version}/${name}`,
+      browser_download_url: `https://github.com/cristicretu/diri/releases/download/${tag}/${name}`,
     })),
   };
 }
 
-test('resolves macOS and Linux installers, excluding helpers and metadata', () => {
+test('resolves macOS, Linux and Windows installers, excluding metadata and signatures', () => {
   const result = releaseDownloads(fixture());
-  assert.equal(result.version, 'v0.6.2');
-  assert.equal(result.notes, 'https://github.com/cristicretu/diri/releases/tag/v0.6.2');
+  assert.equal(result.version, '2.0.1');
+  assert.equal(result.notes, 'https://github.com/cristicretu/diri/releases/tag/odin-v2.0.1');
   assert.deepEqual(result.downloads.map(asset => asset.label), [
-    'macOS · Universal DMG', 'macOS · Universal ZIP',
-    'Linux beta · x86_64 AppImage', 'Linux beta · x86_64 Debian package',
-    'Linux beta · arm64 AppImage', 'Linux beta · arm64 Debian package',
+    'macOS · DMG', 'macOS · ZIP',
+    'Linux · x86_64 AppImage', 'Linux · x86_64 Debian package',
+    'Linux · arm64 AppImage', 'Linux · arm64 Debian package',
+    'Windows · x86_64 installer', 'Windows · x86_64 ZIP',
   ]);
-  assert.equal(result.downloads.find(asset => asset.primary).name, 'diri-0.6.2-universal.dmg');
+  assert.equal(result.downloads.find(asset => asset.primary).name, 'diri-2.0.1-mac.dmg');
 });
 
 test('follows a new release without a hardcoded version or download URL', () => {
-  const result = releaseDownloads(fixture('1.20.3'));
-  assert.equal(result.version, 'v1.20.3');
-  assert.ok(result.downloads.every(asset => asset.url.includes('/v1.20.3/')));
+  const result = releaseDownloads(fixture('2.20.3'));
+  assert.equal(result.version, '2.20.3');
+  assert.ok(result.downloads.every(asset => asset.url.includes('/odin-v2.20.3/')));
 });
 
 test('only offers packages present in this release', () => {
@@ -45,10 +51,12 @@ test('only offers packages present in this release', () => {
   assert.deepEqual(releaseDownloads(release).downloads, []);
 });
 
-test('rejects draft, prerelease, and malformed release data', () => {
+test('rejects draft, prerelease, Diri 1.0, and malformed release data', () => {
   for (const release of [null, {}, [], { ...fixture(), draft: true },
-    { ...fixture(), prerelease: true }, { ...fixture(), tag_name: 'v1.0.0-beta.1' },
-    { ...fixture(), tag_name: '../main' }, { ...fixture(), assets: null }]) {
+    { ...fixture(), prerelease: true }, { ...fixture(), tag_name: 'odin-v2.0.1-beta.1' },
+    { ...fixture(), tag_name: 'v0.12.0' }, { ...fixture(), tag_name: 'v2.0.1' },
+    { ...fixture(), tag_name: 'odin-latest' }, { ...fixture(), tag_name: '../main' },
+    { ...fixture(), tag_name: 7 }, { ...fixture(), assets: null }]) {
     assert.equal(releaseDownloads(release), null);
   }
 });
@@ -56,10 +64,10 @@ test('rejects draft, prerelease, and malformed release data', () => {
 test('rejects incomplete, empty, mismatched, or untrusted asset URLs', () => {
   for (const change of [
     { state: 'new' }, { size: 0 }, { size: -1 },
-    { browser_download_url: 'https://example.com/diri-0.6.2-universal.dmg' },
+    { browser_download_url: 'https://example.com/diri-2.0.1-mac.dmg' },
     { browser_download_url: 'javascript:alert(1)' },
-    { browser_download_url: 'https://github.com/other/diri/releases/download/v0.6.2/diri-0.6.2-universal.dmg' },
-    { browser_download_url: 'https://github.com/cristicretu/diri/releases/download/v0.6.1/diri-0.6.2-universal.dmg' },
+    { browser_download_url: 'https://github.com/other/diri/releases/download/odin-v2.0.1/diri-2.0.1-mac.dmg' },
+    { browser_download_url: 'https://github.com/cristicretu/diri/releases/download/odin-v2.0.0/diri-2.0.1-mac.dmg' },
   ]) {
     const release = fixture();
     release.assets = [null, { ...release.assets[0], ...change }];
@@ -67,29 +75,48 @@ test('rejects incomplete, empty, mismatched, or untrusted asset URLs', () => {
   }
 });
 
-test('requests the public latest release without credentials', async () => {
-  const result = await loadLatestRelease(async (url, options) => {
-    assert.equal(url, latestReleaseAPI);
+test('picks the newest published Diri 2 release, never Diri 1.0 or a pilot', () => {
+  const list = [
+    { ...fixture('2.1.0'), draft: true },
+    { ...fixture('2.0.9'), prerelease: true },
+    fixture('0.12.0', 'v0.12.0'),
+    fixture('2.0.1'),
+    fixture('2.0.10'),
+    { ...fixture('2.0.0'), tag_name: 'odin-latest' },
+  ];
+  assert.equal(pickRelease(list).tag_name, 'odin-v2.0.10');
+  assert.equal(pickRelease([fixture('0.12.0', 'v0.12.0'), { ...fixture(), prerelease: true }]), null);
+  assert.equal(pickRelease([]), null);
+  assert.equal(pickRelease({ message: 'API rate limit exceeded' }), null);
+});
+
+test('lists the public releases without credentials', async () => {
+  const result = await loadRelease(async (url, options) => {
+    assert.equal(url, releasesAPI);
     assert.equal(options.credentials, 'omit');
     assert.equal(options.headers.Authorization, undefined);
     assert.ok(options.signal instanceof AbortSignal);
-    return Response.json(fixture());
+    return Response.json([fixture('0.12.0', 'v0.12.0'), fixture()]);
   });
-  assert.equal(result.version, 'v0.6.2');
+  assert.equal(result.version, '2.0.1');
+});
+
+test('preserves the HTML fallback when no Diri 2 release is published yet', async () => {
+  assert.equal(await loadRelease(async () => Response.json([fixture('0.12.0', 'v0.12.0')])), null);
 });
 
 test('preserves the HTML fallback for API errors, invalid JSON, and network failure', async () => {
   for (const status of [403, 404, 429, 500]) {
-    assert.equal(await loadLatestRelease(async () => new Response('', { status })), null);
+    assert.equal(await loadRelease(async () => new Response('', { status })), null);
   }
-  assert.equal(await loadLatestRelease(async () => new Response('not json')), null);
-  assert.equal(await loadLatestRelease(async () => { throw new TypeError('offline'); }), null);
+  assert.equal(await loadRelease(async () => new Response('not json')), null);
+  assert.equal(await loadRelease(async () => { throw new TypeError('offline'); }), null);
 });
 
 test('aborts a stalled lookup after five seconds', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let signal;
-  const pending = loadLatestRelease(async (_url, options) => new Promise((_resolve, reject) => {
+  const pending = loadRelease(async (_url, options) => new Promise((_resolve, reject) => {
     signal = options.signal;
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   }));
