@@ -27,6 +27,7 @@ const attached = new Set(); // tabs the debugger is attached to right now
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
+const tabHover = new Map(); // tabId -> { x, y, ts } (re-warms CSS :hover toolbars across 2-turn hover -> click)
 const spawnedBy = new Map(); // openerTabId -> [newTabId] during an act batch
 const activeGuard = new Map(); // windowId -> user's active tabId during an act batch
 const reconnectStamps = []; // rate-limit clean host-reload reconnects (max 3/min)
@@ -304,12 +305,13 @@ function pageSnapshot() {
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
   if (document.body) {
-    // Surface visible open dialogs/compose modals first so long inboxes or feeds never push them past max_chars.
-    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]');
+    // Surface visible open dialogs/compose modals and portaled autocomplete/menu popovers first
+    // so long inboxes or chat histories never push them past max_chars.
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]');
     for (const dlg of dlgs) {
       if (!seen.has(dlg) && shown(dlg)) {
         const r = dlg.getBoundingClientRect();
-        if (r.width >= 120 && r.height >= 60) walk(dlg);
+        if (r.width >= 80 && r.height >= 28) walk(dlg);
       }
     }
     walk(document.body);
@@ -563,7 +565,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
 // Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
 // Arrow <-> I-beam caret <-> Grabbing hand morph, click squish, impact ripple, target highlight,
 // and continuous persistent visibility across multi-minute LLM thinking gaps & navigations (0 JS timers).
-function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos) {
+function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos, allowTextMatch) {
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
@@ -683,6 +685,29 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
         }
         if (best) return { el: best.el, ox: best.ox, oy: best.oy };
       }
+    }
+    // For hover-by-text (e.g. hovering a Slack/Discord message row to reveal its action bar),
+    // match the tightest visible message/content block containing `wantName`.
+    if (allowTextMatch && nl && !rl) {
+      const BLOCK_SEL = '[role="listitem"],article,li,[data-message-id],[data-qa*="message"],[class*="message" i],tr,p,div';
+      let bestBlock = null, bestArea = Infinity, bestOx = 0, bestOy = 0;
+      const scanBlocks = (root, ox, oy) => {
+        if (!root) return;
+        for (const el of root.querySelectorAll(BLOCK_SEL)) {
+          if (!isShown(el)) continue;
+          const txt = clean(el.innerText || el.textContent).toLowerCase();
+          if (!txt || !txt.includes(nl)) continue;
+          const rc = el.getBoundingClientRect();
+          if (rc.width < 12 || rc.height < 10) continue;
+          const area = rc.width * rc.height;
+          // Prefer semantic message rows over huge outer page containers, and tightest match among peers.
+          const isMsgRow = el.matches('[role="listitem"],article,li,[data-message-id],[data-qa*="message"]');
+          const score = isMsgRow ? area * 0.25 : area;
+          if (score < bestArea) { bestArea = score; bestBlock = el; bestOx = ox; bestOy = oy; }
+        }
+      };
+      scanBlocks(document, 0, 0);
+      if (bestBlock) return { el: bestBlock, ox: bestOx, oy: bestOy };
     }
     return null;
   };
@@ -1245,6 +1270,51 @@ function pageStep(step, sel) {
       setValue(el, el.value.slice(0, s) + text + el.value.slice(en));
       try { el.setSelectionRange(s + text.length, s + text.length); } catch {}
       fire(el, 'input', { inputType, data: text }, InputEvent);
+      return;
+    }
+    // For multi-line contenteditable inserts (Slack/Discord/chat composers), insert line-by-line
+    // with Shift+Enter / insertLineBreak between lines so Enter-to-send listeners never fire mid-message.
+    if (el && el.isContentEditable && text.includes('\n')) {
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i]) {
+          const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, lines[i]);
+          if (!ok) {
+            const s = win.getSelection();
+            if (s && s.rangeCount > 0) {
+              const r = s.getRangeAt(0);
+              r.deleteContents();
+              const tn = doc.createTextNode(lines[i]);
+              r.insertNode(tn);
+              r.setStartAfter(tn);
+              r.collapse(true);
+              s.removeAllRanges();
+              s.addRange(r);
+              fire(el, 'input', { inputType, data: lines[i] }, InputEvent);
+            }
+          }
+        }
+        if (i + 1 < lines.length) {
+          const shiftInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true };
+          const go = fire(el, 'keydown', shiftInit, KeyboardEvent);
+          if (go) {
+            const okBr = typeof doc.execCommand === 'function' && (doc.execCommand('insertLineBreak') || doc.execCommand('insertHTML', false, '<br>'));
+            if (!okBr) {
+              const s = win.getSelection();
+              if (s && s.rangeCount > 0) {
+                const r = s.getRangeAt(0);
+                const br = doc.createElement('br');
+                r.insertNode(br);
+                r.setStartAfter(br);
+                r.collapse(true);
+                s.removeAllRanges();
+                s.addRange(r);
+              }
+            }
+          }
+          fire(el, 'keyup', shiftInit, KeyboardEvent);
+        }
+      }
       return;
     }
     const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text);
@@ -2182,9 +2252,25 @@ async function doStep(tab, msg, step, trusted, batchState) {
   if (point && frameId === 0) {
     const prevCur = tabCursors.get(tabId) || null;
     const wt0 = performance.now();
+    let rewarmedHover = false;
     while (true) {
-      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur]);
+      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur, step.op === "hover"]);
       if (!at || !at.missing) break;
+      // If a button is inside a CSS :hover toolbar from the previous turn (e.g. Slack/Discord
+      // Reply in thread / Add reaction), re-warm the last hover point via CDP mouseMoved once!
+      if (!rewarmedHover && step.op !== "hover") {
+        const lh = tabHover.get(tabId);
+        if (lh && (Date.now() - lh.ts) < 15000) {
+          rewarmedHover = true;
+          try {
+            await attach(tabId);
+            await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+            await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: lh.x, y: lh.y });
+            await sleep(40);
+            continue;
+          } catch {}
+        }
+      }
       if (performance.now() - wt0 >= 1500) {
         return sel
           ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
@@ -2204,6 +2290,23 @@ async function doStep(tab, msg, step, trusted, batchState) {
     if (a1 && typeof a1.x === "number") {
       tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / Math.max(a1.vw || 1280, 1), ny: a1.y / Math.max(a1.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
     }
+  }
+  // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
+  // / Tailwind `group-hover:*` action bars reveal reliably, PLUS dispatch JS pointer/mouse enter events.
+  if (step.op === "hover" && frameId === 0 && at && typeof at.x === "number") {
+    await attach(tabId);
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+    tabHover.set(tabId, { x: at.x, y: at.y, ts: Date.now() });
+    await run(tabId, (x, y, s) => {
+      const t = (s && document.querySelector(s)) || document.elementFromPoint(x, y) || document.body;
+      const pt = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
+      for (const [ev, Ctor] of [['pointerover', PointerEvent], ['mouseover', MouseEvent], ['pointerenter', PointerEvent], ['mouseenter', MouseEvent], ['pointermove', PointerEvent], ['mousemove', MouseEvent]]) {
+        try { t.dispatchEvent(new Ctor(ev, pt)); } catch {}
+      }
+    }, [at.x, at.y, sel || (at && at.sel) || ""]).catch(() => {});
+    await sleep(30);
+    return "";
   }
   if (trusted && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
@@ -2378,13 +2481,26 @@ async function doStep(tab, msg, step, trusted, batchState) {
             sl.addRange(r);
           }
         }
-        return {};
+        return { isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))) };
       }, [sel || (at && at.sel) || "", mode, step.text || ""]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
       if (!prep || !prep.select) {
-        if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
+        if (step.text) {
+          const txt = String(step.text);
+          if (txt.includes("\n") && ((prep && prep.isChat) || step.submit)) {
+            // Enter-to-send chat composer (Slack, Discord, ChatGPT, Claude, Linear comments):
+            // split on \n and send Shift+Enter between lines so bare Enter never sends half a message!
+            const lines = txt.split("\n");
+            for (let li = 0; li < lines.length; li++) {
+              if (lines[li]) await cdp(tabId, "Input.insertText", { text: lines[li] });
+              if (li + 1 < lines.length) await cdpKey(tabId, "Enter", 1);
+            }
+          } else {
+            await cdp(tabId, "Input.insertText", { text: txt });
+          }
+        }
         else if (mode === "replace" && !(prep && prep.preserved)) await cdpKey(tabId, "Backspace", 0);
       }
       if (step.submit) await cdpKey(tabId, "Enter", 0);
@@ -2572,6 +2688,7 @@ const OPS = {
       }
     } catch {}
     const unwatch = await watchTab(tab.id);
+    let snapText = "";
     try {
       for (const step of msg.steps || []) {
         const trusted = msg.via === "cdp" || !!step.trusted;
@@ -2583,6 +2700,11 @@ const OPS = {
         }
       }
       if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+      // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
+      // message actions) stay visible in the returned snapshot!
+      if (!batchState.dialog && !(msg.fast_batch && !error)) {
+        try { snapText = await snapshotOf(tab.id); } catch {}
+      }
     } finally {
       await unwatch();
       if (!batchState.dialog) await detach(tab.id);
@@ -2596,10 +2718,6 @@ const OPS = {
         const nt = await chrome.tabs.get(nid);
         opened_tabs.push({ tab: nt.id, title: nt.title || "", url: nt.url || "" });
       } catch {}
-    }
-    let snapText = "";
-    if (!batchState.dialog && !(msg.fast_batch && !error)) {
-      try { snapText = await snapshotOf(tab.id); } catch {}
     }
     const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
     if (batchState.copied) out.copied = batchState.copied;
@@ -2660,6 +2778,7 @@ const OPS = {
     const tabId = Number(msg.tab);
     if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
     tabCursors.delete(tabId);
+  tabHover.delete(tabId);
     await runSafe(tabId, pageRelease, []);
     return {};
   },
@@ -2742,6 +2861,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
+  tabHover.delete(tabId);
   spawnedBy.delete(tabId);
   const s = await state();
   if (s.owned[tabId] === undefined && s.approved[tabId] === undefined) return;
