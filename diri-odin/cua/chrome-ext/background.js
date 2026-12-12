@@ -173,6 +173,7 @@ async function addToGroup(s, msg, tab) {
 // Compact page text: title, URL, then one line per block or control, with @eN refs stamped
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
+  if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
@@ -218,7 +219,7 @@ function pageSnapshot() {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -239,6 +240,7 @@ function pageSnapshot() {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && e.classList.contains('ProseMirror-menu-active'))) s += ' pressed';
     const sort = e.getAttribute('aria-sort');
     if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
@@ -290,7 +292,13 @@ function pageSnapshot() {
       }
       return;
     }
-    if (e.matches(INTER)) { out.push(control(e)); return; }
+    if (e.matches(INTER)) {
+      out.push(control(e));
+      if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
+        for (const c of e.children) walk(c);
+      }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -473,7 +481,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
     return clean(s).slice(0, 120);
   };
   const findDeep = (root, doc, win) => {
@@ -541,7 +549,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const lim = maxChars > 0 ? maxChars : 16000;
   const truncated = totalLen > lim;
   if (truncated) val = val.slice(0, lim);
-  let selStart = -1, selEnd = -1, selectedText = '';
+  let selStart = -1, selEnd = -1, selectedText = '', formats = [];
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
     selStart = el.selectionStart ?? -1;
     selEnd = el.selectionEnd ?? -1;
@@ -551,14 +559,22 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     if (s && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) {
       selectedText = s.toString().slice(0, 500);
       try {
+        const rg = s.getRangeAt(0);
         const pre = doc.createRange();
         pre.selectNodeContents(el);
-        pre.setEnd(s.anchorNode, s.anchorOffset);
-        selStart = pre.toString().length;
-        selEnd = selStart + selectedText.length;
+        pre.setEnd(rg.startContainer, rg.startOffset);
+        selStart = Math.min(totalLen, pre.toString().length);
+        selEnd = Math.min(totalLen, selStart + selectedText.length);
+      } catch {}
+      try {
+        for (const f of ['bold', 'italic', 'underline']) {
+          if (doc.queryCommandState && doc.queryCommandState(f)) formats.push(f);
+        }
       } catch {}
     }
   }
+  const rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  const bbox = rc ? `${Math.round(rc.left)},${Math.round(rc.top)},${Math.round(rc.width)},${Math.round(rc.height)} (${win.innerWidth || 0}x${win.innerHeight || 0})` : '';
   return {
     tag: el.tagName.toLowerCase(),
     role: kind(el),
@@ -571,6 +587,8 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     selection_start: selStart,
     selection_end: selEnd,
     selected_text: selectedText,
+    formats: formats.join(','),
+    bbox,
   };
 }
 
@@ -604,7 +622,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
     return clean(s);
   };
   const findDeep = (root, s, ox, oy) => {
@@ -2400,6 +2418,11 @@ async function doStep(tab, msg, step, trusted, batchState) {
       return `"${step.text}" did not appear within ${limit} ms`;
     }
   }
+  if (step.op === "select_text") {
+    const needle = step.select_text || step.find || step.text || "";
+    const repl = (step.select_text || step.find) ? (step.replace !== undefined ? step.replace : (step.text || "")) : (step.replace || "");
+    step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl });
+  }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";
   const hasSem = !!(step.role || step.name);
@@ -2526,8 +2549,8 @@ async function doStep(tab, msg, step, trusted, batchState) {
       await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0, y: gy0, modifiers: cdpMods });
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: gx0, y: gy0, button: "left", buttons: 1, clickCount: 1, modifiers: cdpMods });
-      const steps = 10;
-      const stepMs = Math.max(4, Math.min(25, Math.floor((step.duration_ms || 180) / steps)));
+      const steps = 8;
+      const stepMs = Math.max(4, Math.min(18, Math.floor((step.duration_ms || 120) / steps)));
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const e = t * t * t * (10 + t * (-15 + 6 * t));
@@ -2556,8 +2579,14 @@ async function doStep(tab, msg, step, trusted, batchState) {
     await sleep(30);
     return "";
   }
-  if (trusted && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
+  const isClipKey = isKey && frameId === 0 && (() => {
+    const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
+    const l = kn.toLowerCase();
+    return (l === "c" || l === "x" || l === "v") && ((km & 8) || (km & 2)) && !(km & 4);
+  })();
+  if ((trusted || isClipKey) && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
     } else if (step.op === "hover") {
@@ -2778,14 +2807,22 @@ async function doStep(tab, msg, step, trusted, batchState) {
         }
         else if (mode === "replace" && !(prep && (prep.preserved || prep.selectedText))) await cdpKey(tabId, "Backspace", 0);
       }
-      if (step.submit) await cdpKey(tabId, "Enter", 0);
+      if (step.submit) {
+        await cdpKey(tabId, "Enter", 0);
+        if ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || "")) await sleep(65);
+      }
     } else if (isKey) {
       const [kname, kmods] = normalizeKeyAndMods(step.key || "Enter", step.mods || 0);
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
       const isCopy = (kname.toLowerCase() === "c" || kname.toLowerCase() === "x") && ((kmods & 8) || (kmods & 2)) && !(kmods & 5);
       const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");
       const effHtml = (batchState && batchState.copied) ? "" : (step.clipboard_html || "");
-      if (isPaste && (effClip || effHtml)) {
+      const isSheets = (tab.url || "").includes("docs.google.com/spreadsheets");
+      if (isPaste && isSheets && !(batchState && batchState.copied)) {
+        // Google Sheets manages its own internal copy/paste buffer; deliver real CDP Cmd+V with focus emulation!
+        await cdpKey(tabId, kname, kmods);
+        await sleep(50);
+      } else if (isPaste && (effClip || effHtml)) {
         const plainOnly = !!(kmods & 1);
         const res = await run(tabId, (clipText, clipHtml, plain) => {
           let d = document;
@@ -2809,7 +2846,8 @@ async function doStep(tab, msg, step, trusted, batchState) {
           return { done: false };
         }, [effClip, effHtml, plainOnly]);
         if ((!res || !res.done) && effClip) {
-          await cdp(tabId, "Input.insertText", { text: effClip });
+          if (isSheets) await cdpKey(tabId, kname, kmods);
+          else await cdp(tabId, "Input.insertText", { text: effClip });
         }
       } else if (isCopy) {
         // Capture TSV / text from canvas spreadsheets (Google Sheets, Airtable, AG-Grid) and text selections!
@@ -2840,7 +2878,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
           return { copied: txt };
         }, [evName]).catch(() => null);
         if (cap && cap.copied && batchState) batchState.copied = cap.copied;
-        if (!cap || !cap.copied) await cdpKey(tabId, kname, kmods);
+        if (isSheets || !cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
       }
@@ -2862,6 +2900,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
       s.y = at.y;
     }
     r = await run(tabId, pageStep, [s, sel], "ISOLATED", 6000, frameId);
+    if (isFill && step.submit && ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || ""))) {
+      await sleep(65);
+    }
   } catch (e) {
     if (e && e.code === "script_timeout") {
       // Check if a JS alert/confirm/prompt dialog is blocking the tab.

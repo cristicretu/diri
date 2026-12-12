@@ -516,7 +516,7 @@ AB_SNAPSHOT_JS :: `(() => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -579,7 +579,13 @@ AB_SNAPSHOT_JS :: `(() => {
       if (r.width >= 48 && r.height >= 32) out.push('@' + ref(e) + ' canvas ' + q(cut(clean(e.getAttribute('aria-label') || e.getAttribute('title') || (Math.round(r.width) + 'x' + Math.round(r.height))), 60)));
       return;
     }
-    if (e.matches(INTER)) { out.push(control(e)); return; }
+    if (e.matches(INTER)) {
+      out.push(control(e));
+      if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
+        for (const c of e.children) walk(c);
+      }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -1075,7 +1081,7 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 	lim := max_chars > 0 ? max_chars : 16000
 	expr := fmt.tprintf(
-		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ try {{ const r = d.createRange(); r.selectNodeContents(e); r.setEnd(s.anchorNode, s.anchorOffset); s0 = r.toString().length; s1 = s0 + s.toString().length; }} catch {{}} }} }} return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
+		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1, sel = '', fmts = []; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; if (s0 >= 0 && s1 > s0) sel = String(e.value || '').slice(s0, s1).slice(0, 200); }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ sel = s.toString().slice(0, 200); try {{ const rg = s.getRangeAt(0); const r = d.createRange(); r.selectNodeContents(e); r.setEnd(rg.startContainer, rg.startOffset); s0 = Math.min(tot, r.toString().length); s1 = Math.min(tot, s0 + sel.length); }} catch {{}} try {{ for (const f of ['bold','italic','underline']) if (d.queryCommandState && d.queryCommandState(f)) fmts.push(f); }} catch {{}} }} }} const rc = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const bbox = rc ? (Math.round(rc.left)+','+Math.round(rc.top)+','+Math.round(rc.width)+','+Math.round(rc.height)+' ('+(w.innerWidth||0)+'x'+(w.innerHeight||0)+')') : ''; return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, sel, fmt: fmts.join(','), bbox, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
 		ab_ref_js(ref), lim, lim,
 	)
 	raw, ok := ab_eval(t, expr)
@@ -1091,6 +1097,9 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if lbl := ext_obj_str(o, "label"); len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
 	fmt.sbprintf(&sb, " | len=%d", ext_obj_int(o, "len"))
 	if s0 := ext_obj_int(o, "s0"); s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, ext_obj_int(o, "s1"))
+	if sel := ext_obj_str(o, "sel"); len(sel) > 0 do fmt.sbprintf(&sb, " | sel=%q", sel)
+	if fmt_s := ext_obj_str(o, "fmt"); len(fmt_s) > 0 do fmt.sbprintf(&sb, " | fmt=%s", fmt_s)
+	if bbox := ext_obj_str(o, "bbox"); len(bbox) > 0 do fmt.sbprintf(&sb, " | bbox=%s", bbox)
 	if ce, _ := o["ce"].(json.Boolean); ce do strings.write_string(&sb, " | contenteditable")
 	if tr, _ := o["tr"].(json.Boolean); tr do strings.write_string(&sb, " | truncated")
 	strings.write_byte(&sb, '\n')

@@ -396,4 +396,16 @@ test_drag_edge_delta_and_mods_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, d1.from_name, "Standup")
 	testing.expect_value(t, d1.to_name, "Thu 14:00")
 	testing.expect_value(t, d1.mods, u8(4))
+
+	sraw := `[{"op":"select_text","ref":"@e18","find":"typing in here","replace":"DIRI CUA"},{"op":"select_text","ref":"@e18","text":"examples"}]`
+	sv, serr := json.parse(transmute([]u8)sraw, allocator = context.temp_allocator)
+	testing.expect(t, serr == .None, "select_text op alias must parse")
+	sacts := mcp_parse_actions_array(sv.(json.Array))
+	testing.expect_value(t, len(sacts), 2)
+	sf0 := sacts[0].(Act_Fill)
+	testing.expect_value(t, sf0.select_text, "typing in here")
+	testing.expect_value(t, sf0.text, "DIRI CUA")
+	sf1 := sacts[1].(Act_Fill)
+	testing.expect_value(t, sf1.select_text, "examples")
+	testing.expect_value(t, sf1.text, "")
 }
