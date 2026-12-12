@@ -33,6 +33,7 @@ enum {
     DIRI_EV_DROP_FILES = 12,
     DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
     DIRI_EV_MIDDLE_CLICK = 14, /* middle button pressed and released in place */
+    DIRI_EV_MAGNIFY = 15, /* trackpad pinch: dx = magnification, key = phase bits (1 began, 4 ended, 8 smart zoom) */
 };
 
 enum {

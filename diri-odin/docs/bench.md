@@ -639,6 +639,34 @@ re-measured.
   CLI start (about 100 ms), and a new thread whose first message is longer than a title starts a
   second, small `claude -p` for the title (432 tokens).
 
+## Canvas (2026-12-12)
+
+`--bench canvas`: 46 threads in 7 projects plus 4 terminals with output, 50 sessions on the canvas,
+2560x1600 headless, `-o:minimal` build. Times are app_frame CPU per frame (budget 8.3 ms at 120 Hz).
+Two runs on `canvas.json` (6 running threads), one on `canvas-still.json` (none). "Grid" is the first
+version (uniform cells, cards far out); "islands" is the current one (projects as islands, tiles drawn
+the same way at every zoom, momentum).
+
+| Step | Grid | Islands |
+|---|---|---|
+| Pinch out from a session, 48 magnify frames, p50 / p95 / max | 0.27-0.31 / 1.9-2.2 / 3.8-4.6 ms | 0.36-0.38 / 1.6-1.9 / 2.4-2.7 ms |
+| Momentum after the fingers lift (still state) | none | 67 frames, then stops |
+| Everything in view, quads | 1,328-1,385 (cards) | 6,720-6,777 (miniatures as lines, dots) |
+| Pan, everything in view, p95 / max | 0.28-0.35 / 0.34-0.59 ms | 0.53-0.56 / 0.59-0.62 ms |
+| Pan over miniatures, p95 / max | 0.32-0.33 / 0.36-0.40 ms | 0.39-0.45 / 0.41-0.50 ms |
+| Threads streaming 80 tokens/s on screen, p95 | 0.49 ms | 0.39-0.42 ms |
+| Click a tile and fly in (still state): frames, p95 | 42, 0.27-0.30 ms | 43, 0.35 ms |
+| Idle frames asking for another, of 120 (still state) | **0** | **0** |
+| Memory before opening / with miniatures cached | 40.5-40.7 / 43.4-43.6 MB | 40.3-40.6 / 44.9-45.1 MB |
+
+`canvas.json` keeps asking for frames while idle (120 of 120) for the same reason as before: the
+running threads' working marks have no Core Animation headless; `--bench idle` with the canvas closed
+counts 120 too. Miniature caches hold at most 60,000 quads and are freed when the canvas closes.
+`--png` adds about 250 MB of footprint from the PNG encoder, so memory is measured without it.
+`--bench canvas_sweep` shoots a slow zoom out of one session (and a miniature at zoom 1 beside its
+session: 360 of 4.1 M pixels differ, the caret and the folder button); `--bench canvas_tour` shoots
+pinch out, a thrown pan and a fly-in, every other frame.
+
 ## Reproduce
 
 All commands run from `diri-odin/`, headless, on synthetic state. Nothing touches
@@ -667,6 +695,7 @@ python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr -
 python3 scripts/bench/make_states.py /tmp/states /tmp/arena
 HOME=/tmp/bench-home ./build/diri-odin --bench long --state /tmp/states/long.json
 HOME=/tmp/bench-home ./build/diri-odin --bench typing --state /tmp/states/streams.json --png /tmp/typing.png
+HOME=/tmp/bench-home ./build/diri-odin --bench canvas --state /tmp/states/canvas.json --png /tmp/canvas   # stills + frame strip
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw real   # real Claude CLI, local replay API, dummy key
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw fake   # stand-in CLI: app + daemon path only
 ./build/diri-odin --bench memattr --state /tmp/states/seeded.json   # reads ~/.claude, writes nothing

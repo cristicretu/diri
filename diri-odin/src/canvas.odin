@@ -1,0 +1,1844 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:math"
+import "core:slice"
+import "core:strings"
+import "core:time"
+
+// ── Canvas: every session on one plane you can zoom out of and back into ─────
+// Pinch out (or ⌥⌘-) on a session and it shrinks into its tile on a plane of every session the
+// sidebar lists, each project an island of tiles. Pinch in on a tile, click it or press Return and
+// the camera flies into it until the tile is the session again.
+//
+// One object at every zoom. A tile is the sheet, in world units: at zoom 1 it is exactly the
+// session's window. The session you are in is drawn by the session's own code and only moved and
+// scaled, so the first frame of a pinch and the last frame of a landing are the session itself.
+// Every other tile is a cached copy of how its session draws, scaled the same way. Nothing on a tile
+// is laid out again as you zoom: text too small to read fades into lines in its place, and back.
+// Only the names above the tiles keep a readable size on screen, as frame names do in a design tool.
+//
+// Islands sit where they were put. A tile or an island dragged somewhere stays there (layout.json);
+// a new session takes the nearest free place in its project's island and nothing else moves.
+//
+// Cost: nothing runs while the canvas is closed (one compare per event). While it is open, frames
+// come only from input, momentum, a flight, or data that changed a visible tile. Miniatures are
+// kept as quads and replayed scaled; tiles outside the window are skipped; all of it is freed on close.
+
+CANVAS_Z_LAND        :: f32(0.72) // a pinch released above this lands in a tile
+CANVAS_Z_FIRST       :: f32(0.4)  // where the first zoom-out key goes
+CANVAS_Z_MIN_ABS     :: f32(0.02)
+CANVAS_TEXT_LO       :: f32(4.2)  // body text this small on screen (pt) is all lines...
+CANVAS_TEXT_HI       :: f32(6.6)  // ...and this big, all glyphs; between, the two crossfade
+CANVAS_GAP_X         :: f32(0.14) // between tiles of an island, of a tile's width
+CANVAS_GAP_Y         :: f32(0.42) // of a tile's height: room for the names above the tiles
+CANVAS_SEA           :: f32(1.5)  // open water between islands, in tile heights
+CANVAS_LABEL_PT      :: f32(12)
+CANVAS_LABEL_ROOM    :: f32(22) // screen points above a tile that its name uses
+CANVAS_ISLAND_PT     :: f32(230) // an island's name, in world points; on screen kept between:
+CANVAS_ISLAND_PT_MIN :: f32(13)
+CANVAS_ISLAND_PT_MAX :: f32(28)
+CANVAS_RASTER_PT     :: f32(28) // island names are drawn once at this size and scaled
+CANVAS_ANIM_S        :: f32(0.34)
+CANVAS_XFADE_S       :: f32(0.2) // a tile that becomes the session crossfades into it
+CANVAS_PAN_TAU       :: f32(0.32) // momentum after a drag
+CANVAS_ZOOM_TAU      :: f32(0.14) // and after a pinch
+CANVAS_BAND          :: f32(0.25) // how far (ln zoom) a pinch can stretch past either end
+CANVAS_DOT_MIN       :: f32(40)  // dot field spacing on screen before a coarser level takes over
+CANVAS_CACHE_QUADS   :: 60_000   // ~7 MB of kept miniatures at most, freed when the canvas closes
+CANVAS_SCRATCH       :: 24_576
+CANVAS_FRAME_RESERVE :: i32(2_500) // quads left for what draws over the canvas
+
+// Magnify event phases (Event.key, platform_macos.m magnifyWithEvent:)
+CANVAS_MAG_BEGAN :: i32(1)
+CANVAS_MAG_ENDED :: i32(4)
+CANVAS_MAG_SMART :: i32(8) // two-finger double tap
+
+// World point at the viewport's top-left, and zoom (screen points per world unit).
+Canvas_Cam :: struct {
+	x, y, z: f32,
+}
+
+Canvas_Tile :: struct {
+	agent: i32,
+	group: i32, // -1 = no project
+	r:     Rect, // world
+}
+
+Canvas_Island :: struct {
+	group: i32,
+	r:     Rect, // world: around its tiles
+	lx, ly: f32, // world: where its name sits (left of the top row, its top edge)
+}
+
+Canvas_Mini :: struct {
+	key:    u64,
+	id:     u64,
+	used:   u64,
+	glyphs: bool, // the text itself is kept (else only its lines)
+	quads:  [dynamic]Quad, // sheet-relative
+	bars:   [dynamic]Quad, // the text as lines
+}
+
+// Where a session's tile is, in tile units (one unit = one sheet), so a resized window scales the plane.
+Canvas_Spot :: struct {
+	id:   [64]u8,
+	n:    u8,
+	x, y: f32,
+}
+
+Canvas_Frame :: struct {
+	vp:     Rect, // the sheet: a tile at zoom 1
+	area:   Rect, // where the plane shows (the window beside the sidebar)
+	hdr_h:  f32,
+	hdr_cy: f32, // relative to vp.y
+	bc_x:   f32, // relative to vp.x: where the header's title starts
+	tog_x:  f32, // relative to vp: the sidebar button's corner
+	tog_y:  f32,
+}
+
+// Where things were drawn, for tests: a tile's screen rect, its name, its first piece of content.
+Canvas_Probe :: struct {
+	agent:      i32, // the session watched (-1: none)
+	seen:       bool,
+	tile:       Rect,
+	label_x:    f32,
+	label_y:    f32,
+	content_x:  f32,
+	content_y:  f32,
+	has_content: bool,
+	has_label:  bool,
+}
+
+Canvas_State :: struct {
+	open:       bool,
+	closing:    bool, // landed: the last frame was the session at zoom 1; close on the next
+	cam:        Canvas_Cam,
+	// camera flight
+	anim:       bool,
+	anim_from:  Canvas_Cam,
+	anim_to:    Canvas_Cam,
+	anim_t:     f32,
+	land:       i32, // agent the flight lands in (-1: none)
+	// who's who
+	origin_id:  [64]u8,
+	origin_len: int,
+	sel_id:     [64]u8,
+	sel_len:    int,
+	seen_id:    [64]u8, // active session last seen: another one chosen elsewhere is flown to
+	seen_len:   int,
+	live_agent: i32, // the session drawn by its own code
+	xfade:      f32, // 1 → 0: the live tile still showing its miniature over itself
+	// pinch
+	gesture:    bool,
+	lz_raw:     f32, // ln(zoom) the fingers asked for, before the rubber band
+	pinch_x:    f32,
+	pinch_y:    f32,
+	pinch_acc:  f32, // ln(zoom) moved since the last tick
+	pinch_wall: time.Tick,
+	released:   bool,
+	vz:         f32, // momentum, ln(zoom) per second
+	// pointer
+	press:      bool,
+	moved:      bool,
+	panning:    bool,
+	press_x:    f32,
+	press_y:    f32,
+	last_x:     f32,
+	last_y:     f32,
+	press_tile: i32,
+	press_isle: i32,
+	drag_tile:  i32,
+	drag_isle:  i32, // group + 1 of the island being moved, 0: none
+	pan_acc_x:  f32,
+	pan_acc_y:  f32,
+	pan_wall:   time.Tick,
+	vx, vy:     f32, // momentum, screen points per second
+	// remembered overview, in tile units (layout.json)
+	saved:      Canvas_Cam,
+	has_saved:  bool,
+	spots:      [dynamic]Canvas_Spot,
+	spots_rev:  u64,
+	// layout (world units: one tile = one sheet)
+	tiles:      [MAX_AGENTS]Canvas_Tile,
+	n:          int,
+	islands:    [MAX_GROUPS + 1]Canvas_Island,
+	ni:         int,
+	bounds:     Rect,
+	tw, th:     f32,
+	layout_fp:  u64,
+	fr:         Canvas_Frame,
+	live_tile:  i32,
+	// miniatures
+	minis:      [dynamic]Canvas_Mini,
+	mini_quads: int,
+	frame_no:   u64,
+	scratch:    []Quad,
+	probe:      Canvas_Probe,
+	// bench counters
+	stat_built:  int,
+	stat_reused: int,
+}
+
+g_canvas := Canvas_State{live_agent = -1, live_tile = -1, drag_tile = -1, press_tile = -1, press_isle = -1, probe = {agent = -1}}
+
+// Set while a miniature draws a terminal: its grid keeps the size the program knows.
+g_term_draw_keep_size: bool
+
+// ── Pure math (canvas_tests.odin) ────────────────────────────────────────────
+
+@(private = "file")
+smooth01 :: proc(t: f32) -> f32 {
+	u := clamp(t, 0, 1)
+	return u * u * (3 - 2 * u)
+}
+
+// How much of a tile's text shows as glyphs (the rest as lines), for body text of `pt` at zoom `z`.
+canvas_text_alpha :: proc(z, pt: f32) -> f32 {
+	return smooth01((z * pt - CANVAS_TEXT_LO) / (CANVAS_TEXT_HI - CANVAS_TEXT_LO))
+}
+
+// The canvas's own marks (names, edges, dots) give way as a tile becomes the session: 1 up to the
+// landing zoom, 0 at zoom 1.
+canvas_keep :: proc(z: f32) -> f32 {
+	return 1 - clamp((z - CANVAS_Z_LAND) / (1 - CANVAS_Z_LAND), 0, 1)
+}
+
+// ln(zoom) after the rubber band: free inside [lo, hi]; past either end it gives less and less.
+canvas_rubber :: proc(l, lo, hi: f32) -> f32 {
+	if l > hi {
+		o := l - hi
+		return hi + CANVAS_BAND * o / (o + CANVAS_BAND)
+	}
+	if l < lo {
+		o := lo - l
+		return lo - CANVAS_BAND * o / (o + CANVAS_BAND)
+	}
+	return l
+}
+
+canvas_w2s :: proc(c: Canvas_Cam, vp: Rect, wx, wy: f32) -> (sx, sy: f32) {
+	return vp.x + (wx - c.x) * c.z, vp.y + (wy - c.y) * c.z
+}
+
+canvas_s2w :: proc(c: Canvas_Cam, vp: Rect, sx, sy: f32) -> (wx, wy: f32) {
+	return c.x + (sx - vp.x) / c.z, c.y + (sy - vp.y) / c.z
+}
+
+canvas_rect_w2s :: proc(c: Canvas_Cam, vp: Rect, r: Rect) -> Rect {
+	x, y := canvas_w2s(c, vp, r.x, r.y)
+	return Rect{x, y, r.w * c.z, r.h * c.z}
+}
+
+// Zoom by `factor` keeping the world point under (sx, sy) where it is.
+canvas_zoom_about :: proc(c: Canvas_Cam, vp: Rect, sx, sy, factor, zmin, zmax: f32) -> Canvas_Cam {
+	wx, wy := canvas_s2w(c, vp, sx, sy)
+	z := clamp(c.z * factor, zmin, zmax)
+	return Canvas_Cam{wx - (sx - vp.x) / z, wy - (sy - vp.y) / z, z}
+}
+
+// The camera that shows world point (wx, wy) at the viewport's centre.
+canvas_cam_centered :: proc(wx, wy, z: f32, vp: Rect) -> Canvas_Cam {
+	return Canvas_Cam{wx - vp.w * 0.5 / z, wy - vp.h * 0.5 / z, z}
+}
+
+// The camera where `tile` fills the viewport: the session itself.
+canvas_cam_on_tile :: proc(tile, vp: Rect) -> Canvas_Cam {
+	if abs(tile.w - vp.w) < 1e-3 && abs(tile.h - vp.h) < 1e-3 do return Canvas_Cam{tile.x, tile.y, 1}
+	z := min(vp.w / max(tile.w, 1), vp.h / max(tile.h, 1))
+	return canvas_cam_centered(tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, z, vp)
+}
+
+canvas_cam_fit :: proc(b, vp: Rect, margin, zmax: f32) -> Canvas_Cam {
+	z := min((vp.w - margin * 2) / max(b.w, 1), (vp.h - margin * 2) / max(b.h, 1))
+	z = clamp(z, CANVAS_Z_MIN_ABS, zmax)
+	return canvas_cam_centered(b.x + b.w * 0.5, b.y + b.h * 0.5, z, vp)
+}
+
+// Between two cameras: zoom in log space about the one point both put at the same place on the
+// screen, so a flight into a tile is a single zoom, never a slide plus a zoom.
+canvas_cam_lerp :: proc(a, b: Canvas_Cam, t: f32) -> Canvas_Cam {
+	if t <= 0 do return a
+	if t >= 1 do return b
+	la, lb := math.ln(a.z), math.ln(b.z)
+	if abs(lb - la) < 0.01 {
+		return Canvas_Cam{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}
+	}
+	z := math.exp(la + (lb - la) * t)
+	px := (b.z * b.x - a.z * a.x) / (b.z - a.z)
+	py := (b.z * b.y - a.z * a.y) / (b.z - a.z)
+	return Canvas_Cam{px - (px - a.x) * a.z / z, py - (py - a.y) * a.z / z, z}
+}
+
+canvas_ease :: proc(t: f32) -> f32 {
+	u := 1 - clamp(t, 0, 1)
+	return 1 - u * u * u * u
+}
+
+@(private = "file")
+rects_touch :: proc(a, b: Rect, gx, gy: f32) -> bool {
+	return a.x < b.x + b.w + gx && b.x < a.x + a.w + gx && a.y < b.y + b.h + gy && b.y < a.y + a.h + gy
+}
+
+// An island of `n` tiles: cells of a honeycomb (every other row shifted half a tile), the nearest to
+// the middle first, so the first session sits in the middle and the island grows round. Top-left
+// corners in tile units, relative to the middle cell. `aspect` is a tile's height over its width.
+canvas_island_cells :: proc(n: int, aspect: f32, out: [][2]f32) {
+	if n <= 0 do return
+	Cell :: struct {
+		x, y, d: f32,
+		k:       int,
+	}
+	R := int(math.ceil(math.sqrt(f32(n)))) + 1
+	cells := make([dynamic]Cell, 0, (2 * R + 1) * (2 * R + 1), context.temp_allocator)
+	sx, sy := 1 + CANVAS_GAP_X, 1 + CANVAS_GAP_Y
+	for j in -R ..= R {
+		for i in -R ..= R {
+			x := f32(i) * sx + ((j & 1) != 0 ? sx * 0.5 : 0)
+			y := f32(j) * sy
+			wy := y * aspect // world distance, in tile widths
+			append(&cells, Cell{x, y, x * x + wy * wy, len(cells)})
+		}
+	}
+	slice.sort_by(cells[:], proc(a, b: Cell) -> bool {
+		if a.d != b.d do return a.d < b.d
+		return a.k < b.k
+	})
+	for k in 0 ..< min(n, len(out)) do out[k] = {cells[k].x, cells[k].y}
+}
+
+// Where a new island goes: the first free place on a sunflower spiral around (cx, cy), so islands
+// settle around the middle of the plane without touching what is there. Returns the offset to add to
+// `cells` (tile units).
+canvas_place_island :: proc(cells: [][2]f32, taken: []Rect, cx, cy, aspect: f32) -> (ox, oy: f32) {
+	if len(cells) == 0 do return cx, cy
+	x0, y0, x1, y1 := cells[0].x, cells[0].y, cells[0].x + 1, cells[0].y + 1
+	for c in cells {
+		x0, y0 = min(x0, c.x), min(y0, c.y)
+		x1, y1 = max(x1, c.x + 1), max(y1, c.y + 1)
+	}
+	mx, my := (x0 + x1) * 0.5, (y0 + y1) * 0.5
+	gy := CANVAS_SEA
+	gx := CANVAS_SEA * aspect
+	for k in 0 ..< 20_000 {
+		rho := 0.32 * math.sqrt(f32(k)) // tile heights
+		a := f32(k) * 2.39996323
+		ox = cx - mx + rho * math.cos(a) * aspect
+		oy = cy - my + rho * math.sin(a)
+		bb := Rect{x0 + ox, y0 + oy, x1 - x0, y1 - y0}
+		free := true
+		outer: for t in taken {
+			if !rects_touch(bb, t, gx, gy) do continue
+			for c in cells {
+				if rects_touch(Rect{c.x + ox, c.y + oy, 1, 1}, t, gx, gy) {
+					free = false
+					break outer
+				}
+			}
+		}
+		if free do return
+	}
+	return cx - mx, cy - my
+}
+
+// The free honeycomb cell nearest the middle of an island, for a session that joins it.
+canvas_place_in_island :: proc(island: []Rect, taken: []Rect, aspect: f32) -> (x, y: f32) {
+	if len(island) == 0 do return 0, 0
+	ref := island[0]
+	mx, my: f32
+	for r in island {
+		mx += r.x + 0.5
+		my += r.y + 0.5
+	}
+	mx /= f32(len(island))
+	my /= f32(len(island))
+	sx, sy := 1 + CANVAS_GAP_X, 1 + CANVAS_GAP_Y
+	R := int(math.ceil(math.sqrt(f32(len(island))))) + 3
+	best_d := f32(math.F32_MAX)
+	x, y = ref.x, ref.y + sy
+	for j in -R ..= R {
+		for i in -R ..= R {
+			cx := ref.x + f32(i) * sx + ((j & 1) != 0 ? sx * 0.5 : 0)
+			cy := ref.y + f32(j) * sy
+			dx, dy := cx + 0.5 - mx, (cy + 0.5 - my) * aspect
+			d := dx * dx + dy * dy
+			if d >= best_d do continue
+			r := Rect{cx, cy, 1, 1}
+			ok := true
+			for t in taken {
+				if rects_touch(r, t, CANVAS_GAP_X * 0.5 - 1e-3, CANVAS_GAP_Y * 0.5 - 1e-3) {
+					ok = false
+					break
+				}
+			}
+			if ok do x, y, best_d = cx, cy, d
+		}
+	}
+	return
+}
+
+// The tile an arrow key moves to: the nearest one whose centre lies that way, with sideways
+// distance counting double so a row or column is followed before a diagonal.
+canvas_neighbor :: proc(tiles: []Rect, from: int, dx, dy: f32) -> int {
+	if from < 0 || from >= len(tiles) do return len(tiles) > 0 ? 0 : -1
+	fx := tiles[from].x + tiles[from].w * 0.5
+	fy := tiles[from].y + tiles[from].h * 0.5
+	best, best_d := -1, f32(math.F32_MAX)
+	for r, i in tiles {
+		if i == from do continue
+		cx, cy := r.x + r.w * 0.5 - fx, r.y + r.h * 0.5 - fy
+		along := cx * dx + cy * dy
+		if along <= 1 do continue
+		side := abs(cx * dy - cy * dx)
+		d := along + side * 2
+		if d < best_d {
+			best, best_d = i, d
+		}
+	}
+	return best
+}
+
+// Zoom range for a plane: out to a bit past everything at once, in to the session itself.
+canvas_zoom_min :: proc(bounds, vp: Rect) -> f32 {
+	fit := min(vp.w / max(bounds.w, 1), vp.h / max(bounds.h, 1))
+	return clamp(fit * 0.6, CANVAS_Z_MIN_ABS, 0.5)
+}
+
+// ── Spots: where each session's tile is ──────────────────────────────────────
+
+canvas_is_open :: proc() -> bool {return g_canvas.open}
+
+@(private = "file")
+fnv1 :: #force_inline proc(h: u64, v: u64) -> u64 {return (h ~ v) * 0x100000001b3}
+
+@(private = "file")
+id_hash :: proc(s: string) -> u64 {
+	h := u64(0xcbf29ce484222325)
+	for c in transmute([]u8)s do h = fnv1(h, u64(c))
+	return h
+}
+
+@(private = "file")
+set_id :: proc(buf: ^[64]u8, n: ^int, s: string) {
+	n^ = copy(buf[:], s)
+}
+
+canvas_spot_find :: proc(id: string) -> int {
+	for &s, i in g_canvas.spots do if string(s.id[:s.n]) == id do return i
+	return -1
+}
+
+canvas_spot_set :: proc(id: string, x, y: f32) {
+	c := &g_canvas
+	if len(id) == 0 || len(id) > 64 do return
+	if c.spots == nil do c.spots = make([dynamic]Canvas_Spot, 0, 64, runtime.heap_allocator())
+	if i := canvas_spot_find(id); i >= 0 {
+		c.spots[i].x, c.spots[i].y = x, y
+	} else {
+		s := Canvas_Spot{x = x, y = y}
+		s.n = u8(copy(s.id[:], id))
+		append(&c.spots, s)
+	}
+	c.spots_rev += 1
+}
+
+// Forgets every place (tests, a reset layout).
+canvas_spots_clear :: proc() {
+	clear(&g_canvas.spots)
+	g_canvas.spots_rev += 1
+	g_canvas.layout_fp = 0
+}
+
+// ── Layout ───────────────────────────────────────────────────────────────────
+
+// The sessions the sidebar lists (not snoozed, settled or hidden), each where its spot says. New
+// ones join their project's island, or start one; nothing that has a place moves.
+canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
+	c := &g_canvas
+	sb := &app.sbg
+	if !sb.valid do sbg_ensure(app, {})
+	fp := u64(0xcbf29ce484222325)
+	fp = fnv1(fp, u64(sb.rebuilds))
+	fp = fnv1(fp, u64(sb.count) << 32 | u64(app.agent_count))
+	fp = fnv1(fp, u64(app.group_count))
+	fp = fnv1(fp, c.spots_rev)
+	fp = fnv1(fp, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
+	if fp == c.layout_fp && c.tw > 0 do return
+
+	order: [MAX_AGENTS]i32
+	grp_of: [MAX_AGENTS]i32
+	n := 0
+	cur_group: i32 = -1
+	for k in 0 ..< sb.count {
+		it := sb.items[k]
+		idx := int(it.idx)
+		if idx < 0 || idx >= app.agent_count do continue
+		if it.depth == 0 {
+			cur_group = i32(app.agents[idx].group)
+			if cur_group < 0 || int(cur_group) >= app.group_count do cur_group = -1
+		}
+		#partial switch it.section {
+		case .Ungrouped, .Pinned, .Active:
+		case:
+			continue
+		}
+		order[n] = i32(idx)
+		grp_of[n] = cur_group
+		n += 1
+	}
+
+	c.tw, c.th = max(vp.w, 100), max(vp.h, 100)
+	aspect := c.th / c.tw
+	pos: [MAX_AGENTS][2]f32
+	placed: [MAX_AGENTS]bool
+	taken := make([dynamic]Rect, 0, n + 1, context.temp_allocator)
+	for i in 0 ..< n {
+		if s := canvas_spot_find(agent_id(&app.agents[order[i]])); s >= 0 {
+			pos[i] = {c.spots[s].x, c.spots[s].y}
+			placed[i] = true
+			append(&taken, Rect{pos[i].x, pos[i].y, 1, 1})
+		}
+	}
+	// Projects in the sidebar's order: the ones met first are placed first, in the middle.
+	groups_seen: [MAX_GROUPS + 1]bool
+	for i in 0 ..< n {
+		g := grp_of[i]
+		if groups_seen[g + 1] do continue
+		groups_seen[g + 1] = true
+		members := make([dynamic]int, 0, 16, context.temp_allocator)
+		island := make([dynamic]Rect, 0, 16, context.temp_allocator)
+		for k in i ..< n do if grp_of[k] == g {
+			append(&members, k)
+			if placed[k] do append(&island, Rect{pos[k].x, pos[k].y, 1, 1})
+		}
+		fresh := 0
+		for k in members do if !placed[k] do fresh += 1
+		if fresh == 0 do continue
+		if len(island) == 0 {
+			cells := make([][2]f32, fresh, context.temp_allocator)
+			canvas_island_cells(fresh, aspect, cells)
+			cx, cy: f32
+			if len(taken) > 0 {
+				b := taken[0]
+				for t in taken[1:] do b = rect_union(b, t)
+				cx, cy = b.x + b.w * 0.5, b.y + b.h * 0.5
+			}
+			ox, oy := canvas_place_island(cells, taken[:], cx, cy, aspect)
+			j := 0
+			for k in members do if !placed[k] {
+				pos[k] = {cells[j].x + ox, cells[j].y + oy}
+				j += 1
+			}
+		} else {
+			for k in members do if !placed[k] {
+				x, y := canvas_place_in_island(island[:], taken[:], aspect)
+				pos[k] = {x, y}
+				append(&island, Rect{x, y, 1, 1})
+				append(&taken, Rect{x, y, 1, 1})
+			}
+		}
+		for k in members do if !placed[k] {
+			placed[k] = true
+			canvas_spot_set(agent_id(&app.agents[order[k]]), pos[k].x, pos[k].y)
+			if len(island) == 0 do append(&taken, Rect{pos[k].x, pos[k].y, 1, 1})
+		}
+	}
+	// canvas_spot_set moved the revision: fold it in so the next frame does not lay out again.
+	fp = u64(0xcbf29ce484222325)
+	fp = fnv1(fp, u64(sb.rebuilds))
+	fp = fnv1(fp, u64(sb.count) << 32 | u64(app.agent_count))
+	fp = fnv1(fp, u64(app.group_count))
+	fp = fnv1(fp, c.spots_rev)
+	fp = fnv1(fp, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
+	c.layout_fp = fp
+
+	c.n = n
+	c.ni = 0
+	for i in 0 ..< n {
+		c.tiles[i] = Canvas_Tile{agent = order[i], group = grp_of[i], r = Rect{pos[i].x * c.tw, pos[i].y * c.th, c.tw, c.th}}
+		c.bounds = i == 0 ? c.tiles[i].r : rect_union(c.bounds, c.tiles[i].r)
+	}
+	if n == 0 do c.bounds = {}
+	for i in 0 ..< n {
+		g := grp_of[i]
+		ii := -1
+		for k in 0 ..< c.ni do if c.islands[k].group == g do ii = k
+		r := c.tiles[i].r
+		if ii < 0 {
+			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y}
+			c.ni += 1
+			continue
+		}
+		is := &c.islands[ii]
+		is.r = rect_union(is.r, r)
+		if r.y < is.ly - 1 || (abs(r.y - is.ly) <= 1 && r.x < is.lx) do is.lx, is.ly = r.x, r.y
+	}
+}
+
+@(private = "file")
+rect_union :: proc(a, b: Rect) -> Rect {
+	x0, y0 := min(a.x, b.x), min(a.y, b.y)
+	x1, y1 := max(a.x + a.w, b.x + b.w), max(a.y + a.h, b.y + b.h)
+	return Rect{x0, y0, x1 - x0, y1 - y0}
+}
+
+canvas_tile_of :: proc(agent: int) -> int {
+	c := &g_canvas
+	for i in 0 ..< c.n do if int(c.tiles[i].agent) == agent do return i
+	return -1
+}
+
+// Top-most tile under a screen point: the one being dragged, then later ones over earlier ones.
+@(private = "file")
+tile_at :: proc(sx, sy: f32) -> int {
+	c := &g_canvas
+	wx, wy := canvas_s2w(c.cam, c.fr.vp, sx, sy)
+	if c.drag_tile >= 0 && int(c.drag_tile) < c.n && rect_contains(c.tiles[c.drag_tile].r, wx, wy) do return int(c.drag_tile)
+	for i := c.n - 1; i >= 0; i -= 1 {
+		if rect_contains(c.tiles[i].r, wx, wy) do return i
+	}
+	return -1
+}
+
+@(private = "file")
+tile_nearest_center :: proc() -> int {
+	c := &g_canvas
+	wx, wy := canvas_s2w(c.cam, c.fr.vp, c.fr.vp.x + c.fr.vp.w * 0.5, c.fr.vp.y + c.fr.vp.h * 0.5)
+	best, best_d := -1, f32(math.F32_MAX)
+	for i in 0 ..< c.n {
+		r := c.tiles[i].r
+		dx := max(r.x - wx, 0, wx - (r.x + r.w))
+		dy := max(r.y - wy, 0, wy - (r.y + r.h))
+		d := dx * dx + dy * dy
+		if d < best_d do best, best_d = i, d
+	}
+	return best
+}
+
+@(private = "file")
+sel_tile :: proc(app: ^App_State) -> int {
+	c := &g_canvas
+	if ai := find_agent_idx_by_id(app, string(c.sel_id[:c.sel_len])); ai >= 0 {
+		if t := canvas_tile_of(ai); t >= 0 do return t
+	}
+	return c.n > 0 ? 0 : -1
+}
+
+@(private = "file")
+select_tile :: proc(app: ^App_State, t: int) {
+	c := &g_canvas
+	if t < 0 || t >= c.n do return
+	set_id(&c.sel_id, &c.sel_len, agent_id(&app.agents[c.tiles[t].agent]))
+}
+
+@(private = "file")
+zmin :: proc() -> f32 {return canvas_zoom_min(g_canvas.bounds, g_canvas.fr.vp)}
+
+// ── Opening, flying, landing ─────────────────────────────────────────────────
+
+canvas_can_open :: proc(app: ^App_State) -> bool {
+	return !app.onboarding.active && app.beh.overlay_count == 0 && !history_is_open() && app.agent_count > 0
+}
+
+// Opens on the session in front of you: its tile exactly covers the sheet.
+canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
+	c := &g_canvas
+	c.fr = fr
+	canvas_layout_ensure(app, fr.vp)
+	if c.n == 0 do return false
+	c.open = true
+	c.closing = false
+	c.anim = false
+	c.land = -1
+	c.gesture, c.press, c.panning, c.moved, c.released = false, false, false, false, false
+	c.drag_tile, c.drag_isle, c.press_tile, c.press_isle = -1, 0, -1, -1
+	c.vx, c.vy, c.vz, c.pinch_acc, c.pan_acc_x, c.pan_acc_y = 0, 0, 0, 0, 0, 0
+	c.xfade = 0
+	active := app.active_agent
+	c.live_agent = i32(active)
+	id := active >= 0 && active < app.agent_count ? agent_id(&app.agents[active]) : ""
+	set_id(&c.origin_id, &c.origin_len, id)
+	set_id(&c.seen_id, &c.seen_len, id)
+	if t := canvas_tile_of(active); t >= 0 {
+		c.cam = canvas_cam_on_tile(c.tiles[t].r, fr.vp)
+		select_tile(app, t)
+	} else {
+		c.cam = canvas_cam_fit(c.bounds, fr.vp, 48, 1)
+		c.cam.z = min(c.cam.z, CANVAS_Z_LAND - 0.05)
+		select_tile(app, 0)
+	}
+	c.lz_raw = math.ln(c.cam.z)
+	return true
+}
+
+canvas_close :: proc() {
+	c := &g_canvas
+	c.open = false
+	c.closing = false
+	c.anim = false
+	c.land = -1
+	c.press, c.panning, c.gesture, c.moved = false, false, false, false
+	c.drag_tile, c.drag_isle = -1, 0
+	c.vx, c.vy, c.vz = 0, 0, 0
+	c.xfade = 0
+	for &m in c.minis {
+		delete(m.quads)
+		delete(m.bars)
+	}
+	delete(c.minis)
+	c.minis = nil
+	c.mini_quads = 0
+	if c.scratch != nil {
+		delete(c.scratch)
+		c.scratch = nil
+	}
+	c.layout_fp = 0
+}
+
+@(private = "file")
+fly :: proc(to: Canvas_Cam, land: i32 = -1) {
+	c := &g_canvas
+	c.anim_from = c.cam
+	c.anim_to = to
+	c.anim_t = 0
+	c.anim = true
+	c.land = land
+	c.vx, c.vy, c.vz = 0, 0, 0
+}
+
+@(private = "file")
+remember :: proc() {
+	c := &g_canvas
+	if c.cam.z >= CANVAS_Z_LAND || c.tw <= 0 do return
+	c.saved = Canvas_Cam{c.cam.x / c.tw, c.cam.y / c.th, c.cam.z}
+	c.has_saved = true
+}
+
+// Flies into tile `t` and makes its session the one shown.
+canvas_land_on :: proc(app: ^App_State, t: int) {
+	c := &g_canvas
+	if t < 0 || t >= c.n do return
+	remember()
+	ai := int(c.tiles[t].agent)
+	select_tile(app, t)
+	if ai != app.active_agent && ai >= 0 && ai < app.agent_count {
+		select_agent(app, ai)
+	}
+	set_id(&c.seen_id, &c.seen_len, agent_id(&app.agents[ai]))
+	fly(canvas_cam_on_tile(c.tiles[t].r, c.fr.vp), i32(ai))
+}
+
+// Esc: back into the session you came from.
+canvas_back :: proc(app: ^App_State) {
+	c := &g_canvas
+	if ai := find_agent_idx_by_id(app, string(c.origin_id[:c.origin_len])); ai >= 0 {
+		if t := canvas_tile_of(ai); t >= 0 {
+			canvas_land_on(app, t)
+			return
+		}
+	}
+	remember()
+	canvas_close()
+}
+
+// After a pinch (and its momentum): close enough to a tile lands in it; past the far end springs back.
+@(private = "file")
+settle :: proc(app: ^App_State, sx, sy: f32) {
+	c := &g_canvas
+	if c.cam.z >= CANVAS_Z_LAND {
+		t := tile_at(sx, sy)
+		if t < 0 do t = tile_nearest_center()
+		canvas_land_on(app, t)
+		return
+	}
+	if lo := zmin(); c.cam.z < lo {
+		fly(canvas_zoom_about(c.cam, c.fr.vp, sx, sy, lo / c.cam.z, lo, 1))
+	}
+}
+
+@(private = "file")
+zoom_to :: proc(app: ^App_State, z: f32) {
+	c := &g_canvas
+	t := sel_tile(app)
+	z := clamp(z, zmin(), 1)
+	if t >= 0 {
+		r := c.tiles[t].r
+		fly(canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, c.fr.vp))
+	} else {
+		vp := c.fr.vp
+		wx, wy := canvas_s2w(c.cam, vp, vp.x + vp.w * 0.5, vp.y + vp.h * 0.5)
+		fly(canvas_cam_centered(wx, wy, z, vp))
+	}
+}
+
+@(private = "file")
+show_all :: proc() {
+	c := &g_canvas
+	fly(canvas_cam_fit(c.bounds, c.fr.vp, 48, CANVAS_Z_LAND - 0.05))
+}
+
+// Moves the zoom by `d` (ln) about a screen point, through the rubber band at both ends.
+@(private = "file")
+zoom_step :: proc(d, sx, sy: f32) {
+	c := &g_canvas
+	lo, hi := math.ln(zmin()), f32(0)
+	before := math.ln(c.cam.z)
+	c.lz_raw += d
+	after := canvas_rubber(c.lz_raw, lo, hi)
+	c.cam = canvas_zoom_about(c.cam, c.fr.vp, sx, sy, math.exp(after - before), CANVAS_Z_MIN_ABS * 0.5, 2)
+}
+
+Canvas_Key :: enum u8 {
+	Out,
+	In,
+	All,
+	Remembered, // the palette: where you last left the canvas
+}
+
+canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
+	c := &g_canvas
+	if !c.open {
+		if k == .In || !canvas_can_open(app) do return
+		if !canvas_open_here(app, fr) do return
+		switch k {
+		case .Out:
+			zoom_to(app, c.has_saved ? min(c.saved.z, CANVAS_Z_FIRST) : CANVAS_Z_FIRST)
+		case .All:
+			show_all()
+		case .Remembered:
+			if c.has_saved {
+				fly(Canvas_Cam{c.saved.x * c.tw, c.saved.y * c.th, clamp(c.saved.z, zmin(), CANVAS_Z_LAND - 0.05)})
+			} else {
+				show_all()
+			}
+		case .In:
+		}
+		return
+	}
+	cur := c.anim ? c.anim_to.z : c.cam.z
+	switch k {
+	case .Out:
+		zoom_to(app, cur * 0.5)
+	case .In:
+		if cur * 2 >= CANVAS_Z_LAND {
+			canvas_land_on(app, sel_tile(app))
+		} else {
+			zoom_to(app, cur * 2)
+		}
+	case .All, .Remembered:
+		show_all()
+	}
+}
+
+// Once per frame while open: momentum, the flight, and a session chosen elsewhere (sidebar, ⌘1…9).
+canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
+	c := &g_canvas
+	if !c.open do return false
+	if c.closing {
+		canvas_close()
+		return true
+	}
+	c.frame_no += 1
+	active := app.active_agent
+	aid := active >= 0 && active < app.agent_count ? agent_id(&app.agents[active]) : ""
+	if aid != string(c.seen_id[:c.seen_len]) {
+		set_id(&c.seen_id, &c.seen_len, aid)
+		t := canvas_tile_of(active)
+		if t < 0 {
+			canvas_close()
+			return true
+		}
+		canvas_land_on(app, t)
+	}
+	if c.xfade > 0 {
+		c.xfade = max(0, c.xfade - dt / CANVAS_XFADE_S)
+		anim = true
+	}
+	dt := max(dt, 1.0 / 240)
+
+	// Pinch: how fast the fingers moved, and what happens when they let go.
+	if c.pinch_acc != 0 {
+		c.vz = c.vz * 0.4 + (c.pinch_acc / dt) * 0.6
+		c.pinch_acc = 0
+	}
+	if c.released {
+		c.released = false
+		if time.duration_seconds(time.tick_since(c.pinch_wall)) > 0.08 do c.vz = 0 // they had stopped
+		c.vz = clamp(c.vz, -6, 6)
+		if abs(c.vz) < 0.6 {
+			c.vz = 0
+			settle(app, c.pinch_x, c.pinch_y)
+		}
+		anim = true
+	} else if c.vz != 0 && !c.gesture {
+		zoom_step(c.vz * dt, c.pinch_x, c.pinch_y)
+		lo := math.ln(zmin())
+		tau := (c.lz_raw > 0 || c.lz_raw < lo) ? f32(0.05) : CANVAS_ZOOM_TAU // past an end: it stops soon
+		c.vz *= math.exp(-dt / tau)
+		if abs(c.vz) < 0.08 {
+			c.vz = 0
+			settle(app, c.pinch_x, c.pinch_y)
+		}
+		anim = true
+	}
+
+	// Drag: momentum after letting go.
+	if c.press && c.panning && (c.pan_acc_x != 0 || c.pan_acc_y != 0) {
+		c.vx = c.vx * 0.4 + (c.pan_acc_x / dt) * 0.6
+		c.vy = c.vy * 0.4 + (c.pan_acc_y / dt) * 0.6
+		c.pan_acc_x, c.pan_acc_y = 0, 0
+	} else if !c.press && (c.vx != 0 || c.vy != 0) {
+		c.cam.x -= c.vx * dt / c.cam.z
+		c.cam.y -= c.vy * dt / c.cam.z
+		k := math.exp(-dt / CANVAS_PAN_TAU)
+		c.vx *= k
+		c.vy *= k
+		if c.vx * c.vx + c.vy * c.vy < 36 do c.vx, c.vy = 0, 0
+		anim = true
+	}
+
+	if c.anim {
+		c.anim_t = min(1, c.anim_t + dt / CANVAS_ANIM_S)
+		c.cam = canvas_cam_lerp(c.anim_from, c.anim_to, canvas_ease(c.anim_t))
+		if c.anim_t >= 1 {
+			c.cam = c.anim_to
+			c.anim = false
+			if c.land >= 0 do c.closing = true // this frame draws the session at zoom 1; the next closes
+		}
+		c.lz_raw = math.ln(c.cam.z)
+		anim = true
+	}
+	return anim
+}
+
+// ── Input ────────────────────────────────────────────────────────────────────
+
+@(private = "file")
+isle_name_rect :: proc(app: ^App_State, ii: int) -> (r: Rect, pt: f32) {
+	c := &g_canvas
+	is := &c.islands[ii]
+	sx, sy := canvas_w2s(c.cam, c.fr.vp, is.lx, is.ly)
+	pt = clamp(CANVAS_ISLAND_PT * c.cam.z, CANVAS_ISLAND_PT_MIN, CANVAS_ISLAND_PT_MAX)
+	name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
+	w := measure_text(name, CANVAS_RASTER_PT, .Medium) * pt / CANVAS_RASTER_PT
+	base := sy - CANVAS_LABEL_ROOM - 8
+	return Rect{sx, base - pt * 1.05, w, pt * 1.35}, pt
+}
+
+@(private = "file")
+isle_at :: proc(app: ^App_State, sx, sy: f32) -> int {
+	c := &g_canvas
+	if canvas_keep(c.cam.z) < 0.5 do return -1
+	for ii in 0 ..< c.ni {
+		r, _ := isle_name_rect(app, ii)
+		if rect_contains(r, sx, sy) do return ii
+	}
+	return -1
+}
+
+@(private = "file")
+move_tile :: proc(app: ^App_State, t: int, dwx, dwy: f32) {
+	c := &g_canvas
+	ti := &c.tiles[t]
+	ti.r.x += dwx
+	ti.r.y += dwy
+	canvas_spot_set(agent_id(&app.agents[ti.agent]), ti.r.x / c.tw, ti.r.y / c.th)
+}
+
+// Takes the events the canvas owns. Returns true when `ev` is used up.
+canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
+	c := &g_canvas
+	busy := app.beh.overlay_count > 0 || history_is_open()
+	if ev.kind == .Magnify {
+		phase := i32(ev.key)
+		if busy || app.onboarding.active do return true
+		if !c.open {
+			if !rect_contains(fr.vp, ev.x, ev.y) do return false
+			smart := phase & CANVAS_MAG_SMART != 0
+			if !smart && ev.dx >= 0 do return true // pinching in on a session: nothing further in
+			if !canvas_can_open(app) || !canvas_open_here(app, fr) do return true
+			if smart {
+				zoom_to(app, c.has_saved ? min(c.saved.z, CANVAS_Z_FIRST) : CANVAS_Z_FIRST)
+				return true
+			}
+		}
+		c.fr = fr
+		if phase & CANVAS_MAG_SMART != 0 {
+			t := tile_at(ev.x, ev.y)
+			if t < 0 do t = tile_nearest_center()
+			canvas_land_on(app, t)
+			return true
+		}
+		if phase & CANVAS_MAG_BEGAN != 0 || !c.gesture {
+			c.gesture = true
+			c.anim = false
+			c.land = -1
+			c.vz, c.vx, c.vy, c.pinch_acc = 0, 0, 0, 0
+			c.lz_raw = math.ln(c.cam.z)
+		}
+		c.pinch_x, c.pinch_y = ev.x, ev.y
+		if ev.dx != 0 {
+			d := math.ln(clamp(1 + ev.dx, 0.5, 2))
+			zoom_step(d, ev.x, ev.y)
+			c.pinch_acc += d
+			c.pinch_wall = time.tick_now()
+		}
+		if phase & CANVAS_MAG_ENDED != 0 {
+			c.gesture = false
+			c.released = true
+		}
+		return true
+	}
+	if !c.open || busy do return false
+	c.fr = fr
+	in_area := rect_contains(fr.area, ev.x, ev.y)
+	#partial switch ev.kind {
+	case .Mouse_Move:
+		if !in_area && !c.press do return false
+		app.mouse_x, app.mouse_y = ev.x, ev.y
+		if c.press {
+			dx, dy := ev.x - c.last_x, ev.y - c.last_y
+			if !c.moved && (abs(ev.x - c.press_x) > 4 || abs(ev.y - c.press_y) > 4) {
+				c.moved = true
+				if c.press_tile >= 0 {
+					c.drag_tile = c.press_tile
+				} else if c.press_isle >= 0 {
+					c.drag_isle = c.islands[c.press_isle].group + 1
+				} else {
+					c.panning = true
+				}
+				c.anim = false
+				dx, dy = ev.x - c.press_x, ev.y - c.press_y
+			}
+			if c.drag_tile >= 0 {
+				move_tile(app, int(c.drag_tile), dx / c.cam.z, dy / c.cam.z)
+			} else if c.drag_isle != 0 {
+				for i in 0 ..< c.n do if c.tiles[i].group + 1 == c.drag_isle do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
+			} else if c.panning {
+				c.cam.x -= dx / c.cam.z
+				c.cam.y -= dy / c.cam.z
+				c.pan_acc_x += dx
+				c.pan_acc_y += dy
+				c.pan_wall = time.tick_now()
+			}
+			c.last_x, c.last_y = ev.x, ev.y
+		}
+		return true
+	case .Mouse_Down:
+		if !in_area do return false
+		app.mouse_x, app.mouse_y = ev.x, ev.y
+		c.press, c.panning, c.moved = true, false, false
+		c.press_x, c.press_y, c.last_x, c.last_y = ev.x, ev.y, ev.x, ev.y
+		c.press_tile = i32(tile_at(ev.x, ev.y))
+		c.press_isle = c.press_tile < 0 ? i32(isle_at(app, ev.x, ev.y)) : -1
+		c.vx, c.vy, c.pan_acc_x, c.pan_acc_y = 0, 0, 0, 0
+		return true
+	case .Mouse_Up:
+		if !c.press do return false
+		moved, was_pan := c.moved, c.panning
+		c.press, c.panning, c.moved = false, false, false
+		c.drag_tile, c.drag_isle = -1, 0
+		if was_pan && time.duration_seconds(time.tick_since(c.pan_wall)) > 0.08 do c.vx, c.vy = 0, 0
+		if !was_pan do c.vx, c.vy = 0, 0
+		if !moved && c.press_tile >= 0 && i32(tile_at(ev.x, ev.y)) == c.press_tile {
+			canvas_land_on(app, int(c.press_tile))
+		} else if !moved && c.press_isle >= 0 && int(c.press_isle) < c.ni {
+			fly(canvas_cam_fit(c.islands[c.press_isle].r, fr.vp, 64, CANVAS_Z_LAND - 0.05))
+		}
+		return true
+	case .Right_Mouse_Down, .Middle_Click:
+		return in_area
+	case .Scroll:
+		if !in_area do return false
+		c.anim = false
+		c.vx, c.vy = 0, 0
+		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 {
+			c.cam = canvas_zoom_about(c.cam, fr.vp, ev.x, ev.y, math.exp(-ev.dy * 0.004), zmin(), 1)
+		} else {
+			// The platform scales trackpad scrolling up for lists; the plane follows the fingers.
+			k: f32 = i32(ev.key) == 1 ? 1.0 / 1.8 : 1
+			c.cam.x -= ev.dx * k / c.cam.z
+			c.cam.y -= ev.dy * k / c.cam.z
+		}
+		return true
+	case .Text, .IME_Marked:
+		return true
+	case .Key_Down:
+		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 {
+			#partial switch keys_resolve(&g_keys, ev, keys_app_ctx(app)) {
+			case .Zoom_Out, .Canvas_Out:
+				canvas_key(app, .Out, fr)
+				return true
+			case .Zoom_In, .Canvas_In:
+				canvas_key(app, .In, fr)
+				return true
+			case .Zoom_Reset, .Canvas_All:
+				canvas_key(app, .All, fr)
+				return true
+			}
+			return false // ⌘K, ⌘N, ⌘1…9 and the rest work as everywhere
+		}
+		#partial switch ev.key {
+		case .Escape:
+			canvas_back(app)
+		case .Enter:
+			canvas_land_on(app, sel_tile(app))
+		case .Left, .Right, .Up, .Down:
+			from := sel_tile(app)
+			rects: [MAX_AGENTS]Rect
+			for i in 0 ..< c.n do rects[i] = c.tiles[i].r
+			dx, dy: f32
+			#partial switch ev.key {
+			case .Left:  dx = -1
+			case .Right: dx = 1
+			case .Up:    dy = -1
+			case .Down:  dy = 1
+			}
+			if to := canvas_neighbor(rects[:c.n], from, dx, dy); to >= 0 {
+				select_tile(app, to)
+				reveal(to)
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Pans just enough to bring tile `t` into view.
+@(private = "file")
+reveal :: proc(t: int) {
+	c := &g_canvas
+	vp := c.fr.vp
+	sr := canvas_rect_w2s(c.cam, vp, c.tiles[t].r)
+	pad: f32 = 40
+	dx, dy: f32
+	if sr.x < vp.x + pad do dx = sr.x - (vp.x + pad)
+	if sr.x + sr.w > vp.x + vp.w - pad do dx = (sr.x + sr.w) - (vp.x + vp.w - pad)
+	if sr.y < vp.y + pad + CANVAS_LABEL_ROOM do dy = sr.y - (vp.y + pad + CANVAS_LABEL_ROOM)
+	if sr.y + sr.h > vp.y + vp.h - pad do dy = (sr.y + sr.h) - (vp.y + vp.h - pad)
+	if dx == 0 && dy == 0 do return
+	cam := c.cam
+	cam.x += dx / cam.z
+	cam.y += dy / cam.z
+	fly(cam)
+}
+
+canvas_cursor :: proc(mx, my: f32) -> (Cursor_Kind, bool) {
+	c := &g_canvas
+	if !c.open || !rect_contains(c.fr.area, mx, my) do return .Arrow, false
+	if c.panning || c.drag_tile >= 0 || c.drag_isle != 0 do return .Arrow, true
+	return tile_at(mx, my) >= 0 ? .Pointer : .Arrow, true
+}
+
+// ── Drawing ──────────────────────────────────────────────────────────────────
+
+@(private = "file")
+rect_isect :: proc(a, b: Rect) -> Rect {
+	x0, y0 := max(a.x, b.x), max(a.y, b.y)
+	x1, y1 := min(a.x + a.w, b.x + b.w), min(a.y + a.h, b.y + b.h)
+	return Rect{x0, y0, x1 - x0, y1 - y0}
+}
+
+@(private = "file")
+with_alpha :: proc(c: Color, a: f32) -> Color {return Color{c[0], c[1], c[2], c[3] * a}}
+
+@(private = "file")
+is_waiting :: proc(s: Thread_Status) -> bool {
+	return s == .Pending_Approval || s == .Awaiting_Input || s == .Plan_Ready
+}
+
+@(private = "file")
+is_glyph :: #force_inline proc(q: ^Quad) -> bool {return q.kind > 0.5 && q.kind < 1.5}
+
+// A session's icon where its status has nothing to say: the agent's logo, or what kind it is.
+@(private = "file")
+draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th: ^Theme, color: Color) {
+	a := &app.agents[ai]
+	switch a.kind {
+	case .Chat:
+		lid := i32(app.sbg.logo[ai])
+		if lid < 0 do lid = 0
+		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
+	case .Terminal:
+		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 {
+			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
+		} else {
+			draw_terminal_icon(dl, cx, cy, color, 12.5)
+		}
+	case .Note:
+		draw_notes_icon(dl, cx, cy, color, 12.5)
+	case .Browser:
+		draw_browser_agent_icon(dl, app, a, cx, cy, color, 12.5)
+	case .Diff:
+		draw_ui_icon(dl, .Git_Branch_02, cx, cy, 12.5, color)
+	}
+}
+
+@(private = "file")
+draw_status_or_kind :: proc(dl: ^Draw_List, app: ^App_State, ai: int, st: Thread_Status, cx, cy: f32, th: ^Theme, color: Color) {
+	if st == .Idle {
+		draw_kind_icon(dl, app, ai, cx, cy, th, color)
+	} else {
+		_ = draw_status_indicator(dl, st, cx, cy, th, app.elapsed_sec)
+	}
+}
+
+// Text drawn once at a fixed size and scaled to `pt`: sizes that change every frame (an island's
+// name while zooming) cost no new glyphs and never step.
+@(private = "file")
+canvas_text_scaled :: proc(dl: ^Draw_List, s: string, x, baseline, pt: f32, color: Color, style: Font_Style) {
+	buf: [192]Quad
+	tmp := Draw_List{quads = raw_data(buf[:]), cap = i32(len(buf)), clip = Rect{-1e5, -1e5, 2e5, 2e5}}
+	_ = draw_text(&tmp, s, 0, 0, CANVAS_RASTER_PT, color, style)
+	k := pt / CANVAS_RASTER_PT
+	for q in buf[:tmp.count] {
+		if dl.count >= dl.cap do return
+		o := q
+		o.x, o.y = x + q.x * k, baseline + q.y * k
+		o.w, o.h = q.w * k, q.h * k
+		o.clip_x, o.clip_y, o.clip_w, o.clip_h = 0, 0, 0, 0
+		draw_push(dl, o)
+	}
+}
+
+// The dot field: world-space dots whose spacing doubles as you zoom out, a finer level fading in as
+// you zoom in, so the plane shows it moves when there is nothing else in view.
+@(private = "file")
+canvas_draw_dots :: proc(dl: ^Draw_List, th: ^Theme, fr: Canvas_Frame, alpha: f32) {
+	c := &g_canvas
+	z := c.cam.z
+	s := math.pow(2, math.ceil(math.log2(CANVAS_DOT_MIN / z))) // world spacing, CANVAS_DOT_MIN..2x on screen
+	fine := s * 0.5
+	fa := smooth01((fine * z - CANVAS_DOT_MIN * 0.5) / (CANVAS_DOT_MIN * 0.5))
+	col := with_alpha(th.text_muted, 0.16 * alpha)
+	step := fa > 0.02 ? fine : s
+	a := fr.area
+	wx0, wy0 := canvas_s2w(c.cam, fr.vp, a.x, a.y)
+	wx1, wy1 := canvas_s2w(c.cam, fr.vp, a.x + a.w, a.y + a.h)
+	ix0, iy0 := int(math.floor(wx0 / step)), int(math.floor(wy0 / step))
+	ix1, iy1 := int(math.ceil(wx1 / step)), int(math.ceil(wy1 / step))
+	if (ix1 - ix0) * (iy1 - iy0) > 4000 do return
+	d: f32 = 1.6
+	for iy in iy0 ..= iy1 {
+		for ix in ix0 ..= ix1 {
+			coarse := step == s || ((ix & 1) == 0 && (iy & 1) == 0)
+			k := coarse ? f32(1) : fa
+			sx, sy := canvas_w2s(c.cam, fr.vp, f32(ix) * step, f32(iy) * step)
+			draw_rect(dl, Rect{sx - d * 0.5, sy - d * 0.5, d, d}, with_alpha(col, k), d * 0.5)
+		}
+	}
+}
+
+// Everything under the session you are in: the dots, the islands' names, every other tile.
+canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Frame, blocked: bool) {
+	c := &g_canvas
+	c.fr = fr
+	canvas_layout_ensure(app, fr.vp)
+	old := clip_push(dl, fr.area)
+	defer dl.clip = old
+	z := c.cam.z
+	keep := canvas_keep(z)
+	sm := size_metrics(app.size_tier)
+	c.probe.seen = false
+	c.probe.has_content = false
+	c.probe.has_label = false
+
+	// The live tile: the session drawn by its own code. One that just became it crossfades.
+	if c.live_agent != i32(app.active_agent) {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count && mini_find(id_hash(agent_id(&app.agents[app.active_agent]))) >= 0 do c.xfade = 1
+		c.live_agent = i32(app.active_agent)
+	}
+	c.live_tile = i32(canvas_tile_of(app.active_agent))
+
+	if keep > 0.001 do canvas_draw_dots(dl, th, fr, keep)
+	if keep > 0.001 {
+		for ii in 0 ..< c.ni {
+			r, pt := isle_name_rect(app, ii)
+			if r.x > fr.area.x + fr.area.w || r.x + r.w < fr.area.x || r.y > fr.area.y + fr.area.h || r.y + r.h < fr.area.y do continue
+			is := &c.islands[ii]
+			name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
+			canvas_text_scaled(dl, name, r.x, r.y + pt * 1.05, pt, with_alpha(th.text_secondary, keep), .Medium)
+		}
+	}
+	for i in 0 ..< c.n {
+		if i32(i) == c.live_tile || i32(i) == c.drag_tile do continue
+		canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
+	}
+	if c.drag_tile >= 0 && c.drag_tile != c.live_tile do canvas_draw_tile_body(dl, app, th, sm, int(c.drag_tile), fr, 1)
+}
+
+@(private = "file")
+tile_visible :: proc(sr: Rect, area: Rect) -> bool {
+	return !(sr.x > area.x + area.w || sr.x + sr.w < area.x || sr.y - CANVAS_LABEL_ROOM > area.y + area.h || sr.y + sr.h < area.y)
+}
+
+// A tile that is not the live session: the sheet's surface at scale, and its miniature on it.
+@(private = "file")
+canvas_draw_tile_body :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, i: int, fr: Canvas_Frame, alpha: f32) {
+	c := &g_canvas
+	t := &c.tiles[i]
+	ai := int(t.agent)
+	if ai < 0 || ai >= app.agent_count do return
+	sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
+	if !tile_visible(sr, fr.area) do return
+	draw_rect(dl, sr, with_alpha(surface_color(th, 1), alpha), 14 * c.cam.z, with_alpha(th.border, alpha), 1)
+	_ = canvas_draw_mini(dl, app, th, sm, ai, sr, alpha, fr)
+}
+
+// Over everything, the live session included: a miniature still fading out over the session that
+// replaced it, the waiting tint and edge, the hovered and chosen tiles, and every tile's name.
+canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: bool) {
+	c := &g_canvas
+	fr := c.fr
+	old := clip_push(dl, fr.area)
+	defer dl.clip = old
+	z := c.cam.z
+	keep := canvas_keep(z)
+	sm := size_metrics(app.size_tier)
+	if c.xfade > 0.001 && c.live_tile >= 0 do canvas_draw_tile_body(dl, app, th, sm, int(c.live_tile), fr, canvas_ease(c.xfade))
+	mx, my := app.mouse_x, app.mouse_y
+	hov := -1
+	if !blocked && !c.panning && c.drag_tile < 0 && rect_contains(fr.area, mx, my) do hov = tile_at(mx, my)
+	sel := sel_tile(app)
+	far := 1 - smooth01((z - 0.1) / 0.2) // the waiting tint is for spotting from afar
+	radius := 14 * z
+	for i in 0 ..< c.n {
+		t := &c.tiles[i]
+		ai := int(t.agent)
+		if ai < 0 || ai >= app.agent_count do continue
+		sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
+		if ai == int(c.probe.agent) {
+			c.probe.seen = true
+			c.probe.tile = sr
+		}
+		if !tile_visible(sr, fr.area) do continue
+		a := &app.agents[ai]
+		st := resolve_agent_status(a)
+		if keep > 0.001 {
+			if is_waiting(st) {
+				if far > 0.001 do draw_rect(dl, sr, with_alpha(th.status_waiting, 0.16 * far * keep), radius)
+				draw_rect(dl, sr, {}, radius, with_alpha(th.status_waiting, keep), 2)
+			} else if i == hov {
+				draw_rect(dl, sr, {}, radius, with_alpha(th.border_strong, keep), 1)
+			}
+			if i == sel {
+				o: f32 = 4
+				draw_rect(dl, Rect{sr.x - o, sr.y - o, sr.w + o * 2, sr.h + o * 2}, {}, radius + o, with_alpha(th.focus_ring, keep), 2)
+			}
+		}
+		// The name above the tile: a readable size at any zoom, cut to the tile's width.
+		la := smooth01((sr.w - 50) / 40) * keep // gone before names outgrow the gap between rows
+		cy := sr.y - 12
+		if ai == int(c.probe.agent) do c.probe.label_x, c.probe.label_y, c.probe.has_label = sr.x + 19, cy, true
+		if la < 0.004 do continue
+		draw_status_or_kind(dl, app, ai, st, sr.x + 6, cy, th, with_alpha(th.text_muted, la))
+		name := agent_title(a, app.locale)
+		draw_text_ellipsized(dl, name, sr.x + 19, Rect{sr.x + 19, cy - 10, sr.w - 19, 20}, sr.w - 19, CANVAS_LABEL_PT, with_alpha(i == sel ? th.text : th.text_secondary, la), .Regular)
+	}
+}
+
+// Moves what the session drew this frame (quads q0..) from the sheet onto its tile: scaled, its
+// small text turned into lines, clipped to the plane. At zoom 1 nothing changes at all.
+canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
+	c := &g_canvas
+	t := int(c.live_tile)
+	if t < 0 || t >= c.n {
+		dl.count = q0
+		return
+	}
+	fr := c.fr
+	vp := fr.vp
+	sr := canvas_rect_w2s(c.cam, vp, c.tiles[t].r)
+	s := sr.w / vp.w
+	sm := size_metrics(app.size_tier)
+	ta := canvas_text_alpha(c.cam.z, sm.body_pt)
+	if abs(s - 1) < 1e-4 && abs(sr.x - vp.x) < 0.01 && abs(sr.y - vp.y) < 0.01 && ta >= 0.999 {
+		probe_content(dl.quads[q0:dl.count], vp, vp, 1, int(c.tiles[t].agent))
+		return // the session itself
+	}
+	src := dl.quads[q0:dl.count]
+	bars := make([dynamic]Quad, 0, ta < 0.999 ? len(src) / 4 + 16 : 0, context.temp_allocator)
+	if ta < 0.999 do canvas_lines_from_glyphs(src, &bars, true)
+	probe_content(src, vp, sr, s, int(c.tiles[t].agent))
+	box := fr.area
+	w := q0
+	for i in q0 ..< dl.count {
+		q := dl.quads[i]
+		if is_glyph(&q) {
+			if ta < 0.001 do continue
+			q.a *= ta
+		}
+		if !place_quad(&q, vp, sr, s, box) do continue
+		dl.quads[w] = q
+		w += 1
+	}
+	dl.count = w
+	for b in bars {
+		if dl.count >= dl.cap do break
+		q := b
+		q.a *= 1 - ta
+		if !place_quad(&q, vp, sr, s, box) do continue
+		dl.quads[dl.count] = q
+		dl.count += 1
+	}
+}
+
+// One quad from sheet `vp` (absolute) onto screen rect `sr` at scale `s`, clipped to `box`.
+@(private = "file")
+place_quad :: proc(q: ^Quad, vp, sr: Rect, s: f32, box: Rect) -> bool {
+	q.x = sr.x + (q.x - vp.x) * s
+	q.y = sr.y + (q.y - vp.y) * s
+	q.w *= s
+	q.h *= s
+	q.corner_radius *= s
+	q.border_width *= s
+	q.shadow_blur *= s
+	cl := box
+	if q.clip_w > 0 && q.clip_h > 0 {
+		cl = rect_isect(Rect{sr.x + (q.clip_x - vp.x) * s, sr.y + (q.clip_y - vp.y) * s, q.clip_w * s, q.clip_h * s}, box)
+		if cl.w <= 0 || cl.h <= 0 do return false
+	}
+	if q.kind != 2 && (q.x > cl.x + cl.w || q.x + q.w < cl.x || q.y > cl.y + cl.h || q.y + q.h < cl.y) do return false
+	q.clip_x, q.clip_y, q.clip_w, q.clip_h = cl.x, cl.y, cl.w, cl.h
+	if q.fade_size > 0 {
+		q.fade_y0 = sr.y + (q.fade_y0 - vp.y) * s
+		q.fade_y1 = sr.y + (q.fade_y1 - vp.y) * s
+		q.fade_size *= s
+	}
+	return true
+}
+
+// Tests: where the first piece of a tile's content (not its surface, not text) landed on screen.
+@(private = "file")
+probe_content :: proc(src: []Quad, vp, sr: Rect, s: f32, ai: int) {
+	c := &g_canvas
+	if ai != int(c.probe.agent) || c.probe.has_content do return
+	for &q in src {
+		if is_glyph(&q) || q.kind == 2 || q.w * q.h > vp.w * vp.h * 0.25 || q.w < 2 do continue
+		c.probe.content_x = sr.x + (q.x - vp.x) * s
+		c.probe.content_y = sr.y + (q.y - vp.y) * s
+		c.probe.has_content = true
+		return
+	}
+}
+
+// ── Miniatures ───────────────────────────────────────────────────────────────
+
+@(private = "file")
+theme_fp :: proc(th: ^Theme) -> u64 {
+	h := u64(th.dark ? 1 : 2)
+	for k in 0 ..< 4 {
+		h = fnv1(h, u64(transmute(u32)th.surfaces[1][k]))
+		h = fnv1(h, u64(transmute(u32)th.text[k]))
+	}
+	return h
+}
+
+// What a miniature shows, as a number: when it changes, the miniature is drawn again.
+@(private = "file")
+mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rect) -> u64 {
+	a := &app.agents[ai]
+	h := theme_fp(th)
+	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
+	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
+	h = fnv1(h, u64(a.kind) << 8 | u64(i64(a.group) + 1) << 16)
+	h = fnv1(h, id_hash(agent_title(a, app.locale)))
+	switch a.kind {
+	case .Chat:
+		if live := app_store_thread_for_agent(app, ai); live != nil {
+			n := len(live.messages)
+			h = fnv1(h, u64(n) | u64(live.running) << 40)
+			if n > 0 do h = fnv1(h, u64(len(live.messages[n - 1].text)))
+			if n > 1 do h = fnv1(h, u64(len(live.messages[n - 2].text)))
+		}
+	case .Terminal:
+		if ts := app_term_for_agent(app, ai); ts != nil {
+			h = fnv1(h, ts.content_seq)
+			h = fnv1(h, u64(ts.sb_gen) | u64(ts.scroll_offset) << 32 | u64(ts.use_alt) << 62)
+			sc := term_render_screen(ts)
+			h = fnv1(h, u64(sc.cols) << 32 | u64(sc.rows))
+		}
+	case .Note, .Browser, .Diff:
+	}
+	return h | 1
+}
+
+@(private = "file")
+mini_find :: proc(id: u64) -> int {
+	for &m, i in g_canvas.minis do if m.id == id do return i
+	return -1
+}
+
+@(private = "file")
+mini_drop :: proc(i: int) {
+	c := &g_canvas
+	c.mini_quads -= len(c.minis[i].quads) + len(c.minis[i].bars)
+	delete(c.minis[i].quads)
+	delete(c.minis[i].bars)
+	unordered_remove(&c.minis, i)
+}
+
+// Drops the least recently shown miniatures until `need` more quads fit.
+@(private = "file")
+mini_make_room :: proc(need: int) {
+	c := &g_canvas
+	for c.mini_quads + need > CANVAS_CACHE_QUADS && len(c.minis) > 0 {
+		old := 0
+		for &m, i in c.minis do if m.used < c.minis[old].used do old = i
+		mini_drop(old)
+	}
+}
+
+// Glyph runs on one line become one rounded bar in their colour: text too small to read keeps its
+// shape and colour for a hundredth of the quads. `only_bars` leaves out everything that is not text.
+canvas_lines_from_glyphs :: proc(src: []Quad, dst: ^[dynamic]Quad, only_bars := false) {
+	open := -1 // index in dst of the bar being extended
+	for q in src {
+		if q.kind < 0.5 || q.kind > 1.5 {
+			if !only_bars do append(dst, q)
+			open = -1
+			continue
+		}
+		cy := q.y + q.h * 0.5
+		if open >= 0 {
+			b := &dst[open]
+			bcy := b.y + b.h * 0.5
+			gap := q.x - (b.x + b.w)
+			if abs(cy - bcy) < max(b.h, 2) * 1.4 && gap > -2 && gap < max(b.h * 1.8, 6) && q.r == b.r && q.g == b.g && q.b == b.b && q.clip_y == b.clip_y {
+				b.w = max(b.w, q.x + q.w - b.x)
+				continue
+			}
+		}
+		h := max(q.h * 0.5, 1.5)
+		bar := q
+		bar.kind = 0
+		bar.y = cy - h * 0.5
+		bar.h = h
+		bar.a = q.a * 0.55
+		bar.corner_radius = h * 0.5
+		bar.border_a, bar.border_width = 0, 0
+		bar.u0, bar.v0, bar.u1, bar.v1 = 0, 0, 0, 0
+		append(dst, bar)
+		open = len(dst) - 1
+	}
+	for &b in dst[:] do if b.kind == 0 && b.w < 1 do b.w = 1
+}
+
+// Appends the cached quads of a miniature into `dl`, scaled from the sheet to `sr`. Text shows at
+// `glyph_a`; everything at `alpha`.
+@(private = "file")
+mini_emit :: proc(dl: ^Draw_List, quads: []Quad, vp, sr, area: Rect, alpha, glyph_a: f32) {
+	s := sr.w / vp.w
+	box := rect_isect(sr, area)
+	if box.w <= 0 || box.h <= 0 do return
+	origin := Rect{0, 0, vp.w, vp.h}
+	for q in quads {
+		if dl.count >= dl.cap do return
+		o := q
+		ga := alpha
+		if is_glyph(&o) {
+			ga *= glyph_a
+			if ga < 0.002 do continue
+		}
+		if !place_quad(&o, origin, sr, s, box) do continue
+		o.a *= ga
+		o.border_a *= ga
+		dl.quads[dl.count] = o
+		dl.count += 1
+	}
+}
+
+canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, sr: Rect, alpha: f32, fr: Canvas_Frame) -> bool {
+	c := &g_canvas
+	vp := fr.vp
+	ta := canvas_text_alpha(c.cam.z, sm.body_pt)
+	need_glyphs := ta > 0.001
+	id := id_hash(agent_id(&app.agents[ai]))
+	key := mini_key(app, th, sm, ai, vp)
+	mi := mini_find(id)
+	if mi < 0 || c.minis[mi].key != key || (need_glyphs && !c.minis[mi].glyphs) {
+		if c.scratch == nil do c.scratch = make([]Quad, CANVAS_SCRATCH)
+		sdl := Draw_List{quads = raw_data(c.scratch), cap = i32(len(c.scratch)), clip = vp}
+		mini_build(&sdl, app, th, sm, ai, fr)
+		src := c.scratch[:sdl.count]
+		for &q in src { // sheet-relative
+			q.x -= vp.x
+			q.y -= vp.y
+			if q.clip_w > 0 {
+				q.clip_x -= vp.x
+				q.clip_y -= vp.y
+			}
+			if q.fade_size > 0 {
+				q.fade_y0 -= vp.y
+				q.fade_y1 -= vp.y
+			}
+		}
+		if mi >= 0 do mini_drop(mi)
+		quads := make([dynamic]Quad, 0, need_glyphs ? len(src) : len(src) / 3 + 16)
+		for &q in src do if need_glyphs || !is_glyph(&q) do append(&quads, q)
+		bars := make([dynamic]Quad, 0, len(src) / 6 + 16)
+		canvas_lines_from_glyphs(src, &bars, true)
+		mini_make_room(len(quads) + len(bars))
+		append(&c.minis, Canvas_Mini{key = key, id = id, glyphs = need_glyphs, quads = quads, bars = bars})
+		c.mini_quads += len(quads) + len(bars)
+		mi = len(c.minis) - 1
+		c.stat_built += 1
+	} else {
+		c.stat_reused += 1
+	}
+	m := &c.minis[mi]
+	m.used = c.frame_no
+	if dl.cap - dl.count < i32(len(m.quads) + len(m.bars)) + CANVAS_FRAME_RESERVE do return false
+	s := sr.w / vp.w
+	if ai == int(c.probe.agent) do probe_content(m.quads[:], Rect{0, 0, vp.w, vp.h}, sr, s, ai)
+	mini_emit(dl, m.quads[:], vp, sr, fr.area, alpha, ta)
+	if ta < 0.999 do mini_emit(dl, m.bars[:], vp, sr, fr.area, alpha * (1 - ta), 1)
+	return true
+}
+
+// Draws session `ai` as it looks in the sheet `fr.vp`, without its controls.
+@(private = "file")
+mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, fr: Canvas_Frame) {
+	vp := fr.vp
+	a := &app.agents[ai]
+	hdr_y := vp.y + fr.hdr_cy
+	x := vp.x + fr.bc_x // where the session's breadcrumb starts (main.odin's header)
+	draw_sidebar_icon(dl, vp.x + fr.tog_x + 14, vp.y + fr.tog_y + 14, th.text_muted, app.sidebar_side == .Right)
+	if a.kind != .Chat {
+		draw_kind_icon(dl, app, ai, x + 7, hdr_y, th, th.text)
+		x += 20
+	}
+	m := bc_metrics(app.size_tier)
+	steps: [BC_MAX_STEPS]Bc_Crumb
+	text_ws: [BC_MAX_STEPS]f32
+	n := bc_build_steps(app, ai, &steps, &text_ws, m)
+	lay: Bc_Layout
+	bc_layout(steps[:n], text_ws[:n], x, vp.y, fr.hdr_h, max(0, vp.x + vp.w - 60 - x), m, &lay)
+	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, 0, false)
+	draw_rect(dl, Rect{vp.x, vp.y + fr.hdr_h, vp.w, 1}, th.border)
+
+	body := Rect{vp.x, vp.y + fr.hdr_h + 1, vp.w, max(0, vp.h - fr.hdr_h - 1)}
+	switch a.kind {
+	case .Chat:
+		mini_chat(dl, app, th, sm, ai, vp, body)
+	case .Terminal:
+		ts := app_term_for_agent(app, ai)
+		if ts == nil do return
+		gv := body
+		m := term_compute_viewport_metrics(gv)
+		sc := term_render_screen(ts)
+		if m.cols != sc.cols || m.rows != sc.rows {
+			gv.w = f32(sc.cols) * m.cell_w + 28.5
+			gv.h = f32(sc.rows) * m.cell_h + 20.5
+		}
+		old := clip_push(dl, body)
+		g_term_draw_keep_size = true
+		_ = draw_terminal_pane(dl, ts, gv, false, th, app.elapsed_sec)
+		g_term_draw_keep_size = false
+		dl.clip = old
+	case .Note, .Browser, .Diff:
+	}
+}
+
+// One message as the session draws it (main.odin's chat loop, with the same helpers), without its
+// hover controls. `dl` nil measures. Returns the height.
+@(private = "file")
+mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, inset, y: f32, sm: Size_Metrics, th: ^Theme, loc: Locale) -> f32 {
+	m := &live.messages[mi]
+	streaming := live.running && mi == len(live.messages) - 1
+	if m.from_user {
+		max_bw := user_bubble_max_w(col_w)
+		att_h, bh, lh, used_w := chat_user_block_h(m, col_w, sm.body_pt)
+		if dl != nil && bh > 0 {
+			bw := min(max_bw, max(used_w + 28.0, 56.0))
+			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
+			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
+			old := clip_push(dl, br)
+			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
+			dl.clip = old
+		}
+		return att_h + bh + USER_TURN_GAP
+	}
+	rx, rw := col_x + inset, col_w - inset
+	head := reply_head_kind(live.messages[:], mi, live.model_id)
+	spec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
+	cy := y
+	if dl != nil {
+		cy = draw_reply_head(dl, head, cy, col_x, col_w, spec.label, loc, th)
+		if head != .Continue do draw_reply_logo(dl, spec, 0, rx, head == .Named ? cy - REPLY_NAME_H : cy, false, 0, th, true)
+	} else {
+		cy += reply_head_h(head)
+	}
+	cy += reply_content_pad(m, len(m.steps) > 0)
+	if len(m.steps) > 0 {
+		sh, _ := measure_ff_thinking_steps_live(false, len(m.steps))
+		if dl != nil do _, _, _ = draw_ff_thinking_steps_live(dl, Rect{rx, cy, rw, sh}, m.worked_secs, m.steps[:], streaming, false, 0, 0, th, g_app.size_tier, -1e6, -1e6, true, "", "", head == .Continue)
+		cy += sh + 10.0
+	}
+	if len(m.text) > 0 && m.text != STEERED_TEXT {
+		cy += words_layout_or_draw_metal(dl, m.text, streaming, rx, cy, rw, sm, th, false, "", "", -1e6, -1e6, true) + 8.0
+	}
+	cy += reply_meta_h(streaming)
+	return cy - y
+}
+
+@(private = "file")
+g_mini_field: Text_Field // always empty: a miniature's composer has nothing typed
+
+// A chat as its session shows it: the column, the end of the conversation, the composer.
+@(private = "file")
+mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp, body: Rect) {
+	col_x, col_w, inset := chat_column_rect(vp, false)
+	live := app_store_thread_for_agent(app, ai)
+	field := &g_mini_field
+	comp_h := composer_desired_height(field, col_w, false, 0)
+	comp := Rect{col_x, vp.y + vp.h - comp_h - 18.0, col_w, comp_h}
+	spec := model_spec_by_id(live != nil ? live.model_id : "")
+	ime: [4]f32
+	// Drawn focused, as the session's own composer is once you are in it; no caret.
+	voice_hit: Composer_Voice_Hit
+	caret_was := g_caret_hidden
+	g_caret_hidden = true
+	_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec), spec.logo_id, live != nil && live.running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit)
+	g_caret_hidden = caret_was
+	// The footer notes where its controls are, for clicks; a miniature's aren't clickable.
+	chip_r, chip_x_r, ctrl_r := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r
+	composer_footer_draw(dl, app, mode_r, comp, live, false, spec.provider, th, -1e6, -1e6, true)
+	g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r = chip_r, chip_x_r, ctrl_r
+	if live == nil do return
+	area := Rect{body.x, body.y, body.w, max(0, comp.y - 12 - body.y)}
+	old := clip_push(dl, area)
+	defer dl.clip = old
+	// From the newest message up until the view is full: the session opens at the end of its chat.
+	n := len(live.messages)
+	from := chat_from(live)
+	total: f32 = 0
+	first := n
+	for mi := n - 1; mi >= from && total < area.h; mi -= 1 {
+		if reply_steered_away(&live.messages[mi], false, live.id, mi) do continue
+		total += mini_msg(nil, live, mi, col_x, col_w, inset, 0, sm, th, app.locale)
+		first = mi
+	}
+	if first == n do return
+	top := area.y + 18.0
+	cy := total + 18.0 <= area.h ? top : area.y + area.h - total // short chats start at the top, as the session draws them
+	for mi in first ..< n {
+		if reply_steered_away(&live.messages[mi], false, live.id, mi) do continue
+		cy += mini_msg(dl, live, mi, col_x, col_w, inset, cy, sm, th, app.locale)
+	}
+}
+
+// ── Remembered view and places (layout.json) ─────────────────────────────────
+
+canvas_saved_sig :: proc() -> u64 {
+	c := &g_canvas
+	h := c.spots_rev * 0x9e3779b97f4a7c15
+	if !c.has_saved do return h
+	return h ~ (u64(transmute(u32)c.saved.x) ~ u64(transmute(u32)c.saved.y) << 21 ~ u64(transmute(u32)c.saved.z) << 42 | 1)
+}
+
+canvas_set_saved :: proc(x, y, z: f32) {
+	if !(z > 0 && z < 1) || math.is_nan(x) || math.is_nan(y) || math.is_inf(x) || math.is_inf(y) do return
+	g_canvas.saved = Canvas_Cam{clamp(x, -1e4, 1e4), clamp(y, -1e4, 1e4), clamp(z, CANVAS_Z_MIN_ABS, CANVAS_Z_LAND)}
+	g_canvas.has_saved = true
+}
+
+// `,"canvas":{...}` for layout.json: the overview last left, and every tile's place (tile units) for
+// sessions that still exist. Nothing when there is nothing to remember.
+canvas_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
+	c := &g_canvas
+	if !c.has_saved && len(c.spots) == 0 do return
+	strings.write_string(sb, `,"canvas":{`)
+	sep := ""
+	if c.has_saved {
+		fmt.sbprintf(sb, `"x":%.4f,"y":%.4f,"z":%.4f`, c.saved.x, c.saved.y, c.saved.z)
+		sep = ","
+	}
+	wrote := false
+	for &s in c.spots {
+		id := string(s.id[:s.n])
+		if find_agent_idx_by_id(app, id) < 0 do continue
+		if !wrote {
+			fmt.sbprintf(sb, `%s"tiles":[`, sep)
+		} else {
+			strings.write_byte(sb, ',')
+		}
+		wrote = true
+		strings.write_byte(sb, '[')
+		json_write_str(sb, id)
+		fmt.sbprintf(sb, ",%.6f,%.6f]", s.x, s.y)
+	}
+	if wrote do strings.write_byte(sb, ']')
+	strings.write_byte(sb, '}')
+}
+
+canvas_read_json :: proc(co: json.Object) {
+	canvas_set_saved(json_obj_f32(co, "x", 0), json_obj_f32(co, "y", 0), json_obj_f32(co, "z", 0))
+	tiles, ok := co["tiles"].(json.Array)
+	if !ok do return
+	for v in tiles {
+		row, is_row := v.(json.Array)
+		if !is_row || len(row) != 3 do continue
+		id, is_s := row[0].(json.String)
+		if !is_s do continue
+		x, y: f64
+		#partial switch n in row[1] {
+		case json.Float:   x = f64(n)
+		case json.Integer: x = f64(n)
+		case:              continue
+		}
+		#partial switch n in row[2] {
+		case json.Float:   y = f64(n)
+		case json.Integer: y = f64(n)
+		case:              continue
+		}
+		if math.is_nan(x) || math.is_nan(y) || abs(x) > 1e4 || abs(y) > 1e4 do continue
+		canvas_spot_set(string(id), f32(x), f32(y))
+	}
+}
+
+// ── Glue for app_frame ───────────────────────────────────────────────────────
+
+// The sheet, and the window beside the sidebar that the plane fills.
+canvas_frame_make :: proc(sheet, sidebar_r: Rect, width, height, hdr_h, hdr_cy, bc_x: f32, toggle := Rect{}) -> Canvas_Frame {
+	x0, x1 := f32(0), width
+	if sidebar_r.w > 1 {
+		if sidebar_r.x < sheet.x {
+			x0 = sidebar_r.x + sidebar_r.w
+		} else {
+			x1 = sidebar_r.x
+		}
+	}
+	return Canvas_Frame{vp = sheet, area = Rect{x0, 0, max(0, x1 - x0), height}, hdr_h = hdr_h, hdr_cy = hdr_cy - sheet.y, bc_x = bc_x - sheet.x, tog_x = toggle.x - sheet.x, tog_y = toggle.y - sheet.y}
+}
+
+// While the canvas is open, whether the session you are in shows (its tile is in view).
+canvas_live_visible :: proc(app: ^App_State) -> bool {
+	c := &g_canvas
+	t := canvas_tile_of(app.active_agent)
+	if t < 0 do return false
+	return tile_visible(canvas_rect_w2s(c.cam, c.fr.vp, c.tiles[t].r), c.fr.area)
+}
+
+// The session drawn small: no caret blinking and nothing under a pointer that isn't on it.
+canvas_live_is_small :: proc() -> bool {
+	return g_canvas.open && g_canvas.cam.z < 0.999
+}
+
+@(private = "file")
+g_canvas_pending: Maybe(Canvas_Key)
+
+// A key or palette command; applied after the frame's events, when the palette has closed.
+canvas_request :: proc(k: Canvas_Key) {g_canvas_pending = k}
+
+canvas_apply_pending :: proc(app: ^App_State, fr: Canvas_Frame) {
+	k, ok := g_canvas_pending.?
+	if !ok do return
+	g_canvas_pending = nil
+	canvas_key(app, k, fr)
+}
+
+// The tile under a screen point, or -1 (bench, tests).
+canvas_hit :: proc(sx, sy: f32) -> int {return g_canvas.open ? tile_at(sx, sy) : -1}

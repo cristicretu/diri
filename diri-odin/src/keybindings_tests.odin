@@ -26,6 +26,13 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 		}
 	}
 	if !cmd_held do return .None, false
+	if m & MOD_ALT != 0 && m & MOD_CTRL == 0 { // canvas.odin, added after the table: ⌥ moved off text zoom
+		#partial switch ev.key {
+		case .Equal: return .Canvas_In, false
+		case .Minus: return .Canvas_Out, false
+		case .Num_0: return .Canvas_All, false
+		}
+	}
 	#partial switch ev.key {
 	case .Equal:     return .Zoom_In, false
 	case .Minus:     return .Zoom_Out, false

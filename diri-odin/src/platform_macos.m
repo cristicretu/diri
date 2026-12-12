@@ -1992,6 +1992,36 @@ static NSPoint g_middle_down;
     [self requestInputFrame];
 }
 
+// Trackpad pinch (canvas.odin). Deltas between frames add up as factors; phase bits are OR-ed so a
+// pinch that begins and ends between two frames is still seen whole.
+- (void)magnifyWithEvent:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    int32_t phase = 0;
+    if (e.phase & NSEventPhaseBegan) phase |= 1;
+    if (e.phase & NSEventPhaseChanged) phase |= 2;
+    if (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) phase |= 4;
+    float m = (float)e.magnification;
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_MAGNIFY && !(_events[_ev_count - 1].key & 4)) {
+        DiriEvent *last = &_events[_ev_count - 1];
+        last->dx = (1.0f + last->dx) * (1.0f + m) - 1.0f;
+        last->key |= phase;
+        last->x = (float)p.x;
+        last->y = (float)p.y;
+    } else {
+        DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .dx = m, .key = phase, .mods = translate_mods(e.modifierFlags) };
+        [self pushEvent:ev];
+    }
+    [self requestInputFrame];
+}
+
+// Two-finger double tap: in and out of the canvas.
+- (void)smartMagnifyWithEvent:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .key = 8, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self requestInputFrame];
+}
+
 // YES when keyboard focus is inside a native subview (a WKWebView browser pane).
 - (BOOL)webHasFocus {
     NSResponder *fr = self.window.firstResponder;

@@ -56,6 +56,9 @@ Key_Cmd :: enum u8 {
 	Zoom_In,
 	Zoom_Out,
 	Zoom_Reset,
+	Canvas_Out,
+	Canvas_In,
+	Canvas_All,
 	Settings_Open,
 	Settings_Keyboard,
 }
@@ -95,6 +98,9 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Zoom_In           = "view.zoomIn",
 	.Zoom_Out          = "view.zoomOut",
 	.Zoom_Reset        = "view.zoomReset",
+	.Canvas_Out        = "canvas.zoomOut",
+	.Canvas_In         = "canvas.zoomIn",
+	.Canvas_All        = "canvas.showAll",
 	.Settings_Open     = "settings.open",
 	.Settings_Keyboard = "settings.keyboard",
 }
@@ -430,6 +436,9 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Zoom_In, "cmd+=", MOD_ANY, "", false},
 	{.Zoom_Out, "cmd+-", MOD_ANY, "", false},
 	{.Zoom_Reset, "cmd+0", MOD_ANY, "", false},
+	{.Canvas_Out, "cmd+alt+-", MOD_SHIFT, "", false}, // canvas.odin
+	{.Canvas_In, "cmd+alt+=", MOD_SHIFT, "", false},
+	{.Canvas_All, "cmd+alt+0", MOD_SHIFT, "", false},
 	{.Settings_Open, "cmd+,", MOD_ANY, "", false},
 	{.Settings_Keyboard, "cmd+/", MOD_ANY, "", false},
 }
