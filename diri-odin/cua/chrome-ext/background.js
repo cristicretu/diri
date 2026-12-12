@@ -1782,20 +1782,31 @@ function pageStep(step, sel) {
         : ((step.to_role || step.to_name) ? findSemantic(step.to_role, step.to_name, 0, true) : null);
       const sr = (fHit && fHit.el) ? fHit.el.getBoundingClientRect() : (e ? e.getBoundingClientRect() : null);
       const dr = (tHit && tHit.el) ? tHit.el.getBoundingClientRect() : null;
-      const x0 = sr ? sr.left + sr.width / 2 : (step.x0 ?? 0.3) * vw;
-      const y0 = sr ? sr.top + sr.height / 2 : (step.y0 ?? 0.5) * vh;
-      const x1 = dr ? dr.left + dr.width / 2 : (step.x1 ?? 0.7) * vw;
-      const y1 = dr ? dr.top + dr.height / 2 : (step.y1 ?? 0.5) * vh;
+      const edge = String(step.from_edge || step.edge || 'center').trim().toLowerCase();
+      let x0 = (step.x0 ?? 0.3) * vw, y0 = (step.y0 ?? 0.5) * vh;
+      if (sr) {
+        const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25);
+        x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2;
+        if (edge === 'top') y0 = sr.top + iy;
+        else if (edge === 'bottom') y0 = sr.bottom - iy;
+        else if (edge === 'left') x0 = sr.left + ix;
+        else if (edge === 'right') x0 = sr.right - ix;
+      }
+      const hasDelta = (typeof step.dx === 'number' || typeof step.dy === 'number');
+      let x1 = dr ? dr.left + dr.width / 2 : (hasDelta ? x0 + (step.dx || 0) : (step.x1 ?? 0.7) * vw);
+      let y1 = dr ? dr.top + dr.height / 2 : (hasDelta ? y0 + (step.dy || 0) : (step.y1 ?? 0.5) * vh);
       const src = (fHit && fHit.el) || e || doc.elementFromPoint(x0, y0) || doc.body;
       const dst = (tHit && tHit.el) || doc.elementFromPoint(x1, y1) || doc.body;
+      const [, dmods] = parseMods('Enter', step.mods || 0);
+      const mf = { shiftKey: !!(dmods & 1), ctrlKey: !!(dmods & 2), altKey: !!(dmods & 4), metaKey: !!(dmods & 8) };
       const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined;
-      const p0 = { clientX: x0, clientY: y0, button: 0, buttons: 1, view: win };
-      const p1 = { clientX: x1, clientY: y1, button: 0, buttons: 0, view: win };
+      const p0 = Object.assign({ clientX: x0, clientY: y0, button: 0, buttons: 1, view: win }, mf);
+      const p1 = Object.assign({ clientX: x1, clientY: y1, button: 0, buttons: 0, view: win }, mf);
       fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent);
       if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
       for (let i = 1; i <= 5; i++) {
         const f = i / 5;
-        const pm = { clientX: x0 + (x1 - x0) * f, clientY: y0 + (y1 - y0) * f, buttons: 1, view: win };
+        const pm = Object.assign({ clientX: x0 + (x1 - x0) * f, clientY: y0 + (y1 - y0) * f, buttons: 1, view: win }, mf);
         const over = doc.elementFromPoint(pm.clientX, pm.clientY) || dst;
         fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent);
         if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
@@ -2429,12 +2440,103 @@ async function doStep(tab, msg, step, trusted, batchState) {
     }
   } else if (step.op === "drag" && frameId === 0) {
     const prevCur = tabCursors.get(tabId) || null;
-    const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, "")}"]` : "";
+    const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, "")}"]` : (sel || "");
     const tSel = step.to_ref ? `[data-diri-ref="${String(step.to_ref).replace(/^@/, "")}"]` : "";
-    const a0 = await runSafe(tabId, pageCursor, [fSel, step.x0 ?? 0.3, step.y0 ?? 0.5, msg.tint || "", msg.who || "", false, "grab", step.from_role || "", step.from_name || "", 0, prevCur]);
-    const a1 = await runSafe(tabId, pageCursor, [tSel, step.x1 ?? 0.7, step.y1 ?? 0.5, msg.tint || "", msg.who || "", false, "grab", step.to_role || "", step.to_name || "", 0, a0 || prevCur]);
+    const geom = await run(tabId, (fS, fRole, fName, fEdge, tS, tRole, tName, rx0, ry0, rx1, ry1, hasDelta, dx, dy) => {
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const shown = (el) => {
+        if (!el) return false;
+        if (el.checkVisibility) { try { return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }); } catch {} }
+        const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0;
+      };
+      const findDeep = (root, q) => {
+        if (!root || !q) return null;
+        const h = root.querySelector && root.querySelector(q);
+        if (h) return h;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+        }
+        return null;
+      };
+      const findByLabel = (role, name) => {
+        const nl = clean(name), rl = clean(role);
+        if (!nl && !rl) return null;
+        const all = [...document.querySelectorAll('a[href],button,input,textarea,select,[role],[tabindex],[draggable="true"],[data-event-id],[data-slot],[class*="event" i]')].filter(shown);
+        let best = null, bestSc = -1;
+        for (const el of all) {
+          const er = clean(el.getAttribute('role') || el.tagName);
+          if (rl && !er.includes(rl)) continue;
+          const lbl = clean(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent);
+          if (nl && !lbl.includes(nl)) continue;
+          let sc = 0;
+          if (nl) sc = (lbl === nl) ? 100 : (lbl.startsWith(nl) ? 60 : 25);
+          const rc = el.getBoundingClientRect();
+          sc -= Math.min(20, Math.log10(Math.max(1, rc.width * rc.height)));
+          if (sc > bestSc) { bestSc = sc; best = el; }
+        }
+        return best;
+      };
+      const se = fS ? findDeep(document, fS) : findByLabel(fRole, fName);
+      const de = tS ? findDeep(document, tS) : findByLabel(tRole, tName);
+      if (se && se.scrollIntoView) se.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const sr = se ? se.getBoundingClientRect() : null;
+      const dr = de ? de.getBoundingClientRect() : null;
+      let x0 = rx0 * vw, y0 = ry0 * vh;
+      if (sr) {
+        const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25);
+        x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2;
+        if (fEdge === 'top') y0 = sr.top + iy;
+        else if (fEdge === 'bottom') y0 = sr.bottom - iy;
+        else if (fEdge === 'left') x0 = sr.left + ix;
+        else if (fEdge === 'right') x0 = sr.right - ix;
+      }
+      let x1 = rx1 * vw, y1 = ry1 * vh;
+      if (dr) { x1 = dr.left + dr.width / 2; y1 = dr.top + dr.height / 2; }
+      else if (hasDelta) { x1 = x0 + dx; y1 = y0 + dy; }
+      const hit = se || document.elementFromPoint(x0, y0);
+      const draggable = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true')));
+      return { x0, y0, x1, y1, vw, vh, draggable, foundSrc: !!(fS || fRole || fName) ? !!se : true, foundDst: !!(tS || tRole || tName) ? !!de : true };
+    }, [
+      fSel, step.from_role || step.role || "", step.from_name || step.name || "",
+      String(step.from_edge || step.edge || "center").trim().toLowerCase(),
+      tSel, step.to_role || "", step.to_name || "",
+      step.x0 ?? 0.3, step.y0 ?? 0.5, step.x1 ?? 0.7, step.y1 ?? 0.5,
+      typeof step.dx === "number" || typeof step.dy === "number", step.dx || 0, step.dy || 0,
+    ]).catch(() => null);
+    if (geom && !geom.foundSrc) return `drag source not found: ${step.from_ref || step.from_name || step.name || ""}`;
+    if (geom && !geom.foundDst) return `drag target not found: ${step.to_ref || step.to_name || ""}`;
+    const gx0 = geom ? geom.x0 : (step.x0 ?? 0.3) * 1280;
+    const gy0 = geom ? geom.y0 : (step.y0 ?? 0.5) * 800;
+    const gx1 = geom ? geom.x1 : (step.x1 ?? 0.7) * 1280;
+    const gy1 = geom ? geom.y1 : (step.y1 ?? 0.5) * 800;
+    const gvw = Math.max((geom && geom.vw) || 1280, 1);
+    const gvh = Math.max((geom && geom.vh) || 800, 1);
+    const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
+    const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
     if (a1 && typeof a1.x === "number") {
-      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / Math.max(a1.vw || 1280, 1), ny: a1.y / Math.max(a1.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+    }
+    // Deliver real CDP mouse drag for trusted drags OR any non-HTML5-draggable surface (calendars, time-grids,
+    // resize handles, canvases, sliders, dnd-kit) so isTrusted, setPointerCapture, and modifiers work natively!
+    if (trusted || !(geom && geom.draggable)) {
+      const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
+      const cdpMods = (dmods & 1 ? 8 : 0) | (dmods & 2 ? 2 : 0) | (dmods & 4 ? 1 : 0) | (dmods & 8 ? 4 : 0);
+      await attach(tabId);
+      await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0, y: gy0, modifiers: cdpMods });
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: gx0, y: gy0, button: "left", buttons: 1, clickCount: 1, modifiers: cdpMods });
+      const steps = 10;
+      const stepMs = Math.max(4, Math.min(25, Math.floor((step.duration_ms || 180) / steps)));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const e = t * t * t * (10 + t * (-15 + 6 * t));
+        await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0 + (gx1 - gx0) * e, y: gy0 + (gy1 - gy0) * e, buttons: 1, modifiers: cdpMods });
+        await sleep(stepMs);
+      }
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: gx1, y: gy1, button: "left", clickCount: 1, modifiers: cdpMods });
+      await sleep(25);
+      return "";
     }
   }
   // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
