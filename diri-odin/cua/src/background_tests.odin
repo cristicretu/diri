@@ -165,7 +165,9 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	testing.expect_value(t, num(o, "count_before"), 0) // idle: no window
 	testing.expect_value(t, num(o, "count_during"), 1)
 	testing.expect_value(t, num(o, "count_second"), 1) // one lane, one window
-	testing.expect_value(t, num(o, "count_after"), 0) // hidden and closed after the last action
+	testing.expect_value(t, num(o, "count_fading"), 1) // the cursor and edge light fade out first
+	testing.expect_value(t, num(o, "count_after"), 0) // then the panel closes
+	testing.expect(t, !o["rim_gpu_after"].(json.Boolean), "the edge light's GPU state must be dropped with the last lane")
 	testing.expect_value(t, num(o, "front_during"), num(o, "front_before"))
 	testing.expect_value(t, num(o, "front_after"), num(o, "front_before"))
 
@@ -175,6 +177,7 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	want_false := []string{"key", "can_key", "can_main", "in_cycle", "app_active"}
 	for k in want_false do testing.expectf(t, !lane[k].(json.Boolean), "lane.%s must be false: %s", k, out)
 	testing.expect_value(t, num(lane, "policy"), 1) // Accessory: no Dock icon, not in Cmd-Tab
+	testing.expectf(t, lane["rim"].(json.Boolean), "a driven window gets the edge light: %s", out)
 	testing.expect(t, !o["lane_after"].(json.Object)["exists"].(json.Boolean))
 }
 
@@ -237,6 +240,30 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 		fi, ferr := os.stat(p, context.temp_allocator)
 		testing.expectf(t, ferr == nil && fi.size > 1000, "%s must be a real PNG", p)
 	}
+}
+
+@(test)
+test_rim_png_renders :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("/tmp/diri-cua-rim-%d", posix.getpid())
+	_ = os.make_directory_all(dir)
+	defer _ = os.remove_all(dir)
+	for c in ([4]struct{name: string, scene: i32, rim: bool}{{"a", 0, false}, {"b", 0, true}, {"c", 1, false}, {"d", 1, true}}) {
+		p := fmt.tprintf("%s/%s.png", dir, c.name)
+		ok := cua_hal_rim_render_png(strings.clone_to_cstring(p, context.temp_allocator), c.scene, true, c.rim, 2, 1, 1, 1)
+		if !ok {
+			testing.expect(t, !cua_hal_gui_session_available(), "rim render needs Metal") // CI without a GPU
+			return
+		}
+		fi, ferr := os.stat(p, context.temp_allocator)
+		testing.expectf(t, ferr == nil && fi.size > 1000, "%s must be a real PNG", p)
+	}
+	// The light is drawn: the PNG with it differs from the one without.
+	a, _ := os.read_entire_file(fmt.tprintf("%s/a.png", dir), context.temp_allocator)
+	b, _ := os.read_entire_file(fmt.tprintf("%s/b.png", dir), context.temp_allocator)
+	testing.expect(t, len(a) > 0 && string(a) != string(b))
+	testing.expect(t, !cua_hal_rim_gpu_alive(), "offscreen renders must not keep GPU state")
+	ms := cua_hal_rim_gpu_ms(3456, 2234, 30)
+	testing.expectf(t, ms >= 0 && ms < 2.0, "edge light GPU %.3f ms per full-screen Retina frame", ms)
 }
 
 // ── Fixture app: open in the background, act without activating ────────────

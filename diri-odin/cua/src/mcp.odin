@@ -727,6 +727,7 @@ mcp_dispatch_tool :: proc(
 			if err != "" do return strings.clone(err, allocator), true
 			return fmt.aprintf(`{{"ok":true,"slot":%d,"surface":"%s","agent":"%s","rgba":%d}}`, s.slot, s.surface_id, s.agent_id, s.rgba, allocator = allocator), false
 		case "release":
+			if ext_is_surface(surface) do ext_release(surface)
 			ok := session_release(ctx.sm, surface, agent)
 			return fmt.aprintf(`{{"ok":%s,"surface":"%s"}}`, ok ? "true" : "false", surface, allocator = allocator), false
 		case "spawn_tab":
