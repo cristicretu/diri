@@ -7,14 +7,14 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Install Diri · Diri docs</title>
-  <meta name="description" content="Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.">
+  <meta name="description" content="Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/docs/install/">
   <link rel="alternate" type="text/markdown" href="/docs/install.md">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Install Diri">
-  <meta property="og:description" content="Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.">
+  <meta property="og:description" content="Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.">
   <meta property="og:url" content="https://diri.sh/docs/install/">
   <meta property="og:image" content="https://diri.sh/og/docs-install.jpg">
   <meta property="og:image:width" content="1200">
@@ -27,7 +27,7 @@
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
   <script src="/docs.js" defer blocking="render"></script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Install Diri","description":"Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.","url":"https://diri.sh/docs/install/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Install Diri","description":"Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.","url":"https://diri.sh/docs/install/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page docs-page">
@@ -36,7 +36,7 @@
     <header class="site-header">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
       <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
-      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
     </header>
     <div class="docs-shell">
       <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Getting started<span class="docs-menu-sep">/</span><strong>Install</strong></button>
@@ -46,18 +46,20 @@
           <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
         </nav>
       <main id="main" class="docs-main" data-raw="/docs/install.md" data-search="/docs/search.json">
-        <header class="docs-heading"><span class="eyebrow">Getting started</span><h1>Install Diri</h1><p>Diri runs on macOS 14 or newer, on Apple silicon and Intel Macs.</p></header>
+        <header class="docs-heading"><span class="eyebrow">Getting started</span><h1>Install Diri</h1><p>Diri runs on macOS 14 or newer (Apple silicon and Intel), Linux on x86_64 or arm64, and Windows on x86_64.</p></header>
         <article class="docs-content">
 <h2 id="install"><a class="anchor" href="#install" aria-hidden="true" tabindex="-1">#</a>Install</h2>
+<p>On a Mac:</p>
 <ol><li>Download the newest 2.x version from the <a href="https://github.com/cristicretu/diri/releases" rel="noopener">releases page</a>.</li><li>Open the download and move <strong>diri</strong> to your Applications folder.</li><li>Open it.</li></ol>
+<p>On Linux, download the AppImage or the Debian package for your machine from the same page. The Linux packages need glibc 2.35 or newer, as on Ubuntu 22.04. On Windows, download the setup file and run it.</p>
 <p>Diri runs agents you already have, such as Claude Code and Codex. Install at least one and sign in to it. <a href="/docs/agents/">Agents</a> lists the ones Diri knows.</p>
-<p>On Linux or Windows, use Diri 1.0. It has its own <a href="/docs/1.0/install/">install page</a>.</p>
 <h2 id="update"><a class="anchor" href="#update" aria-hidden="true" tabindex="-1">#</a>Update</h2>
 <p>Diri checks for updates every few hours and downloads them in the background. When one is ready, <strong>Update ready</strong> appears at the bottom of the sidebar.</p>
 <ul><li><strong>Restart</strong> installs it now. Your sessions keep running while Diri restarts.</li><li><strong>Later</strong> hides the message. The update installs when you quit.</li></ul>
 <p>To check yourself, open Settings, then <strong>About</strong>, and click <strong>Check for updates</strong>. The same page shows your version.</p>
+<p>The Debian package and the Windows ZIP don't update themselves. When a new version is out, <strong>About</strong> shows a button that opens its download page.</p>
 <h2 id="move-from-diri-1-0"><a class="anchor" href="#move-from-diri-1-0" aria-hidden="true" tabindex="-1">#</a>Move from Diri 1.0</h2>
-<p>On a Mac with Apple silicon, Diri 1.0 updates itself to 2.0. It has to be on version 0.12 or newer first, so install any update it offers.</p>
+<p>On a Mac, Diri 1.0 updates itself to 2.0. It has to be on version 0.12 or newer first, so install any update it offers.</p>
 <p>Agents that are running in 1.0 keep running through the update. They appear as terminals in the sidebar. When one ends, it continues in a new terminal.</p>
 <aside class="callout note"><strong>Note</strong><p>An agent that was running during the update can't use Diri's own tools until you restart it.</p></aside>
 <h3 id="what-comes-with-you"><a class="anchor" href="#what-comes-with-you" aria-hidden="true" tabindex="-1">#</a>What comes with you</h3>
@@ -71,6 +73,8 @@
 <ol><li>Quit Diri.</li><li>In Applications, rename <code>diri.app</code> to something else.</li><li>Rename <code>diri.app.diri-previous</code> to <code>diri.app</code> and open it.</li><li>Turn your schedules on again.</li></ol>
 <p>Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off <strong>Update automatically</strong> in its settings.</p>
 <p>After the first week, download 1.0 from the releases page and replace the app.</p>
+<h3 id="on-linux"><a class="anchor" href="#on-linux" aria-hidden="true" tabindex="-1">#</a>On Linux</h3>
+<p>Install the 2.0 package over 1.0. Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are.</p>
 <h2 id="remove-diri"><a class="anchor" href="#remove-diri" aria-hidden="true" tabindex="-1">#</a>Remove Diri</h2>
 <ol><li>Close the sessions you don't need. Agents keep running after you quit the app, so stop them first.</li><li>Quit Diri and delete <strong>diri</strong> from Applications.</li><li>Restart your Mac, so that nothing of Diri is left running.</li><li>To delete its data too, go to your home folder in Finder, press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd> to show hidden files, and delete <code>.diri-odin</code>.</li></ol>
 <aside class="callout warning"><strong>Warning</strong><p>That folder holds your notes and the worktrees Diri made. Commit and push any work in those worktrees before you delete it.</p></aside>
@@ -86,7 +90,7 @@
     </div>
     <footer class="site-footer">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
-      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
     </footer>
   </div>
   <div class="docs-search-dialog" hidden>

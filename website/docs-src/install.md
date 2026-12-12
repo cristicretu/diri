@@ -1,19 +1,21 @@
 ---
 title: Install Diri
 nav: Install
-description: Install Diri on a Mac, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
-lead: Diri runs on macOS 14 or newer, on Apple silicon and Intel Macs.
+description: Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
+lead: Diri runs on macOS 14 or newer (Apple silicon and Intel), Linux on x86_64 or arm64, and Windows on x86_64.
 ---
 
 ## Install
+
+On a Mac:
 
 1. Download the newest 2.x version from the [releases page](https://github.com/cristicretu/diri/releases).
 2. Open the download and move **diri** to your Applications folder.
 3. Open it.
 
-Diri runs agents you already have, such as Claude Code and Codex. Install at least one and sign in to it. [Agents](/docs/agents/) lists the ones Diri knows.
+On Linux, download the AppImage or the Debian package for your machine from the same page. The Linux packages need glibc 2.35 or newer, as on Ubuntu 22.04. On Windows, download the setup file and run it.
 
-On Linux or Windows, use Diri 1.0. It has its own [install page](/docs/1.0/install/).
+Diri runs agents you already have, such as Claude Code and Codex. Install at least one and sign in to it. [Agents](/docs/agents/) lists the ones Diri knows.
 
 ## Update
 
@@ -24,9 +26,11 @@ Diri checks for updates every few hours and downloads them in the background. Wh
 
 To check yourself, open Settings, then **About**, and click **Check for updates**. The same page shows your version.
 
+The Debian package and the Windows ZIP don't update themselves. When a new version is out, **About** shows a button that opens its download page.
+
 ## Move from Diri 1.0
 
-On a Mac with Apple silicon, Diri 1.0 updates itself to 2.0. It has to be on version 0.12 or newer first, so install any update it offers.
+On a Mac, Diri 1.0 updates itself to 2.0. It has to be on version 0.12 or newer first, so install any update it offers.
 
 Agents that are running in 1.0 keep running through the update. They appear as terminals in the sidebar. When one ends, it continues in a new terminal.
 
@@ -70,6 +74,10 @@ Diri keeps the old app for a week.
 Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off **Update automatically** in its settings.
 
 After the first week, download 1.0 from the releases page and replace the app.
+
+### On Linux
+
+Install the 2.0 package over 1.0. Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are.
 
 ## Remove Diri
 

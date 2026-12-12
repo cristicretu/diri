@@ -6,7 +6,7 @@ import { WORDS, plainArg } from './mcp-words.mjs';
 import { root, site, repo, today, esc, slugify, plain, inline, render, frontmatter, header, footer, ogPath } from './render.mjs';
 
 
-// Two sets: Diri 2.0, and Diri 1.0 for the Macs, Linux and Windows machines that stay on it.
+// Two sets: Diri 2.0, and the archived Diri 1.0 docs.
 // Every page in a set's folder must appear in its nav exactly once.
 const V2 = { source: 'docs-src', base: '/docs/', name: 'Diri docs', nav: [
   { group: 'Getting started', pages: [
@@ -170,7 +170,7 @@ function template({ set, slug, meta, html, toc, group, prev, next, pages }) {
       <main id="main" class="docs-main" data-raw="${raw}" data-search="${set.base}search.json">
         <header class="docs-heading"><span class="eyebrow">${esc(group)}</span><h1>${esc(meta.title)}</h1><p>${inline(meta.lead || meta.description)}</p></header>
         <article class="docs-content">
-${set.old ? `          <p class="docs-version">This is Diri 1.0, for Intel Macs, Linux and Windows. On an Apple silicon Mac, see <a href="${newer}">the 2.0 docs</a>.</p>\n` : ''}${html}
+${set.old ? `          <p class="docs-version">These are the docs for Diri 1.0. For the current version, see <a href="${newer}">the 2.0 docs</a>.</p>\n` : ''}${html}
         </article>
         ${pager}
       </main>
@@ -199,7 +199,7 @@ ${set.old ? `          <p class="docs-version">This is Diri 1.0, for Intel Macs,
 export async function buildDocs() {
   const [now, before] = [await buildSet(V2), await buildSet(V1)];
   return {
-    outputs: new Map([...now.outputs, ...before.outputs]), full: now.full, llms: [...now.llms, `\n## Diri 1.0\n\nFor Intel Macs, Linux and Windows, which stay on 1.0.\n`, ...before.llms.filter(line => line.startsWith('- '))],
+    outputs: new Map([...now.outputs, ...before.outputs]), full: now.full, llms: [...now.llms, `\n## Diri 1.0\n\nDocs for the previous version.\n`, ...before.llms.filter(line => line.startsWith('- '))],
     cards: [...now.cards, before.cards[0]], urls: [...now.urls, ...before.urls],
   };
 }
