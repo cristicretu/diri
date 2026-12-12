@@ -74,7 +74,12 @@ After the first week, download 1.0 from the releases page and replace the app.
 
 ### On Linux
 
-Install the 2.0 package over 1.0. Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are.
+Diri 1.0 on Linux can't update itself, so it won't tell you about 2.0. Install 2.0 yourself:
+
+- Debian package: download it for your machine and run `sudo apt install ./diri_<version>_amd64.deb` (`_arm64.deb` on arm64). It replaces 1.0, and `diri` opens 2.0.
+- AppImage: download the new one and delete the old.
+
+Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are. Agents running in 1.0 keep running until they end, but 2.0 doesn't show them. Their conversations are still in each agent's own history.
 
 ## Remove Diri
 

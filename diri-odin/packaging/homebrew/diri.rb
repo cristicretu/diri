@@ -1,27 +1,30 @@
 cask "diri" do
-  version "0.9.0"
-  sha256 "c99771822ed4b5b685e07395361b5255f72089d9870f3ad060729ea61b48bbf1"
+  version "2.0.1"
+  sha256 "8d4cba4d3b66d55ea168b696f401df1d16ecbb9a27f562137b28dfc83f70bbe3"
 
-  url "https://github.com/cristicretu/diri/releases/download/v#{version}/diri-#{version}-universal.dmg"
+  url "https://github.com/cristicretu/diri/releases/download/odin-v#{version}/diri-#{version}-mac.dmg"
   name "diri"
   desc "Terminal workspace for running coding agents in parallel"
   homepage "https://diri.sh/"
 
   livecheck do
     url :url
-    strategy :github_latest
+    regex(/^odin-v(\d+(?:\.\d+)+)$/i)
   end
 
   auto_updates true
-  depends_on macos: :sequoia
+  depends_on macos: :sonoma
 
   app "diri.app"
 
-  # ~/Library/Application Support/Dirijor is intentionally not zapped: it holds
-  # user-written notes, saved agent account logins and the state of sessions
-  # whose agent processes keep running after the app quits.
+  uninstall launchctl: "com.dirijor.diri.wake"
+
+  # ~/Library/Application Support/Dirijor is intentionally not zapped: it is the
+  # daemon's state (sessions, saved agent logins, notes the user wrote) and is
+  # shared with the legacy Dirijor.app, so it is left out entirely for now.
   zap trash: [
     "~/Library/Application Support/diri",
+    "~/Library/Application Support/Dirijor",
     "~/Library/Caches/com.dirijor.diri",
     "~/Library/Caches/diri",
     "~/Library/HTTPStorages/com.dirijor.diri",

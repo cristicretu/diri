@@ -8,6 +8,9 @@
 //   GET /appcast-v2.json                      -> releases/download/updates/appcast-v2.json
 //   GET /releases/download/<tag>/<diri-*.zip> -> releases/download/<tag>/<file>
 //
+// <tag> is a 1.0 release (vX.Y.Z) or a Diri 2 one (odin-vX.Y.Z): 0.12 is offered Diri 2's zip
+// through appcast-v2.json and fetches it here when GitHub fails, like any other update.
+//
 // Nothing else is served, so this is not an open proxy. The mirror is not
 // trusted by the app: archive URLs in the feed must name github.com, and every
 // archive is checked against the feed's SHA-256 and diri's Developer ID before
@@ -15,7 +18,7 @@
 
 const REPO = "cristicretu/diri";
 const GITHUB = `https://github.com/${REPO}/releases`;
-const ASSET = /^\/releases\/download\/(v\d+\.\d+\.\d+[A-Za-z0-9.-]*)\/(diri-[A-Za-z0-9._-]+\.zip)$/;
+const ASSET = /^\/releases\/download\/((?:odin-)?v\d+\.\d+\.\d+[A-Za-z0-9.-]*)\/(diri-[A-Za-z0-9._-]+\.zip)$/;
 /// The feed changes at every release; a short edge TTL keeps a new release
 /// visible within minutes while absorbing a fleet's 6-hourly checks.
 const FEED_TTL_SECONDS = 120;

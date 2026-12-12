@@ -137,4 +137,23 @@ with tempfile.TemporaryDirectory() as directory:
     ok(*add_beta("2.0.2"))
     assert offered() == ["2.0.2"]
 
+    # The nightly feed gets the newest 1.0 release, so nightly Macs before 0.12 reach 0.12.
+    nightly = root / "nightly-appcast.json"
+    stuck = {"version": "0.10.2-nightly.202610251604", "url": f"{BASE}/nightly/diri-0.10.2-nightly.1-universal.zip", "size": 1}
+    nightly_versions = lambda: [release["version"] for release in json.loads(nightly.read_text())["releases"]]
+    feed(nightly, stuck)
+    feed(first, row("0.11.6"), row("0.12.0"))
+    ok("nightly-bridge", nightly, first)
+    assert nightly_versions() == ["0.12.0", stuck["version"]]
+    ok("nightly-bridge", nightly, first)
+    assert nightly_versions() == ["0.12.0", stuck["version"]]
+    feed(first, row("0.11.6"))
+    feed(nightly, stuck)
+    refused("only 0.12 or later", "nightly-bridge", nightly, first)
+    feed(first, {**row("0.12.0"), "url": f"{BASE}/v0.12.0/diri-0.12.0-arm64.zip"})
+    refused("not a universal 1.0 archive", "nightly-bridge", nightly, first)
+    feed(first, row("0.12.0"))
+    feed(nightly, stuck, {**odin, "everyone": True})
+    refused("does not belong in the nightly feed", "nightly-bridge", nightly, first)
+
 print("appcast regression test passed")

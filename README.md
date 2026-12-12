@@ -17,8 +17,9 @@ the agents and accounts you already have.
 
 ## Install
 
-- **Diri 2.0 beta** (macOS 14 or newer): get the newest "Diri Odin" DMG from [Releases](https://github.com/cristicretu/diri/releases). It installs next to 1.0 and updates itself.
-- **Diri 1.0** (macOS 15 or newer): `brew install --cask diri`, or the [DMG](https://github.com/cristicretu/diri/releases/latest). On Ubuntu, see the [Linux guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md).
+- **Mac** (macOS 14 or newer, Apple silicon or Intel): the DMG from [diri.sh](https://diri.sh), or from the newest `odin-v` release on [Releases](https://github.com/cristicretu/diri/releases). `brew install --cask diri` still installs 1.0, which then updates itself to 2.0.
+- **Linux** (x86_64 or arm64, glibc 2.35 or newer) and **Windows** (x86_64): the AppImage, Debian package or setup file from the same release.
+- **Diri 1.0** on a Mac updates itself to 2.0. On Linux it can't: install the 2.0 Debian package over it (`sudo apt install ./diri_<version>_amd64.deb`) or use the AppImage. See [Move from Diri 1.0](https://diri.sh/docs/install/#move-from-diri-1-0).
 - **iPhone beta** (iOS 17 or newer): [TestFlight](https://testflight.apple.com/join/82BeaW5c)
 
 The pictures and the list below show 2.0. Version 1.0 has [its own docs](https://diri.sh/docs/1.0/).

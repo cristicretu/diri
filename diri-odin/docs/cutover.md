@@ -7,7 +7,10 @@ They can go back, with the sessions they made in Odin.
 It starts as a pilot: 1.0 (0.12) has a third update channel, **Diri 2 beta**, and only people who pick
 it are offered Odin. Offering it to everyone is a separate, later step with its own switch.
 
-Status: built and rehearsed with scratch copies, nothing published.
+Status (2026-12-12): published for everyone. Diri 2.0.1 is release `odin-v2.0.1`, and
+`appcast-v2.json` offers it to every Mac on 1.0 0.12 or later with an `"everyone": true` row. The
+pilot (`odin-v2.0.0`, the Diri 2 beta channel) came first. What each kind of 1.0 install gets now
+is under "Who is moved, and how".
 
 | Script | What it does |
 |---|---|
@@ -15,8 +18,7 @@ Status: built and rehearsed with scratch copies, nothing published.
 | `scripts/rehearse_cutover.sh` | installs them over a copy of 1.0 with 1.0's own updater |
 | `scripts/go_back_e2e.py` | the whole way there, back and there again, with the real programs of both |
 
-The default build is unchanged: `com.diri.odin`, "Diri Odin". Publishing waits for the owner's
-approval and for 1.0's 0.12.
+The default build is unchanged: `com.diri.odin`, "Diri Odin".
 
 ## Decisions
 
@@ -66,8 +68,8 @@ approval and for 1.0's 0.12.
   feed row lists what the zip was built for; 0.12 skips a row without this Mac's CPU. Nobody has run
   Odin on an Intel Mac with this build yet: see "Owner decisions". `DIRI_ARCHS=arm64` keeps Intel Macs
   on 1.0, where Settings tells them the newer release needs Apple silicon.
-- Linux and Windows 1.0 users have no such channel and are unaffected as long as `latest` stays on 1.0
-  (next section).
+- Linux 1.0 has no updater at all and Windows 1.0 was never released, so neither can be moved by a
+  feed (see "Who is moved, and how").
 
 ### Release channels
 
@@ -78,12 +80,13 @@ Both lines publish to `cristicretu/diri`.
 | macOS 1.0 before 0.12; 0.12 only if the second feed is a 404 | `releases/latest/download/appcast.json` | universal 1.0 builds only |
 | macOS 1.0 from 0.12 | `releases/download/updates/appcast-v2.json` | 1.0 rows; Odin rows only for everyone, with `"everyone": true` |
 | macOS 1.0 from 0.12 on the Diri 2 beta channel, besides the row above | `releases/download/updates/appcast-diri2-beta.json` | the pilot's Odin builds, or nothing |
-| Linux 1.0 | `releases/latest/download/linux-release.json` | 1.0 |
-| Windows 1.0 | `releases/latest/download/appcast-windows-*.json` | 1.0 |
-| Website, README, the download mirror's first feed | `releases/latest` | 1.0 |
+| macOS 1.0 on the nightly channel (0.12 also reads `appcast-v2.json` for a newer major) | `releases/download/nightly/appcast.json` | nightlies, and the newest 1.0 release from 0.12 on |
+| Scripts and people choosing a Linux 1.0 package (no app reads it) | `releases/latest/download/linux-release.json` | 1.0 |
+| Nobody: no Windows 1.0 release was published | `releases/latest/download/appcast-windows-*.json` | nothing |
+| The download mirror's first feed | `releases/latest` | 1.0 |
 | Odin itself (Sparkle) | `releases/download/odin-latest/diri-appcast.xml` | Odin 2.x |
 | Odin betas (Sparkle) | `releases/download/odin-latest/odin-appcast.xml` | `com.diri.odin` builds |
-| Homebrew's version check | any tag like `v1.2.3` | see below |
+| Homebrew's version check | tags like `v1.2.3`; after the change, `odin-v1.2.3` | see below |
 
 The rules:
 
@@ -95,18 +98,20 @@ The rules:
    `universal`, which is how the 1.0 line names its own.
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
    there.
-4. Homebrew's `diri` cask takes any `vX.Y.Z` tag for a new 1.0 version, so it stays on 1.0's last
-   release, which then updates itself to Odin. To install Odin directly, the cask needs the change in `packaging/homebrew/README.md`, "When Odin
-   takes over on Apple silicon" (written when Odin was Apple silicon only: with one app for both, the
-   cask needs no split by CPU), with `odin-v` tags.
+4. Homebrew's `diri` cask reads `v<version>` tags (its regex is anchored, so `odin-v` tags never
+   match) and stays on 0.12.0, which then updates itself to Odin. To install Odin directly, the cask
+   needs the change in `packaging/homebrew/README.md`, "Diri 2": `odin-v` tags, the `-mac.dmg`, and
+   macOS 14. One app for both CPUs, so no split by CPU.
 
 `scripts/check_release_channels.py` checks 1 to 4 against GitHub, read only, and
 `package_cutover.sh` runs it before building and on the finished feed. Rule 4 is a warning there,
 because Homebrew merges that change, not us. Run it once more after publishing.
 
-Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or Linux and
-Windows stop finding their feeds. The website's macOS button needs its own link to the Odin
-DMG on the day of the cut-over, and the mirror has to be deployed with `/appcast-v2.json`.
+Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or every Mac
+before 0.12 stops finding its feed. The website and README no longer use `latest`: they list the
+newest `odin-v` release. The update mirror serves `appcast-v2.json` and, from this change, archives of
+`odin-v` tags too, so a 0.12 Mac that can't reach GitHub gets Diri 2 there; it has to be deployed for
+that (`updates-mirror/README.md`). Diri 2's own Sparkle feed has no mirror.
 
 ### First launch as diri
 
@@ -275,10 +280,30 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 
 1. Odin betas, `com.diri.odin`, stay on Odin's own Sparkle feed, side by side with 1.0.
 2. Optional: the Homebrew change, so `brew install` gets Odin directly (rule 4). The update mirror
-   serves only `v` tags' zips, so people who can't reach GitHub get the update from GitHub too.
+   serves `odin-v` tags' zips once deployed with this change; before that, people who can't reach
+   GitHub stay on 1.0.
 3. `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone`, the same checks, then the commands it
    prints. The feed row is last, and taking it out again withdraws the offer.
 4. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
+
+Done on 2026-12-12 up to step 3, with 2.0.1. The pilot's beta feed is withdrawn
+(`appcast-diri2-beta.json` with no rows): 0.12 on that channel reads the stable feed too, so it gets
+2.0.1 from the everyone row, Intel included.
+
+### Who is moved, and how
+
+| 1.0 install | What happens |
+|---|---|
+| macOS 0.12, Stable or Diri 2 beta | `appcast-v2.json` offers 2.0.1 (Apple silicon and Intel). One update. |
+| macOS 0.12, Nightly | the nightly feed, plus `appcast-v2.json` for a newer major: 2.0.1. One update. |
+| macOS 0.4.5 to 0.11.6, Stable | `appcast.json` offers 0.12.0, which then offers 2.0.1. Two updates, each at a quit. |
+| macOS 0.10 to 0.11.6, Nightly | Before 0.12 this channel reads only the nightly feed, whose newest build is 0.10.2-nightly, so they were offered nothing newer. `appcast.py nightly-bridge` adds 0.12.0 to that feed (checked with 0.10.1's and 0.11.6's own feed code); then the row above. `check_release_channels.py` fails while the feed lacks it. |
+| macOS with automatic checks off | only when they check by hand. |
+| macOS, no route to GitHub | 0.12 falls back to the mirror for the feed and the archive; it needs the mirror deployed with `odin-v` archives. Older versions that know the mirror already get 0.12.0 through it. |
+| macOS 0.4.1 and the Swift Dirijor app (0.2 to 0.4.0) | read a feed on the retired password-gated worker. Nothing reaches them; they download by hand. |
+| Homebrew | see rule 4. |
+| Linux, any version | 1.0 has no updater (`updates.rs` builds one only for macOS and Windows; Settings says to use the package) and never reads `linux-release.json`, so no file can move it. The `.deb` is the same package, `diri`: `sudo apt install ./diri_2.0.1_amd64.deb` (or `_arm64`) replaces 1.0. AppImage: download the new one. Diri 2 on Linux does not import 1.0's sessions (`~/.local/state/diri`), settings or notes; the agents' conversations stay in their own history. The only place 1.0 shows anything from GitHub is "Release notes" in What's New, which shows the body of the `latest` release (v0.12.0): editing that body is the one way to tell them in the app. Diri 2 then updates itself (`odin-release.json`, AppImage automatically, `.deb` with a download button). |
+| Windows | no 1.0 release was published (CI artifacts were unsigned and cannot update themselves). Nobody to move. Even a crafted `appcast-windows-*.json` could not work: 1.0 requires an Authenticode signature from its own signer, and Diri 2's installer is unsigned. |
 
 ## Test plan
 
