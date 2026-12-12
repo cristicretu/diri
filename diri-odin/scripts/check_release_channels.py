@@ -5,22 +5,23 @@ Both release lines publish to cristicretu/diri, and 1.0 finds its updates throug
 "latest" release:
 
     releases/latest/download/appcast.json         macOS 1.0 before 0.12, and 0.12 as a fallback
-    releases/latest/download/linux-release.json   Linux 1.0
     releases/download/updates/appcast-v2.json     macOS 1.0 from 0.12, rows list `architectures`
     releases/download/updates/appcast-diri2-beta.json   only the "Diri 2 beta" channel of 0.12
+    releases/download/nightly/appcast.json        macOS 1.0 on the nightly channel
+
+(Linux 1.0 has no updater; linux-release.json on "latest" is read by scripts and people.)
 
 So "latest" stays on the 1.0 line (v0.*, v1.*), appcast.json never names an Odin build, and
-appcast-v2.json names one only when it is marked "everyone". A pilot build is tagged odin-vX.Y.Z,
-which Homebrew and 1.0's update mirror ignore. The release for everyone is tagged vX.Y.Z with
-diri-*.zip (all that the mirror serves); Homebrew reads that tag, so its cask has to ignore v2
-first. That one is a warning, because Homebrew merges it, not us. No Odin file uses a name of the
-1.0 line.
+appcast-v2.json names one only when it is marked "everyone". Every Odin release is tagged
+odin-vX.Y.Z, which Homebrew's 1.0 cask ignores. The nightly feed must offer 0.12 or later, or a Mac
+on the nightly channel before 0.12 never reaches Diri 2, and never a Diri 2 row itself. Homebrew's
+cask is a warning, because Homebrew merges it, not us. No Odin file uses a name of the 1.0 line.
 See docs/cutover.md, "Release channels". Reads only; publishes nothing.
 
 usage: check_release_channels.py [--tag TAG] [--asset NAME ...] [--v2-feed FILE] [--beta-feed FILE]
        check_release_channels.py --self-test
-env:   DIRI_CHANNELS_DIR  read latest.json, appcast.json, appcast-v2.json, appcast-diri2-beta.json and
-                          cask.rb from this folder instead of GitHub (rehearsals and the self-test)
+env:   DIRI_CHANNELS_DIR  read latest.json, appcast.json, appcast-v2.json, appcast-diri2-beta.json,
+                          nightly.json and cask.rb from this folder instead of GitHub (rehearsals and the self-test)
 """
 
 import argparse
@@ -128,6 +129,20 @@ def check_beta_feed(feed, problems, name="appcast-diri2-beta.json"):
             problems.append(f"{name} row {version} must point at odin-v{version}/diri-*.zip")
 
 
+def check_nightly_feed(feed, problems):
+    """Before 0.12 the nightly channel reads only this feed (0.12 also takes Diri 2 from appcast-v2.json)."""
+    rows = (feed or {}).get("releases", [])
+    if not rows:
+        problems.append("the nightly feed is missing or empty: Macs on the nightly channel before 0.12 never reach Diri 2")
+        return
+    for row in rows:
+        if (major(row.get("version")) or 0) >= 2:
+            problems.append(f"the nightly feed offers {row.get('version')}: apps before 0.12 would try to install Diri 2 from it")
+    if not any(re.fullmatch(r"(0\.(1[2-9]|[2-9]\d)|1\.\d+)\.\d+", str(row.get("version"))) for row in rows):
+        problems.append("the nightly feed has no 1.0 release from 0.12 on: Macs on the nightly channel before 0.12 never "
+                        "reach Diri 2 (appcast.py nightly-bridge)")
+
+
 def check_plan(tag, assets, problems):
     if tag:
         # Never v2.x.y: Homebrew's cask reads any vX.Y.Z tag as a new 1.0 version (docs/cutover.md, rule 2).
@@ -162,6 +177,7 @@ def run(tag, assets, planned, planned_beta=None):
         check_beta_feed(beta, problems)
     if planned_beta:
         check_beta_feed(json.load(open(planned_beta, encoding="utf-8")), problems)
+    check_nightly_feed(fetch("nightly.json", f"https://github.com/{REPO}/releases/download/nightly/appcast.json"), problems)
     check_plan(tag, assets, problems)
     return problems
 
@@ -178,7 +194,8 @@ def self_test():
     assets = [{"name": name} for name in NEEDED_IN_LATEST]
     good = {"latest.json": {"tag_name": "v0.12.0", "assets": assets},
             "appcast.json": {"releases": [old]},
-            "appcast-v2.json": {"releases": [odin, old]}}
+            "appcast-v2.json": {"releases": [odin, old]},
+            "nightly.json": {"releases": [old, {**old, "version": "0.10.2-nightly.1"}]}}
     cases = [
         ("the pilot", beta(pilot), "odin-v2.0.0", ["diri-2.0.0-mac.zip"], 0),
         ("the pilot withdrawn", beta(), None, [], 0),
@@ -195,6 +212,9 @@ def self_test():
         ("Odin with no architectures", {"appcast-v2.json": {"releases": [{**odin, "architectures": None}, old]}}, None, [], 1),
         ("a tag of the 1.0 line", {}, "v1.9.0", [], 1),
         ("a 1.0 file name", {}, "odin-v2.0.0", ["diri-2.0.0-universal.dmg"], 1),
+        ("nightly feed stops before 0.12", {"nightly.json": {"releases": [{**old, "version": "0.10.2-nightly.1"}]}}, None, [], 1),
+        ("Diri 2 in the nightly feed", {"nightly.json": {"releases": [odin, old]}}, None, [], 1),
+        ("no nightly feed", {"nightly.json": None}, None, [], 1),
     ]
     failed = 0
     for title, change, tag, files, expected in cases:
@@ -209,7 +229,9 @@ def self_test():
         print(("ok    " if ok else "FAIL  ") + title + ("" if ok else f": {problems}"))
     today = r'url "#{version}/diri-#{version}-universal.dmg" livecheck do regex(/^v?(\d+(?:\.\d+)+)$/i) end'
     split = r"on_arm do regex(/^v([2-9]\d*(?:\.\d+)+)$/i) end on_intel do regex(/^v([01](?:\.\d+)+)$/i) end"
-    for title, text, expected in (("today's cask takes v2 tags", today, True), ("the split cask does not", split, False)):
+    diri2 = r'url "odin-v#{version}/diri-#{version}-mac.dmg" livecheck do regex(/^odin-v(\d+(?:\.\d+)+)$/i) end'
+    for title, text, expected in (("today's cask takes v2 tags", today, True), ("the split cask does not", split, False),
+                                  ("the Diri 2 cask does not", diri2, False)):
         ok = cask_takes_odin(text) == expected
         failed += not ok
         print(("ok    " if ok else "FAIL  ") + title)

@@ -74,7 +74,9 @@
 <p>Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off <strong>Update automatically</strong> in its settings.</p>
 <p>After the first week, download 1.0 from the releases page and replace the app.</p>
 <h3 id="on-linux"><a class="anchor" href="#on-linux" aria-hidden="true" tabindex="-1">#</a>On Linux</h3>
-<p>Install the 2.0 package over 1.0. Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are.</p>
+<p>Diri 1.0 on Linux can't update itself, so it won't tell you about 2.0. Install 2.0 yourself:</p>
+<ul><li>Debian package: download it for your machine and run <code>sudo apt install ./diri_&lt;version&gt;_amd64.deb</code> (<code>_arm64.deb</code> on arm64). It replaces 1.0, and <code>diri</code> opens 2.0.</li><li>AppImage: download the new one and delete the old.</li></ul>
+<p>Diri 2.0 doesn't bring over 1.0's sessions, settings or schedules on Linux, and 1.0's files stay where they are. Agents running in 1.0 keep running until they end, but 2.0 doesn't show them. Their conversations are still in each agent's own history.</p>
 <h2 id="remove-diri"><a class="anchor" href="#remove-diri" aria-hidden="true" tabindex="-1">#</a>Remove Diri</h2>
 <ol><li>Close the sessions you don't need. Agents keep running after you quit the app, so stop them first.</li><li>Quit Diri and delete <strong>diri</strong> from Applications.</li><li>Restart your Mac, so that nothing of Diri is left running.</li><li>To delete its data too, go to your home folder in Finder, press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd> to show hidden files, and delete <code>.diri-odin</code>.</li></ol>
 <aside class="callout warning"><strong>Warning</strong><p>That folder holds your notes and the worktrees Diri made. Commit and push any work in those worktrees before you delete it.</p></aside>

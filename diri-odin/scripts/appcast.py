@@ -18,6 +18,12 @@ appcast.py add-beta appcast-diri2-beta.json --version 2.Y.Z --zip FILE --url URL
     to nobody else. Creates the feed if it does not exist.
 appcast.py withdraw-beta appcast-diri2-beta.json [--version 2.Y.Z]
     Stops offering that build, or all of them.
+appcast.py nightly-bridge nightly-appcast.json appcast.json
+    Adds the newest release of the first feed to the nightly feed. Before 0.12 the
+    nightly channel reads only that feed, and its newest build is older than 0.12, so
+    without this row those Macs never reach 0.12, and so never Diri 2. Keeps the
+    nightly rows, and refuses a Diri 2 row in the nightly feed: apps before 0.12 would
+    install it.
 """
 import argparse
 import datetime
@@ -195,6 +201,28 @@ def withdraw_beta(options):
     write_beta(options.feed, kept)
 
 
+def nightly_bridge(options):
+    nightly = load(options.feed)
+    first = load(options.first)["releases"]
+    for row in nightly["releases"]:
+        # Nightly versions are X.Y.Z-nightly.N, which version_key refuses: read the major only.
+        found = re.match(r"(\d+)\.", str(row.get("version")))
+        if not found or int(found.group(1)) >= SUCCESSOR_MAJOR:
+            fail(f"{options.feed}: {row.get('version')} does not belong in the nightly feed; apps before 0.12 would install it")
+    newest = max(first, key=lambda row: version_key(row.get("version")))
+    if version_key(newest["version"]) < (0, 12, 0):
+        fail(f"{options.first}: newest release is {newest['version']}; only 0.12 or later can install Diri 2")
+    if version_key(newest["version"])[0] >= SUCCESSOR_MAJOR or not ARCHIVE_URL.fullmatch(newest.get("url", "")) \
+            or not newest["url"].endswith("-universal.zip"):
+        fail(f"{options.first}: {newest['version']} is not a universal 1.0 archive ({newest.get('url')})")
+    if newest.get("architectures") not in (None, UNIVERSAL):
+        fail(f"{options.first}: {newest['version']} is not for every Mac")
+    rows = [row for row in nightly["releases"] if row.get("version") != newest["version"]]
+    nightly["releases"] = [dict(newest)] + rows
+    options.feed.write_text(json.dumps(nightly, indent=2) + "\n")
+    print(f"    {options.feed.name}: {newest['version']} added; nightly Macs before 0.12 are offered it")
+
+
 def add_v2(options):
     architectures = options.architectures.split(",")
     if not set(architectures) <= set(UNIVERSAL):
@@ -242,6 +270,10 @@ def main():
     withdraw.add_argument("feed", type=pathlib.Path)
     withdraw.add_argument("--version")
     withdraw.set_defaults(run=withdraw_beta)
+    bridge = commands.add_parser("nightly-bridge")
+    bridge.add_argument("feed", type=pathlib.Path)
+    bridge.add_argument("first", type=pathlib.Path)
+    bridge.set_defaults(run=nightly_bridge)
     options = parser.parse_args()
     options.run(options)
 
