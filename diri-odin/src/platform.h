@@ -426,6 +426,8 @@ void    diri_os_reveal_in_finder(const char *path);
 void    diri_os_updater_init(void);
 bool    diri_os_updater_has_sparkle(void);
 void    diri_os_updater_check_for_updates(void);
+bool    diri_os_updater_auto_checks(void);
+bool    diri_os_updater_check_in_background(void);
 void    diri_os_updater_menu_check(void);
 int32_t diri_os_updater_staged(char *out_buf, int32_t cap);
 void    diri_os_updater_menu_restart(void);

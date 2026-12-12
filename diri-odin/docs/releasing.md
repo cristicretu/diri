@@ -50,6 +50,13 @@ files a failed run left out.
 Release builds read `odin-release.json` from the `odin-latest` release 20 seconds after launch and
 every 6 hours, and from Settings › About › Check for updates (`src/updater_desktop.odin`).
 
+Between those checks, release builds on every system ask `https://telemetry.diri.sh/latest` every
+15 minutes (and when the app comes to the front, at most every 5) for the newest version
+(`src/update_poll.odin`, `telemetry/worker/src/latest.ts`). When it is newer, the app runs its
+normal check at once: Sparkle's background check on macOS, the check above elsewhere. So a release
+reaches running copies within about 16 minutes of its feed going up (the Worker caches for one).
+Without automatic update checks there are no requests; dev builds ask only with `DIRI_UPDATE_POLL=1`.
+
 - **AppImage**: downloads the new AppImage next to the running one, checks its size and SHA-256,
   and shows "Update ready". Restart to update renames it over the old file and opens it.
 - **Windows installer**: downloads the new installer into `~\.diri-odin\updates`, checks it, and

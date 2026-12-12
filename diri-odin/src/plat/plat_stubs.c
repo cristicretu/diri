@@ -45,6 +45,8 @@ void diri_os_updater_install_now(void) {}
 int32_t diri_os_updater_staged(char *out, int32_t cap) { return put("", out, cap); }
 int32_t diri_os_updater_state(char *out, int32_t cap) { put("", out, cap); return 0; }
 bool diri_os_updater_take_about(void) { return false; }
+bool diri_os_updater_auto_checks(void) { return false; }
+bool diri_os_updater_check_in_background(void) { return false; }
 bool diri_os_updater_take_restart(void) { return false; }
 int32_t diri_os_updater_fetch_appcast(const char *url, char *out, int32_t cap) { (void)url; put("", out, cap); return -1; }
 
