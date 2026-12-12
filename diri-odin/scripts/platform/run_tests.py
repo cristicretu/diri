@@ -5,7 +5,7 @@ usage: run_tests.py BINARY linux|windows"""
 import glob, os, re, subprocess, sys, tempfile
 
 MISSING = "test_(d1|diri1|crash|favicon|phone_qr|ca_marks)|wave_test_run"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation
-HELPER = ("fixture_make(", "storm_make(")  # files whose tests need the remote helper built for every system (host/build.sh)
+HELPER = ("fixture_make(", "storm_make(", "mt_host(")  # files whose tests need the remote helper built for every system (host/build.sh)
 POSIX = ("test_accounts_claude_store_with_fake_home", "test_accounts_codex_switch_swaps_auth_file", "test_composer_attachment_rejects_root_and_parses_paths")  # on Windows: file modes, /etc/hosts (and the phone, which needs both)
 SHELL = ("#!/bin/", '"/bin/sh"', '"/bin/cat"')  # on Windows, files whose tests run a made-up agent written as a shell script
 

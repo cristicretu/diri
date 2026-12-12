@@ -231,6 +231,7 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
+	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
@@ -626,6 +627,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"origin\":")
 			json_write_str(sb, t.origin)
 		}
+		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
 		if len(t.turn_by) > 0 {
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
@@ -902,6 +904,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
+						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 					}
 					ask_parse_thread_json(tobj, &th)

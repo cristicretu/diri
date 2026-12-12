@@ -895,21 +895,21 @@ sbg_on_viewed :: proc(app: ^App_State, idx: int) {
 }
 
 // Context menu entries for a row (appended where Move up/down were: a time-sorted list has no manual order).
-sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[8]Ctx_Menu_Item, n: ^int) {
+sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[CTX_MENU_MAX]Ctx_Menu_Item, n: ^int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
 	if len(agent_id(a)) == 0 do return
 	if n^ < len(out) {
 		if sbg_is_snoozed(app, idx) {
-			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false}
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false, 0}
 			n^ += 1
 		} else if !sbg_is_settled(app, idx) && sbg_can_snooze(resolve_agent_status(a)) {
-			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Snooze), false}
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Snooze), false, 0}
 			n^ += 1
 		}
 	}
 	if n^ < len(out) {
-		out[n^] = Ctx_Menu_Item{.Settle_Session, tr(app.locale, sbg_is_settled(app, idx) ? .Sbg_Ctx_Unsettle : .Sbg_Ctx_Settle), false}
+		out[n^] = Ctx_Menu_Item{.Settle_Session, tr(app.locale, sbg_is_settled(app, idx) ? .Sbg_Ctx_Unsettle : .Sbg_Ctx_Settle), false, 0}
 		n^ += 1
 	}
 }

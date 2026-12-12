@@ -108,7 +108,7 @@ rm -f build/diri-odin
 if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" build/diri-odin; else lipo -create "${slices[@]}" -output build/diri-odin; fi
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
-if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
+if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto move \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
     host/build.sh
 fi
 
