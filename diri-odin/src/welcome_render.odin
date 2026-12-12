@@ -151,6 +151,7 @@ wl_render_main :: proc(out: string) -> int {
 	for tool in ([]string{"mcp__plugin_slack_slack__slack_get_file_upload_url", "mcp__plugin_slack_slack__slack_read_channel", "mcp__diri-computer-use__cua_open"}) {
 		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
 	}
+	wtc_view_fixture(WTC_RENDER_FIXTURE) // worktree_cleanup_ui.odin
 	g_app.settings_tab = 0
 	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
@@ -158,6 +159,14 @@ wl_render_main :: proc(out: string) -> int {
 	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -900}}, 1.0 / 60)
 	wl_r_settle()
 	wl_r_shot("settings-general-end")
+	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -3000}}, 1.0 / 60)
+	wl_r_settle()
+	wl_r_shot("settings-worktree-cleanup")
+	if kr := wtc_view_keep_rect(); kr.w > 0 {
+		_ = wtc_settings_click(&g_app, kr.x + 4, kr.y + 4)
+		wl_r_shot("settings-worktree-cleanup-menu")
+		_ = wtc_settings_click(&g_app, 1, 1)
+	}
 	g_app.settings_tab = 1
 	wl_r_settle()
 	wl_r_shot("settings-appearance")
