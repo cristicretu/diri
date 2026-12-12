@@ -41,6 +41,8 @@ Picker_Row :: struct {
 	sub:  Acp_Model,
 	y:    f32,            // top, in list content
 	gap:  bool,           // first of a provider's rows, under a hairline
+	mask: u64,            // letters of its name the search matched (first 64 bytes)
+	score: int,           // search rank, higher first
 }
 
 Model_Picker :: struct {
@@ -90,6 +92,7 @@ picker_highlight_selected :: proc(cat: []Model_Spec, sel_id: string) {
 	base, sub := acp_model_split(sel_id)
 	p.at = -1
 	for r, k in picker_rows(cat) {
+		if p.at >= 0 do break
 		if r.kind == .Model && cat[r.mi].id == sel_id do p.at = k
 		if r.kind == .Sub && cat[r.mi].id == base && r.sub.id == sub do p.at = k
 	}
@@ -111,11 +114,105 @@ model_picker_highlighted :: proc(cat: []Model_Spec) -> string {
 
 // ── Rows ────────────────────────────────────────────────────────────────────
 
+// ── Search ──────────────────────────────────────────────────────────────────
+// Words match a name at a word start, anywhere in it, or as letters in order ("op55" finds Claude
+// Opus 5.5); results are ranked, best first. A level at the end ("sonnet max") isn't part of the
+// name: it is shown on the rows that have it, and picking one sets it too.
+
 @(private = "file")
-picker_match :: proc(q: string, a, b: string) -> bool {
+picker_level_word :: proc(w: string) -> (Effort_Level, bool) {
+	switch w {
+	case "default", "auto":   return .Default, true
+	case "off", "none":       return .Off, true
+	case "min", "minimal":    return .Minimal, true
+	case "low":               return .Low, true
+	case "med", "medium":     return .Medium, true
+	case "high":              return .High, true
+	case "xhigh", "extra":    return .XHigh, true
+	case "max":               return .Max, true
+	case "ultra":             return .Ultra, true
+	}
+	return .Default, false
+}
+
+@(private = "file")
+picker_level_prefix :: proc(w: string) -> bool {
+	lw := strings.to_lower(w, context.temp_allocator)
+	for full in ([?]string{"default", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra"}) do if strings.has_prefix(full, lw) do return true
+	return false
+}
+
+// The query without a trailing level, and that level. A lone word is always a name.
+picker_parse_query :: proc(q: string) -> (names: string, level: Effort_Level, has: bool) {
+	t := strings.trim_space(q)
+	low := strings.to_lower(t, context.temp_allocator)
+	if strings.has_suffix(low, " extra high") do return strings.trim_space(t[:len(t) - len(" extra high")]), .XHigh, true
+	i := strings.last_index_byte(t, ' ')
+	if i < 0 do return t, .Default, false
+	lv, ok := picker_level_word(low[i + 1:])
+	if !ok do return t, .Default, false
+	return strings.trim_space(t[:i]), lv, true
+}
+
+@(private = "file")
+picker_alnum :: proc(c: u8) -> bool {return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80}
+
+@(private = "file")
+picker_mark :: proc(mask: ^u64, from, n: int) {
+	for k in from ..< min(from + n, 64) do mask^ |= u64(1) << uint(k)
+}
+
+// How well one typed word fits `name` (0 = not at all), marking the letters it used.
+picker_word_score :: proc(name, word: string, mask: ^u64) -> int {
+	if len(word) == 0 do return 0
+	ln := strings.to_lower(name, context.temp_allocator)
+	lw := strings.to_lower(word, context.temp_allocator)
+	any := -1
+	for i := 0; i + len(lw) <= len(ln); i += 1 {
+		if ln[i:i + len(lw)] != lw do continue
+		if i == 0 || !picker_alnum(ln[i - 1]) {
+			picker_mark(mask, i, len(lw))
+			return i == 0 ? 4 : 3
+		}
+		if any < 0 do any = i
+	}
+	if any >= 0 {
+		picker_mark(mask, any, len(lw))
+		return 2
+	}
+	// Letters in order, starting at a word ("op55"), so scattered letters don't count.
+	if len(lw) < 2 do return 0
+	for st in 0 ..< len(ln) {
+		if ln[st] != lw[0] || (st > 0 && picker_alnum(ln[st - 1])) do continue
+		m: u64
+		j := 0
+		for i in st ..< len(ln) {
+			if j < len(lw) && ln[i] == lw[j] {
+				if i < 64 do m |= u64(1) << uint(i)
+				j += 1
+			}
+		}
+		if j < len(lw) do continue
+		mask^ |= m
+		return 1
+	}
+	return 0
+}
+
+// All words must fit the name or, failing that, the other names it goes by (provider, agent, ID).
+picker_score :: proc(q, name: string, also: ..string) -> (score: int, mask: u64) {
 	words := q
-	for w in strings.split_iterator(&words, " ") do if len(w) > 0 && !contains_ci(a, w) && !contains_ci(b, w) do return false
-	return true
+	for w in strings.split_iterator(&words, " ") {
+		if len(w) == 0 do continue
+		sc := picker_word_score(name, w, &mask)
+		if sc == 0 {
+			throw: u64
+			for a in also do if picker_word_score(a, w, &throw) > 0 {sc = 1; break}
+		}
+		if sc == 0 do return 0, 0
+		score += sc
+	}
+	return max(score, 1), mask
 }
 
 @(private = "file")
@@ -128,15 +225,81 @@ picker_push :: proc(out: ^[dynamic]Picker_Row, r: Picker_Row, y: ^f32) {
 	y^ += PICKER_ROW
 }
 
+// Up to three other models the last chats ran, newest first: the ones you'd switch to.
 @(private = "file")
-picker_rows_for :: proc(cat: []Model_Spec, q: string, agent: string) -> []Picker_Row {
+picker_recents :: proc(cat: []Model_Spec) -> (ids: [3]string, n: int) {
+	if !g_app.client.has_state do return
+	threads := g_app.client.state.threads[:]
+	sel := model_selected_id()
+	used := make([dynamic]^Store_Thread, 0, len(threads), context.temp_allocator)
+	for &th in threads do if len(th.model_id) > 0 && th.model_id != sel && model_row_by_id(th.model_id) >= 0 do append(&used, &th)
+	for _ in 0 ..< 3 {
+		best := -1
+		for th, k in used {
+			seen := false
+			for id in ids[:n] do if id == th.model_id do seen = true
+			if !seen && (best < 0 || th.updated_at > used[best].updated_at) do best = k
+		}
+		if best < 0 do break
+		ids[n] = used[best].model_id
+		n += 1
+	}
+	return
+}
+
+@(private = "file")
+picker_sub_by_id :: proc(agent, id: string) -> (Acp_Model, bool) {
+	for m in acp_models_for(agent) do if m.id == id do return m, true
+	return {}, false
+}
+
+@(private = "file")
+picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
+	q, _, _ := picker_parse_query(q_in)
 	if len(agent) > 0 {
 		if ai := model_index_by_id(agent); ai >= 0 {
 			picker_push(&out, {kind = .Back, mi = ai}, &y)
-			for m in acp_models_for(agent) do if picker_match(q, m.name, m.id) do picker_push(&out, {kind = .Sub, mi = ai, sub = m}, &y)
+			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
+			for m in acp_models_for(agent) {
+				name, from := acp_model_name(m)
+				if sc, mask := picker_score(q, name, from, m.id); len(q) == 0 || sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = ai, sub = m, mask = mask, score = sc})
+			}
+			if len(q) > 0 do picker_rank(hits[:])
+			for h in hits do picker_push(&out, h, &y)
 			return out[:]
+		}
+	}
+	if len(q) > 0 {
+		// Searching: one ranked list across every provider and the agents' own models.
+		hits := make([dynamic]Picker_Row, 0, len(cat) + 16, context.temp_allocator)
+		for m, i in cat {
+			if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
+			if m.provider != .Acp do continue
+			for s in acp_models_for(m.id) {
+				name, from := acp_model_name(s)
+				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
+			}
+		}
+		// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
+		if len(hits) == 0 {
+			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent)
+		}
+		picker_rank(hits[:])
+		for h in hits do picker_push(&out, h, &y)
+		return out[:]
+	}
+	// The models the last chats ran, above the full list.
+	if rec, n := picker_recents(cat); n > 0 {
+		for id in rec[:n] {
+			base, sub := acp_model_split(id)
+			mi := model_index_by_id(base)
+			if len(sub) == 0 {
+				picker_push(&out, {kind = .Model, mi = mi}, &y)
+			} else if s, ok := picker_sub_by_id(cat[mi].id, sub); ok {
+				picker_push(&out, {kind = .Sub, mi = mi, sub = s}, &y)
+			}
 		}
 	}
 	for prov in Agent_Provider {
@@ -145,23 +308,28 @@ picker_rows_for :: proc(cat: []Model_Spec, q: string, agent: string) -> []Picker
 		for m, i in cat {
 			if m.provider != prov do continue
 			has = true
-			if picker_match(q, m.label, prov == .Acp ? m.id : provider_name(prov)) {
-				picker_push(&out, {kind = .Model, mi = i, gap = first}, &y)
-				first = false
-			}
-			// Searching reaches into the agents' own models too.
-			if len(q) == 0 || prov != .Acp do continue
-			for s in acp_models_for(m.id) {
-				if !picker_match(q, s.name, s.id) do continue
-				picker_push(&out, {kind = .Sub, mi = i, sub = s, gap = first}, &y)
-				first = false
-			}
+			picker_push(&out, {kind = .Model, mi = i, gap = first}, &y)
+			first = false
 		}
-		if !has && prov != .Acp && len(q) == 0 {
+		if !has && prov != .Acp {
 			if note := model_provider_note(prov, model_provider_status(prov)); len(note) > 0 do picker_push(&out, {kind = .Note, prov = prov, gap = true}, &y)
 		}
 	}
 	return out[:]
+}
+
+// Best first; equal scores keep the catalog's order (insertion sort: a few dozen rows).
+@(private = "file")
+picker_rank :: proc(rows: []Picker_Row) {
+	for i in 1 ..< len(rows) {
+		r := rows[i]
+		j := i
+		for j > 0 && rows[j - 1].score < r.score {
+			rows[j] = rows[j - 1]
+			j -= 1
+		}
+		rows[j] = r
+	}
 }
 
 @(private = "file")
@@ -343,6 +511,23 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	return ""
 }
 
+// The level typed after the names ("sonnet max"), when `m` has it.
+@(private = "file")
+picker_typed_level :: proc(m: Model_Spec) -> (Effort_Level, bool) {
+	_, lv, has := picker_parse_query(string(g_picker.query[:g_picker.qn]))
+	if !has || m.efforts == {} || (lv != .Default && lv not_in m.efforts) do return .Default, false
+	return lv, true
+}
+
+// A pick; a typed level comes with it.
+@(private = "file")
+picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
+	if efforts && r.kind == .Model {
+		if lv, ok := picker_typed_level(cat[r.mi]); ok do effort_select(cat[r.mi].provider, lv)
+	}
+	return picker_pick(cat, r)
+}
+
 @(private = "file")
 picker_step_effort :: proc(cat: []Model_Spec, efforts: bool, d: int) -> bool {
 	spec, steps, opts, _ := picker_footer(cat, efforts)
@@ -412,7 +597,7 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 			picker_enter_agent(cat, r.mi)
 			return "", true
 		}
-		return picker_pick(cat, r), true
+		return picker_take(cat, r, efforts), true
 	}
 	return "", true
 }
@@ -489,7 +674,7 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 			picker_leave_agent(cat)
 			break
 		}
-		return picker_pick(cat, cur), true
+		return picker_take(cat, cur, efforts), true
 	case:
 		return "", false
 	}
@@ -583,7 +768,7 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 		if len(rows) > 0 && rows[0].kind == .Back {
 			dl.clip = vp
 			rr := picker_row_rect(vp, rows[0])
-			draw_picker_row(dl, rr, cat, rows[0], p.at == 0, base, cur_sub, sel_id, mx, my, th, pt)
+			draw_picker_row(dl, rr, cat, rows[0], p.at == 0, base, cur_sub, sel_id, mx, my, th, pt, efforts)
 			draw_rect(dl, Rect{rr.x + 10, area.y - 1, rr.w - 20, 1}, th.border)
 		}
 		dl.clip = old
@@ -599,7 +784,7 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 			rr := picker_row_rect(vp, r)
 			if r.gap do draw_rect(dl, Rect{rr.x + 10, rr.y - PICKER_GAP * 0.5 - 1, rr.w - 20, 1}, th.border)
 			if rr.y + rr.h < area.y || rr.y > area.y + area.h do continue
-			draw_picker_row(dl, rr, cat, r, k == p.at, base, cur_sub, sel_id, mx, my, th, pt)
+			draw_picker_row(dl, rr, cat, r, k == p.at, base, cur_sub, sel_id, mx, my, th, pt, efforts)
 		}
 	}
 	if p.slide.value < 0.999 {
@@ -617,7 +802,7 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 }
 
 @(private = "file")
-draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_Row, hot: bool, base, cur_sub, sel_id: string, mx, my: f32, th: ^Theme, pt: f32) {
+draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_Row, hot: bool, base, cur_sub, sel_id: string, mx, my: f32, th: ^Theme, pt: f32, efforts: bool) {
 	cy := rr.y + rr.h * 0.5
 	lx := rr.x + 32
 	right := rr.x + rr.w - 10
@@ -645,7 +830,20 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
 		}
-		draw_text_ellipsized(dl, m.label, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, .Regular)
+		// The level it runs at: the one typed after its name, else, on the highlighted row, its own.
+		tag := ""
+		strong := false
+		if lv, ok := picker_typed_level(m); ok && efforts {
+			tag, strong = effort_label(lv), true
+		} else if hot && efforts && m.efforts != {} {
+			if e := effort_for_spec(m); e != .Default do tag = effort_label(e)
+		}
+		if len(tag) > 0 {
+			tw := measure_text(tag, pt - 1.5, .Regular)
+			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
+			right -= tw + 10
+		}
+		draw_picker_name(dl, m.label, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
 	case .Sub:
 		name, from := acp_model_name(r.sub)
 		inside := len(g_picker.agent) > 0
@@ -664,7 +862,26 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			draw_text_ellipsized(dl, from, right - fw, rr, fw, pt - 1.5, th.text_muted, .Regular)
 			right -= fw + 8
 		}
-		draw_text_ellipsized(dl, name, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, .Regular)
+		draw_picker_name(dl, name, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
+	}
+}
+
+// A name with the letters the search matched drawn brighter.
+@(private = "file")
+draw_picker_name :: proc(dl: ^Draw_List, name: string, mask: u64, x: f32, rr: Rect, max_w, pt: f32, col: Color, th: ^Theme) {
+	if mask == 0 || measure_text(name, pt, .Regular) > max_w {
+		draw_text_ellipsized(dl, name, x, rr, max_w, pt, col, .Regular)
+		return
+	}
+	dim := th.text_muted
+	base := rr.y + rr.h * 0.5 + pt * 0.35
+	i := 0
+	for i < len(name) {
+		hit := i < 64 && mask & (u64(1) << uint(i)) != 0
+		j := i + 1
+		for j < len(name) && (j < 64 && mask & (u64(1) << uint(j)) != 0) == hit do j += 1
+		draw_text(dl, name[i:j], x + measure_text(name[:i], pt, .Regular), base, pt, hit ? th.text : dim, .Regular)
+		i = j
 	}
 }
 

@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:sync"
+import "core:strings"
 import "core:testing"
 
 // The model picker through the real app_frame (headless Metal): one list, search, the
@@ -72,6 +73,18 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	spec := model_current(&g_app)
 	if !testing.expect(t, spec.provider == .Claude, "a Claude model is chosen") do return
 	effort_select(.Claude, .High)
+	// Two other chats ran Sonnet and a GPT model more recently: they lead the list.
+	sonnet, gpt := "", ""
+	for m in cat {
+		if m.provider == .Claude && contains_ci(m.label, "sonnet") do sonnet = m.id
+		if m.provider == .Codex && len(gpt) == 0 do gpt = m.id
+	}
+	if !testing.expect(t, len(sonnet) > 0 && len(gpt) > 0, "catalog has Sonnet and a GPT") do return
+	ths := g_app.client.state.threads[:]
+	if !testing.expect(t, len(ths) >= 3) do return
+	now := diri_now_unix()
+	ths[1].model_id, ths[1].updated_at = strings.clone(sonnet), now + 20
+	ths[2].model_id, ths[2].updated_at = strings.clone(gpt), now + 10
 
 	// Entrance: 80 ms, fade and a 4 px slide out of the button; one shot per 60 Hz frame.
 	open(0)
@@ -82,6 +95,8 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	sc_settle()
 	sc_shot("01-open")
 	testing.expect(t, popup().w == PICKER_W, "one list")
+	rec := picker_rows_test(cat)
+	testing.expect(t, len(rec) >= 3 && cat[rec[0]].id == sonnet && cat[rec[1]].id == gpt && cat[rec[2]].provider == .Claude && cat[rec[2]].id != sonnet, "other recent models first, then Claude's group")
 
 	tr := model_picker_slider_rect(popup(), cat)
 	if !testing.expect(t, tr.w > 0, "Claude's levels make a slider") do return
@@ -127,10 +142,25 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	testing.expect(t, effort_selected(.Claude) > before, "→ raises it")
 	sc_shot("06-arrow")
 
-	// Search filters every provider's models.
+	// Search ranks across providers and forgives: "op55" is Opus 5.5.
+	typed("op55")
+	sc_shot("07-search-fuzzy")
+	if hits := picker_rows_test(cat); testing.expect(t, len(hits) > 0, "op55 matches") do testing.expect(t, contains_ci(cat[hits[0]].label, "opus"), "Opus first")
+	for _ in 0 ..< 4 do sc_key(.Backspace)
+	// A level after the name: shown on the rows that have it, and set on Enter.
 	typed("son")
 	sc_shot("07-search")
-	for r in picker_rows_test(cat) do testing.expect(t, contains_ci(cat[r].label, "son") || contains_ci(provider_name(cat[r].provider), "son"), "only matches")
+	for r in picker_rows_test(cat) do testing.expect(t, contains_ci(cat[r].label, "son"), "no scattered-letter matches")
+	typed(" hi") // half-typed: the list doesn't empty
+	testing.expect(t, len(picker_rows_test(cat)) > 0, "half-typed level keeps the rows")
+	typed("gh")
+	sc_shot("07-search-level")
+	sc_key(.Enter)
+	testing.expect_value(t, model_selected_id(), sonnet)
+	testing.expect_value(t, effort_selected(.Claude), Effort_Level.High)
+	testing.expect_value(t, g_app.beh.overlay_count, 0)
+	model_select_id(&g_app, "claude-opus-5-5")
+	open()
 	typed("zzz")
 	sc_shot("08-no-match")
 	sc_key(.Escape)
