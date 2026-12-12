@@ -36,7 +36,7 @@ Wtc_Rules :: struct {
 	keep_when:  Wtc_Keep_When,
 }
 
-WTC_DEFAULT_RULES :: Wtc_Rules{on_merge = true, on_close = true}
+WTC_DEFAULT_RULES :: Wtc_Rules{on_merge = true} // only a merged pull request, by default
 WTC_DAY_CHOICES :: [5]int{0, 3, 7, 14, 30}
 WTC_GRACE_SECS :: 60 * 60 // a worktree this new may still be waiting for its session
 WTC_FINISHED_SECS :: 24 * 60 * 60 // an open session idle this long counts as finished

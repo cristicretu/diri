@@ -356,7 +356,7 @@ wtc_view_fixture :: proc(ev: string) {
 	if o, ok := v.(json.Object); ok do _ = wtc_client_apply(o)
 }
 
-WTC_RENDER_FIXTURE :: `{"ev":"wtc_state","on":true,"swept_at":0,"config":{"version":1,"rules":{"on_merge":true,"on_close":true,"unchanged":false,"after_days":0,"keep_when":"uncommitted"},"projects":[]},` +
+WTC_RENDER_FIXTURE :: `{"ev":"wtc_state","on":true,"swept_at":0,"config":{"version":1,"rules":{"on_merge":true,"on_close":false,"unchanged":false,"after_days":0,"keep_when":"uncommitted"},"projects":[]},` +
 	`"items":[` +
 	`{"path":"/Users/sam/.diri-odin/worktrees/atlas-3f2a1-4","project":"/Users/sam/code/atlas","reason":"its agent is working"},` +
 	`{"path":"/Users/sam/.diri-odin/worktrees/atlas-3e9c0-2","project":"/Users/sam/code/atlas","reason":"uncommitted changes (4 files)"},` +
@@ -365,4 +365,4 @@ WTC_RENDER_FIXTURE :: `{"ev":"wtc_state","on":true,"swept_at":0,"config":{"versi
 	`{"path":"/Users/sam/.diri-odin/worktrees/web-3b01f-1","project":"/Users/sam/code/web","reason":"2 commits aren't on a remote or another branch"}],` +
 	`"removed":[` +
 	`{"path":"/Users/sam/.diri-odin/worktrees/atlas-3a771-2","project":"/Users/sam/code/atlas","reason":"pull request #212 merged"},` +
-	`{"path":"/Users/sam/.diri-odin/worktrees/web-39f00-5","project":"/Users/sam/code/web","reason":"its session was closed"}]}`
+	`{"path":"/Users/sam/.diri-odin/worktrees/web-39f00-5","project":"/Users/sam/code/web","reason":"pull request #208 merged"}]}`

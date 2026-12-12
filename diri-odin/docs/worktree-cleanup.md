@@ -17,14 +17,15 @@ Global, with a per-project override (by the project's folder). Stored in
 | Rule | Default |
 | --- | --- |
 | Remove after its pull request merges | on |
-| Remove when its session closes | on |
+| Remove when its session closes | off |
 | Remove after no activity for N days (3, 7, 14, 30) | off |
 | Remove if it never changed (HEAD never moved, nothing changed, its session closed, ended or idle a day) | off |
 | Keep it while it has: uncommitted changes / any local files (ignored ones too) / changes to tracked files | uncommitted changes |
 
-"Session closes" is on by default: the branch is kept and the safety checks below hold, so
-closing a tab loses nothing that isn't on a branch. Reopening that session later (⌘⇧T, history)
-finds its folder gone; a turn then fails with "This session's folder no longer exists".
+By default only a merged pull request removes a worktree. With "when its session closes" on,
+the branch is kept and the safety checks below hold; reopening that session later (⌘⇧T,
+history) finds its folder gone, and a turn then fails with "This session's folder no longer
+exists".
 
 ### The merge check
 

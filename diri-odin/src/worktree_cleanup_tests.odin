@@ -22,6 +22,10 @@ wtc_t_lookup :: proc(dir, branch: string) -> ([]Wtc_PR, bool) {return g_wtc_t_pr
 @(private = "file")
 wtc_t_cwds :: proc() -> ([]string, bool) {return g_wtc_t_cwds, g_wtc_t_cwds_ok}
 
+// The defaults plus "when its session closes", which most cases below exercise.
+@(private = "file")
+WTC_T_RULES :: Wtc_Rules{on_merge = true, on_close = true}
+
 @(private = "file")
 Wtc_T :: struct {
 	base, origin, repo, root: string,
@@ -120,7 +124,7 @@ test_wtc_closed_session_removes_folder_keeps_branch :: proc(t: ^testing.T) {
 	w := wtc_t_setup(t, "closed")
 	defer os.remove_all(w.base)
 	path, branch := wtc_t_add(t, &w)
-	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ := wtc_t_input(&w, WTC_T_RULES)
 	in_.log_path = fmt.tprintf("%s/cleanup.log", w.base)
 	it := wtc_t_judge(&in_, path)
 	testing.expect(t, it.removed, it.reason)
@@ -142,11 +146,11 @@ test_wtc_keeps_uncommitted_and_ignored_files :: proc(t: ^testing.T) {
 	// Untracked file: kept by default, removed (with force) when only tracked changes count.
 	p1, _ := wtc_t_add(t, &w)
 	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", p1), transmute([]u8)string("x"))
-	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ := wtc_t_input(&w, WTC_T_RULES)
 	it := wtc_t_judge(&in_, p1)
 	testing.expect(t, !it.removed)
 	testing.expect_value(t, it.reason, "uncommitted changes (1 file)")
-	loose := WTC_DEFAULT_RULES
+	loose := WTC_T_RULES
 	loose.keep_when = .Tracked_Only
 	in2 := wtc_t_input(&w, loose)
 	it = wtc_t_judge(&in2, p1)
@@ -165,13 +169,13 @@ test_wtc_keeps_uncommitted_and_ignored_files :: proc(t: ^testing.T) {
 	p3, _ := wtc_t_add(t, &w)
 	_ = os.make_directory(fmt.tprintf("%s/build", p3))
 	_ = os.write_entire_file(fmt.tprintf("%s/build/out.bin", p3), transmute([]u8)string("x"))
-	strict := WTC_DEFAULT_RULES
+	strict := WTC_T_RULES
 	strict.keep_when = .Any_Local_Files
 	in3 := wtc_t_input(&w, strict)
 	it = wtc_t_judge(&in3, p3)
 	testing.expect_value(t, it.reason, "local files git ignores (build)")
 	testing.expect(t, os.exists(p3))
-	in4 := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in4 := wtc_t_input(&w, WTC_T_RULES)
 	it = wtc_t_judge(&in4, p3)
 	testing.expect(t, it.removed, it.reason)
 }
@@ -185,7 +189,7 @@ test_wtc_unpushed_commits_and_exact_merge :: proc(t: ^testing.T) {
 	// A commit nowhere else: kept, even when its session closed.
 	p1, b1 := wtc_t_add(t, &w)
 	head1 := wtc_t_commit(t, p1, "a.txt")
-	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ := wtc_t_input(&w, WTC_T_RULES)
 	it := wtc_t_judge(&in_, p1)
 	testing.expect_value(t, it.reason, "1 commit isn't on a remote or another branch")
 	testing.expect(t, os.exists(p1))
@@ -238,23 +242,23 @@ test_wtc_sessions_and_open_programs :: proc(t: ^testing.T) {
 	p, _ := wtc_t_add(t, &w)
 
 	busy := []Wtc_Session{{cwd = fmt.tprintf("%s/src", p), busy = "its agent is working"}}
-	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES, busy)
+	in_ := wtc_t_input(&w, WTC_T_RULES, busy)
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "its agent is working")
 
 	two := []Wtc_Session{{cwd = p}, {cwd = p}}
-	in_ = wtc_t_input(&w, WTC_DEFAULT_RULES, two)
+	in_ = wtc_t_input(&w, WTC_T_RULES, two)
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "2 sessions use it")
 
 	one := []Wtc_Session{{cwd = p, active_at = diri_now_unix()}}
-	in_ = wtc_t_input(&w, WTC_DEFAULT_RULES, one)
+	in_ = wtc_t_input(&w, WTC_T_RULES, one)
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "its session is open")
 
 	// Unknown terminals: "session closed" can't be told.
-	in_ = wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ = wtc_t_input(&w, WTC_T_RULES)
 	in_.sessions_known = false
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "its pull request hasn't merged")
 
-	in_ = wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ = wtc_t_input(&w, WTC_T_RULES)
 	g_wtc_t_cwds = []string{"/", fmt.tprintf("%s/deep/dir", p)}
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "a terminal or program is open in it")
 	g_wtc_t_cwds = []string{fmt.tprintf("%s-other", p)} // a sibling folder with the same prefix
@@ -269,7 +273,7 @@ test_wtc_sessions_and_open_programs :: proc(t: ^testing.T) {
 test_wtc_never_touches_what_it_shouldnt :: proc(t: ^testing.T) {
 	w := wtc_t_setup(t, "guards")
 	defer os.remove_all(w.base)
-	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ := wtc_t_input(&w, WTC_T_RULES)
 
 	// A main checkout dropped into the folder
 	main_co := fmt.tprintf("%s/clone", w.root)
@@ -300,13 +304,13 @@ test_wtc_never_touches_what_it_shouldnt :: proc(t: ^testing.T) {
 	// Rules off, globally and for this project only
 	in_ = wtc_t_input(&w, Wtc_Rules{})
 	testing.expect_value(t, wtc_t_judge(&in_, p).reason, "cleanup is off")
-	per := wtc_t_input(&w, WTC_DEFAULT_RULES)
+	per := wtc_t_input(&w, WTC_T_RULES)
 	wtc_config_set(&per.config, w.repo, Wtc_Rules{})
 	defer wtc_config_destroy(&per.config)
 	testing.expect_value(t, wtc_t_judge(&per, p).reason, "cleanup is off")
 
 	// The sweep lists every folder and removes only what it may
-	in_ = wtc_t_input(&w, WTC_DEFAULT_RULES)
+	in_ = wtc_t_input(&w, WTC_T_RULES)
 	items := wtc_sweep(&in_, context.temp_allocator)
 	removed := 0
 	for it in items do if it.removed do removed += 1
@@ -351,13 +355,13 @@ test_wtc_inactive_and_unchanged :: proc(t: ^testing.T) {
 @(test)
 test_wtc_config_and_parsers :: proc(t: ^testing.T) {
 	cfg: Wtc_Config
-	wtc_config_parse(`{"version":1,"rules":{"on_merge":false,"after_days":7,"keep_when":"any_local_files"},"projects":[{"path":"/p/a/","rules":{"on_close":false}}]}`, &cfg)
+	wtc_config_parse(`{"version":1,"rules":{"on_merge":false,"after_days":7,"keep_when":"any_local_files"},"projects":[{"path":"/p/a/","rules":{"on_close":true}}]}`, &cfg)
 	defer wtc_config_destroy(&cfg)
-	testing.expect(t, !cfg.rules.on_merge && cfg.rules.on_close, "missing keys keep the defaults")
+	testing.expect(t, !cfg.rules.on_merge && !cfg.rules.on_close, "missing keys keep the defaults")
 	testing.expect_value(t, cfg.rules.after_days, 7)
 	testing.expect_value(t, cfg.rules.keep_when, Wtc_Keep_When.Any_Local_Files)
 	r, own := wtc_rules_for(&cfg, "/p/a")
-	testing.expect(t, own && !r.on_close && r.after_days == 7, "a project override starts from the global rules")
+	testing.expect(t, own && r.on_close && r.after_days == 7, "a project override starts from the global rules")
 	_, own = wtc_rules_for(&cfg, "/p/b")
 	testing.expect(t, !own)
 
@@ -400,4 +404,18 @@ test_wtc_daemon_sessions_say_why_busy :: proc(t: ^testing.T) {
 	testing.expect_value(t, sessions[1].busy, "")
 	testing.expect_value(t, sessions[1].active_at, 42)
 	testing.expect_value(t, sessions[2].busy, "its agent is waiting for an approval")
+}
+
+@(test)
+test_wtc_defaults_wait_for_the_merge :: proc(t: ^testing.T) {
+	def := WTC_DEFAULT_RULES
+	testing.expect(t, def.on_merge && !def.on_close && !def.unchanged && def.after_days == 0 && def.keep_when == .Uncommitted)
+	w := wtc_t_setup(t, "defaults")
+	defer os.remove_all(w.base)
+	p, _ := wtc_t_add(t, &w)
+	in_ := wtc_t_input(&w, WTC_DEFAULT_RULES) // no session uses it: closed
+	it := wtc_t_judge(&in_, p)
+	testing.expect(t, !it.removed)
+	testing.expect_value(t, it.reason, "its pull request hasn't merged")
+	testing.expect(t, os.exists(p))
 }
