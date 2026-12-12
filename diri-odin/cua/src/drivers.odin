@@ -23,6 +23,8 @@ import "core:time"
 
 when ODIN_OS == .Darwin {
 	foreign import cua_shims "../build/cua_shims.a"
+} else when ODIN_OS == .Linux {
+	foreign import cua_shims "system:c"
 } else {
 	foreign import cua_shims "../build/cua_shims.a"
 }

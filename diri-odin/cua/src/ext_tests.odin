@@ -75,7 +75,11 @@ test_ext_host_relay :: proc(t: ^testing.T) {
 	sock := strings.clone(fx.h.sock_path, context.temp_allocator)
 	st: posix.stat_t
 	_ = posix.stat(strings.clone_to_cstring(sock, context.temp_allocator), &st)
-	testing.expect_value(t, transmute(u16)st.st_mode & 0o777, u16(0o600))
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, u32(transmute(u16)st.st_mode) & 0o777, u32(0o600))
+	} else {
+		testing.expect_value(t, transmute(u32)st.st_mode & 0o777, u32(0o600))
+	}
 	th := thread.create_and_start_with_poly_data(fx, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
 
 	c1, _ := ext_dial(sock)

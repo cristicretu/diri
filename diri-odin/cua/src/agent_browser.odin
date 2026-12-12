@@ -64,16 +64,31 @@ ab_profile_dir :: proc(allocator := context.temp_allocator) -> string {
 		return strings.clone(p, allocator)
 	}
 	home := os.get_env("HOME", context.temp_allocator)
-	return fmt.aprintf("%s/Library/Application Support/Diri Odin/agent-browser", home, allocator = allocator)
+	when ODIN_OS == .Darwin {
+		return fmt.aprintf("%s/Library/Application Support/Diri Odin/agent-browser", home, allocator = allocator)
+	} else {
+		return fmt.aprintf("%s/.local/share/diri-odin/agent-browser", home, allocator = allocator)
+	}
 }
 
-AB_BROWSER_CANDIDATES :: [?]string{
-	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-	"/Applications/Chromium.app/Contents/MacOS/Chromium",
-	"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-	"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-	"/Applications/Helium.app/Contents/MacOS/Helium",
-	"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+when ODIN_OS == .Darwin {
+	AB_BROWSER_CANDIDATES :: [?]string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Helium.app/Contents/MacOS/Helium",
+		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+	}
+} else {
+	AB_BROWSER_CANDIDATES :: [?]string{
+		"/usr/bin/chromium",
+		"/usr/bin/chromium-browser",
+		"/usr/bin/google-chrome",
+		"/usr/bin/google-chrome-stable",
+		"/usr/bin/brave-browser",
+		"/usr/bin/microsoft-edge",
+	}
 }
 
 ab_find_browser :: proc() -> string {
@@ -83,17 +98,19 @@ ab_find_browser :: proc() -> string {
 	for c in AB_BROWSER_CANDIDATES {
 		if os.exists(c) do return c
 	}
-	home := os.get_env("HOME", context.temp_allocator)
-	for c in AB_BROWSER_CANDIDATES {
-		p := fmt.tprintf("%s%s", home, c)
-		if os.exists(p) do return p
+	when ODIN_OS == .Darwin {
+		home := os.get_env("HOME", context.temp_allocator)
+		for c in AB_BROWSER_CANDIDATES {
+			p := fmt.tprintf("%s%s", home, c)
+			if os.exists(p) do return p
+		}
 	}
 	return ""
 }
 
 // Headless, separate profile, random debugging port published in DevToolsActivePort.
 ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator) -> []string {
-	args := make([dynamic]string, 0, 16, allocator)
+	args := make([dynamic]string, 0, 20, allocator)
 	append(&args,
 		bin,
 		"--headless=new",
@@ -115,8 +132,11 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 		"--disable-renderer-backgrounding",
 		"--disable-backgrounding-occluded-windows",
 		"--window-size=1280,900",
-		"about:blank",
 	)
+	when ODIN_OS == .Linux {
+		append(&args, "--disable-dev-shm-usage")
+	}
+	append(&args, "about:blank")
 	return args[:]
 }
 
