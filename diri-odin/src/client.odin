@@ -388,6 +388,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	case "sched_state":
 		return sched_client_apply(obj) // schedules_ui.odin
+	case "wtc_state": // worktree_cleanup_ui.odin
+		if wtc_client_apply(obj) {
+			c.dirty_version += 1
+			return true
+		}
 	case "accounts", "account_signin": // accounts.odin
 		if accounts_client_apply(obj) {
 			c.dirty_version += 1
