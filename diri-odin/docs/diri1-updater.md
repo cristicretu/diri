@@ -254,12 +254,14 @@ version in the version picker.
 **The next major version.** A nightly also looks at `appcast-v2.json`, but only
 for releases of a newer major version than its own that are marked for
 everyone, and only ones its CPU runs.
-That is how a nightly user on Apple silicon reaches the successor app; from
-there they follow that app's updates. An Intel nightly stays on nightlies.
+That is how a nightly user reaches the successor app; from
+there they follow that app's updates. Diri 2.0.1 is for Intel too.
 Before nightlies stop for good, put the newest stable row from `appcast.json`
 into the nightly feed above the nightlies: every nightly build, old or new,
 then moves to that stable release, and to the Stable channel unless the user
 picked Nightly by hand. For those, keep adding later stable rows there.
+`diri-odin/scripts/appcast.py nightly-bridge` does this; nightlies stopped at
+0.10.2, so it is what moves a nightly Mac from before 0.12 on to Diri 2.
 Tags from `v2` on belong to the successor, so the nightly and promote scripts
 ignore them.
 

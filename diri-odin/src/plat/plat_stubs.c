@@ -23,7 +23,11 @@ static int32_t put(const char *s, char *out, int32_t cap) {
 }
 
 int32_t diri_os_app_version(char *out, int32_t cap) { return put(DIRI_VERSION, out, cap); }
-int32_t diri_os_app_build(char *out, int32_t cap) { return put("0", out, cap); }
+#ifndef DIRI_BUILD
+#define DIRI_BUILD "0"
+#endif
+// The commit it was built from (build_linux.sh, build_windows.ps1): "Updated" shows once per new build.
+int32_t diri_os_app_build(char *out, int32_t cap) { return put(DIRI_BUILD, out, cap); }
 int32_t diri_os_app_build_label(char *out, int32_t cap) { return put(DIRI_BUILD_LABEL, out, cap); }
 int32_t diri_bundle_string(const char *app, const char *key, char *out, int32_t cap) { (void)app; (void)key; return put("", out, cap); }
 int32_t diri_os_main_bundle(char *out, int32_t cap) { return put("", out, cap); }

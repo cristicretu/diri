@@ -1,0 +1,20 @@
+#!/bin/sh
+# Diri's daemon, and the agents and terminals it runs, outlive this window, but the AppImage's
+# mount goes away when the window closes. So Diri runs from a copy outside the mount, made once
+# per build; the newest three copies are kept.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+lib="$here/usr/lib/diri"
+id=$(cat "$lib/build-id")
+case "$id" in *[!A-Za-z0-9._+-]* | "") echo "diri: bad build id" >&2; exit 1 ;; esac
+root="${XDG_DATA_HOME:-$HOME/.local/share}/diri-odin/appimage"
+dest="$root/$id"
+if [ ! -x "$dest/diri-odin" ]; then
+    mkdir -p "$root"
+    chmod 700 "$root"
+    tmp=$(mktemp -d "$root/.new.XXXXXX")
+    cp -R "$lib/." "$tmp/"
+    mv -T "$tmp" "$dest" 2>/dev/null || rm -rf "$tmp" # another launch got there first
+    ls -1dt "$root"/*/ | tail -n +4 | while IFS= read -r old; do rm -rf "$old"; done
+fi
+exec "$dest/diri-odin" "$@"

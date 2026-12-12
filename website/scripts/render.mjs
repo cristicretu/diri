@@ -174,11 +174,11 @@ export function frontmatter(text, file) {
 export const header = (active = '') => `<header class="site-header">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
       <nav class="site-nav" aria-label="Main">${[['/guides/', 'Guides'], ['/docs/', 'Docs'], ['/whats-new/', 'What’s new']].map(([href, label]) => `<a href="${href}"${label === active ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases/latest">Download</a></div>
+      <div class="header-actions"><a class="github-link" href="${repo}" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="${repo}/releases">Download</a></div>
     </header>`;
 export const footer = `<footer class="site-footer">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
-      <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">License</a></nav>
+      <nav class="footer-links" aria-label="Resources"><a href="${repo}/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="${repo}/blob/main/ROADMAP.md">Roadmap</a><a href="${repo}">GitHub</a><a href="${repo}/blob/main/PRIVACY.md">Privacy</a><a href="${repo}/blob/main/SECURITY.md">Security</a><a href="${repo}/blob/main/LICENSE">License</a></nav>
     </footer>`;
 
 
@@ -189,7 +189,7 @@ export const ogPath = url => `/og/${ogKey(url)}.jpg`;
 // The install box at the end of agent, comparison and release pages.
 export const installBox = (heading = 'Try Diri') => `<aside class="install-box">
           <div class="install-copy"><strong>${esc(heading)}</strong><span>Free and open source. Needs a Mac with Apple silicon and macOS 14 or newer. Use the agents and accounts you already have.</span></div>
-          <div class="install-actions"><a class="button primary" href="${repo}/releases/latest"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
+          <div class="install-actions"><a class="button primary" href="${repo}/releases"><span class="icon" data-icon="download" aria-hidden="true"></span>Download for macOS</a><div class="code-block install-brew" data-lang="sh"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code><span class="tk-cmd">brew</span> install <span class="tk-flag">--cask</span> diri</code></pre></div></div>
         </aside>`;
 
 // A long-form page outside the docs: agents, comparisons, releases.

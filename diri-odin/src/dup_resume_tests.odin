@@ -158,13 +158,18 @@ test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
 	fake := fmt.tprintf("%s/diri-fake-daemon", dir)
 	pidf := fmt.tprintf("%s/pids", dir)
 	os.remove(pidf)
-	// A copy of bash, signed again because macOS kills a copied system program. It is orphaned, so nothing but its name ties it to this app.
-	cmd := fmt.tprintf(`cp /bin/bash '%s' && %s && ('%s' -c '/bin/sh -c "while :; do sleep 1; done" claude --resume %s & echo $$ $! > "%s"; wait' </dev/null >/dev/null 2>&1 &)`, fake, ODIN_OS == .Darwin ? fmt.tprintf("codesign -f -s - '%s'", fake) : "true", fake, id, pidf)
+	// A fake daemon built here: copying a system program doesn't work, since system programs are
+	// arm64e and macOS 15 kills an arm64e binary that isn't Apple's (SIGKILL at exec, even
+	// re-signed ad hoc). It forks the "agent" and is orphaned, so nothing but its name ties it to
+	// this app.
+	src := fmt.tprintf("%s/fake.c", dir)
+	_ = os.write_entire_file(src, transmute([]u8)string(DR_FAKE_DAEMON_C))
+	cmd := fmt.tprintf(`cc -w -o '%s' '%s' && ('%s' '%s' '%s' </dev/null >/dev/null 2>&1 &)`, fake, src, fake, pidf, id)
 	argv := []cstring{"/bin/sh", "-c", strings.clone_to_cstring(cmd, context.temp_allocator), nil}
 	sh, so, se: i32
 	testing.expect(t, diri_proc_spawn_argv(raw_data(argv), nil, &sh, &so, &se) == 0)
 	daemon, agent: i32
-	for _ in 0 ..< 4000 { // 20 s: copying and signing bash is slow on CI's Macs
+	for _ in 0 ..< 4000 { // 20 s: compiling is slow on CI's Macs
 		if data, err := os.read_entire_file_from_path(pidf, context.temp_allocator); err == nil && strings.has_suffix(string(data), "\n") {
 			parts := strings.fields(string(data), context.temp_allocator)
 			if len(parts) == 2 {
@@ -190,6 +195,27 @@ test_dup_scan_live_owner_file_deleted :: proc(t: ^testing.T) {
 	os.remove(fake)
 	testing.expect_value(t, dup_scan_live(id), Dup_Live{odin_pid = agent})
 }
+
+// argv: pid file, conversation id. Writes "<own pid> <agent pid>\n", then waits on the agent.
+@(private = "file")
+DR_FAKE_DAEMON_C :: `#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(int argc, char **argv) {
+	if (argc < 3) return 2;
+	pid_t c = fork();
+	if (c == 0) {
+		execl("/bin/sh", "/bin/sh", "-c", "while :; do sleep 1; done", "claude", "--resume", argv[2], (char *)0);
+		_exit(127);
+	}
+	FILE *f = fopen(argv[1], "w");
+	if (!f || c < 0) return 1;
+	fprintf(f, "%d %d\n", (int)getpid(), (int)c);
+	fclose(f);
+	waitpid(c, 0, 0);
+	return 0;
+}
+`
 
 @(private = "file")
 dr_pid_start :: proc(pid: i32) -> (i32, i64) {

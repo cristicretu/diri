@@ -846,7 +846,7 @@ daemon_launch_thread_turn :: proc(
 	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
 	if spawn_rc != 0 {
 		th.running = false
-		th.last_error = strings.clone(fmt.tprintf("Failed to launch %s CLI", spec.label))
+		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
 		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
 		th = &d.state.threads[store_find_thread(&d.state, th.id)]
 		daemon_save_state(d)
@@ -880,8 +880,8 @@ daemon_launch_thread_turn :: proc(
 	}
 }
 
-// The same CLI turn on th.host (remote_chat.odin): no local MCP config, computer use, attachment
-// paths or work-tree checkpoint, since none of them exist there.
+// The same CLI turn on th.host (remote_chat.odin): injects remote `diri-computer-use` MCP
+// (bootstrapped onto the host on first use) so remote Claude/Codex chats drive the host seamlessly.
 daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
 	if spec.provider == .Acp { // acp_driver.odin runs local agents only
 		th.running = false
@@ -894,7 +894,8 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, nil, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
+	remote_extra := remote_chat_cua_extra_args(th.host, spec.provider, th.title, model_is_fast_executor(spec.id, spec.effort), context.temp_allocator)
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {
@@ -1732,6 +1733,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "cua_ask": // cua_ask.odin
 		cua_ask_daemon_op(d, client_fd, obj)
 
+	case "cua_live": // cua_live.odin
+		cua_live_daemon_op(d, obj)
+
 	case "approval_hook_answer": // approval_hook.odin
 		daemon_handle_approval_hook_op(d, obj)
 
@@ -1750,6 +1754,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
 		phone_daemon_op(d, client_fd, op, obj)
+
+	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin
+		wtc_daemon_op(d, client_fd, op, obj)
 
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
@@ -2554,7 +2561,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		remote_chat_shutdown()
 	}
 
-	is_owner_daemon := dlife_is_owner_path(sock_path)
+	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
@@ -2573,6 +2580,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}
 	accounts_daemon_boot(&d) // accounts.odin
+	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
+	defer wtc_daemon_shutdown()
 
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
@@ -2679,6 +2688,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				daemon_sched_send_state(&d, cfd)
 				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
 				fam_daemon_send(cfd) // term_family.odin
+				cua_live_replay_to_client(cfd) // cua_live.odin
 			}
 		}
 
@@ -2823,6 +2833,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		events_tick(&d)
 		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
+		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)

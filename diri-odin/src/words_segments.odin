@@ -102,6 +102,7 @@ words_layout_or_draw_metal :: proc(
 		end := len(raw_src) < WORDS_SEGMENT_MIN * 2 ? len(raw_src) : pos + words_segment_end(raw_src[pos:])
 		src := raw_src[pos:end]
 		first, last := pos == 0, end == len(raw_src)
+		src_pos := pos
 		pos = end
 		key := u64(0) // 0 = don't keep: an image's height changes when it loads, the live tail always does
 		if !(streaming && last) && !strings.contains(src, "![") {
@@ -113,6 +114,10 @@ words_layout_or_draw_metal :: proc(
 		if known && (dl == nil || (culled && (y > dl.clip.y + dl.clip.h || y + e.h < dl.clip.y))) {
 			y += e.h
 			continue
+		}
+		if dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
+			wi.seg_count += 1
 		}
 		h := words_layout_or_draw_whole(dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first)
 		if key != 0 do e^ = {key, h}

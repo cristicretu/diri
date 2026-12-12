@@ -1,22 +1,45 @@
 const repository = 'https://github.com/cristicretu/diri';
-export const latestReleaseAPI = 'https://api.github.com/repos/cristicretu/diri/releases/latest';
+// GitHub's `latest` release stays on Diri 1.0 (v0.12.0) for good, because installed 1.0 copies
+// read their update feeds from it. Diri 2 releases are tagged odin-vX.Y.Z, so list the releases
+// and take the newest published one with that tag.
+export const releasesAPI = 'https://api.github.com/repos/cristicretu/diri/releases?per_page=30';
+const releaseTag = /^odin-v\d+\.\d+\.\d+$/;
 
-// Match the desktop packages produced by release.sh and package-linux.sh.
-// Helpers, updater metadata, source archives, and incomplete uploads aren't installers.
+export function isDownloadRelease(release) {
+  return Boolean(release) && release.draft === false && release.prerelease === false
+    && typeof release.tag_name === 'string' && releaseTag.test(release.tag_name);
+}
+
+// GitHub lists releases newest first, but compare versions so a late upload of an
+// older patch can't take over.
+export function pickRelease(releases) {
+  if (!Array.isArray(releases)) return null;
+  const parts = release => release.tag_name.slice('odin-v'.length).split('.').map(Number);
+  return releases.filter(isDownloadRelease).reduce((best, release) => {
+    if (!best) return release;
+    const [a, b] = [parts(release), parts(best)];
+    const order = a.findIndex((n, i) => n !== b[i]);
+    return order >= 0 && a[order] > b[order] ? release : best;
+  }, null);
+}
+
+// Match the desktop packages produced by diri-odin's release workflow (docs/releasing.md).
+// Helpers, updater metadata, signatures, and incomplete uploads aren't installers.
 export function releaseDownloads(release) {
-  if (!release || release.draft !== false || release.prerelease !== false
-      || !/^v?\d+\.\d+\.\d+$/.test(release.tag_name) || !Array.isArray(release.assets)) return null;
-  const version = release.tag_name.replace(/^v/, '');
+  if (!isDownloadRelease(release) || !Array.isArray(release.assets)) return null;
+  const version = release.tag_name.slice('odin-v'.length);
   const tag = encodeURIComponent(release.tag_name);
   const formats = [
-    { name: `diri-${version}-universal.dmg`, label: 'macOS · Universal DMG', primary: true },
-    { name: `diri-${version}-universal.zip`, label: 'macOS · Universal ZIP' },
-    // cargo-packager names the AppImage by machine (x86_64, aarch64) and the
-    // Debian package by Debian architecture (amd64, arm64).
-    { name: `diri_${version}_x86_64.AppImage`, label: 'Linux beta · x86_64 AppImage' },
-    { name: `diri_${version}_amd64.deb`, label: 'Linux beta · x86_64 Debian package' },
-    { name: `diri_${version}_aarch64.AppImage`, label: 'Linux beta · arm64 AppImage' },
-    { name: `diri_${version}_arm64.deb`, label: 'Linux beta · arm64 Debian package' },
+    { name: `diri-${version}-mac.dmg`, label: 'macOS · DMG', primary: true },
+    { name: `diri-${version}-mac.zip`, label: 'macOS · ZIP' },
+    // The AppImage is named by machine (x86_64, aarch64) and the Debian package
+    // by Debian architecture (amd64, arm64).
+    { name: `diri_${version}_x86_64.AppImage`, label: 'Linux · x86_64 AppImage' },
+    { name: `diri_${version}_amd64.deb`, label: 'Linux · x86_64 Debian package' },
+    { name: `diri_${version}_aarch64.AppImage`, label: 'Linux · arm64 AppImage' },
+    { name: `diri_${version}_arm64.deb`, label: 'Linux · arm64 Debian package' },
+    { name: `diri-${version}-windows-x86_64-setup.exe`, label: 'Windows · x86_64 installer' },
+    { name: `diri-${version}-windows-x86_64.zip`, label: 'Windows · x86_64 ZIP' },
   ];
   const downloads = formats.flatMap(format => {
     const url = `${repository}/releases/download/${tag}/${format.name}`;
@@ -25,20 +48,20 @@ export function releaseDownloads(release) {
       && asset.browser_download_url === url);
     return asset ? [{ ...format, url }] : [];
   });
-  return { version: `v${version}`, notes: `${repository}/releases/tag/${tag}`, downloads };
+  return { version, notes: `${repository}/releases/tag/${tag}`, downloads };
 }
 
-export async function loadLatestRelease(fetchRelease = globalThis.fetch) {
+export async function loadRelease(fetchRelease = globalThis.fetch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetchRelease(latestReleaseAPI, {
+    const response = await fetchRelease(releasesAPI, {
       headers: { Accept: 'application/vnd.github+json' },
       credentials: 'omit',
       signal: controller.signal,
     });
     if (!response.ok) return null;
-    return releaseDownloads(await response.json());
+    return releaseDownloads(pickRelease(await response.json()));
   } catch {
     // The initial HTML remains usable without JavaScript, network access, or API quota.
     return null;
@@ -50,16 +73,16 @@ export async function loadLatestRelease(fetchRelease = globalThis.fetch) {
 export async function initDownloads(document, fetchRelease) {
   const primary = document.querySelector('#download-primary');
   if (!primary) return;
-  const release = await loadLatestRelease(fetchRelease);
+  const release = await loadRelease(fetchRelease);
   if (!release) return;
   const mac = release.downloads.find(asset => asset.primary);
   if (mac) {
     primary.href = mac.url;
     (primary.querySelector('.button-label') ?? primary).textContent = 'Download for macOS';
-    primary.setAttribute('aria-label', `Download Diri ${release.version} for macOS, universal DMG`);
+    primary.setAttribute('aria-label', `Download Diri ${release.version} for macOS, DMG`);
   }
   document.querySelector('#download-version').textContent = mac
-    ? `${release.version} · macOS 15+` : release.version;
+    ? `${release.version} · macOS 14+` : release.version;
   document.querySelector('#download-notes').href = release.notes;
   const links = release.downloads.filter(asset => !asset.primary).map(asset => {
     const link = document.createElement('a');

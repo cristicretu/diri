@@ -9,7 +9,7 @@ Superset is a desktop workspace for running many coding agents in parallel, each
 ## At a glance
 | | Diri | Superset |
 | --- | --- | --- |
-| Platforms | macOS 14 or newer; iPhone app in TestFlight beta. Linux uses Diri 1.0 | macOS (Apple silicon or Intel), experimental Linux x64 AppImage, iPhone app with Pro; no Windows |
+| Platforms | macOS 14 or newer, Linux, Windows; iPhone app in TestFlight beta | macOS (Apple silicon or Intel), experimental Linux x64 AppImage, iPhone app with Pro; no Windows |
 | Price | Free | Free tier; Pro $20/mo, or $15 per user per month billed yearly; Enterprise custom |
 | License | AGPL-3.0, open source | Elastic License 2.0, source-available (not OSI-approved) |
 | App stack | Its own native interface, drawn with Metal | Electron and React |

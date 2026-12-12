@@ -436,11 +436,11 @@ static bool ax_advertises_action(AXUIElementRef el, CFStringRef action) {
 static uint8_t map_ax_role(NSString *role, NSString *subrole) {
     if (!role) return CUA_ROLE_GENERIC;
     if (subrole && [subrole isEqualToString:@"AXSwitch"]) return CUA_ROLE_SWITCH;
-    if ([role isEqualToString:@"AXButton"] || [role isEqualToString:@"AXPopUpButton"]) return CUA_ROLE_BUTTON;
+    if ([role isEqualToString:@"AXButton"]) return CUA_ROLE_BUTTON;
     if ([role isEqualToString:@"AXLink"]) return CUA_ROLE_LINK;
     if ([role isEqualToString:@"AXTextField"] || [role isEqualToString:@"AXTextArea"] || [role isEqualToString:@"AXSearchField"]) return CUA_ROLE_TEXT_FIELD;
     if ([role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXRadioButton"]) return CUA_ROLE_CHECKBOX;
-    if ([role isEqualToString:@"AXComboBox"] || [role isEqualToString:@"AXMenuButton"]) return CUA_ROLE_SELECT;
+    if ([role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXComboBox"] || [role isEqualToString:@"AXMenuButton"]) return CUA_ROLE_SELECT;
     if ([role isEqualToString:@"AXTab"] || [role isEqualToString:@"AXTabButton"]) return CUA_ROLE_TAB;
     if ([role isEqualToString:@"AXMenuItem"] || [role isEqualToString:@"AXMenuBarItem"]) return CUA_ROLE_MENU_ITEM;
     if ([role isEqualToString:@"AXMenu"]) return CUA_ROLE_MENU;
@@ -1136,10 +1136,67 @@ int32_t cua_hal_ax_set_value_verified(
         NSString *want = (!clear_only && value) ? [NSString stringWithUTF8String:value] : @"";
         if (!want) { CFRelease(el); return CUA_ACT_FAILED; }
 
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+
+        // Numeric slider/stepper support: AXSlider expects CFNumberRef, not NSString.
+        if (role == CUA_ROLE_SLIDER && !clear_only && value && value[0]) {
+            char *endp = NULL;
+            double dval = strtod(value, &endp);
+            if (endp && endp != value) {
+                NSNumber *num = @(dval);
+                AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)num);
+                if (err == kAXErrorSuccess) {
+                    for (int tries = 0; tries < 5; tries++) {
+                        NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+                        if (fabs(live.doubleValue - dval) <= 0.05) {
+                            copy_lit(method_out, method_cap, "ax_set_slider");
+                            CFRelease(el);
+                            return CUA_ACT_OK_VERIFIED;
+                        }
+                        usleep(12 * 1000);
+                    }
+                    copy_lit(method_out, method_cap, "ax_set_slider");
+                    CFRelease(el);
+                    return CUA_ACT_OK_UNVERIFIED;
+                }
+            }
+        }
+
+        // Checkbox / Switch desired-state setting ("true"/"1"/"on" vs "false"/"0"/"off").
+        if ((role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH) && !clear_only && value && value[0]) {
+            NSString *lw = want.lowercaseString;
+            int want_b = -1;
+            if ([lw isEqualToString:@"1"] || [lw isEqualToString:@"true"] || [lw isEqualToString:@"on"] || [lw isEqualToString:@"yes"]) want_b = 1;
+            else if ([lw isEqualToString:@"0"] || [lw isEqualToString:@"false"] || [lw isEqualToString:@"off"] || [lw isEqualToString:@"no"]) want_b = 0;
+            if (want_b >= 0) {
+                NSString *cur = ax_copy_string_single(el, kAXValueAttribute) ?: @"0";
+                int cur_b = (cur.intValue != 0 || [cur.lowercaseString isEqualToString:@"true"]) ? 1 : 0;
+                if (cur_b == want_b) {
+                    copy_lit(method_out, method_cap, "ax_toggle_noop");
+                    CFRelease(el);
+                    return CUA_ACT_OK_VERIFIED;
+                }
+                if (AXUIElementPerformAction(el, kAXPressAction) == kAXErrorSuccess ||
+                    AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)@(want_b)) == kAXErrorSuccess) {
+                    usleep(20 * 1000);
+                    NSString *after = ax_copy_string_single(el, kAXValueAttribute) ?: @"0";
+                    int after_b = (after.intValue != 0 || [after.lowercaseString isEqualToString:@"true"]) ? 1 : 0;
+                    if (after_b != want_b) {
+                        (void)AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)@(want_b));
+                        usleep(15 * 1000);
+                        after = ax_copy_string_single(el, kAXValueAttribute) ?: @"0";
+                        after_b = (after.intValue != 0 || [after.lowercaseString isEqualToString:@"true"]) ? 1 : 0;
+                    }
+                    copy_lit(method_out, method_cap, "ax_toggle");
+                    CFRelease(el);
+                    return (after_b == want_b) ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+                }
+            }
+        }
+
         Boolean settable = false;
         AXUIElementIsAttributeSettable(el, kAXValueAttribute, &settable);
         if (settable) {
-            AXUIElementSetMessagingTimeout(el, 0.5f);
             AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)want);
             if (err == kAXErrorSuccess) {
                 // Verify readback (Electron/Catalyst often return Success while ignoring AXValue!).
@@ -1166,6 +1223,157 @@ int32_t cua_hal_ax_set_value_verified(
         (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
         CFRelease(el);
         return CUA_ACT_FAILED;
+    }
+}
+
+int32_t cua_hal_ax_select(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *option,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    if (!option || !option[0]) return CUA_ACT_FAILED;
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        NSString *want = [NSString stringWithUTF8String:option];
+        if (!want) { CFRelease(el); return CUA_ACT_FAILED; }
+        NSString *want_l = want.lowercaseString;
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+
+        // Fast no-op check if option is already selected.
+        NSString *cur = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+        if ([cur caseInsensitiveCompare:want] == NSOrderedSame) {
+            copy_lit(method_out, method_cap, "ax_select_noop");
+            CFRelease(el);
+            return CUA_ACT_OK_VERIFIED;
+        }
+
+        NSString *ax_role = ax_copy_string_single(el, kAXRoleAttribute) ?: @"";
+        bool is_popup = [ax_role isEqualToString:@"AXPopUpButton"] || [ax_role isEqualToString:@"AXMenuButton"];
+
+        // Path 1: AXComboBox or directly-settable select control.
+        if (!is_popup) {
+            Boolean settable = false;
+            AXUIElementIsAttributeSettable(el, kAXValueAttribute, &settable);
+            if (settable) {
+                if (AXUIElementSetAttributeValue(el, kAXValueAttribute, (__bridge CFTypeRef)want) == kAXErrorSuccess) {
+                    for (int tries = 0; tries < 5; tries++) {
+                        NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+                        if ([live caseInsensitiveCompare:want] == NSOrderedSame) {
+                            copy_lit(method_out, method_cap, "ax_combo_select");
+                            CFRelease(el);
+                            return CUA_ACT_OK_VERIFIED;
+                        }
+                        usleep(12 * 1000);
+                    }
+                    copy_lit(method_out, method_cap, "ax_combo_select");
+                    CFRelease(el);
+                    return CUA_ACT_OK_UNVERIFIED;
+                }
+            }
+        }
+
+        // Path 2: AXPopUpButton / AXMenuButton -> AXShowMenu (fallback AXPress) -> pick matching AXMenuItem (0 focus steal!).
+        AXError open_err = ax_advertises_action(el, kAXShowMenuAction)
+            ? AXUIElementPerformAction(el, kAXShowMenuAction)
+            : AXUIElementPerformAction(el, kAXPressAction);
+        if (open_err != kAXErrorSuccess && ax_advertises_action(el, kAXPressAction)) {
+            open_err = AXUIElementPerformAction(el, kAXPressAction);
+        }
+        if (open_err != kAXErrorSuccess) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        AXUIElementRef menu = NULL;
+        for (int tries = 0; tries < 20 && !menu; tries++) {
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)ch) > 0) {
+                    for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)ch); i++) {
+                        AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)ch, i);
+                        NSString *cr = ax_copy_string_single(c, kAXRoleAttribute);
+                        if (!cr || [cr isEqualToString:@"AXMenu"]) {
+                            menu = (AXUIElementRef)CFRetain(c);
+                            break;
+                        }
+                    }
+                }
+                CFRelease(ch);
+            }
+            if (!menu) usleep(15 * 1000);
+        }
+        if (!menu) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        AXUIElementRef best_item = NULL;
+        int best_rank = 0; // 3 = exact, 2 = prefix, 1 = contains
+        CFTypeRef items = NULL;
+        if (AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute, &items) == kAXErrorSuccess && items && CFGetTypeID(items) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)items;
+            for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+                AXUIElementRef it = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                NSString *t = ax_copy_string_single(it, kAXTitleAttribute) ?: @"";
+                if (t.length == 0) t = ax_copy_string_single(it, kAXValueAttribute) ?: @"";
+                NSString *tl = t.lowercaseString;
+                int rank = 0;
+                if ([tl isEqualToString:want_l]) rank = 3;
+                else if ([tl hasPrefix:want_l]) rank = 2;
+                else if ([tl containsString:want_l]) rank = 1;
+                if (rank > best_rank) {
+                    if (best_item) CFRelease(best_item);
+                    best_item = (AXUIElementRef)CFRetain(it);
+                    best_rank = rank;
+                    if (rank == 3) break;
+                }
+            }
+            CFRelease(items);
+        }
+
+        if (!best_item) {
+            (void)AXUIElementPerformAction(menu, kAXCancelAction);
+            CFRelease(menu);
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        AXError pick_err = AXUIElementPerformAction(best_item, kAXPressAction);
+        CFRelease(best_item);
+        CFRelease(menu);
+        if (pick_err != kAXErrorSuccess) {
+            CFRelease(el);
+            return CUA_ACT_FAILED;
+        }
+
+        // Wait for AppKit menu dismiss to commit the selected AXValue (~180-240 ms).
+        for (int w = 0; w < 24; w++) {
+            NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
+            NSString *ll = live.lowercaseString;
+            if ([ll isEqualToString:want_l] || [ll hasPrefix:want_l] || [ll containsString:want_l]) {
+                copy_lit(method_out, method_cap, "ax_popup_select");
+                CFRelease(el);
+                return CUA_ACT_OK_VERIFIED;
+            }
+            usleep(15 * 1000);
+        }
+
+        copy_lit(method_out, method_cap, "ax_popup_select");
+        CFRelease(el);
+        return CUA_ACT_OK_UNVERIFIED;
     }
 }
 
@@ -1426,13 +1634,21 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
             }
             CFArrayRef arr = (CFArrayRef)ch;
             AXUIElementRef match = NULL;
+            int best_rank = 0; // 3 = exact, 2 = prefix, 1 = contains
+            NSString *want_l = want.lowercaseString;
             for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
                 AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
                 NSString *t = ax_copy_string_single(item, kAXTitleAttribute) ?: @"";
-                if ([t caseInsensitiveCompare:want] == NSOrderedSame ||
-                    [t.lowercaseString hasPrefix:want.lowercaseString]) {
+                NSString *tl = t.lowercaseString;
+                int rank = 0;
+                if ([tl isEqualToString:want_l]) rank = 3;
+                else if ([tl hasPrefix:want_l]) rank = 2;
+                else if ([tl containsString:want_l]) rank = 1;
+                if (rank > best_rank) {
+                    if (match) CFRelease(match);
                     match = (AXUIElementRef)CFRetain(item);
-                    break;
+                    best_rank = rank;
+                    if (rank == 3) break;
                 }
             }
             CFRelease(ch);

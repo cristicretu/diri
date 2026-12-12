@@ -9,7 +9,7 @@ Conductor is a Mac app for running Claude Code, Codex, Cursor and OpenCode in pa
 ## At a glance
 | | Diri | Conductor |
 | --- | --- | --- |
-| Platforms | macOS 14 or newer; iPhone app in TestFlight beta. Linux uses Diri 1.0 | Mac; a mobile app is listed on the Pro plan |
+| Platforms | macOS 14 or newer, Linux, Windows; iPhone app in TestFlight beta | Mac; a mobile app is listed on the Pro plan |
 | Price | Free | Free plan; Pro $50/mo; Teams $60/mo per user (invite-only); Enterprise custom |
 | License | AGPL-3.0, open source | Not documented on its site |
 | Agents | Chats with Claude, Codex, Gemini, Cursor, Copilot, OpenCode and others; 20 agents recognised in terminals, plus any command | Claude Code, Codex, Cursor and OpenCode |

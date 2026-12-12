@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 // ── The window's top edge ────────────────────────────────────────────────────
@@ -303,6 +304,8 @@ test_split_close_clears_right_sidebar_toggle :: proc(t: ^testing.T) {
 // lights own that row, so Search sits one fixed gap below it; Search -> New keeps its 2 pt step.
 @(test)
 test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // sets g_app zoom/theme that other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	when ODIN_OS != .Darwin do return // theirs is tested below
 	saved_tier, saved_zoom, saved_dark, saved_preset, saved_tint := g_app.size_tier, g_app.ui_zoom, g_app.dark_mode, g_app.theme_preset, g_app.tint_surfaces
 	defer {
@@ -348,6 +351,8 @@ test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
 // lies under the window's buttons, and the sidebar's first row keeps clear of them too.
 @(test)
 test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // sets g_app.ui_zoom and g_chrome that other tests' frames read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved, zoom := g_chrome, g_app.ui_zoom
 	defer g_chrome, g_app.ui_zoom = saved, zoom
 	hits :: proc(a, b: Rect) -> bool { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }

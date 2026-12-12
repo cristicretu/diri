@@ -76,11 +76,12 @@
       "operatingSystem": [
         "macOS",
         "iOS",
-        "Linux"
+        "Linux",
+        "Windows"
       ],
       "isAccessibleForFree": true,
       "license": "https://github.com/cristicretu/diri/blob/main/LICENSE",
-      "downloadUrl": "https://github.com/cristicretu/diri/releases/latest",
+      "downloadUrl": "https://github.com/cristicretu/diri/releases",
       "sameAs": [
         "https://github.com/cristicretu/diri"
       ],
@@ -89,7 +90,7 @@
         "@type": "Offer",
         "price": "0",
         "priceCurrency": "USD",
-        "url": "https://github.com/cristicretu/diri/releases/latest"
+        "url": "https://github.com/cristicretu/diri/releases"
       },
       "featureList": [
         "Run many coding agents side by side",
@@ -154,7 +155,7 @@
           "name": "What do I need to run it?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A Mac with macOS 14 or newer. The iPhone app is in public beta. On Linux, use Diri 1.0."
+            "text": "A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta."
           }
         }
       ]
@@ -177,7 +178,7 @@
     <header class="site-header">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
       <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/">Docs</a><a href="/whats-new/">What’s new</a></nav>
-      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases/latest">Download</a></div>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
     </header>
     <main id="main">
       <div class="outdoors">
@@ -186,14 +187,13 @@
         <h1 id="page-title">Leave it running</h1>
         <p>Diri runs Claude Code, Codex, Gemini and others side by side on your Mac. When one needs you, you can answer from your iPhone.</p>
         <div class="intro-actions">
-          <a id="download-primary" class="button primary" href="https://github.com/cristicretu/diri/releases/latest"><span class="button-label">Download for macOS</span></a>
+          <a id="download-primary" class="button primary" href="https://github.com/cristicretu/diri/releases"><span class="button-label">Download for macOS</span></a>
           <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
           <details class="download-options">
             <summary>Other downloads<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary>
             <div class="download-menu">
-              <div class="download-menu-head"><span id="download-version">Latest release</span><a id="download-notes" href="https://github.com/cristicretu/diri/releases/latest">Release notes</a></div>
+              <div class="download-menu-head"><span id="download-version">Latest release</span><a id="download-notes" href="https://github.com/cristicretu/diri/releases">Release notes</a></div>
               <div id="download-assets"></div>
-              <a href="https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md">Install on Linux</a>
               <a href="https://github.com/cristicretu/diri/releases">All releases</a>
               <div class="brew-line" data-brew hidden><code>brew install --cask diri</code><button class="brew-copy" type="button" data-copy="brew install --cask diri" aria-label="Copy the Homebrew install command">Copy</button></div>
             </div>
@@ -316,13 +316,13 @@
 
       <section class="faq" id="faq" aria-labelledby="faq-title">
         <h2 id="faq-title">Questions</h2>
-        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer. The iPhone app is in public beta. On Linux, use Diri 1.0.</p></details></div>
+        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes, and the code is on GitHub under AGPL-3.0. You still pay for Claude, ChatGPT or whatever else you use, through your own account.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi and Amp, plus about a dozen others. If yours isn’t on the list, you can run it in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing stops. Open it again and your sessions are where you left them. Restarting the Mac does end them, but you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. There’s no Diri server involved. You scan a code on the Mac once and the phone remembers it.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines, apart from what each agent sends to its own provider. Diri does send anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta.</p></details></div>
       </section>
 
       <section class="closing" aria-labelledby="closing-title">
         <h2 id="closing-title">Download Diri</h2>
         <div class="intro-actions">
-          <a class="button primary" href="https://github.com/cristicretu/diri/releases/latest">Download for macOS</a>
+          <a class="button primary" href="https://github.com/cristicretu/diri/releases">Download for macOS</a>
           <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
         </div>
         <canvas class="scene" data-scene="night" aria-hidden="true"></canvas>
@@ -330,7 +330,7 @@
     </main>
     <footer class="site-footer">
       <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
-      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases/latest">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="/compare/">Compare</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
     </footer>
   </div>
 </body>

@@ -150,9 +150,8 @@ in `homebrew/cask`.
   autobump list by default (`docs/Autobump.md`). BrewTestBot runs livecheck
   every 3 hours and opens the version bump PR itself, so a release reaches
   `brew install --cask diri` within hours without anything from this repo.
-  The release must stay marked "Latest" on GitHub, because livecheck uses
-  `github_latest`, and the asset must keep the name
-  `diri-<version>-universal.dmg`.
+  For 1.0 the cask read `v<version>` tags and `diri-<version>-universal.dmg`;
+  for Diri 2 see "Diri 2" below.
 - **Do not bump it by hand.** Homebrew asks contributors not to open manual
   bumps for autobumped packages.
 - **`auto_updates true` still applies.** `brew upgrade` leaves diri alone
@@ -191,65 +190,31 @@ The install instructions already say `brew install --cask diri` in `README.md`,
 `docs/GETTING_STARTED.md` and the website. The tap's own README
 still needs the same change in `cristicretu/homebrew-diri`.
 
-## When Odin takes over on Apple silicon
+## Diri 2
 
-Draft, not submitted. From 2.0.0 the app for Apple silicon is Odin, an arm64-only build with the
-same bundle id, and Intel Macs stay on the 1.0 line (`diri-odin/docs/cutover.md`).
+`diri.rb` here is the change for Diri 2.0.1, ready to submit as an ordinary version PR to
+`homebrew/cask` (the cask exists, so `submit-to-homebrew-cask.sh`, which makes new casks, does not
+apply). Not submitted yet: a person has to, under the rules in "Submitting".
 
-Today's cask downloads `diri-#{version}-universal.dmg`, and its livecheck regex takes any `vX.Y.Z`
-tag. A `v2.0.0` tag would make BrewTestBot try a file that does not exist, on every run, and hold
-back 1.0 versions too. So this has to be merged **before** that tag is pushed; with the two
-livechecks in place, the tag itself then triggers the bump.
+What changes against the published cask (0.12.0):
 
-First step, before the tag (one line, safe at any time):
+- `url`: `odin-v#{version}/diri-#{version}-mac.dmg`. Diri 2 is one app for Apple silicon and Intel,
+  so the cask needs no split by CPU.
+- `livecheck`: `regex(/^odin-v(\d+(?:\.\d+)+)$/i)`. Every Diri 2 release is tagged
+  `odin-v<version>`; betas (`odin-v2.0.0-beta.N`) and the rolling `odin-latest` do not match.
+  The published cask's regex takes `v<version>` tags only, so no Diri 2 tag can reach it before
+  this change.
+- `depends_on macos: :sonoma`: Diri 2's `LSMinimumSystemVersion` is 14.0.
+- The rest stays: same `diri.app` and bundle id, the DMG still has the wake helper's plist, so
+  `uninstall launchctl: "com.dirijor.diri.wake"` is right, and `auto_updates true` (Sparkle).
+  `~/.diri-odin` joins `zap trash:` only if Homebrew asks: it holds the user's notes and sessions,
+  for the reasons under "The `zap` decision".
 
-```ruby
-  livecheck do
-    url :url
-    regex(/^v?([01](?:\.\d+)+)$/i)
-  end
-```
+Until it is merged, `brew install --cask diri` installs 0.12.0, which then updates itself to
+Diri 2, and `brew upgrade --greedy` or `brew reinstall` puts 0.12.0 back over Diri 2 (sessions
+survive, and 0.12.0 offers Diri 2 again). Keep that gap short.
 
-Second step, once `v2.0.0` is published and 1.0 offers it:
-
-```ruby
-cask "diri" do
-  on_arm do
-    version "2.0.0"
-    sha256 "<sha256 of diri-2.0.0-arm64.dmg>"
-
-    url "https://github.com/cristicretu/diri/releases/download/v#{version}/diri-#{version}-arm64.dmg"
-
-    livecheck do
-      url :url
-      regex(/^v?([2-9]\d*(?:\.\d+)+)$/i)
-    end
-  end
-  on_intel do
-    version "0.12.0"
-    sha256 "<sha256 of diri-0.12.0-universal.dmg>"
-
-    url "https://github.com/cristicretu/diri/releases/download/v#{version}/diri-#{version}-universal.dmg"
-
-    livecheck do
-      url :url
-      regex(/^v?([01](?:\.\d+)+)$/i)
-    end
-  end
-
-  name "diri"
-  # desc, homepage, auto_updates, depends_on, app and uninstall stay as they are
-```
-
-and `"~/.diri-odin"` joins `zap trash:` only if Homebrew asks: it holds the user's notes and
-sessions, for the reasons under "The `zap` decision".
-
-Check before submitting:
-
-- Casks whose CPUs have different versions are usually not bumped automatically. Expect to open
-  version bumps by hand (`brew bump-cask-pr --version-arm … --version-intel …`), and read the
-  current rules first.
-- The published cask zaps `~/Library/Application Support/Dirijor`, which differs from the decision
-  above. After the cut-over that folder is also what going back to 1.0 needs.
-- Between an in-app update to Odin and the second step, `brew upgrade --greedy` or `brew reinstall`
-  puts 1.0 back over Odin. Sessions survive, and 1.0 then offers Odin again. Keep that gap short.
+After it is merged, BrewTestBot bumps the cask from `odin-v` tags. The release must keep the asset
+name `diri-<version>-mac.dmg`. The published cask zaps `~/Library/Application Support/Dirijor`,
+which differs from the decision above; after the cut-over that folder is also what going back to
+1.0 needs.

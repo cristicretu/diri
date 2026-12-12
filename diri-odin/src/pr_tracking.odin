@@ -799,6 +799,10 @@ prt_job_done :: proc "c" (_: rawptr) {
 		changed := old == nil || prt_str(old.wt_buf[:], old.wt_len) != prt_str(j.out.wt_buf[:], j.out.wt_len) ||
 			(old.pr_count > 0) != (j.out.pr_count > 0) ||
 			(old.pr_count > 0 && prt_pr_url(&old.prs[0]) != prt_pr_url(&j.out.prs[0]))
+		// A pull request just merged: the daemon looks at worktrees soon (worktree_cleanup_daemon.odin).
+		merged_now := j.out.pr_count > 0 && prt_pr_state(&j.out.prs[0]) == "MERGED" &&
+			(old == nil || old.pr_count == 0 || prt_pr_state(&old.prs[0]) != "MERGED")
+		if merged_now && g_app.client.connected do _ = daemon_client_write_line(&g_app.client, `{"op":"wtc_sweep"}`)
 		r := prt_slot(id)
 		if j.kind == .Resolve {
 			j.out.msg_count = j.rec.msg_count

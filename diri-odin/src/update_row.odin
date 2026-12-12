@@ -16,6 +16,7 @@ Upd_Act :: enum {
 	Check,
 	Install,
 	Restart,
+	Download, // opens the release page (updater_desktop.odin)
 }
 
 Upd_Row :: struct {
@@ -48,6 +49,7 @@ updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) 
 		return {label = say(loc, .Updates_On_Quit, ver)}
 	case .Update_Available:
 		if u.sparkle_available do return {label = say(loc, .Updates_Get, ver), act = .Install}
+		if u.download_only do return {label = say(loc, .Updates_Download, ver), act = .Download}
 		row.label, show_for = say(loc, .Updates_Available, ver), UPD_BAD_FOR // a build that can't update itself
 	case .Up_To_Date:
 		row.label, show_for = tr(loc, .Updates_None), UPD_OK_FOR
@@ -72,6 +74,7 @@ updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) 
 
 // Once per frame: takes over what Sparkle last said. Two compares when nothing changed.
 updater_sync :: proc(u: ^Updater_State) {
+	desk_updater_tick(u, g_app.elapsed_sec) // Linux and Windows
 	// Sparkle loads with the menu bar, after the app's own state is set up.
 	if diri_os_updater_has_sparkle() do u.sparkle_available = true
 	if !u.sparkle_available do return
@@ -83,7 +86,7 @@ updater_sync :: proc(u: ^Updater_State) {
 // Returns where the button is ({} while there is none).
 update_row_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, live: bool) -> Rect {
 	u := &app.updater
-	when !HAS_UPDATES {
+	if !HAS_UPDATES && !desk_updater_active() {
 		vbuf: [64]u8
 		draw_text_ellipsized(dl, updater_display_version(u, vbuf[:]), r.x, r, r.w, 13.0, th.text_secondary)
 		return {}
@@ -97,7 +100,7 @@ update_row_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx
 	buf: [64]u8
 	ver := updater_display_version(u, buf[:])
 	left := ver
-	if u.sparkle_available && row.act != .Install do left = fmt.tprintf(tr(app.locale, .Updates_Auto), ver)
+	if (u.sparkle_available || desk_updater_installs()) && row.act != .Install && row.act != .Download do left = fmt.tprintf(tr(app.locale, .Updates_Auto), ver)
 	// Short in a narrow window whatever the right side says, so it doesn't come and go.
 	if measure_text(left, 13.0) > r.w - max(w, 200) - 16 do left = ver
 	if room := r.w - w - 16; measure_text(left, 13.0) <= room do draw_text_ellipsized(dl, left, r.x, r, room, 13.0, th.text_secondary)
@@ -119,6 +122,8 @@ update_row_press :: proc(app: ^App_State) {
 		diri_os_updater_install_available()
 	case .Restart:
 		update_note_restart()
+	case .Download:
+		desk_open_page()
 	}
 	updater_sync(&app.updater)
 }

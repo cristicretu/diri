@@ -333,6 +333,8 @@ static int32_t key_from_vk(WPARAM vk, uint32_t ch) {
     case 'N': return DIRI_KEY_N;
     case 'P': return DIRI_KEY_P;
     case 'R': return DIRI_KEY_R;
+    case 'F': return DIRI_KEY_F;
+    case 'G': return DIRI_KEY_G;
     case 'T': return DIRI_KEY_T;
     case 'V': return DIRI_KEY_V;
     case 'W': return DIRI_KEY_W;

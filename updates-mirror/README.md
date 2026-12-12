@@ -12,7 +12,7 @@ caches them at the edge:
 | --- | --- | --- |
 | `/appcast.json` | `releases/latest/download/appcast.json` | 2 min |
 | `/appcast-v2.json` | `releases/download/updates/appcast-v2.json` | 2 min |
-| `/releases/download/<tag>/diri-*.zip` | `releases/download/<tag>/<file>` | 30 days |
+| `/releases/download/<tag>/diri-*.zip` | `releases/download/<tag>/<file>`, for `v<version>` and `odin-v<version>` tags | 30 days |
 
 Every other path is a 404 without an upstream request, so it is not an open
 proxy.

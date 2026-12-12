@@ -1,0 +1,379 @@
+name: Odin Linux and Windows packages
+
+# Builds Diri's Linux (.deb, AppImage; x86_64 and aarch64) and Windows (installer, zip; x86_64)
+# packages on native runners. On a tag odin-v<version> it attaches them, SHA256SUMS-linux-windows,
+# odin-release.json and the Linux Sigstore bundles to that tag's GitHub release: an existing
+# release gets only the files it doesn't have yet; a missing one is created as a draft. It never
+# marks a release latest, publishes a draft, or touches a feed: the copy of odin-release.json that
+# installed apps read (on odin-latest) is uploaded by hand (diri-odin/docs/releasing.md).
+# Other runs build, check and keep the packages as this run's artifacts.
+
+on:
+  push:
+    tags: ["odin-v*"]
+    branches: [main, "odin/**"]
+    paths: &paths
+      - ".github/workflows/odin-release.yml"
+      - "diri-odin/packaging/**"
+      - "diri-odin/scripts/package_linux.sh"
+      - "diri-odin/scripts/package_windows.ps1"
+      - "diri-odin/scripts/odin_release_feed.py"
+      - "diri-odin/windows/**"
+      - "diri-odin/host/**"
+      - "diri-odin/build_linux.sh"
+      - "diri-odin/build_windows.ps1"
+      - "diri-odin/src/updater_desktop.odin"
+  pull_request:
+    paths: *paths
+  workflow_dispatch: # on a tag ref, the same as pushing the tag
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odin-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - id: v
+        env:
+          REF: ${{ github.ref }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if [[ "$REF" == refs/tags/odin-v* ]]; then
+            tag="${REF#refs/tags/}"; version="${tag#odin-v}"
+          else
+            tag=""; version="2.0.0-ci.${RUN}"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::tag $tag is not odin-v<X.Y.Z[-pre]>"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Diri $version ${tag:+($tag)}"
+
+  # The remote host helpers, built once so every package carries the same files (one build id).
+  host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz
+          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tgz" | sha256sum -c
+          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
+          curl -fsSL -o /tmp/zig.txz https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  /tmp/zig.txz" | sha256sum -c
+          sudo mkdir -p /opt/zig && sudo tar xJf /tmp/zig.txz -C /opt/zig --strip-components=1
+          echo /opt/odin >> "$GITHUB_PATH"
+          echo /opt/zig >> "$GITHUB_PATH"
+      - name: Build
+        run: host/build.sh && cat build/host/manifest.tsv && file build/host/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-host
+          path: diri-odin/build/host
+          if-no-files-found: error
+
+  linux:
+    name: linux ${{ matrix.arch }}
+    needs: [meta, host]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04 # glibc 2.35, as Diri 1.0's packages
+            odin: odin-linux-amd64-dev-2026-11.tar.gz
+            odin_sha: 65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            odin: odin-linux-arm64-dev-2026-11.tar.gz
+            odin_sha: 5bdba22447ea46a99765235e401c2ad83930f967f987aab1531ed76c3aa7ea3b
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang llvm pkg-config libx11-dev libegl-dev libgles-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev dpkg-dev squashfs-tools imagemagick
+          curl -fsSL -o /tmp/odin.tgz "https://github.com/odin-lang/Odin/releases/download/dev-2026-11/${{ matrix.odin }}"
+          echo "${{ matrix.odin_sha }}  /tmp/odin.tgz" | sha256sum -c
+          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
+          echo /opt/odin >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: odin-host
+          path: diri-odin/build/host
+      - name: Build
+        run: DIRI_VERSION="${{ needs.meta.outputs.version }}" ./build_linux.sh --release
+      - name: Package
+        run: SKIP_BUILD=1 scripts/package_linux.sh "${{ needs.meta.outputs.version }}"
+      - name: What's inside
+        run: |
+          for d in dist/linux/*.deb; do dpkg-deb --info "$d"; dpkg-deb --contents "$d"; done
+          for a in dist/linux/*.AppImage; do "$a" --appimage-offset >/dev/null && echo "$a: AppImage runtime answers"; done
+      # Install it as a person would, run it, then take it away again.
+      - name: Install, open, remove
+        run: |
+          sudo apt-get install -qy --no-install-recommends xvfb xdotool x11-apps libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core
+          deb="$(ls dist/linux/*.deb)"; img="$(ls "$PWD"/dist/linux/*.AppImage)"
+          sudo apt-get install -qy "./$deb"
+          test "$(readlink -f /usr/bin/diri)" = /usr/lib/diri/diri-odin
+          test -f /usr/lib/diri/host/manifest.tsv
+          diri --handoff-caps
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          mkdir -p "$RUNNER_TEMP/shots"
+          opened() { # name command...: a window appears within 15 s
+            local name="$1"; shift
+            "$@" >"$RUNNER_TEMP/shots/$name.log" 2>&1 & local pid=$!
+            for _ in $(seq 150); do
+              if xdotool search --onlyvisible --name . >/dev/null 2>&1; then break; fi
+              sleep 0.1
+            done
+            sleep 3
+            xwd -root -silent | convert xwd:- "$RUNNER_TEMP/shots/$name.png" || true
+            xdotool search --onlyvisible --name . >/dev/null 2>&1 || { echo "no window from $name"; cat "$RUNNER_TEMP/shots/$name.log"; return 1; }
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+            pkill -f -- '--daemon' || true
+          }
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & export DISPLAY=:99; sleep 1
+          opened deb diri
+          # The AppImage, extracted as on a machine without FUSE; it runs from its copy outside the image.
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          "$img" --handoff-caps
+          copy="$(ls -d "$HOME"/.local/share/diri-odin/appimage/*/)"
+          test -x "$copy/diri-odin" && test -f "$copy/host/manifest.tsv" && echo "runs from $copy"
+          opened appimage "$img"
+          sudo apt-get purge -qy diri
+          test ! -e /usr/bin/diri && test ! -e /usr/lib/diri
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-linux-${{ matrix.arch }}-shots
+          path: ${{ runner.temp }}/shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-linux-${{ matrix.arch }}
+          path: |
+            diri-odin/dist/linux/*.deb
+            diri-odin/dist/linux/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    needs: [meta, host]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-windows-amd64-dev-2026-11.zip -OutFile $env:RUNNER_TEMP\odin.zip
+          if ((Get-FileHash $env:RUNNER_TEMP\odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "not the Odin we expect" }
+          Expand-Archive $env:RUNNER_TEMP\odin.zip $env:RUNNER_TEMP\odin
+          Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { throw "no Inno Setup" } }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: odin-host
+          path: ${{ runner.temp }}\host
+      - name: Build and stage
+        run: ./scripts/package_windows.ps1 -Version "${{ needs.meta.outputs.version }}" -HostDir "$env:RUNNER_TEMP\host" -Step payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-windows-payload
+          path: diri-odin/dist/windows/payload
+          if-no-files-found: error
+      - name: Zip and installer
+        run: ./scripts/package_windows.ps1 -Version "${{ needs.meta.outputs.version }}" -Step assemble
+      # Install it as a person would, check what landed, then uninstall it.
+      - name: Install, check, uninstall
+        run: |
+          $ErrorActionPreference = "Stop"
+          $v = "${{ needs.meta.outputs.version }}"
+          $setup = "dist\windows\diri-$v-windows-x86_64-setup.exe"
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Diri\versions\$v"
+          foreach ($f in "diri-odin.exe", "host\manifest.tsv", "licenses\LICENSE") { if (-not (Test-Path "$dir\$f")) { throw "installer left out $f" } }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Diri.lnk")) { throw "no Start menu entry" }
+          Get-ChildItem -Recurse "$env:LOCALAPPDATA\Programs\Diri" | Format-Table FullName, Length
+          Start-Process "$env:LOCALAPPDATA\Programs\Diri\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 2
+          if (Test-Path "$dir\diri-odin.exe") { throw "uninstall left the app" }
+          Expand-Archive "dist\windows\diri-$v-windows-x86_64.zip" "$env:RUNNER_TEMP\zip"
+          if (-not (Test-Path "$env:RUNNER_TEMP\zip\diri-$v-windows-x86_64\diri-odin.exe")) { throw "zip has no app" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-windows
+          path: |
+            diri-odin/dist/windows/*.zip
+            diri-odin/dist/windows/*-setup.exe
+          if-no-files-found: error
+
+  # Authenticode, the way Diri 1.0's windows-sign.yml did it: Azure Artifact Signing through OIDC,
+  # no stored key. Runs only for a tag and only when the maintainer has set it up
+  # (DIRI_WINDOWS_SIGNING=artifact-signing, the windows-signing environment); otherwise the release
+  # ships the unsigned packages from the job above.
+  windows-sign:
+    needs: [meta, windows]
+    if: startsWith(github.ref, 'refs/tags/odin-v') && vars.DIRI_WINDOWS_SIGNING == 'artifact-signing'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: odin-windows-payload
+          path: diri-odin/dist/windows/payload
+      - name: Inno Setup
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { throw "no Inno Setup" } }
+      - name: Azure login (OIDC, no stored secret)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the app
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.DIRI_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.DIRI_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.DIRI_ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\diri-odin\dist\windows\payload
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Zip and installer from the signed app
+        run: |
+          $ErrorActionPreference = "Stop"
+          $s = Get-AuthenticodeSignature dist\windows\payload\diri-odin.exe
+          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { throw "the app isn't signed" }
+          ./scripts/package_windows.ps1 -Version "${{ needs.meta.outputs.version }}" -Step assemble
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\signed" | Out-Null
+          Move-Item dist\windows\*-setup.exe, dist\windows\*.zip "$env:RUNNER_TEMP\signed\"
+      - name: Sign the installer
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.DIRI_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.DIRI_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.DIRI_ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ runner.temp }}\signed
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check the installer
+        run: |
+          $s = Get-ChildItem "$env:RUNNER_TEMP\signed\*-setup.exe" | Get-AuthenticodeSignature
+          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { throw "the installer isn't signed" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-windows-signed
+          path: ${{ runner.temp }}\signed
+          if-no-files-found: error
+
+  release:
+    needs: [meta, linux, windows, windows-sign]
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.windows-sign.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # only used on a tag, to attach files to that tag's release
+      id-token: write # Sigstore signs the Linux files keylessly, naming this workflow and tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: odin-linux-*
+          path: ${{ runner.temp }}/parts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows-sign.result == 'success' && 'odin-windows-signed' || 'odin-windows' }}
+          path: ${{ runner.temp }}/parts/windows
+      - name: One set, its checksums and odin-release.json
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          mkdir -p dist
+          find "$RUNNER_TEMP/parts" -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.zip' -o -name '*-setup.exe' \) -exec cp {} dist/ \;
+          python3 diri-odin/scripts/odin_release_feed.py --version "$VERSION" --tag "${TAG:-odin-v$VERSION}" dist
+          (cd dist && sha256sum -c SHA256SUMS-linux-windows && ls -l)
+      - name: Install cosign
+        if: needs.meta.outputs.tag != ''
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the Linux files
+        if: needs.meta.outputs.tag != ''
+        run: |
+          cd dist
+          for f in *.deb *.AppImage SHA256SUMS-linux-windows; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-release-set
+          path: dist
+          if-no-files-found: error
+      # Adds what the release doesn't have; never replaces a file, publishes a draft, or moves latest.
+      - name: Attach to the release
+        if: needs.meta.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          cd dist
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false \
+              --title "Diri $VERSION" --notes "Linux and Windows packages of Diri $VERSION. A draft until the maintainer publishes it."
+          fi
+          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          for f in *; do
+            if grep -qxF "$f" <<<"$have"; then echo "already there: $f"; continue; fi
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$f"
+          done

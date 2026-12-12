@@ -231,11 +231,15 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			ub: [160]u8
 			basis = fmt.bprintf(ub[:], "%s · %d untracked", basis, wi.untracked)
 		}
-		draw_text_ellipsized(dl, basis, ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0, ch_r, 128, 11.0, th.text_muted, .Regular)
+		// Counts own the right edge; the basis gets what is left, so a long base name or
+		// untracked count ellipsizes instead of running under "+5685".
+		stats_w: f32
 		if wi.loading && wi.additions + wi.deletions == 0 {
 			draw_text_right(dl, "…", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+			stats_w = measure_text("…", 11.5, .Regular)
 		} else if wi.additions + wi.deletions == 0 {
 			draw_text_right(dl, "None", ch_r, 6.0, 11.5, th.text_muted, .Regular)
+			stats_w = measure_text("None", 11.5, .Regular)
 		} else {
 			dbuf: [24]u8
 			abuf: [24]u8
@@ -244,7 +248,11 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			dw := measure_text(dstr, 11.5, .Mono)
 			draw_text_right(dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
 			draw_text_right(dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
+			stats_w = dw + 8.0 + measure_text(astr, 11.5, .Mono)
 		}
+		basis_x := ch_r.x + 28 + measure_text("Changes", 12.5, .Regular) + 8.0
+		basis_max := ch_r.x + ch_r.w - 6.0 - stats_w - 10.0 - basis_x
+		if basis_max > 0 do draw_text_ellipsized(dl, basis, basis_x, ch_r, basis_max, 11.0, th.text_muted, .Regular)
 	}
 
 	if p.plan.editor {

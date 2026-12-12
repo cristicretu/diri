@@ -82,7 +82,7 @@ test_agent_commands_disk_scan :: proc(t: ^testing.T) {
 
 	cl := cmd_scan_disk_in("claude", sub, home, "", "")
 	defer cmd_items_destroy(&cl)
-	testing.expect_value(t, act_names(cl[:]), "hello greet git:sync notes")
+	testing.expect_value(t, act_names(cl[:]), "hello git:sync greet notes") // name order within a folder; project before user
 	if h := act_find(cl[:], "hello"); h != nil do testing.expect_value(t, h.desc, "Say hello")
 	if g := act_find(cl[:], "greet"); g != nil do testing.expect_value(t, g.hint, "<name>")
 

@@ -697,16 +697,17 @@ ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator 
 }
 
 // `actions_json` is the tool call's actions array, passed through as written (with clipboard attached for Cmd+V).
-ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, err: string) {
+ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator, fast_batch := false) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", strings.clone(cerr, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	url_before := strings.clone(t.last_url, context.temp_allocator)
-	watch_dl := strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`)
+	watch_dl := !fast_batch && (strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`))
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 	enriched := ext_enrich_paste_steps(actions_json, context.temp_allocator)
-	r := ext_with_approval(c, "act", tab, fmt.tprintf(`"steps":%s`, enriched), 120_000)
+	fields := fast_batch ? fmt.tprintf(`"steps":%s,"fast_batch":true`, enriched) : fmt.tprintf(`"steps":%s`, enriched)
+	r := ext_with_approval(c, "act", tab, fields, 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
 	// Sync Cmd+C / Cmd+X copy text back to the real macOS pasteboard!
 	if copied := ext_obj_str(r.obj, "copied"); len(copied) > 0 {

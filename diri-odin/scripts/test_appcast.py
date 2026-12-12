@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as directory:
     for architectures in (["arm64"], ["x86_64"], []):
         feed(first, row("0.12.0"), row("0.11.6", architectures=architectures))
         refused("0.11.6 is for", "check-v1", first, "--zip", universal)
-    odin = {**row("2.0.0"), "url": f"{BASE}/v2.0.0/diri-2.0.0-arm64.zip"}
+    odin = {**row("2.0.0"), "url": f"{BASE}/odin-v2.0.0/diri-2.0.0-arm64.zip"}
     feed(first, {**odin, "version": "0.12.1"}, row("0.12.0"))
     refused("not a universal archive", "check-v1", first, "--zip", universal)
     # Not even a universal one: those apps know no channel that would stop it.
@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert json.loads(second.read_text())["releases"][0]["everyone"] is True
     refused("no x86_64 code", *add, "arm64,x86_64", "--everyone")
     refused("release asset", *add, "arm64", "--everyone", "--url", "https://example.test/diri-2.0.0.zip")
+    # A v2 tag is never pushed: Homebrew's cask would read it as a 1.0 version (docs/cutover.md, rule 2).
+    refused("odin-v<version>", *add, "arm64", "--everyone", "--url", f"{BASE}/v2.0.0/diri-2.0.0-arm64.zip")
     assert json.loads(second.read_text())["releases"][0]["size"] == arm.stat().st_size
 
     # Later 1.0 releases neither drop the successor nor are dropped by it.
@@ -134,5 +136,24 @@ with tempfile.TemporaryDirectory() as directory:
     assert offered() == []
     ok(*add_beta("2.0.2"))
     assert offered() == ["2.0.2"]
+
+    # The nightly feed gets the newest 1.0 release, so nightly Macs before 0.12 reach 0.12.
+    nightly = root / "nightly-appcast.json"
+    stuck = {"version": "0.10.2-nightly.202610251604", "url": f"{BASE}/nightly/diri-0.10.2-nightly.1-universal.zip", "size": 1}
+    nightly_versions = lambda: [release["version"] for release in json.loads(nightly.read_text())["releases"]]
+    feed(nightly, stuck)
+    feed(first, row("0.11.6"), row("0.12.0"))
+    ok("nightly-bridge", nightly, first)
+    assert nightly_versions() == ["0.12.0", stuck["version"]]
+    ok("nightly-bridge", nightly, first)
+    assert nightly_versions() == ["0.12.0", stuck["version"]]
+    feed(first, row("0.11.6"))
+    feed(nightly, stuck)
+    refused("only 0.12 or later", "nightly-bridge", nightly, first)
+    feed(first, {**row("0.12.0"), "url": f"{BASE}/v0.12.0/diri-0.12.0-arm64.zip"})
+    refused("not a universal 1.0 archive", "nightly-bridge", nightly, first)
+    feed(first, row("0.12.0"))
+    feed(nightly, stuck, {**odin, "everyone": True})
+    refused("does not belong in the nightly feed", "nightly-bridge", nightly, first)
 
 print("appcast regression test passed")

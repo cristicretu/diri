@@ -281,6 +281,7 @@ update_note_init :: proc() {
 
 update_staged_version :: proc(buf: []u8) -> string {
 	when UPDATE_NOTE_DEV do return un_dev_staged(buf)
+	when ODIN_OS != .Darwin do return desk_staged_version(buf)
 	if diri_os_updater_staged(nil, 0) <= 0 do return ""
 	n := diri_os_updater_staged(raw_data(buf), i32(len(buf)))
 	return string(buf[:max(0, n)])
@@ -364,7 +365,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	if install {
 		bbuf: [64]u8
 		un_save(n, un_build_id(bbuf[:]))
-		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {diri_os_updater_install_now()}
+		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {when ODIN_OS == .Darwin {diri_os_updater_install_now()} else {desk_install_now()}}
 	}
 	if wake > 0 && g_un_clock < 0 do diri_os_request_render_after(f64(wake) * 1000 + 4)
 
