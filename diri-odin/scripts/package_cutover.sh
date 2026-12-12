@@ -85,7 +85,13 @@ BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
 # Sparkle offers an update only when its build number is higher than the running one, so a second
 # release on the same day must not reuse YYYYMMDD01 (2.0.2 nearly shipped as 2.0.1's build).
 if [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
-    PUBLISHED_BN="$(curl -fsSL "${FEED_URL}" | grep -oE '<sparkle:version>[0-9]+' | grep -oE '[0-9]+$' | sort -n | tail -1)" \
+    # gh reads the release asset itself; the plain URL can serve a cached, older feed for minutes.
+    if [[ -z "${DIRI_UPDATE_FEED_URL:-}" ]]; then
+        feed_cmd=(gh release download odin-latest --repo cristicretu/diri -p diri-appcast.xml -O -)
+    else
+        feed_cmd=(curl -fsSL "${FEED_URL}")
+    fi
+    PUBLISHED_BN="$("${feed_cmd[@]}" | grep -oE '<sparkle:version>[0-9]+' | grep -oE '[0-9]+$' | sort -n | tail -1)" \
         || fail "could not read the published build numbers from ${FEED_URL}"
     if [[ -n "${PUBLISHED_BN}" ]] && (( BN <= PUBLISHED_BN )); then
         [[ -z "${DIRI_BUILD_NUMBER:-}" ]] || fail "build ${BN} must be above the published ${PUBLISHED_BN}"
