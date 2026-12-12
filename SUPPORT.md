@@ -17,7 +17,7 @@ Check for an existing issue and try the latest release when possible. Include:
 
 On macOS, include your chip. For Linux rendering problems, include the display
 server, desktop environment, GPU, and driver; see the
-[Linux troubleshooting guide](diri/LINUX.md#troubleshooting-graphics-and-display-startup).
+[Linux troubleshooting guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md#troubleshooting-graphics-and-display-startup).
 
 ## Collect diagnostics
 

@@ -92,7 +92,7 @@ Live :: struct {
 	bg:        int,  // background tasks running (Claude)
 	saw_sub:   bool, // a subagent was started (agents that don't report them)
 	idle_ms:   i64,  // since when nothing is left to wait for; 0 = not waiting
-	closed_ms: i64,  // since when its stdin is closed
+	closed_ms: i64,  // since when its stdin is closed and it has said nothing
 	replay_ms: i64,  // until when `replay` messages are waited for
 	effort:    Effort_Level,
 	seq:       int,
@@ -597,6 +597,11 @@ live_control :: proc(job: ^Daemon_Job, kind, request: string) -> bool {
 	return ask_job_write(job, fmt.tprintf(`{{"type":"control_request","request_id":"diri-%s-%d","request":%s}}`, kind, job.live.seq, request))
 }
 
+// Asks the CLI for its commands and skills (agent_commands.odin); its answer is a control_response.
+live_claude_ask_commands :: proc(job: ^Daemon_Job) -> bool {
+	return live_control(job, "init", `{"subtype":"initialize"}`)
+}
+
 @(private = "file")
 live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string) -> bool {
 	l := &job.live
@@ -633,6 +638,9 @@ live_claude_background :: proc(job: ^Daemon_Job, tool_id: string) {
 live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 	l := &job.live
 	if l.way != .Claude_Stdin do return false
+	// It is still talking (it can start a turn by itself after its stdin closed): the grace that
+	// ends a turn counts from its last line, not from the close (live_tick).
+	l.closed_ms = 0
 	has :: strings.contains
 	is_delta := has(line, `"content_block_delta"`)
 	if is_delta || has(line, `"parent_tool_use_id":"`) do return false
@@ -647,6 +655,12 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 	switch json_obj_str(obj, "type", "") {
 	case "control_response":
 		r := sub(obj, "response")
+		if strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-init-") {
+			if cmds, is_arr := sub(r, "response")["commands"].(json.Array); is_arr && json_obj_str(r, "subtype", "") == "success" {
+				cmd_claude_commands(d, job, cmds) // agent_commands.odin
+			}
+			return true
+		}
 		if json_obj_str(r, "subtype", "") == "error" && strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-model-") {
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 				th := &d.state.threads[tidx]
@@ -683,6 +697,8 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		for v in uuids do if s, is_s := v.(json.String); is_s do _ = live_taken(d, job, s)
 	case "system":
 		switch json_obj_str(obj, "subtype", "") {
+		case "init":
+			cmd_claude_init_line(d, job, obj) // agent_commands.odin
 		case "background_tasks_changed":
 			tasks, _ := obj["tasks"].(json.Array)
 			l.bg = len(tasks)

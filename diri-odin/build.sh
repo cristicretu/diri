@@ -147,14 +147,14 @@ if [[ "${build_app}" -eq 1 ]]; then
     if [[ -d "build/sparkle/Sparkle.framework" ]]; then
         ditto "build/sparkle/Sparkle.framework" "${app_dir}/Contents/Frameworks/Sparkle.framework"
     fi
-    # The app icon is Diri 1.0's, from diri/assets (diri/scripts/build-icons.sh compiles diri.icon).
+    # The app icon is Diri 1.0's, in assets/ (scripts/build-icons.sh compiles diri.icon).
     # Assets.car is the Icon Composer catalog macOS 26+ draws, named by CFBundleIconName; without it
     # the system re-skins the .icns into a generic glass tile. AppIcon.icns stays the fallback for
     # macOS 14/15. Release builds get the ribbon d; --app (dev) builds get the dev icon, as in 1.0.
     if [[ "${release_define}" == *true ]]; then
-        icon_name="diri"; icon_car="../diri/assets/Assets.car"; icon_icns="../diri/assets/icon.icns"
+        icon_name="diri"; icon_car="assets/Assets.car"; icon_icns="assets/icon.icns"
     else
-        icon_name="diri-dev"; icon_car="../diri/assets/dev-Assets.car"; icon_icns="../diri/assets/dev-icon.icns"
+        icon_name="diri-dev"; icon_car="assets/dev-Assets.car"; icon_icns="assets/dev-icon.icns"
     fi
     cp "${icon_car}" "${app_dir}/Contents/Resources/Assets.car"
     cp "${icon_icns}" "${app_dir}/Contents/Resources/AppIcon.icns"

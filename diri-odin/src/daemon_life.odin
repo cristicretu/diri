@@ -223,6 +223,20 @@ dlife_is_owner_path :: proc(path: string) -> bool {
 	return path == dir || strings.has_prefix(path, fmt.tprintf("%s/", dir))
 }
 
+// The daemon of this home: the person's real folder, or in a release build the folder $HOME names
+// (the same in normal use; differs only under a changed HOME, as the update rehearsal runs). Only
+// it takes over from Diri 1.0, gives sessions back, serves the phone and stays up while alone;
+// a daemon on any other socket is a scratch one.
+dlife_is_home_daemon :: proc(sock_path: string) -> bool {
+	if dlife_is_owner_path(sock_path) do return true
+	when ODIN_TEST {
+		return false
+	} else {
+		dir := diri_data_dir(context.temp_allocator)
+		return sock_path == dir || strings.has_prefix(sock_path, fmt.tprintf("%s/", dir))
+	}
+}
+
 // Test builds only: true (refused, and said so) for a socket in the person's ~/.diri-odin.
 dlife_refuse_owner_path :: proc(path: string) -> bool {
 	if !dlife_is_owner_path(path) do return false

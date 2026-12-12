@@ -165,6 +165,11 @@ extension DiriClient {
         _ = try await send(try request("/api/session/\(escape(sessionID))/settle", method: "POST", body: ["settled": settled]))
     }
 
+    /// The chat's next message goes to this model, as the Mac's own picker sets it.
+    func setModel(_ modelID: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/model", method: "POST", body: ["model": modelID]))
+    }
+
     func changedFiles(sessionID: String) async throws -> [FileChange] {
         struct Payload: Decodable { var files: [FileChange] }
         return try decode(Payload.self, from: try await send(try request("/api/session/\(escape(sessionID))/changes?scope=all"))).files

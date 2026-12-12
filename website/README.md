@@ -14,7 +14,7 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 - `index.html` and `style.css`: the home page, plus the header, footer and buttons every page shares.
 - `guides.css`, `docs.css`: guides, docs, agents, comparisons and release pages. They use the tokens from `style.css` and add no colours of their own.
-- `npm run docs` rebuilds the generated pages from `docs-src/` and `scripts/`. `docs-src/` is Diri 2.0 and `docs-src/1.0/` is Diri 1.0, for the Intel Macs, Linux and Windows machines that stay on it.
+- `npm run docs` rebuilds the generated pages from `docs-src/` and `scripts/`. `docs-src/` is Diri 2.0 and `docs-src/1.0/` keeps the Diri 1.0 docs.
 - `docs-src/mcp-tools.json` is the 2.0 app’s own `tools/list` reply. Refresh it when the tools change, and describe new ones in `scripts/mcp-words.mjs`; the build fails until you do. `npm run og` redraws share cards; raise `CARD_DESIGN` in `scripts/site.mjs` when their design changes.
 
 ## Moving between pages
@@ -33,4 +33,12 @@ Everything in `assets/app/` is the real Mac and iPhone app showing made-up proje
 
 ## Downloads
 
-The main button points to `releases/latest` and `downloads.js` swaps in the current macOS DMG. `diri-odin/docs/cutover.md` covers what has to change here on the day Diri 2.0 replaces 1.0.
+GitHub's `latest` release stays on Diri 1.0's last release (v0.12.0) for good, because installed 1.0 copies read their update feeds from it. So nothing here may use `releases/latest`.
+
+`downloads.js` lists `https://api.github.com/repos/cristicretu/diri/releases?per_page=30` and picks the newest release that is published (not a draft or prerelease) and tagged `odin-vX.Y.Z`. The version is the tag without `odin-v`. It shows only these files, and only when the asset is fully uploaded, not empty, and at the expected download URL:
+
+- macOS (Apple silicon and Intel): `diri-<v>-mac.dmg` (the main button), `diri-<v>-mac.zip`
+- Linux: `diri_<v>_x86_64.AppImage`, `diri_<v>_amd64.deb`, `diri_<v>_aarch64.AppImage`, `diri_<v>_arm64.deb`
+- Windows x86_64: `diri-<v>-windows-x86_64-setup.exe`, `diri-<v>-windows-x86_64.zip`
+
+Without JavaScript, or when no such release is found, the links in the HTML point at the releases page.

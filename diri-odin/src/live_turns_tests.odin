@@ -437,3 +437,90 @@ test_live_composer_png :: proc(t: ^testing.T) {
 		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 	}
 }
+
+// The reply Claude writes by itself after its stdin was closed (background work done, nothing
+// asked). Its words arrive more than LIVE_CLOSE_GRACE_MS after the close: they stay one reply, and
+// the grace only ends a turn that has gone quiet.
+@(private = "file")
+SPLIT_REPLY :: [?]string{
+	"Things we already have that match or beat the", "irs: answering appro", "vals and questions, dict",
+	"ation, a terminal with a", " key bar, and fast sc", "rolling.", " Zeron need", "ed a Rust text",
+	" layout to get there", "; we got", " there in", " Swift.\\n\\nI'd build", " ", "2 and 4 now,",
+	" because they", " need n", "othing new out", "side the app", ".",
+}
+
+@(private = "file")
+live_test_speaks_after_close :: proc(l: ^Live_Test) {
+	d := &l.d
+	feed(l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(l, ..started[:])
+	feed(l, says("Two are on it."), TURN_OVER)
+	feed(l, ..ended[:])
+	job := &d.jobs[0]
+	live_tick(d, job)
+	job.live.idle_ms -= LIVE_IDLE_CLOSE_MS + 1 // it said nothing about the finished work in time
+	live_tick(d, job)
+	for s in SPLIT_REPLY {
+		feed(l, says(s))
+		live_tick(d, &d.jobs[0])
+		if d.jobs[0].live.closed_ms > 0 do d.jobs[0].live.closed_ms -= LIVE_CLOSE_GRACE_MS + 1 // the next words come later than the grace
+	}
+}
+
+SPLIT_REPLY_TEXT :: "Things we already have that match or beat theirs: answering approvals and questions, dictation, a terminal with a key bar, and fast scrolling. Zeron needed a Rust text layout to get there; we got there in Swift.\n\nI'd build 2 and 4 now, because they need nothing new outside the app."
+
+@(test)
+test_live_claude_speaks_after_stdin_closed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	live_test_speaks_after_close(&l)
+	th := &d.state.threads[0]
+	testing.expect(t, d.jobs[0].stdin_fd <= 0, "its stdin was closed before it spoke")
+	testing.expect_value(t, len(th.messages), 3)
+	testing.expect_value(t, th.messages[2].text, SPLIT_REPLY_TEXT)
+	testing.expect(t, th.running, "still speaking")
+
+	// The turn is over and the process lingers: the grace still ends it.
+	feed(&l, TURN_OVER)
+	th = &d.state.threads[0]
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, th.running, "within the grace")
+	d.jobs[0].live.closed_ms -= LIVE_CLOSE_GRACE_MS + 1
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, !th.running, "settled after the grace")
+	testing.expect_value(t, len(th.messages), 3)
+}
+
+// odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_live_claude_split_reply_png
+@(test)
+test_live_claude_split_reply_png :: proc(t: ^testing.T) {
+	when LIVE_PNG_OUT == "" do return
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	live_test_speaks_after_close(&l)
+	W, H :: f32(620), f32(900)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(LIVE_PNG_OUT)
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+	dl := Draw_List{quads = quads, cap = qcap, clip = Rect{0, 0, W, H}}
+	th := theme_build(.Neutral, true, false)
+	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+	sm := size_metrics(.Default)
+	y: f32 = 20
+	for m, i in l.d.state.threads[0].messages {
+		if m.from_user || len(m.text) == 0 do continue
+		live := i == len(l.d.state.threads[0].messages) - 1
+		y += words_layout_or_draw_metal(&dl, m.text, live, 24, y, W - 48, sm, &th, false, "", "", -1, -1, true) + 8 + 22 // the gap between two replies
+	}
+	bg := th.surfaces[0]
+	bg[3] = 1
+	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
+	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+}

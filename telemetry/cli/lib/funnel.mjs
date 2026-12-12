@@ -1,6 +1,6 @@
 // The activation funnel: `diri-debug funnel` over the Worker, and
 // `diri-debug local activation` over this Mac's milestone markers and spool.
-// Steps and their meaning: diri/TELEMETRY.md, Activation.
+// Steps and their meaning: telemetry/TELEMETRY.md, Activation.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

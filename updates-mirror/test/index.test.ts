@@ -73,6 +73,15 @@ test("an archive is the same tag and file on GitHub, byte for byte", async () =>
   ]);
 });
 
+test("Diri 2's archive comes from its odin-v tag", async () => {
+  const { deps, fetched } = fakeDeps(() => new Response("zip", { status: 200 }));
+  const response = await handle(get("/releases/download/odin-v2.0.1/diri-2.0.1-mac.zip"), deps);
+  assert.equal(response.status, 200);
+  assert.deepEqual(fetched, [
+    "https://github.com/cristicretu/diri/releases/download/odin-v2.0.1/diri-2.0.1-mac.zip",
+  ]);
+});
+
 test("nothing outside the feed and diri archives is proxied", async () => {
   const { deps, fetched } = fakeDeps(() => new Response("x"));
   for (const path of [
@@ -82,6 +91,9 @@ test("nothing outside the feed and diri archives is proxied", async () => {
     "/releases/download/v0.9.2/../../other/repo.zip",
     "/releases/download/v0.9.2/%2e%2e/diri-x.zip",
     "/releases/download/latest/diri-0.9.2-universal.zip",
+    "/releases/download/odin-latest/diri-2.0.1-mac.zip",
+    "/releases/download/odin-v2.0.1/diri-2.0.1-mac.dmg",
+    "/releases/download/xodin-v2.0.1/diri-2.0.1-mac.zip",
     "/releases/download/v0.9.2/sub/diri-0.9.2.zip",
     "/cristicretu/diri/releases/download/v0.9.2/diri-0.9.2-universal.zip",
     "/appcast.json/",

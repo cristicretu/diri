@@ -112,6 +112,7 @@ Codex_Run :: struct {
 	turn_open:     bool, // a turn runs on the main thread
 	steer_ids:     [dynamic]int, // turn/steer requests waiting for an answer (live_turns.odin)
 	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
+	skills_id:     int, // skills/list request, for the "/" menu (agent_commands.odin)
 }
 
 @(private = "file")
@@ -357,6 +358,13 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	strings.write_string(&sb, `,"input":[{"type":"text","text":`)
 	json_write_str(&sb, text)
 	strings.write_byte(&sb, '}')
+	if name, path := cmd_codex_skill_for(text, r.cwd); len(path) > 0 { // "/name": run that skill (agent_commands.odin)
+		strings.write_string(&sb, `,{"type":"skill","name":`)
+		json_write_str(&sb, name)
+		strings.write_string(&sb, `,"path":`)
+		json_write_str(&sb, path)
+		strings.write_byte(&sb, '}')
+	}
 	rest := images
 	for p in strings.split_lines_iterator(&rest) {
 		if len(p) == 0 do continue
@@ -495,12 +503,22 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 	eo, is_err := cx_obj(obj, "error")
 	res, _ := cx_obj(obj, "result")
 	switch {
+	case r.skills_id > 0 && id == r.skills_id:
+		r.skills_id = 0
+		if !is_err do cmd_codex_skills(d, job, res) // agent_commands.odin
 	case id == r.init_id && r.phase == .Init:
 		if is_err {
 			cx_fail(job, cx_error_text(eo))
 			return
 		}
 		_ = cx_send(job, `{"jsonrpc":"2.0","method":"initialized"}`)
+		if len(job.remote_host) == 0 && len(r.cwd) > 0 {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"cwds":[`)
+			json_write_str(&sb, r.cwd)
+			strings.write_string(&sb, `]}`)
+			r.skills_id = cx_request(job, "skills/list", strings.to_string(sb))
+		}
 		if len(r.load_sid) > 0 {
 			r.phase = .Resume
 			r.thread_req_id = cx_request(job, "thread/resume", cx_thread_params(r, true))

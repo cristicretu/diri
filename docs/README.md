@@ -13,7 +13,7 @@ contributor-facing references.
 | [Getting started](GETTING_STARTED.md) | Install, launch your first agent, use worktrees, and connect an SSH host. |
 | [Workflow guides](https://diri.sh/guides/) | Parallel agents in worktrees and persistent sessions over SSH. |
 | [Keyboard shortcuts](KEYBOARD_SHORTCUTS.md) | Navigation, the command palette, and terminal input. |
-| [Linux beta](../diri/LINUX.md) | Packages, source builds, graphics setup, and platform limits. |
+| [Linux beta](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md) | Packages, source builds, graphics setup, and platform limits. |
 | [iPhone companion](../ios/README.md) | Beta setup and builds for access through your Tailscale network. |
 | [Support](../SUPPORT.md) | Troubleshooting, diagnostics, and bug reports. |
 | [Security model](SECURITY-MODEL.md) | Process permissions and trust boundaries. |
@@ -21,24 +21,28 @@ contributor-facing references.
 ## Build Diri
 
 Start with [Contributing](../CONTRIBUTING.md) for local setup and review
-expectations. The [Rust workspace guide](../diri/README.md) covers development
-builds and preview fixtures.
+expectations. The app is in [`diri-odin/`](../diri-odin/); its
+[cut-over plan](../diri-odin/docs/cutover.md) covers how Diri 1.0 installs move
+to it, and [Diri 1.0's updater](../diri-odin/docs/diri1-updater.md) the feeds
+they still read.
+
+### Diri 1.0
+
+The Rust app was removed after 0.12.0. These references describe it, at the
+`v0.12.0` tag:
 
 | Reference | Covers |
 | :--- | :--- |
+| [Rust workspace guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/README.md) | Development builds and preview fixtures. |
 | [Agent manifests](AGENT-MANIFESTS.md) | Launch commands, status rules, safe fixtures, and validation. |
-| [Remote architecture](../diri/REMOTE_PORT.md) | The current SSH transport, PTY Holders, and persistence guarantees. |
-| [Remote nodes](../diri/NODE.md) | Optional enhanced node mode, fleet usage, and handoff. |
-| [Packaging](../diri/PACKAGING.md) | App bundles, signing, and notarization. |
-| [Updates and releases](../diri/UPDATING.md) | Updater behavior and publishing. |
-| [Performance](../diri/PERF.md) | Budgets and measurement. |
+| [Remote architecture](https://github.com/cristicretu/diri/blob/v0.12.0/diri/REMOTE_PORT.md) | The SSH transport, PTY Holders, and persistence guarantees. |
+| [Remote nodes](https://github.com/cristicretu/diri/blob/v0.12.0/diri/NODE.md) | Optional enhanced node mode, fleet usage, and handoff. |
+| [Packaging](https://github.com/cristicretu/diri/blob/v0.12.0/diri/PACKAGING.md) | App bundles, signing, and notarization. |
+| [Performance](https://github.com/cristicretu/diri/blob/v0.12.0/diri/PERF.md) | Budgets and measurement. |
+| [Rust migration record](https://github.com/cristicretu/diri/blob/v0.12.0/diri/PORT.md) | Historical context. |
 
 ## Project
 
 [Roadmap](../ROADMAP.md) · [Governance](../GOVERNANCE.md) ·
 [Code of Conduct](../CODE_OF_CONDUCT.md) · [Privacy](../PRIVACY.md) ·
 [Security reporting](../SECURITY.md) · [Third-party licenses](third-party/README.md)
-
-The [Rust migration record](../diri/PORT.md) is historical context.
-[AGENTS.md](../AGENTS.md) and the remote architecture describe the current
-implementation baseline.

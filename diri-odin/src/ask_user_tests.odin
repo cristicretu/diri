@@ -211,3 +211,111 @@ CODEX_FAKE_LOG="@D@/log.jsonl" exec /usr/bin/python3 "@D@/fake.py"
 	}
 	testing.expect(t, !pending_ask_active(&th.pending_ask), "no new question on the answer turn")
 }
+
+// Multiple choice, several questions in one call, a typed ("Other") answer and a dismissed
+// question, answered with the exact lines the app writes (answer_cards_tests.odin): what reaches
+// Claude is its own AskUserQuestion answer shape, and the turn goes on after each card.
+@(test)
+test_ask_claude_multi_questions_round_trip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := ask_test_dir("claude-multi")
+	defer os.remove_all(dir)
+	script := fmt.tprintf("%s/claude", dir)
+	ask_test_script(script, dir, `#!/bin/bash
+D="@D@"
+read -r first
+echo '{"type":"system","subtype":"init","session_id":"sess-m"}'
+echo '{"type":"control_request","request_id":"q-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which checks should run before the release?","header":"Checks","options":[{"label":"Lint"},{"label":"Tests","description":"Unit and integration"},{"label":"Typecheck"},{"label":"Build"}],"multiSelect":true},{"question":"When should it ship?","header":"Release","options":[{"label":"Today"},{"label":"Tomorrow"}],"multiSelect":false},{"question":"Anything else?","header":"Notes","options":[{"label":"No"},{"label":"Yes"}],"multiSelect":false}]},"tool_use_id":"tu-m1"}}'
+read -r a1; printf '%s\n' "$a1" > "$D/a1.json"
+echo '{"type":"control_request","request_id":"q-2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Tag the release?","header":"Tag","options":[{"label":"Yes"},{"label":"No"}],"multiSelect":false}]},"tool_use_id":"tu-m2"}}'
+read -r a2; printf '%s\n' "$a2" > "$D/a2.json"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Running lint and typecheck."}]},"session_id":"sess-m"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Running lint and typecheck.","session_id":"sess-m"}'
+cat > /dev/null
+`)
+
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer ask_test_daemon_cleanup(&d)
+	append(&d.state.threads, Store_Thread{id = strings.clone("s-a"), title = strings.clone("Release"), model_id = strings.clone("claude-opus-5-5"), running = true})
+	append(&d.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone("prepare the release")})
+	append(&d.state.threads[0].messages, Store_Message{text = strings.clone("")})
+	argv := build_provider_argv(model_spec_by_id("claude-opus-5-5"), "", "prepare the release", context.temp_allocator, nil, nil, true)
+	argv[0] = strings.clone_to_cstring(script, context.temp_allocator)
+	pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
+	testing.expect_value(t, diri_proc_spawn_argv_stdin(raw_data(argv), "", &pid, &in_fd, &out_fd, &err_fd), 0)
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("s-a"), msg_idx = 1, provider = .Claude, model_id = strings.clone("claude-opus-5-5"), pid = pid, stdout_fd = out_fd, stderr_fd = err_fd, stdin_fd = in_fd, started_at = diri_now_unix()})
+	testing.expect(t, ask_job_send_prompt(&d.jobs[0], "prepare the release"))
+
+	testing.expect(t, ask_test_pump(&d, ask_test_has_question), "three questions arrive as one card")
+	pa := &d.state.threads[0].pending_ask
+	testing.expect_value(t, len(pa.questions), 3)
+	if len(pa.questions) == 3 {
+		testing.expect(t, pa.questions[0].multi_select && !pa.questions[1].multi_select)
+		testing.expect_value(t, len(pa.questions[0].options), 4)
+	}
+	// The card's answers: two toggles, a pick, and typed text in place of an option.
+	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"s-a","id":"q-1","answers":["Lint, Typecheck","Tomorrow","Skip the changelog this time"]}`)
+	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask), "answer clears the card")
+	testing.expect(t, ask_test_pump(&d, proc(d: ^Daemon) -> bool {return pending_ask_active(&d.state.threads[0].pending_ask) && d.state.threads[0].pending_ask.id == "q-2"}), "the turn goes on to the next question")
+	daemon_handle_client_line(&d, -1, `{"op":"ask_dismiss","thread_id":"s-a","id":"q-2"}`)
+	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask), "dismiss clears the card")
+	// A stale answer for a card already gone is ignored.
+	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"s-a","id":"q-2","answers":["Yes"]}`)
+	testing.expect(t, ask_test_pump(&d, nil), "turn finishes")
+
+	a1 := strings.trim_space(ask_test_read(fmt.tprintf("%s/a1.json", dir)))
+	testing.expect(t, strings.has_prefix(a1, `{"type":"control_response","response":{"subtype":"success","request_id":"q-1","response":{"behavior":"allow","updatedInput":{"questions":[`), a1)
+	testing.expect(t, strings.has_suffix(a1, `"answers":{"Which checks should run before the release?":"Lint, Typecheck","When should it ship?":"Tomorrow","Anything else?":"Skip the changelog this time"}},"toolUseID":"tu-m1"}}}`), a1)
+	testing.expect(t, strings.contains(a1, `"multiSelect":true`), "Claude's questions go back as it sent them")
+	a2 := strings.trim_space(ask_test_read(fmt.tprintf("%s/a2.json", dir)))
+	testing.expect_value(t, a2, `{"type":"control_response","response":{"subtype":"success","request_id":"q-2","response":{"behavior":"deny","message":"The user dismissed the question without answering.","toolUseID":"tu-m2"}}}`)
+
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.messages[1].text, "Running lint and typecheck.")
+	testing.expect_value(t, len(th.messages[1].asked), 3)
+	if len(th.messages[1].asked) == 3 {
+		testing.expect_value(t, th.messages[1].asked[0].answer, "Lint, Typecheck")
+		testing.expect_value(t, th.messages[1].asked[2].answer, "Skip the changelog this time")
+	}
+}
+
+// Codex asking two questions at once: the card's two answers go back as one next message, each
+// answer under its question, and the card is gone.
+@(test)
+test_ask_codex_two_questions_round_trip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := ask_test_dir("codex2")
+	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/fake.py", dir), FAKE_CODEX_APP_SERVER) // codex_server_tests.odin
+	script := fmt.tprintf("%s/codex", dir)
+	ask_test_script(script, dir, `#!/bin/sh
+CODEX_FAKE_LOG="@D@/log.jsonl" exec /usr/bin/python3 "@D@/fake.py"
+`)
+	g_ask_agent_bin_override[.Codex] = script
+	defer g_ask_agent_bin_override[.Codex] = ""
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer ask_test_daemon_cleanup(&d)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-cx2"), title = strings.clone("Codex"), model_id = strings.clone("gpt-6.2-sol"), group_idx = -1})
+
+	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-cx2","group_idx":-1,"model_id":"gpt-6.2-sol","prompt":"ask2","cwd":""}`)
+	testing.expect(t, ask_test_pump(&d, nil), "first turn finishes")
+	th := &d.state.threads[0]
+	testing.expect(t, pending_ask_active(&th.pending_ask), "async questions raised after the turn")
+	testing.expect_value(t, len(th.pending_ask.questions), 2)
+	if len(th.pending_ask.questions) == 2 {
+		testing.expect_value(t, th.pending_ask.questions[1].question, "Add a cache?")
+		testing.expect_value(t, th.pending_ask.questions[1].options[1].label, "No")
+	}
+	daemon_handle_client_line(&d, -1, `{"op":"ask_answer","thread_id":"t-cx2","id":"call_q2","answers":["SQLite","No"]}`)
+	testing.expect(t, !pending_ask_active(&d.state.threads[0].pending_ask))
+	testing.expect(t, ask_test_pump(&d, nil), "answer turn finishes")
+	rv := ask_test_read(fmt.tprintf("%s/log.jsonl", dir))
+	testing.expect(t, strings.contains(rv, `Which database?\nSQLite\n\nAdd a cache?\nNo`), rv)
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.messages[len(th.messages) - 1].text, "Got: No")
+	testing.expect(t, !pending_ask_active(&th.pending_ask))
+}

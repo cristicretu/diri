@@ -32,7 +32,7 @@ Add `--json` when you want to filter the output with `jq`. The human output is a
    - A new `p:pid` means that process restarted.
 5. **Check breadth.** Run `diri-debug top --since 7d` (add `--version`) to see whether this signature hits other installs. One user means an environment or edge case; many means a regression.
 6. **Form a hypothesis** that explains every record in the window, not just the incident. For example: "resume used conversation X, which the agent never wrote; the agent exited 1; the holder reported exit; the tab dropped to the shell with mouse tracking still on".
-7. **Find the code.** Grep the event kinds (`"session.resume_failed"`) and codes in `diri/crates/`. The emitting call site shows the branch taken. Then read backwards to the decision that led there.
+7. **Find the code.** Grep the event kinds (`"session.resume_failed"`) and codes in `diri-odin/src/` (for an install still on Diri 1.0, in `diri/crates/` at its release tag, e.g. `v0.12.0`). The emitting call site shows the branch taken. Then read backwards to the decision that led there.
 8. **Report** the evidence first: the timeline lines, with times, kinds and codes. Then give the hypothesis and the code path, then the fix or next step. Say what the telemetry *cannot* show, for example terminal contents or what the user typed.
 
 If a question can't be answered because an event is missing, say which event kind and fields would have answered it, and where it should be emitted. That is how the catalog grows.

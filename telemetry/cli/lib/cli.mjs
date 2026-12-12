@@ -1,5 +1,5 @@
 // diri-debug: "what happened to this person", from the telemetry Worker's
-// admin API or a local spool. See ../README.md and diri/TELEMETRY.md.
+// admin API or a local spool. See ../README.md and telemetry/TELEMETRY.md.
 
 import { activationSteps, readActivation, renderActivation, renderFunnel } from "./funnel.mjs";
 import { analyze, renderHealth, summarizeHealth } from "./health.mjs";

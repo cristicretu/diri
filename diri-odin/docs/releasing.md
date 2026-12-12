@@ -1,0 +1,117 @@
+# Releasing Diri
+
+The macOS build is made on the maintainer's Mac (`scripts/package_beta.sh`,
+`scripts/package_cutover.sh`; see [cutover.md](cutover.md)). This page covers Linux and Windows,
+which GitHub Actions builds.
+
+## Linux and Windows
+
+| Platform | Files | Installs to |
+|---|---|---|
+| Linux x86_64 | `diri_<v>_amd64.deb`, `diri_<v>_x86_64.AppImage` | `/usr/lib/diri`, `/usr/bin/diri` |
+| Linux aarch64 | `diri_<v>_arm64.deb`, `diri_<v>_aarch64.AppImage` | same |
+| Windows x86_64 | `diri-<v>-windows-x86_64-setup.exe`, `diri-<v>-windows-x86_64.zip` | `%LOCALAPPDATA%\Programs\Diri\versions\<v>` |
+
+Every package holds the app (`diri-odin`, which is also the daemon and the MCP server), the
+remote host helpers for Linux x86_64 and aarch64 (`host/`), and the licence notices. There is no
+macOS host helper in them: only a Mac can link it, so Linux and Windows copies can't open sessions
+on a Mac over SSH. The Linux packages are built on Ubuntu 22.04 and need glibc 2.35 or newer.
+
+`.github/workflows/odin-release.yml` builds them on native runners, installs each one, opens it on
+a virtual display and uninstalls it. Pull requests that touch packaging run it too; their packages
+are the run's artifacts.
+
+### Cutting a release
+
+1. Tag the commit and push the tag: `git tag odin-v2.0.1 <sha> && git push origin odin-v2.0.1`.
+   The version is the tag without `odin-v` (`2.0.1`, or `2.0.1-beta.3`).
+2. The workflow builds everything and attaches it to the release of that tag:
+   the six packages, `SHA256SUMS-linux-windows`, `odin-release.json`, and a Sigstore bundle
+   (`<file>.sigstore.json`) for each Linux file and the checksum list. If the release exists (the
+   Mac one was created first), it only adds files the release doesn't have. If not, it creates a
+   **draft** prerelease; add the Mac files to it and publish it yourself. It never marks a release
+   latest and never changes a feed.
+3. Check the run, download a package or two, then publish the update to installed copies:
+
+   ```sh
+   gh release download odin-v2.0.1 --repo cristicretu/diri -p odin-release.json
+   gh release upload odin-latest --repo cristicretu/diri --clobber odin-release.json
+   ```
+
+   Until this step, no installed copy sees the release. To take an update back, upload the previous
+   release's `odin-release.json` the same way; copies that already downloaded the newer one still
+   install it on their next restart.
+
+Rerunning the workflow on the tag (`gh workflow run odin-release.yml --ref odin-v2.0.1`) fills in
+files a failed run left out.
+
+### How installed copies update
+
+Release builds read `odin-release.json` from the `odin-latest` release 20 seconds after launch and
+every 6 hours, and from Settings › About › Check for updates (`src/updater_desktop.odin`).
+
+- **AppImage**: downloads the new AppImage next to the running one, checks its size and SHA-256,
+  and shows "Update ready". Restart to update renames it over the old file and opens it.
+- **Windows installer**: downloads the new installer into `~\.diri-odin\updates`, checks it, and
+  on Restart to update runs it silently. It waits for the app to quit, installs the new version in
+  its own folder (the daemon may still be running from the old one), opens it, and removes older
+  folders nothing runs from.
+- **.deb and Windows zip**: Settings › About shows "Download 2.0.1", which opens the release page.
+
+A download that doesn't match the size and SHA-256 in the feed is deleted, and nothing is
+installed. The feed may only point at this repository's release downloads. The trust in the feed
+is HTTPS to github.com and write access to this repository.
+
+The AppImage runs from a copy of itself in `~/.local/share/diri-odin/appimage/<build>/`, because
+the daemon and its sessions outlive the window and the AppImage's mount does not. The newest three
+copies are kept.
+
+### Diri 1.0 on Linux and Windows
+
+Diri 1.0 never shipped a Windows release, so there is no one to move.
+
+1.0 on Linux has no in-app updater (it says to update with the package), so no feed reaches it.
+People move by installing the new package:
+
+- `.deb`: `sudo apt install ./diri_2.0.1_amd64.deb` upgrades the `diri` package in place.
+  `diri` then opens Diri 2. 1.0's `dirijor` and `dirijor-mcp` commands are removed.
+- AppImage: download the new one; 1.0's file can be deleted.
+
+Diri 2 on Linux does not import 1.0's sessions, settings or schedules (that import is macOS only).
+1.0's files in `~/.local/state/diri` and `~/.config/diri` stay where they are. Sessions running in
+1.0 keep running until they end or the machine restarts, but Diri 2 doesn't show them. To go back:
+`sudo apt install --allow-downgrades ./diri_0.12.0_amd64.deb` from the `v0.12.0` release.
+
+### Windows code signing
+
+Unsigned unless set up; Windows SmartScreen warns about unsigned installers. The `windows-sign`
+job uses the same Azure Artifact Signing setup Diri 1.0 planned (none of it exists yet):
+
+1. An Azure Artifact Signing account with a Public Trust certificate profile.
+2. An Entra app with a federated credential for
+   `repo:cristicretu/diri:environment:windows-signing` and the Artifact Signing Certificate Profile
+   Signer role.
+3. A GitHub environment `windows-signing` with secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+   `AZURE_SUBSCRIPTION_ID`, allowed to run for tags `odin-v*`.
+4. Repository variables `DIRI_ARTIFACT_SIGNING_ENDPOINT`, `DIRI_ARTIFACT_SIGNING_ACCOUNT`,
+   `DIRI_ARTIFACT_SIGNING_PROFILE`, and `DIRI_WINDOWS_SIGNING=artifact-signing` to turn it on.
+
+With that, a tag's run signs `diri-odin.exe`, builds the installer and zip from it, signs the
+installer, and releases those instead of the unsigned ones.
+
+### Checking a Linux download
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS-linux-windows
+cosign verify-blob --bundle diri_2.0.1_amd64.deb.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/cristicretu/diri/\.github/workflows/odin-release\.yml@refs/tags/odin-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  diri_2.0.1_amd64.deb
+```
+
+### Building one by hand
+
+On Linux, from `diri-odin/`: `scripts/package_linux.sh 2.0.1` (needs the build tools listed in
+`build_linux.sh`, plus zig, dpkg-dev, squashfs-tools and imagemagick). On Windows:
+`scripts/package_windows.ps1 -Version 2.0.1 -HostDir <host helpers built on Linux>` (needs Inno
+Setup 6). Both write to `dist/` and publish nothing.

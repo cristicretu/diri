@@ -188,9 +188,15 @@ test_trace_extension_fixture_phases_and_redaction :: proc(t: ^testing.T) {
 	// Owner-only.
 	st: posix.stat_t
 	_ = posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st)
-	testing.expect_value(t, transmute(u16)st.st_mode & 0o777, u16(0o600))
-	_ = posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st)
-	testing.expect_value(t, transmute(u16)st.st_mode & 0o777, u16(0o700))
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, u32(transmute(u16)st.st_mode) & 0o777, u32(0o600))
+		_ = posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st)
+		testing.expect_value(t, u32(transmute(u16)st.st_mode) & 0o777, u32(0o700))
+	} else {
+		testing.expect_value(t, transmute(u32)st.st_mode & 0o777, u32(0o600))
+		_ = posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st)
+		testing.expect_value(t, transmute(u32)st.st_mode & 0o777, u32(0o700))
+	}
 }
 
 @(test)

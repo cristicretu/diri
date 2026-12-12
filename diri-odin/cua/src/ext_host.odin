@@ -121,7 +121,9 @@ ext_sockaddr :: proc(path: string) -> (addr: posix.sockaddr_un, ok: bool) {
 	if len(path) + 1 > len(addr.sun_path) do return addr, false
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = auto_cast path[i]
-	addr.sun_len = u8(size_of(addr))
+	when ODIN_OS == .Darwin {
+		addr.sun_len = u8(size_of(addr))
+	}
 	return addr, true
 }
 
@@ -149,17 +151,27 @@ ext_tag :: proc(name: string, allocator := context.temp_allocator) -> string {
 	return len(s) > 0 ? s : "browser"
 }
 
-foreign import libproc "system:System.framework"
-@(default_calling_convention = "c")
-foreign libproc {
-	proc_pidpath :: proc(pid: i32, buffer: rawptr, buffersize: u32) -> i32 ---
-}
+when ODIN_OS == .Darwin {
+	foreign import libproc "system:System.framework"
+	@(default_calling_convention = "c")
+	foreign libproc {
+		proc_pidpath :: proc(pid: i32, buffer: rawptr, buffersize: u32) -> i32 ---
+	}
 
-ext_parent_app :: proc() -> string {
-	buf: [4096]u8
-	n := proc_pidpath(i32(posix.getppid()), &buf[0], u32(len(buf)))
-	if n <= 0 do return ""
-	return strings.clone(ext_app_name_from_path(string(buf[:n]))) // kept for the host's life; temp is freed every loop
+	ext_parent_app :: proc() -> string {
+		buf: [4096]u8
+		n := proc_pidpath(i32(posix.getppid()), &buf[0], u32(len(buf)))
+		if n <= 0 do return ""
+		return strings.clone(ext_app_name_from_path(string(buf[:n]))) // kept for the host's life; temp is freed every loop
+	}
+} else {
+	ext_parent_app :: proc() -> string {
+		link_path := fmt.tprintf("/proc/%d/exe", i32(posix.getppid()))
+		buf: [4096]u8
+		n := posix.readlink(strings.clone_to_cstring(link_path, context.temp_allocator), raw_data(buf[:]), len(buf))
+		if n <= 0 do return ""
+		return strings.clone(ext_app_name_from_path(string(buf[:n])))
+	}
 }
 
 // ── Host ─────────────────────────────────────────────────────────────────────

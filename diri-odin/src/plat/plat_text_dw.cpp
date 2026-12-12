@@ -18,7 +18,8 @@ static IDWriteFactory4 *g_dw;
 static IDWriteFontCollection *g_fonts;
 static Face g_faces[MAX_FACES];
 static int32_t g_face_n;
-static Style g_styles[8];
+static Style g_styles[16];
+static IDWriteTypography *g_tnum;
 static plat_mutex g_mu = PLAT_MUTEX_INIT;
 
 static bool start(void) {
@@ -40,13 +41,13 @@ static const wchar_t *family(int32_t style) {
 }
 
 static Style *style_get(int32_t style) {
-    style &= 7;
+    if (style < 0 || style >= 10) style = 0;
     Style *s = &g_styles[style];
     if (s->ready || !start()) return s;
     s->ready = true;
     s->line = 1.33f;
     const wchar_t *name = family(style);
-    DWRITE_FONT_WEIGHT w = style == 1 ? DWRITE_FONT_WEIGHT_MEDIUM : style == 2 || style == 5 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+    DWRITE_FONT_WEIGHT w = style == 8 ? DWRITE_FONT_WEIGHT_BOLD : style == 1 ? DWRITE_FONT_WEIGHT_MEDIUM : style == 2 || style == 5 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
     if (style == 1 && wcscmp(name, L"Segoe UI") == 0) w = DWRITE_FONT_WEIGHT_SEMI_BOLD; // it has no medium, and normal would lose the emphasis
     DWRITE_FONT_STYLE it = style == 4 || style == 5 || style == 7 ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
     wchar_t locale[LOCALE_NAME_MAX_LENGTH];
@@ -135,6 +136,13 @@ extern "C" int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style
     if (n && st->fmt && SUCCEEDED(g_dw->CreateTextLayout(w, (UINT32)n, st->fmt, 1e6f, 1e4f, &l))) {
         DWRITE_TEXT_RANGE all = {0, (UINT32)n};
         l->SetFontSize(pt, all);
+        if (style == 9) {
+            if (!g_tnum && SUCCEEDED(g_dw->CreateTypography(&g_tnum))) {
+                DWRITE_FONT_FEATURE f = { DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1 };
+                g_tnum->AddFontFeature(f);
+            }
+            if (g_tnum) l->SetTypography(g_tnum, all);
+        }
         DWRITE_TEXT_METRICS m;
         if (SUCCEEDED(l->GetMetrics(&m))) *width = m.widthIncludingTrailingWhitespace;
         if (out) l->Draw(NULL, &c, 0, 0);

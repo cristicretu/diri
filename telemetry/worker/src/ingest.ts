@@ -1,6 +1,6 @@
 // POST /v1/ingest: one gzip NDJSON batch from an Engine's uploader.
 //
-// The contract (diri/TELEMETRY.md, "Upload") is that 400/413/422 are
+// The contract (telemetry/TELEMETRY.md, "Upload") is that 400/413/422 are
 // permanent (the client drops the batch) and 429/5xx are retried. So a
 // batch is rejected whole only when it can never succeed: an unreadable
 // body, a bad header line, or a size cap. One malformed record is counted

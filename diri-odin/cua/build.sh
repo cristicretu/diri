@@ -65,6 +65,44 @@ if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" ../build/cua/diri-cua; el
 
 chmod 700 ../build/cua/diri-cua
 
+# Cross-compile static Linux helpers (linux-amd64, linux-arm64) + manifest.tsv for seamless remote SSH CUA.
+zig_ver=$(command -v zig >/dev/null 2>&1 && zig version || echo none)
+build_id=$({ cat src/*.odin shims/cua_shims.h shims/linux_cua_shim.c; echo "${opt_flag}"; odin version | awk '{print $NF}'; echo "zig ${zig_ver}"; } | shasum -a 256 | cut -c1-16)
+manifest="../build/cua/manifest.tsv.tmp"
+: > "${manifest}"
+add_manifest() { # platform file
+    local sha
+    sha=$(shasum -a 256 "../build/cua/$2" | cut -d' ' -f1)
+    printf '%s\t%s\t%s\t%s\n' "$1" "${build_id}" "${sha}" "$2" >> "${manifest}"
+}
+add_manifest "darwin-arm64" "diri-cua"
+
+if command -v zig >/dev/null 2>&1 && [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; then
+    for pair in "amd64 x86_64" "arm64 aarch64"; do
+        set -- ${pair}
+        larch="$1"; zarch="$2"
+        out_bin="../build/cua/diri-cua-linux-${larch}"
+        shim_o="build/linux_cua_shim_${larch}.o"
+        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+            zig cc -target "${zarch}-linux-musl" -O2 -c shims/linux_cua_shim.c -o "${shim_o}"
+        fi
+        need_linux=0
+        if [[ ! -f "${out_bin}" || "${shim_o}" -nt "${out_bin}" ]]; then
+            need_linux=1
+        elif [[ -n "$(find src -name '*.odin' -newer "${out_bin}" 2>/dev/null)" ]]; then
+            need_linux=1
+        fi
+        if [[ "${need_linux}" -eq 1 ]]; then
+            odin build src -o:size "-target:linux_${larch}" -build-mode:obj -out:"build/cua_linux_${larch}.o"
+            zig cc -target "${zarch}-linux-musl" -static -s -o "${out_bin}" "build/cua_linux_${larch}.o" "${shim_o}" -lm
+            rm -f "build/cua_linux_${larch}.o"
+            chmod 700 "${out_bin}"
+        fi
+        add_manifest "linux-${larch}" "diri-cua-linux-${larch}"
+    done
+fi
+mv "${manifest}" "../build/cua/manifest.tsv"
+
 # Browser extension: shipped unpacked next to diri-cua (browser-setup copies it from there)
 # and as the zip for the Chrome Web Store. store/ holds listing text, not extension files.
 rm -rf ../build/cua/browser-extension ../build/cua/diri-browser-extension.zip

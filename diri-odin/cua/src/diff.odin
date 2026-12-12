@@ -170,6 +170,37 @@ snapshot_find_semantic :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, n
 			seen += 1
 		}
 	}
+	// Pass 3: self-healing token-overlap / prefix similarity fallback (survives minor UI label drift!).
+	if len(want_name) >= 3 && nth == 0 {
+		want_toks := strings.fields(want_name, context.temp_allocator)
+		if len(want_toks) > 0 {
+			best: ^Ui_Node = nil
+			best_sc: f32 = 0
+			for &n in snap.nodes {
+				if has_role && n.role != want_role do continue
+				nl := strings.to_lower(n.label, context.temp_allocator)
+				if len(nl) < 2 do continue
+				cand_toks := strings.fields(nl, context.temp_allocator)
+				if len(cand_toks) == 0 do continue
+				hits := 0
+				for wt in want_toks {
+					if len(wt) < 2 do continue
+					for ct in cand_toks {
+						if ct == wt || (len(wt) >= 4 && len(ct) >= 4 && (strings.has_prefix(ct, wt[:4]) || strings.has_prefix(wt, ct[:4]))) {
+							hits += 1
+							break
+						}
+					}
+				}
+				sc := f32(hits) / f32(len(want_toks))
+				if sc >= 0.5 && sc > best_sc {
+					best_sc = sc
+					best = &n
+				}
+			}
+			if best != nil do return best, true
+		}
+	}
 	return nil, false
 }
 

@@ -487,6 +487,28 @@ def t_staleicon(env):
     assert ask()[0] == 200 and tile()["icon"] != "0", tile()
 
 
+def t_model(env):
+    """The phone changes a chat's model the way the Mac's picker does, and the list follows."""
+    env.up()
+    p = env.phone
+    assert "chatModel" in p("GET", "/api/health")["features"]
+    s = env.spawn(kind="claude-code", prompt="hello there", id="u-87654321")
+    sid = s["id"]
+    until(lambda: (lambda m: m["messages"] and m["messages"][-1]["state"] == "done")(p("GET", "/api/session/%s/messages" % sid)), what="first reply")
+    row = lambda: next(r for r in p("GET", "/api/sessions")["sessions"] if r["id"] == sid)
+    now = row()["model"]["id"]
+    # The scratch Mac lists only the models its fake agents report.
+    models = [m for m in p("GET", "/api/models")["models"] if m.get("available") and m["id"] != now]
+    assert models, ("no other model listed", now, p("GET", "/api/models"))
+    want = models[0]
+    assert p("POST", "/api/session/%s/model" % sid, {"model": want["id"]}) == {"ok": True}
+    until(lambda: row()["model"]["id"] == want["id"], what="the list shows the new model")
+    p("POST", "/api/session/%s/model" % sid, {"model": "not-a-model"}, want=400)
+    p("POST", "/api/session/%s/model" % sid, {"model": now}, want=400)  # no longer the chat's, and not listed here
+    t = env.spawn(kind="shell")
+    p("POST", "/api/session/%s/model" % t["id"], {"model": want["id"]}, want=400)
+
+
 def t_handoff(env):
     env.up()
     p = env.phone
@@ -933,7 +955,7 @@ def t_d1(env):
     return "1500 rows listed in %.0f ms" % ms
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
 
 
 def serve(env):

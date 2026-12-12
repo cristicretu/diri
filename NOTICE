@@ -18,12 +18,18 @@ Dirijor — third-party attributions
 Full dependency license texts are in docs/third-party/. The reviewed dependency
 policy is scripts/license-policy.json.
 
+Diri 1.0's Rust source left this repository after 0.12.0. Paths below that
+start with `diri/` refer to the v0.12.0 tag. The Diri 2 build that replaces
+1.0 in place carries 1.0's helper programs (Contents/Resources/bin), so their
+attributions still apply to it.
+
 GPUI (https://github.com/zed-industries/zed)
 --------------------------------------------
 The GPUI crates used by Diri are pinned to a specific Zed revision. Crates
 marked Apache-2.0 by upstream remain under that license. Zed describes its
 repository as primarily GPL-3.0-or-later with Apache-2.0 components where
-marked; the dependency inventory is checked by `scripts/check-licenses.py`.
+marked; the dependency inventory was checked by `scripts/check-licenses.py`
+at that tag.
 
 Diri replaces GPUI's disabled, no-op `ztracing` profiling surface with a small
 independent Apache-2.0 compatibility implementation in `diri/vendor/` so the
@@ -71,6 +77,9 @@ argv were cross-checked against herdr's `src/detect/mod.rs` and
 
 The manifests for claude-code, codex, cursor, gemini, generic, and shell are
 Dirijor's own and predate this attribution.
+
+Diri Odin ports the same rules, herdr-derived ones included, to
+`diri-odin/src/terminal_manifests.odin`.
 
 iTerm2-Color-Schemes (https://github.com/mbadolato/iTerm2-Color-Schemes)
 ------------------------------------------------------------------------

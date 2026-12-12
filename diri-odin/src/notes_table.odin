@@ -21,7 +21,7 @@ NOTE_TBL_PAD_X :: f32(10.0)
 NOTE_TBL_PAD_Y :: f32(7.0)
 NOTE_TBL_MIN_COL :: f32(64.0)
 NOTE_TBL_MAX_COL :: f32(1600.0)
-NOTE_TBL_CTRL :: f32(20.0) // fixed strip under the grid that the add-row bar appears in
+NOTE_TBL_CTRL :: f32(20.0) // hover zone below the grid where the add-row bar appears (never inflates layout)
 NOTE_TBL_BAR :: f32(14.0)
 NOTE_TBL_RADIUS :: f32(6.0)
 
@@ -43,7 +43,28 @@ Note_Table_Geom :: struct {
 }
 
 note_table_text_metrics :: proc(sm: Size_Metrics) -> (pt, lh: f32) {
-	return sm.cap_pt + 0.5, 19.0
+	ts := note_typeset_from_sm(sm)
+	return ts.body_pt, ts.body_lh
+}
+
+note_table_cell_pad_x :: proc(pt: f32) -> f32 {
+	return math.round(pt * 0.75) // 10px default (13pt), 9px compact (12pt) — .typeset 0.75em
+}
+
+note_table_cell_pad_y :: proc(pt: f32) -> f32 {
+	return math.round(pt * 0.5) // 7px default (13pt), 6px compact (12pt) — .typeset 0.5em
+}
+
+note_table_cell_pad_l :: proc(col: int, pad_x: f32 = NOTE_TBL_PAD_X) -> f32 {
+	return col == 0 ? 0.0 : pad_x
+}
+
+note_table_cell_inner_w :: proc(col: int, col_w: f32, pad_x: f32 = NOTE_TBL_PAD_X) -> f32 {
+	return max(12.0, col_w - note_table_cell_pad_l(col, pad_x) - pad_x)
+}
+
+note_table_cell_style :: proc(header: bool) -> Font_Style {
+	return header ? .Semibold : .Tabular
 }
 
 // Cells of one pipe row, trimmed, without allocating. Returns the cell count (capped at len(out)).
@@ -151,8 +172,9 @@ note_table_key :: proc(text: string, widths: [8]u16, avail, pt: f32) -> u64 {
 // Height of one cell's text at `w` points wide: the same call that draws it, without a draw list.
 note_table_cell_text_h :: proc(cell: string, w, pt, lh: f32, header: bool, th: ^Theme) -> f32 {
 	if len(cell) == 0 do return lh
-	st: Font_Style = header ? .Semibold : .Regular
-	return max(lh, draw_note_rich_text(nil, cell, 0, 0, max(12.0, w), pt, lh, st, th.text, th))
+	st := note_table_cell_style(header)
+	cap_pt := max(11.0, pt - 1.0)
+	return max(lh, draw_note_rich_text(nil, cell, 0, 0, max(12.0, w), pt, lh, st, header ? th.text : note_muted_color(th), th, caption_pt = cap_pt))
 }
 
 // Rebuilds column widths and row heights when the text, stored widths or available width changed.
@@ -163,6 +185,8 @@ note_table_relayout :: proc(tg: ^Note_Table_Geom, text: string, widths: [8]u16, 
 	cols := note_table_col_count(text)
 	tg.cols = cols
 
+	pad_x := note_table_cell_pad_x(pt)
+	pad_y := note_table_cell_pad_y(pt)
 	cells: [NOTE_TBL_MAX_COLS]string
 	natural: [NOTE_TBL_MAX_COLS]f32
 	for c in 0 ..< cols do natural[c] = NOTE_TBL_MIN_COL
@@ -171,8 +195,9 @@ note_table_relayout :: proc(tg: ^Note_Table_Geom, text: string, widths: [8]u16, 
 	for line in strings.split_lines_iterator(&s) {
 		cn := note_table_cells(line, cells[:cols])
 		for c in 0 ..< cn {
-			st: Font_Style = rows == 0 ? .Semibold : .Regular
-			natural[c] = max(natural[c], math.ceil(measure_text(cells[c], pt, st)) + NOTE_TBL_PAD_X * 2.0 + 2.0)
+			st := note_table_cell_style(rows == 0)
+			pad_w := note_table_cell_pad_l(c, pad_x) + pad_x
+			natural[c] = max(natural[c], math.ceil(measure_text(cells[c], pt, st)) + pad_w + 2.0)
 		}
 		rows += 1
 	}
@@ -201,14 +226,14 @@ note_table_relayout :: proc(tg: ^Note_Table_Geom, text: string, widths: [8]u16, 
 		cn := note_table_cells(line, cells[:cols])
 		h := lh
 		for c in 0 ..< cn {
-			h = max(h, note_table_cell_text_h(cells[c], tg.col_w[c] - NOTE_TBL_PAD_X * 2.0, pt, lh, ri == 0, th))
+			h = max(h, note_table_cell_text_h(cells[c], note_table_cell_inner_w(c, tg.col_w[c], pad_x), pt, lh, ri == 0, th))
 		}
-		tg.row_h[ri] = math.ceil(h + NOTE_TBL_PAD_Y * 2.0)
+		tg.row_h[ri] = math.ceil(h + pad_y * 2.0)
 		tg.grid_h += tg.row_h[ri]
 		ri += 1
 	}
 	for ri < rows {
-		tg.row_h[ri] = lh + NOTE_TBL_PAD_Y * 2.0
+		tg.row_h[ri] = lh + pad_y * 2.0
 		tg.grid_h += tg.row_h[ri]
 		ri += 1
 	}
@@ -371,9 +396,11 @@ draw_note_table :: proc(
 	grid_h := tg.grid_h
 	edit_h: f32 = 0
 	if is_active_main {
-		edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 10.0, 0, max(40.0, col_w - 20.0), mono_pt, mono_lh, .Mono, th.text, "Column | Column", th, false, nil) + 18.0
+		edit_h = draw_note_editable_field(nil, &ed.active_field, col_x + 12.0, 0, max(40.0, col_w - 24.0), mono_pt, mono_lh, .Mono, th.text, "Column | Column", th, false, nil) + 22.0
 	}
-	total_h := grid_h + NOTE_TBL_CTRL + edit_h
+	// Layout height equals the table grid itself (plus source editor while active), so vertical
+	// spacing below a table matches .typeset 1-to-1 in both default and compact tiers.
+	total_h := grid_h + edit_h
 	if dl == nil do return total_h
 
 	over := max(0, tg.total_w - col_w)
@@ -390,17 +417,14 @@ draw_note_table :: proc(
 	op_here := op.kind != .None && op.block == idx
 	busy := blocked || ed.drag_active || ed.blk.marquee || (op.kind != .None && !op_here)
 
-	// Grid
+	// Fluid Functionalism .typeset table: horizontal bottom borders per row, Semibold foreground
+	// headers, Tabular muted body cells, first column flush left (no outer box or vertical grid).
+	ts := note_typeset_from_sm(sm)
+	muted := note_muted_color(th)
+	bdr_col := note_border_color(th)
+	pad_x := note_table_cell_pad_x(pt)
+	pad_y := note_table_cell_pad_y(pt)
 	old := clip_push(dl, Rect{col_x, y, vis_w, grid_h})
-	draw_rect(dl, tr, surface_color(th, 1), NOTE_TBL_RADIUS)
-	h0 := tg.row_h[0]
-	draw_rect(dl, Rect{tr.x, tr.y, tr.w, h0}, surface_color(th, 2), NOTE_TBL_RADIUS)
-	draw_rect(dl, Rect{tr.x, tr.y + NOTE_TBL_RADIUS, tr.w, max(0, h0 - NOTE_TBL_RADIUS)}, surface_color(th, 2), 0)
-	cxb := gx
-	for c in 0 ..< tg.cols - 1 {
-		cxb += tg.col_w[c]
-		draw_rect(dl, Rect{cxb, y, 1.0, grid_h}, th.border)
-	}
 	cells: [NOTE_TBL_MAX_COLS]string
 	ry := y
 	s := src
@@ -408,25 +432,29 @@ draw_note_table :: proc(
 	for line in strings.split_lines_iterator(&s) {
 		if ri >= tg.rows do break
 		rh := tg.row_h[ri]
-		if ri > 0 do draw_rect(dl, Rect{tr.x, ry, tr.w, 1.0}, th.border)
 		if ry + rh >= dl.clip.y && ry <= dl.clip.y + dl.clip.h {
 			cn := note_table_cells(line, cells[:tg.cols])
 			cx := gx
+			st := note_table_cell_style(ri == 0)
+			col := ri == 0 ? th.text : muted
 			for c in 0 ..< tg.cols {
 				cw := tg.col_w[c]
 				if c < cn && len(cells[c]) > 0 && cx + cw >= col_x && cx <= col_x + vis_w {
-					st: Font_Style = ri == 0 ? .Semibold : .Regular
-					_ = draw_note_rich_text(dl, cells[c], cx + NOTE_TBL_PAD_X, ry + NOTE_TBL_PAD_Y, max(12.0, cw - NOTE_TBL_PAD_X * 2.0), pt, lh, st, th.text, th)
+					pad_l := note_table_cell_pad_l(c, pad_x)
+					inner_w := note_table_cell_inner_w(c, cw, pad_x)
+					_ = draw_note_rich_text(dl, cells[c], cx + pad_l, ry + pad_y, inner_w, pt, lh, st, col, th, caption_pt = ts.caption_pt)
 				}
 				cx += cw
 			}
+			draw_rect(dl, Rect{tr.x, ry + rh - 1.0, tr.w, 1.0}, bdr_col)
 		}
 		ry += rh
 		ri += 1
 	}
 	for ri < tg.rows {
-		if ri > 0 do draw_rect(dl, Rect{tr.x, ry, tr.w, 1.0}, th.border)
-		ry += tg.row_h[ri]
+		rh := tg.row_h[ri]
+		draw_rect(dl, Rect{tr.x, ry + rh - 1.0, tr.w, 1.0}, bdr_col)
+		ry += rh
 		ri += 1
 	}
 
@@ -473,7 +501,6 @@ draw_note_table :: proc(
 			draw_rect(dl, Rect{bx - 1.0, y, 2.0, grid_h}, th.focus_ring)
 		}
 	}
-	draw_rect(dl, tr, Color{0, 0, 0, 0}, NOTE_TBL_RADIUS, is_active_main ? th.focus_ring : th.border, 1.0)
 	dl.clip = old
 
 	// Sideways scroll position, only while the table is wider than the column and under the pointer.
@@ -528,9 +555,10 @@ draw_note_table :: proc(
 
 	// Pipe-row source while the table is being edited.
 	if is_active_main {
-		er := Rect{col_x, y + grid_h + NOTE_TBL_CTRL, col_w, edit_h - 4.0}
-		draw_surface(dl, er, 2, 8.0, th, 0)
-		_ = draw_note_editable_field(dl, &ed.active_field, er.x + 10.0, er.y + 7.0, max(40.0, er.w - 20.0), mono_pt, mono_lh, .Mono, th.text, "Column | Column", th, true, out_ime_rect)
+		er := Rect{col_x, y + grid_h + 8.0, col_w, edit_h - 8.0}
+		tint_bg := Color{th.text[0], th.text[1], th.text[2], 0.07}
+		draw_rect(dl, er, tint_bg, 8.0, th.focus_ring, 1.0)
+		_ = draw_note_editable_field(dl, &ed.active_field, er.x + 12.0, er.y + 7.0, max(40.0, er.w - 24.0), mono_pt, mono_lh, .Mono, th.text, "Column | Column", th, true, out_ime_rect)
 	}
 	return total_h
 }

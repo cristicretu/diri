@@ -117,7 +117,9 @@ def main():
             send({"jsonrpc": "2.0", "id": "x1", "method": "fs/read_text_file", "params": {"sessionId": SID, "path": "/etc/hosts"}})
             send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "authMethods": []}})
         elif method == "session/new":
-            update({"sessionUpdate": "available_commands_update", "availableCommands": []})
+            update({"sessionUpdate": "available_commands_update", "availableCommands": [
+                {"name": "init", "description": "Create AGENTS.md", "input": None},
+                {"name": "review", "description": "Review changes", "input": {"hint": "<target>"}}]})
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SID, **offers()}})
         elif method == "session/load":
             if m["params"]["sessionId"] != SID:

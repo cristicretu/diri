@@ -1,4 +1,4 @@
-// Records as the recorder writes them (diri/TELEMETRY.md, "Record format"):
+// Records as the recorder writes them (telemetry/TELEMETRY.md, "Record format"):
 // {"t","seq","p","pid","k","s","f"}. Parsing, filtering, ordering and the
 // one-line human rendering shared by every view.
 

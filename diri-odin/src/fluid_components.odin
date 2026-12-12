@@ -542,7 +542,7 @@ draw_ff_thinking_steps_live :: proc(
 	return toggle_r, list_r, max_scroll_y
 }
 
-// Fluid Functionalism AskUserQuestions (qa9aa stepped flow)
+// Fluid Functionalism AskUserQuestions (qa9aa stepped flow — sample/demo chat)
 Ask_Questions_State :: struct {
 	step:        int, // 0 or 1
 	selected:    [2]int, // -1 unselected, 0..2 option, 3 other
@@ -561,7 +561,7 @@ Ask_Questions_Hit :: struct {
 
 measure_ff_ask_questions :: proc(st: ^Ask_Questions_State) -> f32 {
 	if st.submitted do return 46.0
-	return 216.0
+	return 236.0
 }
 
 draw_ff_ask_questions :: proc(
@@ -582,64 +582,66 @@ draw_ff_ask_questions :: proc(
 ) -> Ask_Questions_Hit {
 	hit: Ask_Questions_Hit
 	sm := size_metrics(tier)
-	draw_surface(dl, r, 2, 14.0, th, 1)
+	ff_ask_draw_surface(dl, r, th)
 	old := clip_push(dl, r)
 	defer dl.clip = old
 
 	if st.submitted {
-		draw_status_circle(dl, r.x + 18, r.y + r.h * 0.5, true, th.status_active)
-		draw_text_ellipsized(dl, done_lbl, r.x + 32, r, max(0, r.w - 48), sm.body_pt - 0.5, th.text_secondary, .Regular)
+		draw_status_circle(dl, r.x + 20, r.y + r.h * 0.5, true, th.status_active)
+		draw_text_ellipsized(dl, done_lbl, r.x + 34, r, max(0, r.w - 50), sm.body_pt - 0.5, th.text_secondary, .Regular)
 		return hit
 	}
 
-	pad: f32 = 14.0
-	// Step caption + progress pills
-	draw_text_ellipsized(dl, step_badge, r.x + pad, Rect{r.x + pad, r.y + 12, r.w - 80, 16}, r.w - 80, sm.micro_pt, th.text_muted, .Regular)
-	for pi in 0 ..< 2 {
-		pr := Rect{r.x + r.w - pad - 34 + f32(pi) * 18, r.y + 17, 14, 3}
-		pcol := (pi <= st.step) ? th.text : th.border_strong
-		draw_rect(dl, pr, pcol, 1.5)
-	}
+	pad: f32 = 20.0
+	rin: f32 = 8.0
+	// Quiet step caption ("Question 1 of 2")
+	draw_text_ellipsized(dl, step_badge, r.x + pad, Rect{r.x + pad, r.y + 14, r.w - pad * 2, 18}, r.w - pad * 2, 12.0, th.text_muted, .Regular)
 
 	// Question title
-	draw_text_ellipsized(dl, question, r.x + pad, Rect{r.x + pad, r.y + 32, r.w - pad * 2, 22}, r.w - pad * 2, sm.body_pt + 0.5, th.text, .Regular)
+	draw_text_ellipsized(dl, question, r.x + pad, Rect{r.x + pad, r.y + 36, r.w - pad * 2, 22}, r.w - pad * 2, 15.5, th.text, .Medium)
 
-	// Option rows + Fluid Hover
-	draw_fluid_hover(dl, &st.hover, th.hover_fill, 15.0)
-	oy := r.y + 60.0
+	// Option rows + Fluid Hover + right-side numbered chip / circular submit arrow
+	draw_fluid_hover(dl, &st.hover, th.hover_fill, 18.0)
+	oy := r.y + 66.0
 	sel := st.selected[st.step]
 	for i in 0 ..< 3 {
-		orr := Rect{r.x + pad, oy + f32(i) * 32.0, r.w - pad * 2, 30.0}
+		orr := Rect{r.x + rin, oy + f32(i) * 38.0, r.w - rin * 2, 36.0}
 		hit.option_rects[i] = orr
 		is_sel := (sel == i)
+		hov := !blocked && rect_contains(orr, mx, my)
 		if is_sel {
-			draw_rect(dl, orr, th.active_fill, 15.0)
+			draw_rect(dl, orr, th.active_fill, 18.0)
 		}
-		draw_status_circle(dl, orr.x + 14, orr.y + 15, is_sel, is_sel ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, options[i], orr.x + 28, orr, max(0, orr.w - 40), sm.body_pt - 0.5, is_sel ? th.text : th.text_secondary, .Regular)
+		chip_r := Rect{orr.x + orr.w - 6.0 - 26.0, orr.y + 5.0, 26.0, 26.0}
+		draw_text_ellipsized(dl, options[i], r.x + pad, orr, max(0, chip_r.x - 10.0 - (r.x + pad)), 13.5, (is_sel || hov) ? th.text : th.text_secondary, .Regular)
+		if hov {
+			draw_rect(dl, chip_r, th.primary_bg, 13.0)
+			draw_ui_icon(dl, .Arrow_Right, chip_r.x + 13.0, chip_r.y + 13.0, 12.0, th.primary_fg)
+		} else {
+			draw_text_center(dl, fmt.tprintf("%d", i + 1), chip_r, 11.5, is_sel ? th.text : th.text_muted, .Regular)
+		}
 	}
 
-	// Footer actions: Skip / Back / Next or Submit (all full-pill Fluid Functionalism buttons!)
-	fy := r.y + r.h - 40.0
+	// Footer actions: Skip / Other / Back / Next or Submit (all full-pill Fluid Functionalism buttons!)
+	fy := r.y + r.h - 42.0
 	skip_w: f32 = 58.0
-	hit.skip_rect = Rect{r.x + pad, fy, skip_w, 28}
+	hit.skip_rect = Rect{r.x + rin, fy, skip_w, 30}
 	draw_ff_button(dl, hit.skip_rect, skip_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.skip_rect, mx, my), false, false)
 
 	primary_lbl := (st.step == 0) ? next_lbl : submit_lbl
-	next_w := max(72.0, measure_text(primary_lbl, 12.0, .Regular) + 28.0)
-	hit.next_rect = Rect{r.x + r.w - pad - next_w, fy, next_w, 28}
+	next_w := max(72.0, measure_text(primary_lbl, 12.5, .Regular) + 28.0)
+	hit.next_rect = Rect{r.x + r.w - rin - next_w, fy, next_w, 30}
 	draw_ff_button(dl, hit.next_rect, primary_lbl, .Primary, th, .Compact, !blocked && rect_contains(hit.next_rect, mx, my), false, false)
 
 	if st.step > 0 {
 		back_w: f32 = 64.0
-		hit.back_rect = Rect{hit.next_rect.x - back_w - 6, fy, back_w, 28}
-		draw_ff_button(dl, hit.back_rect, back_lbl, .Outline, th, .Compact, !blocked && rect_contains(hit.back_rect, mx, my), false, false)
+		hit.back_rect = Rect{hit.next_rect.x - back_w - 6, fy, back_w, 30}
+		draw_ff_button(dl, hit.back_rect, back_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.back_rect, mx, my), false, false)
 	}
 
-	// Inline "Other..." pill input on step 0/1 right above footer
-	hit.other_rect = Rect{r.x + pad + skip_w + 8, fy, max(40, (st.step > 0 ? hit.back_rect.x : hit.next_rect.x) - (r.x + pad + skip_w + 16)), 28}
+	hit.other_rect = Rect{r.x + rin + skip_w + 8, fy, max(40, (st.step > 0 ? hit.back_rect.x : hit.next_rect.x) - (r.x + rin + skip_w + 16)), 30}
 	if hit.other_rect.w >= 96 {
-		draw_ff_text_input(dl, hit.other_rect, &st.other_field, other_placeholder, other_focused, th, out_ime_rect, 14.0)
+		draw_ff_text_input(dl, hit.other_rect, &st.other_field, other_placeholder, other_focused, th, out_ime_rect, 15.0)
 	}
 	return hit
 }

@@ -1,0 +1,130 @@
+package diri
+
+// The composer's "/" menu: the commands and skills the chosen agent can run (agent_commands.odin),
+// in the @ picker's popup (mention_picker.odin). It opens only on a "/" that starts the message,
+// because that is the only place an agent reads one as a command. Tab or Enter completes
+// "/name ", Up/Down move, Escape closes (mention_popup_handle_key).
+
+import "core:strings"
+
+// "/query" from the start of `text` to the cursor, or not active.
+slash_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: string, active: bool) {
+	pos := clamp(cursor_byte, 0, len(text))
+	if pos < 1 || text[0] != '/' do return "", false
+	for i in 1 ..< pos do if !cmd_name_byte(text[i]) do return "", false
+	return text[1:pos], true
+}
+
+// The agent and folder the composer is writing to, or ok = false when its agent can't take
+// commands from here (a chat on another machine).
+slash_composer_source :: proc(app: ^App_State) -> (agent, cwd: string, ok: bool) {
+	spec := model_current(app)
+	agent = agent_commands_key(spec)
+	if len(agent) == 0 do return "", "", false
+	cwd = mention_project_root()
+	if th := app_active_store_thread(app); th != nil {
+		if len(th.host) > 0 do return "", "", false
+		if len(th.cwd) > 0 do cwd = th.cwd
+	} else if app.active_agent < 0 && ckm_host() >= 0 {
+		return "", "", false // a new chat that starts on a host
+	}
+	return agent, cwd, true
+}
+
+// Ranks `items` against `query` into `out`: name matches first (the palettes' fuzzy match), then
+// description matches. An empty query keeps the agent's order.
+slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Mention_Candidate) -> int {
+	Hit :: struct {
+		idx, score: int,
+	}
+	hits := make([dynamic]Hit, 0, len(items), context.temp_allocator)
+	for &it, i in items {
+		sc := -1
+		if s, ok := folder_fuzzy(query, it.name); ok {
+			sc = 1000 + s
+		} else if len(query) >= 2 {
+			if s2, ok2 := folder_fuzzy(query, it.desc, nil, false); ok2 do sc = s2
+		}
+		if sc < 0 do continue
+		append(&hits, Hit{i, len(query) == 0 ? 0 : sc})
+	}
+	// Stable: equal scores keep the agent's order.
+	for i in 1 ..< len(hits) {
+		key := hits[i]
+		j := i - 1
+		for j >= 0 && hits[j].score < key.score {
+			hits[j + 1] = hits[j]
+			j -= 1
+		}
+		hits[j + 1] = key
+	}
+	n := min(len(hits), len(out))
+	for k in 0 ..< n {
+		it := &items[hits[k].idx]
+		c := &out[k]
+		c^ = Mention_Candidate{is_command = true, score = hits[k].score}
+		h := strings.concatenate({"/", it.name}, context.temp_allocator)
+		c.handle_len = min(len(h), len(c.handle_buf))
+		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
+		c.subtitle_len = utf8_prefix_len(it.desc, len(c.subtitle_buf))
+		copy(c.subtitle_buf[:c.subtitle_len], it.desc[:c.subtitle_len])
+	}
+	return n
+}
+
+// Opens, updates or closes the popup for a "/" query. False = not a "/" query (the @ picker
+// decides).
+slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) -> bool {
+	q, active := slash_query_at_cursor(text, cursor_byte)
+	if !active do return false
+	agent, cwd, ok := slash_composer_source(&g_app)
+	items: []Agent_Command
+	if ok do items = cmd_client_items(&g_app.client, agent, cwd)
+	cnt := slash_build_candidates(items, q, st.candidates[:])
+	if cnt == 0 {
+		mention_popup_close(st)
+		return true
+	}
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != 0 do st.selected = 0
+	st.open = true
+	st.trigger_start = 0
+	st.trigger_end = clamp(cursor_byte, 0, len(text))
+	qn := min(len(q), len(st.query_buf))
+	if qn > 0 do copy(st.query_buf[:qn], q[:qn])
+	st.query_len = qn
+	st.candidate_count = cnt
+	st.selected = clamp(st.selected, 0, cnt - 1)
+	st.open_sp.target = 1.0
+	return true
+}
+
+// Replaces "/query" with "/name " and puts the cursor after the space.
+slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: int) -> bool {
+	c := &st.candidates[idx]
+	name := string(c.handle_buf[:c.handle_len])
+	cur := field_str(f)
+	s1 := clamp(st.trigger_end, 0, len(cur))
+	// The rest of the word the cursor was in is part of what is being replaced.
+	for s1 < len(cur) && cmd_name_byte(cur[s1]) do s1 += 1
+	rest := cur[s1:]
+	sep := (len(rest) > 0 && rest[0] <= ' ') ? "" : " "
+	out := strings.concatenate({name, sep, rest}, context.temp_allocator)
+	n := min(len(out), len(f.buf))
+	copy(f.buf[:n], out[:n])
+	f.len = n
+	f.cursor = min(n, len(name) + 1)
+	f.cursor_active = true
+	f.sel_anchor = -1
+	f.select_all = false
+	f.marked_len = 0
+	f.stick_bottom = true
+	mention_popup_close(st)
+	return true
+}
+
+// A list arrived: the open menu (or one waiting for it) shows it.
+slash_on_commands :: proc() {
+	f := &g_app.composer_field
+	if f.len == 0 || f.buf[0] != '/' do return
+	mention_popup_sync(&g_app.mention_popup, field_str(f), field_cursor(f))
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- The DMG window's background, drawn at 2x. render_background.sh turns it into background.png
+     and background@2x.png. The dot field and the peach-to-pink dots are the welcome intro's
+     (src/welcome_intro.odin); the lit row points from Diri to Applications. Keep the icon
+     centres in step with settings.py. -->
+<html><body style="margin:0;background:#0f0f0f"><canvas id=c style="width:640px;height:400px;display:block"></canvas>
+<script>
+const W = 640, H = 400, P = 20, CY = 190
+const c = document.getElementById('c'), S = 2
+c.width = W * S; c.height = H * S
+const g = c.getContext('2d'); g.scale(S, S)
+g.fillStyle = '#0f0f0f'; g.fillRect(0, 0, W, H)
+const peach = [248, 203, 160], pink = [229, 146, 170]
+const lit = new Map()
+for (let x = 240; x <= 340; x += P) lit.set(`${x},${CY}`, (x - 240) / 140)
+lit.set(`360,${CY - P}`, 0.86); lit.set(`380,${CY}`, 1); lit.set(`360,${CY + P}`, 0.86)
+for (let y = P / 2; y < H; y += P) for (let x = P; x < W; x += P) {
+  const k = lit.get(`${x},${y}`)
+  g.beginPath()
+  if (k === undefined) { g.fillStyle = 'rgba(255,255,255,0.07)'; g.arc(x, y, 1.1, 0, 7) }
+  else {
+    const [r, gg, b] = peach.map((a, i) => Math.round(a + (pink[i] - a) * k))
+    g.fillStyle = `rgba(${r},${gg},${b},${0.45 + 0.55 * k})`; g.arc(x, y, 2 + 2.2 * k, 0, 7)
+  }
+  g.fill()
+}
+g.fillStyle = '#8c8c8c'
+g.font = '13px -apple-system, system-ui'
+g.textAlign = 'center'
+g.fillText('Drag Diri into Applications', W / 2, 334)
+</script></body></html>

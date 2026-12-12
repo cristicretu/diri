@@ -5,18 +5,19 @@ native SwiftUI client can create local or preconfigured SSH sessions, send
 prompts, answer agent questions, follow terminal output, and review tracked
 changes.
 
-The client talks to [`diri-web`](../diri/crates/diri-web), a small HTTP frontend
-on the local `dirijord` control socket. The phone never speaks the daemon's Unix
-socket protocol itself.
+The client talks to the phone gateway in Diri on the Mac
+([`diri-odin/src/phone_*.odin`](../diri-odin/src/)), served by the Diri daemon over
+your Tailscale network. Turn it on and pair in Settings › Phone access. It uses
+port 7380 and the same pairing files as Diri 1.0's `diri-web`, so a phone paired
+with 1.0 stays paired.
 
 ```
-iPhone ──http──▶ diri-web ──unix socket──▶ dirijord ──pty──▶ claude/codex
+iPhone ──http──▶ Diri daemon (phone gateway) ──pty──▶ claude/codex
        (tailnet)
 ```
 
-The control protocol assumes a persistent connection and an event cursor, both
-of which a phone can lose as its network changes. HTTP requests to `diri-web`
-are stateless, so the next successful request reconnects the client.
+Requests are stateless, so after the phone changes networks the next successful
+request reconnects the client.
 
 ## Build
 
@@ -103,7 +104,7 @@ project on the Mac.
 
 ## Terminal
 
-A session opens on its terminal, drawn from `diri-web`'s grid stream
+A session opens on its terminal, drawn from the gateway's grid stream
 (`/grid`, `/history`, `/stream`; see `Terminal/GridModel.swift`): colours,
 bold/dim/italic/underline/inverse/strike, the cursor, and wide characters
 placed on the cell grid. It is a `UIScrollView` of recycled line layers drawn
@@ -176,14 +177,9 @@ asks which to keep. Notes open and save without a connection. Creating one on
 the Mac needs a Diri that lists `notes` in `/api/health`; until then it stays
 on the phone. Diri 1.0 makes its own empty notes, so there the Mac is needed.
 
-## Developer CLI / standalone gateway
+## Pairing link
 
-Start `diri-web` on the host and explicitly print its pairing link:
-
-```sh
-diri-web --listen forge.your-tailnet.ts.net:7380 --label forge
-diri-web url --listen forge.your-tailnet.ts.net:7380
-```
+Settings › Phone access on the Mac shows the pairing code and link.
 
 Paste that link into the app's first screen. It is split into a base URL and a
 token, and the token is stored in the keychain — it is a bearer credential that
@@ -201,8 +197,8 @@ xcrun simctl launch booted dev.dirijor.ios \
 ## Fidelity to the desktop sidebar
 
 The session list is meant to read as the same surface as diri's sidebar, so the
-design tokens, the ordering model and the lineage rails are transcribed from the
-Rust rather than reinvented:
+design tokens, the ordering model and the lineage rails were transcribed from
+Diri 1.0's Rust (paths below are at the `v0.12.0` tag) rather than reinvented:
 
 | Phone | Desktop |
 | --- | --- |

@@ -11,7 +11,8 @@ account or login is read. The feeds are local.
 usage: go_back_e2e.py DIRI1_APP PACKAGE [--only NAME] [--keep]
 DIRI1_APP  a signed Diri 1.0 (0.12 or later, the one that takes a hand-back). Copied, never run in place.
 PACKAGE    the output folder of scripts/package_cutover.sh, made with DIRI1_APP=<the same app>
-env: DIRI_UPDATER_SRC  checkout with that 1.0's updater (default: this one)
+env: DIRI_UPDATER_SRC  checkout with that 1.0's updater (default: tag v0.12.0, extracted by
+                       scripts/diri1_updater_src.sh; DIRI_UPDATER_REF picks another tag)
 """
 
 import hashlib
@@ -235,6 +236,11 @@ class Rig(L.Rig):
             db.close()
 
     # ── the updater ──
+    @property
+    def version(self):
+        """The version of the package under test, as its beta feed row names it."""
+        return json.load(open(self.package + "/appcast-diri2-beta.json"))["releases"][0]["version"]
+
     def feeds(self, stable_everyone=False):
         src = json.load(open(self.package + "/appcast-diri2-beta.json"))["releases"][0]
         zip_ = [f for f in os.listdir(self.package) if f.endswith(".zip")][0]
@@ -267,7 +273,7 @@ class Rig(L.Rig):
 
     def update(self):
         """What 1.0 does with the beta picked: download, check, and swap once the app is gone."""
-        assert self.up("check", "diri2_beta", "arm64") == "2.0.0"
+        assert self.up("check", "diri2_beta", "arm64") == self.version
         self.close_app()
         self.up("install", "diri2_beta")
         wait(lambda: pl(APP, "CFBundleExecutable") == "diri-odin", 40, "the swap")
@@ -452,13 +458,13 @@ def trip(rig):
     # Who is offered what.
     rig.serve()
     got = {c: rig.up("check", c, a) for c, a in (("stable", "arm64"), ("nightly", "arm64"), ("diri2_beta", "arm64"))}
-    assert got == {"stable": "none", "nightly": "none", "diri2_beta": "2.0.0"}, got
+    assert got == {"stable": "none", "nightly": "none", "diri2_beta": rig.version}, got
     listed = json.load(open(rig.package + "/appcast-diri2-beta.json"))["releases"][0]["architectures"]
-    assert rig.up("check", "diri2_beta", "x86_64") == ("2.0.0" if "x86_64" in listed else "none")
+    assert rig.up("check", "diri2_beta", "x86_64") == (rig.version if "x86_64" in listed else "none")
     rig.feeds(stable_everyone=True)  # put into everyone's feed by mistake
     assert rig.up("check", "stable", "arm64") == "none" and rig.up("check", "nightly", "arm64") == "none"
     rig.feeds()
-    print("  Stable and Nightly are offered nothing, also with Odin in everyone's feed by mistake; the beta channel 2.0.0")
+    print("  Stable and Nightly are offered nothing, also with Odin in everyone's feed by mistake; the beta channel %s" % rig.version)
 
     rig.update()
     assert alive(runs_pid) and alive(codex_pid), "agents run through the update"
@@ -791,7 +797,7 @@ def main():
     if only:
         args.remove(only)
     one, package = (os.path.abspath(a) for a in args)
-    src = os.environ.get("DIRI_UPDATER_SRC", os.path.dirname(os.path.dirname(HERE)))
+    src = subprocess.check_output([HERE + "/diri1_updater_src.sh"], text=True).strip()
     build = "/private/tmp/gbk-harness"
     os.makedirs(build + "/src", exist_ok=True)
     shutil.copy(HERE + "/cutover_rehearsal/main.rs", build + "/src/main.rs")

@@ -258,7 +258,7 @@ theme_light :: proc() -> Theme {
 			2 = rgba_hex(0xF7F7F9, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0xFFFFFF, 0.97), // Peeked sidebar / composer / dropdown
 			4 = rgba_hex(0xFFFFFF, 0.98), // Nested select dropdown
-			5 = rgba_hex(0xFFFFFF, 0.97), // Settings Dialog / CommandMenu
+			5 = rgba_hex(0xFFFFFF, 1.0), // Settings Dialog / CommandMenu: opaque, or the page behind reads through its text
 			6 = rgba_hex(0xFFFFFF, 0.98),
 			7 = rgba_hex(0xFFFFFF, 0.99),
 		},
@@ -294,7 +294,7 @@ theme_dark :: proc() -> Theme {
 			2 = rgba_hex(0x1E1E20, 0.94), // Code blocks / bubbles / composer
 			3 = rgba_hex(0x252528, 0.97), // Peeked floating sidebar / popover / dropdown
 			4 = rgba_hex(0x2C2C30, 0.98), // Nested select dropdown
-			5 = rgba_hex(0x1B1B1D, 0.97), // Settings Dialog / CommandMenu
+			5 = rgba_hex(0x1B1B1D, 1.0), // Settings Dialog / CommandMenu: opaque, or the page behind reads through its text
 			6 = rgba_hex(0x343438, 0.98),
 			7 = rgba_hex(0x404045, 0.99),
 		},

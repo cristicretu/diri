@@ -355,7 +355,7 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons"]
+            "notes", "projectIcons", "chatModel"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -817,6 +817,16 @@ class Handler(BaseHTTPRequestHandler):
                 s.pop("activity", None)
                 log[-1]["state"] = "done"
                 f.changed(sid, log[-1])
+                return {"ok": True}
+            case ("POST", ["model"]):
+                labels = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "gpt-5.6": "GPT-5.6",
+                          "gemini-3.5-pro": "Gemini 3.5 Pro"}
+                if s.get("surface", "chat") != "chat":
+                    return {"error": "only a chat has a model to change"}, 400
+                if body.get("model") not in labels:
+                    return {"error": "that model isn't available on your Mac"}, 400
+                s["model"] = {"id": body["model"], "label": labels[body["model"]]}
+                f.row(sid)
                 return {"ok": True}
             case ("POST", ["settle"]):
                 s["settled"] = bool(body.get("settled", True))

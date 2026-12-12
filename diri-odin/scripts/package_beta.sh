@@ -71,7 +71,7 @@ sign "${FW}"
 for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-cua"; do
     if file -b "${f}" | grep -q '^Mach-O'; then sign "${f}"; fi
 done
-sign --entitlements ../diri/assets/diri.entitlements "${APP}"
+sign --entitlements assets/diri.entitlements "${APP}"
 codesign --verify --deep --strict "${APP}"
 
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
@@ -87,9 +87,10 @@ ZIP="${OUT}/${BASE}.zip"
 ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ZIP}"
 
 DMG="${OUT}/${BASE}.dmg"
-mkdir "${OUT}/dmgroot"; ditto "${APP}" "${OUT}/dmgroot/${APP_NAME}.app"; ln -s /Applications "${OUT}/dmgroot/Applications"
-hdiutil create -volname "${VOLUME}" -srcfolder "${OUT}/dmgroot" -ov -format UDZO "${DMG}" >/dev/null
-rm -rf "${OUT}/dmgroot"
+# The drag-to-Applications window: background and icon places live in packaging/dmg. dmgbuild
+# writes the window layout without opening Finder; pinned so a release can't pick up a new one.
+uvx --quiet --from dmgbuild==2.0.0 dmgbuild -s packaging/dmg/settings.py \
+    -D app="${APP}" -D here=packaging/dmg "${VOLUME}" "${DMG}" >/dev/null
 codesign --force --timestamp --sign "${ID}" "${DMG}"
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     xcrun notarytool submit "${DMG}" --keychain-profile "${NOTARY}" --wait

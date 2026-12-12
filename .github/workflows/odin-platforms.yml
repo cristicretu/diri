@@ -4,8 +4,9 @@ on:
   push:
     branches: [main, feat/diri-odin, "odin/**"]
     paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
+  # No paths filter on PRs: linux/macos/windows are required checks, so they
+  # must report on every PR. The changes job skips them when Odin is untouched.
   pull_request:
-    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +17,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      odin: ${{ steps.diff.outputs.odin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "odin=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "$BASE...HEAD" | grep -qE '^(diri-odin/|\.github/workflows/odin-platforms\.yml$)'; then
+            echo "odin=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "odin=false" >> "$GITHUB_OUTPUT"
+          fi
+
   macos:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
     runs-on: macos-15
     timeout-minutes: 40
     defaults:
@@ -39,6 +62,8 @@ jobs:
             "-extra-linker-flags:-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -framework CoreMedia -framework CoreVideo -framework AVKit -lsqlite3"
 
   linux:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     defaults:
@@ -77,6 +102,8 @@ jobs:
           path: diri-odin/build/shots/linux/tests.log
 
   windows:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
     runs-on: windows-2025
     timeout-minutes: 40
     defaults:

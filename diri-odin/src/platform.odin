@@ -83,6 +83,8 @@ Key_Code :: enum i32 {
 	Page_Up   = 45,
 	Page_Down = 46,
 	R         = 47,
+	F         = 48,
+	G         = 49,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 
@@ -100,6 +102,8 @@ Font_Style :: enum i32 {
 	Bold_Italic = 5,
 	Math_Roman  = 6,
 	Math_Italic = 7,
+	Bold        = 8,
+	Tabular     = 9,
 }
 
 Cursor_Kind :: enum i32 {

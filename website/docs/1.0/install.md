@@ -64,7 +64,7 @@ Verify the download against the `SHA256SUMS` file from the same release:
 sha256sum --ignore-missing --check SHA256SUMS
 ```
 
-Each Linux file also has a Sigstore bundle. The [Linux guide](https://github.com/cristicretu/diri/blob/main/diri/LINUX.md) has the `cosign verify-blob` command that proves a file was built by the project's CI.
+Each Linux file also has a Sigstore bundle. The [Linux guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md) has the `cosign verify-blob` command that proves a file was built by the project's CI.
 
 Install the Debian package with APT so its dependencies resolve. It adds the desktop entry and the `diri`, `dirijor` and `dirijor-mcp` commands:
 
