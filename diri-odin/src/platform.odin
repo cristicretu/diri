@@ -322,6 +322,7 @@ when NATIVE_PLATFORM {
 		diri_os_local_day_start_unix :: proc() -> i64 ---
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
+		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
 
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---

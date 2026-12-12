@@ -14,10 +14,20 @@ struct DiriQuad {
     float fade_y0, fade_y1, fade_size, fade_ab; // scroll-edge alpha mask (scroll_fade.odin)
 };
 
+// Archived rows crumbling (archive_dissolve.odin). Quads iid in [q0, q1) belong to one row; its
+// mask eats it from the right. rect = the row (points); p = q0, q1, progress 0..1, seed.
+#define DIRI_DISSOLVE_MAX 16
+struct Dissolve {
+    float4 rect;
+    float4 p;
+};
+
 struct Uniforms {
     float2 viewport;
     float scale;
-    float _pad;
+    float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
+    float4 ember;     // the colour at the dissolve's front, straight alpha
+    Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
 
 struct VSOut {
@@ -35,6 +45,9 @@ struct VSOut {
     float border_width;
     float shadow_blur;
     float kind;
+    float4 dis_rect [[flat]]; // archive dissolve: the row (z = 0: none)
+    float4 dis_p [[flat]];    // progress, seed, unused, unused
+    float4 dis_ember [[flat]];
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -247,7 +260,20 @@ vertex VSOut diri_vs(
     // Kind 3 (RGBA Image): ZERO pad so UV [0..1] maps cleanly to image bounds with rounded SDF clip!
     float2 pos;
     bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
-    if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
+    bool streak = q.kind > 14.5 && q.kind < 15.5;
+    float2 uv0 = float2(q.u0, q.v0), uv1 = float2(q.u1, q.v1);
+    if (streak) {
+        // Kind 15: the glyph grown to hold its smear behind it and a little lead ahead, not
+        // snapped (it is moving); uv runs on past the glyph's own at the same rate.
+        float2 s = float2(q.corner_radius, q.border_width);
+        float2 o = float2(q.x, q.y), sz = float2(q.w, q.h);
+        float2 lo = o + min(min(-s, s * 0.15), float2(0.0)) - 1.0;
+        float2 hi = o + sz + max(max(-s, s * 0.15), float2(0.0)) + 1.0;
+        pos = mix(lo, hi, c);
+        float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
+        uv0 = float2(q.u0, q.v0) + (lo - o) * duv;
+        uv1 = float2(q.u0, q.v0) + (hi - o) * duv;
+    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
@@ -266,9 +292,9 @@ vertex VSOut diri_vs(
     out.local_pos = pos - center;
     out.half_size = float2(q.w * 0.5, q.h * 0.5);
     out.screen_pos = pos;
-    out.uv = mix(float2(q.u0, q.v0), float2(q.u1, q.v1), c);
+    out.uv = mix(uv0, uv1, c);
     out.color = float4(q.r, q.g, q.b, q.a);
-    out.border_color = float4(q.border_r, q.border_g, q.border_b, q.border_a);
+    out.border_color = streak ? float4(q.u0, q.v0, q.u1, q.v1) : float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
     out.fade = float4(q.fade_y0, q.fade_y1, q.fade_size, 0.0);
     float ab = q.fade_ab;
@@ -277,7 +303,63 @@ vertex VSOut diri_vs(
     out.border_width = q.border_width;
     out.shadow_blur = q.shadow_blur;
     out.kind = q.kind;
+    out.dis_rect = float4(0.0);
+    out.dis_p = float4(0.0);
+    out.dis_ember = float4(0.0);
+    if (u.dissolve_n > 0.5) {
+        float fi = float(iid);
+        for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
+            Dissolve d = u.dissolve[k];
+            if (fi >= d.p.x && fi < d.p.y) {
+                out.dis_rect = d.rect;
+                out.dis_p = float4(d.p.z, d.p.w, 0.0, 0.0);
+                out.dis_ember = u.ember;
+                break;
+            }
+        }
+    }
     return out;
+}
+
+// Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kind 15).
+static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 uv, float4 box) {
+    float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
+    if (any(uv < lo) || any(uv > hi)) return 0.0;
+    return atlas.sample(samp, uv).r;
+}
+
+// ── Archive dissolve (archive_dissolve.odin) ────────────────────────────────
+// A settled row crumbles from its right end, where its Settle button is: each point of it goes when a
+// threshold sweeping right to left passes its own value, which is its distance from the right end
+// mixed with grainy noise (fine sand on soft clumps), so the front is ragged and grains go a little
+// ahead of it. A thin ember line rides the front on whatever the row drew there. The particles that
+// lift off are ordinary quads (archive_dissolve.odin); this only takes the row away.
+static inline float dis_hash(float2 cell) {
+    uint2 q = uint2(int2(cell) + int2(32768));
+    uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+    h = (h ^ (h >> 16)) * 0x45d9f3bu;
+    h ^= h >> 16;
+    return float(h & 0xffffu) * (1.0 / 65535.0);
+}
+static inline float dis_vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dis_hash(i), dis_hash(i + float2(1, 0)), f.x), mix(dis_hash(i + float2(0, 1)), dis_hash(i + float2(1, 1)), f.x), f.y);
+}
+// The point's value; the CPU's particles use the same mix (AD_JAGGED).
+// `fill`: a plain rect (the row's backing): the line shows on it even where it is nearly clear.
+static inline float4 dis_mask(float4 c, float2 sp, float4 rect, float progress, float seed, float4 ember, bool fill) {
+    const float J = 0.26;
+    float u = saturate((rect.x + rect.z - sp.x) / max(rect.z, 1.0));
+    float2 o = float2(seed * 97.0, seed * 31.0);
+    float n = 0.62 * dis_vnoise((sp + o) / 4.5) + 0.38 * dis_hash(floor((sp + o) / 0.75));
+    float f = u * (1.0 - J) + n * J;
+    float d = f - mix(-0.02, 1.02, progress);
+    if (d < 0.0) return float4(0.0);
+    float heat = 1.0 - smoothstep(0.0, 2.6 / max(rect.z, 1.0), d);
+    float h = heat * heat * ember.a;
+    float a = fill && c.a > 0.0 ? mix(c.a, max(c.a, 0.8), h) : c.a;
+    return float4(mix(c.rgb * (a / max(c.a, 1e-4)), ember.rgb * a, h), a);
 }
 
 static inline float4 diri_shade(
@@ -287,7 +369,9 @@ static inline float4 diri_shade(
     texture2d<float> img_atlas,
     sampler img_samp,
     texture2d<float> snap_tex,
-    texture2d<float> video_tex
+    texture2d<float> video_tex,
+    texture2d<float> zoom_tex,
+    sampler zoom_samp
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -297,6 +381,51 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 15: a glyph of the prompt carried from the home's composer (home_send.odin), with its
+    // smear: the path it covered in the last instant, fading toward the tail. Red runs furthest
+    // back and blue a little ahead, so the tail splits like light through the wave's lens. At rest
+    // the smear is zero and it is kind 1 again. radius / border_width = smear in points (the way
+    // it moves), border = the glyph's uv box, shadow_blur = how much of the split shows.
+    if (in.kind > 14.5 && in.kind < 15.5) {
+        float4 box = in.border_color;
+        float2 duv = (box.zw - box.xy) / max(in.half_size * 2.0, float2(1e-3));
+        float2 s = float2(in.radius, in.border_width) * duv;
+        float c0 = streak_cov(atlas, samp, in.uv, box);
+        float3 acc = float3(0.0);
+        float wsum = 0.0;
+        // Taps start at a per-pixel offset, so a long smear reads as a blur and not a stack of copies.
+        float j = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
+        for (int i = 0; i < 16; i++) {
+            float f = (float(i) + j) / 16.0;
+            float w = pow(1.0 - f * 0.92, 1.6);
+            acc.r += w * streak_cov(atlas, samp, in.uv + s * f, box);
+            acc.g += w * streak_cov(atlas, samp, in.uv + s * (f * 0.8), box);
+            acc.b += w * streak_cov(atlas, samp, in.uv + s * (f * 0.75 - 0.15), box);
+            wsum += w;
+        }
+        float3 ch = max(float3(c0), acc / wsum * 0.7);
+        float m = max(ch.r, max(ch.g, ch.b));
+        if (m < 0.002) discard_fragment();
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float gamma = mix(1.0, 0.80, smoothstep(0.20, 0.82, lum));
+        float a = pow(m, gamma) * in.color.a;
+        float d = (ch.r - ch.b) / m; // > 0 the tail, < 0 the lead
+        float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
+        float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.4) * in.shadow_blur);
+        return float4(rgb * a, a);
+    }
+
+    // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with
+    // the rect and radius morphs per frame from the thumbnail's square to the whole image. Mipmapped,
+    // so it doesn't shimmer while still small, and premultiplied as CoreGraphics decoded it.
+    if (in.kind > 13.5 && in.kind < 14.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        return zoom_tex.sample(zoom_samp, in.uv) * (in.color.a * cov);
     }
 
     // Kind 13: one goal-beam layer (goal_beam.odin). color = layer, dark, sm, opacity; uv = turn,
@@ -326,6 +455,59 @@ static inline float4 diri_shade(
             return float4(in.border_color.rgb * ba + pm * (1.0 - ba), ba + a * (1.0 - ba));
         }
         return float4(pm, a);
+    }
+
+    // Kind 20: the breath (approval_breath.odin), the edge light of a sidebar row whose agent waits
+    // for the person. The quad is the rounded rect grown by shadow_blur on every side. The
+    // light is the welcome wave's rim (wave.metal): a band inside the edge that thickens and thins in
+    // slow lumps travelling round it, a hairline on the edge and a faint halo outside, each colour
+    // channel set a little apart (the spectral split, widest where the band is thickest).
+    // color = tint and level, border_width = band width, uv.x = breath clock, uv.y = 1 in dark
+    // themes. border.rg = the spot the light gathers round (from the quad's centre), border.b = its
+    // reach.
+    if (in.kind > 19.5 && in.kind < 20.5) {
+        float2 p = in.local_pos;
+        float m = in.shadow_blur;
+        float2 hb = max(in.half_size - m, float2(1.0));
+        float d = sd_rounded_box(p, hb, in.radius);
+        // Deep inside nothing is lit: leave before the edge maths.
+        if (d > m || d < -in.border_width * 4.0) discard_fragment();
+        float t = in.uv.x;
+        float dark = in.uv.y;
+        float ang = atan2(p.y / hb.y, p.x / hb.x);
+        float lump = 0.5 + 0.5 * sin(ang * 2.0 + t * 0.31) * cos(ang * 3.0 - t * 0.19 + 1.3);
+        float thick = in.border_width * (0.55 + 0.9 * lump);
+        float split = 0.35 + 0.9 * lump; // points between neighbouring channels
+        float3 dd = float3(d + split, d, d - split); // red outermost, blue innermost
+        float3 inside = 1.0 - smoothstep(-0.6, 0.6, dd);
+        float3 k = max(-dd, 0.0) / thick;
+        float3 band = exp(-k * k) * inside * (0.55 + 0.45 * lump);
+        float3 ho = max(dd, 0.0) / (m * 0.45);
+        float3 halo = exp(-ho * ho) * (1.0 - inside) * 0.2;
+        float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
+        float3 light = (band + halo + hair) * in.color.a;
+        float q = length(p - float2(in.border_color.r, in.border_color.g)) / max(in.border_color.b, 1.0);
+        light *= 0.03 + 0.97 * exp(-q * q);
+        // The wave's "colorful" palette, slowly round the edge, under the waiting tint.
+        const float3 pal[7] = {
+            float3(1.0, 0.788, 0.082), float3(0.494, 0.769, 1.0), float3(0.706, 0.157, 0.902),
+            float3(0.922, 0.392, 0.627), float3(1.0, 0.690, 0.478), float3(0.604, 0.627, 1.0),
+            float3(0.498, 0.851, 0.933)};
+        float x = fract(ang * 0.15915494 + 0.5 + t * 0.025) * 7.0;
+        int i = min(int(x), 6);
+        float f = fract(x);
+        float3 hue = mix(pal[i], pal[i == 6 ? 0 : i + 1], f * f * (3.0 - 2.0 * f));
+        float3 col = mix(in.color.rgb, hue, 0.35);
+        col = mix(col, float3(1.0), hair / max(band.g + halo.g + hair, 1e-3) * 0.5 * dark);
+        float peak = mix(0.22, 0.3, dark);
+        float3 rgb = col * light * peak;
+        float lum = (light.r + light.g + light.b) * (1.0 / 3.0) * peak;
+        // Dark themes add the light; light themes lay it over, so it shows on white.
+        float a = saturate(lum * mix(1.0, 0.3, dark));
+        float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        rgb = max(rgb + n * (1.5 / 255.0) * step(0.002, lum), 0.0);
+        if (a < 0.001 && lum < 0.001) discard_fragment();
+        return float4(rgb, a);
     }
 
     // Kind 9: theme canvas field. x = hue 0..360, y = chroma (uv.y at the top) .. 0, lightness uv.x.
@@ -473,14 +655,20 @@ fragment float4 diri_fs(
     texture2d<float> img_atlas [[texture(1)]],
     sampler img_samp [[sampler(1)]],
     texture2d<float> snap_tex [[texture(2)]],
-    texture2d<float> video_tex [[texture(3)]]
+    texture2d<float> video_tex [[texture(3)]],
+    texture2d<float> zoom_tex [[texture(4)]],
+    sampler zoom_samp [[sampler(2)]]
 ) {
-    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex);
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex, zoom_tex, zoom_samp);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;
         float t0 = saturate((y - in.fade.x) / in.fade.z);
         float t1 = saturate((in.fade.y - y) / in.fade.z);
         c *= (1.0 - in.fade_k.x * (1.0 - t0)) * (1.0 - in.fade_k.y * (1.0 - t1));
+    }
+    if (in.dis_rect.z > 0.0) {
+        c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);
+        if (c.a < 0.002) discard_fragment();
     }
     return c;
 }

@@ -3,7 +3,7 @@
 (() => {
   if (window.__diriT) return;
   const st = window.setTimeout, ct = window.clearTimeout;
-  const T = (window.__diriT = { q: new Map(), f: 0, loaded: 0, logs: [], st, ct });
+  const T = (window.__diriT = { q: new Map(), f: 0, reqs: new Map(), rid: 0, loaded: 0, logs: [], st, ct });
   const push = (kind, msg) => {
     const s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!s) return;
@@ -40,14 +40,16 @@
   window.clearTimeout = function (id) { T.q.delete(id); return ct.call(window, id); };
   const of = window.fetch;
   if (of) window.fetch = function (input, init) {
+    const rid = ++T.rid;
+    T.reqs.set(rid, performance.now());
     T.f++;
     const method = (init && init.method) || (input && input.method) || 'GET';
     const rawUrl = typeof input === 'string' ? input : (input && input.url) || '';
     const shortUrl = rawUrl.split('?')[0].slice(0, 120);
     const p = of.apply(this, arguments);
     p.then(
-      (res) => { T.f--; if (res && !res.ok) push('net', `${method.toUpperCase()} ${shortUrl} -> ${res.status}`); },
-      (err) => { T.f--; push('net', `${method.toUpperCase()} ${shortUrl} -> ${(err && err.message) || 'failed'}`); },
+      (res) => { T.reqs.delete(rid); T.f = Math.max(0, T.f - 1); if (res && !res.ok) push('net', `${method.toUpperCase()} ${shortUrl} -> ${res.status}`); },
+      (err) => { T.reqs.delete(rid); T.f = Math.max(0, T.f - 1); push('net', `${method.toUpperCase()} ${shortUrl} -> ${(err && err.message) || 'failed'}`); },
     );
     return p;
   };
@@ -55,9 +57,12 @@
   const os = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u) { this.__diriM = m; this.__diriU = String(u || '').split('?')[0].slice(0, 120); return oo.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function () {
+    const rid = ++T.rid;
+    T.reqs.set(rid, performance.now());
     T.f++;
     this.addEventListener('loadend', () => {
-      T.f--;
+      T.reqs.delete(rid);
+      T.f = Math.max(0, T.f - 1);
       if (this.status >= 400 || this.status === 0) push('net', `${String(this.__diriM || 'GET').toUpperCase()} ${this.__diriU || ''} -> ${this.status || 'failed'}`);
     }, { once: true });
     return os.apply(this, arguments);

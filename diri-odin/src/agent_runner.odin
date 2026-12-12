@@ -351,6 +351,7 @@ build_provider_argv :: proc(
 	extra_args: []string = nil,
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = PERM_MODE_DEFAULT, never the CLI's ask-first default
+	code_mode := false, // Claude Code Mode (code_mode.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -379,6 +380,7 @@ build_provider_argv :: proc(
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
+		for ca in code_mode_args(code_mode) do append(&argv, strings.clone_to_cstring(ca, allocator))
 		if stdin_prompt {
 			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
 			append(&argv, cstring("--input-format"))

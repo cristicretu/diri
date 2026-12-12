@@ -17,8 +17,10 @@
 #include "cua_shims.h"
 #include <ctype.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // ── Declarations from macos_cua_skylight.m ───────────────────────────────────
@@ -376,6 +378,12 @@ static AXUIElementRef ax_cache_resolve(int32_t pid, uint64_t token, uint8_t *out
 
 // ── Batched Multi-Attribute AX Helpers + Secure-Field Guard ──────────────────
 
+static NSString *cf_to_nsstring_strict(CFTypeRef val) {
+    if (!val || val == kCFNull) return nil;
+    if (CFGetTypeID(val) == CFStringGetTypeID()) return [(__bridge NSString *)val copy];
+    return nil;
+}
+
 static NSString *cf_to_nsstring(CFTypeRef val) {
     if (!val || val == kCFNull) return nil;
     CFTypeID tid = CFGetTypeID(val);
@@ -528,7 +536,8 @@ typedef struct {
     int32_t        pid;
     uint64_t       proc_start;
     uint32_t       window_id;
-    AXUIElementRef skip; // subtree already walked (the web area)
+    AXUIElementRef skip;  // subtree already walked (the web area)
+    AXUIElementRef skip2; // second subtree already walked (e.g. window toolbar)
     CGRect         win_rect;
     CuaRawNode    *out;
     int32_t        cap;
@@ -551,6 +560,7 @@ static void ax_walk_node(
     if (logical_depth > ctx->max_depth || raw_depth > 80) return;
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
     if (ctx->skip && CFEqual(el, ctx->skip)) return;
+    if (ctx->skip2 && CFEqual(el, ctx->skip2)) return;
 
     // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
     double rem = ctx->deadline_sec - CACurrentMediaTime();
@@ -570,13 +580,13 @@ static void ax_walk_node(
         return;
     }
 
-    NSString *role_s    = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_ROLE));
-    NSString *subrole_s = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_SUBROLE));
-    NSString *title     = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_TITLE));
-    NSString *desc      = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_DESC));
-    NSString *ph        = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_PLACEHOLDER));
-    NSString *help      = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_HELP));
-    NSString *lbl_val   = cf_to_nsstring(CFArrayGetValueAtIndex(vals, BAT_LABEL_VAL));
+    NSString *role_s    = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_ROLE));
+    NSString *subrole_s = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_SUBROLE));
+    NSString *title     = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_TITLE));
+    NSString *desc      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_DESC));
+    NSString *ph        = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_PLACEHOLDER));
+    NSString *help      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_HELP));
+    NSString *lbl_val   = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_LABEL_VAL));
     CFTypeRef title_ui  = CFArrayGetValueAtIndex(vals, BAT_TITLE_UI);
     bool enabled        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_ENABLED), true);
     bool focused        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_FOCUSED), false);
@@ -593,6 +603,15 @@ static void ax_walk_node(
 
     bool is_secure = (subrole_s && [subrole_s isEqualToString:@"AXSecureTextField"]);
     uint8_t role = map_ax_role(role_s, subrole_s);
+    // Editable AXWebArea (e.g. Apple Mail Compose/Reply "message body") should surface as an input field
+    // so agents can directly see, focus, fill, and paste images into it!
+    if (role == CUA_ROLE_GENERIC && role_s && [role_s isEqualToString:@"AXWebArea"]) {
+        Boolean val_settable = false;
+        AXUIElementIsAttributeSettable(el, kAXValueAttribute, &val_settable);
+        if (val_settable || (desc && [desc.lowercaseString containsString:@"message body"])) {
+            role = CUA_ROLE_TEXT_FIELD;
+        }
+    }
     bool is_chrome = false;
     NSString *chrome_lbl = synthetic_chrome_label(subrole_s, &is_chrome);
 
@@ -634,7 +653,20 @@ static void ax_walk_node(
     // can hoist their child text directly onto the button label and avoid empty `@31 btn` nodes!
     CFArrayRef children_arr = NULL;
     bool release_children = false;
-    if (next_menu && !next_web) {
+    bool is_list_container = (!next_web && role_s &&
+                              ([role_s isEqualToString:@"AXTable"] || [role_s isEqualToString:@"AXOutline"]));
+    if (is_list_container) {
+        CFTypeRef vrows = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXVisibleRowsAttribute, &vrows) == kAXErrorSuccess && vrows) {
+            if (CFGetTypeID(vrows) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)vrows) > 0) {
+                children_arr = (CFArrayRef)vrows;
+                release_children = true;
+            } else {
+                CFRelease(vrows);
+            }
+        }
+    }
+    if (!children_arr && next_menu && !next_web) {
         bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
         if (menu_open) {
             CFTypeRef ch = NULL;
@@ -647,7 +679,7 @@ static void ax_walk_node(
                 }
             }
         }
-    } else if (vn >= BAT_COUNT_FULL) {
+    } else if (!children_arr && vn >= BAT_COUNT_FULL) {
         CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
         if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
             children_arr = (CFArrayRef)ch;
@@ -737,6 +769,7 @@ static void ax_walk_node(
 
     if (children_arr && !skip_hoisted_children) {
         CFIndex cn = CFArrayGetCount(children_arr);
+        if (is_list_container && cn > 24) cn = 24;
         int32_t next_logical = logical_depth + (is_wrapper ? 0 : 1);
         // SiblingShares: for non-web containers with <=16 children, reserve up to 8 nodes per
         // remaining sibling so deep early lists never starve trailing Save/Cancel buttons.
@@ -782,12 +815,21 @@ static void cua_ax_enable_web_tree_if_needed(AXUIElementRef app, int32_t pid, ui
 
     NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     NSString *bid = ra.bundleIdentifier ?: @"";
-    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String)) {
+    bool is_iwork_or_excel = [bid hasPrefix:@"com.apple.iWork."] || [bid isEqualToString:@"com.microsoft.Excel"];
+    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String) && !is_iwork_or_excel) {
         return; // Native AppKit/SwiftUI apps need zero web-AX activation and zero stall!
     }
 
     AXUIElementSetMessagingTimeout(app, 0.25f);
-    AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    AXError err = kAXErrorFailure;
+    if (is_iwork_or_excel) {
+        // Apple Numbers/Pages/Keynote and Excel lazily populate AXLayoutArea/AXTable/AXCell
+        // when AXEnhancedUserInterface is toggled (even if the setter returns -25208).
+        err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        usleep(50 * 1000);
+        return;
+    }
+    err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
     if (err != kAXErrorSuccess) {
         err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     }
@@ -798,22 +840,35 @@ static void cua_ax_enable_web_tree_if_needed(AXUIElementRef app, int32_t pid, ui
 }
 
 static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double deadline) {
-    if (!el || depth > 24 || CACurrentMediaTime() > deadline) return NULL;
+    if (!el || depth > 16 || CACurrentMediaTime() > deadline) return NULL;
+    AXUIElementSetMessagingTimeout(el, 0.08f);
     CFTypeRef role = NULL;
+    bool can_descend = false;
     if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
-        bool is_web = CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, CFSTR("AXWebArea"));
-        CFRelease(role);
-        if (is_web) {
-            CFRetain(el);
-            return el;
+        if (CFGetTypeID(role) == CFStringGetTypeID()) {
+            if (CFEqual(role, CFSTR("AXWebArea"))) {
+                CFRelease(role);
+                CFRetain(el);
+                return el;
+            }
+            // Only descend into structural containers where an AXWebArea can actually live;
+            // never walk AXTable / AXOutline / AXList / AXToolbar / AXMenuBar (e.g. Mail's 10k-row message list!).
+            can_descend = CFEqual(role, CFSTR("AXWindow")) || CFEqual(role, CFSTR("AXSheet")) ||
+                          CFEqual(role, CFSTR("AXDrawer")) || CFEqual(role, CFSTR("AXSplitGroup")) ||
+                          CFEqual(role, CFSTR("AXGroup")) || CFEqual(role, CFSTR("AXScrollArea")) ||
+                          CFEqual(role, CFSTR("AXTabGroup")) || CFEqual(role, CFSTR("AXLayoutArea")) ||
+                          CFEqual(role, CFSTR("AXApplication"));
         }
+        CFRelease(role);
     }
+    if (!can_descend) return NULL;
     CFTypeRef children = NULL;
     AXUIElementRef found = NULL;
     if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &children) == kAXErrorSuccess && children) {
         if (CFGetTypeID(children) == CFArrayGetTypeID()) {
             CFArrayRef arr = (CFArrayRef)children;
             CFIndex n = CFArrayGetCount(arr);
+            if (n > 24) n = 24;
             for (CFIndex i = 0; i < n && !found; i++) {
                 found = ax_find_web_area((AXUIElementRef)CFArrayGetValueAtIndex(arr, i), depth + 1, deadline);
             }
@@ -827,6 +882,7 @@ static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double dead
 // and off-Space windows (via SkyLight 'coco' remote token recovery).
 static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t window_id) {
     if (!app || window_id == 0) return NULL;
+    AXUIElementSetMessagingTimeout(app, 0.4f);
     CFStringRef lists[2] = { kAXWindowsAttribute, kAXChildrenAttribute };
     for (int li = 0; li < 2; li++) {
         CFTypeRef wins = NULL;
@@ -902,32 +958,70 @@ int32_t cua_hal_read_ax_tree(
             root = (AXUIElementRef)win_ref;
         }
 
+        NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = ra.bundleIdentifier ?: @"";
+        bool is_chromium = cua_sl_pid_is_chromium_family(pid, bid.UTF8String);
+
+        // Give AXWebArea discovery its own tiny 50ms budget so it can NEVER starve ax_walk_node.
+        double web_dl = CACurrentMediaTime() + 0.05;
+        AXUIElementRef web = ax_find_web_area(root, 0, web_dl);
+
         AxWalkCtx ctx;
         ctx.pid = pid;
         ctx.proc_start = proc_start;
         ctx.window_id = window_id;
         ctx.skip = NULL;
+        ctx.skip2 = NULL;
         ctx.win_rect = win_rect;
         ctx.out = out;
         ctx.cap = cap;
         ctx.count = 0;
         ctx.max_depth = (max_depth > 0) ? max_depth : 18;
-        ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 250) / 1000.0);
+        ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 350) / 1000.0);
 
-        // Page content first; flush occluded Chromium AX updates via hit-test inside AXWebArea.
-        AXUIElementRef web = ax_find_web_area(root, 0, ctx.deadline_sec);
-        if (web) {
-            AXUIElementRef hit = NULL;
-            float cx = (float)(win_rect.origin.x + win_rect.size.width * 0.5);
-            float cy = (float)(win_rect.origin.y + win_rect.size.height * 0.5);
-            if (AXUIElementCopyElementAtPosition(app, cx, cy, &hit) == kAXErrorSuccess && hit) {
-                CFRelease(hit);
+        // Native AppKit windows (Mail, Notes, Finder): walk direct AXToolbar FIRST (<= 28 nodes)
+        // so primary actions (New Message, Reply, Send, Attach, Search) are never starved by long lists!
+        AXUIElementRef toolbar = NULL;
+        if (!is_chromium && root) {
+            CFTypeRef rch = NULL;
+            if (AXUIElementCopyAttributeValue(root, kAXChildrenAttribute, &rch) == kAXErrorSuccess && rch) {
+                if (CFGetTypeID(rch) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)rch;
+                    for (CFIndex i = 0; i < CFArrayGetCount(arr) && i < 24; i++) {
+                        AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                        NSString *cr = ax_copy_string_single(c, kAXRoleAttribute);
+                        if (cr && [cr isEqualToString:@"AXToolbar"]) {
+                            toolbar = (AXUIElementRef)CFRetain(c);
+                            break;
+                        }
+                    }
+                }
+                CFRelease(rch);
             }
-            ax_walk_node(&ctx, web, 0, 0, 0, false, true, cap);
+        }
+        if (toolbar) {
+            int32_t tb_limit = (cap > 36) ? 28 : (cap / 2);
+            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, tb_limit);
+            ctx.skip2 = toolbar;
+        }
+
+        // Walk AXWebArea next, reserving room for native headers/sidebar/message list.
+        if (web) {
+            if (is_chromium) {
+                AXUIElementRef hit = NULL;
+                float cx = (float)(win_rect.origin.x + win_rect.size.width * 0.5);
+                float cy = (float)(win_rect.origin.y + win_rect.size.height * 0.5);
+                if (AXUIElementCopyElementAtPosition(app, cx, cy, &hit) == kAXErrorSuccess && hit) {
+                    CFRelease(hit);
+                }
+            }
+            int32_t web_limit = is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap);
+            ax_walk_node(&ctx, web, 0, 0, 0, false, true, web_limit);
             ctx.skip = web;
         }
         ax_walk_node(&ctx, root, 0, 0, 0, false, false, cap);
         if (web) CFRelease(web);
+        if (toolbar) CFRelease(toolbar);
 
         if (win_ref) CFRelease(win_ref);
         CFRelease(app);
@@ -1192,6 +1286,16 @@ int32_t cua_hal_ax_set_value_verified(
                     return (after_b == want_b) ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
                 }
             }
+        }
+
+        // Guard 3: Never blindly overwrite AXValue on an AXWebArea (e.g. Apple Mail Compose/Reply
+        // "message body"): setting AXValue wipes rich-text signatures, inline images, and quoted replies!
+        NSString *ax_role_now = ax_copy_string_single(el, kAXRoleAttribute);
+        if (ax_role_now && [ax_role_now isEqualToString:@"AXWebArea"] && !clear_only) {
+            (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+            copy_lit(method_out, method_cap, "ax_web_preserve");
+            CFRelease(el);
+            return CUA_ACT_WEB_EDITOR_PRESERVE;
         }
 
         Boolean settable = false;
@@ -2420,6 +2524,19 @@ bool cua_hal_post_text_ex(
 
         // Fast batched Unicode path (<= 16 UTF-16 units per CGEvent; Apple cap is 20).
         // Real Return (36) / Tab (48) keycodes for \n, \r, \t (Chrome/LibreOffice ignore Unicode \n).
+        // For Enter-to-send chat apps (Messages, Slack, Discord, WhatsApp, Telegram), use
+        // Option+Return (Messages) or Shift+Return so \n inserts a soft newline instead of sending!
+        uint32_t nl_mods = 0;
+        NSRunningApplication *ra_txt = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid_txt = ra_txt.bundleIdentifier ?: @"";
+        if ([bid_txt isEqualToString:@"com.apple.MobileSMS"]) {
+            nl_mods = 4; // Option+Return in Apple Messages
+        } else if ([bid_txt isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+                   [bid_txt isEqualToString:@"com.hnc.Discord"] ||
+                   [bid_txt isEqualToString:@"net.whatsapp.WhatsApp"] ||
+                   [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
+            nl_mods = 1; // Shift+Return in Slack / Discord / WhatsApp / Telegram
+        }
         UniChar chunk[16];
         NSUInteger chunk_n = 0;
 
@@ -2427,7 +2544,7 @@ bool cua_hal_post_text_ex(
             UniChar ch = [s characterAtIndex:i];
             if (ch == '\n' || ch == '\r' || ch == '\t') {
                 flush_unicode_chunk(pid, chunk, &chunk_n);
-                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, 0);
+                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
                 continue;
             }
             chunk[chunk_n++] = ch;
@@ -2551,6 +2668,150 @@ bool cua_hal_clipboard_write(const char *utf8_text) {
         if (!s) return false;
         [pb clearContents];
         return [pb setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+static int cua_clipboard_lock_acquire(void) {
+    int fd = open("/tmp/diri-cua-clipboard.lock", O_CREAT | O_RDWR, 0600);
+    if (fd >= 0) (void)flock(fd, LOCK_EX);
+    return fd;
+}
+
+static void cua_clipboard_lock_release(int fd) {
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+bool cua_hal_paste_files(
+    int32_t pid,
+    uint32_t window_id,
+    const char *const *paths,
+    int32_t count,
+    bool physical_keycode_only
+) {
+    if (pid <= 0 || !paths || count <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    int lock_fd = cua_clipboard_lock_acquire();
+    @autoreleasepool {
+        NSMutableArray<NSPasteboardItem *> *pb_items = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+        for (int32_t i = 0; i < count; i++) {
+            if (!paths[i] || !paths[i][0]) continue;
+            NSString *ps = [[NSString stringWithUTF8String:paths[i]] stringByExpandingTildeInPath];
+            if (!ps || ![[NSFileManager defaultManager] fileExistsAtPath:ps]) continue;
+            NSURL *u = [NSURL fileURLWithPath:ps];
+            if (!u) continue;
+            NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+            [item setString:u.absoluteString forType:NSPasteboardTypeFileURL];
+            NSString *ext = ps.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"png"]) {
+                NSData *d = [NSData dataWithContentsOfURL:u];
+                if (d && d.length <= 16 * 1024 * 1024) [item setData:d forType:NSPasteboardTypePNG];
+            } else if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] || [ext isEqualToString:@"gif"] || [ext isEqualToString:@"tiff"] || [ext isEqualToString:@"tif"]) {
+                NSImage *img = [[NSImage alloc] initWithContentsOfURL:u];
+                NSData *tiff = img ? [img TIFFRepresentation] : nil;
+                if (tiff && tiff.length <= 16 * 1024 * 1024) [item setData:tiff forType:NSPasteboardTypeTIFF];
+            }
+            [pb_items addObject:item];
+        }
+        if (pb_items.count == 0) { cua_clipboard_lock_release(lock_fd); return false; }
+
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) { cua_clipboard_lock_release(lock_fd); return false; }
+
+        // Snapshot the user's current pasteboard items so pasting attachments never clobbers their clipboard.
+        NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = [NSMutableArray array];
+        for (NSPasteboardItem *item in pb.pasteboardItems) {
+            NSMutableDictionary<NSPasteboardType, NSData *> *dict = [NSMutableDictionary dictionary];
+            for (NSPasteboardType t in item.types) {
+                NSData *d = [item dataForType:t];
+                if (d && d.length <= 16 * 1024 * 1024) dict[t] = d;
+            }
+            if (dict.count > 0) [saved addObject:dict];
+        }
+
+        [pb clearContents];
+        BOOL wrote = [pb writeObjects:pb_items];
+        if (!wrote) { cua_clipboard_lock_release(lock_fd); return false; }
+
+        // Prefer AXMenuBar "Edit > Paste" (reliably dispatches paste: to background WebKit/AppKit
+        // first responders like Apple Mail with zero focus steal); fall back to Cmd+V if absent.
+        char menu_err[64] = {0};
+        int32_t mrc = cua_hal_ax_invoke_menu(pid, "Edit > Paste", menu_err, sizeof(menu_err));
+        bool ok = (mrc == CUA_ACT_OK_VERIFIED || mrc == CUA_ACT_OK_UNVERIFIED);
+        if (!ok) {
+            ok = cua_hal_post_key_named(pid, window_id, "v", 8, physical_keycode_only, NULL, 0);
+        }
+        // Let the target app ingest the pasteboard (Mail/Notes read asynchronously) before restoring.
+        usleep(260 * 1000);
+
+        if (saved.count > 0) {
+            [pb clearContents];
+            NSMutableArray<NSPasteboardItem *> *restored = [NSMutableArray arrayWithCapacity:saved.count];
+            for (NSDictionary<NSPasteboardType, NSData *> *dict in saved) {
+                NSPasteboardItem *it = [[NSPasteboardItem alloc] init];
+                for (NSPasteboardType t in dict) {
+                    [it setData:dict[t] forType:t];
+                }
+                [restored addObject:it];
+            }
+            [pb writeObjects:restored];
+        }
+        cua_clipboard_lock_release(lock_fd);
+        return ok;
+    }
+}
+
+bool cua_hal_paste_text(
+    int32_t pid,
+    uint32_t window_id,
+    const char *utf8_text,
+    bool physical_keycode_only
+) {
+    if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    int lock_fd = cua_clipboard_lock_acquire();
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) { cua_clipboard_lock_release(lock_fd); return false; }
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) { cua_clipboard_lock_release(lock_fd); return false; }
+
+        NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = [NSMutableArray array];
+        for (NSPasteboardItem *item in pb.pasteboardItems) {
+            NSMutableDictionary<NSPasteboardType, NSData *> *dict = [NSMutableDictionary dictionary];
+            for (NSPasteboardType t in item.types) {
+                NSData *d = [item dataForType:t];
+                if (d && d.length <= 16 * 1024 * 1024) dict[t] = d;
+            }
+            if (dict.count > 0) [saved addObject:dict];
+        }
+
+        [pb clearContents];
+        BOOL wrote = [pb setString:s forType:NSPasteboardTypeString];
+        if (!wrote) { cua_clipboard_lock_release(lock_fd); return false; }
+
+        char menu_err[64] = {0};
+        int32_t mrc = cua_hal_ax_invoke_menu(pid, "Edit > Paste", menu_err, sizeof(menu_err));
+        bool ok = (mrc == CUA_ACT_OK_VERIFIED || mrc == CUA_ACT_OK_UNVERIFIED);
+        if (!ok) {
+            ok = cua_hal_post_key_named(pid, window_id, "v", 8, physical_keycode_only, NULL, 0);
+        }
+        usleep(120 * 1000);
+
+        if (saved.count > 0) {
+            [pb clearContents];
+            NSMutableArray<NSPasteboardItem *> *restored = [NSMutableArray arrayWithCapacity:saved.count];
+            for (NSDictionary<NSPasteboardType, NSData *> *dict in saved) {
+                NSPasteboardItem *it = [[NSPasteboardItem alloc] init];
+                for (NSPasteboardType t in dict) {
+                    [it setData:dict[t] forType:t];
+                }
+                [restored addObject:it];
+            }
+            [pb writeObjects:restored];
+        }
+        cua_clipboard_lock_release(lock_fd);
+        return ok;
     }
 }
 

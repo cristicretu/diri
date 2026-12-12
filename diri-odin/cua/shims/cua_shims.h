@@ -72,8 +72,9 @@ enum {
     CUA_ACT_OK_VERIFIED    = 1,
     CUA_ACT_OK_UNVERIFIED  = 2,
     CUA_ACT_STALE_REF      = 3,
-    CUA_ACT_POLICY_REFUSED = 4,
-    CUA_ACT_UNCERTAIN      = 5,
+    CUA_ACT_POLICY_REFUSED      = 4,
+    CUA_ACT_UNCERTAIN           = 5,
+    CUA_ACT_WEB_EDITOR_PRESERVE = 6,
 };
 
 typedef struct {
@@ -224,6 +225,10 @@ void cua_hal_free_bytes(uint8_t *ptr);
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len);
 // Writes UTF-8 plain text to the macOS general pasteboard.
 bool    cua_hal_clipboard_write(const char *utf8_text);
+// Pastes local files/images into a background window via NSPasteboard file URLs + Edit > Paste (restores user's pasteboard).
+bool    cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *paths, int32_t count, bool physical_keycode_only);
+// Atomically pastes UTF-8 text into a background window via NSPasteboard + Edit > Paste (restores user's pasteboard).
+bool    cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only);
 // Extracts UTF-8 text from a local file path or HTTP(S) PDF URL using Apple PDFKit (caller frees out_text with cua_hal_free_bytes).
 int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars);
 

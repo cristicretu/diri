@@ -1284,7 +1284,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 }
 
 @(private = "file")
-mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allocator: mem.Allocator) -> string {
+mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allocator: mem.Allocator, note := "") -> string {
 	latest := mcp_latest_assistant_response(th)
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1304,6 +1304,10 @@ mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allo
 	json_write_str(&sb, th.last_error)
 	fmt.sbprintf(&sb, ",\"message_count\":%d,\"response\":", len(th.messages))
 	json_write_str(&sb, latest)
+	if len(note) > 0 {
+		strings.write_string(&sb, ",\"new_message\":true,\"note\":")
+		json_write_str(&sb, note)
+	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -1333,6 +1337,8 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 	defer mcp_state_snapshot_destroy(&snap)
 	has_snap := false
 
+	inbox: Wait_Inbox // the caller's: a message for it ends the wait (an orchestrator stays reachable)
+	defer delete(inbox.queued)
 	elapsed_ms: i64 = 0
 	last_refresh_ms: i64 = 0
 	scratch: virtual.Arena // each round's lines: a wait can last half an hour
@@ -1357,6 +1363,11 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 						}
 						if !thread_working(&snap.state.threads[ti]) {
 							return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
+						}
+						if ci := store_find_thread(&snap.state, srv.caller_session_id); ci >= 0 && ci != ti {
+							if news := wait_inbox_news(&inbox, &snap.state.threads[ci]); news != .None {
+								return mcp_format_wait_result(&snap.state.threads[ti], false, false, allocator, wait_inbox_note(news)), false
+							}
 						}
 					}
 				} else if ev_name == "done" && ev_tid == sid {

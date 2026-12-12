@@ -73,6 +73,8 @@ static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overl
 extern id<MTLTexture> diri_os_video_texture(void);
 id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
+static id<MTLTexture> g_zoom_tex = nil; // the open attachment at full size (diri_os_zoom_image)
+static id<MTLSamplerState> g_zoom_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
 static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
@@ -1402,6 +1404,37 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
     return pl;
 }
 
+// Archived rows crumbling (archive_dissolve.odin): Uniforms in shader.metal. The app sets them for
+// the frame it just built; with no row dissolving dissolve_n is 0 and the shader does one compare.
+#define DIRI_DISSOLVE_MAX 16
+typedef struct {
+    float viewport[2];
+    float scale;
+    float dissolve_n;
+    float ember[4];
+    float dissolve[DIRI_DISSOLVE_MAX][8];
+} DiriUniforms;
+static float g_dissolve[DIRI_DISSOLVE_MAX][8];
+static float g_dissolve_ember[4];
+static int32_t g_dissolve_n;
+
+void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
+    if (n < 0) n = 0;
+    if (n > DIRI_DISSOLVE_MAX) n = DIRI_DISSOLVE_MAX;
+    if (n > 0) memcpy(g_dissolve, rows, sizeof(float) * 8 * (size_t)n);
+    if (ember) memcpy(g_dissolve_ember, ember, sizeof(g_dissolve_ember));
+    g_dissolve_n = n;
+}
+
+static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0, 0, 0}, {{0}}};
+    if (g_dissolve_n > 0) {
+        memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
+        memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
+    }
+    return u;
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1411,10 +1444,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     rp.colorAttachments[0].clearColor = clear;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
-        float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+        DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         [enc setRenderPipelineState:g_pipeline];
         [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-        [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
         [enc setFragmentTexture:g_atlas_tex atIndex:0];
         [enc setFragmentSamplerState:g_sampler atIndex:0];
         [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
@@ -1422,6 +1455,8 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         id<MTLTexture> vtex = diri_os_video_texture();
         [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
         [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+        [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+        [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
     }
     if (over) over(enc);
@@ -2358,10 +2393,10 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
                 NSUInteger w = (NSUInteger)fmin(W - x, sw * sc), h = (NSUInteger)fmin(H - y, sh * sc);
                 [enc setScissorRect:(MTLScissorRect){x, y, w, h}];
             }
-            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
             [enc setRenderPipelineState:g_pipeline];
             [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
             [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
@@ -2369,6 +2404,8 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             id<MTLTexture> vtex2 = diri_os_video_texture();
             [enc setFragmentTexture:(vtex2 ? vtex2 : g_img_placeholder_tex) atIndex:3];
             [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+            [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
             [enc endEncoding];
             [cb commit];
@@ -3959,6 +3996,126 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
 
     g_img_atlas_x += pw + 2;
     if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
+}
+
+// ── Full-size attachment (attachment_zoom.odin) ─────────────────────────────
+// The atlas keeps images at 512 px, too soft for a full-window view. The one open image is decoded
+// again at up to the screen's pixel size into its own mipmapped texture (mips keep it clean while it
+// is small mid-flight), and released when the view closes.
+static char g_zoom_path[1024];
+static int32_t g_zoom_state = 0; // 0 none, 1 loading, 2 ready, -1 failed
+static uint32_t g_zoom_gen = 0;
+static float g_zoom_nat_w = 0, g_zoom_nat_h = 0;
+
+static DecodedImage decode_image_max(NSData *data, CGFloat max_side) {
+    DecodedImage out = {0};
+    if (!data || data.length == 0) return out;
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (!img) return out;
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) return out;
+    // Pixel size, not point size: a Retina screenshot keeps its full detail.
+    CGFloat nat_w = (CGFloat)CGImageGetWidth(cg), nat_h = (CGFloat)CGImageGetHeight(cg);
+    if (nat_w <= 0 || nat_h <= 0) return out;
+    CGFloat sc = fmin(1.0, max_side / fmax(nat_w, nat_h));
+    int32_t pw = (int32_t)fmax(1.0, round(nat_w * sc)), ph = (int32_t)fmax(1.0, round(nat_h * sc));
+    uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+    if (!rgba) return out;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)pw, (size_t)ph, 8, (size_t)pw * 4, cs,
+                                             (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(rgba); return out; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+    CGContextRelease(ctx);
+    // Natural size in points, like the atlas reports it.
+    return (DecodedImage){ rgba, pw, ph, (float)img.size.width, (float)img.size.height };
+}
+
+static void zoom_upload(DecodedImage im) {
+    if (!im.rgba || !g_device || !g_queue) { free(im.rgba); g_zoom_state = -1; return; }
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:YES];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+    MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:NO];
+    sd.storageMode = cpu_texture_mode();
+    id<MTLTexture> staging = [g_device newTextureWithDescriptor:sd];
+    if (!tex || !staging) { free(im.rgba); g_zoom_state = -1; return; }
+    [staging replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)im.pw, (NSUInteger)im.ph)
+               mipmapLevel:0
+                 withBytes:im.rgba
+               bytesPerRow:(NSUInteger)im.pw * 4];
+    free(im.rgba);
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:staging sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake((NSUInteger)im.pw, (NSUInteger)im.ph, 1)
+                toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit generateMipmapsForTexture:tex];
+    [blit endEncoding];
+    [cb commit]; // queued ahead of the next frame's draw on the same queue
+    if (!g_zoom_sampler) {
+        MTLSamplerDescriptor *zsd = [[MTLSamplerDescriptor alloc] init];
+        zsd.minFilter = MTLSamplerMinMagFilterLinear;
+        zsd.magFilter = MTLSamplerMinMagFilterLinear;
+        zsd.mipFilter = MTLSamplerMipFilterLinear;
+        zsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        zsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_zoom_sampler = [g_device newSamplerStateWithDescriptor:zsd];
+    }
+    g_zoom_tex = tex;
+    g_zoom_nat_w = im.nat_w;
+    g_zoom_nat_h = im.nat_h;
+    g_zoom_state = 2;
+}
+
+// 1 = ready (sizes out), 0 = loading, -1 = unavailable. NULL or "" releases the texture.
+int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
+    if (!path || !path[0]) {
+        if (g_zoom_state != 0 || g_zoom_tex) { g_zoom_tex = nil; g_zoom_state = 0; g_zoom_path[0] = 0; g_zoom_gen++; }
+        return 0;
+    }
+    if (!g_device) return -1;
+    if (g_zoom_state != 0 && strcmp(g_zoom_path, path) == 0) {
+        if (g_zoom_state == 2) {
+            if (out_w) *out_w = g_zoom_nat_w;
+            if (out_h) *out_h = g_zoom_nat_h;
+            return 1;
+        }
+        return g_zoom_state == 1 ? 0 : -1;
+    }
+    if (strlen(path) >= sizeof(g_zoom_path)) return -1;
+    strcpy(g_zoom_path, path);
+    g_zoom_tex = nil;
+    g_zoom_state = 1;
+    uint32_t gen = ++g_zoom_gen;
+    NSString *ps = [NSString stringWithUTF8String:path];
+    NSString *fpath = [ps hasPrefix:@"file://"] ? [[NSURL URLWithString:ps] path] : ps;
+    NSScreen *scr = NSScreen.mainScreen;
+    CGFloat max_side = scr ? fmax(scr.frame.size.width, scr.frame.size.height) * scr.backingScaleFactor : 4096.0;
+    max_side = fmin(fmax(max_side, 1024.0), 4096.0);
+    if (g_headless_images_inline) {
+        zoom_upload(decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side));
+        return diri_os_zoom_image(path, out_w, out_h);
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        DecodedImage im = decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != g_zoom_gen) { free(im.rgba); return; } // closed or replaced meanwhile
+            zoom_upload(im);
+            DiriMetalView *v = g_active_view;
+            if (v) [v requestDataFrame];
+        });
+    });
+    return 0;
 }
 
 int32_t diri_os_image_slot(

@@ -194,6 +194,8 @@ class Scene(H.Env):
         for k in ("DIRIJOR_APP_SUPPORT", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
             self.env.pop(k, None)
         self.state = os.path.join(self.home, ".diri-odin", "state.json")
+        # The gateway runs only in the daemon of a home's own folder (dlife_is_home_daemon).
+        self.sock = os.path.join(self.home, ".diri-odin", "d.sock")
         self.repo = os.path.join(self.work, "harbor")
         os.makedirs(os.path.join(self.repo, "src"))
         g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", self.repo, *a], check=True, capture_output=True, env=self.env)
@@ -955,7 +957,103 @@ def t_d1(env):
     return "1500 rows listed in %.0f ms" % ms
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle]
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    return port
+
+
+def tunnel(env, sid, port, request, token=None):
+    """One preview tunnel: the upgrade, then `request` as raw bytes; returns the reply head and all
+    the bytes after it (the server closes: http.server speaks HTTP/1.0)."""
+    s = socket.create_connection(("127.0.0.1", env.port), timeout=10)
+    s.sendall(("GET /api/session/%s/preview/%d HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Diri-Token: %s\r\nUpgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n"
+               % (sid, port, token or env.token)).encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        b = s.recv(4096)
+        if not b:
+            break
+        buf += b
+    head, rest = buf.split(b"\r\n\r\n", 1) if b"\r\n\r\n" in buf else (buf, b"")
+    status = int(head.split(b" ")[1]) if head else 0
+    if status != 101:
+        s.close()
+        return status, head, rest
+    s.sendall(request)
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        rest += b
+    s.close()
+    h, body = rest.split(b"\r\n\r\n", 1)
+    return int(h.split(b" ")[1]), h, body
+
+
+def t_preview(env):
+    env.up()
+    p = env.phone
+    site = os.path.join(env.repo, "site")
+    os.makedirs(os.path.join(site, "docs"))
+    open(os.path.join(site, "index.html"), "w").write('<!doctype html><title>Harbor &amp; tide</title><link rel="stylesheet" href="/style.css"><a href="/docs/">Docs</a>')
+    open(os.path.join(site, "style.css"), "w").write("body{color:#123}" + "x" * 300000)
+    open(os.path.join(site, "docs", "index.html"), "w").write("<title>Docs</title>")
+    s = env.spawn(kind="shell")
+    sid = s["id"]
+    assert p("GET", "/api/session/%s/preview" % sid) == {"servers": []}
+    until(lambda: "$" in p("GET", "/api/session/%s/screen" % sid)["text"], what="the prompt")
+    port = free_port()
+    p("POST", "/api/session/%s/send" % sid, {"text": "cd site && python3 -m http.server %d --bind 127.0.0.1" % port, "submit": True})
+    found = until(lambda: p("GET", "/api/session/%s/preview" % sid)["servers"], 15, "the server found")
+    assert found == [{"port": port, "title": "Harbor & tide", "everywhere": False}], found
+    st, h, body = tunnel(env, sid, port, b"GET / HTTP/1.1\r\nHost: localhost:%d\r\n\r\n" % port)
+    assert st == 200 and b"Harbor &amp; tide" in body, (st, h)
+    st, h, body = tunnel(env, sid, port, b"GET /style.css HTTP/1.1\r\nHost: localhost:%d\r\n\r\n" % port)
+    assert st == 200 and len(body) == 300016 and b"text/css" in h, (st, h, len(body))
+    st, h, body = tunnel(env, sid, port, b"GET /docs HTTP/1.1\r\nHost: localhost:%d\r\n\r\n" % port)
+    assert st == 301 and b"Location: /docs/" in h, (st, h)
+    # A chat in the same folder sees it too: an agent's server outlives the turn that started it.
+    chat = env.spawn(kind="claude-code", prompt="hello")["id"]
+    assert [x["port"] for x in p("GET", "/api/session/%s/preview" % chat)["servers"]] == [port]
+    st, _, body = tunnel(env, chat, port, b"GET /docs/ HTTP/1.1\r\n\r\n")
+    assert st == 200 and b"<title>Docs</title>" in body, (st, body)
+    # A server no session started, even one that serves a page: not listed, not reachable.
+    other = os.path.join(env.root, "elsewhere")
+    os.makedirs(other)
+    open(os.path.join(other, "index.html"), "w").write("<title>Private</title>")
+    stray_port = free_port()
+    stray = subprocess.Popen([sys.executable, "-m", "http.server", str(stray_port), "--bind", "127.0.0.1"], cwd=other, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        def answers():
+            try:
+                socket.create_connection(("127.0.0.1", stray_port), timeout=1).close()
+                return True
+            except OSError:
+                return False
+        until(answers, what="the stray server")
+        assert [x["port"] for x in p("GET", "/api/session/%s/preview" % sid)["servers"]] == [port]
+        st, _, _ = tunnel(env, sid, stray_port, b"GET / HTTP/1.1\r\n\r\n")
+        assert st == 403, st
+        st, _, _ = tunnel(env, sid, env.port, b"GET / HTTP/1.1\r\n\r\n")
+        assert st == 403, st
+    finally:
+        stray.kill()
+        stray.wait()
+    st, _, _ = tunnel(env, sid, port, b"GET / HTTP/1.1\r\n\r\n", token="0" * 64)
+    assert st == 401, st
+    st, _, _ = tunnel(env, "nope", port, b"GET / HTTP/1.1\r\n\r\n")
+    assert st == 404, st
+    st, _, _ = p.raw("GET", "/api/session/%s/preview/%d" % (sid, port))
+    assert st == 400, st
+    assert "preview" in p("GET", "/api/health")["features"]
+    # Stopped: gone from the list, and the tunnel says so.
+    p("POST", "/api/session/%s/key" % sid, {"key": "ctrl-c"})
+    until(lambda: p("GET", "/api/session/%s/preview" % sid)["servers"] == [], what="the server gone")
+    st, _, body = tunnel(env, sid, port, b"GET / HTTP/1.1\r\n\r\n")
+    assert st in (403, 502), (st, body)
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
 
 
 def serve(env):

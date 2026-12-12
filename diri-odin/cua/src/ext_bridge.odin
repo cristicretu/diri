@@ -1,5 +1,6 @@
 package cua
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -579,6 +580,79 @@ ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_a
 	return string(raw)
 }
 
+ext_mime_for_path :: proc(path: string) -> string {
+	low := strings.to_lower(path, context.temp_allocator)
+	if strings.has_suffix(low, ".png") do return "image/png"
+	if strings.has_suffix(low, ".jpg") || strings.has_suffix(low, ".jpeg") do return "image/jpeg"
+	if strings.has_suffix(low, ".gif") do return "image/gif"
+	if strings.has_suffix(low, ".webp") do return "image/webp"
+	if strings.has_suffix(low, ".svg") do return "image/svg+xml"
+	if strings.has_suffix(low, ".pdf") do return "application/pdf"
+	if strings.has_suffix(low, ".txt") || strings.has_suffix(low, ".md") do return "text/plain"
+	if strings.has_suffix(low, ".csv") do return "text/csv"
+	if strings.has_suffix(low, ".json") do return "application/json"
+	if strings.has_suffix(low, ".zip") do return "application/zip"
+	if strings.has_suffix(low, ".mp4") do return "video/mp4"
+	return "application/octet-stream"
+}
+
+ext_basename :: proc(path: string) -> string {
+	if i := strings.last_index_byte(path, '/'); i >= 0 && i + 1 < len(path) do return path[i + 1:]
+	return path
+}
+
+// Attaches base64 file_data to `upload` steps (files <= 6 MiB) so background tabs on
+// Gmail/Slack/Linear can paste inline images or drop attachments without a hidden <input type="file">
+// and without ever triggering a native OS NSOpenPanel dialog.
+ext_enrich_upload_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(actions_json, `"upload"`) do return actions_json
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json
+
+	modified := false
+	for item in arr {
+		o, ok_o := item.(json.Object)
+		if !ok_o do continue
+		if strings.to_lower(ext_obj_str(o, "op"), context.temp_allocator) != "upload" do continue
+		if _, exists := o["file_data"]; exists do continue
+
+		paths := make([dynamic]string, 0, 4, context.temp_allocator)
+		if pv, has_ps := o["paths"].(json.Array); has_ps {
+			for p in pv {
+				if ps, ok_s := p.(json.String); ok_s && len(ps) > 0 do append(&paths, ps)
+			}
+		} else if ps := ext_obj_str(o, "path"); len(ps) > 0 {
+			append(&paths, ps)
+		}
+		if len(paths) == 0 do continue
+
+		fdata := make([dynamic]json.Value, 0, len(paths), context.temp_allocator)
+		total_bytes := 0
+		for p in paths {
+			raw, rerr := os.read_entire_file_from_path(p, context.temp_allocator)
+			if rerr != nil || len(raw) == 0 do continue
+			if total_bytes + len(raw) > 6 * 1024 * 1024 do break
+			total_bytes += len(raw)
+			b64 := base64.encode(raw, allocator = context.temp_allocator)
+			fo := make(json.Object, 4, context.temp_allocator)
+			fo["name"] = json.String(ext_basename(p))
+			fo["mime"] = json.String(ext_mime_for_path(p))
+			fo["b64"] = json.String(b64)
+			append(&fdata, fo)
+		}
+		if len(fdata) > 0 {
+			o["file_data"] = json.Array(fdata)
+			modified = true
+		}
+	}
+	if !modified do return actions_json
+	raw, merr := json.marshal(arr, allocator = allocator)
+	if merr != nil do return actions_json
+	return string(raw)
+}
+
 // ── Native Downloads Watcher (zero extra browser permissions) ────────────────
 
 Cua_Download_Entry :: struct {
@@ -705,7 +779,7 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	watch_dl := !fast_batch && (strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`))
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
-	enriched := ext_enrich_paste_steps(actions_json, context.temp_allocator)
+	enriched := ext_enrich_upload_steps(ext_enrich_paste_steps(actions_json, context.temp_allocator), context.temp_allocator)
 	fields := fast_batch ? fmt.tprintf(`"steps":%s,"fast_batch":true`, enriched) : fmt.tprintf(`"steps":%s`, enriched)
 	r := ext_with_approval(c, "act", tab, fields, 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)

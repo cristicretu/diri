@@ -29,6 +29,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private var newCount = 0
     /// Diri 1.0 agents the person asked to see as their terminal.
     private var asTerminal: Set<String> = []
+    private let previews = PreviewFinder()
 
     private enum Shown: Equatable { case new(Int), session(String, terminal: Bool) }
 
@@ -72,6 +73,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             self?.open($0)
         }
         header.onChanges = { [weak self] in self?.showChanges() }
+        header.onPreview = { [weak self] in self?.showPreview($0) }
+        previews.found = { [weak self] id, servers in
+            guard let self, id == model.selectedSessionID else { return }
+            header.previews = servers
+        }
 
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
@@ -243,6 +249,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         header.title.text = session?.displayTitle
         header.hasSession = session != nil
         header.hasChanges = session.map { !$0.isNote } ?? false
+        header.previews = session.map { previews.known($0.id) } ?? []
+        if let session, !session.isNote { previews.look(session, model: model) }
         header.setNeedsLayout()
         if let id, let session, session.attention == .doneUnseen, view.window != nil, wide || progress < 0.5 {
             Task { await model.markSeen(id) }
@@ -318,6 +326,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(UIHostingController(rootView: ChangesView(sessionID: id).environment(model)), animated: true)
     }
 
+    private func showPreview(_ server: PreviewServer) {
+        guard let id = model.selectedSessionID, let client = model.client(for: id) else { return }
+        present(PreviewController(client: client, sessionID: id, servers: header.previews, open: server), animated: true)
+    }
+
     private func showConnect() {
         let connect = ConnectController(model: model)
         connect.onConnected = { [weak self] in self?.dismiss(animated: true) }
@@ -388,6 +401,20 @@ final class SheetHeader: UIView {
     var safeTop: CGFloat = 0
     var hasSession = false
     var hasChanges = false
+    /// The session's web servers on the Mac; the globe shows when there are any.
+    var previews: [PreviewServer] = [] {
+        didSet {
+            guard previews != oldValue else { return }
+            preview.accessibilityLabel = previews.count == 1 ? "Preview \(previews[0].label)" : "Preview"
+            preview.showsMenuAsPrimaryAction = previews.count > 1
+            preview.menu = previews.count > 1 ? UIMenu(children: previews.map { server in
+                UIAction(title: server.label) { [weak self] _ in self?.onPreview(server) }
+            }) : nil
+            setNeedsLayout()
+        }
+    }
+    var onPreview: (PreviewServer) -> Void = { _ in }
+    private let preview = OdinButton(.globe, 16, label: "Preview")
     private let toggle = OdinButton(.layoutLeft, 16, label: "Sessions")
     private let changes = OdinButton(.folder, 16, label: "Changes")
     private let folded = OdinButton(.dots, 14, label: "More steps")
@@ -401,6 +428,11 @@ final class SheetHeader: UIView {
         line.backgroundColor = Odin.Ink.border
         toggle.onTap = { [weak self] in self?.onSidebar() }
         changes.onTap = { [weak self] in self?.onChanges() }
+        preview.onTap = { [weak self] in
+            guard let self, previews.count == 1 else { return }
+            onPreview(previews[0])
+        }
+        preview.accessibilityIdentifier = "open-preview"
         more.showsMenuAsPrimaryAction = true
         toggle.accessibilityIdentifier = "show-sessions"
         changes.accessibilityIdentifier = "open-changes"
@@ -414,7 +446,7 @@ final class SheetHeader: UIView {
             })
         }
         title.accessibilityTraits = .header
-        for view in [toggle, title, changes, folded, more, line] as [UIView] { addSubview(view) }
+        for view in [toggle, title, changes, preview, folded, more, line] as [UIView] { addSubview(view) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -446,11 +478,13 @@ final class SheetHeader: UIView {
         changes.isHidden = !hasSession || !hasChanges
         more.frame = CGRect(x: bounds.width - 8 - side, y: middle - side / 2, width: side, height: side)
         changes.frame = more.frame.offsetBy(dx: -side + 4, dy: 0)
+        preview.isHidden = !hasSession || previews.isEmpty
+        preview.frame = (changes.isHidden ? more.frame : changes.frame).offsetBy(dx: -side + 4, dy: 0)
         line.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
 
         // The title matters more than the way to it: it keeps its room, and
         // the steps in between fold into a menu when they would take it.
-        let end = (changes.isHidden ? more.frame.minX : changes.frame.minX) - 4, start = toggle.frame.maxX + 4, room = end - start
+        let end = (!preview.isHidden ? preview.frame.minX : changes.isHidden ? more.frame.minX : changes.frame.minX) - 4, start = toggle.frame.maxX + 4, room = end - start
         let arrow = Odin.pt(12), gap = Odin.pt(4), between = arrow + gap * 2
         let widths = steps.enumerated().map { min($0.element.fit, room * ($0.offset == 0 ? 0.34 : 0.28)) }
         let folds = steps.count > 1 && widths.reduce(0, +) + between * CGFloat(steps.count) > room * 0.62

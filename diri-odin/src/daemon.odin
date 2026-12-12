@@ -832,7 +832,7 @@ daemon_launch_thread_turn :: proc(
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini || spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))
+	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)
 	if spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th))
 	if spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(spec.provider, argv)
@@ -897,7 +897,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
 	remote_extra := remote_chat_cua_extra_args(th.host, spec.provider, th.title, model_is_fast_executor(spec.id, spec.effort), context.temp_allocator)
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {
@@ -982,6 +982,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		}
 		remote_chat_thread_target(&th, obj, nil)
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
+		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -1037,6 +1038,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
+
+	case "set_code_mode": // code_mode.odin
+		code_mode_daemon_handle_op(d, obj)
 
 	case "steer_queued":
 		tid := json_obj_str(obj, "thread_id", "")

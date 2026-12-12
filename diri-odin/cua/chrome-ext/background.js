@@ -27,6 +27,7 @@ const attached = new Set(); // tabs the debugger is attached to right now
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
+const tabHover = new Map(); // tabId -> { x, y, ts } (re-warms CSS :hover toolbars across 2-turn hover -> click)
 const spawnedBy = new Map(); // openerTabId -> [newTabId] during an act batch
 const activeGuard = new Map(); // windowId -> user's active tabId during an act batch
 const reconnectStamps = []; // rate-limit clean host-reload reconnects (max 3/min)
@@ -172,7 +173,7 @@ async function addToGroup(s, msg, tab) {
 // Compact page text: title, URL, then one line per block or control, with @eN refs stamped
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   if (!window.__diriMO) {
@@ -216,7 +217,7 @@ function pageSnapshot() {
   const name = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
@@ -238,6 +239,8 @@ function pageSnapshot() {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    const sort = e.getAttribute('aria-sort');
+    if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
     if (e.disabled || e.getAttribute('aria-disabled') === 'true') s += ' disabled';
     if (document.activeElement === e) s += ' focused';
@@ -248,13 +251,25 @@ function pageSnapshot() {
     for (const c of e.childNodes) {
       if (c.nodeType === 3) { s += c.data; continue; }
       if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
-      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      if (c.matches(INTER)) {
+        let lbl = name(c) || kind(c);
+        const r = c.getAttribute('role');
+        if (r === 'gridcell') {
+          const val = cut(clean(c.innerText || c.textContent), 60);
+          if (val && val !== lbl && !lbl.includes(val)) lbl += ': ' + val;
+        }
+        const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
+        if (sort && sort !== 'none') lbl += ' sort=' + sort;
+        s += ' [' + lbl + '](@' + ref(c) + ') ';
+      }
       else s += ' ' + inline(c) + ' ';
     }
     return s;
   };
+  const seen = new WeakSet();
   const walk = (e) => {
-    if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    seen.add(e);
     if (e.tagName === 'IFRAME') {
       try {
         const doc = e.contentDocument;
@@ -301,7 +316,18 @@ function pageSnapshot() {
     flush();
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
-  if (document.body) walk(document.body);
+  if (document.body) {
+    // Surface visible open dialogs/compose modals and portaled autocomplete/menu popovers first
+    // so long inboxes or chat histories never push them past max_chars.
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]');
+    for (const dlg of dlgs) {
+      if (!seen.has(dlg) && shown(dlg)) {
+        const r = dlg.getBoundingClientRect();
+        if (r.width >= 80 && r.height >= 28) walk(dlg);
+      }
+    }
+    walk(document.body);
+  }
   window.__diriRefN = n;
   const isPdf = document.contentType === 'application/pdf' || (out.length === 0 && !!document.querySelector('embed[type="application/pdf"]'));
   if (isPdf) out.push('__DIRI_PDF__');
@@ -320,7 +346,7 @@ function pageAnnotate(show) {
   const prev = document.getElementById('__diri_som');
   if (!show) { if (prev) prev.remove(); return { count: 0 }; }
   if (prev) prev.remove();
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   let n = window.__diriRefN || 0;
   const host = document.createElement('div');
   host.id = '__diri_som';
@@ -408,13 +434,23 @@ function pagePump() {
   const now = performance.now();
   let soon = 0;
   for (const t of T.q.values()) if (t.due - now < 1000) soon++;
-  return { timers: soon, fetches: T.f, sinceLoad: T.loaded ? now - T.loaded : 0 };
+  // Ignore long-lived streaming / long-poll fetches (>1500ms, e.g. Gmail channel/bind, Slack, SSE)
+  // so settle() returns in ~100ms instead of burning its entire 5s cap on live apps.
+  let shortFetches = 0;
+  if (T.reqs && T.reqs.size > 0) {
+    for (const started of T.reqs.values()) {
+      if (now - started < 1500) shortFetches++;
+    }
+  } else {
+    shortFetches = T.f;
+  }
+  return { timers: soon, fetches: shortFetches, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
 // walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
 function pageReadRef(sel, role, name, nth, maxChars) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -436,7 +472,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     return clean(s).slice(0, 120);
   };
@@ -541,11 +577,11 @@ function pageReadRef(sel, role, name, nth, maxChars) {
 // Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
 // Arrow <-> I-beam caret <-> Grabbing hand morph, click squish, impact ripple, target highlight,
 // and continuous persistent visibility across multi-minute LLM thinking gaps & navigations (0 JS timers).
-function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos) {
+function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos, allowTextMatch) {
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -567,7 +603,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     return clean(s);
   };
@@ -611,6 +647,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -661,6 +699,29 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
         }
         if (best) return { el: best.el, ox: best.ox, oy: best.oy };
       }
+    }
+    // For hover-by-text (e.g. hovering a Slack/Discord message row to reveal its action bar),
+    // match the tightest visible message/content block containing `wantName`.
+    if (allowTextMatch && nl && !rl) {
+      const BLOCK_SEL = '[role="listitem"],article,li,[data-message-id],[data-qa*="message"],[class*="message" i],tr,p,div';
+      let bestBlock = null, bestArea = Infinity, bestOx = 0, bestOy = 0;
+      const scanBlocks = (root, ox, oy) => {
+        if (!root) return;
+        for (const el of root.querySelectorAll(BLOCK_SEL)) {
+          if (!isShown(el)) continue;
+          const txt = clean(el.innerText || el.textContent).toLowerCase();
+          if (!txt || !txt.includes(nl)) continue;
+          const rc = el.getBoundingClientRect();
+          if (rc.width < 12 || rc.height < 10) continue;
+          const area = rc.width * rc.height;
+          // Prefer semantic message rows over huge outer page containers, and tightest match among peers.
+          const isMsgRow = el.matches('[role="listitem"],article,li,[data-message-id],[data-qa*="message"]');
+          const score = isMsgRow ? area * 0.25 : area;
+          if (score < bestArea) { bestArea = score; bestBlock = el; bestOx = ox; bestOy = oy; }
+        }
+      };
+      scanBlocks(document, 0, 0);
+      if (bestBlock) return { el: bestBlock, ox: bestOx, oy: bestOy };
     }
     return null;
   };
@@ -851,7 +912,17 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       box.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 600, easing: 'ease-in' });
     }
   }
-  return { x, y, w, h, vw: innerWidth, vh: innerHeight };
+  let resolvedSel = sel || '';
+  if (hit && hit.el && !resolvedSel) {
+    let id = hit.el.getAttribute && hit.el.getAttribute('data-diri-ref');
+    if (!id) {
+      window.__diriRefN = (window.__diriRefN || 0) + 1;
+      id = 'e' + window.__diriRefN;
+      try { hit.el.setAttribute('data-diri-ref', id); } catch {}
+    }
+    resolvedSel = `[data-diri-ref="${id}"]`;
+  }
+  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel };
 }
 
 // The agent let go of this tab: the cursor and the edge light fade out together, then go.
@@ -869,7 +940,7 @@ function pageRelease() {
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (el) => {
     const r = el.getAttribute && el.getAttribute('role');
@@ -891,7 +962,7 @@ function pageStep(step, sel) {
   const elLabel = (el) => {
     let s = (el.getAttribute && el.getAttribute('aria-label')) || '';
     if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
-    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText;
+    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent;
     if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
     return clean(s);
   };
@@ -935,6 +1006,8 @@ function pageStep(step, sel) {
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -1040,6 +1113,158 @@ function pageStep(step, sel) {
     if (m === 'end' || m === 'append') return 'end';
     return st && st.op === 'type' ? 'insert' : 'replace';
   };
+  const PRESERVED_SEL = [
+    '.gmail_signature_prefix',
+    '.gmail_signature',
+    '[data-smartmail="gmail_signature"]',
+    '.gmail_quote',
+    '.gmail_extra',
+    '.gmail_attr',
+    'blockquote.gmail_quote',
+    'blockquote[type="cite"]',
+    '#AppleMailSignature',
+    '#Signature',
+    '#divRplyFwdMsg',
+    '.protonmail_signature_block',
+    '.protonmail_quote',
+    '[data-signature]',
+    '[data-testid*="signature" i]',
+    '[class*="email-signature" i]',
+    '[class*="mail-signature" i]',
+  ].join(',');
+  const isSigSepNode = (n) => {
+    if (!n) return false;
+    if (n.nodeType === 3) {
+      const s = (n.data || '').replace(/\u00a0/g, ' ').trim();
+      return s === '' || s === '--';
+    }
+    if (n.nodeType === 1) {
+      if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+      if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+      const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+    }
+    return false;
+  };
+  const findPreservedBoundary = (el) => {
+    if (!el || !el.querySelector) return null;
+    const hit = el.querySelector(PRESERVED_SEL);
+    if (!hit || hit === el) return null;
+    let b = hit;
+    while (b.parentNode && b.parentNode !== el) {
+      let hasDraftBefore = false;
+      for (let prev = b.previousSibling; prev; prev = prev.previousSibling) {
+        if (!isSigSepNode(prev) && !(prev.nodeType === 1 && prev.tagName === 'BR')) {
+          hasDraftBefore = true;
+          break;
+        }
+      }
+      if (hasDraftBefore) break;
+      b = b.parentNode;
+    }
+    while (b.previousSibling && isSigSepNode(b.previousSibling)) {
+      b = b.previousSibling;
+    }
+    return b;
+  };
+  const isNodeBeforeBoundary = (node, boundary) => {
+    if (!node || !boundary) return true;
+    if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+    const pos = node.compareDocumentPosition(boundary);
+    return !!(pos & 4); // boundary follows node
+  };
+  const ensureEditableBefore = (el, d, boundary, atStart) => {
+    const slot = d.createElement('div');
+    slot.appendChild(d.createElement('br'));
+    if (atStart) {
+      el.insertBefore(slot, el.firstChild || boundary);
+    } else {
+      boundary.parentNode.insertBefore(slot, boundary);
+    }
+    return slot;
+  };
+  const prepareContentEditable = (el, d, w, mode, isClear) => {
+    const activeInside = d.activeElement === el || (d.activeElement && el.contains(d.activeElement));
+    if (!activeInside) el.focus({ preventScroll: true });
+    const s = w.getSelection();
+    if (!s) return { preserved: false };
+    const boundary = findPreservedBoundary(el);
+    if (!boundary) {
+      if (mode === 'replace' || isClear) {
+        d.execCommand('selectAll');
+        return { preserved: false };
+      }
+      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return { preserved: false };
+      const r = d.createRange();
+      r.selectNodeContents(el);
+      r.collapse(mode === 'start');
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: false };
+    }
+    // Preserved signature / quoted reply detected inside contenteditable!
+    if (mode === 'replace' || isClear) {
+      const del = d.createRange();
+      del.setStart(el, 0);
+      del.setEndBefore(boundary);
+      del.deleteContents();
+      const slot = d.createElement('div');
+      slot.appendChild(d.createElement('br'));
+      boundary.parentNode.insertBefore(slot, boundary);
+      // Add one clean blank line before signature/quote when boundary doesn't already start with <br clear="all">.
+      if (!(boundary.nodeType === 1 && boundary.tagName === 'BR')) {
+        const gap = d.createElement('div');
+        gap.setAttribute('data-diri-sig-gap', '1');
+        gap.appendChild(d.createElement('br'));
+        boundary.parentNode.insertBefore(gap, boundary);
+      }
+      const r = d.createRange();
+      r.setStart(slot, 0);
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode) && isNodeBeforeBoundary(s.anchorNode, boundary)) {
+      return { preserved: true };
+    }
+    if (mode === 'start') {
+      const first = el.firstChild;
+      const r = d.createRange();
+      if (first && first !== boundary && isNodeBeforeBoundary(first, boundary)) {
+        r.setStart(first, 0);
+      } else {
+        const slot = ensureEditableBefore(el, d, boundary, true);
+        r.setStart(slot, 0);
+      }
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    // mode === 'end' or fallback for 'insert' when caret was inside/after signature:
+    // place caret at the end of the draft content strictly ABOVE boundary.
+    let anchor = boundary.previousSibling;
+    while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute('data-diri-sig-gap') === '1') {
+      anchor = anchor.previousSibling;
+    }
+    const r = d.createRange();
+    if (anchor && isNodeBeforeBoundary(anchor, boundary)) {
+      if (anchor.nodeType === 3) {
+        r.setStart(anchor, anchor.data.length);
+      } else {
+        r.selectNodeContents(anchor);
+        r.collapse(false);
+      }
+    } else {
+      const slot = ensureEditableBefore(el, d, boundary, false);
+      r.setStart(slot, 0);
+    }
+    r.collapse(true);
+    s.removeAllRanges();
+    s.addRange(r);
+    return { preserved: true };
+  };
   const placeCaret = (el, mode) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -1050,16 +1275,7 @@ function pageStep(step, sel) {
       return;
     }
     if (el.isContentEditable) {
-      const activeInside = doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement));
-      if (!activeInside) el.focus({ preventScroll: true });
-      const s = win.getSelection();
-      if (!s) return;
-      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return;
-      const r = doc.createRange();
-      r.selectNodeContents(el);
-      r.collapse(mode === 'start');
-      s.removeAllRanges();
-      s.addRange(r);
+      prepareContentEditable(el, doc, win, mode, false);
     }
   };
   const insert = (el, text, inputType = 'insertText') => {
@@ -1070,6 +1286,51 @@ function pageStep(step, sel) {
       setValue(el, el.value.slice(0, s) + text + el.value.slice(en));
       try { el.setSelectionRange(s + text.length, s + text.length); } catch {}
       fire(el, 'input', { inputType, data: text }, InputEvent);
+      return;
+    }
+    // For multi-line contenteditable inserts (Slack/Discord/chat composers), insert line-by-line
+    // with Shift+Enter / insertLineBreak between lines so Enter-to-send listeners never fire mid-message.
+    if (el && el.isContentEditable && text.includes('\n')) {
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i]) {
+          const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, lines[i]);
+          if (!ok) {
+            const s = win.getSelection();
+            if (s && s.rangeCount > 0) {
+              const r = s.getRangeAt(0);
+              r.deleteContents();
+              const tn = doc.createTextNode(lines[i]);
+              r.insertNode(tn);
+              r.setStartAfter(tn);
+              r.collapse(true);
+              s.removeAllRanges();
+              s.addRange(r);
+              fire(el, 'input', { inputType, data: lines[i] }, InputEvent);
+            }
+          }
+        }
+        if (i + 1 < lines.length) {
+          const shiftInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true };
+          const go = fire(el, 'keydown', shiftInit, KeyboardEvent);
+          if (go) {
+            const okBr = typeof doc.execCommand === 'function' && (doc.execCommand('insertLineBreak') || doc.execCommand('insertHTML', false, '<br>'));
+            if (!okBr) {
+              const s = win.getSelection();
+              if (s && s.rangeCount > 0) {
+                const r = s.getRangeAt(0);
+                const br = doc.createElement('br');
+                r.insertNode(br);
+                r.setStartAfter(br);
+                r.collapse(true);
+                s.removeAllRanges();
+                s.addRange(r);
+              }
+            }
+          }
+          fire(el, 'keyup', shiftInit, KeyboardEvent);
+        }
+      }
       return;
     }
     const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text);
@@ -1342,14 +1603,29 @@ function pageStep(step, sel) {
     case 'click': {
       const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
-      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: step.right ? 2 : 0, view: win };
+      // Preserve exact viewport (step.x, step.y) for coordinate clicks on <canvas> / grids!
+      const cx = (!e && typeof step.x === 'number') ? step.x : (r.left + r.width / 2);
+      const cy = (!e && typeof step.y === 'number') ? step.y : (r.top + r.height / 2);
+      const pt = { clientX: cx, clientY: cy, button: step.right ? 2 : 0, view: win };
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
       fire(t, 'pointerup', pt, PointerEvent); fire(t, 'mouseup', pt, MouseEvent);
       if (step.right) { fire(t, 'contextmenu', pt, MouseEvent); return {}; }
-      t.click();
-      if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      if (!e && t.tagName === 'CANVAS') {
+        fire(t, 'click', Object.assign({ detail: 1 }, pt), MouseEvent);
+        if (step.double) {
+          fire(t, 'pointerdown', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mousedown', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'pointerup', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mouseup', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'click', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent);
+        }
+      } else {
+        t.click();
+        if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      }
       return {};
     }
     case 'fill':
@@ -1386,13 +1662,11 @@ function pageStep(step, sel) {
           }
         }
       } else if (t.isContentEditable) {
-        if (mode === 'replace') {
-          t.focus({ preventScroll: true });
-          doc.execCommand('selectAll');
-          if (step.text) insert(t, step.text); else doc.execCommand('delete');
-        } else {
-          placeCaret(t, mode);
-          if (step.text) insert(t, step.text);
+        const prep = prepareContentEditable(t, doc, win, mode, false);
+        if (step.text) {
+          insert(t, step.text);
+        } else if (mode === 'replace' && !prep.preserved) {
+          doc.execCommand('delete');
         }
       } else return { err: 'not a text field' };
       if (step.submit) press('Enter', 0);
@@ -1455,8 +1729,8 @@ function pageStep(step, sel) {
         fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
         fire(t, 'change', {}, Event);
       } else if (t.isContentEditable) {
-        doc.execCommand('selectAll');
-        doc.execCommand('delete');
+        const prep = prepareContentEditable(t, doc, win, 'replace', true);
+        if (!prep.preserved) doc.execCommand('delete');
       }
       return {};
     }
@@ -1618,12 +1892,15 @@ async function settleRaw(tabId, capMs, quietMs) {
     let need = quietMs;
     let busy = !q || q.ready !== "complete";
     if (p && p.sinceLoad < 1e9) {
-      // The page's own timers and fetches tell "still building" from "done"; once idle,
+      // The page's own timers and short fetches tell "still building" from "done"; once idle,
       // a short quiet is enough.
       busy = busy || p.fetches > 0 || (p.timers > 0 && p.sinceLoad < 1500);
       need = Math.min(quietMs, 35);
     }
     if (!busy && q.quiet >= need) return;
+    // Escape hatch for live SPAs (Gmail, Slack, Linear) whose background syncs never stop:
+    // if document is complete and DOM has been quiet for >=300ms after >=350ms elapsed, settle now.
+    if (q && q.ready === "complete" && q.quiet >= 300 && (performance.now() - t0) >= 350) return;
     await sleep(busy ? 10 : Math.max(10, Math.min(40, need - q.quiet)));
   }
 }
@@ -1814,7 +2091,81 @@ async function doStep(tab, msg, step, trusted, batchState) {
     case "upload": {
       const files = Array.isArray(step.paths) ? step.paths.filter((p) => typeof p === "string" && p.length > 0)
         : (typeof step.path === "string" && step.path.length > 0 ? [step.path] : []);
-      if (!files.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+      const fileData = Array.isArray(step.file_data) ? step.file_data : [];
+      if (!files.length && !fileData.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+
+      // Path 1: If target is a contenteditable (e.g. Gmail Message Body) and we have file_data,
+      // paste/drop directly into the editor (above any signature/quote!) with zero native OS dialog!
+      if (fileData.length > 0 && (sel || step.name)) {
+        const directRes = await run(tabId, (s, wantName, fdata) => {
+          const findDeep = (root, fn) => {
+            if (!root) return null;
+            for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
+              if (fn(el)) return el;
+              if (el.shadowRoot) { const h = findDeep(el.shadowRoot, fn); if (h) return h; }
+              if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const h = findDeep(el.contentDocument, fn); if (h) return h; } } catch {} }
+            }
+            return null;
+          };
+          const target = s
+            ? findDeep(document, (el) => el.matches && el.matches(s))
+            : (wantName ? findDeep(document, (el) => el.isContentEditable && ((el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase().includes(wantName))) : null);
+          if (!target || !target.isContentEditable) return { handled: false };
+          const d = target.ownerDocument || document;
+          const w = d.defaultView || window;
+          target.focus({ preventScroll: true });
+          // Place caret strictly above any signature / quoted reply before pasting inline image.
+          const sig = target.querySelector('.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature');
+          const sl = w.getSelection();
+          if (sl) {
+            const r = d.createRange();
+            if (sig) {
+              let b = sig;
+              while (b.parentNode && b.parentNode !== target) b = b.parentNode;
+              const prev = b.previousSibling;
+              if (prev && prev.nodeType === 1 && prev.getAttribute && prev.getAttribute('data-diri-sig-gap') === '1' && prev.previousSibling) {
+                r.selectNodeContents(prev.previousSibling);
+                r.collapse(false);
+              } else {
+                r.setStartBefore(b);
+                r.collapse(true);
+              }
+            } else {
+              r.selectNodeContents(target);
+              r.collapse(false);
+            }
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          let ok = false;
+          try {
+            const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+            ok = !target.dispatchEvent(ev);
+          } catch {}
+          if (!ok && typeof DragEvent === 'function') {
+            const rc = target.getBoundingClientRect();
+            const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+            target.dispatchEvent(new DragEvent('dragenter', pt));
+            target.dispatchEvent(new DragEvent('dragover', pt));
+            target.dispatchEvent(new DragEvent('drop', pt));
+            ok = true;
+          }
+          return { handled: true, ok };
+        }, [sel, String(step.name || "").trim().toLowerCase(), fileData]).catch(() => null);
+        if (directRes && directRes.handled) {
+          await sleep(250);
+          return "";
+        }
+      }
+
+      // Path 2: Standard <input type="file"> via CDP DOM.setFileInputFiles (zero OS dialog).
       await attach(tabId);
       await cdp(tabId, "DOM.getDocument", { depth: 0 });
       const expr = `(() => {
@@ -1858,15 +2209,53 @@ async function doStep(tab, msg, step, trusted, batchState) {
       })()`;
       const ev = await cdp(tabId, "Runtime.evaluate", { expression: expr, returnByValue: false });
       const objId = ev && ev.result && ev.result.objectId;
-      if (!objId) return "no <input type=\"file\"> found on the page";
-      const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
-      if (!req || !req.nodeId) return "could not resolve file input node";
-      await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
-      await cdp(tabId, "Runtime.callFunctionOn", {
-        objectId: objId,
-        functionDeclaration: "function(){ this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }",
-      }).catch(() => {});
-      return "";
+      if (objId) {
+        const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
+        if (!req || !req.nodeId) return "could not resolve file input node";
+        // Chromium's DOM.setFileInputFiles fires native input/change events; only dispatch synthetic
+        // fallback if native change did NOT fire (avoids duplicate attachments in Gmail!).
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ this.__diriChg = false; this.addEventListener('change', () => { this.__diriChg = true; }, { once: true }); }",
+        }).catch(() => {});
+        await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ if (!this.__diriChg) { this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); } delete this.__diriChg; }",
+        }).catch(() => {});
+        return "";
+      }
+
+      // Path 3: Apps like Gmail Compose create <input type="file"> lazily on click; drop files directly
+      // onto the active Compose dialog / drop zone / contenteditable via DataTransfer (zero OS dialog!).
+      if (fileData.length > 0) {
+        const dropRes = await run(tabId, (s, fdata) => {
+          const shown = (e) => e && (!e.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+          const target = (s && document.querySelector(s))
+            || [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].reverse().find(shown)
+            || [...document.querySelectorAll('[contenteditable="true"],[role="textbox"]')].reverse().find(shown)
+            || document.body;
+          if (!target) return { ok: false };
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          const rc = target.getBoundingClientRect();
+          const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+          target.dispatchEvent(new DragEvent('dragenter', pt));
+          target.dispatchEvent(new DragEvent('dragover', pt));
+          target.dispatchEvent(new DragEvent('drop', pt));
+          return { ok: true };
+        }, [sel, fileData]).catch(() => null);
+        if (dropRes && dropRes.ok) {
+          await sleep(300);
+          return "";
+        }
+      }
+      return "no <input type=\"file\"> found on the page";
     }
     case "wait": {
       if (!step.text) {
@@ -1894,9 +2283,25 @@ async function doStep(tab, msg, step, trusted, batchState) {
   if (point && frameId === 0) {
     const prevCur = tabCursors.get(tabId) || null;
     const wt0 = performance.now();
+    let rewarmedHover = false;
     while (true) {
-      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur]);
+      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur, step.op === "hover"]);
       if (!at || !at.missing) break;
+      // If a button is inside a CSS :hover toolbar from the previous turn (e.g. Slack/Discord
+      // Reply in thread / Add reaction), re-warm the last hover point via CDP mouseMoved once!
+      if (!rewarmedHover && step.op !== "hover") {
+        const lh = tabHover.get(tabId);
+        if (lh && (Date.now() - lh.ts) < 15000) {
+          rewarmedHover = true;
+          try {
+            await attach(tabId);
+            await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+            await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: lh.x, y: lh.y });
+            await sleep(40);
+            continue;
+          } catch {}
+        }
+      }
       if (performance.now() - wt0 >= 1500) {
         return sel
           ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
@@ -1916,6 +2321,23 @@ async function doStep(tab, msg, step, trusted, batchState) {
     if (a1 && typeof a1.x === "number") {
       tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / Math.max(a1.vw || 1280, 1), ny: a1.y / Math.max(a1.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
     }
+  }
+  // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
+  // / Tailwind `group-hover:*` action bars reveal reliably, PLUS dispatch JS pointer/mouse enter events.
+  if (step.op === "hover" && frameId === 0 && at && typeof at.x === "number") {
+    await attach(tabId);
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+    tabHover.set(tabId, { x: at.x, y: at.y, ts: Date.now() });
+    await run(tabId, (x, y, s) => {
+      const t = (s && document.querySelector(s)) || document.elementFromPoint(x, y) || document.body;
+      const pt = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
+      for (const [ev, Ctor] of [['pointerover', PointerEvent], ['mouseover', MouseEvent], ['pointerenter', PointerEvent], ['mouseenter', MouseEvent], ['pointermove', PointerEvent], ['mousemove', MouseEvent]]) {
+        try { t.dispatchEvent(new Ctor(ev, pt)); } catch {}
+      }
+    }, [at.x, at.y, sel || (at && at.sel) || ""]).catch(() => {});
+    await sleep(30);
+    return "";
   }
   if (trusted && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
@@ -1969,6 +2391,104 @@ async function doStep(tab, msg, step, trusted, batchState) {
           e.dispatchEvent(new Event("change", { bubbles: true }));
           return { select: true };
         }
+        const PRESERVED_SEL = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]';
+        const isSigSep = (n) => {
+          if (!n) return false;
+          if (n.nodeType === 3) { const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }
+          if (n.nodeType === 1) {
+            if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+            if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+            const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+            if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+          }
+          return false;
+        };
+        const findBoundary = (el) => {
+          if (!el || !el.querySelector) return null;
+          const hit = el.querySelector(PRESERVED_SEL);
+          if (!hit || hit === el) return null;
+          let b = hit;
+          while (b.parentNode && b.parentNode !== el) {
+            let hasBefore = false;
+            for (let p = b.previousSibling; p; p = p.previousSibling) {
+              if (!isSigSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) { hasBefore = true; break; }
+            }
+            if (hasBefore) break;
+            b = b.parentNode;
+          }
+          while (b.previousSibling && isSigSep(b.previousSibling)) b = b.previousSibling;
+          return b;
+        };
+        const isBefore = (node, boundary) => {
+          if (!node || !boundary) return true;
+          if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+          return !!(node.compareDocumentPosition(boundary) & 4);
+        };
+        if (e.isContentEditable) {
+          const inside = d.activeElement === e || (d.activeElement && e.contains(d.activeElement));
+          if (!inside) e.focus({ preventScroll: true });
+          const sl = w.getSelection();
+          const boundary = findBoundary(e);
+          if (boundary && sl) {
+            if (md === "replace") {
+              const del = d.createRange();
+              del.setStart(e, 0);
+              del.setEndBefore(boundary);
+              del.deleteContents();
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              if (!(boundary.nodeType === 1 && boundary.tagName === "BR")) {
+                const gap = d.createElement("div");
+                gap.setAttribute("data-diri-sig-gap", "1");
+                gap.appendChild(d.createElement("br"));
+                boundary.parentNode.insertBefore(gap, boundary);
+              }
+              const r = d.createRange();
+              r.setStart(slot, 0);
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            if (md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && isBefore(sl.anchorNode, boundary)) {
+              return { preserved: true };
+            }
+            if (md === "start") {
+              const r = d.createRange();
+              if (e.firstChild && e.firstChild !== boundary && isBefore(e.firstChild, boundary)) {
+                r.setStart(e.firstChild, 0);
+              } else {
+                const slot = d.createElement("div");
+                slot.appendChild(d.createElement("br"));
+                e.insertBefore(slot, e.firstChild || boundary);
+                r.setStart(slot, 0);
+              }
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            let anchor = boundary.previousSibling;
+            while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute("data-diri-sig-gap") === "1") {
+              anchor = anchor.previousSibling;
+            }
+            const r = d.createRange();
+            if (anchor && isBefore(anchor, boundary)) {
+              if (anchor.nodeType === 3) r.setStart(anchor, anchor.data.length);
+              else { r.selectNodeContents(anchor); r.collapse(false); }
+            } else {
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              r.setStart(slot, 0);
+            }
+            r.collapse(true);
+            sl.removeAllRanges();
+            sl.addRange(r);
+            return { preserved: true };
+          }
+        }
         if (md === "replace") {
           e.focus({ preventScroll: true });
           if (e.select) e.select();
@@ -1992,20 +2512,34 @@ async function doStep(tab, msg, step, trusted, batchState) {
             sl.addRange(r);
           }
         }
-        return {};
-      }, [sel, mode, step.text || ""]);
+        return { isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))) };
+      }, [sel || (at && at.sel) || "", mode, step.text || ""]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
       if (!prep || !prep.select) {
-        if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
-        else if (mode === "replace") await cdpKey(tabId, "Backspace", 0);
+        if (step.text) {
+          const txt = String(step.text);
+          if (txt.includes("\n") && ((prep && prep.isChat) || step.submit)) {
+            // Enter-to-send chat composer (Slack, Discord, ChatGPT, Claude, Linear comments):
+            // split on \n and send Shift+Enter between lines so bare Enter never sends half a message!
+            const lines = txt.split("\n");
+            for (let li = 0; li < lines.length; li++) {
+              if (lines[li]) await cdp(tabId, "Input.insertText", { text: lines[li] });
+              if (li + 1 < lines.length) await cdpKey(tabId, "Enter", 1);
+            }
+          } else {
+            await cdp(tabId, "Input.insertText", { text: txt });
+          }
+        }
+        else if (mode === "replace" && !(prep && prep.preserved)) await cdpKey(tabId, "Backspace", 0);
       }
       if (step.submit) await cdpKey(tabId, "Enter", 0);
     } else if (isKey) {
       const kname = String(step.key || "Enter");
       const kmods = step.mods || 0;
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
+      const isCopy = (kname.toLowerCase() === "c" || kname.toLowerCase() === "x") && ((kmods & 8) || (kmods & 2)) && !(kmods & 5);
       const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");
       const effHtml = (batchState && batchState.copied) ? "" : (step.clipboard_html || "");
       if (isPaste && (effClip || effHtml)) {
@@ -2034,6 +2568,36 @@ async function doStep(tab, msg, step, trusted, batchState) {
         if ((!res || !res.done) && effClip) {
           await cdp(tabId, "Input.insertText", { text: effClip });
         }
+      } else if (isCopy) {
+        // Capture TSV / text from canvas spreadsheets (Google Sheets, Airtable, AG-Grid) and text selections!
+        const evName = kname.toLowerCase() === "x" ? "cut" : "copy";
+        const cap = await run(tabId, (evType) => {
+          let d = document;
+          let t = d.activeElement || d.body;
+          while (t && t.tagName === "IFRAME") {
+            try { if (t.contentDocument && t.contentDocument.activeElement) { d = t.contentDocument; t = d.activeElement; continue; } } catch {}
+            break;
+          }
+          let txt = "";
+          if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
+            const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0;
+            if (en > s) txt = t.value.slice(s, en);
+          } else {
+            const w = d.defaultView || window;
+            const sl = w.getSelection && w.getSelection();
+            if (sl) txt = sl.toString();
+          }
+          try {
+            const dt = new DataTransfer();
+            if (txt) dt.setData("text/plain", txt);
+            t.dispatchEvent(new ClipboardEvent(evType, { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+            const fromDt = dt.getData("text/plain");
+            if (fromDt) txt = fromDt;
+          } catch {}
+          return { copied: txt };
+        }, [evName]).catch(() => null);
+        if (cap && cap.copied && batchState) batchState.copied = cap.copied;
+        if (!cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
       }
@@ -2186,6 +2750,7 @@ const OPS = {
       }
     } catch {}
     const unwatch = await watchTab(tab.id);
+    let snapText = "";
     try {
       for (const step of msg.steps || []) {
         const trusted = msg.via === "cdp" || !!step.trusted;
@@ -2197,6 +2762,11 @@ const OPS = {
         }
       }
       if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+      // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
+      // message actions) stay visible in the returned snapshot!
+      if (!batchState.dialog && !(msg.fast_batch && !error)) {
+        try { snapText = await snapshotOf(tab.id); } catch {}
+      }
     } finally {
       await unwatch();
       if (!batchState.dialog) await detach(tab.id);
@@ -2210,10 +2780,6 @@ const OPS = {
         const nt = await chrome.tabs.get(nid);
         opened_tabs.push({ tab: nt.id, title: nt.title || "", url: nt.url || "" });
       } catch {}
-    }
-    let snapText = "";
-    if (!batchState.dialog && !(msg.fast_batch && !error)) {
-      try { snapText = await snapshotOf(tab.id); } catch {}
     }
     const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
     if (batchState.copied) out.copied = batchState.copied;
@@ -2274,6 +2840,7 @@ const OPS = {
     const tabId = Number(msg.tab);
     if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
     tabCursors.delete(tabId);
+  tabHover.delete(tabId);
     await runSafe(tabId, pageRelease, []);
     return {};
   },
@@ -2284,6 +2851,11 @@ const OPS = {
     if (!owns(s, msg.lane, tabId)) throw fail("not_agent_tab", "only tabs the agent opened can be closed");
     await chrome.tabs.remove(tabId);
     return {};
+  },
+
+  async reload_extension() {
+    setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 40);
+    return { reloading: true };
   },
 };
 
@@ -2301,7 +2873,7 @@ async function handle(msg) {
   try {
     const fn = OPS[msg.op];
     if (!fn) throw fail("bad_op", "unknown command");
-    if (msg.op !== "status" && !msg.lane) throw fail("bad_lane", "missing lane");
+    if (msg.op !== "status" && msg.op !== "reload_extension" && !msg.lane) throw fail("bad_lane", "missing lane");
     const res = await fn(msg);
     post(Object.assign({ id: msg.id, ok: true }, res, { t: took(tabOf(res)) }));
   } catch (e) {
@@ -2351,6 +2923,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
+  tabHover.delete(tabId);
   spawnedBy.delete(tabId);
   const s = await state();
   if (s.owned[tabId] === undefined && s.approved[tabId] === undefined) return;

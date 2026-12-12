@@ -34,8 +34,9 @@ CUA_ACT_FAILED         :: i32(0)
 CUA_ACT_OK_VERIFIED    :: i32(1)
 CUA_ACT_OK_UNVERIFIED  :: i32(2)
 CUA_ACT_STALE_REF      :: i32(3)
-CUA_ACT_POLICY_REFUSED :: i32(4)
-CUA_ACT_UNCERTAIN      :: i32(5)
+CUA_ACT_POLICY_REFUSED      :: i32(4)
+CUA_ACT_UNCERTAIN           :: i32(5)
+CUA_ACT_WEB_EDITOR_PRESERVE :: i32(6)
 
 Cua_Permissions :: struct {
 	accessibility:    bool,
@@ -145,6 +146,8 @@ foreign cua_shims {
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
 	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
 	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
+	cua_hal_paste_files            :: proc(pid: i32, window_id: u32, paths: [^]cstring, count: i32, physical_keycode_only: bool) -> bool ---
+	cua_hal_paste_text             :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool) -> bool ---
 	cua_hal_extract_pdf_text       :: proc(path_or_url: cstring, out_text: ^[^]u8, max_chars: i32) -> i32 ---
 
 	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
@@ -605,7 +608,7 @@ registry_observe_with_stats :: proc(
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
 		if mode != .Vision {
-			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 280)
+			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
@@ -990,6 +993,31 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 				return true, "", m, false
 			case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed or disappeared; observe again", "stale_ref", false
 			case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected (security prompt or filename)", m, false
+			case CUA_ACT_WEB_EDITOR_PRESERVE:
+				// Rich-text AXWebArea (e.g. Apple Mail Compose/Reply "message body"):
+				// NEVER Cmd+A + Backspace over signatures/quoted replies! Click top-left of the
+				// AXWebArea in background to prime WebKit's first responder, move caret to top
+				// (Cmd+Up), and atomically paste via Edit > Paste (zero dropped chunks before Send!).
+				if target_node != nil {
+					top_x := clamp(target_node.bounds.x + min(f32(0.04), target_node.bounds.w * 0.15), f32(0.01), f32(0.99))
+					top_y := clamp(target_node.bounds.y + min(f32(0.03), target_node.bounds.h * 0.12), f32(0.01), f32(0.99))
+					_ = cua_hal_post_mouse_ex(info.pid, info.window_id, top_x, top_y, false, false, info.is_chromium, nil, 0)
+					time.sleep(35 * time.Millisecond)
+				}
+				if !phys_keys {
+					_ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
+					time.sleep(25 * time.Millisecond)
+				}
+				ok_w := true
+				if len(a.text) > 0 {
+					ctext := strings.clone_to_cstring(a.text, context.temp_allocator)
+					ok_w = cua_hal_paste_text(info.pid, info.window_id, ctext, phys_keys)
+					if !ok_w {
+						ok_w = cua_hal_post_text_ex(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
+					}
+				}
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return ok_w, ok_w ? "" : "background typing failed", "ax_web_preserve", false
 			}
 		}
 		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
@@ -1063,7 +1091,29 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 
 	case Act_Upload:
 		if len(a.paths) == 0 do return false, "upload requires paths", "", false
-		// 1-step macOS NSOpenPanel / NSSavePanel sheet handler: Cmd+Shift+G -> path -> Return -> Return.
+		// If the target is a standard app window (e.g. Apple Mail Compose, Notes, Messages) rather
+		// than an open NSOpenPanel/NSSavePanel sheet, paste file URLs directly in the background
+		// via NSPasteboard + Cmd+V (zero OS dialog, zero focus steal, preserves user clipboard!).
+		tl := strings.to_lower(info.title, context.temp_allocator)
+		is_sheet := info.layer > 0 || tl == "open" || tl == "save" || strings.contains(tl, "choose") || strings.contains(tl, "select file")
+		if !is_sheet {
+			if target_node != nil {
+				// Click target_node in background (primes WebKit/AppKit first responder, e.g. Mail "message body").
+				if target_node.bounds.w > 0 && target_node.bounds.h > 0 {
+					_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+					time.sleep(35 * time.Millisecond)
+				} else if !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+					_ = cua_hal_ax_insert_text(info.pid, info.window_id, target_node.native_id, "", 1, nil, 0)
+					time.sleep(30 * time.Millisecond)
+				}
+			}
+			cpaths := make([]cstring, len(a.paths), context.temp_allocator)
+			for p, i in a.paths do cpaths[i] = strings.clone_to_cstring(p, context.temp_allocator)
+			if cua_hal_paste_files(info.pid, info.window_id, &cpaths[0], i32(len(cpaths)), phys_keys) {
+				return true, "", "macos_paste_files", false
+			}
+		}
+		// Fallback: 1-step macOS NSOpenPanel / NSSavePanel sheet handler: Cmd+Shift+G -> path -> Return -> Return.
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "g", 9, phys_keys, nil, 0)
 		time.sleep(120 * time.Millisecond)
 		ok_p := cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.paths[0], context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
