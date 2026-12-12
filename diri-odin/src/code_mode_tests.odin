@@ -116,7 +116,7 @@ test_code_mode_new_chat_send :: proc(t: ^testing.T) {
 }
 
 // The picker's Code Mode row through the real app_frame (headless Metal): it shows under a Claude
-// model's reasoning levels, a click turns it on and leaves the menu open, and in a chat whose
+// model's Intelligence slider, a click turns it on and leaves the menu open, and in a chat whose
 // Claude session has started it is fixed. DIRI_CODE_MODE_PNG=<dir> also writes the frames.
 @(private = "file") TIP_DELAY_TEST :: time.Duration(f64(TIP_DELAY) * 1.2 * f64(time.Second))
 
@@ -159,7 +159,7 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	}
 	row :: proc() -> Rect {
 		top, _ := behavior_top_overlay(&g_app.beh)
-		return model_picker_code_mode_rect(top.bounds, model_catalog_slice(), int(top.roving_index))
+		return model_picker_code_mode_rect(top.bounds, model_catalog_slice())
 	}
 	hover :: proc(r: Rect) { // the tooltip waits on the wall clock (tooltips.odin)
 		sc_frame(Event{kind = .Mouse_Move, x = r.x - 200, y = r.y})
@@ -202,9 +202,10 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	sc_shot("04-locked")
 
 	// Codex has no Code Mode: no row.
-	if cx := model_row_by_id("codex"); cx >= 0 {
-		behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(cx))
-		sc_settle(3)
+	for m in model_catalog_slice() do if m.provider == .Codex {
+		model_select_id(&g_app, m.id)
+		open()
 		testing.expect(t, row().w == 0, "no row for Codex")
+		break
 	}
 }

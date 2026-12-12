@@ -4442,11 +4442,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					if model_picker_sub_hover(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y) do break
-					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
-						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(mi))
-						g_picker_sub.at = -1
-					}
+					model_picker_hover(mode_popup_r, model_cat, ev.x, ev.y)
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
 						ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
@@ -4500,6 +4496,7 @@ app_frame :: proc "c" (
 
 		case .Mouse_Up:
 			g_app.mouse_down = false
+			model_picker_release()
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
 			g_app.words_sel.dragging = false
 			if active_is_term {
@@ -4756,7 +4753,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				model_picker_wheel(mode_popup_r, model_cat, int(top.roving_index), ev.dy)
+				model_picker_wheel(mode_popup_r, model_cat, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
@@ -5205,7 +5202,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				if pick, used := model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev); used {
+				if pick, used := model_picker_event(mode_popup_r, model_cat, ev); used {
 					if len(pick) > 0 {
 						select_model_id(&g_app, pick)
 						behavior_dismiss_top(&g_app.beh)
@@ -5356,7 +5353,7 @@ app_frame :: proc "c" (
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
+				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
 			}
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
@@ -5435,28 +5432,11 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					if pick := model_picker_sub_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); len(pick) > 0 {
-						select_model_id(&g_app, pick)
-						behavior_dismiss_top(&g_app.beh)
-						break
-					}
-					if rv, hit := model_picker_rail_hit(mode_popup_r, model_cat, model_row_by_id(model_selected_id()), ev.x, ev.y); hit {
-						behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(rv))
-						break
-					}
-					if model_picker_code_mode_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y) {
-						code_mode_toggle(&g_app) // code_mode.odin; the menu stays open to show the check
-						break
-					}
-					if col_i, e, hit := model_picker_effort_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); hit {
-						if col_i != g_app.assistant_mode do select_model_idx(&g_app, col_i)
-						effort_select(model_cat[col_i].provider, e)
-						behavior_dismiss_top(&g_app.beh)
-						break
-					}
-					if mi := model_picker_model_hit(mode_popup_r, model_cat, int(top.roving_index), ev.x, ev.y); mi >= 0 {
-						select_model_idx(&g_app, mi)
-						behavior_dismiss_top(&g_app.beh)
+					if pick, used := model_picker_click(mode_popup_r, model_cat, ev.x, ev.y); used {
+						if len(pick) > 0 {
+							select_model_id(&g_app, pick)
+							behavior_dismiss_top(&g_app.beh)
+						}
 						break
 					}
 					if rect_contains(mode_btn_r, ev.x, ev.y) {
@@ -7359,11 +7339,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			pr := rect_scale_center(mode_popup_r, sc)
-			draw_surface(&dl, pr, 3, 14.0, &th, 2)
-			old := clip_push(&dl, pr)
-			draw_model_picker(&dl, mode_popup_r, model_cat, int(ov.roving_index), model_selected_id(), mx, my, &th, sm.body_pt - 1.0)
-			dl.clip = old
+			anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), mx, my, &th, sm.body_pt - 1.0, dt, true) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
@@ -7757,6 +7733,8 @@ app_frame :: proc "c" (
 			dl.clip = old
 		}
 	}
+	// The model picker fades out after it closes.
+	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) do anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), mx, my, &th, sm.body_pt - 1.0, dt, false)
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
