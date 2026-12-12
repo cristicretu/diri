@@ -249,6 +249,8 @@ Notify_Bridge :: struct {
 	set_badge:    proc(n: i32),
 	app_active:   proc() -> bool,
 	window_key:   proc() -> bool,
+	window_shown: proc() -> bool, // not hidden, not minimised
+	attention:    proc(),         // one Dock bounce while Diri isn't active
 }
 
 @(private = "file")
@@ -272,6 +274,8 @@ NOTIFY_OS_BRIDGE :: Notify_Bridge{
 	set_badge = proc(n: i32) { diri_os_set_dock_badge(n) },
 	app_active = proc() -> bool { return diri_os_app_is_active() },
 	window_key = proc() -> bool { return diri_os_window_is_key() },
+	window_shown = proc() -> bool { return diri_os_window_is_shown() },
+	attention = proc() { diri_os_request_attention() },
 }
 
 // ── Tracker ──────────────────────────────────────────────────────────────────────────────────
@@ -537,6 +541,7 @@ alerts_tick :: proc(app: ^App_State) {
 	}
 
 	limit_alerts_tick(app, br) // usage_limit.odin: paused / resumed for a usage limit
+	mcpx_ask_notify_tick(app, br) // mcpx_ask.odin: an agent's MCP change waiting while Diri is behind
 
 	// Viewing a notified session (in the foreground) withdraws its notification.
 	if tr.any_unread || any_fire {
@@ -746,6 +751,8 @@ Fake_Notify :: struct {
 	plays:     [dynamic]string,
 	asks:      int,
 	badge:     i32,
+	hidden:    bool, // window hidden or minimised
+	bounces:   int,
 }
 
 g_fake_notify: ^Fake_Notify
@@ -763,6 +770,8 @@ fake_notify_bridge :: proc() -> Notify_Bridge {
 		set_badge = proc(n: i32) { g_fake_notify.badge = n },
 		app_active = proc() -> bool { return g_fake_notify.active },
 		window_key = proc() -> bool { return g_fake_notify.key },
+		window_shown = proc() -> bool { return !g_fake_notify.hidden },
+		attention = proc() { g_fake_notify.bounces += 1 },
 	}
 }
 

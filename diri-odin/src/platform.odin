@@ -312,6 +312,8 @@ when NATIVE_PLATFORM {
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
+		diri_os_window_is_shown         :: proc() -> bool ---
+		diri_os_request_attention       :: proc() ---
 		diri_os_clear_dropped_paths     :: proc() ---
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_probe_path              :: proc(path: cstring) -> i32 ---
@@ -446,6 +448,7 @@ when NATIVE_PLATFORM {
 		diri_slack_socket_poll_event  :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_slack_socket_status      :: proc(out_err_buf: [^]u8, err_cap: i32) -> i32 ---
 		diri_http_post_json           :: proc(url, auth_header, extra_headers: cstring, body: [^]u8, body_len: i32, out_resp: [^]u8, resp_cap: i32) -> i32 ---
+		diri_http_stream              :: proc(method, url, headers: cstring, body: [^]u8, body_len: i32, idle_s: i32, on_head: Http_Head_Fn, on_chunk: Http_Chunk_Fn, ctx: rawptr) -> i32 --- // mcpx_http.odin
 		// phone_posix.c, phone_bridge.m
 		diri_phone_listen        :: proc(ip: u32, port: i32) -> i32 ---
 		diri_phone_local_port    :: proc(fd: i32) -> i32 ---

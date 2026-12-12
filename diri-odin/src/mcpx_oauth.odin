@@ -1,0 +1,471 @@
+package diri
+
+// Signing in to a remote MCP server (docs/mcp-proxy.md), as the MCP authorization spec describes:
+//
+//   1. Find the authorization server: the 401's WWW-Authenticate resource_metadata, else the
+//      server's /.well-known/oauth-protected-resource, else the server's own origin.
+//   2. Read its metadata (RFC 8414, then OpenID discovery), else assume /authorize and /token.
+//   3. A client: the one set on the server, else one Diri registered there before (kept per
+//      authorization server, so a second Slack workspace reuses it), else register now (RFC 7591).
+//   4. PKCE (S256) and a state; the app opens the page; the browser comes back to the gateway's
+//      /oauth/callback on 127.0.0.1; the code is exchanged; tokens go to mcp-secrets.json.
+//   5. A 401 later refreshes once (one refresh at a time); a failed refresh asks for a sign-in.
+//
+// Two servers with the same URL are two sign-ins: tokens belong to the server's id, not its URL.
+// Nothing here is logged.
+
+import "base:runtime"
+import "core:crypto"
+import "core:crypto/hash"
+import "core:encoding/base64"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+
+MCPX_FLOW_MAX_MS :: 15 * 60 * 1000
+
+Mcpx_Flow :: struct {
+	state:          string,
+	server_id:      string,
+	verifier:       string,
+	redirect:       string,
+	token_endpoint: string,
+	client_id:      string,
+	client_secret:  string,
+	resource:       string,
+	scope:          string,
+	started:        i64,
+}
+
+mcpx_flow_destroy :: proc(f: ^Mcpx_Flow) {
+	delete(f.state)
+	delete(f.server_id)
+	delete(f.verifier)
+	delete(f.redirect)
+	delete(f.token_endpoint)
+	delete(f.client_id)
+	delete(f.client_secret)
+	delete(f.resource)
+	delete(f.scope)
+	f^ = {}
+}
+
+@(private = "file")
+g_refresh_mu: sync.Mutex
+
+@(private = "file")
+b64url :: proc(data: []u8) -> string {
+	return base64.encode(data, base64.ENC_URL_TABLE, context.temp_allocator, {.No_Padding})
+}
+
+mcpx_pkce_challenge :: proc(verifier: string) -> string {
+	sum := hash.hash_string(.SHA256, verifier, context.temp_allocator)
+	return b64url(sum)
+}
+
+@(private = "file")
+random_token :: proc(n: int) -> string {
+	b := make([]u8, n, context.temp_allocator)
+	crypto.rand_bytes(b)
+	return b64url(b)
+}
+
+// "scheme://host" of a URL.
+mcpx_origin :: proc(url: string) -> string {
+	i := strings.index(url, "://")
+	if i < 0 do return url
+	j := strings.index_any(url[i + 3:], "/?#")
+	return j < 0 ? url : url[:i + 3 + j]
+}
+
+// The path of a URL without its query, "" for "/".
+@(private = "file")
+url_path :: proc(url: string) -> string {
+	o := mcpx_origin(url)
+	p := url[len(o):]
+	if q := strings.index_any(p, "?#"); q >= 0 do p = p[:q]
+	return strings.trim_right(p, "/")
+}
+
+// A value from a WWW-Authenticate header: resource_metadata="…", scope="…".
+mcpx_www_auth_param :: proc(header, key: string) -> string {
+	h := header
+	for {
+		i := strings.index(h, key)
+		if i < 0 do return ""
+		rest := h[i + len(key):]
+		before := i == 0 ? u8(' ') : h[i - 1]
+		if (before == ' ' || before == ',') && strings.has_prefix(strings.trim_left_space(rest), "=") {
+			rest = strings.trim_left_space(rest)[1:]
+			rest = strings.trim_left_space(rest)
+			if strings.has_prefix(rest, `"`) {
+				end := strings.index_byte(rest[1:], '"')
+				return end < 0 ? rest[1:] : rest[1:end + 1]
+			}
+			end := strings.index_any(rest, ", ")
+			return end < 0 ? rest : rest[:end]
+		}
+		h = rest
+	}
+}
+
+@(private = "file")
+get_json :: proc(url: string) -> (json.Object, bool) {
+	r := mcpx_http("GET", url, {"Accept: application/json"}, "", 20)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status != 200 do return nil, false
+	v, err := json.parse(transmute([]u8)r.body, allocator = context.temp_allocator)
+	o, ok := v.(json.Object)
+	return o, err == .None && ok
+}
+
+Mcpx_As :: struct {
+	issuer, authorize, token, register: string,
+	scopes: string, // what the resource said it needs, space separated
+}
+
+// Steps 1 and 2. All strings temp.
+mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: Mcpx_As, ok: bool) {
+	origin := mcpx_origin(server_url)
+	prm_url := ""
+	{
+		// An unauthenticated hello: a protected server answers 401 and says where its metadata is.
+		h := make([dynamic]string, 0, 4, context.temp_allocator)
+		append(&h, "Content-Type: application/json", "Accept: application/json, text/event-stream")
+		r := mcpx_http("POST", server_url, h[:], `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"` + MCPX_PROTOCOL + `","capabilities":{},"clientInfo":{"name":"Diri","version":"` + MCP_SERVER_VERSION + `"}}}`, 20)
+		www := mcpx_header(r.headers, "www-authenticate")
+		prm_url = strings.clone(mcpx_www_auth_param(www, "resource_metadata"), context.temp_allocator)
+		as.scopes = strings.clone(mcpx_www_auth_param(www, "scope"), context.temp_allocator)
+		mcpx_http_resp_destroy(&r)
+	}
+	issuer := ""
+	tries := make([dynamic]string, 0, 3, context.temp_allocator)
+	if len(prm_url) > 0 do append(&tries, prm_url)
+	if p := url_path(server_url); len(p) > 0 do append(&tries, strings.concatenate({origin, "/.well-known/oauth-protected-resource", p}, context.temp_allocator))
+	append(&tries, strings.concatenate({origin, "/.well-known/oauth-protected-resource"}, context.temp_allocator))
+	for u in tries {
+		prm, got := get_json(u)
+		if !got do continue
+		if arr, is_a := prm["authorization_servers"].(json.Array); is_a && len(arr) > 0 {
+			if s, is_s := arr[0].(json.String); is_s do issuer = strings.clone(s, context.temp_allocator)
+		}
+		if len(as.scopes) == 0 {
+			if sa, is_a := prm["scopes_supported"].(json.Array); is_a {
+				parts := make([dynamic]string, 0, len(sa), context.temp_allocator)
+				for x in sa do if xs, is_s := x.(json.String); is_s do append(&parts, strings.clone(xs, context.temp_allocator))
+				as.scopes = strings.join(parts[:], " ", context.temp_allocator)
+			}
+		}
+		break
+	}
+	if len(issuer) == 0 do issuer = origin
+	issuer = strings.trim_right(issuer, "/")
+	as.issuer = issuer
+	io := mcpx_origin(issuer)
+	ip := url_path(issuer)
+	metas := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&metas, strings.concatenate({io, "/.well-known/oauth-authorization-server", ip}, context.temp_allocator))
+	append(&metas, strings.concatenate({io, "/.well-known/openid-configuration", ip}, context.temp_allocator))
+	if len(ip) > 0 do append(&metas, strings.concatenate({issuer, "/.well-known/openid-configuration"}, context.temp_allocator))
+	for u in metas {
+		m, got := get_json(u)
+		if !got do continue
+		as.authorize = strings.clone(json_obj_str(m, "authorization_endpoint"), context.temp_allocator)
+		as.token = strings.clone(json_obj_str(m, "token_endpoint"), context.temp_allocator)
+		as.register = strings.clone(json_obj_str(m, "registration_endpoint"), context.temp_allocator)
+		if len(as.authorize) > 0 && len(as.token) > 0 do return as, true
+	}
+	// The 2025-03-26 fallback: endpoints at the server's origin.
+	as.authorize = strings.concatenate({io, "/authorize"}, context.temp_allocator)
+	as.token = strings.concatenate({io, "/token"}, context.temp_allocator)
+	as.register = strings.concatenate({io, "/register"}, context.temp_allocator)
+	return as, true
+}
+
+// Step 3: registers Diri as a public client. Temp strings.
+mcpx_register :: proc(endpoint, redirect: string) -> (client_id, client_secret: string, ok: bool) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"client_name":"Diri","redirect_uris":[`)
+	json_write_str(&sb, redirect)
+	strings.write_string(&sb, `],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}`)
+	r := mcpx_http("POST", endpoint, {"Content-Type: application/json", "Accept: application/json"}, strings.to_string(sb), 20)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status != 200 && r.status != 201 do return "", "", false
+	v, err := json.parse(transmute([]u8)r.body, allocator = context.temp_allocator)
+	o, is_o := v.(json.Object)
+	if err != .None || !is_o do return "", "", false
+	id := json_obj_str(o, "client_id")
+	if len(id) == 0 do return "", "", false
+	return strings.clone(id, context.temp_allocator), strings.clone(json_obj_str(o, "client_secret"), context.temp_allocator), true
+}
+
+mcpx_redirect_uri :: proc() -> string {
+	return fmt.tprintf("http://127.0.0.1:%d/oauth/callback", sync.atomic_load(&g_mcpx.gw.port))
+}
+
+// Builds the sign-in page's URL and remembers the flow. `err` is said to the person.
+mcpx_oauth_begin :: proc(id: string) -> (url: string, err: string) {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	s := &g_mcpx
+	srv, ok := mcpx_server_snapshot(id)
+	if !ok do return "", "This server is turned off."
+	if mcpx_is_local(&srv) do return "", "Local servers don't sign in."
+	if sync.atomic_load(&s.gw.port) == 0 && !mcpx_gateway_start_from_thread() do return "", "Diri couldn't open a port for the sign-in to come back to."
+	redirect := mcpx_redirect_uri()
+	as, _ := mcpx_discover(srv.url)
+	client_id, client_secret := srv.client_id, ""
+	if len(client_id) == 0 {
+		key := strings.concatenate({as.issuer, " ", redirect}, context.temp_allocator)
+		sync.mutex_lock(&s.mu)
+		for c in s.secrets.clients do if c.key == key {
+			client_id = strings.clone(c.client_id, context.temp_allocator)
+			client_secret = strings.clone(c.client_secret, context.temp_allocator)
+		}
+		sync.mutex_unlock(&s.mu)
+		if len(client_id) == 0 {
+			if len(as.register) == 0 do return "", fmt.tprintf("%s needs a client ID to sign in.", srv.name)
+			cid, csec, rok := mcpx_register(as.register, redirect)
+			if !rok do return "", fmt.tprintf("%s didn't let Diri register for sign-in. It may need a client ID.", srv.name)
+			client_id, client_secret = cid, csec
+			sync.mutex_lock(&s.mu)
+			append(&s.secrets.clients, Mcpx_Client{key = strings.clone(key), client_id = strings.clone(cid), client_secret = strings.clone(csec)})
+			_ = mcpx_secrets_save(s.dir, &s.secrets)
+			sync.mutex_unlock(&s.mu)
+		}
+	}
+	scope := len(srv.scopes) > 0 ? srv.scopes : as.scopes
+	verifier := random_token(32)
+	state := random_token(16)
+	resource := srv.url
+	q := mcpx_form(
+		"response_type", "code",
+		"client_id", client_id,
+		"redirect_uri", redirect,
+		"code_challenge", mcpx_pkce_challenge(verifier),
+		"code_challenge_method", "S256",
+		"state", state,
+		"scope", scope,
+		"resource", resource,
+	)
+	sep := strings.index_byte(as.authorize, '?') >= 0 ? "&" : "?"
+	url = strings.concatenate({as.authorize, sep, q}, context.temp_allocator)
+
+	now := dterm_now_ms()
+	sync.mutex_lock(&s.mu)
+	for i := len(s.flows) - 1; i >= 0; i -= 1 {
+		f := &s.flows[i]
+		if f.server_id == id || now - f.started > MCPX_FLOW_MAX_MS { // a newer sign-in replaces an older one
+			mcpx_flow_destroy(f)
+			ordered_remove(&s.flows, i)
+		}
+	}
+	append(&s.flows, Mcpx_Flow{
+		state          = strings.clone(state),
+		server_id      = strings.clone(id),
+		verifier       = strings.clone(verifier),
+		redirect       = strings.clone(redirect),
+		token_endpoint = strings.clone(as.token),
+		client_id      = strings.clone(client_id),
+		client_secret  = strings.clone(client_secret),
+		resource       = strings.clone(resource),
+		scope          = strings.clone(scope),
+		started        = now,
+	})
+	sync.mutex_unlock(&s.mu)
+	return url, ""
+}
+
+@(private = "file")
+begin_thread :: proc(id: string) {
+	context = runtime.default_context()
+	defer delete(id)
+	s := &g_mcpx
+	url, err := mcpx_oauth_begin(id)
+	sync.mutex_lock(&s.mu)
+	if len(err) > 0 {
+		replace_str(&s.notice, err)
+	} else {
+		replace_str(&s.open_url, url)
+	}
+	sync.mutex_unlock(&s.mu)
+	mcpx_changed()
+	free_all(context.temp_allocator)
+}
+
+// Daemon loop: discovery talks to the network, so it runs on a thread of its own; the page to open
+// comes back through mcpx_daemon_tick.
+mcpx_oauth_begin_async :: proc(id: string) {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	if len(id) == 0 do return
+	cid := strings.clone(id)
+	if thread.create_and_start_with_poly_data(cid, begin_thread, self_cleanup = true) == nil do delete(cid)
+}
+
+// From a thread: the gateway may not be listening yet when the first server is a sign-in one.
+mcpx_gateway_start_from_thread :: proc() -> bool {
+	return sync.atomic_load(&g_mcpx.gw.port) != 0
+}
+
+@(private = "file")
+store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh := "") -> bool {
+	s := &g_mcpx
+	v, err := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	o, ok := v.(json.Object)
+	if err != .None || !ok do return false
+	access := json_obj_str(o, "access_token")
+	if len(access) == 0 do return false
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	if mcpx_find(&s.cfg, id) == nil do return false // removed while signing in
+	sec := mcpx_secret_for(&s.secrets, id, true)
+	t := &sec.token
+	replace_str(&t.access, access)
+	refresh := json_obj_str(o, "refresh_token")
+	replace_str(&t.refresh, len(refresh) > 0 ? refresh : keep_refresh)
+	exp := json_obj_i64(o, "expires_in")
+	t.expires_at = exp > 0 ? diri_now_unix() + exp : 0
+	if sc := json_obj_str(o, "scope"); len(sc) > 0 do replace_str(&t.scope, sc)
+	if f != nil {
+		replace_str(&t.token_endpoint, f.token_endpoint)
+		replace_str(&t.client_id, f.client_id)
+		replace_str(&t.client_secret, f.client_secret)
+		replace_str(&t.resource, f.resource)
+		if len(t.scope) == 0 do replace_str(&t.scope, f.scope)
+	}
+	_ = mcpx_secrets_save(s.dir, &s.secrets)
+	return true
+}
+
+// The browser came back to /oauth/callback. Returns the page it shows.
+mcpx_oauth_finish :: proc(state, code, oerr: string) -> string {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	s := &g_mcpx
+	f: Mcpx_Flow
+	found := false
+	name := ""
+	sync.mutex_lock(&s.mu)
+	for &x, i in s.flows do if len(state) > 0 && x.state == state {
+		f = x
+		ordered_remove(&s.flows, i)
+		found = true
+		break
+	}
+	if found {
+		if srv := mcpx_find(&s.cfg, f.server_id); srv != nil do name = strings.clone(srv.name, context.temp_allocator)
+	}
+	sync.mutex_unlock(&s.mu)
+	if !found do return page("This sign-in link has expired", "Start the sign-in again from Diri.")
+	defer mcpx_flow_destroy(&f)
+	if len(oerr) > 0 || len(code) == 0 {
+		notice(fmt.tprintf("Sign-in to %s was cancelled.", name))
+		return page("Sign-in cancelled", "You can close this tab.")
+	}
+	body := mcpx_form(
+		"grant_type", "authorization_code",
+		"code", code,
+		"redirect_uri", f.redirect,
+		"client_id", f.client_id,
+		"client_secret", f.client_secret,
+		"code_verifier", f.verifier,
+		"resource", f.resource,
+	)
+	r := mcpx_http("POST", f.token_endpoint, {"Content-Type: application/x-www-form-urlencoded", "Accept: application/json"}, body, 30)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status != 200 || !store_tokens(f.server_id, r.body, &f) {
+		notice(fmt.tprintf("%s didn't accept the sign-in. Try again.", name))
+		return page("Sign-in didn't finish", "Go back to Diri and try again.")
+	}
+	if up := mcpx_up_find(f.server_id); up != nil do mcpx_up_reset(up)
+	mcpx_check_async(f.server_id)
+	return page(fmt.tprintf("Signed in to %s", name), "You can close this tab and go back to Diri.")
+}
+
+@(private = "file")
+notice :: proc(text: string) {
+	sync.mutex_lock(&g_mcpx.mu)
+	replace_str(&g_mcpx.notice, text)
+	sync.mutex_unlock(&g_mcpx.mu)
+	mcpx_changed()
+}
+
+@(private = "file")
+html_escape :: proc(s: string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for r in s {
+		switch r {
+		case '<': strings.write_string(&sb, "&lt;")
+		case '>': strings.write_string(&sb, "&gt;")
+		case '&': strings.write_string(&sb, "&amp;")
+		case '"': strings.write_string(&sb, "&quot;")
+		case:     strings.write_rune(&sb, r)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+page :: proc(title, line: string) -> string {
+	return fmt.tprintf(`<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:15px -apple-system,system-ui,sans-serif;margin:20vh auto;max-width:28em;color:#222"><h1 style="font-size:20px;font-weight:600">%s</h1><p>%s</p></body>`, html_escape(title), html_escape(title), html_escape(line))
+}
+
+// Step 5. True when there is a fresh token now (refreshed here, or just before by another thread).
+mcpx_oauth_refresh :: proc(id: string) -> bool {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	s := &g_mcpx
+	sync.mutex_guard(&g_refresh_mu)
+	sync.mutex_lock(&s.mu)
+	sec := mcpx_secret_for(&s.secrets, id)
+	if sec == nil || len(sec.token.refresh) == 0 || len(sec.token.token_endpoint) == 0 {
+		sync.mutex_unlock(&s.mu)
+		return false
+	}
+	t := mcpx_token_clone(sec.token, context.temp_allocator)
+	sync.mutex_unlock(&s.mu)
+	if sync.atomic_load(&g_refresh_fresh) == id_hash(id) && dterm_now_ms() - sync.atomic_load(&g_refresh_at) < 10_000 do return true
+	body := mcpx_form(
+		"grant_type", "refresh_token",
+		"refresh_token", t.refresh,
+		"client_id", t.client_id,
+		"client_secret", t.client_secret,
+		"resource", t.resource,
+	)
+	r := mcpx_http("POST", t.token_endpoint, {"Content-Type: application/x-www-form-urlencoded", "Accept: application/json"}, body, 30)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status == 200 && store_tokens(id, r.body, nil, t.refresh) {
+		sync.atomic_store(&g_refresh_fresh, id_hash(id))
+		sync.atomic_store(&g_refresh_at, dterm_now_ms())
+		return true
+	}
+	if r.status >= 400 && r.status < 500 {
+		// The refresh token is no good: the next request asks for a sign-in.
+		sync.mutex_lock(&s.mu)
+		if sec2 := mcpx_secret_for(&s.secrets, id); sec2 != nil {
+			replace_str(&sec2.token.access, "")
+			replace_str(&sec2.token.refresh, "")
+			_ = mcpx_secrets_save(s.dir, &s.secrets)
+		}
+		sync.mutex_unlock(&s.mu)
+		mcpx_changed()
+	}
+	return false
+}
+
+// The server whose token was refreshed in the last few seconds: a second request that got the
+// same 401 uses the new token instead of refreshing again.
+@(private = "file")
+g_refresh_fresh: u64
+
+@(private = "file")
+g_refresh_at: i64
+
+@(private = "file")
+id_hash :: proc(id: string) -> u64 {
+	h: u64 = 1469598103934665603
+	for i in 0 ..< len(id) do h = (h ~ u64(id[i])) * 1099511628211
+	return h | 1
+}
+
+_ :: hex

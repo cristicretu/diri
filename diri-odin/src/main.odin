@@ -3706,6 +3706,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // cua_settings.odin
 	case SETTINGS_TAB_KEYBOARD:
 		sg.row_count = 0 // keys_settings.odin
+	case SETTINGS_TAB_MCP:
+		sg.row_count = 0 // mcpx_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -4254,6 +4256,7 @@ app_frame :: proc "c" (
 			welcome_open(&g_app, true)
 			continue
 		}
+		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
@@ -4874,6 +4877,8 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
+			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
@@ -5342,6 +5347,7 @@ app_frame :: proc "c" (
 		case .Text, .IME_Marked:
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
+			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
@@ -5557,6 +5563,8 @@ app_frame :: proc "c" (
 						// remote_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_PHONE && phone_settings_click(&g_app, ev.x, ev.y) {
 						// phone_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_MCP && mcpx_settings_click(&g_app, ev.x, ev.y) {
+						// mcpx_settings.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -7452,6 +7460,7 @@ app_frame :: proc "c" (
 				phone_settings_title(g_app.locale), // phone_settings.odin
 				tr(g_app.locale, .Computer_Use), // cua_settings.odin
 				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
+				mtr(g_app.locale, .Title), // MCP servers (mcpx_settings.odin)
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -7475,6 +7484,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
+				case SETTINGS_TAB_MCP: draw_mcp_icon(&dl, ix, iy, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7507,6 +7517,9 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == SETTINGS_TAB_PHONE {
 				g_app.settings_update_btn_r = {}
 				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_MCP {
+				g_app.settings_update_btn_r = {}
+				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
 				g_app.settings_update_btn_r = {}
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
@@ -7733,6 +7746,7 @@ app_frame :: proc "c" (
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
+	_ = mcpx_ask_draw(&dl, &g_app, &th, width, height, mx, my) // mcpx_ask.odin: above everything else
 	draw_tip(&dl, width, height, &th)
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
@@ -8269,6 +8283,9 @@ main :: proc() {
 		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(wl_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-mcp-settings" && i + 1 < len(os.args) { // mcpx_settings_render.odin
+			os.exit(mcpx_settings_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
 			os.exit(wave_render_main(os.args[i + 1:]))
 		}
@@ -8286,6 +8303,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--remote-soak" { // remote_soak.odin
 			os.exit(remote_soak_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--mcp-proxy" { // mcpx_inject.odin: an agent's stdio bridge to shared MCP servers
+			os.exit(mcpx_bridge_main(i + 1 < len(os.args) ? os.args[i + 1] : ""))
 		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()

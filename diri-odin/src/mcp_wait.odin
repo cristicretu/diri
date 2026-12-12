@@ -37,7 +37,7 @@ mcp_wait_cancelled :: proc(srv: ^Mcp_Server) -> bool {
 }
 
 mcp_tool_waits :: proc(tool: string) -> bool {
-	return tool == "diri_wait_for_session" || tool == "wait_for_agent"
+	return tool == "diri_wait_for_session" || tool == "wait_for_agent" || mcpx_tool_waits(tool) // mcpx_ask.odin: waits for the person
 }
 
 @(private = "file")
@@ -48,7 +48,7 @@ id_json :: proc(v: json.Value) -> string {
 
 // Takes a wait request or a cancellation off the loop. False: an ordinary line.
 mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
-	if !strings.contains(line, "wait_for_") && !strings.contains(line, "notifications/cancelled") do return false
+	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_mcp_server") && !strings.contains(line, "notifications/cancelled") do return false
 	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 	if err != .None do return false
 	o, _ := v.(json.Object)

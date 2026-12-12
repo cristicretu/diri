@@ -5105,6 +5105,17 @@ bool diri_os_app_is_active(void) {
     return diri_alerts_live() && NSApp.isActive;
 }
 
+bool diri_os_window_is_shown(void) {
+    NSWindow *w = g_main_window;
+    if (!w) return !g_hl_occluded; // headless / tests
+    return w.isVisible && !w.isMiniaturized;
+}
+
+void diri_os_request_attention(void) {
+    if (!diri_alerts_live() || NSApp.isActive) return;
+    [NSApp requestUserAttention:NSInformationalRequest];
+}
+
 // ── System appearance (themes.odin "Auto") ───────────────────────────────────
 // Read once, then kept current by the distributed theme-change notification, which also wakes
 // the render loop: no polling, no frames while nothing changes.
