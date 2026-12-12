@@ -413,6 +413,16 @@ static inline float4 diri_shade(
     // Kind 1: Native Apple CoreGraphics smoothed R8 glyph (4-phase subpixel positioned)
     if (in.kind > 0.5 && in.kind < 1.5) {
         float cov = atlas.sample(samp, in.uv).r;
+        // Drawn smaller than rasterised (canvas.odin miniatures): average the texels under the
+        // pixel instead of picking one, so shrunken text stays smooth. Text at its own size has
+        // one texel per pixel and never takes this branch.
+        float2 fw = fwidth(in.uv);
+        float2 fp = fw * float2(atlas.get_width(), atlas.get_height());
+        if (max(fp.x, fp.y) > 1.25) {
+            float2 d = fw * 0.25;
+            cov = 0.25 * (atlas.sample(img_samp, in.uv + float2(-d.x, -d.y)).r + atlas.sample(img_samp, in.uv + float2(d.x, -d.y)).r +
+                          atlas.sample(img_samp, in.uv + float2(-d.x, d.y)).r + atlas.sample(img_samp, in.uv + float2(d.x, d.y)).r);
+        }
         if (cov < 0.002) discard_fragment();
         // Light mode: pure CoreGraphics coverage (gamma 1.0);
         // Dark mode: smooth optical lift down to 0.80 to match CoreGraphics light-on-dark stem dilation

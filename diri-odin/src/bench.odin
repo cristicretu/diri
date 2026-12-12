@@ -26,6 +26,8 @@ import "core:time"
 //   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
 //   firstword   A4 against a private daemon: send to first reply token applied and drawn
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
+//   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
+//               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
 
 BENCH_W :: f32(1280)
 BENCH_H :: f32(800)
@@ -166,6 +168,7 @@ bench_main :: proc(args: []string) -> int {
 	case "partial":   return bench_partial(state_path)
 	case "soak":      return bench_soak(state_path, secs_s)
 	case "idlewake":  return bench_idlewake(state_path, sock, secs_s) // idle_probe.odin
+	case "canvas":    return bench_canvas(state_path) // canvas.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -946,5 +949,222 @@ bench_partial :: proc(state_path: string) -> int {
 	full := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, 0, 0, 0, 0, 41)
 	part := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, BENCH_W * 0.3, BENCH_H - 320, BENCH_W * 0.6, 320, 41)
 	fmt.printf(`{{"case":"partial","quads":%d,"frame_cpu_ms_p50":%.3f,"gpu_full_ms":%.3f,"gpu_scissor_ms":%.3f}}` + "\n", g_bench.qc, pct(cpu[:], 0.5), full, part)
+	return 0
+}
+
+// ── canvas (canvas.odin) ─────────────────────────────────────────────────────
+// 46 threads in 7 projects (make_states.py canvas.json) plus 4 terminals with output. Times are
+// app_frame CPU per frame, as everywhere in this file.
+
+@(private = "file")
+bench_canvas_shot :: proc(prefix, name: string) {
+	if len(prefix) == 0 do return
+	path := fmt.tprintf("%s-%s.png", prefix, name)
+	_ = diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), g_bench.qc, BENCH_W, BENCH_H, raw_data(g_bench.bg[:]))
+}
+
+@(private = "file")
+bench_canvas_term :: proc(group: int, title: string, out: string) {
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return
+	ts := term_session_create(110, 34, g_app.dark_mode)
+	g_app.terms[slot] = ts
+	term_feed(ts, transmute([]u8)out)
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = group}
+	a.id_len = len(fmt.bprintf(a.id_buf[:], "term-canvas-%d", slot))
+	a.title_len = copy(a.title_buf[:], title)
+	a.named = true
+	a.sort_ts = 1796700500 + i64(slot)
+}
+
+@(private = "file")
+bench_canvas_agent :: proc(id: string) -> ^Agent_Thread {
+	for i in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[i]) == id do return &g_app.agents[i]
+	return nil
+}
+
+@(private = "file")
+bench_canvas :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	CSI :: "\x1b["
+	tests := strings.concatenate({
+		"$ go test ./ledger/...\r\n",
+		CSI + "32mok  " + CSI + "0m  ledger/total     0.412s\r\n",
+		CSI + "32mok  " + CSI + "0m  ledger/tax       0.208s\r\n",
+		CSI + "31mFAIL" + CSI + "0m  ledger/rounding  0.031s\r\n",
+		"--- FAIL: TestLongInvoice (0.00s)\r\n    total_test.go:88: got 1000.01, want 1000.00\r\n",
+		CSI + "31mFAIL" + CSI + "0m\r\n$ ",
+	}, context.temp_allocator)
+	top := strings.concatenate({
+		CSI + "1mPID    COMMAND      %CPU  MEM" + CSI + "0m\r\n",
+		"4121   postgres     12.4  412M\r\n4188   api-server    8.1  220M\r\n",
+		"5120   worker        3.9  180M\r\n5302   redis-server  1.2   38M\r\n",
+	}, context.temp_allocator)
+	logs := strings.concatenate({
+		CSI + "2m12:04:11" + CSI + "0m GET /v2/search 200 18ms\r\n",
+		CSI + "2m12:04:12" + CSI + "0m GET /v2/search " + CSI + "33m429" + CSI + "0m 1ms\r\n",
+		CSI + "2m12:04:12" + CSI + "0m POST /orders 201 44ms\r\n",
+		CSI + "2m12:04:13" + CSI + "0m GET /orders/88 " + CSI + "31m500" + CSI + "0m 902ms\r\n",
+	}, context.temp_allocator)
+	bench_canvas_term(0, "go test ./ledger/...", tests)
+	bench_canvas_term(3, "top", top)
+	bench_canvas_term(0, "api logs", logs)
+	bench_canvas_term(4, "zsh", "$ git status\r\nOn branch proration\r\nnothing to commit, working tree clean\r\n$ ")
+	// Waiting on you (an approval), and finished replies not yet read.
+	for id in ([]string{"t-bench-102", "t-bench-111", "t-bench-125", "t-bench-133"}) {
+		if a := bench_canvas_agent(id); a != nil do a.needs_attention = true
+	}
+	for id in ([]string{"t-bench-104", "t-bench-118", "t-bench-140"}) {
+		if a := bench_canvas_agent(id); a != nil do a.has_reply = true
+	}
+	g_app.sbg.valid = false
+	_ = bench_select_thread("t-bench-100")
+	_, _ = bench_settle(600)
+	sessions := g_app.agent_count
+	mb_closed := diri_os_footprint_mb()
+	bench_canvas_shot(prefix, "0-session")
+
+	// Pinch out from the session: one magnify event per frame, as a trackpad delivers them.
+	vp := g_canvas.fr.vp
+	cx, cy := BENCH_W * 0.62, BENCH_H * 0.45
+	pinch := make([dynamic]f64, 0, 64)
+	strip := 0
+	for i in 0 ..< 48 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = -0.035, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pinch, ms)
+		if i % 3 == 0 || i == 47 {
+			bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+			strip += 1
+		}
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	z_after_pinch := g_canvas.cam.z
+	vp = g_canvas.fr.vp
+
+	// Far: everything at once.
+	canvas_request(.All)
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "2-far")
+	far_z := g_canvas.cam.z
+	far_quads := g_bench.qc
+	// Idle: nothing typed. Headless there is no Core Animation, so a running thread's working
+	// mark asks for frames by itself; run canvas-still.json (no runs) to see the canvas alone.
+	idle_want := 0
+	for _ in 0 ..< 120 {
+		_, more := bench_frame(nil)
+		if more do idle_want += 1
+	}
+	pan_far := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 120 {
+		d := f32(i < 60 ? 6 : -6)
+		ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = d * 0.5, key = Key_Code(1)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_far, ms)
+	}
+
+	// Middle: live miniatures you can read, centred on the session we came from.
+	t0 := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-100"))
+	mid_cold: f64 = 0
+	mid_quads: i32 = 0
+	pan_mid := make([dynamic]f64, 0, 120)
+	stream_mid := make([dynamic]f64, 0, 120)
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.42, vp)
+		built0 := g_canvas.stat_built
+		mid_cold, _ = bench_frame(nil)
+		fmt.eprintfln("canvas: %d miniatures drawn on the first middle frame", g_canvas.stat_built - built0)
+		mid_quads = g_bench.qc
+		bench_canvas_shot(prefix, "1-middle")
+		for i in 0 ..< 120 {
+			d := f32(i < 60 ? 5 : -5)
+			ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = 0, key = Key_Code(1)}}
+			ms, _ := bench_frame(ev[:])
+			append(&pan_mid, ms)
+		}
+		// Streaming: the running threads on screen get 80 tokens/s each.
+		running: [8]string
+		nr := 0
+		for &th in g_app.client.state.threads do if th.running && nr < len(running) {running[nr] = th.id; nr += 1}
+		acc: f64
+		for _ in 0 ..< 120 {
+			acc += 80.0 / 120.0
+			for acc >= 1 {
+				acc -= 1
+				for k in 0 ..< nr {
+					ti := store_find_thread(&g_app.client.state, running[k])
+					if ti < 0 do continue
+					mi := len(g_app.client.state.threads[ti].messages) - 1
+					line := fmt.tprintf(`{{"ev":"delta","thread_id":"%s","msg_idx":%d,"text":"%s"}}`, running[k], mi, "the ledger ")
+					_ = daemon_client_apply_line(&g_app.client, line)
+				}
+			}
+			ms, _ := bench_frame(nil)
+			append(&stream_mid, ms)
+		}
+	}
+	mb_open := diri_os_footprint_mb()
+	cache_quads := g_canvas.mini_quads
+
+	// The card / miniature crossfade, for the stills.
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, CANVAS_Z_CARD, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, "1b-threshold")
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.42, vp)
+		_, _ = bench_frame(nil)
+	}
+
+	// Land: click a tile and fly into it.
+	land := make([dynamic]f64, 0, 64)
+	landed_id := ""
+	target := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-102"))
+	if target < 0 do target = t0
+	if target >= 0 {
+		tr := g_canvas.tiles[target].r
+		g_canvas.cam = canvas_cam_centered(tr.x + tr.w * 0.5, tr.y + tr.h * 0.5, 0.42, vp)
+		_, _ = bench_frame(nil)
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[target].r)
+		px, py := sr.x + sr.w * 0.5, sr.y + sr.h * 0.5
+		evs := [3]Event{{kind = .Mouse_Move, x = px, y = py}, {kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Up, x = px, y = py}}
+		ms, more := bench_frame(evs[:])
+		append(&land, ms)
+		k := 0
+		for more && len(land) < 120 {
+			ms, more = bench_frame(nil)
+			append(&land, ms)
+			if k % 3 == 0 {
+				bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+				strip += 1
+			}
+			k += 1
+		}
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+		bench_canvas_shot(prefix, "3-landed")
+		if g_app.active_agent >= 0 do landed_id = agent_id(&g_app.agents[g_app.active_agent])
+	}
+	fmt.printf(
+		`{{"case":"canvas","sessions":%d,"pinch_frames":%d,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,"z_after_pinch":%.3f,` +
+		`"far_z":%.3f,"far_quads":%d,"idle_frames_wanting_more":%d,"pan_far_p50_ms":%.3f,"pan_far_p95_ms":%.3f,"pan_far_max_ms":%.3f,` +
+		`"middle_first_frame_ms":%.3f,"middle_quads":%d,"pan_middle_p50_ms":%.3f,"pan_middle_p95_ms":%.3f,"pan_middle_max_ms":%.3f,` +
+		`"stream_middle_p50_ms":%.3f,"stream_middle_p95_ms":%.3f,"land_frames":%d,"land_p95_ms":%.3f,"landed":"%s","canvas_open":%v,` +
+		`"cache_quads":%d,"footprint_closed_mb":%.1f,"footprint_open_mb":%.1f,"footprint_after_mb":%.1f}}` + "\n",
+		sessions, len(pinch), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1), z_after_pinch,
+		far_z, far_quads, idle_want, pct(pan_far[:], 0.5), pct(pan_far[:], 0.95), pct(pan_far[:], 1),
+		mid_cold, mid_quads, pct(pan_mid[:], 0.5), pct(pan_mid[:], 0.95), pct(pan_mid[:], 1),
+		pct(stream_mid[:], 0.5), pct(stream_mid[:], 0.95), len(land), pct(land[:], 0.95), landed_id, canvas_is_open(),
+		cache_quads, mb_closed, mb_open, diri_os_footprint_mb(),
+	)
 	return 0
 }

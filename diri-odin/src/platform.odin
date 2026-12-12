@@ -33,6 +33,7 @@ Event_Kind :: enum i32 {
 	Drop_Files       = 12,
 	Notify_Open      = 13, // text = thread id of a clicked system notification
 	Middle_Click     = 14, // middle button pressed and released in place
+	Magnify          = 15, // trackpad pinch: dx = magnification, key = phase bits (canvas.odin)
 }
 
 Key_Code :: enum i32 {

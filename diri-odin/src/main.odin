@@ -330,6 +330,7 @@ Cmd_Item_Kind :: enum {
 	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
 	Agent_Item,       // a row on that page
 	Move_Session,     // machine_move.odin: search_idx = the machine
+	Show_Canvas,      // canvas.odin
 }
 
 Cmd_Entry :: struct {
@@ -2981,7 +2982,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [10]struct {
+	actions := [11]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -2993,6 +2994,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.New_Note, .Launch_Notes, .Note_New},
 		{.Toggle_Theme, .Cmd_Toggle_Theme, .Theme_Toggle},
 		{.Flip_Sidebar, .Cmd_Flip_Sidebar, .Sidebar_Flip},
+		{.Show_Canvas, .Cmd_All_Sessions, .Canvas_All},
 		{.Open_Settings, .Cmd_Open_Settings, .Settings_Open},
 		{.Import_Diri1, .Cmd_Import_Diri1, .None},
 		{.Open_Onboarding, .Cmd_Welcome_Import, .None},
@@ -3120,6 +3122,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		notes_reopen_closed(app, entry.search_idx)
 	case .Schedule:
 		sched_cmd_execute(app, entry)
+	case .Show_Canvas:
+		canvas_request(.Remembered) // canvas.odin
 	}
 }
 
@@ -4247,6 +4251,7 @@ app_frame :: proc "c" (
 	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
 	go_back_tick() // go_back.odin
 
+	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))) // canvas.odin
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
@@ -4261,6 +4266,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
+		if canvas_event(&g_app, ev, cfr) do continue // canvas.odin: pinch, pan and keys over the plane of sessions
 		if chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
@@ -4906,6 +4912,9 @@ app_frame :: proc "c" (
 				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL do kc = .None // its own keys
 			}
 			#partial switch kc {
+			case .Canvas_Out, .Canvas_In, .Canvas_All: // canvas.odin
+				canvas_request(kc == .Canvas_Out ? .Out : kc == .Canvas_In ? .In : .All)
+				continue
 			case .Zoom_In, .Zoom_Out, .Zoom_Reset:
 				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
 				new_z := prev_z
@@ -6116,11 +6125,13 @@ app_frame :: proc "c" (
 
 	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
+	canvas_apply_pending(&g_app, cfr) // canvas.odin: ⌥⌘- / ⌥⌘= / ⌥⌘0 and the palette
 	th := theme_current(&g_app)
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 
 	anim := voice_fast_anim
+	anim |= canvas_tick(&g_app, dt)
 	ambient_anim := term_ambient_anim
 	anim |= spring_step(&g_app.sidebar_open_sp, dt, 0.22)
 	anim |= spring_step(&g_app.sidebar_side_sp, dt, 0.22)
@@ -6517,6 +6528,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
 
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
@@ -6536,8 +6548,14 @@ app_frame :: proc "c" (
 
 	perf_lap(.Sidebar)
 	// ── 2. Inset Floating Translucent Workspace Sheet (`level 1`, `14pt`) ────
-	draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
-	{
+	canvas_on := canvas_is_open()
+	if !canvas_on do draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+	if canvas_on { // canvas.odin: every session on one plane; this frame's sheet is a tile on it
+		canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))), blocked)
+		t_hov := !blocked && rect_contains(sb_toggle_r, mx, my)
+		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 14.0)
+		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+	} else {
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 
@@ -7295,7 +7313,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Sheet)
-	anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
+	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 

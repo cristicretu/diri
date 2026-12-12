@@ -1986,13 +1986,13 @@ draw_terminal_pane :: proc(
 	_ = term_flush_expired_sync(ts, elapsed_sec)
 
 	m := term_compute_viewport_metrics(vp)
-	term_session_resize(ts, m.cols, m.rows)
+	if !g_term_draw_keep_size do term_session_resize(ts, m.cols, m.rows) // canvas.odin: a miniature never resizes
 
 	old := clip_push(dl, vp)
 	defer dl.clip = old
 
 	// Subtle OSC 9;4 progress bar along the top edge of the terminal viewport
-	if ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3 {
+	if !g_term_draw_keep_size && (ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3) {
 		pcol := (ts.osc_progress_state == 2) ? Color{0.92, 0.34, 0.34, 0.85} : th.status_active
 		if ts.osc_progress_state == 3 {
 			q0 := dl.count
