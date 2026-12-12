@@ -230,6 +230,7 @@ when NATIVE_PLATFORM {
 		diri_os_ui_icon          :: proc(icon_id: i32, size_pt: f32, out_glyph: ^Glyph) -> bool ---
 		diri_os_titlebar_center_y      :: proc() -> f32 ---
 		diri_os_set_ui_zoom            :: proc(zoom: f32) ---
+		diri_os_menu_set_key           :: proc(key: i32, mods: u32, equiv: cstring, equiv_mods: u32, as_made: bool) --- // keybindings.odin
 		diri_os_get_ui_zoom            :: proc() -> f32 ---
 		diri_os_first_frame_ms         :: proc() -> f32 ---
 		diri_os_begin_titlebar_drag    :: proc() ---

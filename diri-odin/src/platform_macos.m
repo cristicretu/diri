@@ -4230,6 +4230,7 @@ static void show_and_focus_main_window(void) {
     NSInteger tag = sender.tag;
     int32_t key = (int32_t)(tag & 0xFFFF);
     uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
+    uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
     if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
         return;
     }
@@ -4238,7 +4239,7 @@ static void show_and_focus_main_window(void) {
     }
     DiriMetalView *v = g_active_view;
     if (v) {
-        [v dispatchSyntheticKey:key mods:mods];
+        [v dispatchSyntheticKey:key mods:mods | from_menu];
     }
 }
 
@@ -4293,6 +4294,39 @@ static NSMenuItem *add_key_menu_item(
     item.tag = ((NSInteger)(diri_mods & 0xFFFF) << 16) | (NSInteger)(diri_key & 0xFFFF);
     [menu addItem:item];
     return item;
+}
+
+static NSMenuItem *find_key_menu_item(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *it in menu.itemArray) {
+        if (it.action == @selector(menuDispatchKey:) && it.tag == tag) return it;
+        if (it.submenu) {
+            NSMenuItem *f = find_key_menu_item(it.submenu, tag);
+            if (f) return f;
+        }
+    }
+    return nil;
+}
+
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) {
+    NSInteger tag = ((NSInteger)(mods & 0xFFFF) << 16) | (NSInteger)(key & 0xFFFF);
+    NSMenuItem *it = find_key_menu_item([NSApp mainMenu], tag);
+    if (!it) return;
+    if (!it.representedObject) { // the shortcut it was made with, to put back
+        it.representedObject = @[ it.keyEquivalent ?: @"", @(it.keyEquivalentModifierMask) ];
+    }
+    if (as_made) {
+        NSArray *orig = it.representedObject;
+        it.keyEquivalent = orig[0];
+        it.keyEquivalentModifierMask = [orig[1] unsignedIntegerValue];
+        return;
+    }
+    NSEventModifierFlags m = 0;
+    if (equiv_mods & 1) m |= NSEventModifierFlagShift;
+    if (equiv_mods & 2) m |= NSEventModifierFlagControl;
+    if (equiv_mods & 4) m |= NSEventModifierFlagOption;
+    if (equiv_mods & 8) m |= NSEventModifierFlagCommand;
+    it.keyEquivalent = (equiv && equiv[0]) ? [NSString stringWithUTF8String:equiv] : @"";
+    it.keyEquivalentModifierMask = m;
 }
 
 static void setup_menu(NSString *app_name) {

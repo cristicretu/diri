@@ -2976,30 +2976,30 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	actions := [10]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
-		sc:   string,
+		sc:   Key_Cmd, // its keys, from keybindings.odin
 	}{
-		{.New_Chat, .Cmd_New_Chat, "⌘T"},
-		{.Open_Folder, .Cmd_Open_Folder, "⌘P"},
-		{.New_Terminal, .Cmd_New_Terminal, "⌘J"},
-		{.New_Browser, .Launch_Browser, "⌘⇧B"},
-		{.New_Note, .Launch_Notes, "⌘⇧N"},
-		{.Toggle_Theme, .Cmd_Toggle_Theme, "⌘⇧L"},
-		{.Flip_Sidebar, .Cmd_Flip_Sidebar, "⌘\\"},
-		{.Open_Settings, .Cmd_Open_Settings, "⌘,"},
-		{.Import_Diri1, .Cmd_Import_Diri1, ""},
-		{.Open_Onboarding, .Cmd_Welcome_Import, ""},
+		{.New_Chat, .Cmd_New_Chat, .Session_New},
+		{.Open_Folder, .Cmd_Open_Folder, .Folder_Open},
+		{.New_Terminal, .Cmd_New_Terminal, .Terminal_New},
+		{.New_Browser, .Launch_Browser, .Browser_New},
+		{.New_Note, .Launch_Notes, .Note_New},
+		{.Toggle_Theme, .Cmd_Toggle_Theme, .Theme_Toggle},
+		{.Flip_Sidebar, .Cmd_Flip_Sidebar, .Sidebar_Flip},
+		{.Open_Settings, .Cmd_Open_Settings, .Settings_Open},
+		{.Import_Diri1, .Cmd_Import_Diri1, .None},
+		{.Open_Onboarding, .Cmd_Welcome_Import, .None},
 	}
 	for act in actions {
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
 		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
 		lbl := tr(app.locale, act.key)
 		if contains_ci(lbl, query) && n < len(out) {
-			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = key_label(act.sc)}
+			out[n] = Cmd_Entry{kind = act.kind, agent_idx = -1, label = lbl, shortcut = act.sc == .None ? "" : keys_label(act.sc)}
 			n += 1
 		}
 	}
 	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && contains_ci(lbl, query) && n < len(out) {
-		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = key_label("⌘R")}
+		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = keys_label(.Session_Rename)}
 		n += 1
 	}
 	n = remote_cmd_append(app, query, out, n)
@@ -3517,12 +3517,12 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
 				draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
-				tip(row.r, tr(app.locale, .Tip_Search), "⌘K", 0, blocked || is_floating)
+				tip(row.r, tr(app.locale, .Tip_Search), keys_symbols(.Palette_Open), 0, blocked || is_floating)
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
-				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), "⌘T", 0, blocked || is_floating)
+				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), keys_symbols(.Session_New), 0, blocked || is_floating)
 			case .Agent:
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
@@ -3595,7 +3595,7 @@ draw_sidebar_contents :: proc(
 	update_note_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
 	tip_clear := !update_note_up() // a tooltip here would cover the note's buttons
 	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
-	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), "⌘,")
+	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), keys_symbols(.Settings_Open))
 	return fast_anim, ambient_anim
 }
 
@@ -3693,6 +3693,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // phone_settings.odin
 	case SETTINGS_TAB_CUA:
 		sg.row_count = 0 // cua_settings.odin
+	case SETTINGS_TAB_KEYBOARD:
+		sg.row_count = 0 // keys_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -3822,6 +3824,8 @@ app_frame :: proc "c" (
 	g_app.win_w = width
 	chrome_frame_begin() // window_chrome.odin
 	platform_keys_filter(events[:event_count]) // platform_keys.odin
+	keys_tick(&g_keys, g_app.locale) // keybindings.odin: ~/.diri-odin/keybindings.json, when it changed
+	keys_frame_begin(events[:event_count], &g_keys) // a menu item's key -> its command's key now
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
@@ -4237,6 +4241,7 @@ app_frame :: proc "c" (
 			welcome_open(&g_app, true)
 			continue
 		}
+		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
@@ -4836,15 +4841,18 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
-			if ev.mods == MOD_CMD && g_app.beh.overlay_count == 0 {
-				if ev.key == .Up || ev.key == .Down {
-					cycle_sidebar_session(&g_app, &sg, ev.key == .Up ? -1 : 1)
-					continue
-				}
-				if ev.key == .R {
-					_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
-					continue
-				}
+			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
+			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
+			#partial switch keys_resolve(&g_keys, ev, keys_ctx, .Early) {
+			case .Session_Previous:
+				cycle_sidebar_session(&g_app, &sg, -1)
+				continue
+			case .Session_Next:
+				cycle_sidebar_session(&g_app, &sg, 1)
+				continue
+			case .Session_Rename:
+				_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
+				continue
 			}
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
@@ -4865,13 +4873,25 @@ app_frame :: proc "c" (
 				pp_sync(&g_app)
 				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
 			}
-			// ⌘+ / ⌘= (Zoom In), ⌘- (Zoom Out), ⌘0 (Actual Size 100%) — works globally everywhere!
-			if (ev.mods & MOD_CMD) != 0 && (ev.key == .Equal || ev.key == .Minus || ev.key == .Num_0) {
+			if active_is_note && g_app.beh.overlay_count == 0 {
+				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
+					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec) // ⌘D duplicates selected blocks
+					continue
+				}
+			}
+			// Every other command (keybindings.odin). A key no command has goes on to the fields,
+			// menus and the terminal below, as before.
+			kc := keys_resolve(&g_keys, ev, keys_ctx, .Late)
+			if kc != .None && (ev.mods & MOD_CMD) == 0 {
+				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL do kc = .None // its own keys
+			}
+			#partial switch kc {
+			case .Zoom_In, .Zoom_Out, .Zoom_Reset:
 				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
 				new_z := prev_z
-				if ev.key == .Num_0 {
+				if kc == .Zoom_Reset {
 					new_z = 1.0
-				} else if ev.key == .Equal {
+				} else if kc == .Zoom_In {
 					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, 0.70, 1.60)
 				} else {
 					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, 0.70, 1.60)
@@ -4886,6 +4906,134 @@ app_frame :: proc "c" (
 					}
 				}
 				persist_prefs_to_daemon(&g_app)
+				continue
+			case .Terminal_New:
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = create_terminal_session(&g_app, -1, .Shell)
+				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
+				continue
+			case .Palette_Open:
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				field_clear(&g_app.cmd_field)
+				cmd_count = build_command_entries(&g_app, "", &cmd_entries)
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_CMD_MENU, kind = .Modal,
+					bounds = cmd_r, trigger_id = ID_CMD_TRIG,
+					initial_focus_id = ID_CMD_INPUT,
+					roving_count = i32(cmd_count),
+					roving_index = cmd_count > 0 ? 0 : -1,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			case .Folder_Open:
+				folder_palette_toggle(&g_app)
+				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+				continue
+			case .Browser_New:
+				when HAS_BROWSER {
+					for g_app.beh.overlay_count > 0 {
+						behavior_dismiss_top(&g_app.beh)
+					}
+					execute_launcher_item(&g_app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, false)
+					continue
+				}
+			case .Note_New:
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				execute_launcher_item(&g_app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, false)
+				continue
+			case .Session_New:
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
+				start_new_session_default(&g_app, grp)
+				continue
+			case .Session_Reopen:
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = sbsel_undo(&g_app) // sidebar_select.odin: a bulk close reopens as one
+				continue
+			case .Pane_Split_Right, .Pane_Split_Down:
+				// A new session in a pane right of / below the focused one (split_panes.odin)
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				_ = split_open_draft(&g_app, kc == .Pane_Split_Down ? .Column : .Row)
+				continue
+			case .Tab_Close:
+				if g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				} else {
+					sbc_close_key(&g_app, &sg) // sidebar_close.odin
+				}
+				continue
+			case .Session_1 ..= .Session_9:
+				for g_app.beh.overlay_count > 0 {
+					behavior_dismiss_top(&g_app.beh)
+				}
+				select_sidebar_slot(&g_app, &sg, int(kc) - int(Key_Cmd.Session_1) + 1)
+				continue
+			case .Pane_Previous, .Pane_Next:
+				dir := kc == .Pane_Next ? 1 : -1
+				if active_si >= 0 {
+					sp := &g_app.splits[active_si]
+					next_p := (sp.focused + dir + sp.pane_count) % sp.pane_count
+					focus_split_pane(&g_app, active_si, next_p)
+				} else {
+					cycle_sidebar_session(&g_app, &sg, dir) // one pane: the session before / after
+				}
+				continue
+			case .Session_Previous, .Session_Next:
+				cycle_sidebar_session(&g_app, &sg, kc == .Session_Next ? 1 : -1)
+				continue
+			case .Session_Rename: // a key of the person's own; the defaults are early
+				_ = rename_start(&g_app, g_app.active_agent)
+				continue
+			case .History_Open:
+				history_open(&g_app) // history_palette.odin (its own key is read there first)
+				continue
+			case .Chat_Find:
+				// Find in chat lands separately (odin/find-in-chat); until then ⌘F passes on as before.
+			case .Sidebar_Toggle:
+				toggle_sidebar_open(&g_app)
+				continue
+			case .Sidebar_Flip:
+				toggle_sidebar_side(&g_app)
+				continue
+			case .Theme_Toggle:
+				toggle_dark_mode(&g_app)
+				continue
+			case .Settings_Keyboard:
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				if behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_KEYBOARD {
+					behavior_dismiss_top(&g_app.beh)
+				} else {
+					settings_open_tab(&g_app, SETTINGS_TAB_KEYBOARD, set_g.dlg_r, sg.settings_r) // update_row.odin
+				}
+				continue
+			case .Settings_Open:
+				g_app.beh.focus_visible = true
+				g_app.sidebar_peeking = false
+				g_app.peek_sp.target = 0
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_SETTINGS_DIALOG, kind = .Modal,
+					bounds = set_g.dlg_r, trigger_bounds = sg.settings_r,
+					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
+					trap_focus = true,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
 				continue
 			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .V {
@@ -4943,14 +5091,6 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .J {
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				_ = create_terminal_session(&g_app, -1, .Shell)
-				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
 				continue
 			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .X {
@@ -5017,84 +5157,6 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .K {
-				g_app.beh.focus_visible = true
-				g_app.sidebar_peeking = false
-				g_app.peek_sp.target = 0
-				field_clear(&g_app.cmd_field)
-				cmd_count = build_command_entries(&g_app, "", &cmd_entries)
-				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
-					id = ID_CMD_MENU, kind = .Modal,
-					bounds = cmd_r, trigger_id = ID_CMD_TRIG,
-					initial_focus_id = ID_CMD_INPUT,
-					roving_count = i32(cmd_count),
-					roving_index = cmd_count > 0 ? 0 : -1,
-				}) {
-					trigger_overlay_entrance(&g_app)
-				}
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) == 0 && ev.key == .P {
-				folder_palette_toggle(&g_app)
-				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
-				continue
-			}
-			if HAS_BROWSER && (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .B {
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				execute_launcher_item(&g_app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, false)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .N {
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				if (ev.mods & MOD_SHIFT) != 0 {
-					execute_launcher_item(&g_app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, false)
-				} else {
-					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-					start_new_session_default(&g_app, grp)
-				}
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .T {
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				if (ev.mods & MOD_SHIFT) != 0 {
-					// ⌘⇧T: Reopen most recently closed session!
-					_ = sbsel_undo(&g_app) // sidebar_select.odin: a bulk close reopens as one
-				} else {
-					// ⌘T: New session in current project!
-					grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-					start_new_session_default(&g_app, grp)
-				}
-				continue
-			}
-			if active_is_note && g_app.beh.overlay_count == 0 {
-				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
-					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec) // ⌘D duplicates selected blocks
-					continue
-				}
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .D {
-				// ⌘D / ⇧⌘D: new session in a pane right of / below the focused one (split_panes.odin)
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				_ = split_open_draft(&g_app, (ev.mods & MOD_SHIFT) != 0 ? .Column : .Row)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .W {
-				if g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				} else {
-					sbc_close_key(&g_app, &sg) // sidebar_close.odin
-				}
-				continue
-			}
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .Z {
 				if (ev.mods & MOD_SHIFT) != 0 {
 					// ⌘⇧Z: Redo closing session
@@ -5105,68 +5167,10 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key >= .Num_1 && ev.key <= .Num_9 {
-				for g_app.beh.overlay_count > 0 {
-					behavior_dismiss_top(&g_app.beh)
-				}
-				slot := int(ev.key) - int(Key_Code.Num_1) + 1
-				select_sidebar_slot(&g_app, &sg, slot)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && (ev.key == .LBracket || ev.key == .RBracket) {
-				dir := (ev.key == .RBracket) ? 1 : -1
-				if (ev.mods & MOD_SHIFT) == 0 && active_si >= 0 {
-					// ⌘[ / ⌘]: Switch focused pane inside active split!
-					sp := &g_app.splits[active_si]
-					next_p := (sp.focused + dir + sp.pane_count) % sp.pane_count
-					focus_split_pane(&g_app, active_si, next_p)
-				} else {
-					// ⌘⇧[ / ⌘⇧] (or ⌘[ / ⌘] when single): Previous / next session!
-					cycle_sidebar_session(&g_app, &sg, dir)
-				}
-				continue
-			}
 			if (ev.mods & MOD_CMD) == 0 {
 				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
 					if cua_rec_modal_key(&g_app, ev.key) do continue
 				}
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .B {
-				toggle_sidebar_open(&g_app)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .Backslash {
-				toggle_sidebar_side(&g_app)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && ev.key == .L {
-				toggle_dark_mode(&g_app)
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .Slash {
-				g_app.beh.focus_visible = true
-				g_app.sidebar_peeking = false
-				g_app.peek_sp.target = 0
-				if behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_ABOUT {
-					behavior_dismiss_top(&g_app.beh)
-				} else {
-					settings_open_about(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin
-				}
-				continue
-			}
-			if (ev.mods & MOD_CMD) != 0 && ev.key == .Comma {
-				g_app.beh.focus_visible = true
-				g_app.sidebar_peeking = false
-				g_app.peek_sp.target = 0
-				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
-					id = ID_SETTINGS_DIALOG, kind = .Modal,
-					bounds = set_g.dlg_r, trigger_bounds = sg.settings_r,
-					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
-					trap_focus = true,
-				}) {
-					trigger_overlay_entrance(&g_app)
-				}
-				continue
 			}
 
 			if agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
@@ -5523,6 +5527,7 @@ app_frame :: proc "c" (
 						update_row_press(&g_app) // update_row.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && go_back_click(ev.x, ev.y) { // go_back.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD && keys_settings_click(&g_app, ev.x, ev.y) { // keys_settings.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
@@ -6382,7 +6387,7 @@ app_frame :: proc "c" (
 	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	tip_frame_begin(mx, my)
-	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), "⌘B", 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
 	g_app.tooltip.active = false
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
 	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
@@ -7407,6 +7412,7 @@ app_frame :: proc "c" (
 				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
 				phone_settings_title(g_app.locale), // phone_settings.odin
 				tr(g_app.locale, .Computer_Use), // cua_settings.odin
+				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -7429,6 +7435,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
 				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
+				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -7467,36 +7474,14 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == 4 {
 				g_app.settings_update_btn_r = {}
 				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD {
+				g_app.settings_update_btn_r = {}
+				anim |= keys_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // keys_settings.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_ABOUT {
-				// Clean About / Keyboard Shortcuts panel
-				shortcuts := [?]struct { l: Str_Id, k: string }{
-					{.Cmd_New_Chat, "⌘T / ⌘N"},
-					{.Split_Sc_Right, "⌘D"},
-					{.Split_Sc_Down, "⌘⇧D"},
-					{.Cmd_Open_Folder, "⌘P"},
-					{.Cmd_New_Terminal, "⌘J"},
-					{.Ctx_Close_Session, "⌘W"},
-					{.Sc_Reopen_Closed, "⌘⇧T / ⌘Z"},
-					{.Sc_Switch_Tabs, "⌘↑ ⌘↓ · ⌘1–9"},
-					{.Cmd_Rename_Session, "⌘R"},
-					{.Search_Row, "⌘K"},
-					{.History_Title, "⌘Y"},
-					{.Tip_Sidebar, "⌘B"},
-					{.Cmd_Toggle_Theme, "⌘⇧L"},
-				}
-				// Version + update check first, then the shortcut list as plain rows.
+				// Version + update check. The shortcuts have their own page (Keyboard).
 				ry := set_g.pane_r.y + 64
 				g_app.settings_update_btn_r = update_row_draw(&dl, &g_app, Rect{px, ry, pw, 32}, &th, mx, my, is_top) // update_row.odin
 				if go_back_available() do ry += 36 + go_back_draw(&dl, &g_app, Rect{px, ry + 36, pw, 32}, &th, mx, my, is_top) - 32 // go_back.odin
-				ry += 56
-				draw_text_ellipsized(&dl, tr(g_app.locale, .Shortcuts_Title), px, Rect{px, ry, pw, 20}, pw, 12.0, th.text_muted, .Regular)
-				ry += 28
-				for sc_item in shortcuts {
-					rr := Rect{px, ry, pw, 30}
-					draw_text_ellipsized(&dl, settings_shortcut_label(tr(g_app.locale, sc_item.l)), px, rr, max(60, pw - 120), 13.0, th.text_secondary, .Regular)
-					draw_text_right(&dl, key_label(sc_item.k), rr, 0, 12.5, th.text_muted, .Regular)
-					ry += 30
-				}
 			} else {
 				g_app.settings_update_btn_r = {}
 				// Rows: title left, select or switch right, hairline between rows.
@@ -7727,6 +7712,8 @@ app_frame :: proc "c" (
 		draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
 		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
 	}
+
+	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
