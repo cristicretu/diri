@@ -208,14 +208,15 @@ parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
 }
 
 Act_Fill :: struct {
-	ref:    u16,
-	text:   string,
-	submit: bool,
-	mode:   Fill_Mode,
-	sref:   string,
-	role:   string,
-	name:   string,
-	nth:    int,
+	ref:         u16,
+	text:        string,
+	submit:      bool,
+	mode:        Fill_Mode,
+	sref:        string,
+	role:        string,
+	name:        string,
+	nth:         int,
+	select_text: string, // optional exact substring inside field/editor to select (and replace if text != "")
 }
 
 Act_Key :: struct {
@@ -238,11 +239,15 @@ Act_Swipe :: struct {
 Act_Drag :: struct {
 	x0, y0:      f32,
 	x1, y1:      f32,
+	dx, dy:      f32,
+	has_delta:   bool,
 	duration_ms: u16,
+	mods:        u8,
 	from_ref:    u16,
 	from_sref:   string,
 	from_role:   string,
 	from_name:   string,
+	from_edge:   string,
 	to_ref:      u16,
 	to_sref:     string,
 	to_role:     string,

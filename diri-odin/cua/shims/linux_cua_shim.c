@@ -314,6 +314,11 @@ int32_t cua_hal_ax_insert_text(int32_t pid, uint32_t window_id, uint64_t native_
     copy_str(method_out, method_cap, "");
     return CUA_ACT_FAILED;
 }
+int32_t cua_hal_ax_select_text(int32_t pid, uint32_t window_id, uint64_t native_id, const char *needle, const char *replacement, int32_t nth, char *method_out, int32_t method_cap) {
+    (void)pid; (void)window_id; (void)native_id; (void)needle; (void)replacement; (void)nth;
+    copy_str(method_out, method_cap, "");
+    return CUA_ACT_FAILED;
+}
 int32_t cua_hal_ax_scroll(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y, float dx, float dy, char *method_out, int32_t method_cap) {
     (void)native_id;
     bool ok = cua_hal_post_scroll(pid, window_id, norm_x, norm_y, dx, dy);
@@ -543,6 +548,11 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
     snprintf(sy1, sizeof(sy1), "%d", (int)(info.y + info.h * y1));
     char *argv[] = { xdot, "mousemove", "--sync", sx0, sy0, "mousedown", "1", "mousemove", "--sync", sx1, sy1, "mouseup", "1", NULL };
     return run_argv_ok(argv, disp);
+}
+
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
+    (void)mods;
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {

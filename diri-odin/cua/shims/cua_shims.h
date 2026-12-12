@@ -182,6 +182,17 @@ int32_t cua_hal_ax_insert_text(
     char *method_out,
     int32_t method_cap
 );
+// Selects `needle` inside an AX text area/field (and replaces only it when `replacement` != NULL && replacement[0] != 0).
+int32_t cua_hal_ax_select_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *needle,
+    const char *replacement,
+    int32_t nth,
+    char *method_out,
+    int32_t method_cap
+);
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,
@@ -242,6 +253,7 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods);
 
 // ── Agent cursor overlay (shims/macos_cua_overlay.m) ─────────────────────────
 bool    cua_hal_gui_session_available(void);
