@@ -267,10 +267,15 @@ cdp_parse_ws_url :: proc(url: string) -> (host: string, port: int, path: string,
 }
 
 Cdp_Conn :: struct {
-	sock:    net.TCP_Socket,
-	next_id: int,
-	rx_buf:  [dynamic]u8,
-	open:    bool,
+	sock:               net.TCP_Socket,
+	next_id:            int,
+	rx_buf:             [dynamic]u8,
+	open:               bool,
+	auto_dialog_armed:  bool,
+	auto_dialog_accept: bool,
+	auto_dialog_text:   string,
+	last_dialog_type:   string,
+	last_dialog_msg:    string,
 }
 
 cdp_connect :: proc(ws_url: string, timeout_ms := 1500) -> (conn: Cdp_Conn, ok: bool) {
@@ -342,7 +347,18 @@ cdp_close :: proc(conn: ^Cdp_Conn) {
 		conn.open = false
 	}
 	delete(conn.rx_buf)
+	delete(conn.auto_dialog_text)
+	delete(conn.last_dialog_type)
+	delete(conn.last_dialog_msg)
 	conn^ = {}
+}
+
+cdp_arm_dialog :: proc(conn: ^Cdp_Conn, accept: bool, prompt_text: string) {
+	if conn == nil do return
+	conn.auto_dialog_armed = true
+	conn.auto_dialog_accept = accept
+	delete(conn.auto_dialog_text)
+	conn.auto_dialog_text = strings.clone(prompt_text)
 }
 
 // Sends a CDP command (`method`, raw JSON `params_json`) and waits for the matching `id` reply.
@@ -411,6 +427,28 @@ cdp_call :: proc(
 						return "", false
 					}
 					return strings.clone(string(f.payload), allocator), true
+				}
+			} else if cdp_json_str(obj, "method") == "Page.javascriptDialogOpening" {
+				if pv, has_p := obj["params"].(json.Object); has_p {
+					delete(conn.last_dialog_type)
+					delete(conn.last_dialog_msg)
+					conn.last_dialog_type = strings.clone(cdp_json_str(pv, "type"))
+					conn.last_dialog_msg = strings.clone(cdp_json_str(pv, "message"))
+				}
+				if conn.auto_dialog_armed {
+					conn.auto_dialog_armed = false
+					hid := conn.next_id
+					conn.next_id += 1
+					sb: strings.Builder
+					strings.builder_init(&sb, context.temp_allocator)
+					fmt.sbprintf(&sb, `{{"id":%d,"method":"Page.handleJavaScriptDialog","params":{{"accept":%s`, hid, conn.auto_dialog_accept ? "true" : "false")
+					if len(conn.auto_dialog_text) > 0 {
+						strings.write_string(&sb, `,"promptText":`)
+						write_json_string(&sb, conn.auto_dialog_text)
+					}
+					strings.write_string(&sb, `}}`)
+					hbytes := ws_encode_frame(.Text, transmute([]u8)strings.to_string(sb), true, mask_key, context.temp_allocator)
+					_, _ = net.send_tcp(conn.sock, hbytes)
 				}
 			}
 		}
@@ -792,11 +830,14 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 	g := (ev.rgba >> 16) & 0xFF
 	b := (ev.rgba >> 8) & 0xFF
 	is_click := ev.kind == .Click || ev.kind == .Fill
-	is_typing := ev.kind == .Fill
+	mode := "arrow"
+	if ev.kind == .Fill do mode = "typing"
+	else if ev.kind == .Drag || ev.kind == .Swipe do mode = "grab"
 
 	head := fmt.tprintf(
-		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__ty=%s,__lbl=",
-		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false", is_typing ? "true" : "false",
+		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__md=%q,__tx=%.4f,__ty=%.4f,__tw=%.4f,__th=%.4f,__lbl=",
+		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false", mode,
+		ev.target.x, ev.target.y, ev.target.w, ev.target.h,
 	)
 	body :: `;(() => {
 		let host = document.getElementById('__diri_cua_cursor');
@@ -804,34 +845,106 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 			host = document.createElement('div');
 			host.id = '__diri_cua_cursor';
 			host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-			host.setAttribute('aria-hidden', 'true'); // keep it out of the AX tree the agent reads
+			host.setAttribute('aria-hidden', 'true');
 			const sh = host.attachShadow({mode:'open'});
-			sh.innerHTML = '<style>@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}.p{position:fixed;top:0;left:0;will-change:transform,opacity;transition:transform 190ms cubic-bezier(.22,1,.36,1),opacity 220ms ease;display:flex;align-items:flex-start;gap:4px}.ic{position:relative;width:18px;height:22px}.ar,.ib{position:absolute;top:0;left:0;transition:transform 170ms cubic-bezier(.22,1,.36,1),opacity 170ms ease}.ib{opacity:0;transform:scale(.65)}.typing .ar{opacity:0;transform:scale(.55)}.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}.pill{font:600 11px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:6px;margin-top:14px;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap}.ring{position:fixed;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:999px;border:2px solid currentColor;opacity:0;transform:scale(.4);pointer-events:none;transition:transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease}</style><div class="p"><span class="ic"><svg class="ar" width="18" height="22" viewBox="0 0 18 22"><path d="M1 1l6.5 19 3-7 7-3L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><svg class="ib" width="14" height="22" viewBox="0 0 14 22"><path d="M2 2h10v2H8.2v14H12v2H2v-2h3.8V4H2V2z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg></span><span class="pill"></span></div><div class="ring"></div>';
+			sh.innerHTML = '<style>' +
+				'@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}' +
+				'.wrap{position:fixed;inset:0;opacity:1}' +
+				'.p{position:fixed;top:0;left:0;will-change:transform;display:flex;align-items:flex-start;gap:4px}' +
+				'.ic{position:relative;width:18px;height:22px}' +
+				'.ar,.ib,.gb{position:absolute;top:0;left:0;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32));transition:transform 160ms cubic-bezier(.22,1,.36,1),opacity 160ms ease}' +
+				'.ar{transform-origin:1px 1px}.ib{opacity:0;transform:scale(.65);transform-origin:6px 10px}.gb{opacity:0;transform:scale(.65);transform-origin:9px 9px}' +
+				'.p.typing .ar,.p.grab .ar{opacity:0;transform:scale(.55)}' +
+				'.p.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}' +
+				'.p.grab .gb{opacity:1;transform:scale(1)}' +
+				'.pill{font:600 10.5px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:4px;margin-top:15px;white-space:nowrap}' +
+				'.pill:empty{display:none}' +
+				'.ring{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:999px;border:2px solid currentColor;opacity:0;pointer-events:none}' +
+				'.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0;pointer-events:none}' +
+				'.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
+				'</style>' +
+				'<div class="wrap">' +
+				'<div class="box"></div>' +
+				'<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
+				'<div class="ring"></div>' +
+				'<div class="p"><span class="ic">' +
+				'<svg class="ar" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>' +
+				'<svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>' +
+				'<svg class="gb" width="18" height="18" viewBox="0 0 18 18"><path d="M4.6 8.2V5.3a1.25 1.25 0 0 1 2.5 0v1.6h.3V4.5a1.25 1.25 0 0 1 2.5 0v2.4h.3V5.1a1.25 1.25 0 0 1 2.5 0v2.1h.3V6.3a1.15 1.15 0 0 1 2.3 0v4.9c0 3-2 5.2-5 5.2H7.9c-2.2 0-3.7-1.3-4.6-3.3l-1.5-3.2a1.15 1.15 0 0 1 2-1.1l.8 1.2V8.2z" fill="currentColor" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg>' +
+				'</span><span class="pill"></span></div></div>';
+			host.__pos = null;
 			document.documentElement.appendChild(host);
 		}
 		const sh = host.shadowRoot;
-		const p = sh.querySelector('.p'), pill = sh.querySelector('.pill'), ring = sh.querySelector('.ring');
+		const wrap = sh.querySelector('.wrap'), p = sh.querySelector('.p'), ar = sh.querySelector('.ar');
+		const pill = sh.querySelector('.pill'), ring = sh.querySelector('.ring'), box = sh.querySelector('.box'), arcPath = sh.querySelector('.arc path');
 		const col = 'rgb(' + __r + ',' + __g + ',' + __b + ')';
-		const x = Math.round(window.innerWidth * __nx), y = Math.round(window.innerHeight * __ny);
-		p.style.color = col; pill.style.background = col; pill.textContent = __lbl;
-		p.classList.toggle('typing', __ty);
-		p.style.opacity = '1'; p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
-		if (__ck) {
-			ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
-			ring.style.transition = 'none'; ring.style.opacity = '.85'; ring.style.transform = 'scale(.35)';
-			ring.getBoundingClientRect();
-			ring.style.transition = 'transform 260ms cubic-bezier(.16,1,.3,1),opacity 260ms ease';
-			ring.style.opacity = '0'; ring.style.transform = 'scale(1.6)';
+		const vw = window.innerWidth || 1280, vh = window.innerHeight || 900;
+		const x = Math.round(vw * __nx), y = Math.round(vh * __ny);
+		p.style.color = col; pill.style.background = col; pill.textContent = __lbl || '';
+		const prev = host.__pos;
+		host.__pos = { x, y };
+		wrap.getAnimations().forEach((a) => a.cancel());
+		wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.995 }, { opacity: 0, offset: 1 }], { duration: 180000, fill: 'forwards' });
+		let dur = 0;
+		if (!prev) {
+			p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+		} else {
+			const dx = x - prev.x, dy = y - prev.y, d = Math.hypot(dx, dy);
+			if (d < 4) {
+				p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+			} else {
+				dur = Math.max(110, Math.min(240, Math.round(95 + 42 * Math.log2(d / 24 + 1))));
+				const ux = dx / d, uy = dy / d, nxv = -uy, nyv = ux;
+				const side = nyv > 0.15 ? -1 : 1;
+				const bow = Math.min(d * 0.15, 72) * side;
+				const c1x = prev.x + ux * d * 0.26 + nxv * bow, c1y = prev.y + uy * d * 0.26 + nyv * bow;
+				const c2x = x - ux * d * 0.22 + nxv * bow * 0.72, c2y = y - uy * d * 0.22 + nyv * bow * 0.72;
+				const frames = [];
+				for (let i = 0; i <= 16; i++) {
+					const t = i / 16, s = t * t * t * (10 + t * (-15 + 6 * t)), inv = 1 - s;
+					const px = inv * inv * inv * prev.x + 3 * inv * inv * s * c1x + 3 * inv * s * s * c2x + s * s * s * x;
+					const py = inv * inv * inv * prev.y + 3 * inv * inv * s * c1y + 3 * inv * s * s * c2y + s * s * s * y;
+					frames.push({ transform: 'translate3d(' + px.toFixed(1) + 'px,' + py.toFixed(1) + 'px,0)' });
+				}
+				p.getAnimations().forEach((a) => a.cancel());
+				p.animate(frames, { duration: dur, fill: 'forwards' });
+				p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+				if (d > 28) {
+					arcPath.setAttribute('d', 'M' + prev.x.toFixed(1) + ',' + prev.y.toFixed(1) + ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + x.toFixed(1) + ',' + y.toFixed(1));
+					arcPath.setAttribute('stroke', col);
+					arcPath.getAnimations().forEach((a) => a.cancel());
+					arcPath.animate([{ opacity: 0.30 }, { opacity: 0 }], { duration: dur + 160, easing: 'ease-out', fill: 'forwards' });
+				}
+			}
 		}
-		clearTimeout(host.__t);
-		host.__t = setTimeout(() => { p.style.opacity = '0'; }, 45000);
+		// Morph Arrow -> I-beam on arrival for typing, immediately on lift-off for arrow/grab.
+		const morphDelay = __md === 'typing' ? Math.round(dur * 0.70) : 0;
+		for (const ic of sh.querySelectorAll('.ar,.ib,.gb')) ic.style.transitionDelay = morphDelay + 'ms';
+		p.classList.toggle('typing', __md === 'typing');
+		p.classList.toggle('grab', __md === 'grab');
+		if (__ck) {
+			const hitDelay = Math.round(dur * 0.88);
+			ar.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.88)', offset: 0.35 }, { transform: 'scale(1)' }], { duration: 190, delay: hitDelay });
+			ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
+			ring.animate([{ opacity: 0.85, transform: 'scale(.3)' }, { opacity: 0, transform: 'scale(1.38)' }], { duration: 280, delay: hitDelay, easing: 'ease-out' });
+		}
+		if (__tw > 0.001 && __th > 0.001) {
+			box.style.color = col;
+			box.style.left = Math.round(__tx * vw - 2) + 'px';
+			box.style.top = Math.round(__ty * vh - 2) + 'px';
+			box.style.width = Math.round(__tw * vw + 4) + 'px';
+			box.style.height = Math.round(__th * vh + 4) + 'px';
+			box.animate([{ opacity: 0.68 }, { opacity: 0 }], { duration: 550, easing: 'ease-in' });
+		}
 	})()`
 
+	pill_lbl := (len(ev.agent_name) == 0 || ev.agent_name == DEFAULT_AGENT_ID) ? ext_label() : ev.agent_name
 	expr_sb: strings.Builder
 	strings.builder_init(&expr_sb, context.temp_allocator)
 	strings.write_string(&expr_sb, "(() => {")
 	strings.write_string(&expr_sb, head)
-	write_json_string(&expr_sb, ev.agent_name)
+	write_json_string(&expr_sb, pill_lbl)
 	strings.write_string(&expr_sb, body)
 	strings.write_string(&expr_sb, "})()")
 	expr := strings.to_string(expr_sb)

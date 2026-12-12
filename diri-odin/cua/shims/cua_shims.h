@@ -163,6 +163,14 @@ int32_t cua_hal_ax_set_value_verified(
     char *method_out,
     int32_t method_cap
 );
+int32_t cua_hal_ax_select(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *option,
+    char *method_out,
+    int32_t method_cap
+);
 // Non-destructive Accessibility text insertion: mode 1=insert at current caret, 2=start, 3=end.
 int32_t cua_hal_ax_insert_text(
     int32_t pid,

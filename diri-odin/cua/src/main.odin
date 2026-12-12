@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -84,6 +85,7 @@ run_parallel_bench :: proc() {
 }
 
 main :: proc() {
+	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
 	args := os.args
 	if len(args) < 2 {
 		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp | surfaces | observe | bench]")
@@ -158,6 +160,7 @@ main :: proc() {
 			mcp_run_stdio(&ctx)
 		}
 		ab_shutdown()
+		remote_cua_shutdown_all()
 		ext_disconnect()
 		coord_release_all()
 
@@ -166,6 +169,7 @@ main :: proc() {
 			fmt.eprintln("Usage: diri-cua call <tool> [json_args]")
 			os.exit(1)
 		}
+		defer remote_cua_shutdown_all()
 		tool := args[2]
 		raw_json := len(args) >= 4 ? args[3] : "{}"
 		targs: json.Object
@@ -177,6 +181,18 @@ main :: proc() {
 		payload, is_err := mcp_dispatch_tool(&ctx, tool, targs, context.temp_allocator)
 		fmt.println(payload)
 		if is_err do os.exit(1)
+
+	case "bootstrap":
+		if len(args) < 3 {
+			fmt.eprintln("Usage: diri-cua bootstrap <ssh_host>")
+			os.exit(1)
+		}
+		rbin, berr := remote_cua_ensure_bootstrapped(args[2], context.temp_allocator)
+		if len(berr) > 0 {
+			fmt.eprintln(berr)
+			os.exit(1)
+		}
+		fmt.println(rbin)
 
 	case "surfaces":
 		filter := len(args) >= 3 ? args[2] : ""

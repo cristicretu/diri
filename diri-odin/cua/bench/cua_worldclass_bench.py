@@ -93,6 +93,10 @@ static void flog(NSString *line) {
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     (void)n;
     NSMenu *bar = [[NSMenu alloc] init];
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"BenchFixture"];
+    appItem.submenu = appMenu;
+    [bar addItem:appItem];
     NSMenuItem *actItem = [[NSMenuItem alloc] initWithTitle:@"Actions" action:nil keyEquivalent:@""];
     NSMenu *actMenu = [[NSMenu alloc] initWithTitle:@"Actions"];
     NSMenuItem *ping = [[NSMenuItem alloc] initWithTitle:@"Ping" action:@selector(onPing:) keyEquivalent:@""];

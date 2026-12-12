@@ -175,9 +175,12 @@ Skill_Learning :: struct {
 }
 
 Skill_Engine :: struct {
-	root:     string,
-	migrated: bool,
-	learning: Skill_Learning,
+	root:         string,
+	migrated:     bool,
+	learning:     Skill_Learning,
+	auto_log:     [dynamic]Skill_Auto_Step,
+	passive_rows: [dynamic]Skill_Rec_Row,
+	detected:     Skill_Detected_Draft,
 }
 
 // ── Lifecycle & Root Path ────────────────────────────────────────────────────
@@ -199,6 +202,7 @@ skills_init :: proc(eng: ^Skill_Engine, root := "") {
 skills_destroy :: proc(eng: ^Skill_Engine) {
 	if eng == nil do return
 	skills_learning_clear(&eng.learning)
+	skills_auto_destroy(eng)
 	delete(eng.root)
 	eng^ = {}
 }
@@ -1028,7 +1032,7 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	switch op {
 	// Odin CUA ops:
 	case "click", "fill", "type", "key", "press", "scroll", "swipe", "drag", "hover",
-	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back":
+	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back", "upload", "dialog":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1180,7 +1184,6 @@ Skill_Target :: struct {
 	app_version: string,
 }
 
-@(private = "file")
 skills_bundle_info_for_pid :: proc(pid: i32, allocator := context.temp_allocator) -> (bid, name, ver: string, ok: bool) {
 	if pid <= 0 do return "", "", "", false
 	bbuf: [128]u8
@@ -1205,6 +1208,16 @@ skills_resolve_app :: proc(ctx: ^Mcp_Context, query: string, allocator := contex
 		if strings.equal_fold(m.info.app_or_url, q) || strings.equal_fold(m.info.title, q) || strings.equal_fold(m.info.id, q) {
 			bid := skills_valid_bundle_id(m.info.app_or_url) ? m.info.app_or_url : fmt.tprintf("mock.%s", m.info.id)
 			return Skill_App_Ref{bundle_id = strings.clone(bid, allocator), name = strings.clone(m.info.title, allocator)}, true, ""
+		}
+	}
+
+	// 1b. Web app URL / web.<host> / open browser surface.
+	if wbid, wdisp, wok := skills_web_origin_key(q, allocator); wok {
+		return Skill_App_Ref{bundle_id = wbid, name = wdisp}, true, ""
+	}
+	if ext_is_surface(q) || surface_id_prefix(q) == "tab" || surface_id_prefix(q) == "win" {
+		if ref_s, sok := skills_surface_app_ref(ctx, q, allocator); sok {
+			return ref_s, true, ""
 		}
 	}
 
@@ -1283,8 +1296,11 @@ skills_stored_app :: proc(eng: ^Skill_Engine, query: string, allocator := contex
 	return "", false
 }
 
-@(private = "file")
 skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, allocator := context.temp_allocator) -> (t: Skill_Target, found: bool) {
+	// Web app support (`web.<host>`): locate matching open browser tab (headless or extension).
+	if strings.has_prefix(bundle_id, "web.") {
+		return skills_locate_web_app(ctx, bundle_id, app_name, allocator)
+	}
 	// Mock surface support for deterministic tests.
 	for &m in ctx.reg.mocks {
 		if strings.equal_fold(m.info.app_or_url, bundle_id) ||
@@ -1329,10 +1345,12 @@ skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, alloca
 	}, true
 }
 
-@(private = "file")
 skills_ensure_running :: proc(ctx: ^Mcp_Context, app: Skill_App_Ref, allocator := context.temp_allocator) -> (t: Skill_Target, err: string) {
 	if loc, ok := skills_locate_app(ctx, app.bundle_id, app.name, allocator); ok {
 		return loc, ""
+	}
+	if strings.has_prefix(app.bundle_id, "web.") {
+		return {}, fmt.aprintf("no open browser tab matches %s; open it first with cua_open", app.bundle_id, allocator = allocator)
 	}
 	if ctx.reg.mock_only {
 		return {}, fmt.aprintf("mock app %q has no open surface", app.bundle_id, allocator = allocator)
@@ -1431,7 +1449,6 @@ skills_resolve_recorded_selector :: proc(l: ^Skill_Learning, ref_key: string) ->
 	return target.role, target.label, same_before, true
 }
 
-@(private = "file")
 skills_default_intent :: proc(op, role, name, key, text: string, allocator := context.temp_allocator) -> string {
 	switch op {
 	case "click":
@@ -1453,9 +1470,12 @@ skills_default_intent :: proc(op, role, name, key, text: string, allocator := co
 	return fmt.aprintf("Run %s", op, allocator = allocator)
 }
 
-// Called from `mcp_handle_line` after `cua_open`, `cua_observe`, `cua_act` when learning is active.
-skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Object, payload: string, is_err: bool) {
-	if ctx.skills == nil || !ctx.skills.learning.active do return
+// Called from `mcp_handle_line` after `cua_open`, `cua_observe`, `cua_act`.
+// Handles both explicit `learn` mode and passive automatic repetition detection.
+skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Object, payload: string, is_err: bool) -> string {
+	if ctx.skills == nil do return ""
+	auto_hint := skills_auto_observe(ctx, tool_name, args, payload, is_err)
+	if !ctx.skills.learning.active do return auto_hint
 	l := &ctx.skills.learning
 
 	switch tool_name {
@@ -1516,12 +1536,12 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 	case "cua_act":
 		if is_err {
 			l.failed += 1
-			return
+			return auto_hint
 		}
 		arr_v, has_a := args["actions"]
-		if !has_a do return
+		if !has_a do return auto_hint
 		arr, ok_a := arr_v.(json.Array)
-		if !ok_a do return
+		if !ok_a do return auto_hint
 
 		// Refresh rows from session snapshot BEFORE recording, in case the caller didn't call observe in between.
 		surface := mcp_resolve_surface_arg(ctx, args)
@@ -1653,6 +1673,7 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 			}
 		}
 	}
+	return auto_hint
 }
 
 // ── Zero-LLM Skill Replay Engine ─────────────────────────────────────────────
@@ -1842,6 +1863,10 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			x1          = jf32(src, "x1", 0.7),
 			y1          = jf32(src, "y1", 0.5),
 			duration_ms = u16(max(20, jint(src, "duration_ms", 200))),
+			from_role   = strings.clone(jstr(src, "from_role", role), allocator),
+			from_name   = strings.clone(jstr(src, "from_name", name), allocator),
+			to_role     = strings.clone(jstr(src, "to_role"), allocator),
+			to_name     = strings.clone(jstr(src, "to_name"), allocator),
 		}, true, ""
 	case "swipe":
 		return Act_Swipe{
@@ -1857,7 +1882,33 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 	case "select":
 		txt := skills_json_scalar_str(src, "text", "", context.temp_allocator)
 		if len(txt) == 0 do txt = skills_json_scalar_str(src, "value", "", context.temp_allocator)
-		return Act_Select{text = strings.clone(txt, allocator)}, true, ""
+		return Act_Select{
+			text = strings.clone(txt, allocator),
+			role = strings.clone(role, allocator),
+			name = strings.clone(name, allocator),
+			nth  = nth,
+		}, true, ""
+	case "upload":
+		paths := make([dynamic]string, 0, 4, allocator)
+		if pv, has_p := src["paths"]; has_p {
+			if parr, ok_p := pv.(json.Array); ok_p {
+				for pe in parr {
+					if ps, ok_s := pe.(json.String); ok_s && len(ps) > 0 {
+						append(&paths, strings.clone(ps, allocator))
+					}
+				}
+			}
+		}
+		return Act_Upload{
+			role  = strings.clone(role, allocator),
+			name  = strings.clone(name, allocator),
+			paths = paths[:],
+		}, true, ""
+	case "dialog":
+		return Act_Dialog{
+			accept = jbool(src, "accept", true),
+			text   = strings.clone(skills_json_scalar_str(src, "text", "", context.temp_allocator), allocator),
+		}, true, ""
 	case "wait":
 		wt := jstr(src, "text")
 		return Act_Wait_Idle{
@@ -1872,7 +1923,6 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 	return {}, false, fmt.aprintf("unsupported step op %q", op, allocator = allocator)
 }
 
-@(private = "file")
 skills_run_once :: proc(
 	ctx: ^Mcp_Context,
 	sk: ^Skill_Record,
@@ -1880,11 +1930,16 @@ skills_run_once :: proc(
 	reach: Skill_Reach,
 	surface: string,
 	agent: string,
+	fast_batch := false,
 ) -> (ok: bool, fail: Skill_Failure) {
-	// Ensure we have a fresh tree snapshot for semantic selector resolution.
-	_, oerr := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, 120, context.temp_allocator, "", false)
-	if len(oerr) > 0 {
-		return false, Skill_Failure{part = "precondition", index = 0, code = "observe_failed", message = oerr}
+	is_browser := ext_is_surface(surface) || surface_id_prefix(surface) == "tab"
+	// Desktop surfaces need a fresh AX snapshot for semantic selector resolution; browser tabs
+	// resolve selectors live in the DOM (with 1500 ms modal auto-wait), skipping a redundant observe!
+	if !is_browser {
+		_, oerr := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, 120, context.temp_allocator, "", false)
+		if len(oerr) > 0 {
+			return false, Skill_Failure{part = "precondition", index = 0, code = "observe_failed", message = oerr}
+		}
 	}
 
 	// 1. Preconditions
@@ -1904,7 +1959,7 @@ skills_run_once :: proc(
 		}
 	}
 
-	// 2. Steps
+	// 2. Steps — coalesce consecutive pure action steps into one atomic batch for maximum speed!
 	sv, serr := json.parse(transmute([]u8)sk.steps_json, allocator = context.temp_allocator)
 	if serr != .None {
 		return false, Skill_Failure{part = "step", index = 0, code = "corrupt_skill", message = "could not parse skill steps"}
@@ -1915,6 +1970,74 @@ skills_run_once :: proc(
 	}
 	limit := reach == .Until_Last ? max(0, len(sarr) - 1) : len(sarr)
 
+	batch := make([dynamic]Action, 0, limit, context.temp_allocator)
+	batch_json := make([dynamic]string, 0, limit, context.temp_allocator)
+	batch_start := 0
+	flush_batch :: proc(
+		ctx: ^Mcp_Context,
+		surface, agent: string,
+		batch: ^[dynamic]Action,
+		batch_json: ^[dynamic]string,
+		start_idx: int,
+		fast_batch: bool,
+	) -> (ok: bool, fail: Skill_Failure) {
+		if len(batch) == 0 do return true, {}
+		n := len(batch)
+		if ext_is_surface(surface) {
+			jsb := strings.builder_make(context.temp_allocator)
+			strings.write_byte(&jsb, '[')
+			for s, bi in batch_json {
+				if bi > 0 do strings.write_byte(&jsb, ',')
+				strings.write_string(&jsb, s)
+			}
+			strings.write_byte(&jsb, ']')
+			txt, err := ext_act(surface, strings.to_string(jsb), "", 0, context.temp_allocator, fast_batch)
+			clear(batch)
+			clear(batch_json)
+			if len(err) > 0 {
+				return false, Skill_Failure{part = "step", index = start_idx, phase = "act", code = "action_failed", message = err}
+			}
+			if idx_stop := strings.index(txt, "\nstopped: "); idx_stop >= 0 {
+				rest := txt[idx_stop + 10:]
+				if nl := strings.index_byte(rest, '\n'); nl >= 0 do rest = rest[:nl]
+				return false, Skill_Failure{part = "step", index = start_idx, phase = "act", code = "action_failed", message = rest}
+			}
+			return true, {}
+		}
+		if surface_id_prefix(surface) == "tab" {
+			sess, lerr := session_acquire(ctx.sm, surface, agent)
+			if len(lerr) > 0 {
+				clear(batch); clear(batch_json)
+				return false, Skill_Failure{part = "step", index = start_idx, phase = "act", code = "lease_failed", message = lerr}
+			}
+			txt, err := ab_act(surface, batch[:], "", 0, context.temp_allocator, ctx.sm, sess, fast_batch)
+			clear(batch)
+			clear(batch_json)
+			if len(err) > 0 {
+				return false, Skill_Failure{part = "step", index = start_idx, phase = "act", code = "action_failed", message = err}
+			}
+			if idx_stop := strings.index(txt, "\nstopped: "); idx_stop >= 0 {
+				rest := txt[idx_stop + 10:]
+				if nl := strings.index_byte(rest, '\n'); nl >= 0 do rest = rest[:nl]
+				return false, Skill_Failure{part = "step", index = start_idx, phase = "act", code = "action_failed", message = rest}
+			}
+			return true, {}
+		}
+		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator)
+		clear(batch)
+		clear(batch_json)
+		if len(rep.error_msg) > 0 || rep.executed < n {
+			return false, Skill_Failure{
+				part    = "step",
+				index   = start_idx + rep.executed,
+				phase   = "act",
+				code    = "action_failed",
+				message = len(rep.error_msg) > 0 ? rep.error_msg : "action did not execute",
+			}
+		}
+		return true, {}
+	}
+
 	for i := 0; i < limit; i += 1 {
 		sub := skills_substitute_value(sarr[i], args, context.temp_allocator)
 		so, is_o := sub.(json.Object)
@@ -1922,42 +2045,36 @@ skills_run_once :: proc(
 			return false, Skill_Failure{part = "step", index = i, code = "invalid_step", message = "step is not an object"}
 		}
 		timeout_ms := jint(so, "timeout_ms", 2500)
+		wf, has_wf := so["wait_for"]
+		ex, has_ex := so["expect"]
 
-		// Optional pre-step wait_for check.
-		if wf, has_wf := so["wait_for"]; has_wf {
+		if has_wf {
+			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
 			cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, wf, timeout_ms)
 			if !cok {
 				return false, Skill_Failure{part = "step", index = i, phase = "wait_for", code = "wait_for_timeout", message = cerr, window_tree = tree}
 			}
 		}
 
-		// Execute the action itself (if present).
 		act, has_act, aerr := skills_step_to_action(so, context.temp_allocator)
 		if len(aerr) > 0 {
 			return false, Skill_Failure{part = "step", index = i, phase = "act", code = "invalid_step", message = aerr}
 		}
 		if has_act {
-			batch := [1]Action{act}
-			rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator)
-			if len(rep.error_msg) > 0 || rep.executed == 0 {
-				return false, Skill_Failure{
-					part    = "step",
-					index   = i,
-					phase   = "act",
-					code    = "action_failed",
-					message = len(rep.error_msg) > 0 ? rep.error_msg : "action did not execute",
-				}
-			}
+			if len(batch) == 0 do batch_start = i
+			append(&batch, act)
+			append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
 		}
 
-		// Optional post-step expect check.
-		if ex, has_ex := so["expect"]; has_ex {
+		if has_ex {
+			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
 			cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, ex, jint(so, "timeout_ms", 1500))
 			if !cok {
 				return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
 			}
 		}
 	}
+	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch); !bok do return false, bfail
 
 	// 3. Postconditions (Full reach only)
 	if reach == .Full && len(sk.postconditions_json) > 0 {
@@ -2118,6 +2235,10 @@ skills_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := conte
 		was := eng.learning.active
 		skills_learning_clear(&eng.learning)
 		return fmt.aprintf(`{{"abandoned":%s}}`, was ? "true" : "false", allocator = allocator), false
+	case "detected":
+		return skills_action_detected(eng, allocator)
+	case "save_detected":
+		return skills_action_save_detected(ctx, args, agent, allocator)
 	case "save":
 		return skills_action_save(ctx, args, agent, allocator)
 	case "run":
@@ -2129,7 +2250,7 @@ skills_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := conte
 	case "rollback":
 		return skills_action_rollback(eng, args, allocator)
 	}
-	return fmt.aprintf("unknown action %q; use list, summary, learn, trace, save, run, forget, history, rollback or abandon", action, allocator = allocator), true
+	return fmt.aprintf("unknown action %q; use list, summary, learn, trace, detected, save_detected, save, run, forget, history, rollback or abandon", action, allocator = allocator), true
 }
 
 @(private = "file")
@@ -2427,12 +2548,6 @@ skills_action_save :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, 
 		return fmt.aprintf("computer_skill_invalid: the skill was not saved: %s", cerr, allocator = allocator), true
 	}
 
-	ex_v, has_ex := args["example_args"]
-	ex_args, ex_err := skills_check_args(params[:], ex_v, has_ex, context.temp_allocator)
-	if len(ex_err) > 0 {
-		return fmt.aprintf("computer_skill_invalid: example_args: %s", ex_err, allocator = allocator), true
-	}
-
 	destructive := jbool(sk_o, "destructive", false)
 	verify_mode := strings.to_lower(strings.trim_space(jstr(args, "verify")), context.temp_allocator)
 	do_verify := true
@@ -2448,6 +2563,16 @@ skills_action_save :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, 
 		do_verify = false
 	case:
 		return fmt.aprintf("computer_skill_invalid: verify %q: use full, until_last or none", verify_mode, allocator = allocator), true
+	}
+
+	ex_v, has_ex := args["example_args"]
+	ex_args: json.Object
+	if do_verify || has_ex {
+		ex_err: string
+		ex_args, ex_err = skills_check_args(params[:], ex_v, has_ex, context.temp_allocator)
+		if len(ex_err) > 0 {
+			return fmt.aprintf("computer_skill_invalid: example_args: %s", ex_err, allocator = allocator), true
+		}
 	}
 
 	sk := Skill_Record{
@@ -2622,7 +2747,8 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 			continue
 		}
 		t0 := time.tick_now()
-		rok, rfail := skills_run_once(ctx, &sk, item, .Full, target.surface, agent)
+		fast_item := (idx < len(checked) - 1) && len(sk.postconditions_json) == 0
+		rok, rfail := skills_run_once(ctx, &sk, item, .Full, target.surface, agent, fast_item)
 		ms := u64(time.duration_milliseconds(time.tick_since(t0)))
 
 		now := skills_now_ms()
@@ -2642,7 +2768,9 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 				sk.status = .Broken
 			}
 		}
-		_ = skills_store_rewrite_in_place(eng, &sk)
+		if idx == len(checked) - 1 || !rok {
+			_ = skills_store_rewrite_in_place(eng, &sk)
+		}
 		skills_store_append_run(eng, sk.app.bundle_id, Skill_Run_Record{
 			at              = now,
 			skill           = sk.name,

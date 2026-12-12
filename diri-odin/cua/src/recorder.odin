@@ -251,7 +251,22 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 		return
 	}
 
-	// 2. Browser tab (extension or headless CDP) -> JPEG screenshot decoded into CVPixelBuffer.
+	// 2. Remote surface (`r:<host>:...`) -> capture remote JPEG over SSH and encode locally into H.264!
+	if _, _, is_remote := remote_cua_parse_surface(surface); is_remote {
+		if img_b64, ok_r := remote_cua_capture_screenshot_b64(surface, context.temp_allocator); ok_r && len(img_b64) > 0 {
+			if raw, dec_err := base64.decode(img_b64, allocator = context.temp_allocator); dec_err == nil && len(raw) > 0 {
+				sync.mutex_lock(&r.mu)
+				pts := recorder_video_pts_ms(r)
+				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
+					r.frames += 1
+				}
+				sync.mutex_unlock(&r.mu)
+			}
+		}
+		return
+	}
+
+	// 3. Browser tab (extension or headless CDP) -> JPEG screenshot decoded into CVPixelBuffer.
 	if ext_is_surface(surface) || surface_id_prefix(surface) == "tab" {
 		img_b64 := ""
 		err := ""
@@ -264,7 +279,9 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 			if raw, dec_err := base64.decode(img_b64, allocator = context.temp_allocator); dec_err == nil && len(raw) > 0 {
 				sync.mutex_lock(&r.mu)
 				pts := recorder_video_pts_ms(r)
-				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, r.cursor_x, r.cursor_y, click_ring, poster_c) {
+				// Browser screenshots already render the live DOM cursor (MinJerk arc + morph + highlight);
+				// pass (-1, -1) so the video encoder does not stamp a duplicate static cursor on top.
+				if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
 					r.frames += 1
 				}
 				sync.mutex_unlock(&r.mu)

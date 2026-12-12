@@ -17,6 +17,7 @@ package diri
 // and counts as a clean exit.
 
 import "core:encoding/json"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "../sysport/posix"
@@ -253,6 +254,53 @@ remote_chat_eof_tick :: proc(job: ^Daemon_Job) -> bool {
 	job.remote_eof_kill = true
 	remote_chat_kill(job.remote_host, job.remote_sid)
 	return true
+}
+
+// Cached remote `diri-cua` binary path per SSH host (populated lazily via `diri-cua bootstrap`).
+g_rchat_cua_bins: map[string]string
+
+// Ensures `diri-cua` is bootstrapped on `host` and returns provider CLI flags that inject
+// `diri-computer-use` MCP into a remote chat turn (Claude inline --mcp-config JSON or Codex -c).
+// Fails soft (returns nil) if offline or unsupported so remote chats never fail to start.
+remote_chat_cua_extra_args :: proc(
+	host: string,
+	provider: Agent_Provider,
+	title: string,
+	fast_worker: bool,
+	allocator := context.temp_allocator,
+) -> []string {
+	if len(host) == 0 || !remote_valid_target(host) || len(g_remote_chat_env) > 0 do return nil
+	if provider != .Claude && provider != .Codex do return nil
+
+	remote_bin, cached := g_rchat_cua_bins[host]
+	if !cached {
+		local_cua, found := computer_use_discover_binary("", context.temp_allocator)
+		if !found || len(local_cua) == 0 || !computer_use_is_native_binary(local_cua) do return nil
+		st, stdout_b, _, perr := proc_exec(
+			os.Process_Desc{command = {local_cua, "bootstrap", host}},
+			context.temp_allocator,
+		)
+		if perr != nil || !st.exited || st.exit_code != 0 do return nil
+		path := strings.trim_space(string(stdout_b))
+		if len(path) == 0 || !strings.has_prefix(path, "/") do return nil
+		g_rchat_cua_bins[strings.clone(host)] = strings.clone(path)
+		remote_bin = g_rchat_cua_bins[host]
+	}
+
+	extra := make([dynamic]string, 0, 6, allocator)
+	switch provider {
+	case .Claude:
+		if cua_json, ok_j := computer_use_mcp_config_json(remote_bin, .Claude, "", "", context.temp_allocator); ok_j {
+			cua_json = cua_mcp_config_for_thread(cua_json, "", "", title, fast_worker = true)
+			append(&extra, "--mcp-config", strings.clone(cua_json, allocator))
+		}
+	case .Codex:
+		if cua_args, ok_c := computer_use_codex_cli_flags(remote_bin, allocator, "", "", title, "Codex", true); ok_c {
+			for ca in cua_args do append(&extra, ca)
+		}
+	case .Gemini, .Acp:
+	}
+	return extra[:]
 }
 
 // The turn's stdin: a second descriptor on the stream, so closing it leaves the output readable.

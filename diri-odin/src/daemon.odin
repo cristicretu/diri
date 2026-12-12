@@ -880,8 +880,8 @@ daemon_launch_thread_turn :: proc(
 	}
 }
 
-// The same CLI turn on th.host (remote_chat.odin): no local MCP config, computer use, attachment
-// paths or work-tree checkpoint, since none of them exist there.
+// The same CLI turn on th.host (remote_chat.odin): injects remote `diri-computer-use` MCP
+// (bootstrapped onto the host on first use) so remote Claude/Codex chats drive the host seamlessly.
 daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
 	if spec.provider == .Acp { // acp_driver.odin runs local agents only
 		th.running = false
@@ -894,7 +894,8 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, nil, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
+	remote_extra := remote_chat_cua_extra_args(th.host, spec.provider, th.title, model_is_fast_executor(spec.id, spec.effort), context.temp_allocator)
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {

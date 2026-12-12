@@ -23,6 +23,8 @@ import "core:time"
 
 when ODIN_OS == .Darwin {
 	foreign import cua_shims "../build/cua_shims.a"
+} else when ODIN_OS == .Linux {
+	foreign import cua_shims "system:c"
 } else {
 	foreign import cua_shims "../build/cua_shims.a"
 }
@@ -129,6 +131,7 @@ foreign cua_shims {
 	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
 	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_set_value_verified  :: proc(pid: i32, window_id: u32, native_id: u64, value: cstring, clear_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_select              :: proc(pid: i32, window_id: u32, native_id: u64, option: cstring, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_insert_text         :: proc(pid: i32, window_id: u32, native_id: u64, text: cstring, mode: i32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
@@ -728,6 +731,7 @@ registry_exec_action :: proc(
 	trect: Rect
 	mkind := Motion_Kind.Move
 	mlabel := ""
+	resolved_act := act
 
 	switch a in act {
 	case Act_Click:
@@ -776,15 +780,13 @@ registry_exec_action :: proc(
 		}
 	case Act_Select:
 		mkind = .Click
-		if a.ref > 0 {
-			if n, nok := snapshot_find_ref(snap, a.ref); nok {
-				target_node = n
-				tx, ty = rect_center(n.bounds)
-				trect = n.bounds
-				mlabel = n.label
-			} else {
-				return false, fmt.tprintf("unknown ref @%d", a.ref)
-			}
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = n.label
 		}
 	case Act_Scroll:
 		mkind = .Scroll
@@ -811,7 +813,21 @@ registry_exec_action :: proc(
 		tx, ty = a.x1, a.y1
 	case Act_Drag:
 		mkind = .Drag
-		tx, ty = a.x1, a.y1
+		da := a
+		if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
+			n0, e0 := resolve_target_node(snap, da.from_ref, da.from_role, da.from_name, 0)
+			if len(e0) > 0 do return false, e0
+			da.x0, da.y0 = rect_center(n0.bounds)
+		}
+		if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
+			n1, e1 := resolve_target_node(snap, da.to_ref, da.to_role, da.to_name, 0)
+			if len(e1) > 0 do return false, e1
+			da.x1, da.y1 = rect_center(n1.bounds)
+			trect = n1.bounds
+			mlabel = n1.label
+		}
+		tx, ty = da.x1, da.y1
+		resolved_act = da
 	case Act_Key, Act_Menu:
 		mkind = .Move
 	case Act_Wait_Idle:
@@ -843,17 +859,17 @@ registry_exec_action :: proc(
 
 	switch info.kind {
 	case .Mock_Surface:
-		return mock_exec_action(reg, sess.surface_id, act, target_node)
+		return mock_exec_action(reg, sess.surface_id, resolved_act, target_node)
 
 	case .Browser_Tab:
 		trace_delivery("cdp")
-		return cdp_exec_action(info.ws_url, &ev, act, target_node)
+		return cdp_exec_action(info.ws_url, &ev, resolved_act, target_node)
 
 	case .Desktop_Window, .Iphone_Mirror:
 		before := focus_frontmost()
 		watch := cua_hal_focus_watch_begin(before, info.pid)
 		pid_guard := coord_pid_lock(info.pid)
-		ok_d, err_d, method, verified := desktop_exec_action(info, act, target_node, tx, ty)
+		ok_d, err_d, method, verified := desktop_exec_action(info, resolved_act, target_node, tx, ty)
 		coord_pid_unlock(pid_guard)
 
 		if len(method) > 0 do trace_delivery(method)
@@ -997,10 +1013,12 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 
 	case Act_Select:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
-			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			rc := cua_hal_ax_select(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), &mbuf[0], i32(len(mbuf)))
 			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
 				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
 			}
+			if rc == CUA_ACT_STALE_REF do return false, "stale_ref: select control changed; observe again", "stale_ref", false
+			if rc == CUA_ACT_POLICY_REFUSED do return false, "refused: security/system prompt is protected", "security_prompt_refused", false
 		}
 		return false, "select failed on desktop control", "", false
 
