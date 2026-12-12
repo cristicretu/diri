@@ -559,6 +559,110 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	txt, bad = call("t-agent-1", "", "call_tool", `{"server":"nope","name":"x"}`)
 	testing.expect(t, bad && strings.contains(txt, "No server named nope"), txt)
 
+	// Agents changing the list with Diri's own tools (mcpx_ask.odin): every change waits for the
+	// person's Allow or Deny in the window; with no window, nothing changes.
+	{
+		sv: [2]posix.FD
+		testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK)
+		agent, mcp_end := i32(sv[0]), i32(sv[1])
+		defer posix.close(sv[0])
+		defer posix.close(sv[1])
+		rx: [dynamic]u8
+		defer delete(rx)
+		result := proc(fd: i32, rx: ^[dynamic]u8) -> (text: string, is_error: bool) {
+			line, ok := mcp_uds_read_line(fd, rx, 3000)
+			if !ok do return "(no answer)", true
+			v, _ := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+			o, _ := v.(json.Object)
+			return json_obj_str(o, "text"), json_obj_bool(o, "error")
+		}
+		tool := proc(d: ^Daemon, fd: i32, line: string) {
+			v, _ := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+			mcpx_tool_op(d, fd, v.(json.Object))
+		}
+		answer := proc(d: ^Daemon, allow: bool) {
+			id := g_mcpx_asks[0].id
+			v, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"id":"%s","allow":%v}}`, id, allow), allocator = context.temp_allocator)
+			mcpx_answer_op(d, -1, v.(json.Object))
+		}
+		count := len(g_mcpx.cfg.servers)
+
+		g_mcpx_ask_test_app = false // no window
+		tool(&d, mcp_end, `{"action":"add","preset":"slack","name":"Slack — Team C"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "window isn't open"), txt)
+		testing.expect_value(t, len(g_mcpx_asks), 0)
+
+		g_mcpx_ask_test_app = true
+		defer g_mcpx_ask_test_app = false
+		tool(&d, mcp_end, `{"action":"add","preset":"slack","name":"Slack — Team C"}`)
+		testing.expect_value(t, len(g_mcpx_asks), 1)
+		ev := mcpx_asks_event()
+		testing.expect(t, strings.contains(ev, `"kind":"add","name":"Slack — Team C"`) && strings.contains(ev, `"target":"https://mcp.slack.com/mcp"`), ev)
+		answer(&d, false)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "declined") && strings.contains(txt, "Slack — Team C"), txt)
+		testing.expect_value(t, len(g_mcpx.cfg.servers), count)
+
+		// A local server: the prompt carries the whole command line.
+		tool(&d, mcp_end, fmt.tprintf(`{{"action":"add","name":"Notes","command":"python3","args":["%s","--mode","stdio"]}}`, script))
+		testing.expect(t, g_mcpx_asks[0].local && strings.contains(g_mcpx_asks[0].target, "--mode stdio") && strings.has_prefix(g_mcpx_asks[0].target, "python3 "), g_mcpx_asks[0].target)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Added Notes as notes") && strings.contains(txt, "find_tools"), txt) // compact is on: running agents see it now
+		txt, bad = call("t-agent-1", "", "call_tool", `{"server":"notes","name":"echo","arguments":{"message":"new"}}`)
+		testing.expect(t, !bad && txt == "echo: new", txt)
+
+		// Rename and turn off, each asked; one change per call.
+		tool(&d, mcp_end, `{"action":"update","server":"Notes","name":"Notes 2","enabled":false}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "one at a time"), txt)
+		tool(&d, mcp_end, `{"action":"update","server":"notes","name":"Team notes"}`)
+		testing.expect_value(t, g_mcpx_asks[0].kind, "rename")
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "team-notes"), txt)
+		tool(&d, mcp_end, `{"action":"update","server":"team-notes","enabled":false}`)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Turned off Team notes"), txt)
+
+		// The agent gave up waiting: its question goes away.
+		tool(&d, mcp_end, `{"action":"remove","server":"team-notes"}`)
+		testing.expect_value(t, len(g_mcpx_asks), 1)
+		mcpx_ask_client_gone(&d, mcp_end)
+		testing.expect_value(t, len(g_mcpx_asks), 0)
+		tool(&d, mcp_end, `{"action":"remove","server":"team-notes"}`)
+		answer(&d, true)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && txt == "Removed Team notes.", txt)
+		testing.expect_value(t, len(g_mcpx.cfg.servers), count)
+
+		// Sign-in needs no question: the page opens in the browser through the app.
+		op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, slug_id("slack-team-a")))
+		tool(&d, mcp_end, `{"action":"sign_in","server":"Slack — Team A"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, !bad && strings.contains(txt, "Opening the sign-in page"), txt)
+		url := ""
+		for _ in 0 ..< 200 {
+			sync.mutex_lock(&g_mcpx.mu)
+			url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+			sync.mutex_unlock(&g_mcpx.mu)
+			if len(url) > 0 do break
+			time.sleep(50 * time.Millisecond)
+		}
+		testing.expect(t, strings.contains(url, "code_challenge"), url)
+		tool(&d, mcp_end, `{"action":"sign_in","server":"plain"}`)
+		txt, bad = result(agent, &rx)
+		testing.expect(t, bad && strings.contains(txt, "doesn't sign in"), txt)
+
+		// What an agent reads: states in words, no secrets, no arguments.
+		listed := mcpx_tool_list_text(mcpx_state_event(), context.temp_allocator)
+		testing.expect(t, strings.contains(listed, `"id":"slack-team-a","status":"needs sign-in"`) && strings.contains(listed, `"id":"slack-team-b","status":"connected"`), listed)
+		testing.expect(t, strings.contains(listed, `"id":"plain","status":"connected"`), listed)
+		testing.expect(t, strings.contains(listed, `"command":"python3"`) && !strings.contains(listed, "--mode") && !strings.contains(listed, "local-1"), listed)
+	}
+
 	// Signed out, turned off, removed.
 	op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, slug_id("slack-team-b")))
 	txt, bad = call("t-agent-1", "slack-team-b", "whoami")
@@ -570,4 +674,33 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	status, _ = mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	testing.expect_value(t, status, 404)
 	_ = os.remove_all(dir)
+}
+
+@(test)
+test_mcpx_ask_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, mcpx_command_line("npx", {"-y", "@acme/docs mcp", `a"b`}), `npx -y "@acme/docs mcp" "a\"b"`)
+	a := Mcpx_Ask_Item{kind = "rename", name = "Linear", to = "Linear (work)"}
+	testing.expect_value(t, mcpx_ask_title(.EN, &a), `Rename "Linear" to "Linear (work)"?`)
+	for loc in Locale do for s in MCPX_ASK_STRINGS[loc] do testing.expect(t, len(s) > 0)
+	ev := `{"ev":"mcpx","compact":false,"servers":[` +
+		`{"name":"Slack — Team B","slug":"slack-team-b","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":false,"status":"idle","tools":0,"error":""},` +
+		`{"name":"Files","slug":"files","command":"npx","args":["-y","files","--token","sekrit"],"enabled":true,"auth":"none","status":"idle","tools":0},` +
+		`{"name":"Sentry","slug":"sentry","url":"https://mcp.sentry.dev/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"failed","tools":0,"error":"Couldn't reach mcp.sentry.dev."},` +
+		`{"name":"Linear","slug":"linear","url":"https://mcp.linear.app/mcp","enabled":false,"auth":"oauth","signed_in":true,"status":"idle","tools":0}]}`
+	out := mcpx_tool_list_text(ev, context.temp_allocator)
+	v, err := json.parse(transmute([]u8)out, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, out)
+	servers := v.(json.Object)["servers"].(json.Array)
+	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
+	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
+	testing.expect(t, !strings.contains(out, "sekrit"), out)
+	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry"]`), out)
+	// The tool catalog is valid JSON with the three new tools.
+	cat := mcp_build_tools_list_json(context.temp_allocator)
+	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
+	testing.expect(t, cerr == .None)
+	n := 0
+	for x in cv.(json.Object)["tools"].(json.Array) do if mcpx_is_tool(json_obj_str(x.(json.Object), "name")) do n += 1
+	testing.expect_value(t, n, 3)
 }

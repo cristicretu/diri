@@ -487,7 +487,6 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 	return true
 }
 
-@(private = "file")
 mcp_uds_read_line :: proc(fd: i32, rx_buf: ^[dynamic]u8, timeout_ms: i32, allocator := context.temp_allocator) -> (line: string, ok: bool) {
 	elapsed: i32 = 0
 	tmp: [4096]u8
@@ -2118,6 +2117,8 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_events_replay(srv, args, allocator)
 	case "diri_events_reply":
 		return mcp_tool_events_reply(srv, args, allocator)
+	case "diri_mcp_servers_list", "diri_mcp_server_add", "diri_mcp_server_change": // mcpx_ask.odin
+		return mcpx_tool_call(srv, tool_name, args, allocator)
 	case "diri_schedule_agent", "schedule_agent": // schedules_mcp.odin
 		return mcp_tool_schedule_agent(srv, args, allocator)
 	case "diri_list_schedules", "list_schedules":
@@ -2229,6 +2230,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_notes_replace","description":"Replace a note's whole content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string","description":"New title."}},"required":["note_id","markdown"]}},` +
 		`{"name":"diri_events_log","description":"Recent events and what happened to each: dispatched, debounced, throttled, filtered_when, bad_signature, rate_limited, no_route.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
 		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
+		MCPX_TOOLS_JSON + `,` +
 		`{"name":"diri_events_reply","description":"Reply outside Diri: a Slack message, a GitHub or Linear comment, or a webhook POST. Waits for the user's OK when the session handles an untrusted event.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source that holds the credentials."},"target_label":{"type":"string","description":"Where it goes, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: the calling session."}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin

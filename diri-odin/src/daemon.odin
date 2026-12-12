@@ -1760,7 +1760,12 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		cmd_daemon_get(d, client_fd, obj)
 
 	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import": // mcpx_service.odin
-		_ = mcpx_daemon_handle_op(d, client_fd, op, obj)
+		// Changes come from the app; agents ask through mcpx_tool, which the person approves.
+		if op == "mcpx_get" || mcpx_client_is_app(d, client_fd) do _ = mcpx_daemon_handle_op(d, client_fd, op, obj)
+	case "mcpx_tool": // mcpx_ask.odin
+		mcpx_tool_op(d, client_fd, obj)
+	case "mcpx_answer":
+		mcpx_answer_op(d, client_fd, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
@@ -2749,6 +2754,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			}
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
+				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)

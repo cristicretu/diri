@@ -96,6 +96,49 @@ reads them, to offer the import.
 These apply to TUIs and to GUI chats alike. A chat's Codex app-server gets the token through
 `/usr/bin/env`.
 
+## Agents managing the list
+
+Diri's own MCP server, the one every agent already gets, has three tools in `src/mcpx_ask.odin`.
+They let an agent act on "connect to Slack". They are kept short because the whole Diri tool list
+has a token budget (`test_mcp_prefix_is_stable_and_small`), and these three bring it to the
+limit.
+
+| Tool | What it does |
+| --- | --- |
+| `diri_mcp_servers_list` | Lists servers with name, id, status in words, tool count, URL or command name, and the presets. Read-only, no prompt |
+| `diri_mcp_server_add` | Adds a server from a preset, a URL or a local command. Use a name for a second workspace, e.g. "Slack — Team B" |
+| `diri_mcp_server_change` | `sign_in` opens the provider's page in the browser through the app, and `wait_s` waits until it is done. `rename`, `on`, `off` and `remove` each make one change |
+
+How changes are approved:
+
+- Every action except listing and `sign_in` waits for the person. The window shows one Allow / Deny dialog that names
+  the exact change and the session that asked.
+  - For a local server the dialog shows the full command line, because it runs code.
+  - Esc denies. Return does nothing, so text being typed can't approve the change.
+  - Clicks in the first 400 ms after the dialog appears are ignored.
+- If Diri's window isn't open, the tool says so and nothing changes.
+- If the agent stops waiting, its question is withdrawn.
+- After an add with a browser sign-in, the sign-in page opens by itself.
+
+What agents never see:
+
+- The tools never return a token, a header value or an environment value.
+- The list leaves out command arguments, because they may hold keys.
+
+Daemon side:
+
+- The ops are `mcpx_tool` (from the MCP process) and `mcpx_answer` (from the app).
+- The direct `mcpx_upsert`, `mcpx_delete` and similar ops are accepted only from a client that
+  said `hello`, which is the app. An agent with the socket can't skip the question with the
+  ordinary ops. Agents run as the same user, so this raises the bar but is not a hard boundary.
+
+Who sees a new server:
+
+- In compact mode, running agents see it at once through `find_tools` and `call_tool`.
+- Otherwise new agents get it at launch, and the tool result says that running agents need a
+  restart. Agents hold one URL per server, so a new server is a new endpoint. A
+  `tools/list_changed` on an endpoint they already hold would not add it.
+
 ## Compact mode
 
 "Search tools instead of listing them" replaces every server with one entry, `diri-tools`, which

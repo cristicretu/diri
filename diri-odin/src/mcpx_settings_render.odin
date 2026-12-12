@@ -10,6 +10,7 @@ package diri
 //   mcp-other.png      the "Other…" form, filled in
 //   mcp-row-menu.png   a row's ⋯ menu
 //   mcp-list-light.png, mcp-list-es.png, mcp-list-zh.png
+//   mcp-ask-add.png, mcp-ask-local.png, mcp-ask-local-light.png  an agent's change waiting for Allow / Deny
 
 import "core:encoding/json"
 import "core:fmt"
@@ -183,6 +184,26 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 		mr_settle()
 		mr_shot(fmt.tprintf("mcp-list-%v", l))
 	}
+	// An agent asking to change the list (mcpx_ask.odin), over the main window.
+	g_app.locale = .EN
+	for _ in 0 ..< 3 do mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
+	mr_settle()
+	ask :: proc(line: string) {
+		v, _ := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+		mcpx_ask_client_apply(v.(json.Object))
+	}
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a1","kind":"add","name":"Slack — Team B","to":"","target":"https://mcp.slack.com/mcp","local":false,"from":"Triage the support inbox"}]}`)
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-ask-add")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a2","kind":"add","name":"docs-mcp","to":"","target":"npx -y @acme/docs-mcp --root /Users/me/work/acme-docs","local":true,"from":"Write the release notes"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-local")
+	g_app.dark_mode = false
+	mr_settle()
+	mr_shot("mcp-ask-local-light")
+	g_app.dark_mode = true
+	ask(`{"ev":"mcpx_ask","asks":[]}`)
 	fmt.printf("rendered into %s\n", out)
 	return 0
 }
