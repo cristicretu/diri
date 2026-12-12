@@ -37,7 +37,7 @@ daemon_rest_tick :: proc(d: ^Daemon, now: time.Tick) -> bool {
 		r.seen_client, r.alone = true, false
 		return false
 	}
-	is_scratch := len(d.sock_path) > 0 && !dlife_is_owner_path(d.sock_path) && !dlife_homed() && os.get_env("DIRI_DAEMON_NO_IDLE_EXIT", context.temp_allocator) != "1"
+	is_scratch := len(d.sock_path) > 0 && !dlife_is_home_daemon(d.sock_path) && !dlife_homed() && os.get_env("DIRI_DAEMON_NO_IDLE_EXIT", context.temp_allocator) != "1"
 	if (!r.seen_client && !is_scratch) || daemon_rest_busy(d) {
 		r.alone = false
 		return false

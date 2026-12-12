@@ -2558,7 +2558,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		remote_chat_shutdown()
 	}
 
-	is_owner_daemon := dlife_is_owner_path(sock_path)
+	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
 	if len(state_path) > 0 {
 		store_state_load(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
