@@ -592,11 +592,11 @@ AB_SNAPSHOT_JS :: `(() => {
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
   if (document.body) {
-    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]');
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]');
     for (const dlg of dlgs) {
       if (!seen.has(dlg) && shown(dlg)) {
         const r = dlg.getBoundingClientRect();
-        if (r.width >= 120 && r.height >= 60) walk(dlg);
+        if (r.width >= 80 && r.height >= 28) walk(dlg);
       }
     }
     walk(document.body);
@@ -1465,7 +1465,28 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
 			}
 		} else {
-			if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
+			is_chat := false
+			if strings.contains(a.text, "\n") {
+				if a.submit {
+					is_chat = true
+				} else {
+					cv, _ := ab_eval(t, `(() => { const e = document.activeElement; if (!e) return ''; if (e.getAttribute && e.getAttribute('enterkeyhint') === 'send') return 'yes'; const s = ((e.getAttribute && e.getAttribute('aria-label')) || '') + ' ' + ((e.getAttribute && e.getAttribute('placeholder')) || '') + ' ' + ((e.getAttribute && e.getAttribute('data-qa')) || '') + ' ' + (e.id || '') + ' ' + (e.className || ''); if (/\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test(s) && !/message body/i.test((e.getAttribute && e.getAttribute('aria-label')) || '')) return 'yes'; return ''; })()`)
+					is_chat = (cv == "yes")
+				}
+			}
+			if is_chat && strings.contains(a.text, "\n") {
+				lines := strings.split(a.text, "\n", context.temp_allocator)
+				for ln, idx in lines {
+					if len(ln) > 0 {
+						if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(ln))); !ok do return "fill failed"
+					}
+					if idx + 1 < len(lines) {
+						if perr := ab_press(t, "Enter", 1); len(perr) > 0 do return perr
+					}
+				}
+			} else {
+				if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
+			}
 		}
 		if a.submit do return ab_press(t, "Enter", 0)
 		return ""
@@ -1529,13 +1550,33 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Hover:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
+		hx, hy: f64 = f64(a.x) * 1280, f64(a.y) * 900
+		target_js := "null"
 		if has_ref {
 			x, y, lerr := ab_locate(t, ref, .Move)
 			if len(lerr) > 0 do return lerr
-			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y))
-			return ""
+			hx, hy = x, y
+			target_js = ab_ref_js(ref)
+		} else if has_sem {
+			// Match interactive control first; fall back to tightest visible message/content block by text!
+			sem_js := ab_semantic_js(a.role, a.name, 0, true)
+			block_js := fmt.tprintf(
+				`(() => {{ const s = %s; if (s) return s; const nl = %s; if (!nl) return null; const clean = (v) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e) return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}}); }} catch {{}} }} const rc = e.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; }}; let best = null, ba = Infinity; for (const el of document.querySelectorAll('[role="listitem"],article,li,[data-message-id],[data-qa*="message"],[class*="message" i],tr,p,div')) {{ if (!shown(el)) continue; const tx = clean(el.innerText || el.textContent); if (!tx || !tx.includes(nl)) continue; const rc = el.getBoundingClientRect(); if (rc.width < 12 || rc.height < 10) continue; const sc = el.matches('[role="listitem"],article,li,[data-message-id],[data-qa*="message"]') ? rc.width * rc.height * 0.25 : rc.width * rc.height; if (sc < ba) {{ ba = sc; best = el; }} }} return best; }})()`,
+				sem_js, ab_json_quote(strings.to_lower(strings.trim_space(a.name), context.temp_allocator)),
+			)
+			lbl := fmt.tprintf("%s %q", a.role, a.name)
+			x, y, lerr := ab_locate_expr(t, block_js, lbl, .Move)
+			if len(lerr) > 0 do return lerr
+			hx, hy = x, y
+			target_js = block_js
 		}
-		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, f64(a.x) * 1280, f64(a.y) * 900))
+		_, _ = ab_call(t, "Emulation.setFocusEmulationEnabled", `{"enabled":true}`)
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, hx, hy))
+		_, _ = ab_eval(t, fmt.tprintf(
+			`(() => {{ const t = %s || document.elementFromPoint(%.1f, %.1f) || document.body; const pt = {{bubbles:true,cancelable:true,composed:true,clientX:%.1f,clientY:%.1f,view:window}}; for (const [ev, C] of [['pointerover', PointerEvent], ['mouseover', MouseEvent], ['pointerenter', PointerEvent], ['mouseenter', MouseEvent], ['pointermove', PointerEvent], ['mousemove', MouseEvent]]) {{ try {{ t.dispatchEvent(new C(ev, pt)); }} catch {{}} }} return ''; }})()`,
+			target_js, hx, hy, hx, hy,
+		))
 		return ""
 
 	case Act_Clear:

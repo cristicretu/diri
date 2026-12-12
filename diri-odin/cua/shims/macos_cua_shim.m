@@ -17,8 +17,10 @@
 #include "cua_shims.h"
 #include <ctype.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // ── Declarations from macos_cua_skylight.m ───────────────────────────────────
@@ -2513,6 +2515,19 @@ bool cua_hal_post_text_ex(
 
         // Fast batched Unicode path (<= 16 UTF-16 units per CGEvent; Apple cap is 20).
         // Real Return (36) / Tab (48) keycodes for \n, \r, \t (Chrome/LibreOffice ignore Unicode \n).
+        // For Enter-to-send chat apps (Messages, Slack, Discord, WhatsApp, Telegram), use
+        // Option+Return (Messages) or Shift+Return so \n inserts a soft newline instead of sending!
+        uint32_t nl_mods = 0;
+        NSRunningApplication *ra_txt = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid_txt = ra_txt.bundleIdentifier ?: @"";
+        if ([bid_txt isEqualToString:@"com.apple.MobileSMS"]) {
+            nl_mods = 4; // Option+Return in Apple Messages
+        } else if ([bid_txt isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+                   [bid_txt isEqualToString:@"com.hnc.Discord"] ||
+                   [bid_txt isEqualToString:@"net.whatsapp.WhatsApp"] ||
+                   [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
+            nl_mods = 1; // Shift+Return in Slack / Discord / WhatsApp / Telegram
+        }
         UniChar chunk[16];
         NSUInteger chunk_n = 0;
 
@@ -2520,7 +2535,7 @@ bool cua_hal_post_text_ex(
             UniChar ch = [s characterAtIndex:i];
             if (ch == '\n' || ch == '\r' || ch == '\t') {
                 flush_unicode_chunk(pid, chunk, &chunk_n);
-                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, 0);
+                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
                 continue;
             }
             chunk[chunk_n++] = ch;
@@ -2647,6 +2662,19 @@ bool cua_hal_clipboard_write(const char *utf8_text) {
     }
 }
 
+static int cua_clipboard_lock_acquire(void) {
+    int fd = open("/tmp/diri-cua-clipboard.lock", O_CREAT | O_RDWR, 0600);
+    if (fd >= 0) (void)flock(fd, LOCK_EX);
+    return fd;
+}
+
+static void cua_clipboard_lock_release(int fd) {
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
 bool cua_hal_paste_files(
     int32_t pid,
     uint32_t window_id,
@@ -2655,6 +2683,7 @@ bool cua_hal_paste_files(
     bool physical_keycode_only
 ) {
     if (pid <= 0 || !paths || count <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    int lock_fd = cua_clipboard_lock_acquire();
     @autoreleasepool {
         NSMutableArray<NSPasteboardItem *> *pb_items = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
         for (int32_t i = 0; i < count; i++) {
@@ -2676,10 +2705,10 @@ bool cua_hal_paste_files(
             }
             [pb_items addObject:item];
         }
-        if (pb_items.count == 0) return false;
+        if (pb_items.count == 0) { cua_clipboard_lock_release(lock_fd); return false; }
 
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        if (!pb) return false;
+        if (!pb) { cua_clipboard_lock_release(lock_fd); return false; }
 
         // Snapshot the user's current pasteboard items so pasting attachments never clobbers their clipboard.
         NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = [NSMutableArray array];
@@ -2694,7 +2723,7 @@ bool cua_hal_paste_files(
 
         [pb clearContents];
         BOOL wrote = [pb writeObjects:pb_items];
-        if (!wrote) return false;
+        if (!wrote) { cua_clipboard_lock_release(lock_fd); return false; }
 
         // Prefer AXMenuBar "Edit > Paste" (reliably dispatches paste: to background WebKit/AppKit
         // first responders like Apple Mail with zero focus steal); fall back to Cmd+V if absent.
@@ -2719,6 +2748,7 @@ bool cua_hal_paste_files(
             }
             [pb writeObjects:restored];
         }
+        cua_clipboard_lock_release(lock_fd);
         return ok;
     }
 }
@@ -2730,11 +2760,12 @@ bool cua_hal_paste_text(
     bool physical_keycode_only
 ) {
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    int lock_fd = cua_clipboard_lock_acquire();
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8_text];
-        if (!s) return false;
+        if (!s) { cua_clipboard_lock_release(lock_fd); return false; }
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        if (!pb) return false;
+        if (!pb) { cua_clipboard_lock_release(lock_fd); return false; }
 
         NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = [NSMutableArray array];
         for (NSPasteboardItem *item in pb.pasteboardItems) {
@@ -2748,7 +2779,7 @@ bool cua_hal_paste_text(
 
         [pb clearContents];
         BOOL wrote = [pb setString:s forType:NSPasteboardTypeString];
-        if (!wrote) return false;
+        if (!wrote) { cua_clipboard_lock_release(lock_fd); return false; }
 
         char menu_err[64] = {0};
         int32_t mrc = cua_hal_ax_invoke_menu(pid, "Edit > Paste", menu_err, sizeof(menu_err));
@@ -2770,6 +2801,7 @@ bool cua_hal_paste_text(
             }
             [pb writeObjects:restored];
         }
+        cua_clipboard_lock_release(lock_fd);
         return ok;
     }
 }
