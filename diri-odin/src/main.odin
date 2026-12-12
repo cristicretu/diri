@@ -3553,6 +3553,7 @@ draw_sidebar_contents :: proc(
 			}
 		}
 
+		ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Settled count
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -3836,6 +3837,7 @@ app_frame :: proc "c" (
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	ca_marks_frame_begin() // ca_marks.odin
+	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	chrome_frame_begin() // window_chrome.odin
@@ -6349,7 +6351,7 @@ app_frame :: proc "c" (
 				if active_sg.rows[ri].kind == .Split {
 					hov_split = active_sg.rows[ri].split_idx
 					hov_split_r = active_sg.rows[ri].r
-				} else {
+				} else if !(active_sg.rows[ri].kind == .Agent && ad_dissolving(active_sg.rows[ri].agent_idx)) { // archive_dissolve.odin
 					sb_hit_r = active_sg.rows[ri].r
 					sb_hit = true
 				}
@@ -7792,6 +7794,7 @@ app_frame :: proc "c" (
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
+	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -8302,6 +8305,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
 			os.exit(wave_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-archive-dissolve" && i + 1 < len(os.args) { // archive_dissolve_render.odin
+			os.exit(archive_dissolve_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
