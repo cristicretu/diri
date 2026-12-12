@@ -22,6 +22,7 @@ PICKER_RAIL_ROW :: 34.0
 PICKER_HEADER_H :: 24.0
 PICKER_AGENTS_W :: 152.0 // agents' names are short; their models get the rest
 PICKER_SUB_ROWS :: 10    // shown at once, at most
+PICKER_TOGGLE_GAP :: 9.0 // hairline above Claude's Code Mode row, under its reasoning levels
 
 // The models of the highlighted agent.
 Picker_Sub :: struct {
@@ -76,13 +77,19 @@ model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	for m in cat do per[m.provider] += 1
 	for p in Agent_Provider do most_rows = max(most_rows, per[p])
 	most_eff := 0
+	toggle := false // Claude's Code Mode row (code_mode.odin)
 	if efforts do for m in cat {
 		opts: [16]Effort_Level
-		most_eff = max(most_eff, effort_options(m, &opts))
+		n := effort_options(m, &opts)
+		if m.provider == .Claude {
+			n = max(n, 1) + 1 // "Not adjustable" still takes a row
+			toggle = true
+		}
+		most_eff = max(most_eff, n)
 	}
 	rails := 0
 	for p in Agent_Provider do if picker_rail_shown(cat, p) do rails += 1
-	body := max(f32(most_rows) * PICKER_ROW, most_eff > 0 ? PICKER_HEADER_H + f32(most_eff) * PICKER_ROW : 0, f32(rails) * PICKER_RAIL_ROW, subs > 0 ? PICKER_HEADER_H + f32(subs) * PICKER_ROW : 0)
+	body := max(f32(most_rows) * PICKER_ROW, most_eff > 0 ? PICKER_HEADER_H + f32(most_eff) * PICKER_ROW + (toggle ? PICKER_TOGGLE_GAP : 0) : 0, f32(rails) * PICKER_RAIL_ROW, subs > 0 ? PICKER_HEADER_H + f32(subs) * PICKER_ROW : 0)
 	return w, body + PICKER_PAD * 2
 }
 
@@ -158,6 +165,20 @@ model_picker_effort_hit :: proc(popup: Rect, cat: []Model_Spec, roving: int, x, 
 		if rect_contains(picker_effort_rect(popup, k), x, y) do return roving, opts[k], true
 	}
 	return -1, .Default, false
+}
+
+// Claude's Code Mode row, under its reasoning levels; zero when the highlighted model isn't Claude's.
+model_picker_code_mode_rect :: proc(popup: Rect, cat: []Model_Spec, roving: int) -> Rect {
+	if roving < 0 || roving >= len(cat) || cat[roving].provider != .Claude || popup.w <= PICKER_RAIL_W + PICKER_MODELS_W do return {}
+	opts: [16]Effort_Level
+	r := picker_effort_rect(popup, max(effort_options(cat[roving], &opts), 1))
+	r.y += PICKER_TOGGLE_GAP
+	return r
+}
+
+model_picker_code_mode_hit :: proc(popup: Rect, cat: []Model_Spec, roving: int, x, y: f32) -> bool {
+	r := model_picker_code_mode_rect(popup, cat, roving)
+	return r.w > 0 && rect_contains(r, x, y)
 }
 
 // ── An agent's own models ────────────────────────────────────────────────────
@@ -402,15 +423,31 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, roving
 	if n == 0 {
 		r := picker_effort_rect(popup, 0)
 		draw_text_ellipsized(dl, "Not adjustable", r.x + 10, r, r.w - 12, pt - 1.0, th.text_muted, .Regular)
-		return
+	} else {
+		cur := effort_clamp(spec, effort_selected(spec.provider))
+		if cur == .Default do cur = spec.default_effort
+		for k in 0 ..< n {
+			ir := picker_effort_rect(popup, k)
+			hov := rect_contains(ir, mx, my)
+			if hov do draw_rect(dl, ir, th.hover_fill, 8.0)
+			draw_text_ellipsized(dl, effort_label(opts[k]), ir.x + 10, ir, max(0, ir.w - 30), pt, (hov || opts[k] == cur) ? th.text : th.text_secondary, .Regular)
+			if opts[k] == cur do draw_check_icon(dl, ir.x + ir.w - 13.0, ir.y + ir.h * 0.5, th.text_secondary)
+		}
 	}
-	cur := effort_clamp(spec, effort_selected(spec.provider))
-	if cur == .Default do cur = spec.default_effort
-	for k in 0 ..< n {
-		ir := picker_effort_rect(popup, k)
-		hov := rect_contains(ir, mx, my)
-		if hov do draw_rect(dl, ir, th.hover_fill, 8.0)
-		draw_text_ellipsized(dl, effort_label(opts[k]), ir.x + 10, ir, max(0, ir.w - 30), pt, (hov || opts[k] == cur) ? th.text : th.text_secondary, .Regular)
-		if opts[k] == cur do draw_check_icon(dl, ir.x + ir.w - 13.0, ir.y + ir.h * 0.5, th.text_secondary)
-	}
+	draw_picker_code_mode(dl, popup, cat, roving, mx, my, th, pt)
+}
+
+// A setting of the chat, not of the model: it stays with the chat whichever Claude model runs it.
+@(private = "file")
+draw_picker_code_mode :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, roving: int, mx, my: f32, th: ^Theme, pt: f32) {
+	r := model_picker_code_mode_rect(popup, cat, roving)
+	if r.w <= 0 do return
+	draw_rect(dl, Rect{r.x + 10, r.y - PICKER_TOGGLE_GAP * 0.5 - 0.5, r.w - 20, 1}, th.border)
+	on, locked := code_mode_current(&g_app)
+	hov := rect_contains(r, mx, my)
+	if hov && !locked do draw_rect(dl, r, th.hover_fill, 8.0)
+	col := locked ? th.text_muted : (hov || on) ? th.text : th.text_secondary
+	draw_text_ellipsized(dl, "Code Mode", r.x + 10, r, max(0, r.w - 30), pt, col, .Regular)
+	if on do draw_check_icon(dl, r.x + r.w - 13.0, r.y + r.h * 0.5, locked ? th.text_muted : th.text_secondary)
+	tip(r, locked ? "Set when the chat starts" : "Claude runs its tools from code, several at a time")
 }

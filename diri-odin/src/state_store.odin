@@ -239,6 +239,7 @@ Store_Thread :: struct {
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
+	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
@@ -636,6 +637,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
+		code_mode_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -911,6 +913,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
+					code_mode_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
