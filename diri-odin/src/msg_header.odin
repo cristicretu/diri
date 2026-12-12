@@ -67,6 +67,7 @@ reply_head_for :: proc(before: []Store_Message, model, thread_model: string) -> 
 	saw_prompt := false
 	for j := len(before) - 1; j >= 0; j -= 1 {
 		p := &before[j]
+		if reply_bare_steered(p) do continue // not drawn, so it can't head the next reply
 		if p.from_user {
 			saw_prompt = true
 			continue
@@ -400,12 +401,17 @@ chat_reply_pre_h :: proc(m: ^Store_Message, k: Reply_Head, steps_drawn: bool) ->
 }
 
 // What the daemon leaves in a reply the person steered away from before it said anything
-// (daemon.odin, live_turns.odin). It stays in the store as a marker and is never shown.
+// (daemon.odin, live_turns.odin, group_chat.odin). It stays in the store as a marker and is never shown.
 STEERED_TEXT :: "(Steered)"
 
-// A steered-away reply with nothing else to show (no work, answers or tagged agents) is not drawn.
+// A steered-away reply, or tagged agent's block, with nothing else in it: no work or answers.
+reply_bare_steered :: proc(m: ^Store_Message) -> bool {
+	if m.from_user || m.text != STEERED_TEXT do return false
+	return len(m.steps) == 0 && len(m.asked) == 0 && !m.mention.pending && !m.mention.failed
+}
+
+// Such a reply is not drawn, unless it is live or has subagents under it.
 reply_steered_away :: proc(m: ^Store_Message, live: bool, thread_id: string, mi: int) -> bool {
-	if m.from_user || live || m.text != STEERED_TEXT do return false
-	if len(m.steps) > 0 || len(m.asked) > 0 || m.mention.pending || m.mention.is_cross_agent || group_is_block(m) do return false
+	if live || !reply_bare_steered(m) do return false
 	return len(subagents_parent_steps(m, thread_id, mi)) == 0
 }

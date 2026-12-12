@@ -541,4 +541,18 @@ test_steered_away_reply_is_hidden :: proc(t: ^testing.T) {
 	testing.expect(t, !reply_steered_away(&m, false, "t-steer", 1), "work done before the steer stays visible")
 	w := Store_Message{text = "Half an answer"}
 	testing.expect(t, !reply_steered_away(&w, false, "t-steer", 1), "words written before the steer stay visible")
+
+	// A tagged agent's block, replaced by a second tag before it said anything.
+	b := Store_Message{text = STEERED_TEXT, mention = {is_cross_agent = true, child_thread_id = "t-child"}}
+	testing.expect(t, reply_steered_away(&b, false, "t-steer", 1), "a replaced block with nothing in it is not drawn")
+	b.mention.pending = true
+	testing.expect(t, !reply_steered_away(&b, false, "t-steer", 1), "a block still typing is drawn")
+
+	// The hidden reply doesn't head the next one: after it, the same agent starts fresh.
+	msgs := [?]Store_Message{
+		{from_user = true, text = "do X"},
+		{text = STEERED_TEXT, model_id = "claude-opus-5-5"},
+		{text = "done", model_id = "codex"},
+	}
+	testing.expect_value(t, reply_head_kind(msgs[:], 2, "claude-opus-5-5"), Reply_Head.First)
 }
