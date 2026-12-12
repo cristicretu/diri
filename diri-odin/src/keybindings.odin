@@ -164,6 +164,8 @@ key_code_char :: proc(k: Key_Code) -> u8 {
 	case .B: return 'b'
 	case .C: return 'c'
 	case .D: return 'd'
+	case .F: return 'f'
+	case .G: return 'g'
 	case .J: return 'j'
 	case .K: return 'k'
 	case .L: return 'l'

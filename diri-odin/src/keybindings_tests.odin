@@ -51,8 +51,8 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 	case .Slash:        return .Settings_Keyboard, false
 	case .Comma:        return .Settings_Open, false
 	}
-	// New with the table: ⌘F is Find in chat (a no-op until that lands; main.odin lets it pass).
-	if m == MOD_CMD && ev.key == .Unknown && ev.text_len >= 1 && ev.text[0] == 'f' do return .Chat_Find, false
+	// Find in chat's own check (chat_find.odin before the table): ⌘F without ⇧.
+	if m == MOD_CMD && ev.key == .F do return .Chat_Find, false
 	return .None, false
 }
 
@@ -164,7 +164,7 @@ test_keys_overrides_add_and_unbind :: proc(t: ^testing.T) {
 		// no key for Go to session 9, nothing at all on ⌘J
 		{"command": "-session.goTo9"},
 		{"key": "cmd+j", "command": null},
-		// Find in chat moves to ⌘E, only in chats
+		// Find moves to ⌘E, only in chats
 		{"key": "cmd+f", "command": "-chat.find"},
 		{"key": "cmd+e", "command": "chat.find", "when": "chatFocus && !dialogOpen"},
 	]`)
@@ -204,7 +204,7 @@ test_keys_conflicts_later_wins :: proc(t: ^testing.T) {
 		testing.expect_value(t, p.line, 2)
 		testing.expect_value(t, p.cmd_a, Key_Cmd.Palette_Open)
 		testing.expect_value(t, p.cmd_b, Key_Cmd.Chat_Find)
-		testing.expect_value(t, keys_problem_text(p, .EN), fmt.tprintf("keybindings.json line 2 gives %s to Find in chat, so Command palette no longer has it.", key_label("⌘K")))
+		testing.expect_value(t, keys_problem_text(p, .EN), fmt.tprintf("keybindings.json line 2 gives %s to Find, so Command palette no longer has it.", key_label("⌘K")))
 		testing.expect_value(t, k.problems[1].line, 4)
 	}
 	testing.expect_value(t, keys_resolve(k, key_ev(.K, MOD_CMD), {}), Key_Cmd.Chat_Find)

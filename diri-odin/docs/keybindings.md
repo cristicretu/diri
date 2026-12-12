@@ -66,7 +66,8 @@ The macOS menu items (File › New Tab, View › Toggle Sidebar…) show the key
 A menu item still sends the key it was made with, marked as coming from the menu; `keys_frame_begin`
 turns that into the command's current key, or runs the command directly when it has none.
 
-## Find in chat
+## Find
 
-`chat.find` (⌘F) is in the table and does nothing yet: the key passes on as before. Find in chat
-replaces the `case .Chat_Find:` body in `app_frame` with its own call and adds `continue`.
+`chat.find` (⌘F) opens the find bar from the late `switch` in `app_frame`. With nothing to search
+(a web page, a note, an open dialog) the key passes on. ⌘G and ⇧⌘G, and the bar's own keys, stay in
+`chat_find_event`.

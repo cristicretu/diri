@@ -4245,7 +4245,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
-		if chat_find_event(&g_app, ev) do continue // chat_find.odin: ⌘F, and the find bar's own keys
+		if chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
 		if sched_event(&g_app, ev) do continue // schedules_ui.odin
@@ -5004,7 +5004,7 @@ app_frame :: proc "c" (
 				history_open(&g_app) // history_palette.odin (its own key is read there first)
 				continue
 			case .Chat_Find:
-				// Find in chat lands separately (odin/find-in-chat); until then ⌘F passes on as before.
+				if chat_find_open(&g_app) do continue // chat_find.odin; nothing to search: the key passes on
 			case .Sidebar_Toggle:
 				toggle_sidebar_open(&g_app)
 				continue
