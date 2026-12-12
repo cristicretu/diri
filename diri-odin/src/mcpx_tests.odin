@@ -328,7 +328,7 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 	defer test_home_restore(saved_home)
 	os.set_env("HOME", dir)
 	_ = os.make_directory_all(fmt.tprintf("%s/.codex", dir))
-	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", dir), "[mcp_servers.github]\nurl = \"https://x\"\n[mcp_servers.\"odd name\"]\ncommand = \"y\"\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", dir), "[mcp_servers.github]\nurl = \"https://x\"\n[mcp_servers.\"odd name\"]\ncommand = \"y\"\n[mcp_servers.slack-team-a]\ncommand = \"uvx\"\n")
 
 	c: Mcpx_Config
 	defer mcpx_config_destroy(&c)
@@ -362,8 +362,12 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 	defer mcp_inject_result_destroy(&cx)
 	all := strings.join(cx.extra_args[:], " ", context.temp_allocator)
 	testing.expect(t, strings.contains(all, `mcp_servers.slack-team-b.url="http://127.0.0.1:45678/mcp/slack-team-b"`), all)
-	testing.expect(t, strings.contains(all, `mcp_servers.slack-team-a.bearer_token_env_var="DIRI_MCP_TOKEN"`), all)
-	testing.expect(t, !strings.contains(all, want_tok) && !strings.contains(all, "enabled=false"), all)
+	// slack-team-a is also a stdio server in config.toml: a url merged into that table stops Codex
+	// starting, so Diri's goes in under its own key and Codex's copy is off for this run.
+	testing.expect(t, strings.contains(all, `mcp_servers.diri-slack-team-a.bearer_token_env_var="DIRI_MCP_TOKEN"`), all)
+	testing.expect(t, !strings.contains(all, "mcp_servers.slack-team-a.url"), all)
+	testing.expect(t, strings.contains(all, "mcp_servers.slack-team-a.enabled=false"), all)
+	testing.expect(t, !strings.contains(all, want_tok) && !strings.contains(all, "github.enabled=false"), all)
 	has_env := false
 	for e in cx.env_vars do if e.key == MCPX_TOKEN_ENV && e.value == want_tok do has_env = true
 	testing.expect(t, has_env)
