@@ -160,6 +160,8 @@ docs/third-party/distortion-waves.txt.
 
 The wave at the end of Diri Odin's welcome is a port of version 0.1.0 to Odin
 and Metal: `diri-odin/src/wave.odin`, `wave.metal` and `wave_bridge.m`.
+The edge light on windows an agent drives reuses its rim (edge measure, lumps,
+hairline): `diri-odin/cua/shims/cua_rim.metal`.
 
 Fluid Functionalism (https://github.com/mickadesign/fluid-functionalism)
 ------------------------------------------------------------------------

@@ -714,8 +714,18 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       '.r{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid currentColor;opacity:0}' +
       '.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0}' +
       '.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
+      // The edge light (as on driven windows in macos_cua_rim.m): a hairline and a soft glow in
+      // the agent's colour, a faint red/blue split on opposite edges, and slow lumps that travel
+      // round the edge and swell it. Transforms and opacity only; no layout, no pointer events.
+      '.rim{position:fixed;inset:0;overflow:hidden;opacity:0;box-shadow:inset 0 0 0 1px var(--h),inset 0 0 26px 0 var(--g)}' +
+      '.rim::before{content:"";position:absolute;inset:0;box-shadow:inset 1px 1px 0 0 rgba(255,72,96,.16),inset -1px -1px 0 0 rgba(72,140,255,.16)}' +
+      '.rim i{position:absolute;top:0;left:0;width:var(--w);height:70px;margin:-35px 0 0 calc(var(--w) / -2);border-radius:50%;' +
+      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);offset-path:inset(0);offset-rotate:auto;will-change:offset-distance}' +
+      '.rim i:nth-child(1){--w:420px;--l:var(--c0)}.rim i:nth-child(2){--w:300px;--l:var(--c1)}.rim i:nth-child(3){--w:520px;--l:var(--c2)}' +
+      '.rim i:nth-child(4){--w:260px;--l:var(--c0)}.rim i:nth-child(5){--w:360px;--l:var(--c1)}' +
       '</style>' +
       '<div class="wrap">' +
+      '<div class="rim"><i></i><i></i><i></i><i></i><i></i></div>' +
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
@@ -732,10 +742,58 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     const col = '#' + (/^[0-9a-f]{6}$/i.test(tint || '') ? tint : '059669');
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     p.style.color = col; l.style.background = col; l.textContent = who || '';
+    const rim = sh.querySelector('.rim');
+    if (rim) {
+      // The agent's colour and two neighbours in Oklab (a little hue either way), as native.
+      const lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+      const gam = (c) => Math.round(255 * Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055)));
+      const hex = col.slice(1), r0 = lin(parseInt(hex.slice(0, 2), 16) / 255), g0 = lin(parseInt(hex.slice(2, 4), 16) / 255), b0 = lin(parseInt(hex.slice(4, 6), 16) / 255);
+      const lc = Math.cbrt(0.4122214708 * r0 + 0.5363325363 * g0 + 0.0514459929 * b0);
+      const mc = Math.cbrt(0.2119034982 * r0 + 0.6806995451 * g0 + 0.1073969566 * b0);
+      const sc = Math.cbrt(0.0883024619 * r0 + 0.2817188376 * g0 + 0.6299787005 * b0);
+      const L0 = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc;
+      const A0 = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc;
+      const B0 = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc;
+      const bg = getComputedStyle(document.body || document.documentElement).backgroundColor.match(/[\d.]+/g) || [];
+      const dark = bg.length >= 3 && (bg.length < 4 || +bg[3] > 0.5) ? (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.4 : matchMedia('(prefers-color-scheme: dark)').matches;
+      const C = Math.max(Math.hypot(A0, B0), 0.09), H = Math.atan2(B0, A0);
+      const L = dark ? Math.min(Math.max(L0, 0.68), 0.82) : Math.min(Math.max(L0, 0.5), 0.64);
+      const rgb = (dl, dh, dc, a) => {
+        const l = Math.min(L + dl, 0.9), aa = C * dc * Math.cos(H + dh), bb = C * dc * Math.sin(H + dh);
+        const l3 = (l + 0.3963377774 * aa + 0.2158037573 * bb) ** 3, m3 = (l - 0.1055613458 * aa - 0.0638541728 * bb) ** 3, s3 = (l - 0.0894841775 * aa - 1.2914855480 * bb) ** 3;
+        return `rgba(${gam(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3)},${gam(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3)},${gam(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3)},${a})`;
+      };
+      const st = rim.style;
+      st.setProperty('--h', rgb(0, 0, 1, dark ? 0.7 : 0.62));
+      st.setProperty('--g', rgb(0, 0, 1, dark ? 0.3 : 0.34));
+      st.setProperty('--c0', rgb(0, 0, 1, dark ? 0.42 : 0.46));
+      st.setProperty('--c1', rgb(0.05, 0.32, 0.95, dark ? 0.36 : 0.4));
+      st.setProperty('--c2', rgb(0.09, -0.26, 0.85, dark ? 0.32 : 0.36));
+      st.setProperty('--l0', rgb(0, 0, 1, 0));
+      if (!rim.__on) { // arrives once per hold, then stays until the agent lets go
+        rim.__on = true;
+        rim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reduce ? 200 : 600, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' });
+        rim.__lumps = [...rim.querySelectorAll('i')].map((el, i) => {
+          const dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
+          const a = el.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }], { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
+          a.currentTime = dur * ((i * 0.618 + (who || '').length * 0.137) % 1); // where each starts, per agent
+          if (reduce) a.pause();
+          return a;
+        });
+      }
+      // Moves while the agent acts; after 8 s without an action it rests where it is.
+      if (!reduce) {
+        rim.__lumps.forEach((a) => a.play());
+        const keep = rim.animate([{}, {}], { duration: 8000 });
+        rim.__keep = keep;
+        keep.finished.then(() => { if (rim.__keep === keep) rim.__lumps.forEach((a) => a.pause()); }).catch(() => {});
+      }
+    }
     const prev = host.__pos || (prevPos && typeof prevPos.x === 'number' ? prevPos : null);
     host.__pos = { x, y };
 
     // Pure-CSS persistent visibility across multi-minute LLM thinking gaps (fades only after 180 s idle, 0 JS timers).
+    host.__releasing = null;
     wrap.getAnimations().forEach((a) => a.cancel());
     wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.995 }, { opacity: 0, offset: 1 }], { duration: 180000, fill: 'forwards' });
 
@@ -794,6 +852,19 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     }
   }
   return { x, y, w, h, vw: innerWidth, vh: innerHeight };
+}
+
+// The agent let go of this tab: the cursor and the edge light fade out together, then go.
+function pageRelease() {
+  const host = document.getElementById('__diri_cursor');
+  if (!host) return { released: false };
+  const wrap = host.__sh && host.__sh.querySelector('.wrap');
+  if (!wrap || matchMedia('(prefers-reduced-motion: reduce)').matches) { host.remove(); return { released: true }; }
+  wrap.getAnimations().forEach((a) => a.cancel());
+  const fade = wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, easing: 'ease-in-out', fill: 'forwards' });
+  fade.finished.then(() => { if (wrap.isConnected && host.__releasing === fade) host.remove(); }).catch(() => {});
+  host.__releasing = fade;
+  return { released: true };
 }
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
@@ -2194,6 +2265,16 @@ const OPS = {
     if (!list.includes(msg.lane)) list.push(msg.lane);
     s.approved[tabId] = list;
     await save();
+    return {};
+  },
+
+  // The agent's lease on this tab ended: let the edge light and cursor fade out.
+  async release(msg) {
+    const s = await state();
+    const tabId = Number(msg.tab);
+    if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
+    tabCursors.delete(tabId);
+    await runSafe(tabId, pageRelease, []);
     return {};
   },
 
