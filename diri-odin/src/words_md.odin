@@ -83,6 +83,7 @@ Words_Block :: struct {
 WORDS_MAX_LINKS :: 128
 WORDS_MAX_COPY  :: 32
 WORDS_MAX_RUNS  :: 2048
+WORDS_MAX_SEGS  :: 256
 
 Words_Link_Hit :: struct {
 	r:   Rect,
@@ -122,6 +123,13 @@ words_sel_pulled :: proc(s: ^Words_Selection) -> bool {
 	return s.dragging && (abs(s.fx - s.ax) > 4.0 || abs(s.fy - s.ay) > 4.0)
 }
 
+// Where a drawn piece of a long text starts (words_segments.odin): the first run it recorded and
+// its byte offset in the text, so find in chat (chat_find.odin) can number what is on screen.
+Words_Seg_Mark :: struct {
+	run: int,
+	pos: int,
+}
+
 Words_Interact :: struct {
 	links:      [WORDS_MAX_LINKS]Words_Link_Hit,
 	link_count: int,
@@ -129,6 +137,8 @@ Words_Interact :: struct {
 	copy_count: int,
 	runs:       [WORDS_MAX_RUNS]Words_Text_Run,
 	run_count:  int,
+	segs:       [WORDS_MAX_SEGS]Words_Seg_Mark,
+	seg_count:  int,
 	arena:      [65536]u8,
 	arena_len:  int,
 	scroll_off: f32,
@@ -139,6 +149,7 @@ words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect
 	wi.link_count = 0
 	wi.copy_count = 0
 	wi.run_count = 0
+	wi.seg_count = 0
 	wi.arena_len = 0
 	wi.scroll_off = scroll_off
 	wi.clip_vp = clip_vp

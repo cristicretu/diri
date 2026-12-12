@@ -4245,6 +4245,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
+		if chat_find_event(&g_app, ev) do continue // chat_find.odin: ⌘F, and the find bar's own keys
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
 		if sched_event(&g_app, ev) do continue // schedules_ui.odin
@@ -4860,6 +4861,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
+			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
@@ -5529,6 +5531,7 @@ app_frame :: proc "c" (
 					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD && keys_settings_click(&g_app, ev.x, ev.y) { // keys_settings.odin
 					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
+					} else if g_app.settings_tab == 0 && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -6453,7 +6456,7 @@ app_frame :: proc "c" (
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
-	} else if rename_cursor_at(mx, my) {
+	} else if rename_cursor_at(mx, my) || (!blocked && chat_find_cursor_at(mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
 		cursor = .Pointer
@@ -6627,10 +6630,11 @@ app_frame :: proc "c" (
 				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
-				cy := p_vp.y + 16.0 - p_scroll.offset
+				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, nil) - p_scroll.offset // chat_find.odin
 				if p_live != nil {
 					if is_foc {
 						words_interact_reset(&g_app.words_wi, p_scroll.offset, p_vp)
+						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
 					sel_ptr := is_foc ? &g_app.words_sel : nil
@@ -6642,11 +6646,14 @@ app_frame :: proc "c" (
 						m_live := p_live.running && mi == len(p_live.messages) - 1
 						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
 						m_y := cy
+						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
 						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_vp) {
 							cy += ce.total_h
 							continue
 						}
+						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
+						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
 							tw := min(measure_text(m.text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
@@ -6717,8 +6724,19 @@ app_frame :: proc "c" (
 						anim = true
 					}
 				}
+				if p_live != nil && is_foc { // chat_find.odin
+					if f_off, f_move, f_again := chat_find_chat_end(&dl, &g_app, p_live, &g_app.words_wi, p_vp, p_scroll, &th); f_again {
+						anim = true
+						if f_move {
+							p_scroll.offset = f_off
+							pa.saved_follow = false
+							pa.saved_scroll_offset = f_off
+						}
+					}
+				}
 				dl.fade = fade_old
 				dl.clip = vp_old
+				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
 
@@ -6901,7 +6919,7 @@ app_frame :: proc "c" (
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
 				mx, my := chat_float_mouse(chat_vp, mx, my)
-				cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
+				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
 				reply_logos_begin() // msg_header.odin
@@ -6909,6 +6927,7 @@ app_frame :: proc "c" (
 
 				if active_live != nil {
 					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
+					_ = chat_find_chat_begin(&g_app, active_live) // chat_find.odin
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
 					subagents_frame_begin() // subagents.odin
@@ -6921,6 +6940,8 @@ app_frame :: proc "c" (
 						if mi < msg_from do continue
 						msg_y_start := cy
 						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
+						chat_find_note_msg(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
+						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := mi == grp_live
@@ -6949,6 +6970,7 @@ app_frame :: proc "c" (
 							total := cy - msg_y_start
 							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
 							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
+							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						}
 						if m.from_user {
 							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
@@ -7185,9 +7207,16 @@ app_frame :: proc "c" (
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				_ = exact_max_off
 				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : a.msg_count, &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
+				if active_live != nil { // chat_find.odin: matches on screen, and scrolling to the current one
+					if f_off, f_move, f_again := chat_find_chat_end(&dl, &g_app, active_live, &g_app.words_wi, chat_vp, &g_app.chat_scroll, &th); f_again {
+						anim = true
+						if f_move do chat_find_scroll_main(&g_app, f_off)
+					}
+				}
 				dl.fade = fade_old
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
+				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
 				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt)
 				anim |= ms_anim
@@ -7524,6 +7553,7 @@ app_frame :: proc "c" (
 				}
 				if g_app.settings_tab == 0 {
 					end := perm_settings_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
+					end = wtc_settings_draw(&dl, &g_app, px, end + 20, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll
@@ -7689,6 +7719,7 @@ app_frame :: proc "c" (
 	}
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
+	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
