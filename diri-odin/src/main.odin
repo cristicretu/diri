@@ -6554,8 +6554,10 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	sheet_mx, sheet_my := mx, my
+	tip_mx, tip_my := g_tip.mx, g_tip.my
 	if canvas_live_is_small() {
 		mx, my = -1e6, -1e6 // the pointer is on the plane, not on the session's controls
+		g_tip.mx, g_tip.my = -1e6, -1e6
 		g_caret_hidden = true
 	}
 	if !canvas_on || canvas_live_visible(&g_app) {
@@ -7318,6 +7320,7 @@ app_frame :: proc "c" (
 
 	if canvas_on {
 		mx, my = sheet_mx, sheet_my
+		g_tip.mx, g_tip.my = tip_mx, tip_my
 		g_caret_hidden = false
 		canvas_place_live(&dl, live_q0, &g_app)
 		if canvas_live_is_small() {
