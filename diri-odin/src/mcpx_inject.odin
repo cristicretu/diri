@@ -118,28 +118,48 @@ mcpx_splice :: proc(cfg_json, entries: string, allocator := context.temp_allocat
 }
 
 // Codex: `-c` overrides. The token goes in the environment (MCPX_TOKEN_ENV), not argv.
+// A `-c` table merges into Codex's own table of the same name, and Codex refuses to start when
+// that leaves a url next to a stdio server's command ("url is not supported for stdio"). Servers
+// Diri imported from config.toml keep their name, so such a server goes in under "diri-<slug>"
+// and Codex's own copy is turned off for this run: Diri's connection replaces it, as it does for
+// a url server of the same name.
 mcpx_codex_args :: proc(p: ^Mcpx_Plan, out: ^[dynamic]string, allocator := context.allocator) {
-	for s in p.servers {
-		append(out, strings.clone("-c", allocator))
-		append(out, fmt.aprintf("mcp_servers.%s.url=%s", s.slug, mcp_toml_quote(mcpx_plan_url(p, s.slug)), allocator = allocator))
-		append(out, strings.clone("-c", allocator))
-		append(out, fmt.aprintf("mcp_servers.%s.bearer_token_env_var=\"%s\"", s.slug, MCPX_TOKEN_ENV, allocator = allocator))
-	}
-	if !p.only_diri do return
-	// Its own servers, turned off for this run only.
 	home := os.get_env("CODEX_HOME", context.temp_allocator)
 	if len(home) == 0 do home = fmt.tprintf("%s/.codex", os.get_env("HOME", context.temp_allocator))
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/config.toml", home), context.temp_allocator)
-	if err != nil do return
-	own := mcpx_codex_servers(string(data))
+	own: [dynamic]Mcpx_Import
+	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/config.toml", home), context.temp_allocator); err == nil {
+		own = mcpx_codex_servers(string(data))
+	}
 	defer mcpx_imports_destroy(&own)
-	for m in own {
-		if m.name == MCP_SERVER_NAME || !mcpx_toml_bare_key(m.name) do continue
-		ours := false
-		for s in p.servers do if s.slug == m.name do ours = true
-		if ours do continue
+	own_stdio :: proc(own: []Mcpx_Import, name: string) -> bool {
+		for m in own do if m.name == name && len(m.command) > 0 do return true
+		return false
+	}
+	off := make([dynamic]string, context.temp_allocator)
+	for s in p.servers {
+		key := s.slug
+		if own_stdio(own[:], s.slug) {
+			key = fmt.tprintf("diri-%s", s.slug)
+			append(&off, s.slug)
+		}
 		append(out, strings.clone("-c", allocator))
-		append(out, fmt.aprintf("mcp_servers.%s.enabled=false", m.name, allocator = allocator))
+		append(out, fmt.aprintf("mcp_servers.%s.url=%s", key, mcp_toml_quote(mcpx_plan_url(p, s.slug)), allocator = allocator))
+		append(out, strings.clone("-c", allocator))
+		append(out, fmt.aprintf("mcp_servers.%s.bearer_token_env_var=\"%s\"", key, MCPX_TOKEN_ENV, allocator = allocator))
+	}
+	if p.only_diri {
+		// Its own servers, turned off for this run only.
+		for m in own {
+			if m.name == MCP_SERVER_NAME || !mcpx_toml_bare_key(m.name) do continue
+			ours := false
+			for s in p.servers do if s.slug == m.name do ours = true
+			if ours do continue
+			append(&off, m.name)
+		}
+	}
+	for name in off {
+		append(out, strings.clone("-c", allocator))
+		append(out, fmt.aprintf("mcp_servers.%s.enabled=false", name, allocator = allocator))
 	}
 }
 
