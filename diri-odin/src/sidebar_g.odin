@@ -1718,6 +1718,17 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	if m.section == .Settled || m.section == .Snoozed || m.section == .Archived do kind = kind == .Working ? Sbg_Slot_Kind.Working : Sbg_Slot_Kind.None
 	working := kind == .Working || kind == .Setting_Up
 	row_a: f32 = (working && !emph) ? 0.72 : 1.0
+	// approval_breath.odin: a row whose agent waits on the person breathes, gathered at "Needs you";
+	// once answered its light settles out.
+	if lifted < 0.01 {
+		bkey := ca_mark_key_for(string(a.id_buf[:a.id_len]))
+		if kind == .Approval {
+			lw := measure_text(tr(app.locale, .Sbg_Needs_You), sm.cap_pt - 0.5, .Regular)
+			breath_row(dl, r, {r.x + r.w - 12 - lw * 0.5, mid}, bkey, th)
+		} else {
+			breath_row_settle(dl, r, bkey, th)
+		}
+	}
 
 	// Left slot: project tile outside folders, the session kind icon for non-chat rows inside them.
 	tx := r.x + 32
