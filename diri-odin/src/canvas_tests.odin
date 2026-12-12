@@ -436,6 +436,9 @@ cv_frame :: proc(ev: []Event = nil) -> (wants: bool, quads: []Quad) {
 	bg, ime: [4]f32
 	dark: bool
 	diri_os_headless_frame_tick()
+	// A steady caret: the blink runs on the wall clock, so two frames compared quad for quad could
+	// straddle a toggle on a slow runner (a Linux CI flake: 384 vs 383 quads, the caret).
+	g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
 	wants = app_frame(raw_data(ev), i32(len(ev)), CANVAS_TW, CANVAS_TH, 1.0 / 120, q, qcap, &qc, &bg, &dark, &ime)
 	return wants, q[:qc]
 }
