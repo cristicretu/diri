@@ -646,7 +646,7 @@ void win_notify(const char *title, const char *body, const char *thread_id) {
 
 static int32_t key_from_sym(KeySym s) {
     if (s >= XK_a && s <= XK_z) {
-        static const int8_t t[26] = {['a' - 'a'] = DIRI_KEY_A, ['b' - 'a'] = DIRI_KEY_B, ['c' - 'a'] = DIRI_KEY_C, ['d' - 'a'] = DIRI_KEY_D, ['j' - 'a'] = DIRI_KEY_J,
+        static const int8_t t[26] = {['a' - 'a'] = DIRI_KEY_A, ['b' - 'a'] = DIRI_KEY_B, ['c' - 'a'] = DIRI_KEY_C, ['d' - 'a'] = DIRI_KEY_D, ['f' - 'a'] = DIRI_KEY_F, ['g' - 'a'] = DIRI_KEY_G, ['j' - 'a'] = DIRI_KEY_J,
             ['k' - 'a'] = DIRI_KEY_K, ['l' - 'a'] = DIRI_KEY_L, ['n' - 'a'] = DIRI_KEY_N, ['p' - 'a'] = DIRI_KEY_P, ['r' - 'a'] = DIRI_KEY_R, ['t' - 'a'] = DIRI_KEY_T,
             ['v' - 'a'] = DIRI_KEY_V, ['w' - 'a'] = DIRI_KEY_W, ['x' - 'a'] = DIRI_KEY_X, ['z' - 'a'] = DIRI_KEY_Z};
         return t[s - XK_a];
