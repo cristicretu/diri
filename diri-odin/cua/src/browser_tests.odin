@@ -1,8 +1,11 @@
 package cua
 
 import "core:encoding/json"
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // Fixture-only tests for the agent browser bridge, timing trace and the
 // surface routing fixes. No browser, network or desktop access.
@@ -312,4 +315,38 @@ test_surface_prefix_and_http_completion :: proc(t: ^testing.T) {
 	full := "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n1234567890"
 	testing.expect(t, !http_response_complete(transmute([]u8)string(partial)))
 	testing.expect(t, http_response_complete(transmute([]u8)string(full)), "stop reading at Content-Length, not at the timeout")
+}
+
+@(test)
+test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, ext_mime_for_path("/tmp/spec.PNG"), "image/png")
+	testing.expect_value(t, ext_mime_for_path("/tmp/photo.jpeg"), "image/jpeg")
+	testing.expect_value(t, ext_mime_for_path("/tmp/doc.pdf"), "application/pdf")
+	testing.expect_value(t, ext_mime_for_path("/tmp/data.bin"), "application/octet-stream")
+	testing.expect_value(t, ext_basename("/Users/test/launch-spec.png"), "launch-spec.png")
+	testing.expect_value(t, ext_basename("plain.txt"), "plain.txt")
+
+	// Non-upload steps pass through unchanged.
+	plain := `[{"op":"click","ref":"@e1"}]`
+	testing.expect_value(t, ext_enrich_upload_steps(plain, context.temp_allocator), plain)
+
+	// Upload step with a real temp PNG gets enriched with file_data [{name, mime, b64}].
+	tmp_path := fmt.tprintf("/tmp/diri-cua-test-upload-%d.png", time.time_to_unix_nano(time.now()))
+	payload := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+	werr := os.write_entire_file(tmp_path, payload)
+	testing.expect(t, werr == nil, "write temp test png")
+	defer _ = os.remove(tmp_path)
+
+	in_json := fmt.tprintf(`[{{"op":"upload","paths":[%q]}}]`, tmp_path)
+	out_json := ext_enrich_upload_steps(in_json, context.temp_allocator)
+	testing.expect(t, strings.contains(out_json, `"file_data"`), "upload step should carry base64 file_data for paste/drop")
+	testing.expect(t, strings.contains(out_json, `"image/png"`), "upload step should infer image/png mime")
+	testing.expect(t, strings.contains(out_json, `"iVBORw0KGgo="`), "upload step should base64-encode PNG header")
+}
+
+@(test)
+test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
+	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.3.0")
+	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
 }

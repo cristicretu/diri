@@ -408,6 +408,16 @@ bool cua_hal_clipboard_write(const char *utf8_text) {
     return false;
 }
 
+bool cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *paths, int32_t count, bool physical_keycode_only) {
+    (void)pid; (void)window_id; (void)paths; (void)count; (void)physical_keycode_only;
+    return false;
+}
+
+bool cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only) {
+    (void)pid; (void)window_id; (void)utf8_text; (void)physical_keycode_only;
+    return false;
+}
+
 int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars) {
     (void)path_or_url; (void)max_chars;
     if (out_text) *out_text = NULL;

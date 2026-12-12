@@ -216,7 +216,7 @@ function pageSnapshot() {
   const name = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
@@ -253,8 +253,10 @@ function pageSnapshot() {
     }
     return s;
   };
+  const seen = new WeakSet();
   const walk = (e) => {
-    if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    seen.add(e);
     if (e.tagName === 'IFRAME') {
       try {
         const doc = e.contentDocument;
@@ -301,7 +303,17 @@ function pageSnapshot() {
     flush();
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
-  if (document.body) walk(document.body);
+  if (document.body) {
+    // Surface visible open dialogs/compose modals first so long inboxes or feeds never push them past max_chars.
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]');
+    for (const dlg of dlgs) {
+      if (!seen.has(dlg) && shown(dlg)) {
+        const r = dlg.getBoundingClientRect();
+        if (r.width >= 120 && r.height >= 60) walk(dlg);
+      }
+    }
+    walk(document.body);
+  }
   window.__diriRefN = n;
   const isPdf = document.contentType === 'application/pdf' || (out.length === 0 && !!document.querySelector('embed[type="application/pdf"]'));
   if (isPdf) out.push('__DIRI_PDF__');
@@ -408,7 +420,17 @@ function pagePump() {
   const now = performance.now();
   let soon = 0;
   for (const t of T.q.values()) if (t.due - now < 1000) soon++;
-  return { timers: soon, fetches: T.f, sinceLoad: T.loaded ? now - T.loaded : 0 };
+  // Ignore long-lived streaming / long-poll fetches (>1500ms, e.g. Gmail channel/bind, Slack, SSE)
+  // so settle() returns in ~100ms instead of burning its entire 5s cap on live apps.
+  let shortFetches = 0;
+  if (T.reqs && T.reqs.size > 0) {
+    for (const started of T.reqs.values()) {
+      if (now - started < 1500) shortFetches++;
+    }
+  } else {
+    shortFetches = T.f;
+  }
+  return { timers: soon, fetches: shortFetches, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
@@ -436,7 +458,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     return clean(s).slice(0, 120);
   };
@@ -567,7 +589,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
     return clean(s);
   };
@@ -793,7 +815,17 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       box.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 600, easing: 'ease-in' });
     }
   }
-  return { x, y, w, h, vw: innerWidth, vh: innerHeight };
+  let resolvedSel = sel || '';
+  if (hit && hit.el && !resolvedSel) {
+    let id = hit.el.getAttribute && hit.el.getAttribute('data-diri-ref');
+    if (!id) {
+      window.__diriRefN = (window.__diriRefN || 0) + 1;
+      id = 'e' + window.__diriRefN;
+      try { hit.el.setAttribute('data-diri-ref', id); } catch {}
+    }
+    resolvedSel = `[data-diri-ref="${id}"]`;
+  }
+  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel };
 }
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
@@ -820,7 +852,7 @@ function pageStep(step, sel) {
   const elLabel = (el) => {
     let s = (el.getAttribute && el.getAttribute('aria-label')) || '';
     if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
-    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText;
+    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent;
     if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
     return clean(s);
   };
@@ -969,6 +1001,158 @@ function pageStep(step, sel) {
     if (m === 'end' || m === 'append') return 'end';
     return st && st.op === 'type' ? 'insert' : 'replace';
   };
+  const PRESERVED_SEL = [
+    '.gmail_signature_prefix',
+    '.gmail_signature',
+    '[data-smartmail="gmail_signature"]',
+    '.gmail_quote',
+    '.gmail_extra',
+    '.gmail_attr',
+    'blockquote.gmail_quote',
+    'blockquote[type="cite"]',
+    '#AppleMailSignature',
+    '#Signature',
+    '#divRplyFwdMsg',
+    '.protonmail_signature_block',
+    '.protonmail_quote',
+    '[data-signature]',
+    '[data-testid*="signature" i]',
+    '[class*="email-signature" i]',
+    '[class*="mail-signature" i]',
+  ].join(',');
+  const isSigSepNode = (n) => {
+    if (!n) return false;
+    if (n.nodeType === 3) {
+      const s = (n.data || '').replace(/\u00a0/g, ' ').trim();
+      return s === '' || s === '--';
+    }
+    if (n.nodeType === 1) {
+      if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+      if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+      const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+    }
+    return false;
+  };
+  const findPreservedBoundary = (el) => {
+    if (!el || !el.querySelector) return null;
+    const hit = el.querySelector(PRESERVED_SEL);
+    if (!hit || hit === el) return null;
+    let b = hit;
+    while (b.parentNode && b.parentNode !== el) {
+      let hasDraftBefore = false;
+      for (let prev = b.previousSibling; prev; prev = prev.previousSibling) {
+        if (!isSigSepNode(prev) && !(prev.nodeType === 1 && prev.tagName === 'BR')) {
+          hasDraftBefore = true;
+          break;
+        }
+      }
+      if (hasDraftBefore) break;
+      b = b.parentNode;
+    }
+    while (b.previousSibling && isSigSepNode(b.previousSibling)) {
+      b = b.previousSibling;
+    }
+    return b;
+  };
+  const isNodeBeforeBoundary = (node, boundary) => {
+    if (!node || !boundary) return true;
+    if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+    const pos = node.compareDocumentPosition(boundary);
+    return !!(pos & 4); // boundary follows node
+  };
+  const ensureEditableBefore = (el, d, boundary, atStart) => {
+    const slot = d.createElement('div');
+    slot.appendChild(d.createElement('br'));
+    if (atStart) {
+      el.insertBefore(slot, el.firstChild || boundary);
+    } else {
+      boundary.parentNode.insertBefore(slot, boundary);
+    }
+    return slot;
+  };
+  const prepareContentEditable = (el, d, w, mode, isClear) => {
+    const activeInside = d.activeElement === el || (d.activeElement && el.contains(d.activeElement));
+    if (!activeInside) el.focus({ preventScroll: true });
+    const s = w.getSelection();
+    if (!s) return { preserved: false };
+    const boundary = findPreservedBoundary(el);
+    if (!boundary) {
+      if (mode === 'replace' || isClear) {
+        d.execCommand('selectAll');
+        return { preserved: false };
+      }
+      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return { preserved: false };
+      const r = d.createRange();
+      r.selectNodeContents(el);
+      r.collapse(mode === 'start');
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: false };
+    }
+    // Preserved signature / quoted reply detected inside contenteditable!
+    if (mode === 'replace' || isClear) {
+      const del = d.createRange();
+      del.setStart(el, 0);
+      del.setEndBefore(boundary);
+      del.deleteContents();
+      const slot = d.createElement('div');
+      slot.appendChild(d.createElement('br'));
+      boundary.parentNode.insertBefore(slot, boundary);
+      // Add one clean blank line before signature/quote when boundary doesn't already start with <br clear="all">.
+      if (!(boundary.nodeType === 1 && boundary.tagName === 'BR')) {
+        const gap = d.createElement('div');
+        gap.setAttribute('data-diri-sig-gap', '1');
+        gap.appendChild(d.createElement('br'));
+        boundary.parentNode.insertBefore(gap, boundary);
+      }
+      const r = d.createRange();
+      r.setStart(slot, 0);
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode) && isNodeBeforeBoundary(s.anchorNode, boundary)) {
+      return { preserved: true };
+    }
+    if (mode === 'start') {
+      const first = el.firstChild;
+      const r = d.createRange();
+      if (first && first !== boundary && isNodeBeforeBoundary(first, boundary)) {
+        r.setStart(first, 0);
+      } else {
+        const slot = ensureEditableBefore(el, d, boundary, true);
+        r.setStart(slot, 0);
+      }
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    // mode === 'end' or fallback for 'insert' when caret was inside/after signature:
+    // place caret at the end of the draft content strictly ABOVE boundary.
+    let anchor = boundary.previousSibling;
+    while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute('data-diri-sig-gap') === '1') {
+      anchor = anchor.previousSibling;
+    }
+    const r = d.createRange();
+    if (anchor && isNodeBeforeBoundary(anchor, boundary)) {
+      if (anchor.nodeType === 3) {
+        r.setStart(anchor, anchor.data.length);
+      } else {
+        r.selectNodeContents(anchor);
+        r.collapse(false);
+      }
+    } else {
+      const slot = ensureEditableBefore(el, d, boundary, false);
+      r.setStart(slot, 0);
+    }
+    r.collapse(true);
+    s.removeAllRanges();
+    s.addRange(r);
+    return { preserved: true };
+  };
   const placeCaret = (el, mode) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -979,16 +1163,7 @@ function pageStep(step, sel) {
       return;
     }
     if (el.isContentEditable) {
-      const activeInside = doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement));
-      if (!activeInside) el.focus({ preventScroll: true });
-      const s = win.getSelection();
-      if (!s) return;
-      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return;
-      const r = doc.createRange();
-      r.selectNodeContents(el);
-      r.collapse(mode === 'start');
-      s.removeAllRanges();
-      s.addRange(r);
+      prepareContentEditable(el, doc, win, mode, false);
     }
   };
   const insert = (el, text, inputType = 'insertText') => {
@@ -1315,13 +1490,11 @@ function pageStep(step, sel) {
           }
         }
       } else if (t.isContentEditable) {
-        if (mode === 'replace') {
-          t.focus({ preventScroll: true });
-          doc.execCommand('selectAll');
-          if (step.text) insert(t, step.text); else doc.execCommand('delete');
-        } else {
-          placeCaret(t, mode);
-          if (step.text) insert(t, step.text);
+        const prep = prepareContentEditable(t, doc, win, mode, false);
+        if (step.text) {
+          insert(t, step.text);
+        } else if (mode === 'replace' && !prep.preserved) {
+          doc.execCommand('delete');
         }
       } else return { err: 'not a text field' };
       if (step.submit) press('Enter', 0);
@@ -1384,8 +1557,8 @@ function pageStep(step, sel) {
         fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
         fire(t, 'change', {}, Event);
       } else if (t.isContentEditable) {
-        doc.execCommand('selectAll');
-        doc.execCommand('delete');
+        const prep = prepareContentEditable(t, doc, win, 'replace', true);
+        if (!prep.preserved) doc.execCommand('delete');
       }
       return {};
     }
@@ -1547,12 +1720,15 @@ async function settleRaw(tabId, capMs, quietMs) {
     let need = quietMs;
     let busy = !q || q.ready !== "complete";
     if (p && p.sinceLoad < 1e9) {
-      // The page's own timers and fetches tell "still building" from "done"; once idle,
+      // The page's own timers and short fetches tell "still building" from "done"; once idle,
       // a short quiet is enough.
       busy = busy || p.fetches > 0 || (p.timers > 0 && p.sinceLoad < 1500);
       need = Math.min(quietMs, 35);
     }
     if (!busy && q.quiet >= need) return;
+    // Escape hatch for live SPAs (Gmail, Slack, Linear) whose background syncs never stop:
+    // if document is complete and DOM has been quiet for >=300ms after >=350ms elapsed, settle now.
+    if (q && q.ready === "complete" && q.quiet >= 300 && (performance.now() - t0) >= 350) return;
     await sleep(busy ? 10 : Math.max(10, Math.min(40, need - q.quiet)));
   }
 }
@@ -1743,7 +1919,81 @@ async function doStep(tab, msg, step, trusted, batchState) {
     case "upload": {
       const files = Array.isArray(step.paths) ? step.paths.filter((p) => typeof p === "string" && p.length > 0)
         : (typeof step.path === "string" && step.path.length > 0 ? [step.path] : []);
-      if (!files.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+      const fileData = Array.isArray(step.file_data) ? step.file_data : [];
+      if (!files.length && !fileData.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+
+      // Path 1: If target is a contenteditable (e.g. Gmail Message Body) and we have file_data,
+      // paste/drop directly into the editor (above any signature/quote!) with zero native OS dialog!
+      if (fileData.length > 0 && (sel || step.name)) {
+        const directRes = await run(tabId, (s, wantName, fdata) => {
+          const findDeep = (root, fn) => {
+            if (!root) return null;
+            for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
+              if (fn(el)) return el;
+              if (el.shadowRoot) { const h = findDeep(el.shadowRoot, fn); if (h) return h; }
+              if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const h = findDeep(el.contentDocument, fn); if (h) return h; } } catch {} }
+            }
+            return null;
+          };
+          const target = s
+            ? findDeep(document, (el) => el.matches && el.matches(s))
+            : (wantName ? findDeep(document, (el) => el.isContentEditable && ((el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase().includes(wantName))) : null);
+          if (!target || !target.isContentEditable) return { handled: false };
+          const d = target.ownerDocument || document;
+          const w = d.defaultView || window;
+          target.focus({ preventScroll: true });
+          // Place caret strictly above any signature / quoted reply before pasting inline image.
+          const sig = target.querySelector('.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature');
+          const sl = w.getSelection();
+          if (sl) {
+            const r = d.createRange();
+            if (sig) {
+              let b = sig;
+              while (b.parentNode && b.parentNode !== target) b = b.parentNode;
+              const prev = b.previousSibling;
+              if (prev && prev.nodeType === 1 && prev.getAttribute && prev.getAttribute('data-diri-sig-gap') === '1' && prev.previousSibling) {
+                r.selectNodeContents(prev.previousSibling);
+                r.collapse(false);
+              } else {
+                r.setStartBefore(b);
+                r.collapse(true);
+              }
+            } else {
+              r.selectNodeContents(target);
+              r.collapse(false);
+            }
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          let ok = false;
+          try {
+            const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+            ok = !target.dispatchEvent(ev);
+          } catch {}
+          if (!ok && typeof DragEvent === 'function') {
+            const rc = target.getBoundingClientRect();
+            const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+            target.dispatchEvent(new DragEvent('dragenter', pt));
+            target.dispatchEvent(new DragEvent('dragover', pt));
+            target.dispatchEvent(new DragEvent('drop', pt));
+            ok = true;
+          }
+          return { handled: true, ok };
+        }, [sel, String(step.name || "").trim().toLowerCase(), fileData]).catch(() => null);
+        if (directRes && directRes.handled) {
+          await sleep(250);
+          return "";
+        }
+      }
+
+      // Path 2: Standard <input type="file"> via CDP DOM.setFileInputFiles (zero OS dialog).
       await attach(tabId);
       await cdp(tabId, "DOM.getDocument", { depth: 0 });
       const expr = `(() => {
@@ -1787,15 +2037,53 @@ async function doStep(tab, msg, step, trusted, batchState) {
       })()`;
       const ev = await cdp(tabId, "Runtime.evaluate", { expression: expr, returnByValue: false });
       const objId = ev && ev.result && ev.result.objectId;
-      if (!objId) return "no <input type=\"file\"> found on the page";
-      const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
-      if (!req || !req.nodeId) return "could not resolve file input node";
-      await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
-      await cdp(tabId, "Runtime.callFunctionOn", {
-        objectId: objId,
-        functionDeclaration: "function(){ this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }",
-      }).catch(() => {});
-      return "";
+      if (objId) {
+        const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
+        if (!req || !req.nodeId) return "could not resolve file input node";
+        // Chromium's DOM.setFileInputFiles fires native input/change events; only dispatch synthetic
+        // fallback if native change did NOT fire (avoids duplicate attachments in Gmail!).
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ this.__diriChg = false; this.addEventListener('change', () => { this.__diriChg = true; }, { once: true }); }",
+        }).catch(() => {});
+        await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ if (!this.__diriChg) { this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); } delete this.__diriChg; }",
+        }).catch(() => {});
+        return "";
+      }
+
+      // Path 3: Apps like Gmail Compose create <input type="file"> lazily on click; drop files directly
+      // onto the active Compose dialog / drop zone / contenteditable via DataTransfer (zero OS dialog!).
+      if (fileData.length > 0) {
+        const dropRes = await run(tabId, (s, fdata) => {
+          const shown = (e) => e && (!e.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+          const target = (s && document.querySelector(s))
+            || [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].reverse().find(shown)
+            || [...document.querySelectorAll('[contenteditable="true"],[role="textbox"]')].reverse().find(shown)
+            || document.body;
+          if (!target) return { ok: false };
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          const rc = target.getBoundingClientRect();
+          const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+          target.dispatchEvent(new DragEvent('dragenter', pt));
+          target.dispatchEvent(new DragEvent('dragover', pt));
+          target.dispatchEvent(new DragEvent('drop', pt));
+          return { ok: true };
+        }, [sel, fileData]).catch(() => null);
+        if (dropRes && dropRes.ok) {
+          await sleep(300);
+          return "";
+        }
+      }
+      return "no <input type=\"file\"> found on the page";
     }
     case "wait": {
       if (!step.text) {
@@ -1898,6 +2186,104 @@ async function doStep(tab, msg, step, trusted, batchState) {
           e.dispatchEvent(new Event("change", { bubbles: true }));
           return { select: true };
         }
+        const PRESERVED_SEL = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]';
+        const isSigSep = (n) => {
+          if (!n) return false;
+          if (n.nodeType === 3) { const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }
+          if (n.nodeType === 1) {
+            if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+            if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+            const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+            if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+          }
+          return false;
+        };
+        const findBoundary = (el) => {
+          if (!el || !el.querySelector) return null;
+          const hit = el.querySelector(PRESERVED_SEL);
+          if (!hit || hit === el) return null;
+          let b = hit;
+          while (b.parentNode && b.parentNode !== el) {
+            let hasBefore = false;
+            for (let p = b.previousSibling; p; p = p.previousSibling) {
+              if (!isSigSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) { hasBefore = true; break; }
+            }
+            if (hasBefore) break;
+            b = b.parentNode;
+          }
+          while (b.previousSibling && isSigSep(b.previousSibling)) b = b.previousSibling;
+          return b;
+        };
+        const isBefore = (node, boundary) => {
+          if (!node || !boundary) return true;
+          if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+          return !!(node.compareDocumentPosition(boundary) & 4);
+        };
+        if (e.isContentEditable) {
+          const inside = d.activeElement === e || (d.activeElement && e.contains(d.activeElement));
+          if (!inside) e.focus({ preventScroll: true });
+          const sl = w.getSelection();
+          const boundary = findBoundary(e);
+          if (boundary && sl) {
+            if (md === "replace") {
+              const del = d.createRange();
+              del.setStart(e, 0);
+              del.setEndBefore(boundary);
+              del.deleteContents();
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              if (!(boundary.nodeType === 1 && boundary.tagName === "BR")) {
+                const gap = d.createElement("div");
+                gap.setAttribute("data-diri-sig-gap", "1");
+                gap.appendChild(d.createElement("br"));
+                boundary.parentNode.insertBefore(gap, boundary);
+              }
+              const r = d.createRange();
+              r.setStart(slot, 0);
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            if (md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && isBefore(sl.anchorNode, boundary)) {
+              return { preserved: true };
+            }
+            if (md === "start") {
+              const r = d.createRange();
+              if (e.firstChild && e.firstChild !== boundary && isBefore(e.firstChild, boundary)) {
+                r.setStart(e.firstChild, 0);
+              } else {
+                const slot = d.createElement("div");
+                slot.appendChild(d.createElement("br"));
+                e.insertBefore(slot, e.firstChild || boundary);
+                r.setStart(slot, 0);
+              }
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            let anchor = boundary.previousSibling;
+            while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute("data-diri-sig-gap") === "1") {
+              anchor = anchor.previousSibling;
+            }
+            const r = d.createRange();
+            if (anchor && isBefore(anchor, boundary)) {
+              if (anchor.nodeType === 3) r.setStart(anchor, anchor.data.length);
+              else { r.selectNodeContents(anchor); r.collapse(false); }
+            } else {
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              r.setStart(slot, 0);
+            }
+            r.collapse(true);
+            sl.removeAllRanges();
+            sl.addRange(r);
+            return { preserved: true };
+          }
+        }
         if (md === "replace") {
           e.focus({ preventScroll: true });
           if (e.select) e.select();
@@ -1922,13 +2308,13 @@ async function doStep(tab, msg, step, trusted, batchState) {
           }
         }
         return {};
-      }, [sel, mode, step.text || ""]);
+      }, [sel || (at && at.sel) || "", mode, step.text || ""]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
       if (!prep || !prep.select) {
         if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
-        else if (mode === "replace") await cdpKey(tabId, "Backspace", 0);
+        else if (mode === "replace" && !(prep && prep.preserved)) await cdpKey(tabId, "Backspace", 0);
       }
       if (step.submit) await cdpKey(tabId, "Enter", 0);
     } else if (isKey) {
@@ -2204,6 +2590,11 @@ const OPS = {
     await chrome.tabs.remove(tabId);
     return {};
   },
+
+  async reload_extension() {
+    setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 40);
+    return { reloading: true };
+  },
 };
 
 async function handle(msg) {
@@ -2220,7 +2611,7 @@ async function handle(msg) {
   try {
     const fn = OPS[msg.op];
     if (!fn) throw fail("bad_op", "unknown command");
-    if (msg.op !== "status" && !msg.lane) throw fail("bad_lane", "missing lane");
+    if (msg.op !== "status" && msg.op !== "reload_extension" && !msg.lane) throw fail("bad_lane", "missing lane");
     const res = await fn(msg);
     post(Object.assign({ id: msg.id, ok: true }, res, { t: took(tabOf(res)) }));
   } catch (e) {

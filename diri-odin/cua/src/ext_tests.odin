@@ -470,7 +470,7 @@ test_ext_downloads_watcher_and_stale_host :: proc(t: ^testing.T) {
 	testing.expect(t, ext_host_is_stale(&h), ".replaced.app path must be flagged stale")
 	st_json := ext_host_status_json(&h, context.temp_allocator)
 	testing.expect(t, strings.contains(st_json, `"host_stale":true`), st_json)
-	testing.expect(t, strings.contains(st_json, `"expected_ext_version":"1.2.0"`), st_json)
+	testing.expect(t, strings.contains(st_json, `"expected_ext_version":"` + EXT_EXPECTED_VERSION + `"`), st_json)
 
 	// reload_host replies cleanly and requests host exit.
 	p_fds: [2]posix.FD
