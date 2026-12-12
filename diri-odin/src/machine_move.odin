@@ -352,7 +352,12 @@ move_local_facts :: proc(app: ^App_State, a: ^Agent_Thread) -> (cwd: string, pid
 @(private = "file")
 move_fail_now :: proc(app: ^App_State, why: string) {
 	delete(g_move_notice.text)
-	g_move_notice.text = fmt.aprintf(MOVE_STRINGS[app.locale][.Failed], g_move.dst_label, why)
+	if why == fmt.tprintf(MOVE_STRINGS[.EN][.Offline], g_move.dst_label) {
+		// "Can't reach forge" says it all; "Couldn't move to forge. Can't reach forge" names it twice.
+		g_move_notice.text = fmt.aprintf(MOVE_STRINGS[app.locale][.Offline], g_move.dst_label)
+	} else {
+		g_move_notice.text = fmt.aprintf(MOVE_STRINGS[app.locale][.Failed], g_move.dst_label, why)
+	}
 	g_move_notice.left = 8
 	move_job_free()
 }

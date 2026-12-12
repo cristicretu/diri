@@ -454,7 +454,7 @@ test_move_to_unreachable_host_keeps_source :: proc(t: ^testing.T) {
 	app.agent_count = 1
 	status_before := mt_sh(t, m.repo, "git status --porcelain")
 	if !mt_run(t, app, 0, 1) do return
-	testing.expect_value(t, g_move_notice.text, "Couldn't move to unreachable-box. Can't reach unreachable-box")
+	testing.expect_value(t, g_move_notice.text, "Can't reach unreachable-box")
 	testing.expect_value(t, agent_id(&app.agents[0]), "dt00000000000000b2")
 	testing.expect_value(t, mt_sh(t, m.repo, "git status --porcelain"), status_before)
 	delete(g_move_notice.text)
