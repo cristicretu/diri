@@ -295,7 +295,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			en, has_en := obj["enabled"].(json.Boolean)
 			if (len(new_name) > 0) == has_en {
 				sync.mutex_unlock(&s.mu)
-				reply(fd, "Pass either name (to rename) or enabled (to turn it on or off), one at a time.", true)
+				reply(fd, "rename needs name, the new name. Changes go one at a time.", true)
 				return
 			}
 			if has_en && bool(en) == srv.enabled {
@@ -464,7 +464,10 @@ sock_call :: proc(srv: ^Mcp_Server, op_line, want: string, timeout_ms: int, allo
 	deadline := time.tick_now()
 	for {
 		if mcp_wait_cancelled(srv) do return "", "Cancelled."
-		if time.duration_milliseconds(time.tick_since(deadline)) > f64(timeout_ms) do return "", "No answer from Diri in time. Nothing changed."
+		if time.duration_milliseconds(time.tick_since(deadline)) > f64(timeout_ms) {
+			if timeout_ms >= MCPX_ASK_WAIT_MS do return "", "Nobody answered in Diri in time. Nothing changed."
+			return "", "Diri didn't answer in time. Nothing changed."
+		}
 		got, ok := mcp_uds_read_line(fd, &rx, 500, context.temp_allocator)
 		if !ok do continue
 		if !strings.contains(got, want) do continue // state frames and the like
