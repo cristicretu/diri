@@ -2018,6 +2018,9 @@ draw_terminal_pane :: proc(
 	sel_col := theme_tok(th, .Term_Selection)
 
 	sel_start, sel_end, has_sel := term_selection_normalized(ts.selection)
+	find_on := chat_find_term_on(ts) // chat_find.odin: ⌘F matches
+	fmask: [FIND_TERM_ROW_MAX]u8
+	row_found := false
 
 	// Draw row by row (pixel-snapped backgrounds, selection overlays, geometric blocks/boxes, coalesced text runs!)
 	for vis_y in 0 ..< sc.rows {
@@ -2086,6 +2089,31 @@ draw_terminal_pane :: proc(
 			}
 		}
 
+		// Pass 1.6: find matches (chat_find.odin), painted like a selection; their text turns dark
+		row_found = false
+		if find_on {
+			fmask = {}
+			row_found = chat_find_term_row(term_window_to_abs_row(ts, vis_y), fmask[:])
+			if row_found {
+				fx := 0
+				for fx < min(sc.cols, len(fmask)) {
+					v := fmask[fx]
+					if v == 0 {
+						fx += 1
+						continue
+					}
+					fe := fx + 1
+					for fe < min(sc.cols, len(fmask)) && fmask[fe] == v do fe += 1
+					fb := term_cell_bounds(ox, oy, cell_w, cell_h, fx, vis_y, fe - fx)
+					draw_rect(dl, Rect{fb.x0, fb.y0, fb.x1 - fb.x0, fb.y1 - fb.y0}, find_hit_color(th, v == 2))
+					fx = fe
+				}
+			}
+		}
+		hit_at :: #force_inline proc(m: ^[FIND_TERM_ROW_MAX]u8, on: bool, x: int) -> u8 {
+			return on && x >= 0 && x < FIND_TERM_ROW_MAX ? m[x] : 0
+		}
+
 		// Pass 2: Seamless Geometric Quads (Block Elements + Box Drawing) & Coalesced Text Runs
 		x = 0
 		for x < nc {
@@ -2097,6 +2125,7 @@ draw_terminal_pane :: proc(
 
 			ca := term_cell_attrs(ts, c)
 			fg_col := term_resolve_cell_fg(ca, default_fg, default_bg, th.dark)
+			if hit_at(&fmask, row_found, x) != 0 do fg_col = FIND_HIT_TEXT
 			ul_col := ((ca.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(ca.ul_color) : fg_col
 
 			// Blank / hidden cells still draw underline/strikethrough if visible
@@ -2160,6 +2189,7 @@ draw_terminal_pane :: proc(
 				if c2.ch == 0 || c2.wide_cont || c2.wide_lead || (term_cell_attrs(ts, c2).flags & TERM_FLAG_HIDDEN) != 0 do break
 				if term_is_geometric_glyph(c2.ch) do break
 				if x > start_x && (c2.style != c.style || c2.link_id != c.link_id) do break
+				if x > start_x && hit_at(&fmask, row_found, x) != hit_at(&fmask, row_found, start_x) do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
 				enc, enc_n := utf8.encode_rune(c2.ch)
 				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
@@ -2247,5 +2277,5 @@ draw_terminal_pane :: proc(
 	dl.clip = old
 	term_end_draw(dl, ts, full_vp, th) // term_end.odin: ended / offline state, never a raw exit code
 
-	return false
+	return chat_find_term_end(dl, ts, vp, th) // chat_find.odin: scroll to the current match, the bar
 }

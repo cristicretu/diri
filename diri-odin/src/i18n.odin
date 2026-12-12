@@ -443,6 +443,11 @@ Str_Id :: enum {
 	Update_Failed_Body,
 	Update_Done,
 	Update_Done_Body,
+	Find_Placeholder,
+	Find_Count,
+	Find_Previous,
+	Find_Next,
+	Find_Close,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -882,6 +887,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Update_Failed_Body = "The update installs when you quit.",
 		.Update_Done = "Updated",
 		.Update_Done_Body = "Your sessions are still running.",
+		.Find_Placeholder = "Find",
+		.Find_Count = "%d of %d",
+		.Find_Previous = "Previous",
+		.Find_Next = "Next",
+		.Find_Close = "Close",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1318,6 +1328,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Update_Failed_Body = "La actualización se instalará cuando salgas.",
 		.Update_Done = "Actualizado",
 		.Update_Done_Body = "Tus sesiones siguen en marcha.",
+		.Find_Placeholder = "Buscar",
+		.Find_Count = "%d de %d",
+		.Find_Previous = "Anterior",
+		.Find_Next = "Siguiente",
+		.Find_Close = "Cerrar",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1754,6 +1769,11 @@ STRINGS := [Locale][Str_Id]string{
 		.Update_Failed_Body = "退出 Diri 时会安装更新。",
 		.Update_Done = "已更新",
 		.Update_Done_Body = "会话仍在运行。",
+		.Find_Placeholder = "查找",
+		.Find_Count = "%d/%d",
+		.Find_Previous = "上一个",
+		.Find_Next = "下一个",
+		.Find_Close = "关闭",
 	},
 }
 

@@ -83,6 +83,8 @@ Key_Code :: enum i32 {
 	Page_Up   = 45,
 	Page_Down = 46,
 	R         = 47,
+	F         = 48,
+	G         = 49,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 
