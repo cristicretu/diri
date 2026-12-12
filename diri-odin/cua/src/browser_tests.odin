@@ -350,3 +350,31 @@ test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
 	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.4.0")
 	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
 }
+
+@(test)
+test_select_text_action_parsing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	raw := `[{"op":"fill","ref":"@e5","select_text":"Q2 budget","text":"Q3 budget"},{"op":"type","select_text":"ship date"}]`
+	v, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, "actions json must parse")
+	arr := v.(json.Array)
+	acts := mcp_parse_actions_array(arr)
+	testing.expect_value(t, len(acts), 2)
+	f0 := acts[0].(Act_Fill)
+	testing.expect_value(t, f0.sref, "e5")
+	testing.expect_value(t, f0.select_text, "Q2 budget")
+	testing.expect_value(t, f0.text, "Q3 budget")
+	f1 := acts[1].(Act_Fill)
+	testing.expect_value(t, f1.select_text, "ship date")
+	testing.expect_value(t, f1.text, "")
+
+	kraw := `[{"op":"key","key":"b","mods":8},{"op":"key","key":"b","mods":["cmd","shift"]},{"op":"key","key":"Cmd+Shift+z"}]`
+	kv, kerr := json.parse(transmute([]u8)kraw, allocator = context.temp_allocator)
+	testing.expect(t, kerr == .None, "key actions json must parse")
+	kacts := mcp_parse_actions_array(kv.(json.Array))
+	testing.expect_value(t, len(kacts), 3)
+	testing.expect_value(t, kacts[0].(Act_Key).mods, u8(8))
+	testing.expect_value(t, kacts[1].(Act_Key).mods, u8(9))
+	testing.expect_value(t, kacts[2].(Act_Key).key, "z")
+	testing.expect_value(t, kacts[2].(Act_Key).mods, u8(9))
+}

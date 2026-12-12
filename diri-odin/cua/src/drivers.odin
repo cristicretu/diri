@@ -135,6 +135,7 @@ foreign cua_shims {
 	cua_hal_ax_set_value_verified  :: proc(pid: i32, window_id: u32, native_id: u64, value: cstring, clear_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_select              :: proc(pid: i32, window_id: u32, native_id: u64, option: cstring, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_insert_text         :: proc(pid: i32, window_id: u32, native_id: u64, text: cstring, mode: i32, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_ax_select_text         :: proc(pid: i32, window_id: u32, native_id: u64, needle: cstring, replacement: cstring, nth: i32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
 	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
@@ -948,6 +949,26 @@ desktop_exec_action :: proc(info: Surface_Info, act: Action, target_node: ^Ui_No
 		return false, "background click failed", "", false
 
 	case Act_Fill:
+		if len(a.select_text) > 0 && target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+			rc := cua_hal_ax_select_text(
+				info.pid, info.window_id, target_node.native_id,
+				strings.clone_to_cstring(a.select_text, context.temp_allocator),
+				len(a.text) > 0 ? strings.clone_to_cstring(a.text, context.temp_allocator) : nil,
+				i32(a.nth), &mbuf[0], i32(len(mbuf)),
+			)
+			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+			switch rc {
+			case CUA_ACT_OK_VERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, true
+			case CUA_ACT_OK_UNVERIFIED:
+				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return true, "", m, false
+			case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed; observe again", "stale_ref", false
+			case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected", m, false
+			}
+			return false, fmt.tprintf("select_text %q not found in field", a.select_text), "ax_select_text", false
+		}
 		if a.mode != .Replace {
 			// Insert / Start / End: try Accessibility AXSelectedText / AXSelectedTextRange first
 			// (zero clicking, exact caret preserved, no AXValue overwrite).

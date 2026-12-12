@@ -1475,7 +1475,29 @@ function pageStep(step, sel) {
     } catch {}
   };
   let lastCopied = '';
-  const press = (name, mods, st) => {
+  const parseMods = (rawName, rawMods) => {
+    const tok = (s) => {
+      const l = String(s || '').trim().toLowerCase();
+      if (l === 'shift') return 1;
+      if (l === 'ctrl' || l === 'control') return 2;
+      if (l === 'alt' || l === 'opt' || l === 'option') return 4;
+      if (l === 'cmd' || l === 'command' || l === 'meta' || l === 'super') return 8;
+      return 0;
+    };
+    let m = typeof rawMods === 'number' ? rawMods : 0;
+    if (Array.isArray(rawMods)) { for (const x of rawMods) m |= tok(x); }
+    else if (typeof rawMods === 'string') { for (const x of rawMods.split('+')) m |= tok(x); }
+    let nm = String(rawName || 'Enter');
+    if (nm.includes('+') && nm.length > 1) {
+      const ps = nm.split('+');
+      let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+      for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+      if (ok) { m |= pm; nm = ps[ps.length - 1]; }
+    }
+    return [nm, m];
+  };
+  const press = (rawName, rawMods, st) => {
+    const [name, mods] = parseMods(rawName, rawMods);
     const k = keyInfo(name);
     const t = activeCtx ? activeCtx.el : (doc.activeElement || doc.body);
     const init = Object.assign({ key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode }, { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) });
@@ -1488,6 +1510,9 @@ function pageStep(step, sel) {
     const isCut = low === 'x' && accel && !(mods & 1);
     const isUndo = low === 'z' && accel && !(mods & 1);
     const isRedo = (low === 'z' && accel && !!(mods & 1)) || (low === 'y' && !!(mods & 2) && !(mods & 13));
+    const isBold = low === 'b' && accel && !(mods & 1);
+    const isItalic = low === 'i' && accel && !(mods & 1);
+    const isUnderline = low === 'u' && accel && !(mods & 1);
     if (go && isPaste) {
       doPaste(t, st && st.clipboard, st && st.clipboard_html, !!(mods & 1));
     } else if (go && isCopy) {
@@ -1498,6 +1523,12 @@ function pageStep(step, sel) {
       if (typeof doc.execCommand === 'function') doc.execCommand('undo');
     } else if (go && isRedo) {
       if (typeof doc.execCommand === 'function') doc.execCommand('redo');
+    } else if (go && isBold && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('bold');
+    } else if (go && isItalic && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('italic');
+    } else if (go && isUnderline && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('underline');
     } else if (go && isSelectAll) {
       if (t.select) t.select();
       else if (t.isContentEditable && typeof doc.execCommand === 'function') doc.execCommand('selectAll');
@@ -1633,6 +1664,64 @@ function pageStep(step, sel) {
       const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
       if (!t) return { err: 'nothing is focused' };
       const mode = fillMode(step);
+      const selectText = (el, needle, wantNth) => {
+        if (!el || !needle) return false;
+        el.focus({ preventScroll: true });
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          const v = String(el.value || '');
+          let pos = -1, from = 0;
+          for (let k = 0; k <= (wantNth || 0); k++) {
+            pos = v.indexOf(needle, from);
+            if (pos < 0) return false;
+            from = pos + needle.length;
+          }
+          try { el.setSelectionRange(pos, pos + needle.length); return true; } catch { return false; }
+        }
+        if (el.isContentEditable) {
+          const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const segs = [];
+          let full = '', nd;
+          while ((nd = tw.nextNode())) {
+            const s = nd.data || '';
+            if (!s.length) continue;
+            segs.push({ node: nd, start: full.length, end: full.length + s.length });
+            full += s;
+          }
+          let pos = -1, from = 0;
+          for (let k = 0; k <= (wantNth || 0); k++) {
+            pos = full.indexOf(needle, from);
+            if (pos < 0) return false;
+            from = pos + needle.length;
+          }
+          const endPos = pos + needle.length;
+          let sn = null, so = 0, en = null, eo = 0;
+          for (const sg of segs) {
+            if (!sn && pos >= sg.start && pos < sg.end) { sn = sg.node; so = pos - sg.start; }
+            if (endPos > sg.start && endPos <= sg.end) { en = sg.node; eo = endPos - sg.start; break; }
+          }
+          if (!sn || !en) return false;
+          const sl = win.getSelection();
+          if (!sl) return false;
+          const r = doc.createRange();
+          r.setStart(sn, so);
+          r.setEnd(en, eo);
+          sl.removeAllRanges();
+          sl.addRange(r);
+          return true;
+        }
+        return false;
+      };
+      if (step.select_text) {
+        if (!selectText(t, String(step.select_text), step.nth || 0)) {
+          return { err: `select_text ${JSON.stringify(step.select_text)} not found` };
+        }
+        if (step.text) {
+          insert(t, step.text);
+          if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') fire(t, 'change', {}, Event);
+        }
+        if (step.submit) press('Enter', 0);
+        return {};
+      }
       if (t.tagName === 'SELECT') {
         t.focus({ preventScroll: true });
         const o = [...t.options].find((o) => o.value === step.text || o.text.trim() === step.text);
@@ -1967,7 +2056,30 @@ function cdp(tabId, method, params = {}) {
 const CDP_KEYS = { Enter: [13, "\r"], Tab: [9, ""], Escape: [27, ""], Backspace: [8, ""], Delete: [46, ""], ArrowDown: [40, ""], ArrowUp: [38, ""], ArrowLeft: [37, ""], ArrowRight: [39, ""], PageDown: [34, ""], PageUp: [33, ""], Home: [36, ""], End: [35, ""], " ": [32, " "] };
 const KEY_ALIASES = { enter: "Enter", return: "Enter", tab: "Tab", escape: "Escape", esc: "Escape", backspace: "Backspace", delete: "Delete", space: " ", down: "ArrowDown", up: "ArrowUp", left: "ArrowLeft", right: "ArrowRight", arrowdown: "ArrowDown", arrowup: "ArrowUp", arrowleft: "ArrowLeft", arrowright: "ArrowRight", pagedown: "PageDown", pageup: "PageUp", home: "Home", end: "End" };
 
-async function cdpKey(tabId, name, mods) {
+function normalizeKeyAndMods(rawName, rawMods) {
+  const tok = (s) => {
+    const l = String(s || "").trim().toLowerCase();
+    if (l === "shift") return 1;
+    if (l === "ctrl" || l === "control") return 2;
+    if (l === "alt" || l === "opt" || l === "option") return 4;
+    if (l === "cmd" || l === "command" || l === "meta" || l === "super") return 8;
+    return 0;
+  };
+  let mods = typeof rawMods === "number" ? rawMods : 0;
+  if (Array.isArray(rawMods)) { for (const x of rawMods) mods |= tok(x); }
+  else if (typeof rawMods === "string") { for (const x of rawMods.split("+")) mods |= tok(x); }
+  let name = String(rawName || "Enter");
+  if (name.includes("+") && name.length > 1) {
+    const ps = name.split("+");
+    let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+    for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+    if (ok) { mods |= pm; name = ps[ps.length - 1]; }
+  }
+  return [name, mods];
+}
+
+async function cdpKey(tabId, rawName, rawMods) {
+  const [name, mods] = normalizeKeyAndMods(rawName, rawMods);
   const key = KEY_ALIASES[String(name).toLowerCase()] || name;
   const info = CDP_KEYS[key] || [key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0, key.length === 1 ? key : ""];
   const code = CDP_KEYS[key] ? (key === " " ? "Space" : key) : (/^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : key);
@@ -1981,6 +2093,9 @@ async function cdpKey(tabId, name, mods) {
     else if (low === "x" && !(mods & 1)) commands.push("cut");
     else if (low === "v") commands.push((mods & 1) ? "pasteAndMatchStyle" : "paste");
     else if (low === "z") commands.push((mods & 1) ? "redo" : "undo");
+    else if (low === "b" && !(mods & 1)) commands.push("toggleBold");
+    else if (low === "i" && !(mods & 1)) commands.push("toggleItalic");
+    else if (low === "u" && !(mods & 1)) commands.push("toggleUnderline");
   }
   const down = { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: info[0], modifiers: m, text };
   if (commands.length) down.commands = commands;
@@ -2366,7 +2481,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         : (mRaw === "start" || mRaw === "prepend" || mRaw === "beginning") ? "start"
         : (mRaw === "end" || mRaw === "append") ? "end"
         : (step.op === "type" ? "insert" : "replace");
-      const prep = await run(tabId, (s, md, txt) => {
+      const prep = await run(tabId, (s, md, txt, selTxt, wantNth) => {
         const findDeep = (root, q, d, w) => {
           if (!root || !q) return null;
           const hit = root.querySelector && root.querySelector(q);
@@ -2382,6 +2497,33 @@ async function doStep(tab, msg, step, trusted, batchState) {
         const d = (found && found.doc) || document;
         const w = (found && found.win) || window;
         if (!e) return { err: s ? "missing" : "nothing is focused" };
+        if (selTxt) {
+          e.focus({ preventScroll: true });
+          if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
+            const v = String(e.value || "");
+            let pos = -1, from = 0;
+            for (let k = 0; k <= (wantNth || 0); k++) { pos = v.indexOf(selTxt, from); if (pos < 0) return { err: `select_text ${JSON.stringify(selTxt)} not found` }; from = pos + selTxt.length; }
+            try { e.setSelectionRange(pos, pos + selTxt.length); } catch {}
+            return { selectedText: true };
+          }
+          if (e.isContentEditable) {
+            const tw = d.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+            const segs = []; let full = "", nd;
+            while ((nd = tw.nextNode())) { const st = nd.data || ""; if (!st.length) continue; segs.push({ node: nd, start: full.length, end: full.length + st.length }); full += st; }
+            let pos = -1, from = 0;
+            for (let k = 0; k <= (wantNth || 0); k++) { pos = full.indexOf(selTxt, from); if (pos < 0) return { err: `select_text ${JSON.stringify(selTxt)} not found` }; from = pos + selTxt.length; }
+            const endPos = pos + selTxt.length;
+            let sn = null, so = 0, en = null, eo = 0;
+            for (const sg of segs) {
+              if (!sn && pos >= sg.start && pos < sg.end) { sn = sg.node; so = pos - sg.start; }
+              if (endPos > sg.start && endPos <= sg.end) { en = sg.node; eo = endPos - sg.start; break; }
+            }
+            const sl = w.getSelection();
+            if (!sn || !en || !sl) return { err: `select_text ${JSON.stringify(selTxt)} not found` };
+            const r = d.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r);
+            return { selectedText: true };
+          }
+        }
         if (e.tagName === "SELECT") {
           e.focus({ preventScroll: true });
           const o = [...e.options].find((o) => o.value === txt || o.text.trim() === txt);
@@ -2513,7 +2655,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
           }
         }
         return { isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))) };
-      }, [sel || (at && at.sel) || "", mode, step.text || ""]);
+      }, [sel || (at && at.sel) || "", mode, step.text || "", step.select_text || "", step.nth || 0]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
@@ -2532,12 +2674,11 @@ async function doStep(tab, msg, step, trusted, batchState) {
             await cdp(tabId, "Input.insertText", { text: txt });
           }
         }
-        else if (mode === "replace" && !(prep && prep.preserved)) await cdpKey(tabId, "Backspace", 0);
+        else if (mode === "replace" && !(prep && (prep.preserved || prep.selectedText))) await cdpKey(tabId, "Backspace", 0);
       }
       if (step.submit) await cdpKey(tabId, "Enter", 0);
     } else if (isKey) {
-      const kname = String(step.key || "Enter");
-      const kmods = step.mods || 0;
+      const [kname, kmods] = normalizeKeyAndMods(step.key || "Enter", step.mods || 0);
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
       const isCopy = (kname.toLowerCase() === "c" || kname.toLowerCase() === "x") && ((kmods & 8) || (kmods & 2)) && !(kmods & 5);
       const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");

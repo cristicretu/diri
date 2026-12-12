@@ -1574,6 +1574,71 @@ int32_t cua_hal_ax_insert_text(
     }
 }
 
+int32_t cua_hal_ax_select_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *needle,
+    const char *replacement,
+    int32_t nth,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    copy_lit(method_out, method_cap, "");
+    if (cua_hal_is_security_prompt_pid(pid)) {
+        copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    if (!needle || !needle[0]) return CUA_ACT_FAILED;
+    bool stale = false;
+    uint8_t role = CUA_ROLE_GENERIC;
+    AXUIElementRef el = ax_cache_resolve(pid, native_id, &role, &stale);
+    if (!el) return stale ? CUA_ACT_STALE_REF : CUA_ACT_FAILED;
+
+    @autoreleasepool {
+        NSString *want = [NSString stringWithUTF8String:needle];
+        if (!want || want.length == 0) { CFRelease(el); return CUA_ACT_FAILED; }
+        AXUIElementSetMessagingTimeout(el, 0.5f);
+        NSString *cur = ax_copy_string_single(el, kAXValueAttribute);
+        if (!cur || cur.length == 0) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        NSRange found = NSMakeRange(NSNotFound, 0);
+        NSUInteger pos = 0;
+        int32_t target_idx = (nth > 0) ? nth : 0;
+        for (int32_t hit = 0; hit <= target_idx && pos < cur.length; hit++) {
+            found = [cur rangeOfString:want options:0 range:NSMakeRange(pos, cur.length - pos)];
+            if (found.location == NSNotFound) break;
+            pos = found.location + found.length;
+        }
+        if (found.location == NSNotFound) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+        CFRange r = CFRangeMake((CFIndex)found.location, (CFIndex)found.length);
+        AXValueRef rv = AXValueCreate(kAXValueTypeCFRange, &r);
+        if (!rv) { CFRelease(el); return CUA_ACT_FAILED; }
+        AXError rerr = AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute, rv);
+        CFRelease(rv);
+        if (rerr != kAXErrorSuccess) { CFRelease(el); return CUA_ACT_FAILED; }
+
+        if (!replacement || !replacement[0]) {
+            copy_lit(method_out, method_cap, "ax_select_text");
+            CFRelease(el);
+            return CUA_ACT_OK_VERIFIED;
+        }
+        NSString *rep = [NSString stringWithUTF8String:replacement];
+        if (!rep) { CFRelease(el); return CUA_ACT_FAILED; }
+        AXError serr = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)rep);
+        if (serr == kAXErrorSuccess) {
+            copy_lit(method_out, method_cap, "ax_select_replace");
+            CFRelease(el);
+            return CUA_ACT_OK_VERIFIED;
+        }
+        CFRelease(el);
+        return CUA_ACT_FAILED;
+    }
+}
+
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,

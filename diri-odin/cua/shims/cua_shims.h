@@ -182,6 +182,17 @@ int32_t cua_hal_ax_insert_text(
     char *method_out,
     int32_t method_cap
 );
+// Selects `needle` inside an AX text area/field (and replaces only it when `replacement` != NULL && replacement[0] != 0).
+int32_t cua_hal_ax_select_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *needle,
+    const char *replacement,
+    int32_t nth,
+    char *method_out,
+    int32_t method_cap
+);
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,
