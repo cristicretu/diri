@@ -8145,6 +8145,10 @@ trigger_check_for_updates :: proc() {
 		diri_os_updater_check_for_updates()
 		return
 	}
+	if desk_updater_active() { // Linux and Windows (updater_desktop.odin)
+		desk_check_now()
+		return
+	}
 	if g_app.updater.check_in_flight do return
 	updater_begin_check(&g_app.updater)
 	diri_os_dispatch_async_bg(bg_updater_check_work, bg_updater_check_done, nil)
@@ -8337,6 +8341,7 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
+		desk_updater_init(updater_current_version(&g_app.updater))
 		lbuf: [64]u8
 		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)

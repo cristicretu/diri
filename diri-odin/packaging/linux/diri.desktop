@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Diri
+Comment=Run and watch coding agents
+Exec=diri
+Icon=diri
+Terminal=false
+Categories=Development;
+StartupWMClass=diri-odin
+StartupNotify=true

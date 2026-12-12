@@ -80,6 +80,7 @@ Updater_State :: struct {
 	seen:                bool, // the row has shown this status, since `seen_at`
 	seen_at:             f32,
 	sparkle_available:   bool,
+	download_only:       bool, // Linux .deb, Windows zip: the newer version is a download (updater_desktop.odin)
 	current_version_buf: [64]u8,
 	current_version_len: int,
 	current_build_buf:   [64]u8,
