@@ -204,11 +204,12 @@ lr_video_leave :: proc() {
 		lr_drag(p.x, p.y)
 		png(&n)
 	}
-	// Toward the right edge, then out of the window.
+	// Up over the text to the top edge, then out of the window.
 	a := p
+	b := [2]f32{lr.chat.x + lr.chat.w * 0.36, lr.chat.y + 4}
 	for i in 1 ..= 30 {
 		k := drop_lens_ease(f32(i) / 30)
-		p = {a.x + (lr.chat.x + lr.chat.w - 6 - a.x) * k, a.y + 40 * k}
+		p = a + (b - a) * k
 		lr_drag(p.x, p.y)
 		png(&n)
 	}
