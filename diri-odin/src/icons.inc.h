@@ -711,6 +711,14 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
             break;
         }
+        case 89: { // Keyboard (lucide geometry): Settings › Keyboard
+            static const char *const p[] = {
+                "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+                "M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M8 12h.01 M12 12h.01 M16 12h.01 M7 16h10"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
+            break;
+        }
         case 88: { // Windows' close button: ten pixels corner to corner, one pixel thick
             static const char *const p[] = { "M1 1 23 23M23 1 1 23" };
             draw_svg_stroke_paths(ctx, s, p, 1, 2.2);
