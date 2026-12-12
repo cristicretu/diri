@@ -177,3 +177,75 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	sc_settle()
 	testing.expect(t, !g_picker.shown, "gone after the fade")
 }
+
+// A newer Codex is out: one row under Codex's models offers it; Enter starts the update and the
+// menu stays open to show it; a failed update offers to try again; a finished one removes the row.
+// DIRI_PICKER_PNG=<dir> also writes the frames.
+@(test)
+test_model_picker_codex_update_row :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/model-picker-codex-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PICKER_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	saved_upd := g_codex_update
+	defer {
+		g_codex_update = saved_upd
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+	cat := model_catalog_slice()
+
+	update_row :: proc(cat: []Model_Spec) -> int {
+		for r, k in picker_kinds_test(cat) do if r.kind == .Update do return k
+		return -1
+	}
+	g_codex_update = {}
+	codex_update_apply(false, false, "0.173.0", "0.177.4")
+	g_app.beh.overlay_count = 0
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(cat)), roving_index = i32(model_row_by_id(model_selected_id()))})
+	model_picker_open_reset(&g_app)
+	sc_settle(30)
+	k := update_row(cat)
+	if !testing.expect(t, k > 0, "the update row is listed") do return
+	rows := picker_kinds_test(cat)
+	testing.expect(t, rows[k - 1].kind == .Model && cat[rows[k - 1].mi].provider == .Codex, "right under Codex's models")
+	g_picker.at, g_picker.reveal = k, true
+	sc_settle(20)
+	sc_shot("codex-1-available")
+
+	sc_key(.Enter)
+	sc_settle(10)
+	testing.expect_value(t, g_codex_update.state, Codex_Update_State.Running)
+	testing.expect(t, g_app.beh.overlay_count > 0, "the menu stays open")
+	sc_shot("codex-2-updating")
+
+	codex_update_apply(true, false, "0.173.0", "0.177.4")
+	sc_settle(10)
+	sc_shot("codex-3-failed")
+
+	codex_update_apply(true, true, "0.177.4", "0.177.4")
+	sc_settle(10)
+	testing.expect_value(t, update_row(cat), -1)
+	sc_shot("codex-4-updated")
+}

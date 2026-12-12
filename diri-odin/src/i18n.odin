@@ -447,6 +447,10 @@ Str_Id :: enum {
 	Find_Previous,
 	Find_Next,
 	Find_Close,
+	Codex_Update_To,
+	Codex_Updating,
+	Codex_Update_Failed,
+	Codex_Update_Retry,
 }
 
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
@@ -890,6 +894,10 @@ STRINGS := [Locale][Str_Id]string{
 		.Find_Previous = "Previous",
 		.Find_Next = "Next",
 		.Find_Close = "Close",
+		.Codex_Update_To = "Update Codex to %s",
+		.Codex_Updating = "Updating Codex…",
+		.Codex_Update_Failed = "Couldn't update Codex",
+		.Codex_Update_Retry = "Try again",
 	},
 	.ES = {
 		.Search_Row           = "Buscar...",
@@ -1330,6 +1338,10 @@ STRINGS := [Locale][Str_Id]string{
 		.Find_Previous = "Anterior",
 		.Find_Next = "Siguiente",
 		.Find_Close = "Cerrar",
+		.Codex_Update_To = "Actualizar Codex a %s",
+		.Codex_Updating = "Actualizando Codex…",
+		.Codex_Update_Failed = "No se pudo actualizar Codex",
+		.Codex_Update_Retry = "Reintentar",
 	},
 	.ZH = {
 		.Search_Row           = "搜索...",
@@ -1770,6 +1782,10 @@ STRINGS := [Locale][Str_Id]string{
 		.Find_Previous = "上一个",
 		.Find_Next = "下一个",
 		.Find_Close = "关闭",
+		.Codex_Update_To = "将 Codex 更新到 %s",
+		.Codex_Updating = "正在更新 Codex…",
+		.Codex_Update_Failed = "无法更新 Codex",
+		.Codex_Update_Retry = "重试",
 	},
 }
 

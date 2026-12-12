@@ -32,7 +32,7 @@ PICKER_KNOB_S   :: 0.16
 PICKER_BUBBLE_S :: 0.08
 PICKER_BUBBLE_DELAY :: 0.1
 
-Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back}
+Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update} // Update: codex_update.odin
 
 Picker_Row :: struct {
 	kind: Picker_Row_Kind,
@@ -314,6 +314,8 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		if !has && prov != .Acp {
 			if note := model_provider_note(prov, model_provider_status(prov)); len(note) > 0 do picker_push(&out, {kind = .Note, prov = prov, gap = true}, &y)
 		}
+		// A newer Codex is out: its models may be missing until it's updated.
+		if prov == .Codex && codex_update_row_shown() do picker_push(&out, {kind = .Update, prov = prov}, &y)
 	}
 	return out[:]
 }
@@ -346,7 +348,7 @@ picker_content_h :: proc(rows: []Picker_Row) -> f32 {
 }
 
 @(private = "file")
-picker_selectable :: proc(r: Picker_Row) -> bool {return r.kind != .Note}
+picker_selectable :: proc(r: Picker_Row) -> bool {return r.kind != .Note && !(r.kind == .Update && g_codex_update.state == .Running)}
 
 @(private = "file")
 picker_next :: proc(cat: []Model_Spec, from, dir: int) -> int {
@@ -359,6 +361,9 @@ picker_next :: proc(cat: []Model_Spec, from, dir: int) -> int {
 picker_has_subs :: proc(cat: []Model_Spec, r: Picker_Row) -> bool {
 	return r.kind == .Model && cat[r.mi].provider == .Acp && len(acp_models_for(cat[r.mi].id)) > 0
 }
+
+// The kinds of the rows shown, and each row's provider (tests).
+picker_kinds_test :: proc(cat: []Model_Spec) -> []Picker_Row {return picker_rows(cat)}
 
 // Catalog indices of the Model rows shown (tests).
 picker_rows_test :: proc(cat: []Model_Spec) -> []int {
@@ -506,7 +511,7 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	switch r.kind {
 	case .Model: return cat[r.mi].id
 	case .Sub:   return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
-	case .Note, .Back:
+	case .Note, .Back, .Update:
 	}
 	return ""
 }
@@ -593,6 +598,10 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 			picker_leave_agent(cat)
 			return "", true
 		}
+		if r.kind == .Update {
+			codex_update_start() // the menu stays open to show it
+			return "", true
+		}
 		if picker_has_subs(cat, r) && x >= rr.x + rr.w - PICKER_CHEVRON_W {
 			picker_enter_agent(cat, r.mi)
 			return "", true
@@ -672,6 +681,10 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		if !has do return "", true
 		if cur.kind == .Back {
 			picker_leave_agent(cat)
+			break
+		}
+		if cur.kind == .Update {
+			codex_update_start()
 			break
 		}
 		return picker_take(cat, cur, efforts), true
@@ -813,6 +826,16 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		c[3] *= 0.6
 		draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, c)
 		draw_text_ellipsized(dl, model_provider_note(r.prov, model_provider_status(r.prov)), lx, rr, right - lx, pt, th.text_muted, .Regular)
+	case .Update:
+		label, action := codex_update_row_text(g_app.locale)
+		running := g_codex_update.state == .Running
+		draw_ui_icon(dl, .Refresh_Cw_01, rr.x + 17, cy, 12.0, hot && !running ? th.text : th.text_muted)
+		if len(action) > 0 {
+			aw := measure_text(action, pt - 1.5, .Regular)
+			draw_text_ellipsized(dl, action, right - aw, rr, aw, pt - 1.5, hot ? th.text : th.text_muted, .Regular)
+			right -= aw + 10
+		}
+		draw_text_ellipsized(dl, label, lx, rr, max(0, right - lx), pt, running ? th.text_muted : hot ? th.text : th.text_secondary, .Regular)
 	case .Back:
 		draw_ui_icon(dl, .Chevron_Left, rr.x + 17, cy, 12.0, hot ? th.text : th.text_secondary)
 		draw_text_ellipsized(dl, cat[r.mi].label, lx, rr, right - lx, pt, th.text, .Medium)
