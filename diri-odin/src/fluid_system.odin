@@ -1059,6 +1059,8 @@ UI_Icon :: enum i32 {
 	Filter_Lines              = 64, // sidebar project scope button
 	// Message actions (message_actions.odin)
 	Text_Quote = 70,
+	List_Plus = 71, // composer: queue the draft while the agent works
+	Corner_Up_Right = 72, // composer: steer the draft into the running turn
 	// Terminal program glyphs (terminal_names.odin)
 	Server        = 80,
 	Hexagon       = 81,
