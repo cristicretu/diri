@@ -13,7 +13,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-SETTINGS_TAB_MCP :: 10
+SETTINGS_TAB_MCP :: 11
 
 MCPX_UI_ROWS :: 32
 

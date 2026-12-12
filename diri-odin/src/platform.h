@@ -288,6 +288,8 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph);
 float diri_os_titlebar_center_y(void);
 float diri_os_traffic_lights_right(void);
 void diri_os_set_ui_zoom(float zoom);
+// The shortcut a menu item made with (key, mods) shows; as_made puts its own back (keybindings.odin).
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made);
 float diri_os_get_ui_zoom(void);
 float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
 float diri_os_first_frame_ms(void);
@@ -426,6 +428,8 @@ void    diri_os_reveal_in_finder(const char *path);
 void    diri_os_updater_init(void);
 bool    diri_os_updater_has_sparkle(void);
 void    diri_os_updater_check_for_updates(void);
+bool    diri_os_updater_auto_checks(void);
+bool    diri_os_updater_check_in_background(void);
 void    diri_os_updater_menu_check(void);
 int32_t diri_os_updater_staged(char *out_buf, int32_t cap);
 void    diri_os_updater_menu_restart(void);

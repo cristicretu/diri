@@ -492,7 +492,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 		}
 		if len(strings.trim_space(msg.text)) == 0 {
 			delete(msg.text)
-			msg.text = strings.clone("(Steered)")
+			msg.text = strings.clone(STEERED_TEXT)
 		}
 	}
 	if len(job.remote_host) > 0 do remote_chat_kill(job.remote_host, job.remote_sid)

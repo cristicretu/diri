@@ -599,12 +599,8 @@ find_term_pick :: proc(ts: ^Term_Session) -> int {
 chat_find_event :: proc(app: ^App_State, ev: Event) -> bool {
 	s := &g_find
 	if ev.kind == .Key_Down && (ev.mods & MOD_CMD) != 0 && (ev.mods & (MOD_CTRL | MOD_ALT)) == 0 {
-		#partial switch ev.key {
-		case .F:
-			if (ev.mods & MOD_SHIFT) != 0 do break
-			return chat_find_open(app)
-		case .G:
-			if !s.open || app.beh.overlay_count > 0 do break
+		// ⌘F is chat.find in keybindings.odin, opened from app_frame, so it can be rebound.
+		if ev.key == .G && s.open && app.beh.overlay_count == 0 {
 			chat_find_go(app, (ev.mods & MOD_SHIFT) != 0 ? -1 : 1)
 			return true
 		}

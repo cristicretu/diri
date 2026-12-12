@@ -45,6 +45,8 @@ void diri_os_updater_install_now(void) {}
 int32_t diri_os_updater_staged(char *out, int32_t cap) { return put("", out, cap); }
 int32_t diri_os_updater_state(char *out, int32_t cap) { put("", out, cap); return 0; }
 bool diri_os_updater_take_about(void) { return false; }
+bool diri_os_updater_auto_checks(void) { return false; }
+bool diri_os_updater_check_in_background(void) { return false; }
 bool diri_os_updater_take_restart(void) { return false; }
 int32_t diri_os_updater_fetch_appcast(const char *url, char *out, int32_t cap) { (void)url; put("", out, cap); return -1; }
 
@@ -125,6 +127,7 @@ void diri_os_play_sound(const char *name) { (void)name; }
 void diri_os_play_alert_sound(void) {}
 void diri_os_set_dock_badge(int32_t n) { (void)n; }
 void diri_os_request_attention(void) {} // no Dock to bounce; the notice above is the signal
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) { (void)key; (void)mods; (void)equiv; (void)equiv_mods; (void)as_made; }
 void diri_os_popup_edit_menu(float x, float y, int32_t flags) { (void)x; (void)y; (void)flags; }
 
 // Notices work (win_notify); there is no permission to ask for and nothing to take back.

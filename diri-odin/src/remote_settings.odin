@@ -12,7 +12,7 @@ import "core:sync"
 import "core:time"
 
 SETTINGS_TAB_HOSTS :: 6
-SETTINGS_TAB_COUNT :: 11
+SETTINGS_TAB_COUNT :: 12
 
 // Rail position of a settings tab.
 settings_nav_pos :: proc(tab: int) -> int {
@@ -41,7 +41,8 @@ settings_nav_order :: proc(tab: int) -> int {
 	case 4:                     return 7 // Notifications
 	case SETTINGS_TAB_HOSTS:    return 8
 	case SETTINGS_TAB_PHONE:    return 9
-	case SETTINGS_TAB_ABOUT:    return 10
+	case SETTINGS_TAB_KEYBOARD: return 10 // keys_settings.odin
+	case SETTINGS_TAB_ABOUT:    return 11
 	}
 	return tab
 }

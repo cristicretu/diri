@@ -232,6 +232,7 @@ when NATIVE_PLATFORM {
 		diri_os_ui_icon          :: proc(icon_id: i32, size_pt: f32, out_glyph: ^Glyph) -> bool ---
 		diri_os_titlebar_center_y      :: proc() -> f32 ---
 		diri_os_set_ui_zoom            :: proc(zoom: f32) ---
+		diri_os_menu_set_key           :: proc(key: i32, mods: u32, equiv: cstring, equiv_mods: u32, as_made: bool) --- // keybindings.odin
 		diri_os_get_ui_zoom            :: proc() -> f32 ---
 		diri_os_first_frame_ms         :: proc() -> f32 ---
 		diri_os_begin_titlebar_drag    :: proc() ---
@@ -337,6 +338,8 @@ when NATIVE_PLATFORM {
 		diri_os_updater_install_available :: proc() ---
 		diri_os_updater_state             :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // Updater_Status
 		diri_os_updater_take_about        :: proc() -> bool --- // app menu › Check for Updates…
+		diri_os_updater_auto_checks       :: proc() -> bool --- // update_poll.odin
+		diri_os_updater_check_in_background :: proc() -> bool --- // update_poll.odin
 		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
