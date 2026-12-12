@@ -293,7 +293,7 @@ STATIC float4 breath(float2 p, float2 half_size, float2 uv, float4 color, float4
     float m = shape.z;
     float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
     float d = box(p, hb, shape.x);
-    if (d > m || (border.w <= 0.0 && d < -shape.y * 4.0)) return float4(0.0, 0.0, 0.0, 0.0);
+    if (d > m || d < -shape.y * 4.0) return float4(0.0, 0.0, 0.0, 0.0);
     float t = uv.x, dark = uv.y;
 #ifdef HLSL
     float ang = atan2(p.y / hb.y, p.x / hb.x);
@@ -311,15 +311,8 @@ STATIC float4 breath(float2 p, float2 half_size, float2 uv, float4 color, float4
     float3 halo = exp(-ho * ho) * (float3(1.0, 1.0, 1.0) - inside) * 0.2;
     float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
     float3 light = (band + halo + float3(hair, hair, hair)) * color.a;
-    float2 rc = border.xy;
-    float rr = border.z, rs = border.w;
-    if (rs < 0.0) {
-        float q = length(p - rc) / max(rr, 1.0);
-        light = light * (0.03 + 0.97 * exp(-q * q));
-    } else if (rs > 0.0) {
-        float3 dr = (float3(1.0, 1.0, 1.0) * (length(p - rc) - rr) + float3(1.5, 0.0, -1.5) * split) / 7.0;
-        light = light + exp(-dr * dr) * (1.0 - smoothstep(-0.6, 0.6, d)) * rs;
-    }
+    float q = length(p - border.xy) / max(border.z, 1.0);
+    light = light * (0.03 + 0.97 * exp(-q * q));
     float xa = ang * 0.15915494 + 0.5 + t * 0.025;
     float x = (xa - floor(xa)) * 7.0;
     int i = int(min(floor(x), 6.0));

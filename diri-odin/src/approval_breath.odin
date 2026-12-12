@@ -2,48 +2,55 @@ package diri
 
 import "core:math"
 
-// The breath: while an agent waits for the person (a tool approval or a question, approvals_ui.odin
-// and ask_ui.odin), the edge of the card it waits on breathes with the welcome wave's rim light, a
-// soft lens-bent light with a faint spectral split (shader.metal, kind 20). Its sidebar row breathes
-// with it, quieter, gathered at "Needs you". It means "you are the bottleneck", so nothing that is
-// merely working or idle breathes. When the person answers, the card's light lets go: it settles
-// out over 0.6 s with a small ripple from the option they chose.
+// The breath: while an agent waits for the person (a tool approval or a question), its sidebar row
+// ("Needs you", sidebar_g.odin) breathes very slowly with the welcome wave's rim light, a soft
+// lens-bent light with a faint spectral split gathered round the words (shader.metal, kind 20). It
+// means "you are the bottleneck", so nothing that is merely working or idle breathes. Once the
+// agent stops waiting, the row's light settles out over BREATH_SETTLE.
 //
-// Cost. Only the card edge and the waiting rows are drawn (one quad each). The breath is slow and
-// faint, so it needs few frames: one timed redraw every 1/15 s (BREATH_FPS), not the display link.
-// A covered or minimized window gets no timed wakes (platform_macos.m), so it pauses there. With
-// nothing waiting nothing is drawn and nothing wakes. Reduce Motion: the edge is lit and still.
+// Cost. One quad per waiting row. The breath is slow and faint, so it needs few frames: one timed
+// redraw every 1/15 s (BREATH_FPS), not the display link. A covered or minimized window gets no
+// timed wakes (platform_macos.m), so it pauses there. With nothing waiting nothing is drawn and
+// nothing wakes. Reduce Motion: the light is on and still.
 
 BREATH_FPS :: 15
 BREATH_PERIOD :: f32(5.2) // seconds, a slow resting breath
 BREATH_RISE :: f32(1.4) // a new wait fades in over this long
-BREATH_RELEASE :: f32(0.6) // the light settles out over this long after an answer
+BREATH_SETTLE :: f32(0.6) // the light settles out over this long once the wait is over
 BREATH_KIND :: f32(20) // shader.metal
-BREATH_MARGIN :: f32(10) // the light reaches this far outside the edge
-BREATH_RIPPLE :: f32(64) // how far the answer's ripple spreads
+BREATH_MARGIN :: f32(10) // the light reaches this far outside the row
 BREATH_KEYS :: 16
 
-Breath_Release :: struct {
-	r:      Rect,
-	corner: f32,
-	from:   [2]f32, // where the answer came from: the ripple starts here
-	level:  f32, // how lit the edge was
-	t:      f32, // seconds since the answer; < 0 = none
+@(private = "file")
+Breath_Key :: struct {
+	key:   u64, // the row's thread
+	since: f32, // breath clock when it started waiting (for the fade in)
+	level: f32, // as last drawn
+	dx:    f32, // where the light gathers, from the row's right edge
+	seen:  bool, // drawn this frame
+}
+
+@(private = "file")
+Breath_Settle :: struct {
+	key:   u64,
+	level: f32,
+	dx:    f32,
+	t:     f32, // seconds settling
 }
 
 Breath :: struct {
-	t:         f32, // the shared breath clock: runs while anything waits, 0 when nothing does
-	last:      f32, // elapsed_sec at the last frame end
-	held:      bool, // tests and renders set `t` themselves
-	drawn:     int, // edges drawn this frame
-	keys:      [BREATH_KEYS]u64, // what waits, and since when (for the fade in)
-	since:     [BREATH_KEYS]f32,
-	seen:      [BREATH_KEYS]bool,
-	key_n:     int,
-	release:   Breath_Release,
+	t:        f32, // the shared breath clock: runs while anything waits, 0 when nothing does
+	last:     f32, // elapsed_sec at the last frame end
+	held:     bool, // tests and renders set `t` (and settle times) themselves
+	drawn:    int, // waiting rows drawn this frame
+	keys:     [BREATH_KEYS]Breath_Key,
+	key_n:    int,
+	settle:   [BREATH_KEYS]Breath_Settle,
+	settle_n: int,
+	settled:  int, // settling rows drawn this frame
 }
 
-g_breath := Breath{release = {t = -1}}
+g_breath: Breath
 
 // The breath's level now: 0.6 .. 1 and back over BREATH_PERIOD, starting at the low point.
 breath_level :: proc(t: f32) -> f32 {
@@ -56,106 +63,92 @@ breath_smooth :: proc(x: f32) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
-// How far `key`'s wait has faded in (registers it on first sight).
+// One quad: the edge light of the pill `r`, gathered round `spot`.
 @(private = "file")
-breath_rise :: proc(key: u64) -> f32 {
-	g := &g_breath
-	for i in 0 ..< g.key_n {
-		if g.keys[i] != key do continue
-		g.seen[i] = true
-		return breath_smooth((g.t - g.since[i]) / BREATH_RISE)
-	}
-	if g.key_n >= BREATH_KEYS do return 1
-	g.keys[g.key_n], g.since[g.key_n], g.seen[g.key_n] = key, g.t, true
-	g.key_n += 1
-	return 0
-}
-
-// One quad: the edge light of the rounded rect `r`. `level` 0..1. A ripple when `ripple.z` > 0
-// (centre x, y, radius, strength); a spot (light gathered round a point) when strength < 0.
-@(private = "file")
-breath_quad :: proc(dl: ^Draw_List, r: Rect, corner, width, level: f32, th: ^Theme, ripple: [4]f32) {
-	if level <= 0.002 && ripple[3] <= 0.002 do return
+breath_quad :: proc(dl: ^Draw_List, r: Rect, level: f32, spot: [2]f32, th: ^Theme) {
+	if level <= 0.002 do return
 	m := BREATH_MARGIN
 	c := th.status_waiting
-	cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
 	draw_push(dl, Quad{
 		x = r.x - m, y = r.y - m, w = r.w + 2 * m, h = r.h + 2 * m,
 		r = c[0], g = c[1], b = c[2], a = clamp(level, 0, 1),
-		border_r = ripple[0] - cx, border_g = ripple[1] - cy, border_b = ripple[2], border_a = ripple[3],
-		corner_radius = corner, border_width = width, shadow_blur = m,
+		border_r = spot.x - (r.x + r.w * 0.5), border_g = spot.y - (r.y + r.h * 0.5), border_b = r.w * 0.22,
+		corner_radius = r.h * 0.5, border_width = 4, shadow_blur = m,
 		kind = BREATH_KIND,
 		u0 = g_breath.t, u1 = g_breath.t,
 		v0 = th.dark ? 1 : 0, v1 = th.dark ? 1 : 0,
 	})
 }
 
-// The card `r` is waiting on the person (`key` names what it waits for). Draw after the card.
-breath_card :: proc(dl: ^Draw_List, r: Rect, corner: f32, key: u64, th: ^Theme) {
-	if r.w < 1 || r.h < 1 do return
-	g := &g_breath
-	g.drawn += 1
-	level := g_marks_still ? 0.8 : breath_level(g.t) * breath_rise(key)
-	breath_quad(dl, r, corner, 6, level, th, {})
-}
-
-// A sidebar row whose agent waits on the person: the same breath, quieter, gathered round `spot`.
+// The row `r` waits on the person (`key` names its thread); the light gathers round `spot`.
 breath_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, key: u64, th: ^Theme) {
 	if r.w < 1 || r.h < 1 do return
 	g := &g_breath
 	g.drawn += 1
-	level := (g_marks_still ? 0.8 : breath_level(g.t) * breath_rise(key)) * 0.5
-	breath_quad(dl, r, r.h * 0.5, 4, level, th, {spot.x, spot.y, r.w * 0.22, -1})
+	k: ^Breath_Key
+	for &e in g.keys[:g.key_n] do if e.key == key do k = &e
+	if k == nil {
+		if g.key_n >= BREATH_KEYS do return
+		g.keys[g.key_n] = {key = key, since = g.t}
+		k = &g.keys[g.key_n]
+		g.key_n += 1
+	}
+	k.seen = true
+	k.dx = r.x + r.w - spot.x
+	k.level = (g_marks_still ? 0.8 : breath_level(g.t) * breath_smooth((g.t - k.since) / BREATH_RISE)) * 0.5
+	breath_quad(dl, r, k.level, spot, th)
 }
 
-// The person answered the card `r` from `from` (the option's centre): its light lets go.
-breath_answer :: proc(r: Rect, corner: f32, from: [2]f32) {
-	if r.w < 1 || r.h < 1 || g_marks_still do return
+// A row that doesn't wait (any more): its light settling out, if it is.
+breath_row_settle :: proc(dl: ^Draw_List, r: Rect, key: u64, th: ^Theme) {
 	g := &g_breath
-	g.release = {r = r, corner = corner, from = from, level = breath_level(g.t), t = 0}
+	if g.settle_n == 0 do return
+	for &e in g.settle[:g.settle_n] {
+		if e.key != key do continue
+		g.settled += 1
+		p := clamp(e.t / BREATH_SETTLE, 0, 1)
+		breath_quad(dl, r, e.level * (1 - breath_smooth(p)), {r.x + r.w - e.dx, r.y + r.h * 0.5}, th)
+		return
+	}
 }
 
-// Draws a release in progress (with the card layer, so menus stay above it). True while it plays.
-breath_draw_release :: proc(dl: ^Draw_List, th: ^Theme) -> bool {
-	rl := &g_breath.release
-	if rl.t < 0 do return false
-	p := clamp(rl.t / BREATH_RELEASE, 0, 1)
-	// The light settles out on an ease-out; the ripple crosses the card and thins as it goes.
-	fade := 1 - breath_smooth(p)
-	// A small ripple: it reaches BREATH_RIPPLE points from the option, thinning as it goes.
-	ease := 1 - (1 - p) * (1 - p) * (1 - p)
-	ripple := [4]f32{rl.from.x, rl.from.y, 6 + BREATH_RIPPLE * ease, 0.7 * (1 - p) * (1 - p)}
-	breath_quad(dl, rl.r, rl.corner, 6 + 6 * p, rl.level * fade, th, ripple)
-	return true
-}
-
-// End of app_frame: moves the clock and asks for the next breath. Returns true while a release
-// plays (it wants every frame for its half second).
+// End of app_frame: moves the clocks and asks for the next breath. Returns true while a light is
+// settling (it wants every frame for its BREATH_SETTLE).
 breath_frame_end :: proc(elapsed_sec: f32) -> bool {
 	g := &g_breath
 	step := clamp(elapsed_sec - g.last, 0, 0.25)
 	g.last = elapsed_sec
-	// Forget what no longer waits.
+	// Settling lights age; one not drawn this frame (its row gone or off screen) is dropped.
 	n := 0
-	for i in 0 ..< g.key_n {
-		if !g.seen[i] do continue
-		g.keys[n], g.since[n], g.seen[n] = g.keys[i], g.since[i], false
+	for e in g.settle[:g.settle_n] {
+		e := e
+		if !g.held do e.t += step
+		if e.t >= BREATH_SETTLE || (g.settled == 0 && e.t > 0) do continue
+		g.settle[n] = e
 		n += 1
 	}
-	g.key_n = n
-	releasing := false
-	if g.release.t >= 0 {
-		if !g.held do g.release.t += step
-		if g.release.t >= BREATH_RELEASE do g.release.t = -1
-		else do releasing = true
+	g.settle_n, g.settled = n, 0
+	// What stopped waiting starts settling (Reduce Motion: it just goes).
+	n = 0
+	for e in g.keys[:g.key_n] {
+		if e.seen {
+			g.keys[n] = e
+			g.keys[n].seen = false
+			n += 1
+		} else if !g_marks_still && e.level > 0.01 && g.settle_n < BREATH_KEYS {
+			g.settle[g.settle_n] = {key = e.key, level = e.level, dx = e.dx}
+			g.settle_n += 1
+		}
 	}
+	g.key_n = n
+	settling := g.settle_n > 0
 	if g.drawn == 0 {
 		if !g.held do g.t = 0
-		return releasing
+		return settling
 	}
 	g.drawn = 0
-	if g_marks_still do return releasing
+	if g_marks_still do return settling
 	if !g.held do g.t += step
-	if !releasing do diri_os_request_render_after(1000.0 / BREATH_FPS)
-	return releasing
+	if !settling do diri_os_request_render_after(1000.0 / BREATH_FPS)
+	return settling
 }

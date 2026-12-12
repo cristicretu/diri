@@ -114,8 +114,8 @@ bt_setup :: proc(t: ^testing.T, home: string, dark := true) -> bool {
 	g_app.onboarding.active = false
 	g_app.ui_view.path = ""
 	g_app.dark_mode = dark
-	g_breath = {release = {t = -1}} // other tests answer cards too
-	g_perm_ui.sent_len = 0
+	g_breath = {}
+	g_perm_ui.sent_len = 0 // other tests answer cards too
 	return true
 }
 
@@ -131,7 +131,7 @@ bt_type :: proc(s: string) {
 bt_at :: proc(t: f32) {
 	g_breath.held = true
 	g_breath.t = t
-	for i in 0 ..< g_breath.key_n do g_breath.since[i] = -10 // long since faded in
+	for &k in g_breath.keys[:g_breath.key_n] do k.since = -10 // long since faded in
 	_ = bt_frame()
 }
 
@@ -180,7 +180,7 @@ test_breath_frames :: proc(t: ^testing.T) {
 		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
 		delete(g_app.ui_view.entries)
 		g_app.ui_view = {}
-		g_breath = {release = {t = -1}}
+		g_breath = {}
 		g_marks_still, g_marks_still_fixed = false, false
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
@@ -201,59 +201,69 @@ test_breath_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, bt_lit(), 0)
 	testing.expect_value(t, g_breath.key_n, 0)
 
-	// The open chat waits on an approval, two others too: the card and the two rows breathe; the open
-	// chat's own row doesn't (its card is in view).
-	waiting := []bool{false, true, true, false, false, false}
-	bt_push(peer, home, waiting, BT_A1)
-	testing.expect_value(t, g_breath.key_n, 3)
+	// Four agents wait, the open chat's among them: each row breathes. The approval card above the
+	// composer has no light of its own.
+	four := []bool{true, true, true, false, true, false}
+	bt_push(peer, home, four, BT_A1)
+	testing.expect_value(t, g_breath.key_n, 4)
 	bt_at(1)
-	testing.expect_value(t, bt_lit(), 3)
-	g_breath.held = false
-
-	if len(g_bt.png) > 0 {
-		g_breath_shots(t, peer, home, waiting)
+	testing.expect_value(t, bt_lit(), 4)
+	testing.expect(t, g_perm_ui.card_hit.card_r.w > 0, "the card is up")
+	for q in g_bt.quads[:g_bt.qc] {
+		if q.kind != BREATH_KIND do continue
+		testing.expect(t, q.x + q.w <= g_app.sidebar_width + 40, "every light is in the sidebar")
 	}
-
-	// Answering lets the light go, from the option chosen, and the release ends on its own.
-	bt_push(peer, home, waiting, BT_A2)
-	bt_at(1)
 	g_breath.held = false
+
+	if len(g_bt.png) > 0 do bt_shots(peer, home, four)
+
+	// Answering in the chat: the row's light settles out, the other rows keep breathing.
+	bt_push(peer, home, four, BT_A2)
+	bt_at(1)
 	_ = ac_drain(peer)
 	bt_type("1")
 	testing.expect(t, strings.contains(ac_drain(peer), `"op":"approval_decide","thread_id":"s-a","id":"ap-b2","decision":"allow"`), "1 allows")
-	testing.expect(t, g_breath.release.t >= 0, "the release plays")
-	testing.expect_value(t, bt_lit(), 3) // two rows breathing + the release
+	three := []bool{false, true, true, false, true, false}
+	bt_push(peer, home, three) // the daemon takes the request off
+	testing.expect_value(t, g_breath.settle_n, 1)
+	testing.expect_value(t, bt_lit(), 4) // three breathing + one settling
 	for _ in 0 ..< 60 {
+		if g_breath.settle_n > 0 do g_breath.settle[0].t += 1.0 / 60
 		_ = bt_frame()
-		g_breath.release.t += 1.0 / 60 // the test's frames come faster than its clock
 	}
-	testing.expect(t, g_breath.release.t < 0, "the release is over")
-	testing.expect_value(t, bt_lit(), 2) // the other two agents still wait
+	testing.expect_value(t, g_breath.settle_n, 0)
+	testing.expect_value(t, bt_lit(), 3)
+	g_breath.held = false
 
 	// The window can go: with nothing waiting nothing is drawn and the clock rests.
 	bt_push(peer, home, none)
+	testing.expect_value(t, g_breath.settle_n, 3) // each settles out
+	for &e in g_breath.settle[:g_breath.settle_n] do e.t = BREATH_SETTLE
 	bt_settle(3)
+	testing.expect_value(t, g_breath.settle_n, 0)
 	testing.expect_value(t, bt_lit(), 0)
 	testing.expect_value(t, g_breath.t, f32(0))
 
 	// Reduce Motion: the edge is lit and still; the clock doesn't move and no timed wake is asked for.
 	g_marks_still = true
-	bt_push(peer, home, waiting, `{"id":"ap-b3","tool":"Bash","title":"Run a command","detail":"make","msg_idx":1,"at":1}`)
+	bt_push(peer, home, three)
 	testing.expect_value(t, bt_lit(), 3)
 	t0 := g_breath.t
 	bt_settle(10)
 	testing.expect_value(t, g_breath.t, t0)
 	still := bt_probe(&peer, 0.3, 1.0)
 	testing.expectf(t, still.by_trigger[.Timer] <= 2, "Reduce Motion: no breath wakes (got %d)", still.by_trigger[.Timer])
+	bt_push(peer, home, none) // Reduce Motion: the light just goes
+	testing.expect_value(t, g_breath.settle_n, 0)
 	g_marks_still = false
 
 	// Wakes: one timed frame every 1/15 s while something waits, none otherwise; a covered window none.
 	if timing do bt_time(t, &peer, home)
-	bt_push(peer, home, waiting, `{"id":"ap-b7","tool":"Bash","title":"Run a command","detail":"make","msg_idx":1,"at":1}`)
+	bt_push(peer, home, three)
+	bt_settle(40) // past any settling
 	probe := bt_probe(&peer, 0.3, 1.0)
 	testing.expectf(t, f64(probe.by_trigger[.Timer]) >= 10 && f64(probe.by_trigger[.Timer]) <= 17, "about 15 timed frames a second while waiting (got %d)", probe.by_trigger[.Timer])
 	testing.expectf(t, probe.by_trigger[.Anim] == 0, "no animation frames (got %d)", probe.by_trigger[.Anim])
-	bt_push(peer, home, waiting, `{"id":"ap-b8","tool":"Bash","title":"Run a command","detail":"make","msg_idx":1,"at":1}`)
 	hidden := bt_probe(&peer, 0.2, 1.0, true)
 	testing.expectf(t, hidden.frames == 0, "a covered window draws nothing (got %d)", hidden.frames)
 	bt_push(peer, home, none)
@@ -281,12 +291,11 @@ bt_live_frame :: proc(dt: f32) -> (ms: f64, wants_more: bool) {
 // ── Pictures for the PR ──────────────────────────────────────────────────────
 
 @(private = "file")
-g_breath_shots :: proc(t: ^testing.T, peer: i32, home: string, waiting: []bool) {
+bt_shots :: proc(peer: i32, home: string, four: []bool) {
 	// Before: the same frame with the breath left out.
 	bt_at(BREATH_PERIOD * 0.5)
-	n := g_bt.qc
 	k := i32(0)
-	for i in 0 ..< n {
+	for i in 0 ..< g_bt.qc {
 		if g_bt.quads[i].kind == BREATH_KIND do continue
 		g_bt.quads[k] = g_bt.quads[i]
 		k += 1
@@ -298,44 +307,33 @@ g_breath_shots :: proc(t: ^testing.T, peer: i32, home: string, waiting: []bool) 
 	bt_at(0)
 	bt_shot("after-low")
 	// One breath, as the app draws it: 15 frames a second.
-	frames := int(BREATH_PERIOD * BREATH_FPS)
 	wl_mkdir_all(fmt.tprintf("%s/cycle", g_bt.png))
-	for i in 0 ..< frames {
+	for i in 0 ..< int(BREATH_PERIOD * BREATH_FPS) {
 		bt_at(f32(i) / BREATH_FPS)
 		bt_shot(fmt.tprintf("cycle/%04d", i))
 	}
-	// Answering: Allow once, by keyboard, at 60 frames a second.
-	wl_mkdir_all(fmt.tprintf("%s/answer", g_bt.png))
-	bt_at(BREATH_PERIOD * 0.45)
-	for i in 0 ..< 8 {
-		bt_at(BREATH_PERIOD * 0.45 + f32(i) / 60)
-		bt_shot(fmt.tprintf("answer/%04d", i))
+	// Answering the open chat's approval by keyboard, at 60 frames a second: its row settles out.
+	wl_mkdir_all(fmt.tprintf("%s/settle", g_bt.png))
+	t0 := BREATH_PERIOD * 0.45
+	for i in 0 ..< 10 {
+		bt_at(t0 + f32(i) / 60)
+		bt_shot(fmt.tprintf("settle/%04d", i))
 	}
 	_ = ac_drain(peer)
 	bt_type("1")
-	bt_push(peer, home, waiting) // the daemon takes the request off
-	for i in 0 ..< 48 {
-		g_breath.release.t = f32(i) / 60
-		g_breath.t = BREATH_PERIOD * 0.45 + f32(i + 8) / 60
+	bt_push(peer, home, {false, true, true, false, true, false}) // the daemon takes the request off
+	for i in 0 ..< 44 {
+		if g_breath.settle_n > 0 do g_breath.settle[0].t = f32(i) / 60
+		g_breath.t = t0 + f32(i + 10) / 60
 		_ = bt_frame()
-		bt_shot(fmt.tprintf("answer/%04d", i + 8))
+		bt_shot(fmt.tprintf("settle/%04d", i + 10))
 	}
-	g_breath.release.t = -1
-	// Several waiting in the sidebar (another chat open, so its row breathes too).
-	all := []bool{true, true, true, false, true, false}
-	bt_push(peer, home, all, bt_a1(4))
-	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-f"))
-	bt_settle(6)
-	bt_at(BREATH_PERIOD * 0.5)
-	bt_shot("sidebar")
-	// Light theme.
+	// Light theme, four waiting again.
+	bt_push(peer, home, four, bt_a1(4))
 	g_app.dark_mode = false
-	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
 	bt_settle(6)
 	bt_at(BREATH_PERIOD * 0.5)
 	bt_shot("light")
-	bt_at(0)
-	bt_shot("light-low")
 	g_app.dark_mode = true
 	bt_settle(6)
 	g_breath.held = false
@@ -381,8 +379,8 @@ bt_time :: proc(t: ^testing.T, peer: ^i32, home: string) {
 		approval: int, // its id; 0 = none
 	}{
 		{"nothing waiting", {false, false, false, false, false, false}, 0},
-		{"one waiting (its card)", {false, false, false, false, false, false}, 5},
-		{"three waiting (card + 2 rows)", {false, true, true, false, false, false}, 6},
+		{"one row waiting", {false, true, false, false, false, false}, 0},
+		{"three rows waiting", {false, true, true, false, true, false}, 0},
 	}
 	g_breath.held = false
 	for c in cases {

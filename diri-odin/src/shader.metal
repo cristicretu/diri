@@ -341,21 +341,21 @@ static inline float4 diri_shade(
         return float4(pm, a);
     }
 
-    // Kind 20: the breath (approval_breath.odin), the edge light of a card or sidebar row whose agent
-    // waits for the person. The quad is the rounded rect grown by shadow_blur on every side. The
+    // Kind 20: the breath (approval_breath.odin), the edge light of a sidebar row whose agent waits
+    // for the person. The quad is the rounded rect grown by shadow_blur on every side. The
     // light is the welcome wave's rim (wave.metal): a band inside the edge that thickens and thins in
     // slow lumps travelling round it, a hairline on the edge and a faint halo outside, each colour
     // channel set a little apart (the spectral split, widest where the band is thickest).
     // color = tint and level, border_width = band width, uv.x = breath clock, uv.y = 1 in dark
-    // themes. border = a ripple (centre from the quad's centre, radius, strength) or, with a negative
-    // strength, a spot the light gathers round (centre, radius).
+    // themes. border.rg = the spot the light gathers round (from the quad's centre), border.b = its
+    // reach.
     if (in.kind > 19.5 && in.kind < 20.5) {
         float2 p = in.local_pos;
         float m = in.shadow_blur;
         float2 hb = max(in.half_size - m, float2(1.0));
         float d = sd_rounded_box(p, hb, in.radius);
-        // Deep inside, with no ripple, nothing is lit: leave before the edge maths.
-        if (d > m || (in.border_color.a <= 0.0 && d < -in.border_width * 4.0)) discard_fragment();
+        // Deep inside nothing is lit: leave before the edge maths.
+        if (d > m || d < -in.border_width * 4.0) discard_fragment();
         float t = in.uv.x;
         float dark = in.uv.y;
         float ang = atan2(p.y / hb.y, p.x / hb.x);
@@ -370,15 +370,8 @@ static inline float4 diri_shade(
         float3 halo = exp(-ho * ho) * (1.0 - inside) * 0.2;
         float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
         float3 light = (band + halo + hair) * in.color.a;
-        float2 rc = float2(in.border_color.r, in.border_color.g);
-        float rr = in.border_color.b, rs = in.border_color.a;
-        if (rs < 0.0) {
-            float q = length(p - rc) / max(rr, 1.0);
-            light *= 0.03 + 0.97 * exp(-q * q);
-        } else if (rs > 0.0) {
-            float3 dr = (length(p - rc) - rr + float3(1.5, 0.0, -1.5) * split) / 7.0;
-            light += exp(-dr * dr) * (1.0 - smoothstep(-0.6, 0.6, float3(d))) * rs;
-        }
+        float q = length(p - float2(in.border_color.r, in.border_color.g)) / max(in.border_color.b, 1.0);
+        light *= 0.03 + 0.97 * exp(-q * q);
         // The wave's "colorful" palette, slowly round the edge, under the waiting tint.
         const float3 pal[7] = {
             float3(1.0, 0.788, 0.082), float3(0.494, 0.769, 1.0), float3(0.706, 0.157, 0.902),

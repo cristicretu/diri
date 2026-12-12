@@ -114,21 +114,7 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	for &q, qi in p.questions do answers[qi] = ask_ui_answer_for(u, &q, qi)
 	u.advance_at = 0
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
-	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) {
-		u.sent = true
-		ask_ui_release(u.hit.submit_r)
-	}
-}
-
-// The card's light lets go (approval_breath.odin), from the option last chosen, else `fallback`.
-@(private = "file")
-ask_ui_release :: proc(fallback: Rect) {
-	u := &g_ask_ui
-	b := fallback
-	if hl := u.anim.highlight; hl >= 0 && hl < u.hit.opt_n do b = u.hit.opt_r[hl]
-	from := [2]f32{u.hit.card_r.x + u.hit.card_r.w * 0.5, u.hit.card_r.y + u.hit.card_r.h}
-	if b.w > 0 do from = {b.x + b.w * 0.5, b.y + b.h * 0.5}
-	breath_answer(u.hit.card_r, FF_ASK_CARD_RADIUS, from)
+	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) do u.sent = true
 }
 
 // Next question, or submit after the last one. Needs an answer for the current question.
@@ -164,8 +150,6 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 
 ask_ui_dismiss :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	if !app.client.connected || !daemon_client_ask_dismiss(&app.client, live.id, p.id) do return
-	g_ask_ui.anim.highlight = -1
-	ask_ui_release(g_ask_ui.hit.dismiss_r)
 	g_ask_ui.sent = true
 	ff_ask_anim_reset(&g_ask_ui.anim)
 }
@@ -413,7 +397,6 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	u := &g_ask_ui
 	u.hit = {}
 	animating := appr_anim || ask_ui_tick(app)
-	animating |= breath_draw_release(dl, th) // approval_breath.odin: an answered card's light letting go
 	_, p := ask_ui_pending(app)
 	if p == nil do return animating
 
@@ -426,7 +409,6 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
 	card_anim := false
 	u.hit, card_anim = draw_ff_ask_card(dl, r, &spec, &u.anim, th, mx, my, blocked, dt, 0)
-	breath_card(dl, r, FF_ASK_CARD_RADIUS, ca_mark_key_for(string(u.key_buf[:u.key_len])), th) // approval_breath.odin
 	return animating || card_anim || u.advance_at > 0
 }
 
