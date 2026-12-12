@@ -3843,6 +3843,7 @@ app_frame :: proc "c" (
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
+	update_wave_frame_begin(events[:event_count], min(dt_in, 0.05)) // update_wave.odin: one compare unless an update just relaunched
 	when WAVE_DEV {
 		wave_dev_keys(events[:event_count])
 		wave_dev_auto(dt_in)
@@ -7784,6 +7785,7 @@ app_frame :: proc "c" (
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
+	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
@@ -8294,6 +8296,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-update-wave" && i + 1 < len(os.args) { // update_wave_render.odin
+			os.exit(update_wave_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
