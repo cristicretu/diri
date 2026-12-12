@@ -502,3 +502,98 @@ int32_t diri_http_post_json(
         return out_status;
     }
 }
+
+// ── 5. Streaming HTTP request (MCP servers: Streamable HTTP, SSE, OAuth) ─────
+// One request of any method; the response head, then its body as it arrives. Blocks the calling
+// thread (never the main one) until the body ends, the chunk callback returns 0, nothing arrives
+// for idle_s seconds, or the request fails.
+
+@interface DiriHttpStream : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic) DiriHttpHeadFn onHead;
+@property(nonatomic) DiriHttpChunkFn onChunk;
+@property(nonatomic) void *ctx;
+@property(nonatomic) int32_t status;
+@property(nonatomic) BOOL headSent;
+@property(nonatomic, strong) dispatch_semaphore_t done;
+@end
+
+@implementation DiriHttpStream
+- (void)sendHead:(NSURLResponse *)response {
+    if (self.headSent) return;
+    self.headSent = YES;
+    NSMutableString *h = [NSMutableString string];
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSHTTPURLResponse *r = (NSHTTPURLResponse *)response;
+        self.status = (int32_t)r.statusCode;
+        [r.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]]) {
+                [h appendFormat:@"%@: %@\n", [(NSString *)k lowercaseString], v];
+            }
+        }];
+    }
+    if (self.onHead) self.onHead(self.ctx, self.status, h.UTF8String ? h.UTF8String : "");
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    (void)session; (void)task;
+    [self sendHead:response];
+    completionHandler(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    (void)session;
+    __block BOOL keep = YES;
+    [data enumerateByteRangesUsingBlock:^(const void *bytes, NSRange range, BOOL *stop) {
+        if (keep && self.onChunk && self.onChunk(self.ctx, (const char *)bytes, (int32_t)range.length) == 0) {
+            keep = NO;
+            *stop = YES;
+        }
+    }];
+    if (!keep) [task cancel];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session; (void)error;
+    if (task.response) [self sendHead:task.response];
+    dispatch_semaphore_signal(self.done);
+}
+@end
+
+int32_t diri_http_stream(const char *method, const char *url, const char *headers, const char *body, int32_t body_len, int32_t idle_s, DiriHttpHeadFn on_head, DiriHttpChunkFn on_chunk, void *ctx) {
+    if (!url || !url[0] || !method || !method[0]) return -1;
+    @autoreleasepool {
+        NSURL *nsURL = [NSURL URLWithString:[NSString stringWithUTF8String:url] ?: @""];
+        if (!nsURL || !nsURL.scheme) return -1;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsURL];
+        req.HTTPMethod = [NSString stringWithUTF8String:method];
+        req.timeoutInterval = idle_s > 0 ? idle_s : 30;
+        [req setValue:@"Diri-Odin/2.0" forHTTPHeaderField:@"User-Agent"];
+        NSString *hs = headers ? [NSString stringWithUTF8String:headers] : nil;
+        for (NSString *line in [hs ?: @"" componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound || colon.location == 0) continue;
+            NSString *k = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (k.length > 0) [req setValue:v forHTTPHeaderField:k];
+        }
+        if (body && body_len > 0) req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = idle_s > 0 ? idle_s : 30;
+        cfg.timeoutIntervalForResource = 24 * 3600;
+        cfg.HTTPCookieStorage = nil;
+        cfg.URLCache = nil;
+        DiriHttpStream *st = [DiriHttpStream new];
+        st.onHead = on_head;
+        st.onChunk = on_chunk;
+        st.ctx = ctx;
+        st.status = -1;
+        st.done = dispatch_semaphore_create(0);
+        NSOperationQueue *q = [NSOperationQueue new];
+        q.maxConcurrentOperationCount = 1;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:st delegateQueue:q];
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:req];
+        [task resume];
+        dispatch_semaphore_wait(st.done, DISPATCH_TIME_FOREVER);
+        [session finishTasksAndInvalidate];
+        return st.headSent ? st.status : -1;
+    }
+}

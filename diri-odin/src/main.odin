@@ -8257,6 +8257,9 @@ main :: proc() {
 		if os.args[i] == "--remote-soak" { // remote_soak.odin
 			os.exit(remote_soak_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--mcp-proxy" { // mcpx_inject.odin: an agent's stdio bridge to shared MCP servers
+			os.exit(mcpx_bridge_main(i + 1 < len(os.args) ? os.args[i + 1] : ""))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)
