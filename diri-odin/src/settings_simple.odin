@@ -17,7 +17,7 @@ settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
 }
 
 // Pages with a list that can outgrow the dialog: General (always allowed), Computer use (learned tasks).
-settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA}
+settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA || tab == SETTINGS_TAB_MCP}
 
 // The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {

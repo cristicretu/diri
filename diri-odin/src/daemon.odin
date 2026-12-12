@@ -836,6 +836,7 @@ daemon_launch_thread_turn :: proc(
 	if spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
+	if spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
@@ -1758,6 +1759,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
 
+	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import": // mcpx_service.odin
+		_ = mcpx_daemon_handle_op(d, client_fd, op, obj)
+
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
 	}
@@ -2603,6 +2607,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
+	if is_owner_daemon do mcpx_boot(diri_data_dir(context.temp_allocator)) // mcpx_service.odin: shared MCP servers
+	defer mcpx_shutdown()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
@@ -2665,6 +2671,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			poll_fds[nfds] = pfd
 			nfds += 1
 		}
+		mcpx_slot: i32 = -1
+		if mfd := mcpx_daemon_fd(); mfd >= 0 && nfds < 128 { // mcpx_service.odin
+			mcpx_slot = nfds
+			poll_fds[nfds] = mfd
+			nfds += 1
+		}
 
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
@@ -2688,6 +2700,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		if phone_slot >= 0 && poll_ready[phone_slot] != 0 do phone_daemon_tick(&d)
+		if mcpx_slot >= 0 && poll_ready[mcpx_slot] != 0 do mcpx_daemon_tick(&d)
 
 		// 2. Drain client commands
 		ci := 0

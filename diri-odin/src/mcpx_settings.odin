@@ -1,0 +1,1016 @@
+package diri
+
+// Settings › MCP servers: the one list every agent Diri starts gets (docs/mcp-proxy.md). The page
+// has one action on top ("Add server", a short menu of known services plus "Other…"), then one row
+// per server: its name, what it is doing in words, Sign in when it needs one, and an on/off switch.
+// Rename, Sign out and Remove sit in the row's ⋯ menu. Two switches under the list change what the
+// agents see. The daemon holds the list and every secret; this file only shows its "mcpx" event.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+SETTINGS_TAB_MCP :: 10
+
+MCPX_UI_ROWS :: 32
+
+Mcpx_Ui_Server :: struct {
+	id, name, preset, url, command, auth, status, error: string,
+	enabled, signed_in:                                 bool,
+	tools:                                              int,
+	last_used:                                          i64, // unix seconds of the latest call through Diri, 0 = none
+}
+
+Mcpx_Ui_Import :: struct {
+	from, name: string,
+}
+
+// What the daemon last said ("mcpx" and "mcpx_imports" events). Strings live in `arena`, which
+// each event starts over.
+Mcpx_Ui :: struct {
+	arena:       virtual.Arena,
+	imp_arena:   virtual.Arena,
+	have:        bool,
+	servers:     [dynamic]Mcpx_Ui_Server,
+	imports:     [dynamic]Mcpx_Ui_Import,
+	only_diri:   bool,
+	compact:     bool,
+	notice:      string,
+	// After adding: the next event's new row signs in (a service with its own sign-in) or connects once.
+	after_add:   bool,
+	count_added: int, // rows before the add
+}
+
+g_mcpx_ui: Mcpx_Ui
+
+Mcpx_Menu_Item :: enum u8 {
+	None,
+	Rename,
+	Sign_Out,
+	Remove,
+}
+
+Mcpx_Page :: struct {
+	add_r:       Rect,
+	import_r:    Rect,
+	// "Add server" menu
+	add_open:    bool,
+	add_menu_r:  Rect,
+	add_item_r:  [8]Rect, // presets, then Other…
+	add_items:   int,
+	// "Other…" form: 0 name, 1 URL or command, 2 key / environment; 3 is the row being renamed
+	form_open:   bool,
+	form_preset: string, // "github": the form adds that preset with its token
+	focus:       int,
+	field_r:     [3]Rect,
+	submit_r:    Rect,
+	cancel_r:    Rect,
+	// rows
+	count:       int,
+	ids:         [MCPX_UI_ROWS][24]u8,
+	id_len:      [MCPX_UI_ROWS]int,
+	row_r:       [MCPX_UI_ROWS]Rect,
+	signin_r:    [MCPX_UI_ROWS]Rect,
+	switch_r:    [MCPX_UI_ROWS]Rect,
+	more_r:      [MCPX_UI_ROWS]Rect,
+	rename_row:  int, // -1 = none
+	rename_r:    Rect,
+	// ⋯ menu
+	menu_open:   bool,
+	menu_row:    int,
+	menu_anchor: Rect,
+	menu_r:      Rect,
+	menu_item_r: [3]Rect,
+	menu_items:  [3]Mcpx_Menu_Item,
+	only_r:      Rect,
+	compact_r:   Rect,
+	drawn_at:    time.Tick,
+}
+
+g_mcpx_page := Mcpx_Page{rename_row = -1, focus = -1}
+
+// Name, URL or command, key / environment, rename.
+g_mcpx_fields: [4]Text_Field
+
+Mcpx_Str :: enum u8 {
+	Title,
+	Add,
+	Other,
+	Name,
+	Target,
+	Target_Ph,
+	Key,
+	Env,
+	Env_Ph,
+	Add_Btn,
+	Cancel,
+	Sign_In,
+	Sign_Out,
+	Rename,
+	Remove,
+	Off,
+	Needs_Sign_In,
+	Connecting,
+	Tools_1,
+	Tools_N,
+	Local_Idle,
+	Not_Connected,
+	Failed,
+	Used,
+	Only_Diri,
+	Tip_Only_Diri,
+	Compact,
+	Tip_Compact,
+	Import_N,
+	And,
+}
+
+MCPX_STRINGS := [Locale][Mcpx_Str]string{
+	.EN = {
+		.Title         = "MCP servers",
+		.Add           = "Add server",
+		.Other         = "Other…",
+		.Name          = "Name",
+		.Target        = "URL or command",
+		.Target_Ph     = "https://… or npx some-server",
+		.Key           = "API key (optional)",
+		.Env           = "Environment (optional)",
+		.Env_Ph        = "NAME=value",
+		.Add_Btn       = "Add",
+		.Cancel        = "Cancel",
+		.Sign_In       = "Sign in",
+		.Sign_Out      = "Sign out",
+		.Rename        = "Rename",
+		.Remove        = "Remove",
+		.Off           = "Off",
+		.Needs_Sign_In = "Needs sign-in",
+		.Connecting    = "Connecting…",
+		.Tools_1       = "1 tool",
+		.Tools_N       = "%d tools",
+		.Local_Idle    = "Starts when an agent needs it",
+		.Not_Connected = "Not connected yet",
+		.Failed        = "Couldn't connect",
+		.Used          = "last used %s",
+		.Only_Diri     = "Only Diri's servers",
+		.Tip_Only_Diri = "Agents skip the MCP servers in their own settings",
+		.Compact       = "Search tools instead of listing them",
+		.Tip_Compact   = "Agents get two tools that find and run any server's tools, which keeps their context small",
+		.Import_N      = "Import %d from %s",
+		.And           = " and ",
+	},
+	.ES = {
+		.Title         = "Servidores MCP",
+		.Add           = "Añadir servidor",
+		.Other         = "Otro…",
+		.Name          = "Nombre",
+		.Target        = "URL o comando",
+		.Target_Ph     = "https://… o npx algun-servidor",
+		.Key           = "Clave de API (opcional)",
+		.Env           = "Entorno (opcional)",
+		.Env_Ph        = "NOMBRE=valor",
+		.Add_Btn       = "Añadir",
+		.Cancel        = "Cancelar",
+		.Sign_In       = "Iniciar sesión",
+		.Sign_Out      = "Cerrar sesión",
+		.Rename        = "Renombrar",
+		.Remove        = "Quitar",
+		.Off           = "Desactivado",
+		.Needs_Sign_In = "Falta iniciar sesión",
+		.Connecting    = "Conectando…",
+		.Tools_1       = "1 herramienta",
+		.Tools_N       = "%d herramientas",
+		.Local_Idle    = "Se inicia cuando un agente lo necesita",
+		.Not_Connected = "Aún sin conectar",
+		.Failed        = "No se pudo conectar",
+		.Used          = "último uso %s",
+		.Only_Diri     = "Solo los servidores de Diri",
+		.Tip_Only_Diri = "Los agentes ignoran los servidores MCP de su propia configuración",
+		.Compact       = "Buscar herramientas en vez de listarlas",
+		.Tip_Compact   = "Los agentes reciben dos herramientas que buscan y ejecutan las de cualquier servidor, así su contexto ocupa poco",
+		.Import_N      = "Importar %d de %s",
+		.And           = " y ",
+	},
+	.ZH = {
+		.Title         = "MCP 服务器",
+		.Add           = "添加服务器",
+		.Other         = "其他…",
+		.Name          = "名称",
+		.Target        = "URL 或命令",
+		.Target_Ph     = "https://… 或 npx some-server",
+		.Key           = "API 密钥（可选）",
+		.Env           = "环境变量（可选）",
+		.Env_Ph        = "NAME=value",
+		.Add_Btn       = "添加",
+		.Cancel        = "取消",
+		.Sign_In       = "登录",
+		.Sign_Out      = "退出登录",
+		.Rename        = "重命名",
+		.Remove        = "移除",
+		.Off           = "已关闭",
+		.Needs_Sign_In = "需要登录",
+		.Connecting    = "正在连接…",
+		.Tools_1       = "1 个工具",
+		.Tools_N       = "%d 个工具",
+		.Local_Idle    = "智能体需要时启动",
+		.Not_Connected = "尚未连接",
+		.Failed        = "无法连接",
+		.Used          = "上次使用 %s",
+		.Only_Diri     = "只用 Diri 的服务器",
+		.Tip_Only_Diri = "智能体不加载其自身设置中的 MCP 服务器",
+		.Compact       = "搜索工具，而不是全部列出",
+		.Tip_Compact   = "智能体得到两个工具，用来查找并运行任一服务器的工具，上下文因此更小",
+		.Import_N      = "导入 %d 个（来自 %s）",
+		.And           = "和",
+	},
+}
+
+mtr :: proc(loc: Locale, id: Mcpx_Str) -> string {
+	return MCPX_STRINGS[loc][id]
+}
+
+// ── Events from the daemon ───────────────────────────────────────────────────
+
+// True when the event was one of ours. `c` is used to sign in a service just added.
+mcpx_client_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
+	u := &g_mcpx_ui
+	switch json_obj_str(obj, "ev", "") {
+	case "mcpx":
+		mcpx_ui_parse(u, obj)
+		if u.after_add && len(u.servers) > u.count_added {
+			u.after_add = false
+			n := &u.servers[len(u.servers) - 1]
+			if mcpx_ui_offers_sign_in(n) && len(n.preset) > 0 {
+				mcpx_client_send_id(c, "mcpx_signin", n.id) // a service with its own sign-in: open it now
+			} else if n.enabled {
+				mcpx_client_send_id(c, "mcpx_check", n.id) // anything else: connect once, to count its tools
+			}
+		}
+		return true
+	case "mcpx_imports":
+		mcpx_ui_parse_imports(u, obj)
+		return true
+	case "mcpx_open":
+		if url := json_obj_str(obj, "url", ""); strings.has_prefix(url, "https://") || strings.has_prefix(url, "http://") {
+			diri_os_open_url(strings.clone_to_cstring(url, context.temp_allocator))
+		}
+		return true
+	}
+	return false
+}
+
+mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
+	virtual.arena_free_all(&u.arena)
+	a := virtual.arena_allocator(&u.arena)
+	u.servers = make([dynamic]Mcpx_Ui_Server, 0, 8, a)
+	u.have = true
+	u.only_diri = json_obj_bool(obj, "only_diri")
+	u.compact = json_obj_bool(obj, "compact")
+	u.notice = strings.clone(json_obj_str(obj, "notice", ""), a)
+	arr, _ := obj["servers"].(json.Array)
+	for v in arr {
+		o, ok := v.(json.Object)
+		if !ok do continue
+		append(&u.servers, Mcpx_Ui_Server{
+			id        = strings.clone(json_obj_str(o, "id"), a),
+			name      = strings.clone(json_obj_str(o, "name"), a),
+			preset    = strings.clone(json_obj_str(o, "preset"), a),
+			url       = strings.clone(json_obj_str(o, "url"), a),
+			command   = strings.clone(json_obj_str(o, "command"), a),
+			auth      = strings.clone(json_obj_str(o, "auth", "none"), a),
+			status    = strings.clone(json_obj_str(o, "status", "idle"), a),
+			error     = strings.clone(json_obj_str(o, "error"), a),
+			enabled   = json_obj_bool(o, "enabled", true),
+			signed_in = json_obj_bool(o, "signed_in"),
+			tools     = json_obj_int(o, "tools"),
+		})
+	}
+	acts, _ := obj["activity"].(json.Array)
+	for v in acts {
+		o, ok := v.(json.Object)
+		if !ok do continue
+		sid := json_obj_str(o, "server")
+		at := json_obj_i64(o, "at") / 1000
+		for &s in u.servers do if s.id == sid && at > s.last_used do s.last_used = at
+	}
+}
+
+mcpx_ui_parse_imports :: proc(u: ^Mcpx_Ui, obj: json.Object) {
+	virtual.arena_free_all(&u.imp_arena)
+	a := virtual.arena_allocator(&u.imp_arena)
+	u.imports = make([dynamic]Mcpx_Ui_Import, 0, 8, a)
+	arr, _ := obj["servers"].(json.Array)
+	for v in arr {
+		o, ok := v.(json.Object)
+		if !ok do continue
+		append(&u.imports, Mcpx_Ui_Import{from = strings.clone(json_obj_str(o, "from"), a), name = strings.clone(json_obj_str(o, "name"), a)})
+	}
+}
+
+// ── Words ────────────────────────────────────────────────────────────────────
+
+// A service that signs in in the browser and has no login yet.
+mcpx_ui_offers_sign_in :: proc(s: ^Mcpx_Ui_Server) -> bool {
+	if s.auth != "oauth" || s.signed_in do return false
+	return s.status == "sign_in" || len(s.preset) > 0
+}
+
+// What a row says under its name, and whether that is a problem.
+mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (words: string, bad: bool) {
+	if !s.enabled do return mtr(loc, .Off), false
+	if s.status == "sign_in" || mcpx_ui_offers_sign_in(s) do return mtr(loc, .Needs_Sign_In), true
+	switch s.status {
+	case "failed":
+		e := strings.trim_right(strings.trim_space(s.error), ".")
+		return len(e) > 0 ? e : mtr(loc, .Failed), true
+	case "connecting":
+		return mtr(loc, .Connecting), false
+	}
+	if s.tools > 0 || s.status == "ready" {
+		words = s.tools == 1 ? mtr(loc, .Tools_1) : fmt.tprintf(mtr(loc, .Tools_N), s.tools)
+	} else if len(s.command) > 0 {
+		words = mtr(loc, .Local_Idle)
+	} else {
+		words = mtr(loc, .Not_Connected)
+	}
+	if s.last_used > 0 {
+		words = strings.concatenate({words, " · ", fmt.tprintf(mtr(loc, .Used), remote_fmt_ago(loc, max(0, now - s.last_used)))}, context.temp_allocator)
+	}
+	return
+}
+
+// "Import 3 from Claude Code and Codex", naming only the sources that have something.
+mcpx_ui_import_label :: proc(loc: Locale, list: []Mcpx_Ui_Import) -> string {
+	if len(list) == 0 do return ""
+	froms := make([dynamic]string, 0, 2, context.temp_allocator)
+	for m in list {
+		seen := false
+		for f in froms do if f == m.from do seen = true
+		if !seen do append(&froms, m.from)
+	}
+	return fmt.tprintf(mtr(loc, .Import_N), len(list), strings.join(froms[:], mtr(loc, .And), context.temp_allocator))
+}
+
+// "URL or command": a web address is a remote server; anything else is a command line, split on
+// spaces (double quotes keep a part with spaces whole).
+mcpx_ui_parse_target :: proc(s: string, allocator := context.temp_allocator) -> (url: string, command: string, args: []string) {
+	t := strings.trim_space(s)
+	if strings.has_prefix(t, "https://") || strings.has_prefix(t, "http://") do return t, "", nil
+	parts := mcpx_ui_split_words(t, allocator)
+	if len(parts) == 0 do return "", "", nil
+	return "", parts[0], parts[1:]
+}
+
+mcpx_ui_split_words :: proc(s: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 4, allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	quoted, have := false, false
+	for r in s {
+		switch {
+		case r == '"':
+			quoted = !quoted
+			have = true
+		case (r == ' ' || r == '\t') && !quoted:
+			if have do append(&out, strings.clone(strings.to_string(cur), allocator))
+			strings.builder_reset(&cur)
+			have = false
+		case:
+			strings.write_rune(&cur, r)
+			have = true
+		}
+	}
+	if have do append(&out, strings.clone(strings.to_string(cur), allocator))
+	return out[:]
+}
+
+// "A=1 B=two" -> pairs; parts without a name are skipped.
+mcpx_ui_parse_env :: proc(s: string) -> [][2]string {
+	out := make([dynamic][2]string, 0, 4, context.temp_allocator)
+	for w in mcpx_ui_split_words(s) {
+		eq := strings.index_byte(w, '=')
+		if eq <= 0 do continue
+		append(&out, [2]string{w[:eq], w[eq + 1:]})
+	}
+	return out[:]
+}
+
+// ── Ops to the daemon ────────────────────────────────────────────────────────
+
+mcpx_client_send_id :: proc(c: ^Daemon_Client, op, id: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"op":"%s","id":`, op)
+	json_write_str(&sb, id)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(c, strings.to_string(sb))
+}
+
+mcpx_client_get :: proc(c: ^Daemon_Client) {
+	_ = daemon_client_write_line(c, `{"op":"mcpx_get"}`)
+}
+
+mcpx_client_add_preset :: proc(c: ^Daemon_Client, key: string) {
+	g_mcpx_ui.after_add = true
+	g_mcpx_ui.count_added = len(g_mcpx_ui.servers)
+	_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"preset":"%s"}}}}`, key))
+}
+
+// The JSON of an upsert from the form; "" when the form has nothing to add.
+mcpx_ui_form_json :: proc(preset, name, target, key: string) -> string {
+	url, command, args := mcpx_ui_parse_target(target)
+	if len(url) == 0 && len(command) == 0 do return ""
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{`)
+	if len(preset) > 0 {
+		strings.write_string(&sb, `"preset":`)
+		json_write_str(&sb, preset)
+		strings.write_byte(&sb, ',')
+	}
+	strings.write_string(&sb, `"name":`)
+	json_write_str(&sb, strings.trim_space(name))
+	k := strings.trim_space(key)
+	if len(url) > 0 {
+		strings.write_string(&sb, `,"url":`)
+		json_write_str(&sb, url)
+		if len(k) > 0 {
+			bearer := strings.has_prefix(strings.to_lower(k, context.temp_allocator), "bearer ") ? k : strings.concatenate({"Bearer ", k}, context.temp_allocator)
+			strings.write_string(&sb, `,"auth":"headers","headers":{"Authorization":`)
+			json_write_str(&sb, bearer)
+			strings.write_byte(&sb, '}')
+		} else if len(preset) == 0 {
+			strings.write_string(&sb, `,"auth":"oauth"`) // asks for a sign-in only if the server wants one
+		}
+	} else {
+		strings.write_string(&sb, `,"command":`)
+		json_write_str(&sb, command)
+		strings.write_string(&sb, `,"args":[`)
+		for a, i in args {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, a)
+		}
+		strings.write_string(&sb, `],"auth":"none"`)
+		if env := mcpx_ui_parse_env(k); len(env) > 0 {
+			strings.write_string(&sb, `,"env":{`)
+			for e, i in env {
+				if i > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, e[0])
+				strings.write_byte(&sb, ':')
+				json_write_str(&sb, e[1])
+			}
+			strings.write_byte(&sb, '}')
+		}
+	}
+	strings.write_string(&sb, "}}")
+	return strings.to_string(sb)
+}
+
+// ── Page ─────────────────────────────────────────────────────────────────────
+
+@(private = "file")
+row_id :: proc(i: int) -> string {
+	p := &g_mcpx_page
+	return string(p.ids[i][:p.id_len[i]])
+}
+
+@(private = "file")
+server_by_id :: proc(id: string) -> ^Mcpx_Ui_Server {
+	for &s in g_mcpx_ui.servers do if s.id == id do return &s
+	return nil
+}
+
+// Asks for the list when the page opens; connects remote servers nobody has used yet so their
+// rows can say how many tools they have.
+@(private = "file")
+page_refresh :: proc(app: ^App_State) {
+	p := &g_mcpx_page
+	now := time.tick_now()
+	reopened := p.drawn_at == {} || time.duration_seconds(time.tick_diff(p.drawn_at, now)) > 1.5
+	p.drawn_at = now
+	if !reopened do return
+	mcpx_client_get(&app.client)
+	for &s in g_mcpx_ui.servers {
+		if s.enabled && len(s.url) > 0 && s.status == "idle" && s.tools == 0 && !mcpx_ui_offers_sign_in(&s) do mcpx_client_send_id(&app.client, "mcpx_check", s.id)
+	}
+}
+
+@(private = "file")
+field_label :: proc(dl: ^Draw_List, s: string, x, y, w: f32, th: ^Theme) {
+	draw_text_ellipsized(dl, s, x, Rect{x, y, w, 18}, w, 12.0, th.text_muted, .Regular)
+}
+
+// The "Other…" form (and GitHub's, which only needs its token). Returns its bottom.
+@(private = "file")
+draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
+	p := &g_mcpx_page
+	FIELD_H :: f32(32)
+	cy := y
+	_, cmd, _ := mcpx_ui_parse_target(field_str(&g_mcpx_fields[1]))
+	labels := [3]string{mtr(loc, .Name), mtr(loc, .Target), mtr(loc, len(cmd) > 0 ? .Env : .Key)}
+	phs := [3]string{"", mtr(loc, .Target_Ph), len(cmd) > 0 ? mtr(loc, .Env_Ph) : ""}
+	for i in 0 ..< 3 {
+		field_label(dl, labels[i], x, cy, w, th)
+		r := Rect{x, cy + 20, w, FIELD_H}
+		p.field_r[i] = r
+		ime: [4]f32
+		draw_ff_text_input(dl, r, &g_mcpx_fields[i], phs[i], p.focus == i, th, &ime, 9.0)
+		cy += 20 + FIELD_H + 12
+	}
+	can := len(mcpx_ui_form_json(p.form_preset, "", field_str(&g_mcpx_fields[1]), "")) > 0
+	al := mtr(loc, .Add_Btn)
+	ar := Rect{x, cy + 2, measure_text(al, 13.5, .Regular) + 32, 30}
+	draw_ff_button(dl, ar, al, can ? .Primary : .Outline, th, .Compact, live && can && rect_contains(ar, mx, my), false, false)
+	p.submit_r = can ? ar : {}
+	cl := mtr(loc, .Cancel)
+	cr := Rect{ar.x + ar.w + 8, ar.y, measure_text(cl, 13.5, .Regular) + 32, 30}
+	draw_ff_button(dl, cr, cl, .Ghost, th, .Compact, live && rect_contains(cr, mx, my), false, false)
+	p.cancel_r = cr
+	return cr.y + cr.h + 18
+}
+
+mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
+	p := &g_mcpx_page
+	u := &g_mcpx_ui
+	loc := app.locale
+	page_refresh(app)
+	sa := &app.settings_scroll
+	vp := settings_general_vp(pane)
+	px := pane.x + 28
+	pw := max(260.0, pane.w - 56)
+	menus := p.add_open || p.menu_open
+	live := is_top && !menus && rect_contains(vp, mx, my)
+	now := diri_now_unix()
+
+	old_clip := dl.clip
+	_ = clip_push(dl, vp)
+	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
+
+	y := pane.y + 62 - sa.offset
+	add_lbl := mtr(loc, .Add)
+	p.add_r = Rect{px, y, measure_text(add_lbl, 13.5, .Regular) + 32, 30}
+	draw_ff_button(dl, p.add_r, add_lbl, .Outline, th, .Compact, (live && rect_contains(p.add_r, mx, my)) || p.add_open, false, false)
+	// Servers the agents' own settings have and Diri doesn't: one quiet action next to Add.
+	p.import_r = {}
+	if il := mcpx_ui_import_label(loc, u.imports[:]); len(il) > 0 && !p.form_open {
+		iw := measure_text(il, 13.5, .Regular) + 24
+		p.import_r = Rect{p.add_r.x + p.add_r.w + 8, y + 3, iw, 24}
+		draw_ff_button(dl, p.import_r, il, .Ghost, th, .Compact, live && rect_contains(p.import_r, mx, my), false, false)
+	}
+	y += p.add_r.h + 14
+
+	if p.form_open do y = draw_form(dl, loc, px, y, min(pw, 440), th, mx, my, live)
+
+	ROW_H :: f32(50)
+	p.count = 0
+	if p.rename_row >= len(u.servers) do p.rename_row = -1
+	for &s, i in u.servers {
+		if i >= MCPX_UI_ROWS do break
+		p.count = i + 1
+		p.id_len[i] = copy(p.ids[i][:], s.id)
+		rr := Rect{px, y, pw, ROW_H}
+		p.row_r[i] = rr
+		menu_here := p.menu_open && p.menu_row == i
+		hov := live && rect_contains(rr, mx, my)
+		if hov || menu_here do draw_rect(dl, rr, th.hover_fill, 10.0)
+
+		// Right to left: the switch, the ⋯ slot, then Sign in when it needs one.
+		sw := Rect{rr.x + rr.w - 12 - 34, rr.y + 15, 34, 20}
+		p.switch_r[i] = sw
+		draw_settings_switch(dl, sw, s.enabled, live && rect_contains(sw, mx, my), th)
+		more := Rect{sw.x - 10 - 26, rr.y + 13, 26, 24}
+		p.more_r[i] = more
+		if hov || menu_here {
+			mh := live && rect_contains(more, mx, my)
+			if mh || menu_here do draw_rect(dl, more, menu_here ? th.active_fill : th.hover_fill, 6.0)
+			draw_ui_icon(dl, .Dots_Horizontal, more.x + more.w * 0.5, more.y + more.h * 0.5, 13.0, mh || menu_here ? th.text : th.text_muted)
+			tip_hov(mh, more, tr(loc, .Ev_More), "", 7300 + i)
+		}
+		bx := more.x - 6
+		p.signin_r[i] = {}
+		if s.enabled && mcpx_ui_offers_sign_in(&s) {
+			sl := mtr(loc, .Sign_In)
+			sw2 := measure_text(sl, 13.5, .Regular) + 24
+			sr := Rect{bx - sw2, rr.y + 13, sw2, 24}
+			draw_ff_button(dl, sr, sl, .Outline, th, .Compact, live && rect_contains(sr, mx, my), false, false)
+			p.signin_r[i] = sr
+			bx = sr.x - 6
+		}
+
+		tx := rr.x + 14
+		tw := bx - tx - 8
+		if p.rename_row == i {
+			r := Rect{tx - 6, rr.y + 5, min(tw, 320), 24}
+			p.rename_r = r
+			ime: [4]f32
+			draw_ff_text_input(dl, r, &g_mcpx_fields[3], "", true, th, &ime, 7.0)
+		} else {
+			draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 7, tw, 20}, tw, 13.0, th.text, .Regular)
+		}
+		words, bad := mcpx_ui_status_words(loc, &s, now)
+		draw_text_ellipsized(dl, words, tx, Rect{tx, rr.y + 27, tw, 18}, tw, 12.0, bad ? th.text_secondary : th.text_muted, .Regular)
+		y += ROW_H + 2
+	}
+
+	p.only_r, p.compact_r = {}, {}
+	if len(u.servers) > 0 {
+		y += 8
+		draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+		y += 14
+		switch_row :: proc(dl: ^Draw_List, label, tip_s: string, on: bool, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool, key: int) -> Rect {
+			t_r := Rect{x, y + 5, min(w - 60, measure_text(label, 13.5, .Regular) + 4), 20}
+			draw_text_ellipsized(dl, label, x, t_r, w - 60, 13.5, th.text, .Regular)
+			tip(t_r, tip_s, "", key, !live)
+			r := Rect{x + w - 12 - 34, y + 5, 34, 20}
+			draw_settings_switch(dl, r, on, live && rect_contains(r, mx, my), th)
+			return r
+		}
+		p.only_r = switch_row(dl, mtr(loc, .Only_Diri), mtr(loc, .Tip_Only_Diri), u.only_diri, px + 14, y, pw - 14, th, mx, my, live, 7390)
+		y += 36
+		p.compact_r = switch_row(dl, mtr(loc, .Compact), mtr(loc, .Tip_Compact), u.compact, px + 14, y, pw - 14, th, mx, my, live, 7391)
+		y += 36
+	}
+	if len(u.notice) > 0 {
+		y += 6
+		draw_text_ellipsized(dl, u.notice, px + 14, Rect{px + 14, y, pw - 14, 18}, pw - 14, 12.0, th.text_secondary, .Regular)
+		y += 24
+	}
+
+	dl.fade = old_fade
+	dl.clip = old_clip
+	sa.content_h = y + 12 - vp.y + sa.offset
+	if over := max(0, sa.content_h - vp.h); sa.offset > over {
+		sa.offset = over
+		anim = true
+	}
+	anim |= draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt)
+
+	// Menus over everything.
+	if p.add_open {
+		n := len(MCPX_PRESETS) + 1
+		w: f32 = 196
+		h := f32(n) * 28 + 12 + 9
+		a := p.add_r
+		my0 := a.y + a.h + 4
+		if my0 + h > pane.y + pane.h - 8 do my0 = a.y - h - 4
+		p.add_menu_r = Rect{a.x, my0, w, h}
+		draw_surface(dl, p.add_menu_r, 4, 12.0, th, 2)
+		iy := my0 + 6
+		p.add_items = n
+		for k in 0 ..< n {
+			if k == n - 1 {
+				draw_rect(dl, Rect{a.x + 12, iy + 4, w - 24, 1}, th.border)
+				iy += 9
+			}
+			ir := Rect{a.x + 6, iy, w - 12, 28}
+			p.add_item_r[k] = ir
+			if is_top && rect_contains(ir, mx, my) do draw_rect(dl, ir, th.hover_fill, 8.0)
+			lbl := k < n - 1 ? MCPX_PRESETS[k].name : mtr(loc, .Other)
+			draw_text_ellipsized(dl, lbl, ir.x + 10, ir, w - 24, 13.0, th.text, .Regular)
+			iy += 28
+		}
+	}
+	if p.menu_open && p.menu_row < len(u.servers) {
+		s := &u.servers[p.menu_row]
+		n := 0
+		p.menu_items = {}
+		p.menu_items[n] = .Rename;n += 1
+		if s.signed_in {p.menu_items[n] = .Sign_Out;n += 1}
+		p.menu_items[n] = .Remove;n += 1
+		w: f32 = 180
+		h := f32(n) * 28 + 12
+		a := p.menu_anchor
+		x := a.x + a.w - w
+		my0 := a.y + a.h + 4
+		if my0 + h > pane.y + pane.h - 8 do my0 = a.y - h - 4
+		p.menu_r = Rect{x, my0, w, h}
+		draw_surface(dl, p.menu_r, 4, 12.0, th, 2)
+		for k in 0 ..< n {
+			ir := Rect{x + 6, my0 + 6 + f32(k) * 28, w - 12, 28}
+			p.menu_item_r[k] = ir
+			if is_top && rect_contains(ir, mx, my) do draw_rect(dl, ir, th.hover_fill, 8.0)
+			lbl: string
+			col := th.text
+			#partial switch p.menu_items[k] {
+			case .Rename:   lbl = mtr(loc, .Rename)
+			case .Sign_Out: lbl = mtr(loc, .Sign_Out)
+			case .Remove:   lbl, col = mtr(loc, .Remove), rgba_hex(0xEF4444)
+			}
+			draw_text_ellipsized(dl, lbl, ir.x + 10, ir, w - 24, 13.0, col, .Regular)
+		}
+	} else {
+		p.menu_open = false
+	}
+	return
+}
+
+@(private = "file")
+form_reset :: proc(preset: string) {
+	p := &g_mcpx_page
+	for i in 0 ..< 3 do field_clear(&g_mcpx_fields[i])
+	p.form_preset = preset
+	p.form_open = true
+	p.focus = 0
+	if pr, ok := mcpx_preset(preset); ok {
+		field_append_text(&g_mcpx_fields[0], pr.name)
+		field_append_text(&g_mcpx_fields[1], pr.url)
+		p.focus = 2
+	}
+}
+
+@(private = "file")
+form_close :: proc() {
+	p := &g_mcpx_page
+	p.form_open = false
+	p.focus = -1
+	for i in 0 ..< 3 do field_clear(&g_mcpx_fields[i])
+}
+
+@(private = "file")
+form_submit :: proc(app: ^App_State) {
+	p := &g_mcpx_page
+	j := mcpx_ui_form_json(p.form_preset, field_str(&g_mcpx_fields[0]), field_str(&g_mcpx_fields[1]), field_str(&g_mcpx_fields[2]))
+	if len(j) == 0 do return
+	g_mcpx_ui.after_add = true
+	g_mcpx_ui.count_added = len(g_mcpx_ui.servers)
+	_ = daemon_client_write_line(&app.client, j)
+	form_close()
+}
+
+@(private = "file")
+rename_start :: proc(i: int) {
+	p := &g_mcpx_page
+	s := server_by_id(row_id(i))
+	if s == nil do return
+	field_clear(&g_mcpx_fields[3])
+	field_append_text(&g_mcpx_fields[3], s.name)
+	g_mcpx_fields[3].select_all = true
+	p.rename_row = i
+	p.focus = 3
+}
+
+@(private = "file")
+rename_commit :: proc(app: ^App_State) {
+	p := &g_mcpx_page
+	i := p.rename_row
+	p.rename_row = -1
+	p.focus = p.form_open ? 0 : -1
+	if i < 0 || i >= p.count do return
+	name := strings.trim_space(field_str(&g_mcpx_fields[3]))
+	s := server_by_id(row_id(i))
+	if s == nil || len(name) == 0 || name == s.name do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
+	json_write_str(&sb, s.id)
+	strings.write_string(&sb, `,"name":`)
+	json_write_str(&sb, name)
+	strings.write_string(&sb, "}}")
+	s.name = strings.clone(name, virtual.arena_allocator(&g_mcpx_ui.arena)) // shown at once; the daemon's echo confirms
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+// True when the click hit an MCP servers control (an open menu takes every click).
+mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
+	p := &g_mcpx_page
+	u := &g_mcpx_ui
+	c := &app.client
+	hit :: proc(r: Rect, x, y: f32) -> bool {return r.w > 0 && rect_contains(r, x, y)}
+	if p.add_open {
+		p.add_open = false
+		for k in 0 ..< p.add_items do if hit(p.add_item_r[k], x, y) {
+			if k == p.add_items - 1 {
+				form_reset("")
+			} else if pr := MCPX_PRESETS[k]; pr.auth == .Headers {
+				form_reset(pr.key) // GitHub: needs its token first
+			} else {
+				mcpx_client_add_preset(c, pr.key)
+			}
+		}
+		return true
+	}
+	if p.menu_open {
+		p.menu_open = false
+		if p.menu_row >= p.count do return true
+		id := row_id(p.menu_row)
+		for k in 0 ..< len(p.menu_items) do if hit(p.menu_item_r[k], x, y) {
+			#partial switch p.menu_items[k] {
+			case .Rename:   rename_start(p.menu_row)
+			case .Sign_Out: mcpx_client_send_id(c, "mcpx_signout", id)
+			case .Remove:   mcpx_client_send_id(c, "mcpx_delete", id)
+			}
+		}
+		return true
+	}
+	if p.rename_row >= 0 && !hit(p.rename_r, x, y) do rename_commit(app)
+	if hit(p.rename_r, x, y) && p.rename_row >= 0 do return true
+	if hit(p.add_r, x, y) {
+		p.add_open = true
+		return true
+	}
+	if hit(p.import_r, x, y) {
+		_ = daemon_client_write_line(c, `{"op":"mcpx_import"}`)
+		mcpx_client_get(c) // the import list shrinks
+		return true
+	}
+	if p.form_open {
+		for i in 0 ..< 3 do if hit(p.field_r[i], x, y) {
+			p.focus = i
+			return true
+		}
+		if hit(p.submit_r, x, y) {
+			form_submit(app)
+			return true
+		}
+		if hit(p.cancel_r, x, y) {
+			form_close()
+			return true
+		}
+	}
+	for i in 0 ..< p.count {
+		s := server_by_id(row_id(i))
+		if s == nil do continue
+		if hit(p.switch_r[i], x, y) {
+			s.enabled = !s.enabled // shown at once; the daemon's echo confirms
+			_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"id":"%s","enabled":%v}}}}`, s.id, s.enabled))
+			return true
+		}
+		if hit(p.signin_r[i], x, y) {
+			mcpx_client_send_id(c, "mcpx_signin", s.id)
+			return true
+		}
+		if hit(p.more_r[i], x, y) {
+			p.menu_open = true
+			p.menu_row = i
+			p.menu_anchor = p.more_r[i]
+			return true
+		}
+	}
+	if hit(p.only_r, x, y) {
+		u.only_diri = !u.only_diri
+		_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_settings","only_diri":%v}}`, u.only_diri))
+		return true
+	}
+	if hit(p.compact_r, x, y) {
+		u.compact = !u.compact
+		_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_settings","compact":%v}}`, u.compact))
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+on_page :: proc(app: ^App_State) -> bool {
+	top, ok := behavior_top_overlay(&app.beh)
+	return ok && top.id == ID_SETTINGS_DIALOG && app.settings_tab == SETTINGS_TAB_MCP
+}
+
+// Esc closes a menu, the rename, then the form, before it closes Settings.
+mcpx_settings_escape :: proc(app: ^App_State) -> bool {
+	if !on_page(app) do return false
+	p := &g_mcpx_page
+	switch {
+	case p.add_open:        p.add_open = false
+	case p.menu_open:       p.menu_open = false
+	case p.rename_row >= 0: p.rename_row = -1; p.focus = p.form_open ? 0 : -1
+	case p.form_open:       form_close()
+	case:                   return false
+	}
+	return true
+}
+
+@(private = "file")
+focused_field :: proc() -> ^Text_Field {
+	p := &g_mcpx_page
+	if p.rename_row >= 0 do return &g_mcpx_fields[3]
+	if p.form_open && p.focus >= 0 && p.focus < 3 do return &g_mcpx_fields[p.focus]
+	return nil
+}
+
+// Typing into the form or a rename while the page is on top.
+mcpx_settings_key :: proc(app: ^App_State, e: Event) -> bool {
+	if !on_page(app) do return false
+	p := &g_mcpx_page
+	fld := focused_field()
+	if fld == nil do return false
+	has_cmd := (e.mods & MOD_CMD) != 0
+	#partial switch e.key {
+	case .Escape:
+		return mcpx_settings_escape(app)
+	case .Enter:
+		if p.rename_row >= 0 do rename_commit(app)
+		else do form_submit(app)
+		return true
+	case .Tab:
+		if p.rename_row < 0 do p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? 2 : 1)) % 3
+		return true
+	case .V:
+		if has_cmd {
+			buf: [4096]u8
+			n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
+			if n > 0 do field_append_text(fld, strings.trim_space(string(buf[:n])))
+			return true
+		}
+	case .C, .X:
+		if has_cmd {
+			sel := field_selected_text(fld)
+			if len(sel) > 0 {
+				b := transmute([]u8)sel
+				diri_os_clipboard_set(raw_data(b), i32(len(b)))
+				if e.key == .X do field_delete_selection(fld)
+			}
+			return true
+		}
+	}
+	field_handle_event(fld, e)
+	return true
+}
+
+mcpx_settings_text :: proc(app: ^App_State, e: Event) -> bool {
+	if !on_page(app) do return false
+	fld := focused_field()
+	if fld == nil do return false
+	field_handle_event(fld, e)
+	return true
+}
+
+// Settings rail glyph: a plug, in the rail's stroke weight.
+draw_mcp_icon :: proc(dl: ^Draw_List, cx, cy: f32, c: Color) {
+	clear_c := Color{0, 0, 0, 0}
+	draw_rect(dl, Rect{cx - 2.9, cy - 6.5, 1.3, 3.6}, c, 0.6) // prongs
+	draw_rect(dl, Rect{cx + 1.6, cy - 6.5, 1.3, 3.6}, c, 0.6)
+	draw_rect(dl, Rect{cx - 4.8, cy - 3.2, 9.6, 6.0}, clear_c, 2.4, c, 1.3) // body
+	draw_rect(dl, Rect{cx - 0.65, cy + 2.6, 1.3, 4.2}, c, 0.6) // cord
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_mcpx_settings_strings_complete :: proc(t: ^testing.T) {
+	for l in Locale do for s in Mcpx_Str do testing.expect(t, len(mtr(l, s)) > 0)
+}
+
+@(test)
+test_mcpx_settings_status_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	now := i64(1_800_000_000)
+	s := Mcpx_Ui_Server{enabled = true, auth = "oauth", preset = "slack", status = "idle", url = "https://mcp.slack.com/mcp"}
+	w, bad := mcpx_ui_status_words(.EN, &s, now)
+	testing.expect(t, w == "Needs sign-in" && bad)
+	testing.expect(t, mcpx_ui_offers_sign_in(&s))
+	s.signed_in, s.status, s.tools = true, "ready", 23
+	w, bad = mcpx_ui_status_words(.EN, &s, now)
+	testing.expect_value(t, w, "23 tools")
+	testing.expect(t, !bad && !mcpx_ui_offers_sign_in(&s))
+	s.last_used = now - 300
+	w, _ = mcpx_ui_status_words(.EN, &s, now)
+	testing.expect(t, strings.has_prefix(w, "23 tools · last used ") && strings.has_suffix(w, " ago"))
+	s.tools, s.last_used = 1, 0
+	w, _ = mcpx_ui_status_words(.EN, &s, now)
+	testing.expect_value(t, w, "1 tool")
+	s.enabled = false
+	w, bad = mcpx_ui_status_words(.EN, &s, now)
+	testing.expect(t, w == "Off" && !bad)
+	// A custom server: asks for a sign-in only once the server said so.
+	c := Mcpx_Ui_Server{enabled = true, auth = "oauth", status = "idle", url = "https://example.com/mcp"}
+	testing.expect(t, !mcpx_ui_offers_sign_in(&c))
+	w, _ = mcpx_ui_status_words(.EN, &c, now)
+	testing.expect_value(t, w, "Not connected yet")
+	c.status = "sign_in"
+	testing.expect(t, mcpx_ui_offers_sign_in(&c))
+	c.status, c.error = "failed", "Couldn't reach mcp.linear.app."
+	c.auth = "none"
+	w, bad = mcpx_ui_status_words(.EN, &c, now)
+	testing.expect(t, w == "Couldn't reach mcp.linear.app" && bad)
+	l := Mcpx_Ui_Server{enabled = true, auth = "none", status = "idle", command = "npx"}
+	w, _ = mcpx_ui_status_words(.EN, &l, now)
+	testing.expect_value(t, w, "Starts when an agent needs it")
+}
+
+@(test)
+test_mcpx_settings_form :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	url, cmd, args := mcpx_ui_parse_target("  https://mcp.example.com/mcp ")
+	testing.expect(t, url == "https://mcp.example.com/mcp" && cmd == "" && len(args) == 0)
+	url, cmd, args = mcpx_ui_parse_target(`npx -y @scope/files "/Users/sam/My Notes"`)
+	testing.expect(t, url == "" && cmd == "npx" && len(args) == 3)
+	testing.expect_value(t, args[2], "/Users/sam/My Notes")
+	_, cmd, _ = mcpx_ui_parse_target("   ")
+	testing.expect_value(t, cmd, "")
+	env := mcpx_ui_parse_env("TOKEN=abc =x NOEQ DEBUG=")
+	testing.expect(t, len(env) == 2 && env[0] == {"TOKEN", "abc"} && env[1] == {"DEBUG", ""})
+
+	testing.expect_value(t, mcpx_ui_form_json("", "x", "  ", ""), "")
+	testing.expect_value(t, mcpx_ui_form_json("", "Docs", "https://d.example/mcp", ""), `{"op":"mcpx_upsert","server":{"name":"Docs","url":"https://d.example/mcp","auth":"oauth"}}`)
+	testing.expect_value(t, mcpx_ui_form_json("github", "GitHub", "https://api.githubcopilot.com/mcp/", "ghp_1"), `{"op":"mcpx_upsert","server":{"preset":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth":"headers","headers":{"Authorization":"Bearer ghp_1"}}}`)
+	testing.expect_value(t, mcpx_ui_form_json("", "", "uvx files --root /tmp", "ROOT=/tmp"), `{"op":"mcpx_upsert","server":{"name":"","command":"uvx","args":["files","--root","/tmp"],"auth":"none","env":{"ROOT":"/tmp"}}}`)
+	// The daemon's event, read back.
+	ev := `{"ev":"mcpx","only_diri":true,"compact":false,"port":1,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""}],"activity":[{"at":1800000000000,"ms":5,"ok":true,"session":"s","server":"m1","tool":"x"}]}`
+	v, _ := json.parse(transmute([]u8)ev, allocator = context.temp_allocator)
+	u: Mcpx_Ui
+	defer virtual.arena_destroy(&u.arena)
+	mcpx_ui_parse(&u, v.(json.Object))
+	testing.expect(t, u.only_diri && !u.compact && len(u.servers) == 1)
+	testing.expect(t, u.servers[0].name == "Slack — Team A" && u.servers[0].tools == 23 && u.servers[0].last_used == 1_800_000_000)
+	imps := []Mcpx_Ui_Import{{"Claude Code", "a"}, {"Codex", "b"}, {"Claude Code", "c"}}
+	testing.expect_value(t, mcpx_ui_import_label(.EN, imps), "Import 3 from Claude Code and Codex")
+	testing.expect_value(t, mcpx_ui_import_label(.EN, imps[1:2]), "Import 1 from Codex")
+}

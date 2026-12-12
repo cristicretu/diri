@@ -513,6 +513,10 @@ int32_t diri_slack_socket_poll_event(char *out_buf, int32_t cap);
 int32_t diri_slack_socket_status(char *out_err_buf, int32_t err_cap);
 
 int32_t diri_http_post_json(const char *url, const char *auth_header, const char *extra_headers, const char *body, int32_t body_len, char *out_resp, int32_t resp_cap);
+/* Streaming request for MCP servers: head ("name: value\n" lines, names lowercased), then the body. */
+typedef void (*DiriHttpHeadFn)(void *ctx, int32_t status, const char *headers);
+typedef int32_t (*DiriHttpChunkFn)(void *ctx, const char *data, int32_t len); /* 0 = stop reading */
+int32_t diri_http_stream(const char *method, const char *url, const char *headers, const char *body, int32_t body_len, int32_t idle_s, DiriHttpHeadFn on_head, DiriHttpChunkFn on_chunk, void *ctx);
 
 /* macOS system appearance (cached; an appearance change requests a frame). */
 bool diri_os_system_is_dark(void);

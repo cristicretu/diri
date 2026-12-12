@@ -441,6 +441,7 @@ when NATIVE_PLATFORM {
 		diri_slack_socket_poll_event  :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_slack_socket_status      :: proc(out_err_buf: [^]u8, err_cap: i32) -> i32 ---
 		diri_http_post_json           :: proc(url, auth_header, extra_headers: cstring, body: [^]u8, body_len: i32, out_resp: [^]u8, resp_cap: i32) -> i32 ---
+		diri_http_stream              :: proc(method, url, headers: cstring, body: [^]u8, body_len: i32, idle_s: i32, on_head: Http_Head_Fn, on_chunk: Http_Chunk_Fn, ctx: rawptr) -> i32 --- // mcpx_http.odin
 		// phone_posix.c, phone_bridge.m
 		diri_phone_listen        :: proc(ip: u32, port: i32) -> i32 ---
 		diri_phone_local_port    :: proc(fd: i32) -> i32 ---

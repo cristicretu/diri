@@ -330,9 +330,16 @@ mcp_inject_env_and_args :: proc(
 
 	suffix := len(spec.session_id) > 0 ? fmt.tprintf("-%s", mcp_safe_filename_suffix(spec.session_id)) : ""
 
+	// Shared MCP servers (mcpx_inject.odin): entries next to Diri's own, in the agent's format.
+	plan, has_plan := mcpx_inject_plan(spec.session_id)
+	if has_plan && target == .Codex {
+		append(&res.env_vars, Mcp_Env_Pair{strings.clone(MCPX_TOKEN_ENV, allocator), strings.clone(plan.token, allocator)})
+	}
+
 	switch target {
 	case .Claude:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan))
 		fname := fmt.tprintf("claude-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -346,6 +353,7 @@ mcp_inject_env_and_args :: proc(
 			res.config_path = cfg_path
 			append(&res.extra_args, strings.clone("--mcp-config", allocator))
 			append(&res.extra_args, strings.clone(cfg_path, allocator))
+			if has_plan && plan.only_diri do append(&res.extra_args, strings.clone("--strict-mcp-config", allocator))
 		}
 
 	case .Codex:
@@ -354,11 +362,13 @@ mcp_inject_env_and_args :: proc(
 			append(&res.extra_args, a)
 		}
 		delete(codex_args)
+		if has_plan do mcpx_codex_args(&plan, &res.extra_args, allocator)
 
 	case .Agy:
 		// `agy` CLI does NOT accept `--mcp-config` (it reads MCP servers from its own config / `agy mcp add`),
 		// so expose the generated JSON path strictly via `DIRI_MCP_CONFIG` env without passing invalid CLI flags!
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("agy-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -375,6 +385,7 @@ mcp_inject_env_and_args :: proc(
 
 	case .Pi:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("pi-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -392,10 +403,16 @@ mcp_inject_env_and_args :: proc(
 
 	case .OpenCode:
 		oc_json := mcp_build_opencode_config_json(exe, sock, spec.session_id, allocator)
+		if has_plan {
+			spliced := mcpx_splice(oc_json, mcpx_opencode_entries(&plan), allocator)
+			delete(oc_json, allocator)
+			oc_json = spliced
+		}
 		append(&res.env_vars, Mcp_Env_Pair{strings.clone("OPENCODE_CONFIG_CONTENT", allocator), oc_json})
 
 	case .Cursor, .Generic:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("diri-mcp%s.json", suffix)
 		if write_files {
 			if written, ok := mcp_write_config_file_atomic(dir, fname, cfg_json, allocator); ok {

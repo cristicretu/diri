@@ -1,0 +1,513 @@
+package diri
+
+// The endpoint every agent Diri starts talks to for shared MCP servers (docs/mcp-proxy.md):
+// Streamable HTTP on 127.0.0.1, one path per server, each answer one JSON message.
+//
+//   POST /mcp/<slug>     one server, its tools under its own name ("slack-team-a")
+//   POST /mcp            the compact pair: find_tools and call_tool over every server
+//   GET  /oauth/callback where the browser comes back after a sign-in (mcpx_oauth.odin)
+//
+// Every MCP request carries "Authorization: Bearer <token>" naming the agent's session, signed
+// with the daemon's key (mcpx_session_token). A request with a browser's Origin, or for another
+// Host, is refused, so a web page can't reach it either.
+//
+// The port is kept in mcp-gateway.json so agents started before a daemon upgrade still reach the
+// next daemon. Threads: one supervisor (accepts, and stops idle local servers), one per connection.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "../sysport/posix"
+
+MCPX_CONNS_MAX  :: 64
+MCPX_HEAD_MS    :: 10_000
+MCPX_IDLE_CONN  :: 120_000
+MCPX_BODY_LIMIT :: 8 << 20
+MCPX_FIND_MAX   :: 40
+
+Mcpx_Gateway :: struct {
+	started:  bool,
+	stopping: bool, // atomic
+	sup:      ^thread.Thread,
+	wake_r, wake_w: i32,
+	port:     i32, // atomic; 0 while not listening
+	conns:    i32, // atomic
+	lfd:      i32,
+}
+
+mcpx_gateway_file :: proc(dir: string) -> string {return fmt.tprintf("%s/mcp-gateway.json", dir)}
+
+// The port agents should use, from the file the daemon keeps (any process).
+mcpx_gateway_port :: proc(dir: string) -> int {
+	data, err := os.read_entire_file_from_path(mcpx_gateway_file(dir), context.temp_allocator)
+	if err != nil do return 0
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return 0
+	o, ok := v.(json.Object)
+	if !ok do return 0
+	p := json_obj_int(o, "port")
+	return p > 0 && p < 65536 ? p : 0
+}
+
+// Daemon loop. Binds the port it used before when it can (agents already have it), else a new one.
+mcpx_gateway_start :: proc() -> bool {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	s := &g_mcpx
+	gw := &s.gw
+	if gw.started do return true
+	want := mcpx_gateway_port(s.dir)
+	lfd: i32 = -1
+	if want > 0 {
+		// A daemon being replaced lets go of it within moments.
+		for _ in 0 ..< 20 {
+			lfd = diri_phone_listen(0x7F000001, i32(want))
+			if lfd != -2 do break
+			diri_sleep_ms(100)
+		}
+	}
+	if lfd < 0 do lfd = diri_phone_listen(0x7F000001, 0)
+	if lfd < 0 {
+		dlog("mcp gateway: couldn't listen on 127.0.0.1")
+		return false
+	}
+	port := diri_phone_local_port(lfd)
+	if port != i32(want) do _ = mcpx_write_private(mcpx_gateway_file(s.dir), fmt.tprintf("{{\"version\":1,\"port\":%d}}\n", port))
+	gw.lfd = lfd
+	gw.wake_r, gw.wake_w = mcpx_pipe()
+	sync.atomic_store(&gw.stopping, false)
+	sync.atomic_store(&gw.port, port)
+	gw.sup = thread.create(supervisor)
+	if gw.sup == nil {
+		diri_fd_close(lfd)
+		sync.atomic_store(&gw.port, 0)
+		return false
+	}
+	gw.started = true
+	thread.start(gw.sup)
+	dlog("mcp gateway: listening on 127.0.0.1:%d", port)
+	return true
+}
+
+mcpx_gateway_stop :: proc() {
+	gw := &g_mcpx.gw
+	if !gw.started do return
+	sync.atomic_store(&gw.stopping, true)
+	phone_wake_fd(gw.wake_w)
+	thread.join(gw.sup)
+	thread.destroy(gw.sup)
+	gw.sup = nil
+	for i := 0; i < 200 && sync.atomic_load(&gw.conns) > 0; i += 1 do diri_sleep_ms(5) // each sees `stopping` within its poll
+	diri_fd_close(gw.lfd)
+	diri_fd_close(gw.wake_r)
+	diri_fd_close(gw.wake_w)
+	sync.atomic_store(&gw.port, 0)
+	gw.started = false
+}
+
+@(private = "file")
+supervisor :: proc(_: ^thread.Thread) {
+	context = runtime.default_context()
+	gw := &g_mcpx.gw
+	timeout: i32 = -1
+	for !sync.atomic_load(&gw.stopping) {
+		free_all(context.temp_allocator)
+		pfds := [2]posix.pollfd{{fd = posix.FD(gw.wake_r), events = {.IN}}, {fd = posix.FD(gw.lfd), events = {.IN}}}
+		_ = posix.poll(&pfds[0], 2, timeout)
+		if sync.atomic_load(&gw.stopping) do break
+		if pfds[0].revents != {} do phone_drain_fd(gw.wake_r)
+		if pfds[1].revents != {} do for {
+			ip: u32
+			fd := diri_phone_accept(gw.lfd, &ip)
+			if fd < 0 do break
+			if ip != 0x7F000001 || sync.atomic_load(&gw.conns) >= MCPX_CONNS_MAX {
+				diri_fd_close(fd)
+				continue
+			}
+			sync.atomic_add(&gw.conns, 1)
+			if thread.create_and_start_with_poly_data(fd, conn_thread, self_cleanup = true) == nil {
+				sync.atomic_sub(&gw.conns, 1)
+				diri_fd_close(fd)
+			}
+		}
+		// Local servers nobody used for a while are stopped; the poll sleeps until the next is due.
+		next: i64 = -1
+		now := dterm_now_ms()
+		sync.mutex_lock(&g_mcpx.mu)
+		ups := make([]^Mcpx_Up, len(g_mcpx.ups), context.temp_allocator)
+		copy(ups, g_mcpx.ups[:])
+		sync.mutex_unlock(&g_mcpx.mu)
+		for up in ups {
+			due := mcpx_up_stop_idle(up, now)
+			if due >= 0 && (next < 0 || due < next) do next = due
+		}
+		timeout = next < 0 ? -1 : i32(clamp(next + 50, 1000, 60_000))
+	}
+}
+
+// ── One connection ───────────────────────────────────────────────────────────
+
+@(private = "file")
+recv_more :: proc(fd: i32, buf: ^[dynamic]u8, deadline: i64) -> bool {
+	gw := &g_mcpx.gw
+	for {
+		left := deadline - dterm_now_ms()
+		if left <= 0 || sync.atomic_load(&gw.stopping) do return false
+		pfd := posix.pollfd{fd = posix.FD(fd), events = {.IN}}
+		if posix.poll(&pfd, 1, i32(min(left, 1000))) <= 0 do continue
+		chunk: [16384]u8 = ---
+		n := posix.recv(posix.FD(fd), &chunk[0], len(chunk), {})
+		if n > 0 {
+			append(buf, ..chunk[:n])
+			return true
+		}
+		if n < 0 && posix.errno() == .EINTR do continue
+		return false
+	}
+}
+
+@(private = "file")
+Reply :: struct {
+	status: int,
+	ctype:  string,
+	body:   string,
+	extra:  string,
+}
+
+@(private = "file")
+send_reply :: proc(fd: i32, r: Reply, keep: bool) -> bool {
+	reason := r.status == 202 ? "Accepted" : phone_reason(r.status)
+	head := fmt.tprintf("HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
+		r.status, reason, len(r.ctype) > 0 ? r.ctype : "application/json", len(r.body), keep ? "keep-alive" : "close", r.extra)
+	return phone_send_all(fd, head) && (len(r.body) == 0 || phone_send_all(fd, r.body))
+}
+
+@(private = "file")
+conn_thread :: proc(fd: i32) {
+	context = runtime.default_context()
+	gw := &g_mcpx.gw
+	defer {
+		diri_fd_close(fd)
+		sync.atomic_sub(&gw.conns, 1)
+	}
+	diri_phone_send_timeout(fd, 30_000)
+	buf := make([dynamic]u8, 0, 8192)
+	defer delete(buf)
+	for !sync.atomic_load(&gw.stopping) {
+		free_all(context.temp_allocator)
+		if len(buf) == 0 && !recv_more(fd, &buf, dterm_now_ms() + MCPX_IDLE_CONN) do return
+		deadline := dterm_now_ms() + MCPX_HEAD_MS
+		he := 0
+		for {
+			he = phone_head_end(buf[:])
+			if he > 0 || len(buf) > PHONE_HEAD_MAX do break
+			if !recv_more(fd, &buf, deadline) do return
+		}
+		if he == 0 {
+			_ = send_reply(fd, {status = 400}, false)
+			return
+		}
+		head := strings.clone(string(buf[:he]), context.temp_allocator)
+		r: Phone_Request
+		if st, ok := phone_parse_head(head, &r); !ok {
+			_ = send_reply(fd, {status = st}, false)
+			return
+		}
+		if r.body_len > MCPX_BODY_LIMIT {
+			_ = send_reply(fd, {status = 413}, false)
+			return
+		}
+		deadline = dterm_now_ms() + 30_000
+		for len(buf) < he + r.body_len do if !recv_more(fd, &buf, deadline) do return
+		r.body = buf[he:he + r.body_len]
+		res := route(&r)
+		keep := r.keep_alive && !sync.atomic_load(&gw.stopping)
+		if !send_reply(fd, res, keep) || !keep do return
+		remove_range(&buf, 0, he + r.body_len)
+	}
+}
+
+// Host is this endpoint and no web page sent it.
+@(private = "file")
+local_request :: proc(r: ^Phone_Request) -> bool {
+	port := sync.atomic_load(&g_mcpx.gw.port)
+	host := phone_header(r, "host")
+	ok_host := host == fmt.tprintf("127.0.0.1:%d", port) || host == fmt.tprintf("localhost:%d", port)
+	origin := phone_header(r, "origin")
+	return ok_host && (len(origin) == 0 || origin == "null")
+}
+
+@(private = "file")
+route :: proc(r: ^Phone_Request) -> Reply {
+	if r.seg_count == 2 && r.segs[0] == "oauth" && r.segs[1] == "callback" && r.method == .Get {
+		code, _ := phone_query(r, "code")
+		state, _ := phone_query(r, "state")
+		oerr, _ := phone_query(r, "error")
+		page := mcpx_oauth_finish(state, code, oerr)
+		return {status = 200, ctype = "text/html; charset=utf-8", body = page}
+	}
+	if r.seg_count < 1 || r.seg_count > 2 || r.segs[0] != "mcp" do return {status = 404}
+	if !local_request(r) do return {status = 403}
+	if r.method == .Delete do return {status = 200} // ending a session: there is none to end
+	if r.method != .Post do return {status = 405, extra = "Allow: POST\r\n"}
+	auth := phone_header(r, "authorization")
+	if !strings.has_prefix(auth, "Bearer ") do return {status = 401, extra = "WWW-Authenticate: Bearer\r\n"}
+	session, ok := mcpx_check_token(&g_mcpx.key, strings.trim_space(auth[len("Bearer "):]))
+	if !ok do return {status = 401, extra = "WWW-Authenticate: Bearer\r\n"}
+	slug := r.seg_count == 2 ? r.segs[1] : ""
+	status, body := mcpx_rpc(session, slug, string(r.body))
+	if status == 202 do return {status = 202}
+	return {status = status, body = body}
+}
+
+// ── JSON-RPC from agents ─────────────────────────────────────────────────────
+
+@(private = "file")
+rpc_result :: proc(id, result: string) -> string {
+	return fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, id, result)
+}
+
+@(private = "file")
+rpc_error :: proc(id: string, code: int, msg: string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"jsonrpc":"2.0","id":%s,"error":{{"code":%d,"message":`, len(id) > 0 ? id : "null", code)
+	json_write_str(&sb, msg)
+	strings.write_string(&sb, "}}")
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+tool_text :: proc(text: string, is_error: bool) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"content":[{"type":"text","text":`)
+	json_write_str(&sb, text)
+	fmt.sbprintf(&sb, `}],"isError":%v}`, is_error)
+	return strings.to_string(sb)
+}
+
+// Server `slug` (on), as id and display name. Compact mode: "" names the pair.
+@(private = "file")
+lookup :: proc(slug: string) -> (id, name: string, ok: bool) {
+	sync.mutex_guard(&g_mcpx.mu)
+	srv := mcpx_find_slug(&g_mcpx.cfg, slug)
+	if srv == nil || !srv.enabled do return "", "", false
+	return strings.clone(srv.id, context.temp_allocator), strings.clone(srv.name, context.temp_allocator), true
+}
+
+mcpx_err_text :: proc(name: string, e: Mcpx_Err, detail: string) -> string {
+	#partial switch e {
+	case .Sign_In:
+		return fmt.tprintf("%s needs a sign-in. Open Diri, Settings, MCP servers, and sign in to %s.%s%s", name, name, len(detail) > 0 ? " " : "", detail)
+	case .Off:
+		return fmt.tprintf("%s is turned off in Diri.", name)
+	}
+	return fmt.tprintf("%s: %s", name, len(detail) > 0 ? detail : "it didn't answer.")
+}
+
+// One message from an agent. Returns the HTTP status and the JSON to send (202: nothing).
+mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	v, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if perr != .None do return 400, rpc_error("", -32700, "Parse error")
+	obj, is_obj := v.(json.Object)
+	if !is_obj do return 400, rpc_error("", -32600, "Send one message per request")
+	method := json_obj_str(obj, "method")
+	idv := mcpx_raw(obj, "id")
+	if len(idv) == 0 || len(method) == 0 do return 202, "" // a notification, or an answer to nothing we asked
+
+	compact := len(slug) == 0
+	id, name := "", "Diri"
+	if !compact {
+		ok: bool
+		id, name, ok = lookup(slug)
+		if !ok do return 404, rpc_error(idv, -32001, fmt.tprintf("No server named %s in Diri.", slug))
+	}
+	params := mcpx_raw(obj, "params")
+	po, _ := obj["params"].(json.Object)
+
+	switch method {
+	case "initialize":
+		ver := json_obj_str(po, "protocolVersion", MCPX_PROTOCOL)
+		switch ver {
+		case "2024-11-05", "2025-03-26", "2025-06-18":
+		case: ver = MCPX_PROTOCOL
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"protocolVersion":"%s","capabilities":{{"tools":{{"listChanged":false}}`, ver)
+		if !compact do strings.write_string(&sb, `,"resources":{},"prompts":{}`)
+		strings.write_string(&sb, `},"serverInfo":{"name":`)
+		json_write_str(&sb, compact ? "diri-tools" : slug)
+		strings.write_string(&sb, `,"version":"` + MCP_SERVER_VERSION + `"},"instructions":`)
+		json_write_str(&sb, compact ? compact_instructions() : fmt.tprintf("%s, shared by Diri.", name))
+		strings.write_byte(&sb, '}')
+		return 200, rpc_result(idv, strings.to_string(sb))
+	case "ping":
+		return 200, rpc_result(idv, "{}")
+	}
+
+	if compact do return 200, compact_rpc(session, idv, method, po)
+
+	up := mcpx_up_for(id)
+	if method == "tools/list" {
+		tools, e, d := mcpx_up_tools(up)
+		if e != .None do return 200, rpc_error(idv, -32001, mcpx_err_text(name, e, d))
+		return 200, rpc_result(idv, fmt.tprintf(`{{"tools":%s}}`, tools))
+	}
+	t0 := dterm_now_ms()
+	resp, e, d := mcpx_up_request(up, method, params)
+	defer delete(resp)
+	tool := method == "tools/call" ? json_obj_str(po, "name") : ""
+	if e != .None {
+		if len(tool) > 0 {
+			mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+			return 200, rpc_result(idv, tool_text(mcpx_err_text(name, e, d), true))
+		}
+		return 200, rpc_error(idv, -32001, mcpx_err_text(name, e, d))
+	}
+	return 200, forward(idv, resp, session, id, tool, dterm_now_ms() - t0)
+}
+
+// The upstream answer with the agent's id in place of Diri's.
+@(private = "file")
+forward :: proc(idv, resp, session, server_id, tool: string, ms: i64) -> string {
+	rv, perr := json.parse(transmute([]u8)resp, allocator = context.temp_allocator)
+	ro, ok := rv.(json.Object)
+	if perr != .None || !ok do return rpc_error(idv, -32603, "The server's answer wasn't MCP.")
+	if _, has_err := ro["error"]; has_err {
+		if len(tool) > 0 do mcpx_record_call(session, server_id, tool, ms, false)
+		return fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":%s}}`, idv, mcpx_raw(ro, "error"))
+	}
+	if len(tool) > 0 {
+		res, _ := ro["result"].(json.Object)
+		mcpx_record_call(session, server_id, tool, ms, !json_obj_bool(res, "isError"))
+	}
+	result := mcpx_raw(ro, "result")
+	return rpc_result(idv, len(result) > 0 ? result : "{}")
+}
+
+// ── Compact: two tools for every server ──────────────────────────────────────
+
+@(private = "file")
+compact_names :: proc() -> []string {
+	sync.mutex_guard(&g_mcpx.mu)
+	out := make([dynamic]string, 0, len(g_mcpx.cfg.servers), context.temp_allocator)
+	for &s in g_mcpx.cfg.servers do if s.enabled do append(&out, fmt.tprintf("%s (%s)", s.slug, s.name))
+	return out[:]
+}
+
+@(private = "file")
+compact_instructions :: proc() -> string {
+	names := compact_names()
+	if len(names) == 0 do return "No MCP servers are on in Diri."
+	return fmt.tprintf("Tools from these MCP servers: %s. Call find_tools to see what a server offers and what arguments a tool takes, then call_tool to run one.", strings.join(names, ", ", context.temp_allocator))
+}
+
+COMPACT_TOOLS :: `[{"name":"find_tools","description":"Search the tools of the MCP servers Diri shares. Returns matching tools with their servers and, for a short list, their input schemas.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Words to look for in tool names and descriptions. Empty lists every tool."},"server":{"type":"string","description":"Only this server."}}}},{"name":"call_tool","description":"Run a tool found with find_tools.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}]`
+
+@(private = "file")
+compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
+	switch method {
+	case "tools/list":
+		return rpc_result(idv, `{"tools":` + COMPACT_TOOLS + `}`)
+	case "tools/call":
+		args, _ := po["arguments"].(json.Object)
+		switch json_obj_str(po, "name") {
+		case "find_tools":
+			return rpc_result(idv, tool_text(compact_find(json_obj_str(args, "query"), json_obj_str(args, "server")), false))
+		case "call_tool":
+			slug := json_obj_str(args, "server")
+			tool := json_obj_str(args, "name")
+			id, name, ok := lookup(slug)
+			if !ok do return rpc_result(idv, tool_text(fmt.tprintf("No server named %s. Servers: %s.", slug, strings.join(compact_names(), ", ", context.temp_allocator)), true))
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"name":`)
+			json_write_str(&sb, tool)
+			a := mcpx_raw(args, "arguments")
+			strings.write_string(&sb, `,"arguments":`)
+			strings.write_string(&sb, len(a) > 0 && a != "null" ? a : "{}")
+			strings.write_byte(&sb, '}')
+			t0 := dterm_now_ms()
+			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", strings.to_string(sb))
+			defer delete(resp)
+			if e != .None {
+				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+				return rpc_result(idv, tool_text(mcpx_err_text(name, e, d), true))
+			}
+			return forward(idv, resp, session, id, tool, dterm_now_ms() - t0)
+		}
+		return rpc_result(idv, tool_text("Unknown tool. Use find_tools or call_tool.", true))
+	}
+	return rpc_error(idv, -32601, fmt.tprintf("Method not found: %s", method))
+}
+
+// Tools whose name or description has every word of `query`, server by server.
+@(private = "file")
+compact_find :: proc(query, only: string) -> string {
+	Srv :: struct {id, slug, name: string}
+	list := make([dynamic]Srv, 0, 8, context.temp_allocator)
+	sync.mutex_lock(&g_mcpx.mu)
+	for &s in g_mcpx.cfg.servers do if s.enabled && (len(only) == 0 || s.slug == only) {
+		append(&list, Srv{strings.clone(s.id, context.temp_allocator), strings.clone(s.slug, context.temp_allocator), strings.clone(s.name, context.temp_allocator)})
+	}
+	sync.mutex_unlock(&g_mcpx.mu)
+	words := strings.fields(strings.to_lower(query, context.temp_allocator), context.temp_allocator)
+	Hit :: struct {server: string, tool: json.Object}
+	hits := make([dynamic]Hit, 0, 16, context.temp_allocator)
+	problems := make([dynamic]string, 0, 2, context.temp_allocator)
+	for s in list {
+		tools, e, d := mcpx_up_tools(mcpx_up_for(s.id))
+		if e != .None {
+			append(&problems, mcpx_err_text(s.name, e, d))
+			continue
+		}
+		v, perr := json.parse(transmute([]u8)tools, allocator = context.temp_allocator)
+		arr, ok := v.(json.Array)
+		if perr != .None || !ok do continue
+		for t in arr {
+			to, is_o := t.(json.Object)
+			if !is_o do continue
+			hay := strings.to_lower(strings.concatenate({json_obj_str(to, "name"), " ", json_obj_str(to, "title"), " ", json_obj_str(to, "description")}, context.temp_allocator), context.temp_allocator)
+			match := true
+			for w in words do if !strings.contains(hay, w) do match = false
+			if match do append(&hits, Hit{s.slug, to})
+		}
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"tools":[`)
+	with_schema := len(hits) <= 8
+	for h, i in hits {
+		if i >= MCPX_FIND_MAX do break
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `{"server":`)
+		json_write_str(&sb, h.server)
+		strings.write_string(&sb, `,"name":`)
+		json_write_str(&sb, json_obj_str(h.tool, "name"))
+		strings.write_string(&sb, `,"description":`)
+		json_write_str(&sb, phone_clip(json_obj_str(h.tool, "description"), 300))
+		if with_schema {
+			strings.write_string(&sb, `,"inputSchema":`)
+			schema := mcpx_raw(h.tool, "inputSchema")
+			strings.write_string(&sb, len(schema) > 0 ? schema : "{}")
+		}
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, ']')
+	if len(hits) > MCPX_FIND_MAX do fmt.sbprintf(&sb, `,"more":%d`, len(hits) - MCPX_FIND_MAX)
+	if !with_schema do strings.write_string(&sb, `,"note":"Search again with more words, or with server, to get the input schemas."`)
+	if len(problems) > 0 {
+		strings.write_string(&sb, `,"unavailable":[`)
+		for p, i in problems {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, p)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+_ :: time
