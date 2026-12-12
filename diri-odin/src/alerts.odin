@@ -212,6 +212,10 @@ Notify_Burst :: struct {
 notify_burst_note :: proc(b: ^Notify_Burst, now: f64, id, title: string) -> (summary, first_summary: bool) {
 	if b.count == 0 || now - b.last > NOTIFY_BURST_SECS do b^ = {}
 	b.last = now
+	// The same session again in one burst is not another session.
+	for i in 0 ..< min(b.count, NOTIFY_BURST_KEEP) {
+		if notify_burst_id(b, i) == id do return b.count >= NOTIFY_SUMMARY_AT, false
+	}
 	if b.count < NOTIFY_BURST_KEEP {
 		i := b.count
 		b.id_len[i] = min(len(id), ALERT_ID_CAP)
@@ -822,6 +826,14 @@ test_alert_deliver_coalesces_burst :: proc(t: ^testing.T) {
 	alert_deliver(tr, &br, .EN, .Needs_Input, Notify_Decision{post = true, request_auth = true, sound = true}, 31.0, "t-9", "Ask")
 	testing.expect_value(t, fake.asks, 1)
 	testing.expect_value(t, fake.posts[7], "diri-thread-t-9|t-9|Ask|Needs your input")
+
+	// A row whose status flaps finishes again and again: one session, never "3 sessions finished".
+	for k in 0 ..< 5 do alert_deliver(tr, &br, .EN, .Finished, d, 40.0 + f64(k) * 0.5, "t-10", "Odin")
+	testing.expect_value(t, len(fake.posts), 13)
+	testing.expect_value(t, fake.posts[12], "diri-thread-t-10|t-10|Odin|Finished")
+	alert_deliver(tr, &br, .EN, .Finished, d, 42.5, "t-11", "Docs")
+	alert_deliver(tr, &br, .EN, .Finished, d, 42.6, "t-12", "Bench")
+	testing.expect_value(t, fake.posts[len(fake.posts) - 1], "diri-batch-finished|t-10|3 sessions finished|Odin, Docs, Bench")
 	free_all(context.temp_allocator)
 }
 

@@ -27,14 +27,16 @@ term_claude_live_rule :: proc(lines: []string) -> string {
 		rest = strings.trim_left_space(rest)
 		if strings.has_suffix(rest, "…") && len(rest) > len("…") do return "working-live-turn"
 		if k := strings.index(rest, "…"); k > 0 && live_timer(rest[k + len("…"):]) do return "working-live-turn"
+		// These two stay in the transcript once the work ends; only the one just above the prompt is live.
 		if strings.has_prefix(rest, "Waiting for ") && strings.has_suffix(rest, " to finish") &&
 		   (strings.contains(rest, " background agent ") || strings.contains(rest, " background agents ")) {
-			return "working-background-agents"
+			if live_above_prompt(bottom[i + 1:]) do return "working-background-agents"
+			continue
 		}
 		// "✻ Worked for 3s · 1 MCP task still running", which may wrap.
 		joined := strings.join(bottom[i:min(i + 4, len(bottom))], " ", context.temp_allocator)
 		words := strings.join(strings.fields(joined, context.temp_allocator), " ", context.temp_allocator)
-		if strings.contains(words, " MCP task still running") || strings.contains(words, " MCP tasks still running") do return "working-background-mcp"
+		if (strings.contains(words, " MCP task still running") || strings.contains(words, " MCP tasks still running")) && live_above_prompt(bottom[i + 1:]) do return "working-background-mcp"
 	}
 	return ""
 }
@@ -76,6 +78,17 @@ live_phrase :: proc(ln, phrase: string) -> bool {
 	if k < 0 do return false
 	rest := ln[k + len(phrase):]
 	return len(rest) == 0 || rest[0] == ' ' || strings.has_prefix(rest, "·")
+}
+
+// Only indented lines (a wrap, a "⎿ Tip") lie between a status line and the prompt box's top border.
+@(private = "file")
+live_above_prompt :: proc(below: []string) -> bool {
+	for raw in below {
+		ln := strings.trim_space(raw)
+		if strings.has_prefix(ln, "─") do return true
+		if len(raw) > 0 && raw[0] != ' ' && raw[0] != '\t' do return false
+	}
+	return false
 }
 
 // " (12s · …", " (2m …"
