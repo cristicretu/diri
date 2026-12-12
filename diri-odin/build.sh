@@ -45,7 +45,18 @@ open("build/wave_src.h", "w").write(f"static const unsigned char DIRI_WAVE_METAL
 '
 fi
 
-if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
+# The file drop lens has one too, loaded while a drag is over a pane (drop_lens_bridge.m).
+if [[ ! -f build/drop_lens_src.h || src/drop_lens.metal -nt build/drop_lens_src.h || build.sh -nt build/drop_lens_src.h ]]; then
+    xcrun -sdk macosx metal -O2 -std=metal3.0 -mmacosx-version-min=14.0 -c src/drop_lens.metal -o build/drop_lens.air
+    xcrun -sdk macosx metallib build/drop_lens.air -o build/drop_lens.metallib
+    python3 -c '
+data = open("build/drop_lens.metallib", "rb").read()
+hex_bytes = ", ".join(f"0x{b:02x}" for b in data)
+open("build/drop_lens_src.h", "w").write(f"static const unsigned char DIRI_LENS_METALLIB[] = {{{hex_bytes}}};\nstatic const unsigned int DIRI_LENS_METALLIB_LEN = {len(data)};\n")
+'
+fi
+
+if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/video_bridge.m -o build/video_bridge.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
@@ -60,8 +71,9 @@ if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/w
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/wave_bridge.m -o build/wave_bridge.o
+    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/drop_lens_bridge.m -o build/drop_lens_bridge.o
     rm -f src/platform_macos.a build/platform_macos.a
-    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
+    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
     cp src/platform_macos.a build/platform_macos.a
 fi
 

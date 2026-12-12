@@ -33,6 +33,7 @@
 #include <sys/resource.h>
 #include "platform.h"
 #include "wave_bridge.h"
+#include "drop_lens_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -1431,6 +1432,14 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
 static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
+        // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
+        id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
+        if (lens) {
+            encode_quads(cb, lens, clear, quad_count, logical_w, logical_h, sc, nil);
+            NSUInteger LW = target.width, LH = target.height;
+            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
+            return;
+        }
         encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
         return;
     }
@@ -1456,6 +1465,7 @@ static float g_seams[DIRI_MAX_SEAMS][5];
 static int g_seam_count = 0;
 
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
+void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
