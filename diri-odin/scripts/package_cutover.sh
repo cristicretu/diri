@@ -74,9 +74,8 @@ BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
 export DIRI_ARCHS="${DIRI_ARCHS:-arm64 x86_64}"
 BASE="diri-${VERSION}-mac"
 [[ "${DIRI_ARCHS}" == *" "* ]] || BASE="diri-${VERSION}-${DIRI_ARCHS}"
-# Homebrew and 1.0's update mirror act on tags like v2.0.0, so the pilot has another kind.
-# Always odin-v: Homebrew's cask reads any vX.Y.Z tag as a new 1.0 version (docs/cutover.md, rule 4),
-# and the Linux and Windows packages are built on odin-v tags (.github/workflows/odin-release.yml).
+# Always odin-v: the Linux and Windows packages are built on odin-v tags (.github/workflows/odin-release.yml).
+# The general release also gets a vX.Y.Z release with only the DMG, for Homebrew (docs/cutover.md, rule 4).
 TAG="odin-v${VERSION}"
 if [[ -n "${EVERYONE}" ]]; then FEED=appcast-v2.json; else FEED=appcast-diri2-beta.json; fi
 DIRI1="$(diri1_app)"
@@ -184,6 +183,16 @@ To publish, in this order:
   # last: this is the moment ${who} offered ${VERSION}
   gh release upload updates --repo cristicretu/diri --clobber "${OUT}/${FEED}"
   scripts/check_release_channels.py --tag ${TAG}
+EOT
+if [[ -n "${EVERYONE}" ]]; then
+    cat <<EOT
+  # Homebrew: BrewTestBot bumps the cask from this within hours
+  cp "${OUT}/${BASE}.dmg" "${OUT}/diri-${VERSION}-universal.dmg"
+  gh release create v${VERSION} --repo cristicretu/diri --target ${FULL_SHA} --latest=false \\
+    --title "diri ${VERSION} (Homebrew)" --notes "Same app as ${TAG}, named for Homebrew." "${OUT}/diri-${VERSION}-universal.dmg"
+EOT
+fi
+cat <<EOT
 
 To withdraw the offer:
 
