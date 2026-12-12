@@ -46,6 +46,16 @@ final class Dictation {
     /// No microphone and no permission for it: a test says what is heard.
     static let isScripted = testAudioURL != nil || testTranscript != nil
 
+    /// Several utterances for voice mode, separated by `|`, are heard one per
+    /// listen and then nothing; a single one is heard every time.
+    private static var scripted: [String] = testTranscript.map { $0.components(separatedBy: "|") } ?? []
+
+    static func nextScripted() -> String? {
+        guard let first = scripted.first else { return nil }
+        if scripted.count > 1 || testTranscript?.hasSuffix("|") == true { scripted.removeFirst() }
+        return first.isEmpty ? nil : first
+    }
+
     private let engine = AVAudioEngine()
     private let relay = TapRelay()
     /// Loudness of each microphone buffer, 0…1, on the audio thread.
@@ -96,8 +106,8 @@ final class Dictation {
     func begin(onText: @escaping @MainActor (String) -> Void,
                onError: @escaping @MainActor (String) -> Void) async throws {
         cancel()
-        if let text = Self.testTranscript {
-            session = ScriptedRecognition(text: text, onText: onText)
+        if Self.testTranscript != nil {
+            session = ScriptedRecognition(text: Self.nextScripted(), onText: onText)
             return
         }
         if let url = Self.testAudioURL {
@@ -431,14 +441,17 @@ private final class FileAnalyzerRecognition: RecognitionSession, @unchecked Send
 }
 
 /// The DEBUG transcript hook: reports `text` as one utterance, then silence.
+/// With no text left it hears nothing at all.
 private final class ScriptedRecognition: RecognitionSession, @unchecked Sendable {
     private let text: String
     private let delivery: Task<Void, Never>
 
-    init(text: String, onText: @escaping @MainActor (String) -> Void) {
-        self.text = text
+    init(text: String?, onText: @escaping @MainActor (String) -> Void) {
+        self.text = text ?? ""
         delivery = Task {
-            try? await Task.sleep(for: .milliseconds(500))
+            guard let text else { return }
+            // Long enough for a test to see it listening first.
+            try? await Task.sleep(for: .seconds(2))
             await MainActor.run { onText(text) }
         }
     }

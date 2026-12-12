@@ -37,6 +37,10 @@
 	<string>Dictation turns what you say into a message. It is transcribed on this iPhone.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Dictation turns what you say into a message. Recognition runs on this iPhone.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

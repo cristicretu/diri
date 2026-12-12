@@ -17,6 +17,10 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     var onSend: (Bool) -> Void = { _ in }
     var onStop: () -> Void = {}
     var onResize: () -> Void = {}
+    /// Voice mode's control and its state line, on a Mac with chats.
+    var onVoice: () -> Void = {}
+    var onVoiceTap: () -> Void = {}
+    var canVoice = false { didSet { refresh() } }
     var upload: (Data) async throws -> String = { _ in "" }
     weak var presenter: UIViewController?
 
@@ -44,6 +48,8 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     private let box = BorderedView(), field = UITextView(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
     private let plus = OdinButton(.plus, 16, label: "Add a picture"), mic = OdinButton(.microphone, 16, label: "Dictate")
     private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton()
+    private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(12.5), Odin.Ink.secondary)
+    private var voiceOn = false
     private let dictating = Dictating()
     private lazy var pill = DictationPill(dictating)
     private var pictures: [Picture] = []
@@ -85,8 +91,22 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         queue.setTitleColor(Odin.Ink.text, for: .normal)
         queue.fill = Odin.Ink.active
         queue.accessibilityIdentifier = "composer-queue"
-        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, send, stop, queue] as [UIView] { box.addSubview(view) }
-        for button in [plus, mic] { button.reach = 4 }
+        voice.setImage(Self.voiceIcon(16), for: .normal)
+        voice.tintColor = Odin.Ink.secondary
+        voice.accessibilityLabel = "Voice mode"
+        voice.accessibilityIdentifier = "voice-mode"
+        voice.accessibilityValue = "Off"
+        voice.onTap = { [weak self] in
+            self?.dictating.stop()
+            self?.onVoice()
+        }
+        voiceLine.lineBreakMode = .byTruncatingHead
+        voiceLine.accessibilityIdentifier = "voice-state"
+        voiceLine.isUserInteractionEnabled = true
+        voiceLine.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(voiceTapped)))
+        voiceLine.alpha = 0
+        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue] as [UIView] { box.addSubview(view) }
+        for button in [plus, mic, voice] { button.reach = 4 }
 
         plus.onTap = { [weak self] in self?.pick() }
         mic.onTap = { [weak self] in self.map { $0.dictating.start(from: $0.text) } }
@@ -105,6 +125,44 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     @objc func focus() { field.becomeFirstResponder() }
+
+    @objc private func voiceTapped() { onVoiceTap() }
+
+    /// Voice mode on or off, and the one line that says what it is doing.
+    /// `reading` is what it is reading aloud, for VoiceOver and tests.
+    func showVoice(on: Bool, line: String, reading: String?) {
+        voiceLine.text = line
+        voiceLine.accessibilityLabel = line
+        voiceLine.accessibilityValue = reading
+        voiceLine.accessibilityTraits = .button
+        voice.accessibilityValue = on ? "On" : "Off"
+        guard on != voiceOn else { return }
+        voiceOn = on
+        voice.fill = on ? Odin.Ink.primary : .clear
+        voice.tintColor = on ? Odin.Ink.onPrimary : Odin.Ink.secondary
+        refresh()
+        UIView.performWithoutAnimation { layoutIfNeeded() }
+        let change = {
+            self.voiceLine.alpha = on ? 1 : 0
+            for view in [self.mic, self.modelButton, self.permissionButton] as [UIView] { view.alpha = on ? 0 : 1 }
+        }
+        if UIAccessibility.isReduceMotionEnabled { change() } else {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: change)
+        }
+    }
+
+    /// Lucide's audio-lines, drawn like Odin's own icons.
+    private static func voiceIcon(_ size: CGFloat) -> UIImage {
+        let side = Odin.pt(size)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+            let pad = side * 0.08, box = side - pad * 2
+            context.cgContext.translateBy(x: pad, y: pad)
+            context.cgContext.setLineWidth(1.9 * box / 24)
+            context.cgContext.setLineCap(.round)
+            context.cgContext.addPath(SVGPath.cgPath(from: "M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3", size: box))
+            context.cgContext.strokePath()
+        }.withRenderingMode(.alwaysTemplate)
+    }
 
     private var lastSession: SessionRecord?
     private var picked: DiriClient.Model?
@@ -145,6 +203,9 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         stop.isHidden = !stops
         send.isHidden = stops
         queue.isHidden = !stops || empty || dictating.state != .off
+        voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn)
+        mic.isUserInteractionEnabled = !voiceOn
+        modelButton.isUserInteractionEnabled = kind == .new || (canPickModel && !voiceOn)
         let ready = !empty && !uploading && !busy
         send.fill = ready ? Odin.Ink.primary : Odin.Ink.active
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
@@ -178,6 +239,7 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     /// The pill takes the microphone's place, and the row's when it needs it.
     private func showDictation() {
         let on = dictating.state != .off
+        guard !voiceOn else { return }
         pill.show()
         refresh()
         UIView.performWithoutAnimation { layoutIfNeeded() }
@@ -255,7 +317,12 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         let spoken = min(pill.fit, right - left - Odin.pt(4))
         if dictating.state != .off { pill.frame = CGRect(x: right - spoken, y: y, width: spoken, height: side) }
         mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
-        right = mic.frame.minX - Odin.pt(4)
+        if !voiceOn { right = mic.frame.minX - Odin.pt(4) }
+        if !voice.isHidden {
+            voice.frame = CGRect(x: right - side, y: y, width: side, height: side)
+            right = voice.frame.minX - Odin.pt(4)
+        }
+        voiceLine.frame = CGRect(x: left + Odin.pt(8), y: y, width: max(0, right - left - Odin.pt(8)), height: side)
         let room = right - left
         var modelWidth = modelButton.isHidden ? 0 : modelButton.fit
         let permissionWidth = permissionButton.isHidden ? 0 : permissionButton.fit
