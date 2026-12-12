@@ -314,6 +314,11 @@ int32_t cua_hal_ax_insert_text(int32_t pid, uint32_t window_id, uint64_t native_
     copy_str(method_out, method_cap, "");
     return CUA_ACT_FAILED;
 }
+int32_t cua_hal_ax_select_text(int32_t pid, uint32_t window_id, uint64_t native_id, const char *needle, const char *replacement, int32_t nth, char *method_out, int32_t method_cap) {
+    (void)pid; (void)window_id; (void)native_id; (void)needle; (void)replacement; (void)nth;
+    copy_str(method_out, method_cap, "");
+    return CUA_ACT_FAILED;
+}
 int32_t cua_hal_ax_scroll(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y, float dx, float dy, char *method_out, int32_t method_cap) {
     (void)native_id;
     bool ok = cua_hal_post_scroll(pid, window_id, norm_x, norm_y, dx, dy);

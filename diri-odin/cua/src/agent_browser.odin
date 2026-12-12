@@ -1347,6 +1347,18 @@ ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
 		strings.write_string(&sb, `,"text":`)
 		write_json_string(&sb, k.text)
 	}
+	if ((mods & 8) != 0 || (mods & 2) != 0) && (mods & 4) == 0 {
+		low := strings.to_lower(k.key, context.temp_allocator)
+		cmd := ""
+		if low == "a" && (mods & 1) == 0 { cmd = "selectAll" }
+		else if low == "z" { cmd = (mods & 1) != 0 ? "redo" : "undo" }
+		else if low == "b" && (mods & 1) == 0 { cmd = "toggleBold" }
+		else if low == "i" && (mods & 1) == 0 { cmd = "toggleItalic" }
+		else if low == "u" && (mods & 1) == 0 { cmd = "toggleUnderline" }
+		if len(cmd) > 0 {
+			fmt.sbprintf(&sb, `,"commands":[%q]`, cmd)
+		}
+	}
 	strings.write_byte(&sb, '}')
 	if _, ok := ab_call(t, "Input.dispatchKeyEvent", strings.to_string(sb)); !ok do return "key press failed"
 	up := fmt.tprintf(`{{"type":"keyUp","key":%q,"code":%q,"windowsVirtualKeyCode":%d,"modifiers":%d}}`, k.key, k.code, k.vk, m)
@@ -1449,6 +1461,21 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				}
 				return lerr
 			}
+			if len(a.select_text) > 0 {
+				sel_js := fmt.tprintf(
+					`((el, needle, wantNth) => {{ if (!el) return 'missing'; const doc = el.ownerDocument || document; const win = doc.defaultView || window; el.scrollIntoView({{block:'center'}}); el.focus({{preventScroll:true}}); if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{ const v = String(el.value || ''); let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}} return 'selected'; }} if (el.isContentEditable) {{ const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT); const segs = []; let full = '', nd; while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }} let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} const endPos = pos + needle.length; let sn = null, so = 0, en = null, eo = 0; for (const sg of segs) {{ if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }} if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }} }} const sl = win.getSelection(); if (!sn || !en || !sl) return 'not-found'; const r = doc.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r); return 'selected'; }} return 'not-found'; }})(%s, %s, %d)`,
+					target_js, ab_json_quote(a.select_text), a.nth,
+				)
+				sv, sok := ab_eval(t, sel_js)
+				if !sok do return "page is loading; try again"
+				if sv == "missing" do return fmt.tprintf("%s is not on the page any more; observe again", lbl)
+				if sv != "selected" do return fmt.tprintf("select_text %q not found", a.select_text)
+				if len(a.text) > 0 {
+					if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !iok do return "fill failed"
+				}
+				if a.submit do return ab_press(t, "Enter", 0)
+				return ""
+			}
 			prep := fmt.tprintf(
 				`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center'}}); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} return 'no-option'; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return 'preserved'; if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
 				target_js, mode_str, ab_json_quote(a.text),
@@ -1465,6 +1492,20 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
+		} else if len(a.select_text) > 0 {
+			sel_js := fmt.tprintf(
+				`((el, needle, wantNth) => {{ if (!el) return 'missing'; const doc = el.ownerDocument || document; const win = doc.defaultView || window; el.focus({{preventScroll:true}}); if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{ const v = String(el.value || ''); let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}} return 'selected'; }} if (el.isContentEditable) {{ const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT); const segs = []; let full = '', nd; while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }} let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} const endPos = pos + needle.length; let sn = null, so = 0, en = null, eo = 0; for (const sg of segs) {{ if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }} if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }} }} const sl = win.getSelection(); if (!sn || !en || !sl) return 'not-found'; const r = doc.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r); return 'selected'; }} return 'not-found'; }})(document.activeElement, %s, %d)`,
+				ab_json_quote(a.select_text), a.nth,
+			)
+			sv, sok := ab_eval(t, sel_js)
+			if !sok do return "page is loading; try again"
+			if sv == "missing" do return "nothing is focused"
+			if sv != "selected" do return fmt.tprintf("select_text %q not found", a.select_text)
+			if len(a.text) > 0 {
+				if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !iok do return "fill failed"
+			}
+			if a.submit do return ab_press(t, "Enter", 0)
+			return ""
 		} else if a.mode == .Start || a.mode == .End {
 			_, _ = ab_eval(t, fmt.tprintf(
 				`(() => {{ const e = document.activeElement; if (!e) return ''; const md = %q; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const n = e.value.length; try {{ e.setSelectionRange(md === 'start' ? 0 : n, md === 'start' ? 0 : n); }} catch {{}} }} else if (e.isContentEditable) {{ const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return ''; }})()`,

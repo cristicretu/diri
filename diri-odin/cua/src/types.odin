@@ -208,14 +208,15 @@ parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
 }
 
 Act_Fill :: struct {
-	ref:    u16,
-	text:   string,
-	submit: bool,
-	mode:   Fill_Mode,
-	sref:   string,
-	role:   string,
-	name:   string,
-	nth:    int,
+	ref:         u16,
+	text:        string,
+	submit:      bool,
+	mode:        Fill_Mode,
+	sref:        string,
+	role:        string,
+	name:        string,
+	nth:         int,
+	select_text: string, // optional exact substring inside field/editor to select (and replace if text != "")
 }
 
 Act_Key :: struct {
