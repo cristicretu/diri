@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -310,6 +311,8 @@ test_search_transcripts_incremental_index :: proc(t: ^testing.T) {
 
 @(test)
 test_search_palette_sections_layout :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_cmd_layout is app-wide: tests driving app_frame rebuild it
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_cmd_layout
 	defer g_cmd_layout = saved
 	g_cmd_layout = {}

@@ -16,6 +16,7 @@ package diri
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 ASK_UI_ADVANCE_DELAY :: f32(0.2) // auto-advance after a single-select pick
@@ -450,6 +451,8 @@ ask_test_pending :: proc(multi: bool, n_questions: int) -> Store_Thread {
 
 @(test)
 test_ask_ui_select_flows :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_ask_ui / g_perm_ui are app-wide: test_answer_cards_keys_frames drives them too
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	th := ask_test_pending(false, 2)
 	defer store_thread_destroy(&th)
