@@ -75,7 +75,10 @@ export DIRI_ARCHS="${DIRI_ARCHS:-arm64 x86_64}"
 BASE="diri-${VERSION}-mac"
 [[ "${DIRI_ARCHS}" == *" "* ]] || BASE="diri-${VERSION}-${DIRI_ARCHS}"
 # Homebrew and 1.0's update mirror act on tags like v2.0.0, so the pilot has another kind.
-if [[ -n "${EVERYONE}" ]]; then TAG="v${VERSION}" FEED=appcast-v2.json; else TAG="odin-v${VERSION}" FEED=appcast-diri2-beta.json; fi
+# Always odin-v: Homebrew's cask reads any vX.Y.Z tag as a new 1.0 version (docs/cutover.md, rule 4),
+# and the Linux and Windows packages are built on odin-v tags (.github/workflows/odin-release.yml).
+TAG="odin-v${VERSION}"
+if [[ -n "${EVERYONE}" ]]; then FEED=appcast-v2.json; else FEED=appcast-diri2-beta.json; fi
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"

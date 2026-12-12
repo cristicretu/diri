@@ -89,15 +89,16 @@ The rules:
 
 1. `latest` is always a 1.0 release. Every Odin release is created with `--latest=false`. If one
    became `latest`, every 1.0 feed above would be a 404 at once, on all three systems.
-2. A pilot build is tagged `odin-v2.x.y`, as a prerelease. Homebrew and 1.0's update mirror act only on
-   `v2.x.y`, which is for the general release. The zip is `diri-2.x.y-mac.zip`; no Odin file is called
+2. Every Odin release is tagged `odin-v2.x.y`: a pilot build as a prerelease, the general release as
+   an ordinary one. No `v2` tag is ever pushed, so Homebrew's cask, which reads any `vX.Y.Z` tag as a
+   new 1.0 version, never sees one. The zip is `diri-2.x.y-mac.zip`; no Odin file is called
    `universal`, which is how the 1.0 line names its own.
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
    there.
-4. For the general release only: Homebrew's `diri` cask takes any `vX.Y.Z` tag for a new 1.0 version, so it has to
-   stop doing that before the first `v2` tag exists (`packaging/homebrew/README.md`, "When Odin
-   takes over on Apple silicon", written when Odin was Apple silicon only: with one app for both, the
-   cask needs no split by CPU).
+4. Homebrew's `diri` cask takes any `vX.Y.Z` tag for a new 1.0 version, so it stays on 1.0's last
+   release, which then updates itself to Odin. To install Odin directly, the cask needs the change in `packaging/homebrew/README.md`, "When Odin
+   takes over on Apple silicon" (written when Odin was Apple silicon only: with one app for both, the
+   cask needs no split by CPU), with `odin-v` tags.
 
 `scripts/check_release_channels.py` checks 1 to 4 against GitHub, read only, and
 `package_cutover.sh` runs it before building and on the finished feed. Rule 4 is a warning there,
@@ -273,8 +274,8 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 ### Everyone
 
 1. Odin betas, `com.diri.odin`, stay on Odin's own Sparkle feed, side by side with 1.0.
-2. Homebrew's cask no longer takes `v2` tags for 1.0, merged before any such tag is pushed. Deploy the
-   update mirror with `/appcast-v2.json`.
+2. Optional: the Homebrew change, so `brew install` gets Odin directly (rule 4). The update mirror
+   serves only `v` tags' zips, so people who can't reach GitHub get the update from GitHub too.
 3. `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone`, the same checks, then the commands it
    prints. The feed row is last, and taking it out again withdraws the offer.
 4. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
