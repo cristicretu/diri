@@ -111,8 +111,8 @@ def check_v2_feed(feed, problems, name="appcast-v2.json"):
                 problems.append(f"{name} row {version} must list its architectures")
             if row.get("everyone") is not True:
                 problems.append(f'{name} row {version} is not marked "everyone"; a pilot build belongs in appcast-diri2-beta.json')
-            if f"/{REPO}/releases/download/v{version}/diri-" not in row.get("url", ""):
-                problems.append(f"{name} row {version} must point at v{version}/diri-*.zip")
+            if f"/{REPO}/releases/download/odin-v{version}/diri-" not in row.get("url", ""):
+                problems.append(f"{name} row {version} must point at odin-v{version}/diri-*.zip")
 
 
 def check_beta_feed(feed, problems, name="appcast-diri2-beta.json"):
@@ -130,8 +130,9 @@ def check_beta_feed(feed, problems, name="appcast-diri2-beta.json"):
 
 def check_plan(tag, assets, problems):
     if tag:
-        if not re.fullmatch(r"(odin-)?v([2-9]|[1-9]\d+)\.\d+\.\d+", tag):
-            problems.append(f"tag {tag} must be odin-v2.0.0 (pilot) or v2.0.0 (everyone), or later")
+        # Never v2.x.y: Homebrew's cask reads any vX.Y.Z tag as a new 1.0 version (docs/cutover.md, rule 2).
+        if not re.fullmatch(r"odin-v([2-9]|[1-9]\d+)\.\d+\.\d+", tag):
+            problems.append(f"tag {tag} must be odin-v2.0.0 or later, for the pilot and for everyone")
     for asset in assets:
         if asset in NEEDED_IN_LATEST or "universal" in asset:
             problems.append(f"file name {asset} belongs to the 1.0 line")
@@ -169,9 +170,8 @@ def self_test():
     digest = "0" * 64
     old = {"version": "0.12.0", "url": "x", "size": 1, "sha256": digest}
     odin = {"version": "2.0.0", "size": 1, "sha256": digest, "architectures": ["arm64", "x86_64"], "everyone": True,
-            "url": f"https://github.com/{REPO}/releases/download/v2.0.0/diri-2.0.0-mac.zip"}
+            "url": f"https://github.com/{REPO}/releases/download/odin-v2.0.0/diri-2.0.0-mac.zip"}
     pilot = {key: value for key, value in odin.items() if key != "everyone"}
-    pilot["url"] = pilot["url"].replace("/v2.0.0/", "/odin-v2.0.0/")
 
     def beta(*rows):
         return {"appcast-v2.json": {"releases": [old]}, "appcast-diri2-beta.json": {"releases": list(rows)}}
@@ -182,17 +182,19 @@ def self_test():
     cases = [
         ("the pilot", beta(pilot), "odin-v2.0.0", ["diri-2.0.0-mac.zip"], 0),
         ("the pilot withdrawn", beta(), None, [], 0),
-        ("a pilot build in everyone's feed", {"appcast-v2.json": {"releases": [pilot, old]}}, None, [], 2),
+        ("a pilot build in everyone's feed", {"appcast-v2.json": {"releases": [pilot, old]}}, None, [], 1),
+        ("everyone's row on a v2 tag", {"appcast-v2.json": {"releases": [{**odin, "url": odin["url"].replace("/odin-v", "/v")}, old]}}, None, [], 1),
         ("a 1.0 build on the beta channel", beta({**old, "version": "0.12.1"}), None, [], 1),
-        ("everyone", {}, "v2.0.0", ["diri-2.0.0-mac.zip"], 0),
-        ("no second feed yet", {"appcast-v2.json": None}, "v2.0.0", [], 0),
+        ("everyone", {}, "odin-v2.0.0", ["diri-2.0.0-mac.zip"], 0),
+        ("no second feed yet", {"appcast-v2.json": None}, "odin-v2.0.0", [], 0),
+        ("a v2 tag", {}, "v2.0.0", [], 1),
         ("Odin marked latest", {"latest.json": {"tag_name": "v2.0.0", "assets": assets}}, None, [], 1),
         ("latest without the Linux feed", {"latest.json": {"tag_name": "v0.12.0", "assets": assets[:1]}}, None, [], 1),
         ("Odin in the old feed", {"appcast.json": {"releases": [odin, old]}}, None, [], 1),
         ("second feed without 1.0's rows for Intel", {"appcast-v2.json": {"releases": [{**odin, "architectures": ["arm64"]}]}}, None, [], 1),
         ("Odin with no architectures", {"appcast-v2.json": {"releases": [{**odin, "architectures": None}, old]}}, None, [], 1),
         ("a tag of the 1.0 line", {}, "v1.9.0", [], 1),
-        ("a 1.0 file name", {}, "v2.0.0", ["diri-2.0.0-universal.dmg"], 1),
+        ("a 1.0 file name", {}, "odin-v2.0.0", ["diri-2.0.0-universal.dmg"], 1),
     ]
     failed = 0
     for title, change, tag, files, expected in cases:
