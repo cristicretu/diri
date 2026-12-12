@@ -53,7 +53,9 @@ zt_film :: proc(dir: string, events: []Event) -> int {
 	n := 0
 	for ; n < 90; n += 1 {
 		zt_shot(fmt.tprintf("%s/%03d", dir, n))
-		if !g_zoom.active || (g_zoom.open && abs(g_zoom.t.value - 1) < 0.0005 && g_zoom.hires.value > 0.999) do break
+		// Linux and Windows have no full-size copy to fade in (plat_stubs.c), so open is settled there.
+		hires_in := ODIN_OS != .Darwin || g_zoom.hires.value > 0.999
+		if !g_zoom.active || (g_zoom.open && abs(g_zoom.t.value - 1) < 0.0005 && hires_in) do break
 		zt_frame()
 	}
 	return n

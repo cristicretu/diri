@@ -261,14 +261,20 @@ test_breath_frames :: proc(t: ^testing.T) {
 	if timing do bt_time(t, &peer, home)
 	bt_push(peer, home, three)
 	bt_settle(40) // past any settling
+	// The next wake is asked for 1/15 s after a frame ends, so each frame's own time, and how late
+	// the system wakes a sleeping thread, add to the gap: about 15 a second in the app, fewer on a
+	// CI runner that coalesces timers. Measure that lateness here and expect the rate it allows.
+	late: f64
+	for _ in 0 ..< 4 {
+		s0 := time.tick_now()
+		time.sleep(time.Second / BREATH_FPS)
+		late += max(time.duration_seconds(time.tick_since(s0)) - 1.0 / BREATH_FPS, 0) / 4
+	}
 	probe := bt_probe(&peer, 0.3, 1.0)
-	// The next wake is asked for 1/15 s after a frame ends, so each frame's own time adds to the gap:
-	// about 15 a second in the app (frames of a millisecond or two), fewer on a loaded test runner
-	// whose unoptimized frames take tens of milliseconds. Expect the rate those frames allow.
 	timed := f64(probe.by_trigger[.Timer])
 	frame_s := probe.frame_ms / 1000 / f64(max(probe.frames, 1))
-	allowed := probe.secs / (1.0 / BREATH_FPS + frame_s)
-	testing.expectf(t, timed >= min(10, allowed * 0.7) && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms, which allows %.1f)", timed, frame_s * 1000, allowed)
+	allowed := probe.secs / (1.0 / BREATH_FPS + frame_s + late)
+	testing.expectf(t, timed >= min(10, allowed * 0.7) && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms and a 1/15 s sleep wakes %.1f ms late, which allows %.1f)", timed, frame_s * 1000, late * 1000, allowed)
 	testing.expectf(t, probe.by_trigger[.Anim] == 0, "no animation frames (got %d)", probe.by_trigger[.Anim])
 	hidden := bt_probe(&peer, 0.2, 1.0, true)
 	testing.expectf(t, hidden.frames == 0, "a covered window draws nothing (got %d)", hidden.frames)
