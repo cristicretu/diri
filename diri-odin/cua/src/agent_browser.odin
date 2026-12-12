@@ -486,7 +486,11 @@ AB_SNAPSHOT_JS :: `(() => {
   const q = JSON.stringify;
   const shown = (e) => {
     if (e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false;
-    if (e.checkVisibility) return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (e.checkVisibility) {
+      if (e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      const cs = getComputedStyle(e);
+      return cs.display === 'contents' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+    }
     const cs = getComputedStyle(e);
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   };
@@ -583,6 +587,10 @@ AB_SNAPSHOT_JS :: `(() => {
       out.push(control(e));
       if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
         for (const c of e.children) walk(c);
+      } else if (e.isContentEditable && e.querySelector('[role=checkbox],input[type=checkbox]')) {
+        for (const cb of e.querySelectorAll('[role=checkbox],input[type=checkbox]')) {
+          if (!seen.has(cb) && shown(cb)) { seen.add(cb); out.push(control(cb)); }
+        }
       }
       return;
     }
@@ -800,8 +808,11 @@ ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, 
 
 	body, matched, total := ab_filter_lines(s.lines, find)
 	if len(find) > 0 && matched == 0 {
-		fmt.sbprintf(&sb, "no line matches %q; whole page follows\n", find)
+		fmt.sbprintf(&sb, "no line matches %q (0 of %d lines); showing summary:\n", find, total)
 		body, matched, total = ab_filter_lines(s.lines, "")
+		if len(body) > 1500 {
+			body = body[:1500]
+		}
 	}
 	start_line := max(0, offset)
 	if start_line > 0 {
@@ -1018,6 +1029,9 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 		defer trace_leave(tprev)
 		raw, ok := ab_call(t, "Page.captureScreenshot", fmt.tprintf(
 			`{{"format":"jpeg","quality":60,"clip":{{"x":0,"y":0,"width":%d,"height":%d,"scale":%.3f}}}}`, w, h, scale))
+		if !ok {
+			raw, ok = ab_call(t, "Page.captureScreenshot", `{"format":"jpeg","quality":60}`)
+		}
 		if !ok do return "", "", "screenshot failed"
 		v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
 		if perr != .None do return "", "", "screenshot failed"
@@ -1410,7 +1424,9 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			parts := strings.split(dims, ",", context.temp_allocator)
 			w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
 			h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
-			return ab_click_at(t, f64(a.x) * w, f64(a.y) * h, a.right, a.double)
+			cx := f64(a.x) > 1.0 ? f64(a.x) : f64(a.x) * w
+			cy := f64(a.y) > 1.0 ? f64(a.y) : f64(a.y) * h
+			return ab_click_at(t, cx, cy, a.right, a.double)
 		}
 		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
 		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
@@ -1611,8 +1627,13 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		}
 		edge_str := strings.to_lower(strings.trim_space(a.from_edge), context.temp_allocator)
 		geom_js := fmt.tprintf(
-			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const edge = %q; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; let x0 = %.4f * vw, y0 = %.4f * vh; if (sr) {{ const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25); x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2; if (edge === 'top') y0 = sr.top + iy; else if (edge === 'bottom') y0 = sr.bottom - iy; else if (edge === 'left') x0 = sr.left + ix; else if (edge === 'right') x0 = sr.right - ix; }} let x1 = %.4f * vw, y1 = %.4f * vh; if (dr) {{ x1 = dr.left + dr.width / 2; y1 = dr.top + dr.height / 2; }} else if (%s) {{ x1 = x0 + %.2f; y1 = y0 + %.2f; }} const hit = se || document.elementFromPoint(x0, y0); const isDnd = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true'))); return x0.toFixed(1) + ',' + y0.toFixed(1) + ',' + x1.toFixed(1) + ',' + y1.toFixed(1) + ',' + (isDnd ? '1' : '0'); }})()`,
-			src_js, dst_js, edge_str, a.x0, a.y0, a.x1, a.y1, a.has_delta ? "true" : "false", a.dx, a.dy,
+			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const edge = %q; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; let x0 = (%.4f > 1 ? %.4f : %.4f * vw), y0 = (%.4f > 1 ? %.4f : %.4f * vh); if (sr) {{ const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25); x0 = sr.left + sr.width * %.4f; y0 = sr.top + sr.height * %.4f; if (edge === 'top') y0 = sr.top + iy; else if (edge === 'bottom') y0 = sr.bottom - iy; else if (edge === 'left') x0 = sr.left + ix; else if (edge === 'right') x0 = sr.right - ix; }} let x1 = (%.4f > 1 ? %.4f : %.4f * vw), y1 = (%.4f > 1 ? %.4f : %.4f * vh); if (dr) {{ x1 = dr.left + dr.width * %.4f; y1 = dr.top + dr.height * %.4f; }} else if (%s) {{ x1 = x0 + %.2f; y1 = y0 + %.2f; }} const hit = se || document.elementFromPoint(x0, y0); const isDnd = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true'))); return x0.toFixed(1) + ',' + y0.toFixed(1) + ',' + x1.toFixed(1) + ',' + y1.toFixed(1) + ',' + (isDnd ? '1' : '0'); }})()`,
+			src_js, dst_js, edge_str,
+			a.x0, a.x0, a.x0, a.y0, a.y0, a.y0,
+			a.has_from_xy ? a.from_x : f32(0.5), a.has_from_xy ? a.from_y : f32(0.5),
+			a.x1, a.x1, a.x1, a.y1, a.y1, a.y1,
+			a.has_to_xy ? a.to_x : f32(0.5), a.has_to_xy ? a.to_y : f32(0.5),
+			a.has_delta ? "true" : "false", a.dx, a.dy,
 		)
 		gv, gok := ab_eval(t, geom_js)
 		if !gok do return "drag failed"

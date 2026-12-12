@@ -189,7 +189,11 @@ function pageSnapshot() {
   const q = JSON.stringify;
   const shown = (e) => {
     if (e.id === '__diri_cursor') return false;
-    if (e.checkVisibility) return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (e.checkVisibility) {
+      if (e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      const cs = getComputedStyle(e);
+      return cs.display === 'contents' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+    }
     const cs = getComputedStyle(e);
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   };
@@ -240,7 +244,7 @@ function pageSnapshot() {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
-    if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && e.classList.contains('ProseMirror-menu-active'))) s += ' pressed';
+    if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && (e.classList.contains('ProseMirror-menu-active') || (e.classList.contains('active') && e.closest && e.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) s += ' pressed';
     const sort = e.getAttribute('aria-sort');
     if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
@@ -294,8 +298,13 @@ function pageSnapshot() {
     }
     if (e.matches(INTER)) {
       out.push(control(e));
-      if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
+      const r = e.getAttribute('role');
+      if (r === 'gridcell' && e.querySelector(INTER)) {
         for (const c of e.children) walk(c);
+      } else if (e.isContentEditable && e.querySelector('[role=checkbox],input[type=checkbox]')) {
+        for (const cb of e.querySelectorAll('[role=checkbox],input[type=checkbox]')) {
+          if (!seen.has(cb) && shown(cb)) { seen.add(cb); out.push(control(cb)); }
+        }
       }
       return;
     }
@@ -570,9 +579,25 @@ function pageReadRef(sel, role, name, nth, maxChars) {
         for (const f of ['bold', 'italic', 'underline']) {
           if (doc.queryCommandState && doc.queryCommandState(f)) formats.push(f);
         }
+        const anc = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement);
+        if (anc && anc.closest) {
+          const lnk = anc.closest('a[href]');
+          if (lnk && el.contains(lnk)) formats.push('link(' + (lnk.getAttribute('href') || '').slice(0, 60) + ')');
+          const hd = anc.closest('h1,h2,h3,h4,h5,h6');
+          if (hd && el.contains(hd)) formats.push('block=' + hd.tagName.toLowerCase());
+        }
       } catch {}
     }
   }
+  const states = [];
+  if (el.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
+  else if (el.getAttribute('aria-checked') === 'false') states.push('unchecked');
+  if (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'on' || (el.classList && (el.classList.contains('ProseMirror-menu-active') || (el.classList.contains('active') && el.closest && el.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) states.push('pressed');
+  if (el.getAttribute('aria-expanded') === 'true') states.push('expanded');
+  if (el.getAttribute('aria-selected') === 'true') states.push('selected');
+  const sort = el.getAttribute('aria-sort');
+  if (sort && sort !== 'none') states.push('sort=' + sort);
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
   const rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
   const bbox = rc ? `${Math.round(rc.left)},${Math.round(rc.top)},${Math.round(rc.width)},${Math.round(rc.height)} (${win.innerWidth || 0}x${win.innerHeight || 0})` : '';
   return {
@@ -588,6 +613,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     selection_end: selEnd,
     selected_text: selectedText,
     formats: formats.join(','),
+    states: states.join(' '),
     bbox,
   };
 }
@@ -751,6 +777,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   if (!hit && typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) {
     hit = { el: document.activeElement, ox: 0, oy: 0 };
   }
+  let leftCheckbox = false;
+  let needsTrustedClick = false;
   if (hit) {
     const e = hit.el;
     let r = e.getBoundingClientRect();
@@ -760,13 +788,24 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       r = e.getBoundingClientRect();
     }
     rx = r.left + hit.ox; ry = r.top + hit.oy; w = r.width; h = r.height;
-    x = rx + r.width / 2; y = ry + r.height / 2;
+    const roleAttr = e.getAttribute && e.getAttribute('role');
+    // Wide <li role="checkbox"> (Lexical / Notion checklists) render the toggle box via ::before on the left edge!
+    if (roleAttr === 'checkbox' && r.width > 80 && !(e.querySelector && e.querySelector('input[type="checkbox"]'))) {
+      leftCheckbox = true;
+      needsTrustedClick = true;
+      x = rx + Math.min(12, r.width * 0.15);
+      y = ry + r.height / 2;
+    } else {
+      if (roleAttr === 'columnheader') needsTrustedClick = true;
+      x = rx + r.width / 2; y = ry + r.height / 2;
+    }
   } else {
     const existing = document.getElementById('__diri_cursor');
     if (typing && existing && existing.__pos) {
       x = existing.__pos.x; y = existing.__pos.y;
     } else {
-      x = innerWidth * nx; y = innerHeight * ny;
+      x = nx > 1 ? nx : innerWidth * nx;
+      y = ny > 1 ? ny : innerHeight * ny;
     }
   }
   let host = document.getElementById('__diri_cursor');
@@ -940,7 +979,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     }
     resolvedSel = `[data-diri-ref="${id}"]`;
   }
-  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel };
+  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel, leftCheckbox, needsTrustedClick };
 }
 
 // The agent let go of this tab: the cursor and the edge light fade out together, then go.
@@ -1214,8 +1253,13 @@ function pageStep(step, sel) {
       }
       if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return { preserved: false };
       const r = d.createRange();
-      r.selectNodeContents(el);
-      r.collapse(mode === 'start');
+      // Place caret inside the first/last leaf text node so Lexical/Slate/ProseMirror accept the selection.
+      const tw = d.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let firstTxt = null, lastTxt = null, nd;
+      while ((nd = tw.nextNode())) { if ((nd.data || '').length) { if (!firstTxt) firstTxt = nd; lastTxt = nd; } }
+      if (mode === 'start' && firstTxt) { r.setStart(firstTxt, 0); r.collapse(true); }
+      else if (mode === 'end' && lastTxt) { r.setStart(lastTxt, lastTxt.data.length); r.collapse(true); }
+      else { r.selectNodeContents(el); r.collapse(mode === 'start'); }
       s.removeAllRanges();
       s.addRange(r);
       return { preserved: false };
@@ -2420,7 +2464,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
   }
   if (step.op === "select_text") {
     const needle = step.select_text || step.find || step.text || "";
-    const repl = (step.select_text || step.find) ? (step.replace !== undefined ? step.replace : (step.text || "")) : (step.replace || "");
+    const repl = step.replace !== undefined
+      ? step.replace
+      : ((step.find && step.text && step.text !== needle) ? step.text : "");
     step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl });
   }
   const isFill = step.op === "fill" || step.op === "type";
@@ -2465,7 +2511,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
     const prevCur = tabCursors.get(tabId) || null;
     const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, "")}"]` : (sel || "");
     const tSel = step.to_ref ? `[data-diri-ref="${String(step.to_ref).replace(/^@/, "")}"]` : "";
-    const geom = await run(tabId, (fS, fRole, fName, fEdge, tS, tRole, tName, rx0, ry0, rx1, ry1, hasDelta, dx, dy) => {
+    const geom = await run(tabId, (fS, fRole, fName, fEdge, fFx, fFy, tS, tRole, tName, tFx, tFy, rx0, ry0, rx1, ry1, hasDelta, dx, dy) => {
       const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
       const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const shown = (el) => {
@@ -2505,17 +2551,21 @@ async function doStep(tab, msg, step, trusted, batchState) {
       if (se && se.scrollIntoView) se.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const sr = se ? se.getBoundingClientRect() : null;
       const dr = de ? de.getBoundingClientRect() : null;
-      let x0 = rx0 * vw, y0 = ry0 * vh;
+      let x0 = rx0 > 1 ? rx0 : rx0 * vw, y0 = ry0 > 1 ? ry0 : ry0 * vh;
       if (sr) {
         const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25);
-        x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2;
+        x0 = sr.left + sr.width * (typeof fFx === 'number' ? fFx : 0.5);
+        y0 = sr.top + sr.height * (typeof fFy === 'number' ? fFy : 0.5);
         if (fEdge === 'top') y0 = sr.top + iy;
         else if (fEdge === 'bottom') y0 = sr.bottom - iy;
         else if (fEdge === 'left') x0 = sr.left + ix;
         else if (fEdge === 'right') x0 = sr.right - ix;
       }
-      let x1 = rx1 * vw, y1 = ry1 * vh;
-      if (dr) { x1 = dr.left + dr.width / 2; y1 = dr.top + dr.height / 2; }
+      let x1 = rx1 > 1 ? rx1 : rx1 * vw, y1 = ry1 > 1 ? ry1 : ry1 * vh;
+      if (dr) {
+        x1 = dr.left + dr.width * (typeof tFx === 'number' ? tFx : 0.5);
+        y1 = dr.top + dr.height * (typeof tFy === 'number' ? tFy : 0.5);
+      }
       else if (hasDelta) { x1 = x0 + dx; y1 = y0 + dy; }
       const hit = se || document.elementFromPoint(x0, y0);
       const draggable = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true')));
@@ -2523,7 +2573,11 @@ async function doStep(tab, msg, step, trusted, batchState) {
     }, [
       fSel, step.from_role || step.role || "", step.from_name || step.name || "",
       String(step.from_edge || step.edge || "center").trim().toLowerCase(),
+      typeof step.from_x === "number" ? step.from_x : null,
+      typeof step.from_y === "number" ? step.from_y : null,
       tSel, step.to_role || "", step.to_name || "",
+      typeof step.to_x === "number" ? step.to_x : null,
+      typeof step.to_y === "number" ? step.to_y : null,
       step.x0 ?? 0.3, step.y0 ?? 0.5, step.x1 ?? 0.7, step.y1 ?? 0.5,
       typeof step.dx === "number" || typeof step.dy === "number", step.dx || 0, step.dy || 0,
     ]).catch(() => null);
@@ -2579,12 +2633,24 @@ async function doStep(tab, msg, step, trusted, batchState) {
     await sleep(30);
     return "";
   }
+  const isSheetsUrl = (tab.url || "").includes("docs.google.com/spreadsheets");
   const isClipKey = isKey && frameId === 0 && (() => {
     const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
     const l = kn.toLowerCase();
     return (l === "c" || l === "x" || l === "v") && ((km & 8) || (km & 2)) && !(km & 4);
   })();
-  if ((trusted || isClipKey) && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
+  // Auto-use real CDP input for:
+  // - clipboard keys (Cmd+C/X/V),
+  // - Lexical/Slate/ProseMirror select_text replacements (they ignore untrusted execCommand),
+  // - Google Sheets fills/types/keys (Name Box click-focus, cell Input.insertText, Tab/Enter/Escape),
+  // - Wide <li role="checkbox"> (Lexical/Notion ::before toggle square).
+  const autoTrusted = frameId === 0 && (
+    isClipKey ||
+    (isFill && (!!step.select_text || isSheetsUrl)) ||
+    (isKey && isSheetsUrl) ||
+    (step.op === "click" && !!(at && (at.leftCheckbox || at.needsTrustedClick)))
+  );
+  if ((trusted || autoTrusted) && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
     await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
     if (step.op === "click") {
@@ -2762,11 +2828,26 @@ async function doStep(tab, msg, step, trusted, batchState) {
             return { preserved: true };
           }
         }
+        const isSheetsCell = (location.host || "").includes("docs.google.com") && (location.pathname || "").includes("/spreadsheets") && e.id !== "t-name-box" && e.id !== "t-formula-bar-input" && !(e.closest && e.closest("#t-formula-bar-input-container"));
+        if (isSheetsCell) {
+          // Google Sheets distinguishes selection mode (Zoom list enabled) from edit mode (Zoom list disabled).
+          // Never call execCommand('selectAll') on a non-editing cell (selects entire sheet!).
+          const zoom = d.querySelector('[aria-label*="Zoom list"]');
+          const inEditMode = !!(zoom && zoom.getAttribute("aria-disabled") === "true");
+          if (inEditMode && md === "replace" && e.isContentEditable && (e.textContent || "").length > 0 && w.getSelection) {
+            const r = d.createRange();
+            r.selectNodeContents(e);
+            const sl = w.getSelection();
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+          return { isSheetsCell: true, inEditMode };
+        }
         if (md === "replace") {
           e.focus({ preventScroll: true });
           if (e.select) e.select();
           else d.execCommand("selectAll");
-          return {};
+          return { isNameBox: e.id === "t-name-box" };
         }
         if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
           if (d.activeElement !== e) e.focus({ preventScroll: true });
@@ -2779,17 +2860,39 @@ async function doStep(tab, msg, step, trusted, batchState) {
           const sl = w.getSelection();
           if (sl && !(md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {
             const r = d.createRange();
-            r.selectNodeContents(e);
-            r.collapse(md === "start");
+            const tw = d.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+            let firstTxt = null, lastTxt = null, nd;
+            while ((nd = tw.nextNode())) { if ((nd.data || "").length) { if (!firstTxt) firstTxt = nd; lastTxt = nd; } }
+            if (md === "start" && firstTxt) { r.setStart(firstTxt, 0); r.collapse(true); }
+            else if (md === "end" && lastTxt) { r.setStart(lastTxt, lastTxt.data.length); r.collapse(true); }
+            else { r.selectNodeContents(e); r.collapse(md === "start"); }
             sl.removeAllRanges();
             sl.addRange(r);
           }
         }
-        return { isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))) };
+        return {
+          isNameBox: e.id === "t-name-box",
+          isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))),
+        };
       }, [sel || (at && at.sel) || "", mode, step.text || "", step.select_text || "", step.nth || 0]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
+      // On Google Sheets Name Box, click it via CDP first so Sheets exits any open cell editor cleanly!
+      if (prep && prep.isNameBox && at && typeof at.x === "number") {
+        await cdpClick(tabId, at.x, at.y, {});
+        await sleep(25);
+        await cdpKey(tabId, "a", 8);
+      }
+      // On Google Sheets cells in selection mode, Input.insertText alone is dropped until Enter/F2 opens edit mode!
+      if (prep && prep.isSheetsCell && !prep.inEditMode && step.text) {
+        if (mode === "replace") {
+          await cdpKey(tabId, "Backspace", 0);
+          await sleep(15);
+        }
+        await cdpKey(tabId, "Enter", 0);
+        await sleep(25);
+      }
       if (!prep || !prep.select) {
         if (step.text) {
           const txt = String(step.text);
@@ -2805,11 +2908,11 @@ async function doStep(tab, msg, step, trusted, batchState) {
             await cdp(tabId, "Input.insertText", { text: txt });
           }
         }
-        else if (mode === "replace" && !(prep && (prep.preserved || prep.selectedText))) await cdpKey(tabId, "Backspace", 0);
+        else if (mode === "replace" && !(prep && (prep.preserved || prep.selectedText || prep.isSheetsCell))) await cdpKey(tabId, "Backspace", 0);
       }
       if (step.submit) {
         await cdpKey(tabId, "Enter", 0);
-        if ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || "")) await sleep(65);
+        if (isSheetsUrl || (prep && prep.isNameBox) || /name box/i.test(step.name || "")) await sleep(70);
       }
     } else if (isKey) {
       const [kname, kmods] = normalizeKeyAndMods(step.key || "Enter", step.mods || 0);
@@ -2881,6 +2984,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         if (isSheets || !cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
+        if (isSheetsUrl) await sleep(45);
       }
     }
     return "";
@@ -3044,6 +3148,12 @@ const OPS = {
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
           await settle(tab.id, 1500, msg.fast_batch ? 15 : 25);
         }
+      }
+      const lastStep = (msg.steps && msg.steps.length) ? msg.steps[msg.steps.length - 1] : null;
+      if (!batchState.dialog && !msg.fast_batch && lastStep && (lastStep.op === "click" || lastStep.op === "drag")) {
+        // Give async React/Closure popovers (e.g. Google Calendar event details, Sheets modals)
+        // a brief window to start mounting before settle() checks quiet time.
+        await sleep(55);
       }
       if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
       // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
