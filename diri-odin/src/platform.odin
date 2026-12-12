@@ -333,6 +333,8 @@ when NATIVE_PLATFORM {
 		diri_os_updater_install_available :: proc() ---
 		diri_os_updater_state             :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // Updater_Status
 		diri_os_updater_take_about        :: proc() -> bool --- // app menu › Check for Updates…
+		diri_os_updater_auto_checks       :: proc() -> bool --- // update_poll.odin
+		diri_os_updater_check_in_background :: proc() -> bool --- // update_poll.odin
 		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
