@@ -134,7 +134,7 @@ tool_names :: proc(session, slug: string) -> (names: string, err: string) {
 file_mode :: proc(path: string) -> u32 {
 	st: posix.stat_t
 	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return 0
-	return u32(transmute(u16)st.st_mode) & 0o777
+	return u32(posix.mode_number(st.st_mode)) & 0o777
 }
 
 // Signs `slug` in the way a person would: the app opens the page Diri made, the provider approves,
