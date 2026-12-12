@@ -394,6 +394,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "cua_live": // cua_live.odin
+		if cua_live_ingest_event(obj) {
+			c.dirty_version += 1
+			return true
+		}
+
 	case "events_state":
 		if evv, ok := obj["events"]; ok {
 			if eobj, is_eo := evv.(json.Object); is_eo {
