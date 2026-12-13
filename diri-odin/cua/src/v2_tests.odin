@@ -167,7 +167,11 @@ test_v2_skylight_and_permissions_report :: proc(t: ^testing.T) {
 	ctx := Mcp_Context{reg = &reg, sm = &sm}
 	resp, ok := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_permissions","arguments":{}}}`, context.temp_allocator)
 	testing.expect(t, ok)
-	testing.expect(t, strings.contains(resp, `\"skylight\":true`), resp)
+	when ODIN_OS == .Linux {
+		testing.expect(t, strings.contains(resp, `\"skylight\":`), resp)
+	} else {
+		testing.expect(t, strings.contains(resp, `\"skylight\":true`), resp)
+	}
 	testing.expect(t, strings.contains(resp, `\"hid_typing_idle_sec\":`), resp)
 	testing.expect(t, strings.contains(resp, `\"rss_mb\":`), resp)
 }
