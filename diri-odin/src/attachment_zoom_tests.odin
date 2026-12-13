@@ -53,7 +53,9 @@ zt_film :: proc(dir: string, events: []Event) -> int {
 	n := 0
 	for ; n < 90; n += 1 {
 		zt_shot(fmt.tprintf("%s/%03d", dir, n))
-		if !g_zoom.active || (g_zoom.open && abs(g_zoom.t.value - 1) < 0.0005 && g_zoom.hires.value > 0.999) do break
+		// Linux and Windows have no full-size copy to fade in (plat_stubs.c), so open is settled there.
+		hires_in := ODIN_OS != .Darwin || g_zoom.hires.value > 0.999
+		if !g_zoom.active || (g_zoom.open && abs(g_zoom.t.value - 1) < 0.0005 && hires_in) do break
 		zt_frame()
 	}
 	return n
@@ -62,6 +64,13 @@ zt_film :: proc(dir: string, events: []Event) -> int {
 @(private = "file")
 zt_find :: proc(kind: f32) -> (Quad, bool) {
 	for q in g_zt.quads[:g_zt.qc] do if q.kind == kind && q.w > 100 do return q, true
+	return {}, false
+}
+
+// The last such quad: the zoomed image is drawn over everything else.
+@(private = "file")
+zt_find_last :: proc(kind: f32) -> (Quad, bool) {
+	#reverse for q in g_zt.quads[:g_zt.qc] do if q.kind == kind && q.w > 100 do return q, true
 	return {}, false
 }
 
@@ -137,13 +146,26 @@ test_attachment_zoom_flight :: proc(t: ^testing.T) {
 	open_frames := zt_film("open", {Event{kind = .Mouse_Move, x = cx, y = cy}, Event{kind = .Mouse_Down, x = cx, y = cy}})
 	testing.expect(t, zoom_is_open(), "a click on the thumbnail opens it")
 	testing.expectf(t, open_frames > 6 && open_frames < 90, "it animates and settles (%d frames)", open_frames)
-	q, seen := zt_find(14)
-	testing.expect(t, seen, "the full-size copy is drawn (shader kind 14)")
+	cimg := strings.clone_to_cstring(img, context.temp_allocator)
 	nw, nh: f32
-	testing.expect_value(t, diri_os_zoom_image(strings.clone_to_cstring(img, context.temp_allocator), &nw, &nh), 1)
+	q: Quad
+	seen: bool
+	when ODIN_OS == .Darwin {
+		q, seen = zt_find(14)
+		testing.expect(t, seen, "the full-size copy is drawn (shader kind 14)")
+		testing.expect_value(t, diri_os_zoom_image(cimg, &nw, &nh), 1)
+		testing.expect(t, q.u0 < 0.001 && q.v0 < 0.001 && q.u1 > 0.999 && q.v1 > 0.999, "showing the whole image")
+	} else {
+		// Linux and Windows have no full-size texture yet (plat_stubs.c: diri_os_zoom_image is -1),
+		// so the atlas copy is what flies and fills the window, at the image's own proportions.
+		testing.expect_value(t, diri_os_zoom_image(cimg, &nw, &nh), -1)
+		u0, v0, u1, v1: f32
+		testing.expect_value(t, diri_os_image_slot(cimg, &nw, &nh, &u0, &v0, &u1, &v1), 1)
+		q, seen = zt_find_last(3)
+		testing.expect(t, seen, "the atlas copy is drawn in its place (shader kind 3)")
+	}
 	fit := zoom_fit_rect(nw, nh, ZT_W, ZT_H)
 	testing.expectf(t, abs(q.x - fit.x) < 1 && abs(q.w - fit.w) < 1 && abs(q.h - fit.h) < 1, "it fits the window (%v vs %v)", q, fit)
-	testing.expect(t, q.u0 < 0.001 && q.v0 < 0.001 && q.u1 > 0.999 && q.v1 > 0.999, "showing the whole image")
 	zt_shot("open")
 
 	// While open nothing underneath reacts; scrolling and typing are swallowed.

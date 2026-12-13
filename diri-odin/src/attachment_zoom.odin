@@ -199,7 +199,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32) -> bool {
 	nat_w, nat_h, au0, av0, au1, av1: f32
 	atlas_ok := diri_os_image_slot(cp, &nat_w, &nat_h, &au0, &av0, &au1, &av1) == 1 && nat_w > 0 && nat_h > 0
 	hw, hh: f32
-	hires_ok := diri_os_zoom_image(cp, &hw, &hh) == 1 && hw > 0 && hh > 0
+	hires := diri_os_zoom_image(cp, &hw, &hh) // 1 ready, 0 loading, -1 none (Linux and Windows: the atlas copy stays)
+	hires_ok := hires == 1 && hw > 0 && hh > 0
 	if hires_ok do nat_w, nat_h = hw, hh
 	if landed do hires_ok = false // released below, before this frame reaches the GPU; the atlas copy is the thumbnail anyway
 	g_zoom.hires.target = hires_ok ? 1 : 0
@@ -240,7 +241,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32) -> bool {
 			u0 = cu0, v0 = cv0, u1 = cu1, v1 = cv1,
 		})
 	}
-	return !landed && (moving || g_zoom.open && !hires_ok)
+	return !landed && (moving || g_zoom.open && hires == 0) // frames while the full-size copy loads, not forever when there is none
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

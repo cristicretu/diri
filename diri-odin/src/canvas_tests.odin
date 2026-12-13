@@ -436,6 +436,9 @@ cv_frame :: proc(ev: []Event = nil) -> (wants: bool, quads: []Quad) {
 	bg, ime: [4]f32
 	dark: bool
 	diri_os_headless_frame_tick()
+	// A steady caret: the blink runs on the wall clock, so two frames compared quad for quad could
+	// straddle a toggle on a slow runner (a Linux CI flake: 384 vs 383 quads, the caret).
+	g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
 	wants = app_frame(raw_data(ev), i32(len(ev)), CANVAS_TW, CANVAS_TH, 1.0 / 120, q, qcap, &qc, &bg, &dark, &ime)
 	return wants, q[:qc]
 }
@@ -450,15 +453,19 @@ cv_png :: proc(path: string, n: int) -> []u8 {
 }
 
 @(private = "file")
-same_quads :: proc(a, b: []Quad) -> bool {
-	if len(a) != len(b) do fmt.eprintfln("quads: %d vs %d", len(a), len(b))
+same_quads :: proc(a, b: []Quad) -> (same: bool, why: string) {
+	if len(a) != len(b) do why = fmt.tprintf("quads: %d vs %d", len(a), len(b))
 	for i in 0 ..< min(len(a), len(b)) {
 		if a[i] != b[i] {
-			fmt.eprintfln("quad %d differs:\n%v\n%v", i, a[i], b[i])
+			// Only the fields that differ (as float indices into Quad), so it fits one log line.
+			fa, fb := transmute([size_of(Quad) / 4]f32)a[i], transmute([size_of(Quad) / 4]f32)b[i]
+			d := fmt.tprintf("%s; quad %d (kind %v at %v,%v) differs:", why, i, a[i].kind, a[i].x, a[i].y)
+			for k in 0 ..< len(fa) do if fa[k] != fb[k] do d = fmt.tprintf("%s [%d] %v/%v", d, k, fa[k], fb[k])
+			why = d
 			break
 		}
 	}
-	return len(a) == len(b) && mem.compare(slice_bytes(a), slice_bytes(b)) == 0
+	return len(a) == len(b) && mem.compare(slice_bytes(a), slice_bytes(b)) == 0, why
 }
 
 @(private = "file")
@@ -525,7 +532,7 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 	mx, my := CANVAS_TW * 0.6, CANVAS_TH * 0.45
 	_, q = cv_frame([]Event{{kind = .Magnify, x = mx, y = my, dx = -1e-7, key = Key_Code(CANVAS_MAG_BEGAN)}})
 	testing.expect(t, canvas_is_open(), "the pinch opened the canvas")
-	testing.expect(t, same_quads(session, q), "first canvas frame == session frame (quads)")
+	if same, why := same_quads(session, q); !same do testing.expectf(t, false, "first canvas frame == session frame (quads): %s", why)
 	png_open := cv_png(fmt.tprintf("%s/open.png", home), len(q))
 	testing.expect(t, len(png_session) > 0 && string(png_session) == string(png_open), "first canvas frame == session frame (pixels)")
 
@@ -606,8 +613,8 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 	testing.expect(t, !canvas_is_open(), "landed")
 	png_last := cv_png(fmt.tprintf("%s/last.png", home), len(last))
 	_, q = cv_frame()
-	testing.expect(t, same_quads(last[:], q), "last fly-in frame == session frame (quads)")
+	if same, why := same_quads(last[:], q); !same do testing.expectf(t, false, "last fly-in frame == session frame (quads): %s", why)
 	png_after := cv_png(fmt.tprintf("%s/after.png", home), len(q))
 	testing.expect(t, len(png_last) > 0 && string(png_last) == string(png_after), "last fly-in frame == session frame (pixels)")
-	testing.expect(t, same_quads(session, q), "and the session is as it was before the pinch")
+	if same, why := same_quads(session, q); !same do testing.expectf(t, false, "and the session is as it was before the pinch: %s", why)
 }

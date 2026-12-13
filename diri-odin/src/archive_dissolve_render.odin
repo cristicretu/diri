@@ -5,7 +5,7 @@ import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 
 // `diri-odin --render-archive-dissolve OUT [light] [time]`: sessions settled from the sidebar,
 // headless, through the real app_frame. HOME is OUT/home.
