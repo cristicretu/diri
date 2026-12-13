@@ -6,6 +6,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -871,8 +872,79 @@ static void favicon_finish(int32_t req, int32_t st) {
     diri_os_request_render();
 }
 
-// Decodes any ImageIO format (ICO picks its largest frame up to 256 px), falling back to NSImage
-// for SVG, then writes a 64x64 aspect-fit PNG atomically. Runs on a background queue.
+// Headless SVG decoding via CoreSVG so the daemon (phone_icons.odin) never touches AppKit/NSImage
+// (which opens a WindowServer connection and registers the daemon as a foreground app in
+// LaunchServices, locking the user out with -600 "not open anymore" after the GUI app exits).
+typedef const void *(*DiriSVGCreateFn)(CFDataRef, CFDictionaryRef);
+typedef void (*DiriSVGReleaseFn)(const void *);
+typedef CGSize (*DiriSVGSizeFn)(const void *);
+typedef void (*DiriSVGDrawFn)(CGContextRef, const void *);
+
+static struct {
+    DiriSVGCreateFn create;
+    DiriSVGReleaseFn release;
+    DiriSVGSizeFn size;
+    DiriSVGDrawFn draw;
+} g_coresvg;
+
+static void diri_coresvg_init(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/CoreSVG.framework/CoreSVG", RTLD_LAZY);
+        if (!h) return;
+        g_coresvg.create = (DiriSVGCreateFn)dlsym(h, "CGSVGDocumentCreateFromData");
+        g_coresvg.release = (DiriSVGReleaseFn)dlsym(h, "CGSVGDocumentRelease");
+        g_coresvg.size = (DiriSVGSizeFn)dlsym(h, "CGSVGDocumentGetCanvasSize");
+        g_coresvg.draw = (DiriSVGDrawFn)dlsym(h, "CGContextDrawSVGDocument");
+    });
+}
+
+static bool diri_coresvg_canvas_size(NSData *data, double *out_w, double *out_h) {
+    if (!data || data.length == 0) return false;
+    diri_coresvg_init();
+    if (!g_coresvg.create || !g_coresvg.size) return false;
+    const void *doc = g_coresvg.create((__bridge CFDataRef)data, NULL);
+    if (!doc) return false;
+    CGSize sz = g_coresvg.size(doc);
+    if (g_coresvg.release) g_coresvg.release(doc);
+    else CFRelease(doc);
+    if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width <= 0.0 || sz.height <= 0.0) return false;
+    *out_w = sz.width;
+    *out_h = sz.height;
+    return true;
+}
+
+static CGImageRef diri_coresvg_render_image(NSData *data, size_t px) {
+    if (!data || data.length == 0 || px == 0) return NULL;
+    diri_coresvg_init();
+    if (!g_coresvg.create || !g_coresvg.size || !g_coresvg.draw) return NULL;
+    const void *doc = g_coresvg.create((__bridge CFDataRef)data, NULL);
+    if (!doc) return NULL;
+    CGSize sz = g_coresvg.size(doc);
+    CGImageRef out = NULL;
+    if (isfinite(sz.width) && isfinite(sz.height) && sz.width > 0.0 && sz.height > 0.0) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, px, px, 8, px * 4, cs,
+                                                 (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            double sc = fmin((double)px / sz.width, (double)px / sz.height);
+            double dw = sz.width * sc, dh = sz.height * sc;
+            CGContextTranslateCTM(ctx, ((double)px - dw) * 0.5, ((double)px - dh) * 0.5);
+            CGContextScaleCTM(ctx, sc, sc);
+            g_coresvg.draw(ctx, doc);
+            out = CGBitmapContextCreateImage(ctx);
+            CGContextRelease(ctx);
+        }
+    }
+    if (g_coresvg.release) g_coresvg.release(doc);
+    else CFRelease(doc);
+    return out;
+}
+
+// Decodes any ImageIO format (ICO picks its largest frame up to 256 px), falling back to CoreSVG
+// for SVG (and NSImage only when the GUI app is running), then writes a 64x64 aspect-fit PNG
+// atomically. Runs on a background queue or in the headless daemon.
 static bool favicon_decode_and_store_max(NSData *data, NSString *path, NSUInteger max_bytes);
 static bool favicon_decode_and_store(NSData *data, NSString *path) {
     return favicon_decode_and_store_max(data, path, DIRI_FAVICON_MAX_BYTES);
@@ -900,6 +972,9 @@ static bool favicon_decode_and_store_max(NSData *data, NSString *path, NSUIntege
         CFRelease(src);
     }
     if (!img) {
+        img = diri_coresvg_render_image(data, DIRI_FAVICON_PX);
+    }
+    if (!img && NSApp != nil) {
         NSImage *ns = [[NSImage alloc] initWithData:data];
         if (ns && ns.size.width > 0 && ns.size.height > 0) {
             NSRect r = NSMakeRect(0, 0, DIRI_FAVICON_PX, DIRI_FAVICON_PX);
@@ -1060,8 +1135,12 @@ int32_t diri_os_image_file_size(const char *path, int32_t *out_w, int32_t *out_h
         }
         if (bw <= 0.0 && [[url.pathExtension lowercaseString] isEqualToString:@"svg"]) {
             NSData *d = [NSData dataWithContentsOfURL:url];
-            NSImage *ns = (d && d.length <= DIRI_FAVICON_MAX_BYTES) ? [[NSImage alloc] initWithData:d] : nil;
-            if (ns) { bw = ns.size.width; bh = ns.size.height; }
+            if (d && d.length <= DIRI_FAVICON_MAX_BYTES) {
+                if (!diri_coresvg_canvas_size(d, &bw, &bh) && NSApp != nil) {
+                    NSImage *ns = [[NSImage alloc] initWithData:d];
+                    if (ns) { bw = ns.size.width; bh = ns.size.height; }
+                }
+            }
         }
         if (bw <= 0.0 || bh <= 0.0) return 0;
         if (out_w) *out_w = (int32_t)bw;

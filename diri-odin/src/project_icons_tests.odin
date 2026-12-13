@@ -261,3 +261,30 @@ test_project_icon_ico :: proc(t: ^testing.T) {
 	testing.expect_value(t, diri_os_image_file_size(strings.clone_to_cstring(project_icon_png_path(cache, r), context.temp_allocator), &w, &h), 1)
 	testing.expect_value(t, w, 64)
 }
+
+@(test)
+test_project_icon_svg_stays_headless :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	pid_arg := fmt.tprintf("pid=%d", diri_getpid())
+	_, before_out, _, before_err := proc_exec(os.Process_Desc{command = {"/usr/bin/lsappinfo", "find", pid_arg}}, context.temp_allocator)
+	if before_err != nil || len(strings.trim_space(string(before_out))) > 0 do return // already registered before this test
+
+	r := pit_dir("svg-headless")
+	cache := pit_dir("svg-headless-cache")
+	defer os.remove_all(r)
+	defer os.remove_all(cache)
+	pit_txt(r, "index.html", `<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2232%22 height=%2232%22%3E%3Crect width=%2232%22 height=%2232%22 fill=%22%23f60%22/%3E%3C/svg%3E">`)
+	res := project_icon_resolve(r, cache, diri_now_unix())
+	testing.expect(t, res.ok, "svg data uri decoded")
+
+	svg_path := fmt.tprintf("%s/mark.svg", r)
+	pit_txt(r, "mark.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="48" height="24" fill="#09f"/></svg>`)
+	sw, sh: i32
+	testing.expect_value(t, diri_os_image_file_size(strings.clone_to_cstring(svg_path, context.temp_allocator), &sw, &sh), 1)
+	testing.expect_value(t, sw, 48)
+	testing.expect_value(t, sh, 24)
+
+	_, after_out, _, after_err := proc_exec(os.Process_Desc{command = {"/usr/bin/lsappinfo", "find", pid_arg}}, context.temp_allocator)
+	testing.expect(t, after_err == nil, "lsappinfo ran")
+	testing.expect_value(t, strings.trim_space(string(after_out)), "")
+}

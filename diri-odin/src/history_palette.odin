@@ -154,18 +154,27 @@ history_bg_load_work :: proc "c" (_: rawptr) {
 history_bg_load_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	history_finish_load(&g_app)
+	diri_os_request_render()
+}
+
+// Main thread: adopts the finished background snapshot without invalidating the selected key
+// before it is read.
+history_finish_load :: proc(app: ^App_State) {
+	sel_key := g_hist.open ? history_selected_key(context.temp_allocator) : ""
 	history_adopt_job()
 	g_hist.load_in_flight = false
 	if g_hist.load_again {
 		g_hist.load_again = false
 		history_kick_load()
 	}
-	if g_hist.open do history_refresh(&g_app, false)
-	diri_os_request_render()
+	if g_hist.open do history_refresh(app, false, sel_key)
 }
 
-// Main thread: the finished job's rows become the snapshot.
+// Main thread: the finished job's rows become the snapshot. Clears merged rows/view first so
+// nothing can keep borrowed slices into the destroyed `tr_arena`.
 history_adopt_job :: proc() {
+	history_clear_view_state()
 	delete(g_hist.tr_rows)
 	hist_arena_free(g_hist.tr_arena)
 	g_hist.tr_rows = g_hist.job_rows
@@ -179,6 +188,23 @@ history_adopt_job :: proc() {
 
 // ── Rows and view ─────────────────────────────────────────────────────────────
 
+history_selected_key :: proc(allocator := context.temp_allocator) -> string {
+	if g_hist.sel < 0 || g_hist.sel >= len(g_hist.view.items) do return ""
+	ri := int(g_hist.view.items[g_hist.sel].row)
+	if ri < 0 || ri >= len(g_hist.rows) do return ""
+	return strings.clone(g_hist.rows[ri].key, allocator)
+}
+
+history_clear_view_state :: proc() {
+	clear(&g_hist.rows)
+	clear(&g_hist.view.items)
+	clear(&g_hist.view.item_y)
+	clear(&g_hist.view.hdr_y)
+	clear(&g_hist.view.hdr_sec)
+	g_hist.view.content_h = 0
+	g_hist.view_dirty = false
+}
+
 history_rebuild_diri :: proc(app: ^App_State) {
 	delete(g_hist.diri_rows)
 	hist_arena_free(g_hist.diri_arena)
@@ -190,12 +216,13 @@ history_rebuild_diri :: proc(app: ^App_State) {
 }
 
 // Re-merges and re-filters, keeping the selected session selected.
-history_refresh :: proc(app: ^App_State, diri_changed: bool) {
-	sel_key := ""
-	if g_hist.sel >= 0 && g_hist.sel < len(g_hist.view.items) {
-		sel_key = strings.clone(g_hist.rows[g_hist.view.items[g_hist.sel].row].key, context.temp_allocator)
+history_refresh :: proc(app: ^App_State, diri_changed: bool, preserved_key := "") {
+	sel_key := preserved_key
+	if len(sel_key) == 0 do sel_key = history_selected_key(context.temp_allocator)
+	if diri_changed {
+		history_clear_view_state()
+		history_rebuild_diri(app)
 	}
-	if diri_changed do history_rebuild_diri(app)
 	if g_hist.rows == nil do g_hist.rows = make([dynamic]Hist_Row, 0, 1024)
 	history_merge(g_hist.diri_rows[:], g_hist.tr_rows[:], &g_hist.rows)
 	history_rebuild_view()
@@ -320,6 +347,7 @@ history_open :: proc(app: ^App_State) {
 	g_hist.scale = spring_init(0.968)
 	g_hist.scale.target = 1.0
 	g_hist.last_mx, g_hist.last_my = app.mouse_x, app.mouse_y
+	history_clear_view_state()
 	history_refresh(app, true)
 	if !g_hist.tr_loaded && !g_hist.load_in_flight do history_kick_load()
 	search_start_transcript_scan(app.elapsed_sec) // cheap mtime pass, rate-limited
@@ -331,6 +359,7 @@ history_close :: proc() {
 	g_hist.open = false
 	field_clear(&g_hist.field)
 	g_hist.query_len = 0
+	history_clear_view_state()
 }
 
 // ── Geometry ──────────────────────────────────────────────────────────────────
