@@ -143,7 +143,7 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 		"--window-size=1280,900",
 	)
 	when ODIN_OS == .Linux {
-		append(&args, "--disable-dev-shm-usage")
+		append(&args, "--disable-dev-shm-usage", "--disable-gpu")
 		if posix.geteuid() == 0 || os.get_env("DIRI_CUA_NO_SANDBOX", context.temp_allocator) == "1" {
 			append(&args, "--no-sandbox")
 		}
@@ -249,15 +249,15 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	g_ab.launched = true
 
 	deadline := time.tick_now()
-	for time.duration_milliseconds(time.tick_since(deadline)) < 10_000 {
+	for time.duration_milliseconds(time.tick_since(deadline)) < 20_000 {
 		if p := ab_read_port_file(profile); p > 0 && ab_alive(p) {
 			g_ab.port = p
 			coord_browser_register_client(profile)
 			return p, ""
 		}
-		time.sleep(12 * time.Millisecond)
+		time.sleep(25 * time.Millisecond)
 	}
-	return 0, "the agent browser did not start within 10 s"
+	return 0, "the agent browser did not start within 20 s"
 }
 
 // ── Tabs and CDP calls ───────────────────────────────────────────────────────
