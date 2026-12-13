@@ -88,7 +88,7 @@ Key_Code :: enum i32 {
 	G         = 49,
 	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
-	Menu_Whats_New = 50, // Help › What's New (whats_new.odin)
+	Menu_Whats_New = 51, // Help › What's New (whats_new.odin)
 }
 
 MOD_SHIFT :: u32(1)
