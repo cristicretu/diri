@@ -4207,6 +4207,157 @@ int32_t diri_os_image_slot(
     }
 }
 
+// ── Animated images in the atlas (whats_new.odin) ────────────────────────────
+// A GIF keeps the place diri_os_image_slot gave its first frame; each later frame is decoded at
+// that size on a background queue and written over it. One decode per image at a time: a slow
+// one skips frames rather than queueing them. Nothing runs unless a frame is asked for.
+#define MAX_ANIM_IMAGES 8
+#define MAX_ANIM_FRAMES 600
+typedef struct {
+    char path[512];
+    int32_t count;       // frames; 1 = a still
+    float *delays;       // ms, `count` of them
+    CGImageSourceRef src;
+    int32_t shown;       // frame in the atlas now
+    bool busy;
+    uint32_t used;
+} AnimEntry;
+static AnimEntry g_anim[MAX_ANIM_IMAGES];
+static uint32_t g_anim_tick = 0;
+static dispatch_queue_t g_anim_queue;
+
+static AnimEntry *anim_entry(const char *path, bool make) {
+    AnimEntry *free_e = NULL, *old = NULL;
+    for (int i = 0; i < MAX_ANIM_IMAGES; i++) {
+        AnimEntry *e = &g_anim[i];
+        if (e->path[0] && strcmp(e->path, path) == 0) { e->used = ++g_anim_tick; return e; }
+        if (!e->path[0] && !free_e) free_e = e;
+        if (e->path[0] && !e->busy && (!old || e->used < old->used)) old = e;
+    }
+    if (!make || strlen(path) >= sizeof(g_anim[0].path)) return NULL;
+    AnimEntry *e = free_e ? free_e : old;
+    if (!e) return NULL;
+    if (e->src) CFRelease(e->src);
+    free(e->delays);
+    memset(e, 0, sizeof *e);
+    strcpy(e->path, path);
+    e->used = ++g_anim_tick;
+    NSURL *u = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path] ?: @""];
+    CGImageSourceRef src = u ? CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL) : NULL;
+    size_t n = src ? CGImageSourceGetCount(src) : 0;
+    if (n > MAX_ANIM_FRAMES) n = MAX_ANIM_FRAMES;
+    e->count = n > 0 ? (int32_t)n : 1;
+    if (n > 1) {
+        e->src = src;
+        e->delays = calloc(n, sizeof(float));
+        for (size_t i = 0; i < n && e->delays; i++) {
+            float d = 100.0f;
+            CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, i, NULL);
+            if (props) {
+                CFDictionaryRef gif = CFDictionaryGetValue(props, kCGImagePropertyGIFDictionary);
+                CFDictionaryRef png = CFDictionaryGetValue(props, kCGImagePropertyPNGDictionary);
+                CFNumberRef num = NULL;
+                if (gif) {
+                    num = CFDictionaryGetValue(gif, kCGImagePropertyGIFUnclampedDelayTime);
+                    if (!num) num = CFDictionaryGetValue(gif, kCGImagePropertyGIFDelayTime);
+                } else if (png) {
+                    num = CFDictionaryGetValue(png, kCGImagePropertyAPNGUnclampedDelayTime);
+                    if (!num) num = CFDictionaryGetValue(png, kCGImagePropertyAPNGDelayTime);
+                }
+                double sec = 0;
+                if (num && CFNumberGetValue(num, kCFNumberDoubleType, &sec) && sec > 0.0) d = (float)(sec * 1000.0);
+                CFRelease(props);
+            }
+            // Browsers draw 0 and 10 ms frames at 100 ms; so does this.
+            e->delays[i] = d <= 10.0f ? 100.0f : d;
+        }
+    } else if (src) {
+        CFRelease(src);
+    }
+    return e;
+}
+
+int32_t diri_os_image_frames(const char *path, float *out_delays_ms, int32_t cap) {
+    if (!path || !path[0]) return 0;
+    AnimEntry *e = anim_entry(path, true);
+    if (!e) return 1;
+    for (int32_t i = 0; out_delays_ms && e->delays && i < cap && i < e->count; i++) out_delays_ms[i] = e->delays[i];
+    return e->count;
+}
+
+// Draws frame `idx` of `src` into a pw x ph bitmap, as decode_image draws the first.
+static uint8_t *anim_decode(CGImageSourceRef src, int32_t idx, int32_t pw, int32_t ph) {
+    CGImageRef cg = CGImageSourceCreateImageAtIndex(src, (size_t)idx, NULL);
+    if (!cg) return NULL;
+    uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+    if (rgba) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)pw, (size_t)ph, 8, (size_t)pw * 4, cs,
+                                                 (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+            CGContextRelease(ctx);
+        }
+    }
+    CGImageRelease(cg);
+    return rgba;
+}
+
+int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
+    if (!path || !path[0]) return -1;
+    AnimEntry *e = anim_entry(path, false);
+    if (!e || !e->src || e->count < 2) return 0;
+    idx = ((idx % e->count) + e->count) % e->count;
+    if (idx == e->shown || e->busy) return e->shown;
+    int slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 2 && strcmp(g_img_cache[i].url, path) == 0) { slot = i; break; }
+    }
+    if (slot < 0 || !g_img_tex) return e->shown;
+    int32_t x = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE), y = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
+    int32_t pw = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
+    int32_t ph = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
+    if (pw <= 0 || ph <= 0) return e->shown;
+    CGImageSourceRef src = (CGImageSourceRef)CFRetain(e->src);
+    char *want = strdup(e->path); // freed by `put`, which runs once
+    if (!want) { CFRelease(src); return e->shown; }
+    void (^put)(uint8_t *) = ^(uint8_t *rgba) {
+        AnimEntry *now = anim_entry(want, false);
+        if (now) now->busy = false;
+        // Still the same file in the same place: the atlas may have been reset meanwhile.
+        bool same = rgba && now && g_img_tex && g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, want) == 0 &&
+                    (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE) == x && (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE) == y;
+        if (same) {
+            [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)pw, (NSUInteger)ph)
+                         mipmapLevel:0
+                           withBytes:rgba
+                         bytesPerRow:(NSUInteger)pw * 4];
+            now->shown = idx;
+        }
+        free(rgba);
+        free(want);
+    };
+    e->busy = true;
+    if (g_headless_images_inline) {
+        put(anim_decode(src, idx, pw, ph));
+        CFRelease(src);
+        return e->shown;
+    }
+    if (!g_anim_queue) g_anim_queue = dispatch_queue_create("diri.anim", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(g_anim_queue, ^{
+        uint8_t *rgba = anim_decode(src, idx, pw, ph);
+        CFRelease(src);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            put(rgba);
+            DiriMetalView *v = g_active_view;
+            if (v) [v requestDataFrame];
+        });
+    });
+    return e->shown;
+}
+
 static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, size_t file_cap) {
     const char *home = getenv("HOME");
     if (!home || !home[0]) return false;
@@ -4439,7 +4590,7 @@ static void show_and_focus_main_window(void) {
     NSInteger tag = sender.tag;
     int32_t key = (int32_t)(tag & 0xFFFF);
     uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
-    uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
+    uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME || key == DIRI_KEY_MENU_WHATS_NEW ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
     if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
         return;
     }
@@ -4655,6 +4806,7 @@ static void setup_menu(NSString *app_name) {
     [bar addItem:help_item];
     NSMenu *help_menu = [[NSMenu alloc] initWithTitle:@"Help"];
     add_key_menu_item(help_menu, @"Welcome to Diri", @"", 0, DIRI_KEY_MENU_WELCOME, 0);
+    add_key_menu_item(help_menu, @"What's New", @"", 0, DIRI_KEY_MENU_WHATS_NEW, 0);
     add_key_menu_item(help_menu, @"Keyboard Shortcuts", @"/", NSEventModifierFlagCommand, DIRI_KEY_SLASH, 8);
     [help_item setSubmenu:help_menu];
     [NSApp setHelpMenu:help_menu];

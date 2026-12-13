@@ -330,6 +330,7 @@ Cmd_Item_Kind :: enum {
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
 	Restart_Update,   // update_ready.odin
+	Whats_New,        // whats_new.odin
 	Rename_Session,   // session_rename.odin
 	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
 	Agent_Item,       // a row on that page
@@ -3004,7 +3005,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [11]struct {
+	actions := [12]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -3020,6 +3021,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Open_Settings, .Cmd_Open_Settings, .Settings_Open},
 		{.Import_Diri1, .Cmd_Import_Diri1, .None},
 		{.Open_Onboarding, .Cmd_Welcome_Import, .None},
+		{.Whats_New, .Whats_New, .None},
 	}
 	for act in actions {
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
@@ -3113,6 +3115,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		}
 	case .Restart_Update:
 		update_note_restart()
+	case .Whats_New:
+		whats_new_open(app)
 	case .Open_Onboarding:
 		welcome_open(app, true)
 	case .Import_Diri1:
@@ -4314,10 +4318,16 @@ app_frame :: proc "c" (
 			welcome_open(&g_app, true)
 			continue
 		}
+		if ev.kind == .Key_Down && ev.key == .Menu_Whats_New { // Help › What's New (whats_new.odin)
+			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
+			whats_new_open(&g_app)
+			continue
+		}
 		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
+		if whats_new_event(&g_app, ev) do continue // whats_new.odin: the release notes, modal while open
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
@@ -6427,7 +6437,7 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open()
+	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open() || whats_new_is_open()
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -6615,6 +6625,8 @@ app_frame :: proc "c" (
 		}
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
 
@@ -7871,6 +7883,7 @@ app_frame :: proc "c" (
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt) // whats_new.odin
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
@@ -8443,6 +8456,9 @@ main :: proc() {
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
 			}
+		}
+		if os.args[i] == "--render-whats-new" && i + 2 < len(os.args) { // whats_new_render.odin
+			os.exit(whats_new_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-update-wave" && i + 1 < len(os.args) { // update_wave_render.odin
 			os.exit(update_wave_render_main(os.args[i + 1:]))

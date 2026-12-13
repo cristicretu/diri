@@ -24,6 +24,8 @@ import "core:testing"
 ZOOM_MAX_THUMBS :: 32
 ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
+ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
+ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
 ZOOM_SCRIM :: f32(0.78)
@@ -136,7 +138,8 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return false
 	}
 	if ev.kind == .Mouse_Down && ev.mods == 0 && app.beh.overlay_count == 0 && !history_is_open() {
-		if t := zoom_thumb_at(ev.x, ev.y); t != nil {
+		// Over What's New only its own pictures open: the page under it is out of reach.
+		if t := zoom_thumb_at(ev.x, ev.y); t != nil && (!whats_new_is_open() || t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW) {
 			zoom_open(t)
 			return true
 		}
