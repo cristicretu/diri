@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Builds the Odin release that Diri 1.0's updater installs in place of itself (docs/cutover.md):
-# bundle id com.dirijor.diri, named diri, with 1.0's last Contents/Resources/bin and wake helper
-# inside so agents 1.0 started keep working. Signing and packaging are package_beta.sh's.
+# Builds a Mac release of Odin, bundle id com.dirijor.diri, named diri (docs/cutover.md). Signing
+# and packaging are package_beta.sh's.
+#
+# Diri 1.0's feeds stay on one Odin build (2.0.4, the "hop"), which carries 1.0's last
+# Contents/Resources/bin and wake helper so agents 1.0 started keep working; from there Sparkle
+# updates it to the newest. So an ordinary release (--odin) is slim: of 1.0's bin/ only the wake
+# helper, and a dirijor that says 1.0 was replaced. --everyone builds a new hop, only when the
+# one 1.0 installs must change.
 #
 #   <out>/diri-<version>-mac.zip     what 1.0's updater and Sparkle download
 #   <out>/diri-<version>-mac.dmg     first install
@@ -10,9 +15,11 @@
 #   <out>/go-back-to-diri-1.sh       the way back, for someone whose Diri won't open
 # It publishes nothing; it prints the commands that do, and the ones that take it back.
 #
-# usage: scripts/package_cutover.sh <version>              the pilot: only people who picked
-#                                                          "Diri 2 beta" in Diri 1.0 are offered it
-#        scripts/package_cutover.sh <version> --everyone   everyone on 1.0 from 0.12 on
+# usage: scripts/package_cutover.sh <version> --odin       an ordinary release: Sparkle, website,
+#                                                          Homebrew; 1.0's feeds are not touched
+#        scripts/package_cutover.sh <version> --everyone   a new hop for everyone on 1.0 from 0.12 on
+#        scripts/package_cutover.sh <version>              a hop for the pilot: only people who
+#                                                          picked "Diri 2 beta" in Diri 1.0
 # env:   DIRI1_APP            the 1.0 app to take bin/ from (default: the installed diri.app).
 #                             Read only; its signature, id and team are checked. This repo no
 #                             longer builds 1.0: use a published release (tag v0.12.0 or later).
@@ -46,6 +53,7 @@ diri1_app() {
 
 # package_beta.sh calls this with the unsigned app. 1.0's files keep their own signatures:
 # launchd, the approved wake helper and 1.0's running processes were checked against them.
+# CUTOVER_STAGE=slim (--odin) carries only the wake helper: its plist names it, schedules use it.
 if [[ "${1:-}" == "--stage" ]]; then
     app="${2:?app}"
     one="$(diri1_app)"
@@ -54,20 +62,27 @@ if [[ "${1:-}" == "--stage" ]]; then
     [[ "$(pl "${one}" CFBundleIdentifier)" == "${BUNDLE_ID}" ]] || fail "${one} is not ${BUNDLE_ID}"
     [[ "$(codesign -dv "${one}" 2>&1 || true)" == *"TeamIdentifier=${TEAM}"* ]] || fail "${one} is not signed by ${TEAM}"
     [[ "$(pl "${one}" CFBundleExecutable)" == "diri" ]] || fail "${one} is not a Diri 1.0 app"
-    ditto "${one}/Contents/Resources/bin" "${app}/Contents/Resources/bin"
+    if [[ "${CUTOVER_STAGE:-}" == slim ]]; then
+        mkdir -p "${app}/Contents/Resources/bin"
+        ditto "${one}/Contents/Resources/bin/diri-wake-helper" "${app}/Contents/Resources/bin/diri-wake-helper"
+        cp scripts/diri1-dirijor-stub.sh "${app}/Contents/Resources/bin/dirijor"
+        chmod 755 "${app}/Contents/Resources/bin/dirijor"
+    else
+        ditto "${one}/Contents/Resources/bin" "${app}/Contents/Resources/bin"
+    fi
     mkdir -p "${app}/$(dirname "${WAKE_PLIST}")"
     cp "${one}/${WAKE_PLIST}" "${app}/${WAKE_PLIST}"
     # Which 1.0 the carried files come from. For support and bug reports; nothing reads it.
     plutil -replace Diri1Version -string "$(pl "${one}" CFBundleShortVersionString)" "${app}/Contents/Info.plist"
     old="$(pl "${one}" CFBundleVersion)"; new="$(pl "${app}" CFBundleVersion)"
     (( new > ${old%%.*} )) || fail "build ${new} must be above 1.0's ${old}"
-    echo "==> Carrying bin/ and the wake helper from Diri $(pl "${one}" CFBundleShortVersionString)"
+    echo "==> Carrying ${CUTOVER_STAGE:-all of} bin/ and the wake helper from Diri $(pl "${one}" CFBundleShortVersionString)"
     exit 0
 fi
 
-VERSION="${1:?usage: package_cutover.sh <version> [--everyone]}"
-EVERYONE=""
-case "${2:-}" in "") ;; --everyone) EVERYONE=1 ;; *) fail "unknown option $2" ;; esac
+VERSION="${1:?usage: package_cutover.sh <version> [--odin|--everyone]}"
+EVERYONE=""; ODIN=""
+case "${2:-}" in "") ;; --everyone) EVERYONE=1 ;; --odin) ODIN=1 ;; *) fail "unknown option $2" ;; esac
 [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must be X.Y.Z"
 (( ${VERSION%%.*} >= 2 )) || fail "version must be 2.0.0 or later: 1.0's updater only goes up"
 OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
@@ -78,6 +93,7 @@ BASE="diri-${VERSION}-mac"
 # The general release also gets a vX.Y.Z release with only the DMG, for Homebrew (docs/cutover.md, rule 4).
 TAG="odin-v${VERSION}"
 if [[ -n "${EVERYONE}" ]]; then FEED=appcast-v2.json; else FEED=appcast-diri2-beta.json; fi
+if [[ -n "${ODIN}" ]]; then FEED=""; export CUTOVER_STAGE=slim; fi
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"
@@ -131,7 +147,14 @@ requirement="$(codesign -d -r- "${DIRI1}" 2>/dev/null | sed -n 's/^designated =>
 codesign --verify --deep --strict -R="${requirement}" "${APP}" || fail "the app does not meet 1.0's signing requirement"
 [[ "$(codesign -d -r- "${APP}" 2>/dev/null | sed -n 's/^designated => //p')" == "${requirement}" ]] \
     || fail "the app's own requirement differs from 1.0's, so macOS would ask for permissions again"
-diff -r "${DIRI1}/Contents/Resources/bin" "${APP}/Contents/Resources/bin" >/dev/null || fail "bin/ differs from 1.0's"
+if [[ -n "${ODIN}" ]]; then
+    [[ "$(ls "${APP}/Contents/Resources/bin" | tr '\n' ' ')" == "diri-wake-helper dirijor " ]] \
+        || fail "the slim build's bin/ should hold only the wake helper and the dirijor note"
+    cmp "${DIRI1}/Contents/Resources/bin/diri-wake-helper" "${APP}/Contents/Resources/bin/diri-wake-helper" \
+        || fail "the wake helper differs from 1.0's"
+else
+    diff -r "${DIRI1}/Contents/Resources/bin" "${APP}/Contents/Resources/bin" >/dev/null || fail "bin/ differs from 1.0's"
+fi
 cmp "${DIRI1}/${WAKE_PLIST}" "${APP}/${WAKE_PLIST}" || fail "the wake helper's plist differs from 1.0's"
 cmp scripts/go-back-to-diri-1.sh "${APP}/Contents/Resources/go-back-to-diri-1.sh" || fail "the app has no way back inside"
 cp scripts/go-back-to-diri-1.sh "${OUT}/"
@@ -165,7 +188,9 @@ PY
 # (docs/diri1-updater.md, "Diri 2").
 # It starts from the published one: earlier rows, and 1.0's own in appcast-v2.json, stay.
 URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip"
-if [[ -n "${DIRI_FEED_BASE:-}" ]]; then
+if [[ -n "${ODIN}" ]]; then
+    : # 1.0's feeds keep offering the hop
+elif [[ -n "${DIRI_FEED_BASE:-}" ]]; then
     cp "${DIRI_FEED_BASE}" "${OUT}/${FEED}"
 elif [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
     # --fail: nothing is saved for a 404, which means nothing is published yet.
@@ -173,7 +198,9 @@ elif [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
     [[ "${code}" == 200 || "${code}" == 404 ]] || fail "could not read the published ${FEED} (${code})"
 fi
 row=(--version "${VERSION}" --zip "${ZIP}" --url "${URL}" --architectures "${DIRI_ARCHS// /,}")
-if [[ -n "${EVERYONE}" ]]; then
+if [[ -n "${ODIN}" ]]; then
+    check_channels
+elif [[ -n "${EVERYONE}" ]]; then
     [[ -f "${OUT}/${FEED}" ]] || fail "--everyone needs the published ${FEED}: release 1.0's 0.12 first, or set DIRI_FEED_BASE"
     python3 -I "${APPCAST_PY}" add-v2 "${OUT}/${FEED}" "${row[@]}" --everyone
     check_channels --v2-feed "${OUT}/${FEED}"
@@ -190,15 +217,17 @@ if [[ -n "${skip_notarize}" ]]; then
     exit 0
 fi
 latest=""
-if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; latest=1; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
+if [[ -n "${ODIN}" ]]; then who="Odin installs are"; kind="--latest=false"; latest=1
+elif [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; latest=1; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
 cat <<EOT
 To publish, in this order:
 
   # created as not latest; it becomes latest below, once it carries 1.0's feeds
   gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} ${kind} \\
     --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
-  gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/diri-appcast.xml"
 EOT
+# --odin: Sparkle's feed is the offer, so it goes last
+[[ -n "${ODIN}" ]] || echo "  gh release upload odin-latest --repo cristicretu/diri --clobber \"${OUT}/diri-appcast.xml\""
 if [[ -n "${latest}" ]]; then
     cat <<EOT
   # 1.0 before 0.12 reads releases/latest/download/appcast.json: copy 1.0's feeds from the
@@ -209,12 +238,14 @@ if [[ -n "${latest}" ]]; then
   gh release edit ${TAG} --repo cristicretu/diri --latest
 EOT
 fi
+if [[ -n "${ODIN}" ]]; then last="gh release upload odin-latest --repo cristicretu/diri --clobber \"${OUT}/diri-appcast.xml\""
+else last="gh release upload updates --repo cristicretu/diri --clobber \"${OUT}/${FEED}\""; fi
 cat <<EOT
   # last: this is the moment ${who} offered ${VERSION}
-  gh release upload updates --repo cristicretu/diri --clobber "${OUT}/${FEED}"
+  ${last}
   scripts/check_release_channels.py --tag ${TAG}
 EOT
-if [[ -n "${EVERYONE}" ]]; then
+if [[ -n "${EVERYONE}${ODIN}" ]]; then
     cat <<EOT
   # Homebrew: BrewTestBot bumps the cask from this within hours
   cp "${OUT}/${BASE}.dmg" "${OUT}/diri-${VERSION}-universal.dmg"
@@ -227,7 +258,9 @@ cat <<EOT
 To withdraw the offer:
 
 EOT
-if [[ -n "${EVERYONE}" ]]; then
+if [[ -n "${ODIN}" ]]; then
+    echo "  upload the previous release's diri-appcast.xml to odin-latest again"
+elif [[ -n "${EVERYONE}" ]]; then
     echo "  upload ${FEED} again without the ${VERSION} row"
 else
     echo "  python3 ${APPCAST_PY} withdraw-beta ${OUT}/${FEED} --version ${VERSION}"
