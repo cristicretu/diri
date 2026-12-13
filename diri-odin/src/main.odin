@@ -4164,7 +4164,7 @@ app_frame :: proc "c" (
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
 	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
-	attach_btn_r := comp_g.attach
+	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.box, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
 	mode_btn_r := comp_g.model
 	send_btn_r := comp_g.send
 
@@ -6008,8 +6008,8 @@ app_frame :: proc "c" (
 					}
 				}
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
-				// before "+": while dictating, its place is the ✕ (composer_voice.odin)
-			} else if !active_no_composer && rect_contains(attach_btn_r, ev.x, ev.y) {
+				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
+			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
 				fbuf: [4096]u8
 				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
 				if fn > 0 {
@@ -6668,11 +6668,11 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_r.x + 18, comp_r.y + 14, comp_r.w - 36, comp_r.h - 60}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {

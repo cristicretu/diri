@@ -1103,8 +1103,8 @@ draw_ff_input_message :: proc(
 	}
 
 	// Right-hand buttons first: the draft ends where they begin.
+	// Order (left to right): [+] [mic] [Queue/Steer] [Send/Stop]
 	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
-	attach_r = g.attach
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
@@ -1122,12 +1122,22 @@ draw_ff_input_message :: proc(
 		left_edge_x = f_r.x
 	}
 
+	voice_left := left_edge_x
 	if out_voice_hit != nil do out_voice_hit^ = {}
 	if voice != nil && out_voice_hit != nil {
-		// Mic, or ✓ and the level track while dictating, with ✕ over "+" (composer_voice.odin)
-		left_edge_x = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, g.attach, th, mx, my, blocked, g_app.elapsed_sec)
+		// Mic, or [✕] + level track + [✓] while dictating (composer_voice.odin)
+		voice_left = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, box.x + COMPOSER_PAD, th, mx, my, blocked, g_app.elapsed_sec)
 	}
-	if field == &g_app.composer_field do g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
+
+	// "+" sits to the left of mic (or Send/Queue when voice is absent); fades out while dictating.
+	has_voice_slot := HAS_VOICE && voice != nil && out_voice_hit != nil
+	plus_anchor_x := has_voice_slot ? (left_edge_x - 6.0 - btn_h) : left_edge_x
+	attach_r = Rect{plus_anchor_x - 6.0 - btn_h, by, btn_h, btn_h}
+	left_edge_x = min(voice_left, attach_r.x)
+	if field == &g_app.composer_field {
+		g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
+		g_composer_footer.attach_r = attach_r
+	}
 
 	// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
 	// Laid out at the height the box is heading for, so a growing box slides the lines up rather than
@@ -1182,8 +1192,9 @@ draw_ff_input_message :: proc(
 	m_hov := !blocked && rect_contains(mode_r, mx, my)
 	if m_hov || mode_open do draw_rect(dl, mode_r, th.hover_fill, 7.0)
 	mcy := mode_r.y + mode_r.h * 0.5
+	label_x := mode_r.x + COMPOSER_CHIP_LABEL_X
 	draw_agent_logo(dl, model_logo_id, mode_r.x + COMPOSER_CHIP_LOGO_X, mcy, 12.5, agent_logo_tint(model_logo_id, th))
-	draw_text_ellipsized(dl, mode_label, text_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - text_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
+	draw_text_ellipsized(dl, mode_label, label_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - label_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
 	draw_chevron_down(dl, mode_r.x + mode_r.w - 11, mcy, th.text_muted, mode_open)
 	return input_r, attach_r, mode_r, send_r
 }

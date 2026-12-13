@@ -550,13 +550,12 @@ DICT_RED :: Color{0.93, 0.27, 0.27, 1.0}
 DICT_TRACK_BARS :: 14 // bars in the composer's level track
 
 // Draws the mic, or while dictating: ✓ in the mic's place with a level track and timer sliding out
-// of it, and ✕ in the "+" button's place (`cancel_slot`). The draft keeps the rest of the row, so
-// the words streaming in stay readable. Returns the new left edge of the right-hand buttons.
+// to its left, and ✕ to the left of the track. The draft keeps the left side of the box clean so
+// streaming words stay anchored. Returns the new left edge of the voice controls.
 draw_composer_voice :: proc(
 	dl: ^Draw_List,
 	hit: ^Composer_Voice_Hit,
-	right_x, by, btn_h: f32,
-	cancel_slot: Rect,
+	right_x, by, btn_h, min_x: f32,
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
@@ -590,16 +589,6 @@ draw_composer_voice :: proc(
 	}
 	if e <= 0.001 do return slot.x
 
-	// ✕ in the "+" slot (the caller fades "+" out as this comes in).
-	if cancel_slot.w > 0 {
-		cr := cancel_slot
-		c_hov := !blocked && rect_contains(cr, mx, my)
-		if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
-		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 13.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
-		hit.cancel_r = cr
-		g_cvoice.cancel_r = cr
-	}
-
 	// ✓ in the mic's slot: tinted, not filled, so Send beside it stays the one primary button.
 	starting := d.phase == .Starting
 	is_err := d.phase == .Error
@@ -623,6 +612,7 @@ draw_composer_voice :: proc(
 	// The track beside it slides out of the mic: 8 pt and a fade.
 	right := ((is_err || is_confirm) ? slot.x + btn_h : slot.x) - 8.0 + (1 - e) * 8.0
 	box := Rect{right - 200, by, 200, btn_h}
+	track_left: f32
 	if is_err || is_confirm {
 		msg := dict_error(d)
 		action := ""
@@ -631,7 +621,7 @@ draw_composer_voice :: proc(
 		} else if d.denied_perm != 0 {
 			_, action = cvoice_denied_copy(g_app.locale, d.denied_perm)
 		}
-		left := cancel_slot.x + cancel_slot.w + 6
+		left := min_x + btn_h + 6
 		if len(action) > 0 {
 			w := min(measure_text(action, 11.5, .Medium) + 18, max(0, right - left))
 			sr := Rect{right - w, by + 2, w, btn_h - 4}
@@ -644,32 +634,40 @@ draw_composer_voice :: proc(
 		}
 		w := min(measure_text(msg, 12.0, .Regular), max(0, right - left))
 		if w > 0 do draw_text_ellipsized(dl, msg, right - w, box, w, 12.0, fade(is_err ? DICT_RED : th.text, e), .Regular)
-		return right - w - 4.0
-	}
-	if d.phase == .Transcribing {
+		track_left = right - w - 4.0
+	} else if d.phase == .Transcribing {
 		lbl := "Transcribing…"
 		w := measure_text(lbl, 12.0, .Regular)
 		draw_text_centered_y(dl, lbl, right - w, box, 12.0, fade(th.text_muted, e))
-		return right - w - 4.0
+		track_left = right - w - 4.0
+	} else {
+		bar_w: f32 = 2.0
+		gap: f32 = 2.0
+		wave_w := f32(DICT_TRACK_BARS) * (bar_w + gap) - gap
+		tbuf: [16]u8
+		ts := dict_format_elapsed(dict_elapsed(d, now), tbuf[:])
+		tw := f32(len(ts)) * measure_text("0", 11.5, .Regular)
+		x := right - wave_w - 8.0 - tw - 6.0 - 7.0
+		track_left = x - 4.0
+		draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
+		x += 7.0 + 6.0
+		x += draw_tabular(dl, ts, x, box, 11.5, fade(th.text_muted, e)) + 8.0
+		full_h: f32 = 14.0
+		for i in 0 ..< DICT_TRACK_BARS {
+			lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - DICT_TRACK_BARS + i]
+			bh := max(3.0, max(0.2, lvl) * full_h)
+			draw_rect(dl, Rect{right - wave_w + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, fade(th.text, e * (0.3 + lvl * 0.55)), 1.0)
+		}
 	}
-	bar_w: f32 = 2.0
-	gap: f32 = 2.0
-	wave_w := f32(DICT_TRACK_BARS) * (bar_w + gap) - gap
-	tbuf: [16]u8
-	ts := dict_format_elapsed(dict_elapsed(d, now), tbuf[:])
-	tw := f32(len(ts)) * measure_text("0", 11.5, .Regular)
-	x := right - wave_w - 8.0 - tw - 6.0 - 7.0
-	left := x
-	draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
-	x += 7.0 + 6.0
-	x += draw_tabular(dl, ts, x, box, 11.5, fade(th.text_muted, e)) + 8.0
-	full_h: f32 = 14.0
-	for i in 0 ..< DICT_TRACK_BARS {
-		lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - DICT_TRACK_BARS + i]
-		bh := max(3.0, max(0.2, lvl) * full_h)
-		draw_rect(dl, Rect{right - wave_w + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, fade(th.text, e * (0.3 + lvl * 0.55)), 1.0)
-	}
-	return left - 4.0
+
+	// ✕ to the left of the track (the caller fades "+" out as dictation opens).
+	cr := Rect{track_left - btn_h, by, btn_h, btn_h}
+	c_hov := !blocked && rect_contains(cr, mx, my)
+	if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
+	draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 13.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
+	hit.cancel_r = cr
+	g_cvoice.cancel_r = cr
+	return cr.x
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

@@ -17,7 +17,8 @@ FOOTER_CHIP_MIN :: f32(104)
 FOOTER_CHIP_COMPACT_W :: f32(52)
 
 Composer_Footer_State :: struct {
-	right_inset: f32, // room the box's right-hand buttons took in the last draw, from its right edge
+	right_inset: f32,  // room the box's right-hand buttons took in the last draw, from its right edge
+	attach_r:    Rect, // last drawn "+" rect (shifts left when Queue/Steer is shown)
 }
 
 g_composer_footer: Composer_Footer_State

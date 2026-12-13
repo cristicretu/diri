@@ -50,8 +50,8 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 	set_draft("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11")
 	testing.expect_value(t, composer_desired_height(&g_app.composer_field, w, false), composer_box_h(COMPOSER_MAX_TEXT_H, 32) + COMPOSER_META_TOTAL)
 
-	// Drawn: the draft sits between "+" and the right-hand buttons and never under them; the
-	// model chip is on the settings row, below the box.
+	// Drawn: the draft sits cleanly on the left with "+", mic, Queue and Send grouped on the right;
+	// the model chip is on the settings row, below the box.
 	qcap: i32 = 4096
 	quads := make([]Quad, qcap, context.temp_allocator)
 	for running in ([2]bool{false, true}) {
@@ -65,10 +65,15 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 				r := Rect{0, 0, cw, ch}
 				in_r, att, mode, send := draw_composer(&dl, r, &th, running, true, nil)
 				g := composer_geom(r, .Default, measure_text("Claude Opus 5.5", 12.5, .Regular))
-				testing.expectf(t, in_r.x >= att.x + att.w, "%v %q %.0f: text over +", running, draft, cw)
-				testing.expectf(t, in_r.x + in_r.w <= send.x, "%v %q %.0f: text under send", running, draft, cw)
+				testing.expectf(t, in_r.x == g.box.x + COMPOSER_TEXT_PAD_L, "%v %q %.0f: text not flush to clean left inset", running, draft, cw)
+				testing.expectf(t, in_r.x + in_r.w <= att.x, "%v %q %.0f: text over +", running, draft, cw)
+				testing.expectf(t, att.x + att.w <= send.x, "%v %q %.0f: + over send", running, draft, cw)
+				if mr := g_app.composer_voice_hit.mic_r; mr.w > 0 {
+					testing.expectf(t, att.x + att.w <= mr.x, "%v %q %.0f: + over mic", running, draft, cw)
+				}
 				if fr := g_app.composer_followup_hit.followup_r; fr.w > 0 {
 					testing.expectf(t, in_r.x + in_r.w <= fr.x, "%v %q %.0f: text under Queue", running, draft, cw)
+					testing.expectf(t, att.x + att.w <= fr.x, "%v %q %.0f: + over Queue", running, draft, cw)
 				}
 				testing.expectf(t, mode.y >= g.box.y + g.box.h, "%v %q %.0f: model chip inside the box", running, draft, cw)
 				testing.expectf(t, mode.y + mode.h <= r.y + r.h + 0.01, "%v %q %.0f: model chip below the block", running, draft, cw)
