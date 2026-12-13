@@ -112,7 +112,8 @@ bool gfx_init(void) {
     for (int i = 0; i < 2; i++) {
         glActiveTexture(GL_TEXTURE0 + (GLenum)i);
         glBindTexture(GL_TEXTURE_2D, g_tex[i]);
-        glTexStorage2D(GL_TEXTURE_2D, 1, i ? GL_RGBA8 : GL_R8, PLAT_ATLAS, PLAT_ATLAS);
+        GLsizei sz = i ? PLAT_IMG_ATLAS : PLAT_ATLAS;
+        glTexStorage2D(GL_TEXTURE_2D, 1, i ? GL_RGBA8 : GL_R8, sz, sz);
         GLint f = i ? GL_LINEAR : GL_NEAREST;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);

@@ -89,10 +89,10 @@ static uint32_t g_glyph_count, g_gen = 1;
 static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
 static bool g_gfx;
 
-static bool shelf_put(Shelf *s, int32_t w, int32_t h, int32_t gap) { // false: it started over
+static bool shelf_put(Shelf *s, int32_t w, int32_t h, int32_t gap, int32_t limit) { // false: it started over
     bool ok = true;
-    if (s->x + w + gap >= PLAT_ATLAS) { s->x = 1; s->y += s->row_h + gap; s->row_h = 0; }
-    if (s->y + h + gap >= PLAT_ATLAS) { *s = (Shelf){1, 1, 0}; ok = false; }
+    if (s->x + w + gap >= limit) { s->x = 1; s->y += s->row_h + gap; s->row_h = 0; }
+    if (s->y + h + gap >= limit) { *s = (Shelf){1, 1, 0}; ok = false; }
     return ok;
 }
 
@@ -128,7 +128,7 @@ static DiriGlyph glyph_fill(uint64_t key, DiriGlyph g) {
 }
 
 static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
-    if (!shelf_put(&g_shelf, w, h, 1)) atlas_reset();
+    if (!shelf_put(&g_shelf, w, h, 1, PLAT_ATLAS)) atlas_reset();
     gfx_upload(0, g_shelf.x, g_shelf.y, w, h, px);
     DiriGlyph g = {
         .u0 = (float)g_shelf.x / PLAT_ATLAS, .v0 = (float)g_shelf.y / PLAT_ATLAS,
@@ -145,15 +145,15 @@ static void images_forget_ready(void);
 // colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
 // Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
-    if (!shelf_put(&g_img_shelf, w, h, 2)) {
+    if (!shelf_put(&g_img_shelf, w, h, 2, PLAT_IMG_ATLAS)) {
         images_forget_ready();
         atlas_reset(); // colour glyphs live in the image atlas too
     }
     gfx_upload(1, g_img_shelf.x, g_img_shelf.y, w, h, rgba);
-    uv[0] = (float)g_img_shelf.x / PLAT_ATLAS;
-    uv[1] = (float)g_img_shelf.y / PLAT_ATLAS;
-    uv[2] = (float)(g_img_shelf.x + w) / PLAT_ATLAS;
-    uv[3] = (float)(g_img_shelf.y + h) / PLAT_ATLAS;
+    uv[0] = (float)g_img_shelf.x / PLAT_IMG_ATLAS;
+    uv[1] = (float)g_img_shelf.y / PLAT_IMG_ATLAS;
+    uv[2] = (float)(g_img_shelf.x + w) / PLAT_IMG_ATLAS;
+    uv[3] = (float)(g_img_shelf.y + h) / PLAT_IMG_ATLAS;
     shelf_took(&g_img_shelf, w, h, 2);
 }
 
@@ -1064,7 +1064,7 @@ static void image_decode(void *ctx) {
     if (!px) return;
     s->w = (float)w;
     s->h = (float)h;
-    float sc = fminf(1, fminf(512.0f / (float)w, 384.0f / (float)h));
+    float sc = fminf(1, fminf(1280.0f / (float)w, 960.0f / (float)h));
     s->pw = (int32_t)fmaxf(16, roundf((float)w * sc));
     s->ph = (int32_t)fmaxf(16, roundf((float)h * sc));
     if (s->pw != w || s->ph != h) {

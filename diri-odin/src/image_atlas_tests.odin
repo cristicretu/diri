@@ -62,9 +62,9 @@ test_full_image_atlas_does_not_reuse_old_spots :: proc(t: ^testing.T) {
 	icon_uv, icon_ok := iat_slot(icon)
 	if !testing.expect(t, icon_ok, "icon loads") do return
 
-	// Screenshots until one lands on the icon's spot (the atlas holds about 15 of them).
+	// Screenshots until one lands on the icon's spot (the 4096 atlas holds 12 of them).
 	shot := fmt.tprintf("%s/shot.bmp", dir)
-	iat_bmp(shot, 1200, 900) // scaled to 512 x 384 in the atlas
+	iat_bmp(shot, 1200, 900) // fits under the 1280 x 960 cap in the atlas
 	on_icon := ""
 	on_icon_uv: [4]f32
 	for i in 0 ..< 40 {
@@ -85,4 +85,33 @@ test_full_image_atlas_does_not_reuse_old_spots :: proc(t: ^testing.T) {
 	testing.expect(t, !iat_overlap(again, on_icon_uv), "the icon is read again into a free spot, not drawn from the screenshot's pixels")
 	shot_uv, shot_ok := iat_slot(on_icon)
 	testing.expect(t, shot_ok && shot_uv == on_icon_uv, "the newest screenshot keeps its spot")
+}
+
+// What's New draws screenshots at up to 584 x 420 pt (1168 x 840 px at 2x). The atlas must keep
+// them above that instead of capping them at 512 px and stretching them soft.
+@(test)
+test_image_atlas_keeps_retina_resolution :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if len(base) == 0 do base = "/tmp"
+	dir := fmt.tprintf("%s/diri-atlas-hd-%d-%d", base, os.get_pid(), time.tick_now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+
+	small := fmt.tprintf("%s/small.bmp", dir)
+	large := fmt.tprintf("%s/large.bmp", dir)
+	iat_bmp(small, 512, 256)
+	iat_bmp(large, 1440, 928)
+
+	su, sok := iat_slot(small)
+	lu, lok := iat_slot(large)
+	if !testing.expect(t, sok && lok, "both images load") do return
+
+	// 1440 x 928 scales to 1280 x 825 in the atlas: 2.5x the 512 px image's width.
+	ratio := (lu[2] - lu[0]) / (su[2] - su[0])
+	testing.expectf(t, ratio > 2.4 && ratio < 2.6, "expected ~2.5x atlas width for 1440px screenshot, got %v", ratio)
 }

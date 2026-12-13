@@ -54,7 +54,7 @@ static bool device_make(void) {
 
     for (int i = 0; i < 2; i++) {
         D3D11_TEXTURE2D_DESC t = {};
-        t.Width = t.Height = PLAT_ATLAS;
+        t.Width = t.Height = i ? PLAT_IMG_ATLAS : PLAT_ATLAS;
         t.MipLevels = t.ArraySize = 1;
         t.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
         t.SampleDesc.Count = 1;

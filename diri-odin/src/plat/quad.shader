@@ -36,6 +36,7 @@ struct V {
     nointerpolation float4 shape : TEXCOORD4;
     nointerpolation float4 clip : TEXCOORD5;
     nointerpolation float4 fade : TEXCOORD6;
+    nointerpolation float4 uv_bounds : TEXCOORD7;
 };
 #else
 uniform vec4 u_view; // width, height, scale
@@ -63,6 +64,7 @@ flat VARY vec4 v_border;
 flat VARY vec4 v_shape;
 flat VARY vec4 v_clip;
 flat VARY vec4 v_fade;
+flat VARY vec4 v_uv_bounds;
 #endif
 
 #if defined(HLSL) || defined(VERTEX)
@@ -85,6 +87,7 @@ V vs_main(Quad q) {
     o.at = float4(p - q.rect.xy - q.rect.zw * 0.5, p);
     o.uv = float4(lerp(q.uv.xy, q.uv.zw, c), q.rect.zw * 0.5);
     o.color = q.color; o.border = q.border; o.shape = q.shape; o.clip = q.clip; o.fade = q.fade;
+    o.uv_bounds = float4(min(q.uv.xy, q.uv.zw), max(q.uv.xy, q.uv.zw));
     return o;
 }
 #else
@@ -95,6 +98,7 @@ void main() {
     v_at = vec4(p - a_rect.xy - a_rect.zw * 0.5, p);
     v_uv = vec4(mix(a_uv.xy, a_uv.zw, c), a_rect.zw * 0.5);
     v_color = a_color; v_border = a_border; v_shape = a_shape; v_clip = a_clip; v_fade = a_fade;
+    v_uv_bounds = vec4(min(a_uv.xy, a_uv.zw), max(a_uv.xy, a_uv.zw));
 }
 #endif
 #endif
@@ -460,12 +464,13 @@ STATIC float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float
     return float4(c * al, al);
 }
 
-STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
+STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel, float4 uv_bounds) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
     float d = box(local, half_size, shape.x);
     float aa = max(fwidth(d), 0.5);
     float wave_aa = max(fwidth(local.y), 0.5);
+    float2 uv_fw = fwidth(uv);
     float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
 
     if (kind > 8.5 && kind < 9.5) { // the theme editor's colour field
@@ -526,7 +531,23 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 2.5) { // an image
         if (kind > 3.5) return none;
-        float4 tex = TEX(images, uv);
+        float2 atlas_sz = float2(4096.0, 4096.0);
+        float2 fp = uv_fw * atlas_sz;
+        float4 tex;
+        if (max(fp.x, fp.y) > 1.25) {
+            float2 half_px = float2(0.5, 0.5) / atlas_sz;
+            float2 uv_min = uv_bounds.xy + half_px;
+            float2 uv_max = max(uv_min, uv_bounds.zw - half_px);
+            float2 o = uv_fw * 0.25;
+            tex = 0.25 * (
+                TEX(images, clamp(uv + float2(-o.x, -o.y), uv_min, uv_max)) +
+                TEX(images, clamp(uv + float2( o.x, -o.y), uv_min, uv_max)) +
+                TEX(images, clamp(uv + float2(-o.x,  o.y), uv_min, uv_max)) +
+                TEX(images, clamp(uv + float2( o.x,  o.y), uv_min, uv_max))
+            );
+        } else {
+            tex = TEX(images, uv);
+        }
         float a = tex.a * color.a * cov;
         float3 pm = tex.rgb * a;
         if (shape.y > 0.0 && border.a > 0.0) {
@@ -567,12 +588,12 @@ STATIC float4 masked(float4 c, float2 p, float4 clip, float4 fade) {
 
 #ifdef HLSL
 float4 ps_main(V v) : SV_Target {
-    float4 c = shade(v.at.xy, v.at.zw, v.uv.xy, v.uv.zw, v.color, v.border, v.shape, v.pos.xy);
+    float4 c = shade(v.at.xy, v.at.zw, v.uv.xy, v.uv.zw, v.color, v.border, v.shape, v.pos.xy, v.uv_bounds);
     return masked(c, v.at.zw, v.clip, v.fade);
 }
 #else
 void main() {
-    vec4 c = shade(v_at.xy, v_at.zw, v_uv.xy, v_uv.zw, v_color, v_border, v_shape, gl_FragCoord.xy);
+    vec4 c = shade(v_at.xy, v_at.zw, v_uv.xy, v_uv.zw, v_color, v_border, v_shape, gl_FragCoord.xy, v_uv_bounds);
     o_color = masked(c, v_at.zw, v_clip, v_fade);
 }
 #endif

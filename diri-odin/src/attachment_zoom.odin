@@ -13,7 +13,7 @@ import "core:testing"
 // matches the rect's aspect, so the square thumbnail opens up into the whole picture with no
 // stretch at any frame.
 //
-// The thumbnail's 512 px atlas copy draws first; the full-size copy (shader.metal kind 14,
+// The atlas copy draws first; the full-size copy (shader.metal kind 14,
 // mipmapped) fades in over it once decoded and is released on close. Linux and Windows have no
 // full-size copy yet and show the atlas one.
 //
