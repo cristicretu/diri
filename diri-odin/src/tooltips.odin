@@ -253,7 +253,6 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	}
 	fh := &app.composer_followup_hit
 	tip(fh.followup_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
-	tip(fh.promote_top_r, tr(loc, .Tip_Steer_Next), "⌘⇧↵")
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
 		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)

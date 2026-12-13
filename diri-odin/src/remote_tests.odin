@@ -742,7 +742,8 @@ test_settings_hosts_nav_position :: proc(t: ^testing.T) {
 	seen: [SETTINGS_TAB_COUNT]bool
 	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 7)
+	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 8)
+	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_MCP), settings_nav_pos(SETTINGS_TAB_ACCOUNTS) + 1) // MCP servers under Accounts
 	testing.expect_value(t, settings_nav_pos(5), SETTINGS_TAB_COUNT - 1) // About stays last
 }
 

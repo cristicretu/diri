@@ -496,10 +496,9 @@ history_add_resume_terminal :: proc(app: ^App_State, r: ^Hist_Row) -> int {
 
 // ── Events ────────────────────────────────────────────────────────────────────
 
+// ⌘Y unless keybindings.json gives history.open another key (keybindings.odin).
 history_is_toggle_key :: proc(ev: Event) -> bool {
-	if ev.kind != .Key_Down || (ev.mods & MOD_CMD) == 0 || (ev.mods & (MOD_CTRL | MOD_ALT)) != 0 do return false
-	if ev.key != .Unknown || ev.text_len < 1 do return false
-	return ev.text[0] == 'y' || ev.text[0] == 'Y'
+	return ev.kind == .Key_Down && keys_resolve(&g_keys, ev, keys_app_ctx(&g_app)) == .History_Open
 }
 
 // Returns true when the event was consumed. While open, the palette is modal.

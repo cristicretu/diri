@@ -33,6 +33,7 @@ enum {
     DIRI_EV_DROP_FILES = 12,
     DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
     DIRI_EV_MIDDLE_CLICK = 14, /* middle button pressed and released in place */
+    DIRI_EV_MAGNIFY = 15, /* trackpad pinch: dx = magnification, key = phase bits (1 began, 4 ended, 8 smart zoom) */
 };
 
 enum {
@@ -265,6 +266,9 @@ double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one c
 void diri_os_headless_images_async(void);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
+/* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
+   seed) and the ember colour, for the frame the app just built. */
+void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember);
 void diri_os_marks_test_attach(float w, float h);
 int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds);
 typedef bool (*DiriPumpFn)(void);
@@ -298,6 +302,8 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph);
 float diri_os_titlebar_center_y(void);
 float diri_os_traffic_lights_right(void);
 void diri_os_set_ui_zoom(float zoom);
+// The shortcut a menu item made with (key, mods) shows; as_made puts its own back (keybindings.odin).
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made);
 float diri_os_get_ui_zoom(void);
 float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
 float diri_os_first_frame_ms(void);
@@ -389,6 +395,8 @@ void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at 
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
+bool diri_os_window_is_shown(void);   /* on screen: not hidden, not minimised */
+void diri_os_request_attention(void); /* one Dock bounce (informational) while Diri isn't active */
 void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);
@@ -420,6 +428,9 @@ int32_t diri_os_image_slot(
     float *out_u1,
     float *out_v1
 );
+// The attachment zoom view's full-size image (attachment_zoom.odin): 1 ready, 0 loading, -1 none.
+// NULL or "" releases it.
+int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h);
 
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
@@ -434,6 +445,8 @@ void    diri_os_reveal_in_finder(const char *path);
 void    diri_os_updater_init(void);
 bool    diri_os_updater_has_sparkle(void);
 void    diri_os_updater_check_for_updates(void);
+bool    diri_os_updater_auto_checks(void);
+bool    diri_os_updater_check_in_background(void);
 void    diri_os_updater_menu_check(void);
 int32_t diri_os_updater_staged(char *out_buf, int32_t cap);
 void    diri_os_updater_menu_restart(void);
@@ -525,6 +538,10 @@ int32_t diri_slack_socket_poll_event(char *out_buf, int32_t cap);
 int32_t diri_slack_socket_status(char *out_err_buf, int32_t err_cap);
 
 int32_t diri_http_post_json(const char *url, const char *auth_header, const char *extra_headers, const char *body, int32_t body_len, char *out_resp, int32_t resp_cap);
+/* Streaming request for MCP servers: head ("name: value\n" lines, names lowercased), then the body. */
+typedef void (*DiriHttpHeadFn)(void *ctx, int32_t status, const char *headers);
+typedef int32_t (*DiriHttpChunkFn)(void *ctx, const char *data, int32_t len); /* 0 = stop reading */
+int32_t diri_http_stream(const char *method, const char *url, const char *headers, const char *body, int32_t body_len, int32_t idle_s, DiriHttpHeadFn on_head, DiriHttpChunkFn on_chunk, void *ctx);
 
 /* macOS system appearance (cached; an appearance change requests a frame). */
 bool diri_os_system_is_dark(void);

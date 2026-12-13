@@ -74,12 +74,13 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	}
 	open()
 	sc_shot("01-claude")
-	behavior_set_roving_index(&g_app.beh, ID_MODE_MENU, i32(row))
-	sc_settle(3)
+	model_picker_highlight(model_catalog_slice(), "acp:goose")
+	sc_settle(20)
 	sc_shot("02-goose")
-	sc_key(.Right)
+	sc_key(.Right) // into Goose's own models: back row, then the first of them
 	sc_key(.Down)
-	testing.expect_value(t, g_picker_sub.at, 1)
+	testing.expect_value(t, g_picker.at, 2)
+	testing.expect_value(t, g_picker.agent, "acp:goose")
 	typed("qwe")
 	sc_shot("03-search")
 	sc_key(.Enter)
@@ -89,18 +90,20 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	sc_shot("04-picked")
 	// It opens where the choice is; Escape clears the search first, then closes.
 	open()
-	testing.expect(t, g_picker_sub.scroll > 0)
+	testing.expect(t, g_picker.scroll > 0 && g_picker.agent == "acp:goose")
 	sc_shot("05-opened-at-choice")
 	typed("nothing like it")
 	sc_shot("06-no-match")
 	sc_key(.Enter)
 	testing.expect_value(t, g_app.beh.overlay_count, 1)
 	sc_key(.Escape)
-	testing.expect(t, g_app.beh.overlay_count == 1 && g_picker_sub.qn == 0)
+	testing.expect(t, g_app.beh.overlay_count == 1 && g_picker.qn == 0)
 	sc_key(.Escape)
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
-	// The agent alone, with the keyboard.
+	// The agent alone, with the keyboard: back out of its models, then Enter on it.
 	open()
+	sc_key(.Left)
+	testing.expect_value(t, g_picker.agent, "")
 	sc_key(.Enter)
 	testing.expect_value(t, model_selected_id(), "acp:goose")
 	g_app.dark_mode = false

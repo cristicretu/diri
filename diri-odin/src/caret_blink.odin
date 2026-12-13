@@ -91,6 +91,9 @@ caret_frame_begin :: proc(events: []Event) {
 // (focus change, arrow keys, terminal output) restarts the visible phase. `blink = false` is a steady
 // caret (terminal DECSCUSR steady shapes). `keep_when_inactive` keeps drawing a steady caret while
 // the window is not key (terminal cursors); text fields hide theirs like AppKit.
+// Set while the session draws shrunk onto its canvas tile (canvas.odin): no caret, nothing blinks.
+g_caret_hidden: bool
+
 caret_visible_in :: proc(cb: ^Caret_Blink, r: [4]f32, blink := true, keep_when_inactive := false) -> bool {
 	k := cb.count
 	cb.count += 1
@@ -98,6 +101,7 @@ caret_visible_in :: proc(cb: ^Caret_Blink, r: [4]f32, blink := true, keep_when_i
 		if k >= cb.prev_count || cb.prev_rects[k] != r do caret_reset(cb)
 		cb.rects[k] = r
 	}
+	if g_caret_hidden do return false
 	if !cb.window_key do return keep_when_inactive
 	if !blink do return true
 	if cb.now - cb.reset_at + CARET_EARLY_SEC >= CARET_BLINK_STOP_SEC do return true // settled: steady

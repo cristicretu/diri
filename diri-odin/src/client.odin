@@ -344,6 +344,16 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "mcpx_ask": // mcpx_ask.odin
+		mcpx_ask_client_apply(obj)
+		c.dirty_version += 1
+		return true
+	case "mcpx", "mcpx_imports", "mcpx_open": // mcpx_settings.odin
+		if mcpx_client_apply(c, obj) {
+			c.dirty_version += 1
+			return true
+		}
+
 	case "phone_state", "phone_changed": // phone_settings.odin
 		phone_settings_event(ev, obj)
 		return true
@@ -503,6 +513,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	}
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
+	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

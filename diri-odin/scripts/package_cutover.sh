@@ -18,7 +18,8 @@
 #                             longer builds 1.0: use a published release (tag v0.12.0 or later).
 #        DIRI_CUTOVER_OUT     output dir (default dist/cutover-<version>)
 #        DIRI_ARCHS           default "arm64 x86_64"; "arm64" alone leaves Intel Macs on 1.0
-#        DIRI_BUILD_NUMBER    CFBundleVersion (default YYYYMMDD01). Must be above 1.0's, or
+#        DIRI_BUILD_NUMBER    CFBundleVersion (default YYYYMMDD01, or one above the newest
+#                             published build if that is higher). Must be above 1.0's, or
 #                             macOS prefers an old copy of 1.0 that is still on the disk.
 #        NOTARIZE=1           submit to Apple. Off by default: without it 1.0's updater refuses
 #                             the app (Gatekeeper), which is what a rehearsal expects.
@@ -70,7 +71,6 @@ case "${2:-}" in "") ;; --everyone) EVERYONE=1 ;; *) fail "unknown option $2" ;;
 [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must be X.Y.Z"
 (( ${VERSION%%.*} >= 2 )) || fail "version must be 2.0.0 or later: 1.0's updater only goes up"
 OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
-BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
 export DIRI_ARCHS="${DIRI_ARCHS:-arm64 x86_64}"
 BASE="diri-${VERSION}-mac"
 [[ "${DIRI_ARCHS}" == *" "* ]] || BASE="diri-${VERSION}-${DIRI_ARCHS}"
@@ -81,6 +81,23 @@ if [[ -n "${EVERYONE}" ]]; then FEED=appcast-v2.json; else FEED=appcast-diri2-be
 DIRI1="$(diri1_app)"
 [[ -d "${DIRI1}" ]] || fail "no Diri 1.0 app to take bin/ from; set DIRI1_APP"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"
+BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
+# Sparkle offers an update only when its build number is higher than the running one, so a second
+# release on the same day must not reuse YYYYMMDD01 (2.0.2 nearly shipped as 2.0.1's build).
+if [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
+    # gh reads the release asset itself; the plain URL can serve a cached, older feed for minutes.
+    if [[ -z "${DIRI_UPDATE_FEED_URL:-}" ]]; then
+        feed_cmd=(gh release download odin-latest --repo cristicretu/diri -p diri-appcast.xml -O -)
+    else
+        feed_cmd=(curl -fsSL "${FEED_URL}")
+    fi
+    PUBLISHED_BN="$("${feed_cmd[@]}" | grep -oE '<sparkle:version>[0-9]+' | grep -oE '[0-9]+$' | sort -n | tail -1)" \
+        || fail "could not read the published build numbers from ${FEED_URL}"
+    if [[ -n "${PUBLISHED_BN}" ]] && (( BN <= PUBLISHED_BN )); then
+        [[ -z "${DIRI_BUILD_NUMBER:-}" ]] || fail "build ${BN} must be above the published ${PUBLISHED_BN}"
+        BN=$(( PUBLISHED_BN + 1 ))
+    fi
+fi
 
 check_channels() {
     [[ -z "${SKIP_CHANNEL_CHECK:-}" ]] || { echo "==> Release channels not checked"; return 0; }
@@ -172,14 +189,27 @@ if [[ -n "${skip_notarize}" ]]; then
     echo "It is NOT notarized: Gatekeeper and 1.0's updater refuse it. Run again with NOTARIZE=1 to release."
     exit 0
 fi
-if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
+latest=""
+if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; latest=1; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
 cat <<EOT
 To publish, in this order:
 
-  # "latest" must stay on the 1.0 line: 1.0 finds its feeds there
+  # created as not latest; it becomes latest below, once it carries 1.0's feeds
   gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} ${kind} \\
     --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
   gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/diri-appcast.xml"
+EOT
+if [[ -n "${latest}" ]]; then
+    cat <<EOT
+  # 1.0 before 0.12 reads releases/latest/download/appcast.json: copy 1.0's feeds from the
+  # current latest release, unchanged, then make ${TAG} latest (docs/cutover.md, rule 1)
+  feeds="\$(mktemp -d)"
+  gh release download --repo cristicretu/diri -D "\$feeds" -p appcast.json -p linux-release.json -p linux-release.json.sigstore.json
+  gh release upload ${TAG} --repo cristicretu/diri "\$feeds"/*
+  gh release edit ${TAG} --repo cristicretu/diri --latest
+EOT
+fi
+cat <<EOT
   # last: this is the moment ${who} offered ${VERSION}
   gh release upload updates --repo cristicretu/diri --clobber "${OUT}/${FEED}"
   scripts/check_release_channels.py --tag ${TAG}

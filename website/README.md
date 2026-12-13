@@ -33,7 +33,7 @@ Everything in `assets/app/` is the real Mac and iPhone app showing made-up proje
 
 ## Downloads
 
-GitHub's `latest` release stays on Diri 1.0's last release (v0.12.0) for good, because installed 1.0 copies read their update feeds from it. So nothing here may use `releases/latest`.
+GitHub's `latest` release is the newest Odin release, but it also carries copies of Diri 1.0's update feeds, which installed 1.0 copies read from it. The site still does not use `releases/latest`: it picks the release itself, as below.
 
 `downloads.js` lists `https://api.github.com/repos/cristicretu/diri/releases?per_page=30` and picks the newest release that is published (not a draft or prerelease) and tagged `odin-vX.Y.Z`. The version is the tag without `odin-v`. It shows only these files, and only when the asset is fully uploaded, not empty, and at the expected download URL:
 

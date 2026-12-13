@@ -224,7 +224,7 @@ bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
 }
 
 // Draws one crumb's content (label + trailing chevron). `link_t` is the hover colour progress.
-@(private = "file")
+// Also canvas.odin's miniatures, so a tile's header is the session's.
 bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t, chev_t: f32, dimmed: bool) {
 	if c.r.w <= 0.5 do return
 	cy := c.r.y + c.r.h * 0.5

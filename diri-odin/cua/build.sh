@@ -32,8 +32,22 @@ elif [[ -f /usr/local/include/llama.h ]]; then
     llama_inc="-I/usr/local/include"
 fi
 
+# The edge light on driven windows has its own small Metal library (shims/cua_rim.metal).
+if [[ ! -f build/cua_rim_lib.h || shims/cua_rim.metal -nt build/cua_rim_lib.h || build.sh -nt build/cua_rim_lib.h ]]; then
+    xcrun -sdk macosx metal -O2 -std=metal3.0 -mmacosx-version-min=14.0 -c shims/cua_rim.metal -o build/cua_rim.air
+    xcrun -sdk macosx metallib build/cua_rim.air -o build/cua_rim.metallib
+    python3 - <<'PY'
+data = open("build/cua_rim.metallib", "rb").read()
+hex_bytes = ",".join(str(b) for b in data)
+open("build/cua_rim_lib.h", "w").write(f"static const unsigned char CUA_RIM_METALLIB[] = {{{hex_bytes}}};\nstatic const unsigned int CUA_RIM_METALLIB_LEN = {len(data)};\n")
+PY
+fi
+
 if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/cua_shims.h -nt build/cua_shims.a \
+   || shims/cua_rim.h -nt build/cua_shims.a \
+   || shims/macos_cua_rim.m -nt build/cua_shims.a \
+   || build/cua_rim_lib.h -nt build/cua_shims.a \
    || shims/macos_cua_skylight.m -nt build/cua_shims.a \
    || shims/macos_cua_shim.m -nt build/cua_shims.a \
    || shims/macos_cua_overlay.m -nt build/cua_shims.a \
@@ -43,11 +57,12 @@ if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_skylight.m -o build/macos_cua_skylight.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_shim.m -o build/macos_cua_shim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_rim.m -o build/macos_cua_rim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_recorder.m -o build/macos_cua_recorder.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
     rm -f build/cua_shims.a
-    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_recorder.o build/sim_cua_shim.o build/llama_cua_shim.o
+    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_rim.o build/macos_cua_recorder.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
 slices=()
@@ -57,7 +72,7 @@ for a in ${archs}; do
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
     slices+=("build/bin/${a}/diri-cua")
 done
 rm -f ../build/cua/diri-cua

@@ -358,6 +358,19 @@ test_find_in_chat_bar :: proc(t: ^testing.T) {
 	_, total = chat_find_count()
 	testing.expect_value(t, total, 3)
 	ft_key(.Escape)
+
+	// The key is chat.find's (keybindings.odin): moved to ⌘E, ⌘F no longer opens the bar.
+	keys_load_text(&g_keys, `[{"key": "cmd+f", "command": "-chat.find"}, {"key": "cmd+e", "command": "chat.find"}]`)
+	defer keys_load_text(&g_keys, "")
+	ft_key(.F, MOD_CMD)
+	testing.expect(t, !chat_find_is_open(), "⌘F does nothing once chat.find has another key")
+	e_ev := Event{kind = .Key_Down, key = .Unknown, mods = MOD_CMD, text_len = 1}
+	e_ev.text[0] = 'e'
+	evs := [1]Event{e_ev}
+	ft_frame(evs[:])
+	ft_settle(4)
+	testing.expect(t, chat_find_is_open() && chat_find_focused(&g_app), "its new key opens the bar")
+	ft_key(.Escape)
 }
 
 // The terminal bar and its highlights, drawn straight from draw_terminal_pane.

@@ -571,14 +571,16 @@ void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_resto
     bool restored = false;
 
     pthread_mutex_lock(&g_fw_mu);
+    double now = CACurrentMediaTime();
     for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
         if (g_fw_slots[i].id == watch_id) {
             prior_pid  = g_fw_slots[i].prior_pid;
             target_pid = g_fw_slots[i].target_pid;
             taken      = g_fw_slots[i].taken;
             restored   = g_fw_slots[i].restored;
-            g_fw_slots[i].active = false;
-            g_fw_slots[i].id = 0;
+            // Keep a short 550ms async tail armed so apps that open a new window 80-300ms after
+            // AXMenu/AXPress (e.g. Apple Mail File > New Message / Reply) still get snapped back!
+            g_fw_slots[i].deadline = now + 0.55;
             break;
         }
     }
@@ -588,6 +590,21 @@ void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_resto
     if (!taken && target_pid > 0 && prior_pid > 0 && cua_hal_frontmost_pid() == target_pid) {
         taken = true;
         restored = cua_hal_activate_pid(prior_pid);
+    }
+
+    // Async GCD tail check (works even in headless CLI/MCP processes with no main NSRunLoop!):
+    // catches apps like Apple Mail that activate 80-300ms AFTER AXPress/AXMenu opens a new window.
+    if (target_pid > 0 && prior_pid > 0 && target_pid != prior_pid) {
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+        int64_t delays_ms[2] = { 120, 320 };
+        for (int k = 0; k < 2; k++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays_ms[k] * NSEC_PER_MSEC), q, ^{
+                if (cua_hid_any_user_idle_sec() < 0.35) return;
+                if (cua_hal_frontmost_pid() == target_pid) {
+                    (void)cua_hal_activate_pid(prior_pid);
+                }
+            });
+        }
     }
 
     if (out_taken) *out_taken = taken;

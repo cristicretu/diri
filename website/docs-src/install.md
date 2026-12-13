@@ -24,7 +24,7 @@ Diri checks for updates every few hours and downloads them in the background. Wh
 - **Restart** installs it now. Your sessions keep running while Diri restarts.
 - **Later** hides the message. The update installs when you quit.
 
-To check yourself, open Settings, then **About**, and click **Check for updates**. The same page shows your version.
+To check yourself, open Settings and click **Check for updates** at the bottom of **General**, next to your version.
 
 The Debian package and the Windows ZIP don't update themselves. When a new version is out, **About** shows a button that opens its download page.
 
@@ -72,8 +72,6 @@ Diri keeps the old app for a week.
 4. Turn your schedules on again.
 
 Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off **Update automatically** in its settings.
-
-After the first week, download 1.0 from the releases page and replace the app.
 
 ### On Linux
 

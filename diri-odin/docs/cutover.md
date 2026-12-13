@@ -14,6 +14,7 @@ is under "Who is moved, and how".
 
 | Script | What it does |
 |---|---|
+| `scripts/release.sh X.Y.Z --notes <file>` | releases X.Y.Z to everyone: Mac, Homebrew, then Linux and Windows ([releasing.md](releasing.md)) |
 | `scripts/package_cutover.sh 2.0.0` | makes the pilot's release files (`--everyone`: the general release) |
 | `scripts/rehearse_cutover.sh` | installs them over a copy of 1.0 with 1.0's own updater |
 | `scripts/go_back_e2e.py` | the whole way there, back and there again, with the real programs of both |
@@ -90,8 +91,11 @@ Both lines publish to `cristicretu/diri`.
 
 The rules:
 
-1. `latest` is always a 1.0 release. Every Odin release is created with `--latest=false`. If one
-   became `latest`, every 1.0 feed above would be a 404 at once, on all three systems.
+1. `latest` is the newest general Odin release (from 2.0.4, 2026-12-13), and it carries unchanged
+   copies of 1.0's `appcast.json`, `linux-release.json` and its sigstore bundle. Every Odin release
+   is created with `--latest=false`; a general release gets the copies first and only then
+   `gh release edit --latest` (`package_cutover.sh --everyone` prints the steps). If `latest` ever
+   lacked them, every 1.0 feed above would be a 404 at once, on all three systems.
 2. Every Odin release is tagged `odin-v2.x.y`: a pilot build as a prerelease, the general release as
    an ordinary one. The zip is `diri-2.x.y-mac.zip`.
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
@@ -106,9 +110,9 @@ The rules:
 `package_cutover.sh` runs it before building and on the finished feed. Run it once more after
 publishing.
 
-Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or every Mac
-before 0.12 stops finding its feed. The website and README no longer use `latest`: they list the
-newest `odin-v` release. The update mirror serves `appcast-v2.json` and, from this change, archives of
+Later: 1.0 gets no more releases, so the 1.0 feed files are copied forward from one `latest` to the
+next, or every Mac before 0.12 stops finding its feed. The website and README list the newest
+`odin-v` release themselves rather than use `latest`. The update mirror serves `appcast-v2.json` and, from this change, archives of
 `odin-v` tags too, so a 0.12 Mac that can't reach GitHub gets Diri 2 there; it has to be deployed for
 that (`updates-mirror/README.md`). Diri 2's own Sparkle feed has no mirror.
 
@@ -202,7 +206,7 @@ offer is not built.
 
 ### Going back
 
-Settings, About, "Go back to Diri 1.0", in the build that replaced 1.0. If Odin won't open, the same
+Settings, General (the bottom of the page), "Go back to Diri 1.0", in the build that replaced 1.0. If Odin won't open, the same
 script in Terminal, from the app or downloaded from the release:
 
     sh /Applications/diri.app/Contents/Resources/go-back-to-diri-1.sh
@@ -281,8 +285,10 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 2. Homebrew follows from the `vX.Y.Z` release the script prints (rule 4). The update mirror
    serves `odin-v` tags' zips once deployed with this change; before that, people who can't reach
    GitHub stay on 1.0.
-3. `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone`, the same checks, then the commands it
-   prints. The feed row is last, and taking it out again withdraws the offer.
+3. `DIRI1_APP=<0.12's diri.app> scripts/release.sh <version> --notes <file>` (docs/releasing.md). It
+   runs `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone` in a clean checkout of
+   origin/main and then the commands that script prints. The feed row is the last Mac step, and
+   taking it out again withdraws the offer.
 4. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
 
 Done on 2026-12-12 up to step 3, with 2.0.1. The pilot's beta feed is withdrawn
@@ -361,7 +367,7 @@ notarized build:
    in: Odin opens.
 7. The schedule with the sleeping Mac wakes it and runs once.
 8. Quit and reopen while agents run; restart the Mac.
-9. Go back with Settings, About. macOS asks nothing, or only for App Management; say which. Steps 3 and 4
+9. Go back with Settings, General, at the bottom of the page. macOS asks nothing, or only for App Management; say which. Steps 3 and 4
    hold, schedules are as before, sessions from Odin are there. Do the same once with the script in
    Terminal.
 10. On an Intel Mac: the whole list, if the build is for both.

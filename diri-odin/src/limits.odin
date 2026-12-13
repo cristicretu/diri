@@ -777,7 +777,6 @@ limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string
 }
 
 // PATH for probes: the CLI's own dir first (codex is a node script next to its `node`).
-@(private = "file")
 lim_probe_env :: proc(bin_dir: string, allocator := context.temp_allocator) -> []string {
 	envs, err := os.environ(allocator)
 	if err != nil do return nil

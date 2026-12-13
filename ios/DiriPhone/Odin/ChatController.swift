@@ -39,6 +39,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var models: [DiriClient.Model]?
     private var picked: String?
     private var quietUntil = Date.distantPast
+    private lazy var voice = VoiceDriver(sessionID: sessionID, model: model, store: store)
 
     init(sessionID: String, model: AppModel) {
         self.sessionID = sessionID
@@ -84,6 +85,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         composer.presenter = self
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
+        composer.onVoice = { [weak self] in
+            guard let self else { return }
+            Haptics.play(.light)
+            voice.toggle(session: session, entries: store.entries)
+        }
+        composer.onVoiceTap = { [weak self] in self?.voice.tap() }
+        voice.onChange = { [weak self] in self?.showVoice() }
+        voice.onDraft = { [weak self] in
+            guard let self else { return }
+            composer.text = store.draft
+        }
+        voice.onError = { [weak self] in self?.say(VoiceProblem(errorDescription: $0)) }
 
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -102,6 +115,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         Perf.watchFrames(false)
+        // Voice mode belongs to this chat: another chat on screen ends it.
+        voice.leave()
         wentAway()
     }
 
@@ -113,6 +128,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     @objc private func wentAway() {
+        // With the screen locked, voice mode still follows the chat.
+        guard !voice.isOn else { return }
         reading?.cancel()
         reading = nil
     }
@@ -201,6 +218,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.canSteer = features.contains("messages")
         composer.canAttach = features.contains("upload")
         composer.canPickModel = features.contains("chatModel")
+        composer.canVoice = features.contains("messages")
+        voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
             : session?.ask != nil ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
@@ -304,6 +323,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         sync()
         view.layoutIfNeeded()
         toEnd(animated: true)
+    }
+
+    private func showVoice() {
+        composer.showVoice(on: voice.isOn, line: voice.line(agent: session?.model?.label ?? session?.effectiveKind.displayName ?? "the agent"),
+                           reading: voice.reading)
     }
 
     private func clearDraft() {

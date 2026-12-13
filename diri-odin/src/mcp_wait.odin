@@ -6,6 +6,7 @@ package diri
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:hash"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -37,7 +38,7 @@ mcp_wait_cancelled :: proc(srv: ^Mcp_Server) -> bool {
 }
 
 mcp_tool_waits :: proc(tool: string) -> bool {
-	return tool == "diri_wait_for_session" || tool == "wait_for_agent"
+	return tool == "diri_wait_for_session" || tool == "wait_for_agent" || mcpx_tool_waits(tool) // mcpx_ask.odin: waits for the person
 }
 
 @(private = "file")
@@ -48,7 +49,7 @@ id_json :: proc(v: json.Value) -> string {
 
 // Takes a wait request or a cancellation off the loop. False: an ordinary line.
 mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
-	if !strings.contains(line, "wait_for_") && !strings.contains(line, "notifications/cancelled") do return false
+	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_mcp_server") && !strings.contains(line, "notifications/cancelled") do return false
 	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 	if err != .None do return false
 	o, _ := v.(json.Object)
@@ -123,4 +124,62 @@ wait_free :: proc(w: ^Mcp_Wait) {
 	delete(w.line, heap)
 	delete(w.id, heap)
 	free(w, heap)
+}
+
+// ── A wait gives way to a new message for the agent that waits ───────────────
+// Claude Code moves a command or a subagent to the background when a message comes in during it,
+// but not an MCP call (`background_tasks` answers `backgrounded: false`): the message is read
+// only once the call returns. An orchestrator waiting on a child for minutes could not be talked
+// to until then. So the wait itself ends as soon as something is sent to the agent that waits,
+// with the child still working.
+
+Wait_Inbox :: struct {
+	known:  bool,
+	last:   u64,            // the caller's newest message from the person (or another agent)
+	queued: [dynamic]u64,   // messages waiting for its turn to end
+}
+
+Wait_News :: enum u8 {
+	None,
+	Sent,   // went into its running turn: it reads it as soon as the wait returns
+	Queued, // waits for its turn to end
+}
+
+@(private = "file")
+wait_msg_key :: proc(jid, text: string) -> u64 {
+	return hash.fnv64a(transmute([]u8)(len(jid) > 0 ? jid : text)) | 1
+}
+
+// What changed in the caller's thread `th` since the first call, which only takes note.
+wait_inbox_news :: proc(inbox: ^Wait_Inbox, th: ^Store_Thread) -> Wait_News {
+	last: u64
+	for i := len(th.messages) - 1; i >= 0; i -= 1 {
+		m := &th.messages[i]
+		if !m.from_user do continue
+		last = wait_msg_key(m.jid, m.text)
+		break
+	}
+	if !inbox.known {
+		inbox.known = true
+		inbox.last = last
+		if inbox.queued.allocator.procedure == nil do inbox.queued.allocator = runtime.heap_allocator()
+		for &q in th.queued do append(&inbox.queued, wait_msg_key(q.id, q.prompt))
+		return .None
+	}
+	if last != inbox.last do return .Sent
+	for &q in th.queued {
+		k := wait_msg_key(q.id, q.prompt)
+		seen := false
+		for o in inbox.queued do if o == k { seen = true; break }
+		if !seen do return .Queued
+	}
+	return .None
+}
+
+// What the agent is told when its wait ends early.
+wait_inbox_note :: proc(news: Wait_News) -> string {
+	if news == .Queued {
+		return "You have a new message. It is held until your turn ends, so end your turn now to read it. This session is still working; check on it again afterwards."
+	}
+	return "You have a new message. This session is still working; answer the message, then wait for this session again if you still need its result."
 }

@@ -195,3 +195,91 @@ test_v2_enriched_trace_metadata :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(resp, `"diri.cua/backend":"desktop"`), resp)
 	testing.expect(t, strings.contains(resp, `"diri.cua/ms":`), resp)
 }
+
+@(test)
+test_v2_device_hub_canvas_crop_and_chrome :: proc(t: ^testing.T) {
+	// Simulated Apple Device Hub AX tree with left Sidebar open + toolbar + bottom phone bar.
+	ax := [?]Ui_Node{
+		{role = .Button,   bounds = {0.180, 0.000, 0.041, 0.056}, label = "Hide Sidebar", native_id = 101},
+		{role = .Generic,  bounds = {0.572, 0.000, 0.042, 0.056}, label = "Capture Keyboard", native_id = 102},
+		{role = .Checkbox, bounds = {0.579, 0.013, 0.033, 0.030}, label = "Capture Keyboard", native_id = 103},
+		{role = .Table,    bounds = {0.000, 0.105, 0.225, 0.895}, label = "Sidebar", native_id = 104},
+		{role = .Cell,     bounds = {0.010, 0.160, 0.200, 0.050}, label = "Cristian's iPhone", native_id = 105},
+		{role = .Button,   bounds = {0.561, 0.957, 0.030, 0.030}, label = "Home", native_id = 106},
+		{role = .Button,   bounds = {0.598, 0.957, 0.030, 0.030}, label = "Screenshot", native_id = 107},
+		{role = .Button,   bounds = {0.634, 0.953, 0.034, 0.039}, label = "Rotate Left", native_id = 108},
+	}
+
+	cx, cy, cw, ch, chrome := iphone_mirror_canvas_and_chrome("Device Hub", ax[:], context.temp_allocator)
+	testing.expect(t, cx > 0.225 && cx < 0.25, "sidebar should be cropped out on left")
+	testing.expect(t, cy >= 0.06 && cy < 0.08, "top toolbar should be cropped out")
+	testing.expect(t, cy + ch <= 0.952 && cy + ch > 0.90, "bottom chrome bar should be cropped out")
+	testing.expect(t, cx + cw > 0.99, "right side of phone canvas should remain full")
+	testing.expect_value(t, len(chrome), 2)
+	testing.expect_value(t, chrome[0].label, "Home")
+	testing.expect_value(t, chrome[0].native_id, u64(106))
+	testing.expect_value(t, chrome[1].label, "Rotate Left")
+
+	// Device Hub with sidebar hidden keeps full width.
+	ax_no_sb := [?]Ui_Node{
+		{role = .Button, bounds = {0.080, 0.000, 0.041, 0.056}, label = "Show Sidebar", native_id = 201},
+		{role = .Button, bounds = {0.460, 0.955, 0.030, 0.030}, label = "Home", native_id = 202},
+	}
+	cx2, _, cw2, _, chrome2 := iphone_mirror_canvas_and_chrome("Device Hub", ax_no_sb[:], context.temp_allocator)
+	testing.expect(t, cx2 == 0.0 && cw2 == 1.0, "no sidebar means full width crop")
+	testing.expect_value(t, len(chrome2), 1)
+
+	// iPhone Mirroring (ScreenContinuity) has no sidebar crop.
+	cx3, cy3, cw3, _, _ := iphone_mirror_canvas_and_chrome("iPhone Mirroring", nil, context.temp_allocator)
+	testing.expect(t, cx3 == 0.0 && cw3 == 1.0 && cy3 < 0.05)
+}
+
+@(test)
+test_v2_iphone_mirror_scroll_coords :: proc(t: ^testing.T) {
+	snap: Ui_Snapshot
+	ocr_nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.45, 0.20, 0.12, 0.03}, label = "General"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.65, 0.50, 0.12, 0.03}, label = "Idioma"},
+	}
+	snap.nodes = ocr_nodes[:]
+
+	// Scroll down (dy > 0) drags finger UP (y0 > y1), centered on OCR span (0.45..0.77 -> 0.61).
+	x0, y0, x1, y1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 0, 420)
+	testing.expect(t, abs(x0 - 0.61) < 0.02 && abs(x1 - 0.61) < 0.02, "scroll should center on mirrored phone")
+	testing.expect(t, y0 > y1 + 0.30, "scroll down must swipe upward")
+
+	// Scroll up (dy < 0) drags finger DOWN (y0 < y1).
+	_, uy0, _, uy1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 0, -420)
+	testing.expect(t, uy1 > uy0 + 0.30, "scroll up must swipe downward")
+
+	// Horizontal scroll right (dx > 0) drags finger LEFT (x0 > x1).
+	hx0, hy0, hx1, hy1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 300, 0)
+	testing.expect(t, hx0 > hx1 + 0.15 && hy0 == hy1, "horizontal scroll right must swipe left")
+}
+
+@(test)
+test_v2_iphone_homescreen_icon_tap_lift :: proc(t: ^testing.T) {
+	snap: Ui_Snapshot
+	nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.48, 0.625, 0.04, 0.015}, label = "• diri"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.71, 0.720, 0.05, 0.016}, label = "Ajustes"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.70, 0.370, 0.05, 0.050}, label = "R"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.58, 0.765, 0.07, 0.018}, label = "Q Búsqueda"},
+	}
+	snap.nodes = nodes[:]
+
+	// Compact Home Screen app captions lift upward onto the 60x60 icon square above them.
+	y_diri := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[0], 0.50, 0.632)
+	testing.expect(t, y_diri < 0.60 && y_diri > 0.57, "diri caption should lift onto icon center")
+
+	y_settings := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[1], 0.735, 0.728)
+	testing.expect(t, y_settings < 0.695 && y_settings > 0.67, "Ajustes caption should lift onto icon center")
+
+	// Tall text rendered inside an icon (h >= 0.024) stays untouched.
+	y_icon_glyph := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[2], 0.725, 0.395)
+	testing.expect_value(t, y_icon_glyph, f32(0.395))
+
+	// Search pill itself (y >= 0.74) stays untouched.
+	y_search := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[3], 0.615, 0.774)
+	testing.expect_value(t, y_search, f32(0.774))
+}

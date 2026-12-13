@@ -86,6 +86,7 @@ Sbg_Menu :: struct {
 	count:       int,
 	rect:        Rect,
 	anchor:      Rect,
+	scroll:      f32,  // rows scrolled past the top when the list is taller than SBG_MENU_MAX_ROWS
 	bulk:        bool, // sidebar_select.odin: snooze the selection the menu was opened for
 }
 
@@ -604,6 +605,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		} else if a.group < 0 || a.group >= app.group_count {
 			sec = .Ungrouped
 		}
+		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
 		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
@@ -818,6 +820,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	v, id, ok := sbg_view_for(app, idx)
 	if !ok do return
 	a := &app.agents[idx]
+	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
 	v.settled_at = diri_now_unix()
 	v.settled_working = a.is_thinking
 	v.unsettled_at = 0
@@ -895,21 +898,21 @@ sbg_on_viewed :: proc(app: ^App_State, idx: int) {
 }
 
 // Context menu entries for a row (appended where Move up/down were: a time-sorted list has no manual order).
-sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[8]Ctx_Menu_Item, n: ^int) {
+sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[CTX_MENU_MAX]Ctx_Menu_Item, n: ^int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
 	if len(agent_id(a)) == 0 do return
 	if n^ < len(out) {
 		if sbg_is_snoozed(app, idx) {
-			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false}
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Wake), false, 0}
 			n^ += 1
 		} else if !sbg_is_settled(app, idx) && sbg_can_snooze(resolve_agent_status(a)) {
-			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Snooze), false}
+			out[n^] = Ctx_Menu_Item{.Snooze_Session, tr(app.locale, .Sbg_Ctx_Snooze), false, 0}
 			n^ += 1
 		}
 	}
 	if n^ < len(out) {
-		out[n^] = Ctx_Menu_Item{.Settle_Session, tr(app.locale, sbg_is_settled(app, idx) ? .Sbg_Ctx_Unsettle : .Sbg_Ctx_Settle), false}
+		out[n^] = Ctx_Menu_Item{.Settle_Session, tr(app.locale, sbg_is_settled(app, idx) ? .Sbg_Ctx_Unsettle : .Sbg_Ctx_Settle), false, 0}
 		n^ += 1
 	}
 }
@@ -934,20 +937,62 @@ sbg_ctx_settle :: proc(app: ^App_State, idx: int) {
 // ── Menus (snooze presets, project scope) ────────────────────────────────────
 
 SBG_MENU_ROW :: f32(30)
+SBG_MENU_MAX_ROWS :: 12 // a long project list scrolls instead of running off the window
 
 sbg_menu_item_rect :: proc(m: ^Sbg_Menu, i: int) -> Rect {
-	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW, m.rect.w - 10, SBG_MENU_ROW - 2}
+	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW - m.scroll, m.rect.w - 10, SBG_MENU_ROW - 2}
+}
+
+@(private = "file")
+sbg_menu_list_rect :: proc(m: ^Sbg_Menu) -> Rect {
+	return Rect{m.rect.x, m.rect.y + 5, m.rect.w, max(0, m.rect.h - 10)}
+}
+
+@(private = "file")
+sbg_menu_scroll_max :: proc(m: ^Sbg_Menu) -> f32 {
+	return max(0, f32(m.count) * SBG_MENU_ROW - sbg_menu_list_rect(m).h)
+}
+
+sbg_menu_wheel :: proc(app: ^App_State, x, y, dy: f32) {
+	m := &app.sbg.menu
+	m.scroll = clamp(m.scroll - dy, 0, sbg_menu_scroll_max(m))
+	sbg_menu_hover(app, x, y)
+}
+
+// Scrolls the keyboard-highlighted row into view.
+sbg_menu_follow :: proc(app: ^App_State, i: int) {
+	m := &app.sbg.menu
+	if i >= 0 && i < m.count {
+		h := sbg_menu_list_rect(m).h
+		y := f32(i) * SBG_MENU_ROW
+		if y < m.scroll do m.scroll = y
+		if y + SBG_MENU_ROW > m.scroll + h do m.scroll = y + SBG_MENU_ROW - h
+	}
+	m.scroll = clamp(m.scroll, 0, sbg_menu_scroll_max(m))
 }
 
 @(private = "file")
 sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool, animate := true) {
 	m := &app.sbg.menu
-	h := f32(count) * SBG_MENU_ROW + 10
+	h := f32(min(count, SBG_MENU_MAX_ROWS)) * SBG_MENU_ROW + 10
+	m.scroll = 0
 	x := align_right ? anchor.x + anchor.w - w : anchor.x
 	x = max(8, x)
 	y := anchor.y + anchor.h + 4
-	// Keep it on screen: open above the anchor when it would run past the bottom of the window.
-	if win_h := app.sbg.win_h; win_h > 0 && y + h > win_h - 8 do y = max(8, anchor.y - h - 4)
+	// Keep it on screen: open on whichever side of the anchor has room, shrinking to the roomier one
+	// when neither fits it whole (the rest scrolls).
+	if win_h := app.sbg.win_h; win_h > 0 && y + h > win_h - 8 {
+		below := win_h - 8 - y
+		above := anchor.y - 4 - 8
+		if above >= h {
+			y = anchor.y - h - 4
+		} else if above > below {
+			h = max(SBG_MENU_ROW + 10, above)
+			y = anchor.y - h - 4
+		} else {
+			h = max(SBG_MENU_ROW + 10, below)
+		}
+	}
 	m.rect = Rect{x, y, w, h}
 	m.anchor = anchor
 	m.count = count
@@ -1018,6 +1063,7 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 
 sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
+	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
 	for i in 0 ..< m.count {
 		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
 			behavior_set_roving_index(&app.beh, ID_SBG_MENU, i32(i))
@@ -1028,6 +1074,7 @@ sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
 
 sbg_menu_click :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
+	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
 	for i in 0 ..< m.count {
 		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
 			behavior_dismiss_top(&app.beh)
@@ -1048,8 +1095,14 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 	draw_surface(dl, pr, 4, 12.0, th, 2)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
+	lr := sbg_menu_list_rect(m)
+	list_old := clip_push(dl, lr)
+	defer dl.clip = list_old
+	fade := scroll_fade_push(dl, lr, m.scroll, f32(m.count) * SBG_MENU_ROW)
+	defer dl.fade = fade
 	for i in 0 ..< m.count {
 		ir := sbg_menu_item_rect(m, i)
+		if ir.y + ir.h < lr.y || ir.y > lr.y + lr.h do continue
 		rov := roving == i32(i)
 		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
 		tcol := rov ? th.text : th.text_secondary
@@ -1350,6 +1403,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		for k in 0 ..< 2 {
 			ar := g.act_r[ri][k]
 			if ar.w <= 0 || !rect_contains(ar, x, y) do continue
+			if ad_dissolving(row.agent_idx) do return true // archive_dissolve.odin: already going
 			if sbsel_row_action(app, sg, ri, k, ar) do return true // sidebar_select.odin: acts on the selection
 			idx := row.agent_idx
 			#partial switch g.meta[ri].section {
@@ -1485,7 +1539,15 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		draw_text_ellipsized(dl, tr(app.locale, si == 0 ? .Sbg_Snoozed : .Sbg_Settled), r.x + 12, r, max(0, r.w - 70), lbl_pt, col, .Regular)
 		cbuf: [12]u8
 		cs := fmt.bprintf(cbuf[:], "%d", g.shelf_n[si])
-		draw_text_right(dl, cs, r, 32, lbl_pt - 0.5, col, .Regular)
+		cr := r
+		ccol := col
+		if si == 1 { // archive_dissolve.odin: counted when the grains land, with one tick
+			cs = ad_count_text(cbuf[:], g.shelf_n[si])
+			dy, lift := ad_tick()
+			cr.y += dy
+			for k in 0 ..< 4 do ccol[k] += (th.text[k] - ccol[k]) * lift
+		}
+		draw_text_right(dl, cs, cr, 32, lbl_pt - 0.5, ccol, .Regular)
 		draw_ui_icon(dl, c.shelf_open[si] ? .Chevron_Down : .Chevron_Right, r.x + r.w - 15, r.y + r.h * 0.5, 11.0, col)
 		tip_hov(h, r, tr(app.locale, c.shelf_open[si] ? .Tip_Collapse : .Tip_Expand), "", 20 + si)
 	}
@@ -1582,7 +1644,11 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 		rr.x += sw // the hover buttons stay hidden: the row being swiped reads as itself
 		return sbg_draw_row(dl, rr, idx, m, {}, sel, false, 0, app, th, sm, mx, my)
 	}
-	return sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
+	marked := sbsel_row_marked(app, idx)
+	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
+	anim := sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
+	if crumbling do ad_row_end(dl, idx, q0, rr, (sel || marked) ? th.text : th.text_secondary)
+	return anim
 }
 
 Sbg_Slot_Kind :: enum u8 {
@@ -1725,6 +1791,19 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	if m.section == .Settled || m.section == .Snoozed || m.section == .Archived do kind = kind == .Working ? Sbg_Slot_Kind.Working : Sbg_Slot_Kind.None
 	working := kind == .Working || kind == .Setting_Up
 	row_a: f32 = (working && !emph) ? 0.72 : 1.0
+	// approval_breath.odin: a row whose agent waits on the person breathes, gathered at "Needs you";
+	// once answered its light settles out.
+	if lifted < 0.01 {
+		bkey := ca_mark_key_for(string(a.id_buf[:a.id_len]))
+		if kind == .Approval {
+			lw := measure_text(tr(app.locale, .Sbg_Needs_You), sm.cap_pt - 0.5, .Regular)
+			breath_row(dl, r, {r.x + r.w - 12 - lw * 0.5, mid}, bkey, th)
+		} else {
+			breath_row_settle(dl, r, bkey, th)
+			// A finished turn nobody has looked at: a small still green light at the done dot.
+			if kind == .Done do breath_done_row(dl, r, {r.x + r.w - SBG_SLOT_DOT_INSET, mid}, th)
+		}
+	}
 
 	// Left slot: project tile outside folders, the session kind icon for non-chat rows inside them.
 	tx := r.x + 32
