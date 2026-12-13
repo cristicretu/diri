@@ -4805,6 +4805,10 @@ app_frame :: proc "c" (
 				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
+				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
@@ -5263,6 +5267,7 @@ app_frame :: proc "c" (
 			pp_sync(&g_app)
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if oid == ID_CMD_MENU && idx >= 0 && int(idx) < cmd_count {
