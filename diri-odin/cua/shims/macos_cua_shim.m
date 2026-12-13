@@ -1881,6 +1881,21 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
             }
 
             if (depth == parts.count - 1) {
+                // macOS AXPress on a disabled AXMenuItem returns kAXErrorSuccess while doing
+                // nothing; report an explicit error instead of silently lying to the agent.
+                CFTypeRef en_val = NULL;
+                if (AXUIElementCopyAttributeValue(match, kAXEnabledAttribute, &en_val) == kAXErrorSuccess && en_val) {
+                    bool is_disabled = (CFGetTypeID(en_val) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)en_val));
+                    CFRelease(en_val);
+                    if (is_disabled) {
+                        CFRelease(match);
+                        CFRelease(container);
+                        CFRelease(app);
+                        NSString *msg = [NSString stringWithFormat:@"menu item is disabled: %@ (app may need foreground or document focus)", want];
+                        copy_cstr(err_out, (size_t)err_cap, msg);
+                        return CUA_ACT_FAILED;
+                    }
+                }
                 AXError perr = AXUIElementPerformAction(match, kAXPressAction);
                 CFRelease(match);
                 CFRelease(container);
