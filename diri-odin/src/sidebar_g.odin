@@ -1797,7 +1797,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 			breath_row_settle(dl, r, bkey, th)
 			// state_edge.odin: a finished turn nobody has looked at runs a light along the row once,
 			// then keeps a still ring until it is opened.
-			if kind == .Done do state_edge_done(dl, r, rad, idx, th, 0.375)
+			if kind == .Done do state_edge_done(dl, r, rad, idx, th, 0.375, halo_margin = 3)
 		}
 	}
 

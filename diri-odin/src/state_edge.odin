@@ -91,9 +91,9 @@ state_edge_done_color :: proc(th: ^Theme) -> Color {
 }
 
 @(private = "file")
-edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p, gap, dot_r, inset: f32, th: ^Theme) {
+edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p, gap, dot_r, inset: f32, th: ^Theme, halo_margin := EDGE_MARGIN) {
 	if level <= 0.002 || r.w < 2 || r.h < 2 do return
-	m := EDGE_MARGIN
+	m := halo_margin
 	dark: f32 = th.dark ? 1 : 0
 	still: f32 = g_marks_still ? 1 : 0
 	draw_push(dl, Quad{
@@ -108,10 +108,10 @@ edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p
 }
 
 // The done edge of `r` (a sidebar row or a canvas card) for session `ai`: the run, then the ring.
-state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Theme, alpha: f32 = 1) {
+state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Theme, alpha: f32 = 1, halo_margin := EDGE_MARGIN) {
 	p := state_edge_sweep(ai)
 	if p < 1 do g_edge.sweeping += 1
-	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th)
+	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th, halo_margin)
 }
 
 // The working edge of a canvas card: fine dots round it, a few lit and marching.
