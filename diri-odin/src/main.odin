@@ -331,6 +331,7 @@ Cmd_Item_Kind :: enum {
 	Schedule,         // schedules_ui.odin
 	Restart_Update,   // update_ready.odin
 	Whats_New,        // whats_new.odin
+	Check_Updates,    // opens Settings > About and checks, like the app menu's item (update_row.odin)
 	Rename_Session,   // session_rename.odin
 	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
 	Agent_Item,       // a row on that page
@@ -3047,6 +3048,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
 		n += 1
 	}
+	if lbl := tr(app.locale, .Updates_Check); contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Check_Updates, agent_idx = -1, label = lbl}
+		n += 1
+	}
 	if lbl := "Read replies aloud"; HAS_VOICE && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
 		n += 1
@@ -3119,6 +3124,10 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		update_note_restart()
 	case .Whats_New:
 		whats_new_open(app)
+	case .Check_Updates:
+		settings_open_about(app, dlg_r, settings_r)
+		trigger_check_for_updates()
+		updater_sync(&app.updater)
 	case .Open_Onboarding:
 		welcome_open(app, true)
 	case .Import_Diri1:
