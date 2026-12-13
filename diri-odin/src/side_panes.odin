@@ -231,7 +231,11 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 		fmt.sbprintf(sb, ": %s, %d files", side_scope_word(g_dv.scope), len(g_dv.res.patch.files))
 		if path, lo, hi := side_changes_in_view(); len(path) > 0 {
 			fmt.sbprintf(sb, ", showing %s", path)
-			if lo > 0 do fmt.sbprintf(sb, ", selected lines %d–%d", lo, hi)
+			if lo > 0 {
+				fmt.sbprintf(sb, ", selected lines %d–%d", lo, hi)
+			} else if d := side_changes_diff(); len(d.header) > 0 {
+				fmt.sbprintf(sb, ", hunk %s", d.header)
+			}
 		}
 	case .Chat:
 		fmt.sbprintf(sb, "Chat (%s): \"%s\"", rel, side_title(a))
@@ -248,9 +252,11 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 	case .Browser:
 		fmt.sbprintf(sb, "Browser (%s)", rel)
 		if bt := app_browser_for_agent(app, ai); bt != nil {
+			// "text selected" first: the bubble's caption is one line and cuts the end.
+			if pg := side_page_for(app, ai); pg != nil && len(pg.selection) > 0 do strings.write_string(sb, ", text selected")
 			t := browser_tab_title(bt)
 			if len(t) > 0 do fmt.sbprintf(sb, ": \"%s\"", t)
-			fmt.sbprintf(sb, " %s", browser_tab_url(bt))
+			fmt.sbprintf(sb, len(t) > 0 ? " %s" : ": %s", browser_tab_url(bt))
 		}
 	case .Note:
 		fmt.sbprintf(sb, "Note (%s): \"%s\"", rel, side_title(a))
@@ -287,6 +293,14 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 				fmt.sbprintf(&sb, "\n%s%s\n%s\n%s", fence, side_ext(f.doc.rel), strings.trim_right(body, "\n"), fence)
 				if cut do fmt.sbprintf(&sb, "\n(first %d of %d bytes)", len(body), len(txt))
 			}
+		}
+		// The diff lines selected (or the hunk in view) in Changes.
+		if app.agents[sp.panes[pi]].kind == .Diff && g_dv.mode == .Changes {
+			if d := side_changes_diff(); len(d.text) > 0 do side_write_fence(&sb, "diff", d.text, SIDE_SEL_PUSH)
+		}
+		// Text selected on a page.
+		if app.agents[sp.panes[pi]].kind == .Browser {
+			if pg := side_page_for(app, sp.panes[pi]); pg != nil && len(pg.selection) > 0 do side_write_fence(&sb, "text", pg.selection, SIDE_SEL_PUSH)
 		}
 	}
 	if lines == 0 do return ""
@@ -474,6 +488,13 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 			side_kv(sb, "showing", path)
 			if lo > 0 do fmt.sbprintf(sb, `,"selected_lines":[%d,%d]`, lo, hi)
 		}
+		if d := side_changes_diff(); len(d.text) > 0 {
+			body, cut := side_clip(d.text, SIDE_SEL_PULL)
+			fmt.sbprintf(sb, `,"diff":{{"of":"%s"`, d.selection ? "selection" : "hunk_in_view")
+			if len(d.header) > 0 do side_kv(sb, "hunk", d.header)
+			side_kv(sb, "text", body)
+			fmt.sbprintf(sb, `,"truncated":%v,"bytes":%d}}`, cut, len(d.text))
+		}
 	case .Chat:
 		side_kv(sb, "session_id", agent_id(a))
 		side_kv(sb, "title", side_title(a))
@@ -504,6 +525,19 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 		if bt := app_browser_for_agent(app, ai); bt != nil {
 			side_kv(sb, "url", browser_tab_url(bt))
 			side_kv(sb, "title", browser_tab_title(bt))
+			pg := side_page_for(app, ai)
+			fmt.sbprintf(sb, `,"loading":%v,"page_read":%v`, pg != nil ? pg.loading : bt.is_loading, pg != nil)
+			if pg != nil {
+				if len(pg.selection) > 0 {
+					body, cut := side_clip(pg.selection, SIDE_SEL_PULL)
+					strings.write_string(sb, `,"selection":{"text":`)
+					json_write_str(sb, body)
+					fmt.sbprintf(sb, `,"truncated":%v,"bytes":%d}}`, cut, len(pg.selection))
+				}
+				vis, vcut := side_clip(pg.text, SIDE_SCREEN_MAX)
+				side_kv(sb, "visible_text", vis)
+				if vcut do strings.write_string(sb, `,"visible_text_truncated":true`)
+			}
 		}
 	case .Note:
 		side_kv(sb, "title", side_title(a))
@@ -539,12 +573,33 @@ side_panes_json :: proc(app: ^App_State, sid: string, allocator := context.temp_
 	return strings.to_string(sb)
 }
 
-// {"ev":"pane_context_req"} from the daemon: answer from the live layout (main thread).
+// {"ev":"pane_context_req"} from the daemon: answer from the live layout (main thread). A browser
+// beside the caller is read first (side_panes_tick answers once it has, or after SIDE_PAGE_WAIT_S).
 side_panes_app_answer :: proc(c: ^Daemon_Client, obj: json.Object) {
 	if c != &g_app.client do return // a terminal UI client has no panes
 	rid := json_obj_str(obj, "request_id", "")
 	if len(rid) == 0 do return
-	ctx := side_panes_json(&g_app, json_obj_str(obj, "session_id", ""))
+	sid := json_obj_str(obj, "session_id", "")
+	app := &g_app
+	if ai := side_find_caller(app, sid); ai >= 0 && len(g_side_pending) < 16 {
+		si, self_pi := find_split_for_agent(app, ai)
+		others, n := side_others(app, si, self_pi)
+		reading := false
+		for k in 0 ..< n {
+			bi := app.splits[si].panes[others[k]]
+			if app.agents[bi].kind == .Browser && side_page_start(app, bi) do reading = true
+		}
+		if reading {
+			append(&g_side_pending, Side_Pending{rid = strings.clone(rid), sid = strings.clone(sid), at = app.elapsed_sec})
+			diri_os_request_render_after(f64(SIDE_PAGE_WAIT_S) * 1000 + 5)
+			return
+		}
+	}
+	side_panes_reply(c, rid, sid)
+}
+
+side_panes_reply :: proc(c: ^Daemon_Client, rid, sid: string) {
+	ctx := side_panes_json(&g_app, sid)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"pane_context_reply","request_id":`)
 	json_write_str(&sb, rid)
@@ -552,6 +607,189 @@ side_panes_app_answer :: proc(c: ^Daemon_Client, obj: json.Object) {
 	json_write_str(&sb, ctx)
 	strings.write_byte(&sb, '}')
 	_ = daemon_client_write_line(c, strings.to_string(sb))
+}
+
+// ── Browser pages ────────────────────────────────────────────────────────────
+
+SIDE_PAGE_WAIT_S :: f32(0.4) // longest an answer waits for a page to say what it shows
+SIDE_PAGE_MAX    :: 256 * 1024 // the script cuts the selection at 40,000 and the text at 12,000 UTF-16 units
+
+// What a page showed when last read: its selection and the text in its viewport.
+Side_Page :: struct {
+	url:       string, // heap; the page this was read from
+	selection: string, // heap
+	text:      string, // heap
+	loading:   bool,
+	have:      bool,
+	reading:   bool,
+}
+
+g_side_pages: [MAX_BROWSER_SESSIONS]Side_Page
+
+// Tests: stands in for the web view. ready=false while "reading".
+g_side_page_hook: proc(bt: ^Browser_Tab_State) -> (page_json: string, ready: bool)
+
+Side_Pending :: struct {
+	rid, sid: string, // heap
+	at:       f32,
+}
+
+g_side_pending: [dynamic]Side_Pending
+
+// Starts reading a browser pane's page. False when there is no page to read (no web view: Linux,
+// Windows, an empty tab).
+side_page_start :: proc(app: ^App_State, ai: int) -> bool {
+	bt := app_browser_for_agent(app, ai)
+	if bt == nil do return false
+	slot := app.agents[ai].browser_slot
+	started := false
+	if g_side_page_hook != nil {
+		started = true
+	} else if bt.native_slot >= 0 {
+		started = diri_os_browser_read_page(bt.native_slot)
+	}
+	if started do g_side_pages[slot].reading = true
+	return started
+}
+
+// Takes a finished read into g_side_pages. True when nothing is still reading.
+side_page_poll :: proc(app: ^App_State, ai: int) -> bool {
+	bt := app_browser_for_agent(app, ai)
+	if bt == nil do return true
+	slot := app.agents[ai].browser_slot
+	pg := &g_side_pages[slot]
+	if !pg.reading do return true
+	raw: string
+	if g_side_page_hook != nil {
+		j, ready := g_side_page_hook(bt)
+		if !ready do return false
+		raw = j
+	} else {
+		buf := make([]u8, SIDE_PAGE_MAX, context.temp_allocator)
+		n := bt.native_slot >= 0 ? diri_os_browser_page_poll(bt.native_slot, raw_data(buf), i32(len(buf))) : 0
+		if n < 0 do return false
+		raw = string(buf[:n])
+	}
+	pg.reading = false
+	delete(pg.url)
+	delete(pg.selection)
+	delete(pg.text)
+	pg^ = {url = strings.clone(browser_tab_url(bt))}
+	v, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if err != .None do return true
+	o, ok := v.(json.Object)
+	if !ok do return true
+	pg.selection = strings.clone(strings.trim_space(json_obj_str(o, "selection", "")))
+	pg.text = strings.clone(strings.trim_space(json_obj_str(o, "text", "")))
+	pg.loading = json_obj_bool(o, "loading", false)
+	pg.have = true
+	return true
+}
+
+// The last read of a browser pane's page, if it is of the page showing now.
+side_page_for :: proc(app: ^App_State, ai: int) -> ^Side_Page {
+	if app.agents[ai].kind != .Browser do return nil
+	bt := app_browser_for_agent(app, ai)
+	if bt == nil do return nil
+	_ = side_page_poll(app, ai)
+	pg := &g_side_pages[app.agents[ai].browser_slot]
+	if !pg.have || pg.url != browser_tab_url(bt) do return nil
+	return pg
+}
+
+// Focus leaves a browser pane for another pane of its split: read the page now, so a prompt sent
+// next knows what was selected on it without waiting for the page.
+side_panes_focus_leaving :: proc(app: ^App_State, sp: ^Split_Tab, to_pi: int) {
+	from := sp.focused
+	if from == to_pi || from < 0 || from >= sp.pane_count do return
+	ai := sp.panes[from]
+	if ai < 0 || ai >= app.agent_count || app.agents[ai].kind != .Browser do return
+	_ = side_page_start(app, ai)
+}
+
+// Answers waiting on a page read: sent once every page beside the caller has answered, or after
+// SIDE_PAGE_WAIT_S with what is known (title and address).
+side_panes_tick :: proc(app: ^App_State) {
+	i := 0
+	for i < len(g_side_pending) {
+		p := g_side_pending[i]
+		done := app.elapsed_sec - p.at >= SIDE_PAGE_WAIT_S || app.elapsed_sec < p.at
+		if !done {
+			done = true
+			if ai := side_find_caller(app, p.sid); ai >= 0 {
+				si, self_pi := find_split_for_agent(app, ai)
+				others, n := side_others(app, si, self_pi)
+				for k in 0 ..< n {
+					bi := app.splits[si].panes[others[k]]
+					if app.agents[bi].kind == .Browser && !side_page_poll(app, bi) do done = false
+				}
+			}
+		}
+		if !done {
+			i += 1
+			continue
+		}
+		side_panes_reply(&app.client, p.rid, p.sid)
+		delete(p.rid)
+		delete(p.sid)
+		ordered_remove(&g_side_pending, i)
+	}
+}
+
+// ── Changes: the diff lines in question ──────────────────────────────────────
+
+Side_Diff :: struct {
+	text:      string, // lines prefixed with +, - or a space
+	header:    string, // "@@ -a,b +c,d @@ …" of the hunk in view ("" for a selection)
+	selection: bool,
+}
+
+// The selected diff lines, else the hunk at the top of the Changes view.
+side_changes_diff :: proc() -> (d: Side_Diff) {
+	v := &g_dv
+	if v.res == nil || len(v.rows) == 0 do return
+	if v.sel.active {
+		d.text = strings.trim_right(diff_view_selection_text(v, true), "\n")
+		d.selection = true
+		return
+	}
+	p := &v.res.patch
+	ri := diff_first_visible_row(v.row_y[:], v.scroll.offset)
+	li := -1
+	for r in ri ..< min(len(v.rows), ri + 8) { // the first patch line at or just below the top
+		row := v.rows[r]
+		if row.kind == .Line do li = int(row.a)
+		if row.kind == .Split do li = int(row.b >= 0 ? row.b : row.a)
+		if li >= 0 do break
+	}
+	if li < 0 do return
+	for h in p.hunks {
+		if li < h.first_line || li >= h.first_line + h.line_count do continue
+		sb := strings.builder_make(context.temp_allocator)
+		for k in h.first_line ..< h.first_line + h.line_count {
+			ln := &p.lines[k]
+			switch ln.kind {
+			case .Add:        strings.write_byte(&sb, '+')
+			case .Del:        strings.write_byte(&sb, '-')
+			case .Context:    strings.write_byte(&sb, ' ')
+			case .No_Newline: strings.write_string(&sb, "\\ ")
+			}
+			strings.write_string(&sb, ln.text)
+			if k + 1 < h.first_line + h.line_count do strings.write_byte(&sb, '\n')
+		}
+		d.text = strings.to_string(sb)
+		d.header = strings.trim_space(h.header)
+		return
+	}
+	return
+}
+
+@(private = "file")
+side_write_fence :: proc(sb: ^strings.Builder, lang, txt: string, cap: int) {
+	body, cut := side_clip(txt, cap)
+	fence := strings.contains(body, "```") ? "````" : "```"
+	fmt.sbprintf(sb, "\n%s%s\n%s\n%s", fence, lang, strings.trim_right(body, "\n"), fence)
+	if cut do fmt.sbprintf(sb, "\n(first %d of %d bytes)", len(body), len(txt))
 }
 
 // ── Daemon: passing questions to the app and answers back ───────────────────

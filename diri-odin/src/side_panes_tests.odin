@@ -168,6 +168,67 @@ spt_sent_prompt :: proc(peer: i32) -> string {
 	return out
 }
 
+// A scripted web view (the real one needs WebKit and a window): what the page answers, and whether
+// it has answered yet.
+@(private = "file")
+g_spt_page: struct {
+	json:  string,
+	ready: bool,
+	reads: int,
+}
+
+@(private = "file")
+spt_page_hook :: proc(bt: ^Browser_Tab_State) -> (string, bool) {
+	g_spt_page.reads += 1
+	return g_spt_page.json, g_spt_page.ready
+}
+
+// Sets what the scripted page answers (kept on the heap: app_frame frees the temp allocator).
+@(private = "file")
+spt_set_page :: proc(selection, text: string, loading := false, ready := true) {
+	delete(g_spt_page.json)
+	g_spt_page.json = strings.clone(spt_page(selection, text, loading))
+	g_spt_page.ready = ready
+}
+
+@(private = "file")
+spt_page :: proc(selection, text: string, loading := false) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"selection":`)
+	json_write_str(&b, selection)
+	strings.write_string(&b, `,"text":`)
+	json_write_str(&b, text)
+	fmt.sbprintf(&b, `,"loading":%v}}`, loading)
+	return strings.to_string(b)
+}
+
+// Pulls, giving the app up to `wait` to answer (a page read can hold the answer back).
+@(private = "file")
+spt_pull_wait :: proc(peer: i32, sid: string, wait: time.Duration) -> (ctx: string, obj: json.Object, took: time.Duration) {
+	_ = ac_drain(peer)
+	line := fmt.tprintf(`{{"ev":"pane_context_req","request_id":"r-%s","session_id":"%s"}}`+"\n", sid, sid)
+	posix.write(posix.FD(peer), raw_data(line), uint(len(line)))
+	start := time.tick_now()
+	got := strings.builder_make(context.temp_allocator)
+	for time.tick_since(start) < wait {
+		spt_frame()
+		strings.write_string(&got, ac_drain(peer))
+		rest := strings.to_string(got)
+		for l in strings.split_lines_iterator(&rest) {
+			if !strings.contains(l, `"op":"pane_context_reply"`) do continue
+			v, err := json.parse(transmute([]u8)l, allocator = context.temp_allocator)
+			if err != .None do continue
+			o := v.(json.Object) or_continue
+			ctx = json_obj_str(o, "context", "")
+			cv, cerr := json.parse(transmute([]u8)ctx, allocator = context.temp_allocator)
+			if cerr == .None do obj, _ = cv.(json.Object)
+			return ctx, obj, time.tick_since(start)
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	return "", nil, time.tick_since(start)
+}
+
 @(test)
 test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
@@ -412,7 +473,188 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_obj_str(tp, "program", ""), "Codex")
 	testing.expect(t, strings.contains(json_obj_str(tp, "screen", ""), "split_cells drops escaped pipes"), json_obj_str(tp, "screen", ""))
 	spt_shot("terminal-files")
-	log.infof("side panes: push %d bytes, pull %d bytes (chat + Files)", len(sent), len(ctx))
+
+	// ── Changes beside the terminal: the diff lines themselves ───────────────
+	// parser.odin gains a guard and a comment; big.odin is rewritten (a 4,000-line hunk, listed first).
+	edited, _ := strings.replace(SPT_PARSER, "\tt.header = split_cells(lines[0])\n", "\tt.header = split_cells(lines[0])\n\tif len(t.header) == 0 do return {}, false\n", 1, context.temp_allocator)
+	edited, _ = strings.replace(edited, "rows := len(lines) - 2\n", "rows := len(lines) - 2 // skip the --- row\n", 1, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/src/parser.odin", repo), transmute([]u8)edited)
+	big2 := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 4000 do fmt.sbprintf(&big2, "value_%d := compute(%d) * 2\n", i, i)
+	_ = os.write_entire_file(fmt.tprintf("%s/src/big.odin", repo), transmute([]u8)strings.to_string(big2))
+	g_dv.mode = .Changes
+	{
+		r := new(Diff_Result)
+		p, label, err := diff_load(diff_view_cwd(), diff_view_tid(), .Uncommitted, runtime.heap_allocator())
+		r.cwd = strings.clone(diff_view_cwd(), runtime.heap_allocator())
+		r.tid = strings.clone(diff_key_tid(.Uncommitted, diff_view_tid()), runtime.heap_allocator())
+		r.scope = .Uncommitted
+		r.patch = p
+		r.label = strings.clone(label, runtime.heap_allocator())
+		r.err = strings.clone(err, runtime.heap_allocator())
+		diff_cache_install(r)
+	}
+	g_dv.dirty = true
+	spt_settle(8)
+	T :: proc() -> int {return find_agent_idx_by_id(&g_app, "term-codex-1")}
+	if testing.expect(t, g_dv.res != nil && len(g_dv.rows) > 0 && len(g_dv.res.patch.files) == 2, "the diff is shown") {
+		// Nothing selected: the hunk at the top of the view, big.odin's 8,000 lines, cut to size.
+		hctx2, hobj2 := spt_pull(peer, "term-codex-1")
+		cp0 := spt_pane(hobj2, 0)
+		testing.expect_value(t, json_obj_str(cp0, "kind", ""), "changes")
+		testing.expectf(t, len(hctx2) < SIDE_SEL_PULL + 2000, "pulled hunk is %d bytes", len(hctx2))
+		if d, ok := cp0["diff"].(json.Object); testing.expect(t, ok, hctx2) {
+			testing.expect_value(t, json_obj_str(d, "of", ""), "hunk_in_view")
+			testing.expect(t, strings.has_prefix(json_obj_str(d, "hunk", ""), "@@ -1,4000 +1,4000 @@"), json_obj_str(d, "hunk", ""))
+			testing.expect(t, strings.has_prefix(json_obj_str(d, "text", ""), "-value_0 := compute(0)\n"), hctx2)
+			testing.expect_value(t, json_obj_bool(d, "truncated", false), true)
+		}
+		hb2 := side_panes_block(&g_app, T())
+		testing.expectf(t, len(hb2) < SIDE_SEL_PUSH + 600, "pushed hunk block is %d bytes", len(hb2))
+		testing.expect(t, strings.contains(hb2, ", hunk @@ -1,4000 +1,4000 @@") && strings.contains(hb2, "```diff\n-value_0") && strings.contains(hb2, "(first "), hb2)
+		// New lines 11–13 of parser.odin selected: just those, signed.
+		pf := -1
+		for f, k in g_dv.res.patch.files do if f.new_path == "src/parser.odin" do pf = k
+		g_dv.sel = Diff_Sel{active = true, file = i32(pf), side = DIFF_SIDE_NEW, anchor = 11, head = 13}
+		diff_view_sel_rows(&g_dv)
+		spt_settle(3)
+		want :: " \tt.header = split_cells(lines[0])\n-\trows := len(lines) - 2\n+\tif len(t.header) == 0 do return {}, false\n+\trows := len(lines) - 2 // skip the --- row"
+		sctx, sobj := spt_pull(peer, "term-codex-1")
+		spt_save("pull-changes-selection.json", sctx)
+		if d, ok := spt_pane(sobj, 0)["diff"].(json.Object); testing.expect(t, ok, sctx) {
+			testing.expect_value(t, json_obj_str(d, "of", ""), "selection")
+			testing.expect_value(t, json_obj_str(d, "text", ""), want)
+			testing.expect_value(t, json_obj_bool(d, "truncated", true), false)
+		}
+		db := side_panes_block(&g_app, T())
+		spt_save("push-changes-selection.txt", db)
+		testing.expect(t, strings.contains(db, "selected lines 11–13\n```diff\n" + want + "\n```"), db)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/src/parser.odin", repo), transmute([]u8)string(SPT_PARSER))
+	g_dv.sel = {}
+	g_dv.mode = .Files
+
+	// ── Chat + browser ───────────────────────────────────────────────────────
+	g_side_page_hook = spt_page_hook
+	bslot := -1
+	defer {
+		g_side_page_hook = nil
+		delete(g_spt_page.json)
+		g_spt_page = {}
+		if bslot >= 0 {
+			g_app.browser_used[bslot] = false
+			pg := &g_side_pages[bslot]
+			delete(pg.url); delete(pg.selection); delete(pg.text)
+			pg^ = {}
+		}
+	}
+	select_agent(&g_app, F())
+	spt_settle(3)
+	bi := create_browser_session(&g_app, 0, "") // no URL: no web view is made
+	if !testing.expect(t, bi >= 0, "browser row") do return
+	bslot = g_app.agents[bi].browser_slot
+	bt := &g_app.browsers[bslot]
+	ws_set(bt.url_buf[:], &bt.url_len, "https://odin-lang.org/docs/overview/")
+	ws_set(bt.title_buf[:], &bt.title_len, "Overview | Odin Programming Language")
+	B :: proc() -> int {
+		for i in 0 ..< g_app.agent_count do if g_app.agents[i].kind == .Browser do return i
+		return -1
+	}
+	select_agent(&g_app, F())
+	spt_settle(3)
+	testing.expect(t, split_add_session(&g_app, B(), .Right), "the browser joins the chat")
+	spt_settle(6)
+	page_text := "Overview\nOdin is a general-purpose programming language with distinct typing.\nstrings.split_iterator splits a string by a separator, returning one piece per call."
+	sel_text :: "strings.split_iterator splits a string by a separator, returning one piece per call."
+
+	// The page answers in time: the selection and the visible text come back.
+	spt_set_page(sel_text, page_text)
+	bctx, brobj, _ := spt_pull_wait(peer, "t-files", 2 * time.Second)
+	spt_save("pull-chat-browser.json", bctx)
+	bp := spt_pane(brobj, 0)
+	testing.expect_value(t, json_obj_str(bp, "kind", ""), "browser")
+	testing.expect_value(t, json_obj_str(bp, "url", ""), "https://odin-lang.org/docs/overview/")
+	testing.expect_value(t, json_obj_bool(bp, "page_read", false), true)
+	testing.expect_value(t, json_obj_str(bp, "visible_text", ""), page_text)
+	if sel, ok := bp["selection"].(json.Object); testing.expect(t, ok, bctx) do testing.expect_value(t, json_obj_str(sel, "text", ""), sel_text)
+	// Sending uses that read: the selection rides along without asking the page again.
+	reads := g_spt_page.reads
+	select_agent(&g_app, F())
+	spt_settle(2)
+	submit_prompt(&g_app, "Is this why escaped pipes split?")
+	bsent := spt_sent_prompt(peer)
+	spt_save("push-chat-browser.txt", bsent)
+	testing.expect(t, strings.contains(bsent, "- Browser (right), text selected: \"Overview | Odin Programming Language\" https://odin-lang.org/docs/overview/\n```text\n" + sel_text + "\n```"), bsent)
+	testing.expect_value(t, g_spt_page.reads, reads)
+	if ti := store_find_thread(&g_app.client.state, "t-files"); ti >= 0 {
+		th := &g_app.client.state.threads[ti]
+		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone(bsent)})
+		g_app.client.dirty_version += 1
+		g_app.client.roster_version += 1
+	}
+	g_app.follow_chat_bottom = true
+	spt_settle(20)
+	spt_shot("chat-browser-sent")
+
+	// No selection on the page: the visible text, no selection, and the push is the title line alone.
+	spt_set_page("", page_text)
+	_, nobj, _ := spt_pull_wait(peer, "t-files", 2 * time.Second)
+	np := spt_pane(nobj, 0)
+	_, has_sel := np["selection"]
+	testing.expect(t, !has_sel, "no selection field")
+	testing.expect_value(t, json_obj_str(np, "visible_text", ""), page_text)
+	nb := side_panes_block(&g_app, F())
+	testing.expect(t, strings.contains(nb, "odin-lang.org/docs/overview/\n") && !strings.contains(nb, "```"), nb)
+
+	// Still loading: said so, with what has loaded.
+	spt_set_page("", "Overview", loading = true)
+	_, lobj, _ := spt_pull_wait(peer, "t-files", 2 * time.Second)
+	testing.expect_value(t, json_obj_bool(spt_pane(lobj, 0), "loading", false), true)
+
+	// A huge page and selection: the visible text cut to 4 KB, the selection to 16 KB / 1,500 bytes.
+	huge := strings.repeat("A long paragraph of documentation text. ", 3000)
+	defer delete(huge)
+	spt_set_page(huge, huge)
+	hpctx, hpobj, _ := spt_pull_wait(peer, "t-files", 2 * time.Second)
+	hp := spt_pane(hpobj, 0)
+	testing.expectf(t, len(json_obj_str(hp, "visible_text", "")) <= SIDE_SCREEN_MAX, "visible text %d bytes", len(json_obj_str(hp, "visible_text", "")))
+	testing.expect_value(t, json_obj_bool(hp, "visible_text_truncated", false), true)
+	if sel, ok := hp["selection"].(json.Object); testing.expect(t, ok, "huge selection") {
+		testing.expect_value(t, json_obj_bool(sel, "truncated", false), true)
+		testing.expect_value(t, json_obj_int(sel, "bytes", 0), len(strings.trim_space(huge)))
+	}
+	testing.expectf(t, len(hpctx) < SIDE_SEL_PULL + SIDE_SCREEN_MAX + 2000, "pulled huge page is %d bytes", len(hpctx))
+	hpb := side_panes_block(&g_app, F())
+	testing.expectf(t, len(hpb) < SIDE_SEL_PUSH + 600, "pushed huge page block is %d bytes", len(hpb))
+
+	// The page never answers: the reply goes after the wait with title and URL only.
+	spt_set_page("", "", ready = false)
+	g_side_pages[bslot].have = false
+	tctx3, tobj3, took := spt_pull_wait(peer, "t-files", 3 * time.Second)
+	spt_save("pull-chat-browser-timeout.json", tctx3)
+	tp3 := spt_pane(tobj3, 0)
+	testing.expect_value(t, json_obj_str(tp3, "url", ""), "https://odin-lang.org/docs/overview/")
+	testing.expect_value(t, json_obj_bool(tp3, "page_read", true), false)
+	testing.expectf(t, took >= 350 * time.Millisecond && took < 1500 * time.Millisecond, "timed-out answer took %v", took)
+	testing.expect_value(t, len(g_side_pending), 0)
+	// Focus leaving the browser for the chat starts a read, so the next send knows the selection.
+	spt_set_page(sel_text, page_text)
+	if sp_i, bpi := find_split_for_agent(&g_app, B()); sp_i >= 0 {
+		focus_split_pane(&g_app, sp_i, bpi)
+		_, cpi := find_split_for_agent(&g_app, F())
+		focus_split_pane(&g_app, sp_i, cpi)
+	}
+	testing.expect(t, strings.contains(side_panes_block(&g_app, F()), sel_text), "selection read on leaving the page")
+
+	// No web view at all (Linux, Windows, an empty tab): title and URL, at once.
+	g_side_page_hook = nil
+	g_side_pages[bslot].have = false
+	g_side_pages[bslot].reading = false
+	_, wobj, wtook := spt_pull_wait(peer, "t-files", 2 * time.Second)
+	testing.expect_value(t, json_obj_bool(spt_pane(wobj, 0), "page_read", true), false)
+	testing.expectf(t, wtook < 300 * time.Millisecond, "no-web-view answer took %v", wtook)
+
+	log.infof("side panes: push %d bytes, pull %d bytes (chat + Files); browser push %d, pull %d", len(sent), len(ctx), len(bsent), len(bctx))
 }
 
 @(test)

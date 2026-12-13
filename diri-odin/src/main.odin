@@ -1466,6 +1466,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if prev_si != si {
 		save_current_scroll_positions(app)
 	}
+	side_panes_focus_leaving(app, sp, pi) // side_panes.odin: a page's selection, read as focus leaves it
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
@@ -3912,6 +3913,7 @@ app_frame :: proc "c" (
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
+	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
