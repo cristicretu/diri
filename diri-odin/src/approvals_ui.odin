@@ -7,7 +7,7 @@ package diri
 //   highlight, Enter confirms (defaulting to Allow once), Esc denies, and text sent from the
 //   composer denies with that text as the note. Several requests queue with "Approval 1 of 3".
 // - the permission mode control beside the model picker, with its menu.
-// - the "Always allowed" list on Settings > General.
+// - the "Always allowed" view under Settings > General.
 
 import "core:fmt"
 import "core:strings"
@@ -470,30 +470,42 @@ approval_base_project :: proc(path: string) -> string {
 
 // Lists saved rules by project, each removable on hover. Draws nothing when there are none.
 // Returns where the page ends.
+// Rule indices grouped by project, each project once, in the order projects first appear.
+perm_rules_by_project :: proc(rules: []Approval_Rule, allocator := context.temp_allocator) -> []int {
+	order := make([dynamic]int, 0, len(rules), allocator)
+	for r, i in rules {
+		seen := false
+		for j in order do if rules[j].project == r.project {seen = true; break}
+		if seen do continue
+		for k in i ..< len(rules) do if rules[k].project == r.project do append(&order, k)
+	}
+	return order[:]
+}
+
+// Settings › General › Always allowed (its own view), from `y`. Returns where it ends.
 perm_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_perm_ui
 	u.rule_n = 0
 	rules := app.client.state.approval_rules[:]
-	if len(rules) == 0 do return y - 20
-	draw_rect(dl, Rect{px, y - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-	draw_text_ellipsized(dl, "Always allowed", px, Rect{px, y + 7, pw, 20}, pw, 13.5, th.text, .Regular)
-	cy := y + 36
+	if len(rules) == 0 do return y
+	cy := y
 	last_project := ""
-	for &r, i in rules {
+	for i, n in perm_rules_by_project(rules) {
+		r := &rules[i]
 		if u.rule_n >= len(u.rule_x_r) {
-			draw_text_ellipsized(dl, fmt.tprintf("%d more", len(rules) - i), px, Rect{px, cy, pw, 24}, pw, 12.0, th.text_muted, .Regular)
+			draw_text_ellipsized(dl, fmt.tprintf("%d more", len(rules) - n), px, Rect{px, cy, pw, 24}, pw, 12.0, th.text_muted, .Regular)
 			cy += 24
 			break
 		}
-		if r.project != last_project {
+		if n == 0 || r.project != last_project {
 			last_project = r.project
-			draw_text_ellipsized(dl, perm_project_name(&app.client.state, r.project), px, Rect{px, cy + 4, pw, 18}, pw, 12.0, th.text_muted, .Regular)
-			cy += 24
+			draw_text_ellipsized(dl, perm_project_name(&app.client.state, r.project), px, Rect{px, cy + (n == 0 ? 0 : 10), pw, 18}, pw, 12.0, th.text_muted, .Regular)
+			cy += n == 0 ? 24 : 34
 		}
 		row := Rect{px - 8, cy, pw + 16, 28}
 		hov := live && rect_contains(row, mx, my)
 		if hov do draw_rect(dl, row, th.hover_fill, 8.0)
-		draw_text_ellipsized(dl, approval_rule_words(r), px, row, pw - 40, 13.0, th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, approval_rule_words(r^), px, row, pw - 40, 13.0, th.text_secondary, .Regular)
 		xr := Rect{row.x + row.w - 30, row.y + 3, 22, 22}
 		if hov {
 			xh := rect_contains(xr, mx, my)

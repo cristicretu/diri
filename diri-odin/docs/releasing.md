@@ -48,7 +48,7 @@ files a failed run left out.
 ### How installed copies update
 
 Release builds read `odin-release.json` from the `odin-latest` release 20 seconds after launch and
-every 6 hours, and from Settings › About › Check for updates (`src/updater_desktop.odin`).
+every 6 hours, and from Settings › General › Check for updates (the last row) (`src/updater_desktop.odin`).
 
 Between those checks, release builds on every system ask `https://telemetry.diri.sh/latest` every
 15 minutes (and when the app comes to the front, at most every 5) for the newest version
@@ -63,7 +63,7 @@ Without automatic update checks there are no requests; dev builds ask only with 
   on Restart to update runs it silently. It waits for the app to quit, installs the new version in
   its own folder (the daemon may still be running from the old one), opens it, and removes older
   folders nothing runs from.
-- **.deb and Windows zip**: Settings › About shows "Download 2.0.1", which opens the release page.
+- **.deb and Windows zip**: Settings › General shows "Download 2.0.1" on its last row, which opens the release page.
 
 A download that doesn't match the size and SHA-256 in the feed is deleted, and nothing is
 installed. The feed may only point at this repository's release downloads. The trust in the feed

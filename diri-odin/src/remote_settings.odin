@@ -27,6 +27,7 @@ settings_tab_here :: proc(tab: int) -> bool {
 	switch tab {
 	case SETTINGS_TAB_CUA:   return HAS_COMPUTER_USE
 	case SETTINGS_TAB_PHONE: return HAS_PHONE
+	case SETTINGS_TAB_ABOUT: return false // the version closes out General (settings_simple.odin)
 	}
 	return true
 }

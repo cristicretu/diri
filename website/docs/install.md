@@ -21,7 +21,7 @@ Diri checks for updates every few hours and downloads them in the background. Wh
 - **Restart** installs it now. Your sessions keep running while Diri restarts.
 - **Later** hides the message. The update installs when you quit.
 
-To check yourself, open Settings, then **About**, and click **Check for updates**. The same page shows your version.
+To check yourself, open Settings and click **Check for updates** at the bottom of **General**, next to your version.
 
 The Debian package and the Windows ZIP don't update themselves. When a new version is out, **About** shows a button that opens its download page.
 

@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
-// Settings › General › Worktree cleanup: the rules (for all projects, or one), then each worktree
+// Settings › General › Worktree cleanup (its own view): the rules (for all projects, or one), then each worktree
 // Diri made with why it is kept, then the latest removals. The daemon owns all of it
 // (worktree_cleanup_daemon.odin); the page asks for the state when it opens.
 
@@ -189,9 +189,9 @@ wtc_menu_pick :: proc(app: ^App_State, i: int) {
 	}
 }
 
-// Draws the section from `y` (where the page's last section ended). Nothing before the daemon
-// answered. Returns where the page ends.
-wtc_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, vp: Rect, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
+// Once a frame while General or its Worktree cleanup view is drawn: asks the daemon for the
+// state when the page opens. True when there is a cleanup to show.
+wtc_settings_poll :: proc(app: ^App_State) -> bool {
 	v := &g_wtc_view
 	now := time.tick_now()
 	if v.drawn_at == {} || time.duration_seconds(time.tick_diff(v.drawn_at, now)) > 1.5 { // the page opened
@@ -199,26 +199,33 @@ wtc_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, vp: R
 		if app.client.connected do _ = daemon_client_write_line(&app.client, `{"op":"wtc_get"}`)
 	}
 	v.drawn_at = now
+	return v.known && v.on
+}
+
+// Settings › General › Worktree cleanup, from `y` (the top of the view). Nothing before the
+// daemon answered. Returns where the view ends.
+wtc_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, vp: Rect, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
+	v := &g_wtc_view
+	shown := wtc_settings_poll(app)
 	v.scope_r, v.merge_r, v.close_r, v.days_r, v.unchanged_r, v.keep_r, v.reset_r, v.menu_r = {}, {}, {}, {}, {}, {}, {}, {}
 	v.opt_n = 0
-	if !v.known || !v.on do return y - 20
+	if !shown do return y
 	hot :: proc(r: Rect, mx, my: f32, live: bool) -> bool {return live && rect_contains(r, mx, my)}
 	live_rows := live && v.menu == .None
 	pitch := SETTINGS_GENERAL_PITCH
 	sel_w := min(f32(210), pw * 0.45)
 
-	draw_rect(dl, Rect{px, y - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-	title := "Worktree cleanup"
-	t_r := Rect{px, y + 7, measure_text(title, 13.5, .Regular) + 4, 20}
-	draw_text_ellipsized(dl, title, px, t_r, pw - sel_w - 16, 13.5, th.text, .Regular)
-	tip(t_r, "Only worktrees Diri made. Their branches are kept.", "", 9400, !live_rows)
-	if len(app.client.state.groups) > 0 {
-		v.scope_r = Rect{px + pw - sel_w, y, sel_w, 34}
+	cy := y
+	if len(app.client.state.groups) > 0 { // which project the rules below are for
+		title := "Rules for"
+		draw_text_ellipsized(dl, title, px, Rect{px, cy + 7, pw - sel_w - 16, 20}, pw - sel_w - 16, 13.5, th.text, .Regular)
+		v.scope_r = Rect{px + pw - sel_w, cy, sel_w, 34}
 		scope_lbl := len(v.scope) > 0 ? wtc_project_name(app, v.scope) : "All projects"
 		draw_ff_select_trigger(dl, v.scope_r, scope_lbl, v.menu == .Scope, hot(v.scope_r, mx, my, live_rows), false, th)
+		draw_rect(dl, Rect{px, cy + 34 + SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+		cy += pitch
 	}
 	r, own := wtc_rules_for(&v.config, v.scope)
-	cy := y + pitch
 
 	Row :: struct {label, tip_s: string, rect: ^Rect, on: bool, is_switch: bool, value: string, menu: Wtc_Menu}
 	rows := [5]Row{

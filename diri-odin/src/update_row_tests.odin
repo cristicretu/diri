@@ -196,7 +196,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	g_un = {}
 	app_init()
 	g_app.onboarding.active = false
-	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_ABOUT}
+	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == 0 && g_set_gen.sub == .None}
 
 	// App menu › Check for Updates…: About opens and the check runs, over whatever was open.
 	say(.Idle)

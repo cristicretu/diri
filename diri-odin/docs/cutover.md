@@ -202,7 +202,7 @@ offer is not built.
 
 ### Going back
 
-Settings, About, "Go back to Diri 1.0", in the build that replaced 1.0. If Odin won't open, the same
+Settings, General (the bottom of the page), "Go back to Diri 1.0", in the build that replaced 1.0. If Odin won't open, the same
 script in Terminal, from the app or downloaded from the release:
 
     sh /Applications/diri.app/Contents/Resources/go-back-to-diri-1.sh
@@ -361,7 +361,7 @@ notarized build:
    in: Odin opens.
 7. The schedule with the sleeping Mac wakes it and runs once.
 8. Quit and reopen while agents run; restart the Mac.
-9. Go back with Settings, About. macOS asks nothing, or only for App Management; say which. Steps 3 and 4
+9. Go back with Settings, General, at the bottom of the page. macOS asks nothing, or only for App Management; say which. Steps 3 and 4
    hold, schedules are as before, sessions from Odin are there. Do the same once with the script in
    Terminal.
 10. On an Intel Mac: the whole list, if the build is for both.
