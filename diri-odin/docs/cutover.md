@@ -91,8 +91,11 @@ Both lines publish to `cristicretu/diri`.
 
 The rules:
 
-1. `latest` is always a 1.0 release. Every Odin release is created with `--latest=false`. If one
-   became `latest`, every 1.0 feed above would be a 404 at once, on all three systems.
+1. `latest` is the newest general Odin release (from 2.0.4, 2026-12-13), and it carries unchanged
+   copies of 1.0's `appcast.json`, `linux-release.json` and its sigstore bundle. Every Odin release
+   is created with `--latest=false`; a general release gets the copies first and only then
+   `gh release edit --latest` (`package_cutover.sh --everyone` prints the steps). If `latest` ever
+   lacked them, every 1.0 feed above would be a 404 at once, on all three systems.
 2. Every Odin release is tagged `odin-v2.x.y`: a pilot build as a prerelease, the general release as
    an ordinary one. The zip is `diri-2.x.y-mac.zip`.
 3. `appcast-v2.json` always starts from the published one, so the 1.0 rows stay: 0.12 reads them
@@ -107,9 +110,9 @@ The rules:
 `package_cutover.sh` runs it before building and on the finished feed. Run it once more after
 publishing.
 
-Later: when 1.0 no longer gets releases, `latest` still stays on its last release, or every Mac
-before 0.12 stops finding its feed. The website and README no longer use `latest`: they list the
-newest `odin-v` release. The update mirror serves `appcast-v2.json` and, from this change, archives of
+Later: 1.0 gets no more releases, so the 1.0 feed files are copied forward from one `latest` to the
+next, or every Mac before 0.12 stops finding its feed. The website and README list the newest
+`odin-v` release themselves rather than use `latest`. The update mirror serves `appcast-v2.json` and, from this change, archives of
 `odin-v` tags too, so a 0.12 Mac that can't reach GitHub gets Diri 2 there; it has to be deployed for
 that (`updates-mirror/README.md`). Diri 2's own Sparkle feed has no mirror.
 
