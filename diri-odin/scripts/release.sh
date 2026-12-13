@@ -31,6 +31,9 @@
 #     and the command that finishes the release.
 #  6. Asks https://telemetry.diri.sh/latest until it reports the new version.
 set -euo pipefail
+# All of it in one block, which bash reads before running: a checkout that changes under a
+# running release (git pull, an edit) can't make it run half of two versions.
+{
 REPO="cristicretu/diri"
 LATEST_URL="https://telemetry.diri.sh/latest"
 REQUIRED_CHECKS="linux macos windows" # jobs of .github/workflows/odin-platforms.yml
@@ -170,7 +173,8 @@ check_main_green() {
             return 0
         fi
         if [[ -n "${DRY}" ]]; then
-            echo "WARNING: main is not green at ${csha:0:12} (${red}); a real run would ${pending:+wait, then }stop here." >&2
+            if [[ -n "${pending}" && "${red}" == still* ]]; then echo "NOTE: Odin checks on ${csha:0:12} are still running; a real run would wait for them." >&2
+            else echo "WARNING: main is not green at ${csha:0:12} (${red}); a real run would stop here." >&2; fi
             return 0
         fi
         fail "main is not green at ${csha:0:12}: ${red}. Fix main, or pass --allow-red to release anyway"
@@ -396,3 +400,5 @@ else
     summary "${VERSION} (${TAG}, Sparkle feed, appcast-v2.json for 1.0, Homebrew ${BREW_TAG})" \
         "not yet (dry run)"
 fi
+exit 0
+}
