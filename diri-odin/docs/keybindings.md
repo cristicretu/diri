@@ -66,6 +66,13 @@ The macOS menu items (File › New Tab, View › Toggle Sidebar…) show the key
 A menu item still sends the key it was made with, marked as coming from the menu; `keys_frame_begin`
 turns that into the command's current key, or runs the command directly when it has none.
 
+## Hold for the launch ring
+
+A key bound to `session.new` (⌘T, ⌘N) starts a session when tapped. Held past 230 ms it opens a
+ring of what the home screen offers instead (`launch_ring.odin`): point toward one and let go to
+start it, or let go first and click. A menu item clicked with the mouse has no release to wait for,
+so it starts a session at once. Repeats of a held key are swallowed: one press is one action.
+
 ## Find
 
 `chat.find` (⌘F) opens the find bar from the late `switch` in `app_frame`. With nothing to search

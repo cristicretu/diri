@@ -1539,6 +1539,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase;
+- (void)pushEvent:(DiriEvent)ev;
 @end
 
 @implementation DiriMetalView
@@ -1883,10 +1885,25 @@ static void perform_titlebar_double_click(NSWindow *win) {
 }
 
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods {
+    [self dispatchSyntheticKey:key mods:mods phase:0];
+}
+
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase {
     double t0 = now_ms();
-    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = phase };
     [self pushEvent:ev];
     [self renderNow:t0];
+}
+
+// DIRI_KEY_PHASE_* for a key down: held when a real key is behind it (its key up follows), repeat
+// when that key is auto-repeating. A menu item clicked with the mouse has neither.
+// The key of the shortcut held now: only its release is sent (DIRI_EV_KEY_UP), so typing costs nothing.
+static int g_shortcut_keycode = -1;
+
+static int32_t key_phase_of(NSEvent *e) {
+    if (!e || e.type != NSEventTypeKeyDown) return 0;
+    if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) g_shortcut_keycode = e.keyCode;
+    return DIRI_KEY_PHASE_HELD | (e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0);
 }
 
 // Standard macOS Responder Chain Edit Actions (routes Edit menu & ⌘X/C/V/A/Z/⇧Z cleanly without breaking NSOpenPanel!)
@@ -2097,7 +2114,7 @@ static NSPoint g_middle_down;
     }
     if (!_handled_ime_text) {
         if (is_control_key || has_cmd_or_ctrl) {
-            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
             // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
             NSString *raw_chars = e.charactersIgnoringModifiers;
             if (raw_chars.length > 0) {
@@ -4594,7 +4611,8 @@ static void show_and_focus_main_window(void) {
     }
     DiriMetalView *v = g_active_view;
     if (v) {
-        [v dispatchSyntheticKey:key mods:mods | from_menu];
+        // A key equivalent (⌘T held) repeats through here: say so, so a press stays one action.
+        [v dispatchSyntheticKey:key mods:mods | from_menu phase:key_phase_of(NSApp.currentEvent)];
     }
 }
 
@@ -5107,6 +5125,18 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         [vev addSubview:view];
         g_active_view = view;
         attach_fd_watch_if_ready();
+        // Key ups, for the hold of ⌘T (launch_ring.odin). AppKit never sends keyUp: to the view
+        // while ⌘ is down, so a local monitor reads them on their way through the app.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:^NSEvent *(NSEvent *e) {
+            DiriMetalView *v = g_active_view;
+            if (v && e.window == v.window && e.keyCode == g_shortcut_keycode) {
+                g_shortcut_keycode = -1;
+                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags) };
+                [v pushEvent:ev];
+                [v renderNow:now_ms()];
+            }
+            return e;
+        }];
 
         g_dark_chrome = true;
         win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

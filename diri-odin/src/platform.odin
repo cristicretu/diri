@@ -34,7 +34,12 @@ Event_Kind :: enum i32 {
 	Notify_Open      = 13, // text = thread id of a clicked system notification
 	Middle_Click     = 14, // middle button pressed and released in place
 	Magnify          = 15, // trackpad pinch: dx = magnification, key = phase bits (canvas.odin)
+	Key_Up           = 16, // a shortcut's key let go (down with ⌘ or Ctrl): key and mods (launch_ring.odin)
 }
+
+// .phase on a .Key_Down (platform.h DIRI_KEY_PHASE_*). 0: no release will follow (a menu item clicked).
+KEY_PHASE_HELD :: i32(1)
+KEY_PHASE_REPEAT :: i32(2)
 
 Key_Code :: enum i32 {
 	Unknown   = 0,
