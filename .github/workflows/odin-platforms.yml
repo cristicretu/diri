@@ -141,7 +141,8 @@ jobs:
                   self.wfile.write(body)
               def log_message(self, *a): pass
 
-          srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+          srv.daemon_threads = True
           port = srv.server_address[1]
           threading.Thread(target=srv.serve_forever, daemon=True).start()
 
@@ -178,7 +179,7 @@ jobs:
           assert not r_close["result"].get("isError"), r_close
           p.stdin.close()
           p.wait(timeout=10)
-          srv.shutdown()
+          srv.server_close()
           print("MCP + headless Chrome smoke test PASSED", flush=True)
           PY
           # Verify Xvfb X11 desktop permissions + window listing cleanly
