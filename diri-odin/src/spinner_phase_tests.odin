@@ -167,6 +167,8 @@ test_spinner_phase_survives_hover_and_resort :: proc(t: ^testing.T) {
 
 @(test)
 test_loader_phase_one_clock :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_loader_clock is app-wide: other tests' frames draw spinners with it
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer g_loader_clock = 0
 	g_loader_clock = 0
 	testing.expect_value(t, loader_phase(2.0, 1.0), f32(10.4)) // no clock: the caller's seconds

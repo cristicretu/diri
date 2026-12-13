@@ -1,6 +1,7 @@
 package diri
 
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -276,6 +277,8 @@ test_zoom_fit_never_upscales :: proc(t: ^testing.T) {
 
 @(test)
 test_zoom_click_hits_drawn_thumb_not_its_badge :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_zoom is app-wide: every frame other tests draw resets its thumbs
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_zoom
 	defer g_zoom = saved
 	g_zoom = {}

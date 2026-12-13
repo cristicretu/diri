@@ -719,8 +719,14 @@ test_d1h_log_rotated :: proc(t: ^testing.T) {
 test_d1h_resumes_paused :: proc(t: ^testing.T) {
 	r := rig_open("paus")
 	defer rig_close(&r)
-	pid := fh_child("while :; do sleep 1; done")
+	// Stopped before it is running its script, it may not stay stopped: macOS loses a SIGSTOP sent
+	// while the child is still between fork and exec (a busy Mac makes that window long). 1.0 only
+	// pauses agents that run, so wait until the shell does.
+	up := fmt.tprintf("%s/up", r.dir)
+	pid := fh_child(fmt.tprintf("echo >'%s'; while :; do sleep 1; done", up))
 	defer fh_reap(pid)
+	for i := 0; i < 5000 && !os.exists(up); i += 1 do time.sleep(2 * time.Millisecond)
+	if !testing.expect(t, os.exists(up), "the shell runs") do return
 	h := fh_start(r.dir, "s1", pid, 80, 24, "idle\r\n")
 	defer fh_stop(h)
 	stopped :: proc(pid: i32, want: bool) -> bool {

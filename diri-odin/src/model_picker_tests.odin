@@ -40,6 +40,8 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none() // acp_catalog.odin
+	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
 
 	open :: proc(settle := 30) {
@@ -213,6 +215,8 @@ test_model_picker_codex_update_row :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none() // acp_catalog.odin
+	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
 	cat := model_catalog_slice()
 

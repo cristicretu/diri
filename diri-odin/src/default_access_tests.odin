@@ -8,6 +8,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:time"
@@ -322,6 +323,9 @@ test_default_access_every_start_path :: proc(t: ^testing.T) {
 // daemon's thread and argv, after the first state echo, after a GUI restart and a daemon upgrade.
 @(test)
 test_default_access_cmd_t_picks_survive :: proc(t: ^testing.T) {
+	// g_perm_ui is app-wide: the frame tests' composers read and reset its ⌘T pick.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	dir := da_dir("cmdt")
 	defer os.remove_all(dir)

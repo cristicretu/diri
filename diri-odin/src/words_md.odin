@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
-import "core:time"
+import "../sysport/posix"
 import "core:unicode/utf8"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2320,15 +2320,25 @@ test_words_md_throughput_benchmark :: proc(t: ^testing.T) {
 	for _ in 0 ..< 16 do strings.write_string(&sb, chunk) // ~5.4 KiB
 	doc_str := strings.to_string(sb)
 
-	t0 := time.now()
-	iters := 200
-	for _ in 0 ..< iters {
-		_ = words_parse(doc_str, false, context.temp_allocator)
-		free_all(context.temp_allocator)
+	// This thread's CPU time, best of five rounds: wall time counts whatever else the runner does
+	// in parallel (on a 3-core CI Mac a whole round can be preempted and the rate halves).
+	cpu_s :: proc() -> f64 {
+		ts: posix.timespec
+		posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)
+		return f64(ts.tv_sec) + f64(ts.tv_nsec) / 1e9
 	}
-	dt_sec := time.duration_seconds(time.since(t0))
+	iters := 40
+	best := max(f64)
+	for _ in 0 ..< 5 {
+		t0 := cpu_s()
+		for _ in 0 ..< iters {
+			_ = words_parse(doc_str, false, context.temp_allocator)
+			free_all(context.temp_allocator)
+		}
+		best = min(best, cpu_s() - t0)
+	}
 	total_mib := f64(len(doc_str) * iters) / (1024.0 * 1024.0)
-	mib_per_s := total_mib / max(dt_sec, 1e-6)
+	mib_per_s := total_mib / max(best, 1e-6)
 	testing.expectf(t, mib_per_s > 20.0, "expected fast native markdown parse, got %.1f MiB/s", mib_per_s)
 }
 
