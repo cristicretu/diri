@@ -104,6 +104,7 @@ haptic_test_archive_lands_once :: proc(t: ^testing.T) {
 // ad_begin takes who settled it from the event being handled.
 @(test)
 haptic_test_archive_begin_notes_the_pointer :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // the settle crumble is macOS-only (ad_begin returns false elsewhere)
 	sync.mutex_lock(&g_ad_test_mu)
 	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
