@@ -348,6 +348,38 @@ test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_v2_select_best_app_window_prefers_opened_file_title :: proc(t: ^testing.T) {
+	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen: bool, title: string) -> Cua_Window_Info {
+		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen}
+		n := min(len(title), len(wi.title) - 1)
+		copy(wi.title[:n], title[:n])
+		return wi
+	}
+
+	testing.expect_value(t, open_file_prefer_title("/tmp/dir/vendor-invoice.pdf"), "vendor-invoice.pdf")
+	testing.expect_value(t, open_file_prefer_title("file:///Users/test/audit.txt"), "audit.txt")
+	testing.expect_value(t, open_file_prefer_title("https://example.com/a.pdf"), "")
+
+	// Preview has a larger pre-existing window ("cmp-dark.png") plus the newly opened PDF ("vendor-invoice.pdf").
+	wins := [?]Cua_Window_Info{
+		make_win(301, 700, 1400, 900, true, "cmp-dark.png"),
+		make_win(302, 700, 680, 780, true, "vendor-invoice.pdf (1 page)"),
+	}
+	wid, _, matched := select_best_app_window_ex(wins[:], 700, "vendor-invoice.pdf")
+	testing.expect_value(t, wid, u32(302))
+	testing.expect_value(t, matched, true)
+
+	// Hidden file extension in window title ("audit-report" for "audit-report.txt") still matches.
+	wins2 := [?]Cua_Window_Info{
+		make_win(401, 701, 900, 700, true, "old-note.txt"),
+		make_win(402, 701, 600, 400, true, "audit-report"),
+	}
+	wid2, _, matched2 := select_best_app_window_ex(wins2[:], 701, "audit-report.txt")
+	testing.expect_value(t, wid2, u32(402))
+	testing.expect_value(t, matched2, true)
+}
+
+@(test)
 test_v2_snapshot_walker_and_dropzone_fallback :: proc(t: ^testing.T) {
 	// Snapshot walker must use O(N) leaf fast-path, skip MathJax assistive MathML, and cover >1500-line pages.
 	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "out.length > 6000"), "snapshot cap must support long pages like Wikipedia")
